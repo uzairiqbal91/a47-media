@@ -5,6 +5,7 @@ import {
   staffSessionErrorResponse,
 } from '@/lib/workspace/staff-workspace-client'
 import { generateQaLensForClient } from '@/lib/clients/qa-lens-generator'
+import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
 
 /**
  * POST /api/clients/[workspaceId]/interview/generate-qa-lens
@@ -51,58 +52,73 @@ export async function POST(_req: NextRequest, { params }: Params) {
     primary_beats: string[] | null
   }
 
-  const result = await generateQaLensForClient(session.client, {
-    workspaceId,
-    workspaceName: workspace.name,
-    createdByUserId: user.id,
-    clientMetadata: {
-      publication_name: workspace.name,
-      editorial_owner_name: workspace.editorial_owner_name ?? null,
-      primary_beats: workspace.primary_beats ?? [],
-    },
+  // ─── In-flight lock (B4 / rel-003): serialise concurrent Q&A Lens generates
+  //      per workspace. Mirrors the master-lens/generate pattern so a
+  //      double-click or retry from the chained orchestration doesn't double
+  //      bill LLM time or race on lens_versions inserts.
+  const lockKey = hashLockKey(`${workspaceId}:qa_lens:generate`)
+  const locked = await withAdvisoryLock(session.client, lockKey, async () => {
+    const result = await generateQaLensForClient(session.client, {
+      workspaceId,
+      workspaceName: workspace.name,
+      createdByUserId: user.id,
+      clientMetadata: {
+        publication_name: workspace.name,
+        editorial_owner_name: workspace.editorial_owner_name ?? null,
+        primary_beats: workspace.primary_beats ?? [],
+      },
+    })
+
+    if (result.status === 'no_interview') {
+      return NextResponse.json(
+        { error: 'No interview in progress for this workspace' },
+        { status: 400 }
+      )
+    }
+    if (result.status === 'incomplete_answers') {
+      return NextResponse.json(
+        {
+          error: 'Captured answers are incomplete',
+          missing: result.missing,
+        },
+        { status: 400 }
+      )
+    }
+    if (result.status === 'ai_error') {
+      return NextResponse.json(
+        { error: 'AI generation failed', detail: result.message },
+        { status: 500 }
+      )
+    }
+    if (result.status === 'validation_error') {
+      // B3 / api-010: permanent validation failures return 422 (Unprocessable
+      // Entity). Clients should NOT retry.
+      return NextResponse.json(
+        {
+          error: 'validation_error',
+          details: { missing: result.missing },
+        },
+        { status: 422 }
+      )
+    }
+
+    // B3 / api-002: new row creation returns 201 (matches editorial-guideline).
+    return NextResponse.json(
+      {
+        lens_id: result.lensId,
+        version_id: result.versionId,
+        version_number: result.versionNumber,
+        json_payload: result.jsonPayload,
+      },
+      { status: 201 }
+    )
   })
 
-  if (result.status === 'no_interview') {
+  if (!locked.acquired) {
     return NextResponse.json(
-      { error: 'No interview in progress for this workspace' },
-      { status: 400 }
+      { error: 'generate_in_progress' },
+      { status: 409 }
     )
   }
-  if (result.status === 'incomplete_answers') {
-    return NextResponse.json(
-      {
-        error: 'Captured answers are incomplete',
-        missing: result.missing,
-      },
-      { status: 400 }
-    )
-  }
-  if (result.status === 'ai_error') {
-    return NextResponse.json(
-      { error: 'AI generation failed', detail: result.message },
-      { status: 500 }
-    )
-  }
-  if (result.status === 'validation_error') {
-    // B3 / api-010: permanent validation failures return 422 (Unprocessable
-    // Entity). Clients should NOT retry.
-    return NextResponse.json(
-      {
-        error: 'validation_error',
-        details: { missing: result.missing },
-      },
-      { status: 422 }
-    )
-  }
-
-  // B3 / api-002: new row creation returns 201 (matches editorial-guideline).
-  return NextResponse.json(
-    {
-      lens_id: result.lensId,
-      version_id: result.versionId,
-      version_number: result.versionNumber,
-      json_payload: result.jsonPayload,
-    },
-    { status: 201 }
-  )
+  return locked.result
 }

@@ -111,7 +111,10 @@ describe('<ClientsIndexTable>', () => {
   it('links each row to /dashboard/clients/[id]', () => {
     const client = makeClient({ id: 'workspace-42', name: 'Forty Two News' })
     render(<ClientsIndexTable clients={[client]} />)
-    const link = screen.getByRole('link', { name: /forty two news/i })
+    // Match exactly the client-name anchor — the row also has a Download
+    // link with `aria-label="Download Definitive master lens for ..."` that
+    // would otherwise collide on a /forty two news/i partial-match query.
+    const link = screen.getByRole('link', { name: 'Forty Two News' })
     expect(link).toHaveAttribute('href', '/dashboard/clients/workspace-42')
   })
 })
@@ -242,5 +245,44 @@ describe('<ClientsIndexTable> integration', () => {
     const row = within(tbody).getByRole('row')
     expect(within(row).getByText('Acme')).toBeInTheDocument()
     expect(within(row).getByText('acme')).toBeInTheDocument()
+  })
+})
+
+describe('<ClientsIndexTable> download action', () => {
+  it('renders a Download link pointing at /api/clients/[id]/master-lens.md when lens_status is definitive', () => {
+    render(
+      <ClientsIndexTable
+        clients={[
+          makeClient({ id: 'w1', name: 'Acme', lens_status: 'definitive' }),
+        ]}
+      />
+    )
+    const link = screen.getByRole('link', {
+      name: /download definitive master lens for acme/i,
+    })
+    expect(link.getAttribute('href')).toBe('/api/clients/w1/master-lens.md')
+    expect(link.hasAttribute('download')).toBe(true)
+  })
+
+  it('does NOT render a Download link when lens_status is draft', () => {
+    render(
+      <ClientsIndexTable
+        clients={[makeClient({ id: 'w1', lens_status: 'draft' })]}
+      />
+    )
+    expect(
+      screen.queryByRole('link', { name: /download/i })
+    ).not.toBeInTheDocument()
+  })
+
+  it('does NOT render a Download link when lens_status is none', () => {
+    render(
+      <ClientsIndexTable
+        clients={[makeClient({ id: 'w1', lens_status: 'none' })]}
+      />
+    )
+    expect(
+      screen.queryByRole('link', { name: /download/i })
+    ).not.toBeInTheDocument()
   })
 })

@@ -10,7 +10,13 @@
  *   - returns reasonable defaults for malformed inputs (never throws)
  */
 import { describe, it, expect } from 'vitest'
-import { parseMasterMarkdown } from '@/lib/clients/master-lens-parser'
+import {
+  parseMasterMarkdown,
+  getSectionSlice,
+  replaceSectionSlice,
+  SliceContainsH2Error,
+  CARD_SUMMARY_SECTION,
+} from '@/lib/clients/master-lens-parser'
 
 const FULL_MD = `# Acme Daily — Brand Voice & Editorial Profile
 
@@ -177,5 +183,92 @@ describe('parseMasterMarkdown', () => {
     const parsed = parseMasterMarkdown('# Title\n\n## Other\n\nBody.')
     expect(parsed.lensData.brand_voice).toBe('')
     expect(parsed.lensData.content_goals).toBe('')
+  })
+
+  it('extracts Additional Context & Guardrails when present (new format)', () => {
+    const md = FULL_MD.replace(
+      '## Voice Fidelity Sample',
+      '## Additional Context & Guardrails\n\n- Vocabulary: GA4, attribution\n- Avoid: hype words like "revolutionary"\n\n## Voice Fidelity Sample'
+    )
+    const parsed = parseMasterMarkdown(md)
+    expect(parsed.additionalContext).toContain('Vocabulary: GA4')
+    expect(parsed.additionalContext).toContain('Avoid: hype words')
+  })
+
+  it('returns null for additionalContext when section is absent (legacy format)', () => {
+    const parsed = parseMasterMarkdown(FULL_MD)
+    expect(parsed.additionalContext).toBeNull()
+  })
+})
+
+describe('getSectionSlice', () => {
+  it('returns content after the H2 header line, up to next ## boundary', () => {
+    expect(getSectionSlice('## A\nfoo\n## B\nbar', 'A')).toBe('foo\n')
+  })
+
+  it('returns content to end of document when no next H2', () => {
+    expect(getSectionSlice('## A\nfoo\nbar', 'A')).toBe('foo\nbar')
+  })
+
+  it('returns null for a section name not present', () => {
+    expect(getSectionSlice('## A\nfoo', 'B')).toBeNull()
+  })
+
+  it('handles section names with regex-special chars (Tone & Style)', () => {
+    const md = '## Tone & Style\nFormal but warm.\n## Topics Covered\nNews.'
+    expect(getSectionSlice(md, 'Tone & Style')).toBe('Formal but warm.\n')
+  })
+
+  it('CARD_SUMMARY_SECTION returns everything before the first H2', () => {
+    const md = '# Title\n\n> **Card Summary**\n> - Tone: warm\n\n## A\nfoo'
+    const slice = getSectionSlice(md, CARD_SUMMARY_SECTION)
+    expect(slice).toContain('Card Summary')
+    expect(slice).not.toContain('## A')
+  })
+})
+
+describe('replaceSectionSlice', () => {
+  it('replaces a section body without altering other sections', () => {
+    const md = '## A\nfoo\n## B\nbar\n## C\nbaz'
+    const result = replaceSectionSlice(md, 'B', 'NEW\n')
+    expect(result).toBe('## A\nfoo\n## B\nNEW\n## C\nbaz')
+  })
+
+  it('round-trips byte-for-byte when newSlice equals existing slice', () => {
+    const md = '## A\nfoo bar\n## B\nbaz\n'
+    const slice = getSectionSlice(md, 'A')!
+    expect(replaceSectionSlice(md, 'A', slice)).toBe(md)
+  })
+
+  it('throws SliceContainsH2Error when newSlice contains a ## line', () => {
+    const md = '## A\nfoo\n## B\nbar'
+    expect(() => replaceSectionSlice(md, 'A', '## Injected\n')).toThrow(
+      SliceContainsH2Error
+    )
+  })
+
+  it('throws SliceContainsH2Error when newSlice contains ## later in the string', () => {
+    const md = '## A\nfoo\n## B\nbar'
+    expect(() =>
+      replaceSectionSlice(md, 'A', 'some prose\n## Sneaky\nmore\n')
+    ).toThrow(SliceContainsH2Error)
+  })
+
+  it('throws if section not found', () => {
+    expect(() => replaceSectionSlice('## A\nfoo', 'B', 'NEW')).toThrow()
+  })
+
+  it('CARD_SUMMARY_SECTION replaces the preamble before the first H2', () => {
+    const md = '# Title\n\n> **Card Summary**\n> - Tone: warm\n\n## A\nfoo'
+    const newPreamble = '# Title\n\n> **Card Summary**\n> - Tone: bold\n\n'
+    const result = replaceSectionSlice(md, CARD_SUMMARY_SECTION, newPreamble)
+    expect(result).toBe(newPreamble + '## A\nfoo')
+  })
+
+  it('CARD_SUMMARY_SECTION throws when newPreamble contains ## (would re-partition)', () => {
+    const md = '# Title\n\n> **Card Summary**\n\n## A\nfoo'
+    expect(() =>
+      replaceSectionSlice(md, CARD_SUMMARY_SECTION, '# Title\n\n## Injected\n')
+    ).toThrow(SliceContainsH2Error)
   })
 })

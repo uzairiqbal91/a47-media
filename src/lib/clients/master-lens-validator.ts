@@ -12,7 +12,13 @@
  *   - 6 H2 sections (Brand Voice & Personality, Target Audience, Topics Covered,
  *     Tone & Style, Editorial Perspective, Content Goals)
  *   - A `## Voice Fidelity Sample` H2
- *   - A `## Metadata` H2 followed by a markdown table
+ *
+ * The validator is BACKWARD-COMPATIBLE across the May 2026 format change:
+ *   - `## Metadata` is no longer required (legacy lenses still have it; new
+ *     prompt no longer emits it). Validator accepts both shapes.
+ *   - `## Additional Context & Guardrails` is OPTIONAL — the new prompt emits
+ *     it, legacy lenses lack it, both pass. A follow-up will tighten this once
+ *     all definitive rows have regenerated under the new prompt.
  *
  * The validator returns the specific list of missing components on failure so
  * the API can surface a useful error to the AM instead of silently persisting
@@ -61,18 +67,18 @@ export function validateMasterLensStructure(markdown: string): ValidationResult 
     }
   }
 
-  // Voice Fidelity Sample H2 — exact match (not a subsection).
+  // Voice Fidelity Sample H2 — exact match (not a subsection). Still required.
   if (!/^##\s+Voice Fidelity Sample\s*$/m.test(markdown)) {
     missing.push('## Voice Fidelity Sample')
   }
 
-  // Metadata H2 followed by a markdown table. The sysprompt emits
-  // `## Metadata\n\n| Field | Value |`, so we look for the H2 then any line
-  // containing `|`. We don't require a specific row count — defensive parser
-  // handles extraction; the validator just checks the table exists.
-  if (!/^##\s+Metadata\s*$([\s\S]*?)\|/m.test(markdown)) {
-    missing.push('## Metadata with table')
-  }
+  // NOTE: `## Metadata` is no longer required (May 2026 format change). Legacy
+  // lenses still have it; new prompt no longer emits it. Both pass.
+  //
+  // NOTE: `## Additional Context & Guardrails` is OPTIONAL — the new prompt
+  // emits it for backward-compatibility with legacy lenses generated under the
+  // old prompt. A follow-up will require it once all definitive rows have
+  // regenerated under the new prompt (see plan Deferred section).
 
   return missing.length === 0 ? { valid: true } : { valid: false, missing }
 }

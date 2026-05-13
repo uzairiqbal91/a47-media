@@ -24,10 +24,32 @@ vi.mock('sonner', () => ({
   toast: toastSpy,
 }))
 
-// Skip the markdown body — the renderer is tested elsewhere.
-vi.mock('@/components/handbook/GuideRenderer', () => ({
-  GuideRenderer: ({ markdown }: { markdown: string }) => (
-    <div data-testid="guide-renderer">{markdown}</div>
+// Stub the cards display — its own test file covers the editor surface. We
+// only need a hook the parent uses (onEditingChange) to test Continue gating.
+vi.mock('@/components/clients/SampleLensCards', () => ({
+  SampleLensCards: ({
+    initialMd,
+    onEditingChange,
+  }: {
+    initialMd: string
+    onEditingChange?: (b: boolean) => void
+  }) => (
+    <div data-testid="sample-lens-cards" data-md={initialMd}>
+      <button
+        type="button"
+        data-testid="stub-start-edit"
+        onClick={() => onEditingChange?.(true)}
+      >
+        start edit
+      </button>
+      <button
+        type="button"
+        data-testid="stub-end-edit"
+        onClick={() => onEditingChange?.(false)}
+      >
+        end edit
+      </button>
+    </div>
   ),
 }))
 
@@ -142,7 +164,8 @@ describe('<SampleStep>', () => {
     const body = JSON.parse(fetchMock.mock.calls[0][1].body)
     expect(body.samples).toHaveLength(3)
     expect(onLensUpdated).toHaveBeenCalled()
-    expect(screen.getByTestId('guide-renderer')).toHaveTextContent(
+    expect(screen.getByTestId('sample-lens-cards')).toHaveAttribute(
+      'data-md',
       '# Sample body'
     )
   })
@@ -197,5 +220,112 @@ describe('<SampleStep>', () => {
       screen.getByRole('button', { name: /re-generate sample lens/i })
     ).toBeInTheDocument()
     expect(screen.getByText(/^Sample Lens — v2$/)).toBeInTheDocument()
+  })
+
+  it('hides the Continue button when no lens has been generated yet (AE1, R3)', () => {
+    render(
+      <SampleStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        currentLens={null}
+        initialSampleInputs={[]}
+        onLensUpdated={vi.fn()}
+        onContinueToInterview={vi.fn()}
+      />
+    )
+    expect(
+      screen.queryByRole('button', { name: /continue to interview/i })
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows the Continue button when a lens exists and not mid-edit (R5)', () => {
+    render(
+      <SampleStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        currentLens={{
+          lensId: 'lens-1',
+          versionId: 'ver-1',
+          versionNumber: 2,
+          jsonPayload: { sample_lens_md: '# Existing body' },
+        }}
+        initialSampleInputs={[]}
+        onLensUpdated={vi.fn()}
+        onContinueToInterview={vi.fn()}
+      />
+    )
+    const btn = screen.getByRole('button', { name: /continue to interview/i })
+    expect(btn).toBeInTheDocument()
+    expect(btn).toBeEnabled()
+  })
+
+  it('disables Continue while a section card reports onEditingChange(true) (AE2)', () => {
+    render(
+      <SampleStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        currentLens={{
+          lensId: 'lens-1',
+          versionId: 'ver-1',
+          versionNumber: 2,
+          jsonPayload: { sample_lens_md: '# Existing body' },
+        }}
+        initialSampleInputs={[]}
+        onLensUpdated={vi.fn()}
+        onContinueToInterview={vi.fn()}
+      />
+    )
+    fireEvent.click(screen.getByTestId('stub-start-edit'))
+    expect(
+      screen.getByRole('button', { name: /continue to interview/i })
+    ).toBeDisabled()
+    // Ending edit re-enables Continue.
+    fireEvent.click(screen.getByTestId('stub-end-edit'))
+    expect(
+      screen.getByRole('button', { name: /continue to interview/i })
+    ).toBeEnabled()
+  })
+
+  it('clicking Continue invokes onContinueToInterview (R5, AE2)', () => {
+    const onContinue = vi.fn()
+    render(
+      <SampleStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        currentLens={{
+          lensId: 'lens-1',
+          versionId: 'ver-1',
+          versionNumber: 2,
+          jsonPayload: { sample_lens_md: '# Existing body' },
+        }}
+        initialSampleInputs={[]}
+        onLensUpdated={vi.fn()}
+        onContinueToInterview={onContinue}
+      />
+    )
+    fireEvent.click(
+      screen.getByRole('button', { name: /continue to interview/i })
+    )
+    expect(onContinue).toHaveBeenCalledTimes(1)
+  })
+
+  it('disables Continue when no onContinueToInterview prop is provided', () => {
+    render(
+      <SampleStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        currentLens={{
+          lensId: 'lens-1',
+          versionId: 'ver-1',
+          versionNumber: 2,
+          jsonPayload: { sample_lens_md: '# Existing body' },
+        }}
+        initialSampleInputs={[]}
+        onLensUpdated={vi.fn()}
+      />
+    )
+    expect(
+      screen.getByRole('button', { name: /continue to interview/i })
+    ).toBeDisabled()
   })
 })

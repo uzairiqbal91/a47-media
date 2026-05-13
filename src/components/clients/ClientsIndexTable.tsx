@@ -2,8 +2,18 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { toast } from 'sonner'
 import { formatDistanceToNowStrict } from 'date-fns'
-import { UsersRound, AlertTriangle, Clock, Plus } from 'lucide-react'
+import {
+  UsersRound,
+  AlertTriangle,
+  Clock,
+  Plus,
+  Archive,
+  Download,
+  Loader2,
+} from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -44,7 +54,14 @@ export function ClientsIndexTable({ clients }: ClientsIndexTableProps) {
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
+      <div className="flex items-center justify-end gap-3">
+        <Link
+          href="/dashboard/clients/archived"
+          className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors"
+        >
+          <Archive className="w-4 h-4" />
+          View archived
+        </Link>
         <Button
           onClick={() => setIsDialogOpen(true)}
           className="gap-2"
@@ -90,6 +107,12 @@ export function ClientsIndexTable({ clients }: ClientsIndexTableProps) {
                 >
                   Last edited
                 </th>
+                <th
+                  scope="col"
+                  className="px-6 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground text-right"
+                >
+                  Actions
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -113,7 +136,36 @@ export function ClientsIndexTable({ clients }: ClientsIndexTableProps) {
 // ────────────────────────────────────────────────────────────
 
 function ClientRow({ client }: { client: ClientListItem }) {
+  const router = useRouter()
   const href = `/dashboard/clients/${client.id}`
+  const [isArchiving, setIsArchiving] = useState(false)
+
+  async function handleArchive() {
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        `Archive ${client.name}? They will be hidden from this list and their workspace will become inaccessible. You can restore them from the Archived clients page.`
+      )
+    ) {
+      return
+    }
+    setIsArchiving(true)
+    try {
+      const res = await fetch(`/api/clients/${client.id}/archive`, {
+        method: 'POST',
+      })
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string }
+        throw new Error(body?.error ?? `Archive failed (${res.status})`)
+      }
+      toast.success(`${client.name} archived.`)
+      router.refresh()
+    } catch (err) {
+      const msg = (err as Error).message || 'Archive failed'
+      toast.error(msg)
+      setIsArchiving(false)
+    }
+  }
 
   return (
     <tr className="group hover:bg-muted/30 transition-colors">
@@ -140,6 +192,47 @@ function ClientRow({ client }: { client: ClientListItem }) {
           name={client.last_edited_by_name}
           editedAt={client.last_edited_at}
         />
+      </td>
+      <td className="px-6 py-4 whitespace-nowrap text-right">
+        <div className="inline-flex items-center gap-1">
+          {client.lens_status === 'definitive' && (
+            <Button
+              size="sm"
+              variant="ghost"
+              asChild
+              aria-label={`Download Definitive master lens for ${client.name}`}
+              className="gap-1.5 text-muted-foreground hover:text-primary"
+            >
+              <a
+                href={`/api/clients/${client.id}/master-lens.md`}
+                // `download` hints the browser to save rather than navigate.
+                // The server also sends Content-Disposition: attachment, so
+                // the download fires either way; the attribute also makes the
+                // suggested filename predictable when the server header is
+                // stripped by some browsers (rare, but defensive).
+                download
+              >
+                <Download className="h-3.5 w-3.5" />
+                Download
+              </a>
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={handleArchive}
+            disabled={isArchiving}
+            aria-label={`Archive ${client.name}`}
+            className="gap-1.5 text-muted-foreground hover:text-destructive"
+          >
+            {isArchiving ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Archive className="h-3.5 w-3.5" />
+            )}
+            Archive
+          </Button>
+        </div>
       </td>
     </tr>
   )

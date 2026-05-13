@@ -1,5 +1,8 @@
 'use client'
 
+import { ArrowLeft } from 'lucide-react'
+import Link from 'next/link'
+
 import { ClientMetadataHeader } from './ClientMetadataHeader'
 import { IntakeBanner } from './IntakeBanner'
 import { PipelineStepper } from './PipelineStepper'
@@ -49,6 +52,13 @@ export interface ClientDetailLayoutProps {
 export function ClientDetailLayout(props: ClientDetailLayoutProps) {
   return (
     <div className="max-w-6xl mx-auto space-y-6">
+      <Link
+        href="/dashboard/clients"
+        className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors"
+      >
+        <ArrowLeft className="h-4 w-4" />
+        All clients
+      </Link>
       <IntakeBanner workspace={props.workspace} />
       <ClientMetadataHeader
         workspace={props.workspace}

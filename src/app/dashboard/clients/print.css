@@ -59,8 +59,11 @@
   }
 
   /* Keep headings with the paragraph that follows, and avoid splitting
-   * blockquotes / tables — the typical Master Lens has a Fidelity Sample
-   * blockquote and a Metadata table both worth keeping intact. */
+   * blockquotes / tables — the typical Master Lens now has a Card Summary
+   * blockquote up top, a Voice Fidelity Sample blockquote at the bottom, and
+   * an Additional Context & Guardrails section in the appendix. The Metadata
+   * table is no longer emitted (May 2026) but `table` rule kept defensively
+   * in case legacy lenses still render one. */
   h1,
   h2,
   h3 {
@@ -69,6 +72,14 @@
 
   table,
   blockquote {
+    page-break-inside: avoid;
+  }
+
+  /* Avoid orphaning a section header above its content on the next page —
+   * applies to every H2 section in the master lens output. */
+  .printable-content > h2,
+  .printable-content > article > h2 {
+    page-break-after: avoid;
     page-break-inside: avoid;
   }
 

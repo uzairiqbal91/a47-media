@@ -120,6 +120,10 @@ export async function saveMasterLens(
         ? parsed.signatureQuotes
         : (priorPayload.signature_quotes as Record<string, string> | undefined) ?? {},
     fidelity_sample: parsed.fidelitySample || priorPayload.fidelity_sample || '',
+    additional_context:
+      parsed.additionalContext ??
+      (priorPayload.additional_context as string | null | undefined) ??
+      null,
     metadata_table:
       Object.keys(parsed.metadataTable).length > 0
         ? parsed.metadataTable

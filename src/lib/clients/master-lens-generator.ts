@@ -141,6 +141,7 @@ export async function generateMasterLensForClient(
     master_lens_md: aiOutput,
     signature_quotes: parsed.signatureQuotes,
     fidelity_sample: parsed.fidelitySample,
+    additional_context: parsed.additionalContext,
     metadata_table: parsed.metadataTable,
     client_metadata: {
       publication_name: params.clientMetadata.publication_name,

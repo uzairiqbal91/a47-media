@@ -6,12 +6,12 @@ import { PrintableLensView } from '@/components/clients/PrintableLensView'
 /**
  * `/dashboard/clients/[workspaceId]/master-lens/print` (U12).
  *
- * Per-version printable view of the Master Lens. AE6 cares specifically
- * about this route — the Master Lens has Card Summary + 6 sections +
- * Fidelity Sample blockquote + Metadata table, all of which must be
- * recoverable in the download. `<GuideRenderer>` + `remark-gfm` handle
- * tables and blockquotes correctly, and `print.css` keeps them from
- * breaking across pages.
+ * Per-version printable view of the Master Lens. As of May 2026 the lens
+ * format is: Card Summary blockquote → 6 core sections → Additional Context
+ * & Guardrails (appendix) → Voice Fidelity Sample (appendix). The Metadata
+ * table is no longer emitted. `<GuideRenderer>` + `remark-gfm` handle
+ * tables, blockquotes, and lists correctly, and `print.css` keeps section
+ * headers from orphaning at the bottom of a page.
  */
 type Params = { params: Promise<{ workspaceId: string }> }
 type Search = {

@@ -10,6 +10,7 @@ import {
   Sparkles,
   Download,
   AlertCircle,
+  ArrowRight,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -19,7 +20,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { GuideRenderer } from '@/components/handbook/GuideRenderer'
+import { SampleLensCards } from './SampleLensCards'
 import { LensVersionHistoryList } from './LensVersionHistoryList'
 import type { LensVersionLite } from './ClientDetailLayout'
 
@@ -44,6 +45,12 @@ export interface SampleStepProps {
   currentLens: LensVersionLite | null
   initialSampleInputs: string[]
   onLensUpdated: () => void
+  /**
+   * Called when the AM clicks "Continue to Interview" after the Sample Lens is
+   * generated and not mid-edit. Parent (PipelineStepper, U5) handles advancing
+   * the accordion to Step 2.
+   */
+  onContinueToInterview?: () => void
 }
 
 export function SampleStep({
@@ -52,6 +59,7 @@ export function SampleStep({
   currentLens,
   initialSampleInputs,
   onLensUpdated,
+  onContinueToInterview,
 }: SampleStepProps) {
   // Seed from the persisted draft (DB column client_workspaces.sample_inputs).
   // Pad up to MIN_SAMPLES so the AM always sees at least 3 textareas.
@@ -88,6 +96,10 @@ export function SampleStep({
   const [displayedLens, setDisplayedLens] = useState<LensVersionLite | null>(
     currentLens
   )
+
+  // Tracks whether a section card is currently in edit mode. Used to gate the
+  // Continue button so the AM can't skip to Step 2 while a save is pending.
+  const [isEditingSection, setIsEditingSection] = useState(false)
 
   const validCount = useMemo(
     () => samples.filter(s => s.trim().length >= MIN_SAMPLE_CHARS).length,
@@ -317,10 +329,11 @@ export function SampleStep({
         )}
       </div>
 
-      {/* Preview — stays visible during regen, replaces atomically on success */}
+      {/* Preview — stays visible during regen, replaces atomically on success.
+          Each section card is independently editable via SampleLensCards. */}
       {displayedLens && lensMarkdown && (
-        <div className="rounded-xl border border-border bg-card p-6">
-          <div className="flex items-center justify-between mb-4">
+        <div className="rounded-xl border border-border bg-card p-6 space-y-4">
+          <div className="flex items-center justify-between">
             <h4 className="text-sm font-display font-semibold text-foreground">
               Sample Lens — v{displayedLens.versionNumber}
             </h4>
@@ -331,7 +344,54 @@ export function SampleStep({
               </span>
             )}
           </div>
-          <GuideRenderer markdown={lensMarkdown} />
+
+          <SampleLensCards
+            workspaceId={workspaceId}
+            lensId={displayedLens.lensId}
+            initialMd={lensMarkdown}
+            onEditingChange={setIsEditingSection}
+            onSaved={({ versionNumber, sampleLensMd }) => {
+              setDisplayedLens(prev =>
+                prev
+                  ? {
+                      ...prev,
+                      versionNumber,
+                      jsonPayload: {
+                        ...(prev.jsonPayload ?? {}),
+                        sample_lens_md: sampleLensMd,
+                      },
+                    }
+                  : prev
+              )
+              onLensUpdated()
+            }}
+          />
+
+          {/* Continue to Interview — only enabled when no section is mid-edit.
+              Per R5/AE2, clicking advances PipelineStepper to Step 2. */}
+          <div className="flex items-center justify-end pt-2 border-t border-border">
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={0}>
+                    <Button
+                      onClick={onContinueToInterview}
+                      disabled={isEditingSection || !onContinueToInterview}
+                      className="gap-1.5"
+                    >
+                      Continue to Interview
+                      <ArrowRight className="w-4 h-4" />
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                {isEditingSection && (
+                  <TooltipContent>
+                    Save or cancel your section edit first
+                  </TooltipContent>
+                )}
+              </Tooltip>
+            </TooltipProvider>
+          </div>
         </div>
       )}
 

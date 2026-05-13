@@ -72,7 +72,7 @@ describe('<InterviewStep>', () => {
         qaLens={null}
         interview={null}
         onInterviewUpdated={vi.fn()}
-        onQaLensGenerated={vi.fn()}
+        onGenerateHouseLens={vi.fn()}
       />
     )
     const btn = screen.getByRole('button', { name: /generate questions/i })
@@ -88,7 +88,7 @@ describe('<InterviewStep>', () => {
         qaLens={null}
         interview={null}
         onInterviewUpdated={vi.fn()}
-        onQaLensGenerated={vi.fn()}
+        onGenerateHouseLens={vi.fn()}
       />
     )
     const btn = screen.getByRole('button', { name: /generate questions/i })
@@ -104,7 +104,7 @@ describe('<InterviewStep>', () => {
         qaLens={null}
         interview={makeInterview()}
         onInterviewUpdated={vi.fn()}
-        onQaLensGenerated={vi.fn()}
+        onGenerateHouseLens={vi.fn()}
       />
     )
     const transcriptArea = screen.getByPlaceholderText(/paste the interview/i)
@@ -122,7 +122,7 @@ describe('<InterviewStep>', () => {
         qaLens={null}
         interview={makeInterview()}
         onInterviewUpdated={vi.fn()}
-        onQaLensGenerated={vi.fn()}
+        onGenerateHouseLens={vi.fn()}
       />
     )
     const transcriptArea = screen.getByPlaceholderText(/paste the interview/i)
@@ -134,7 +134,7 @@ describe('<InterviewStep>', () => {
     ).toBeDisabled()
   })
 
-  it('disables Generate House Lens by Q&A until all six section fields have content', () => {
+  it('hides the capture form (and Generate House Lens button) until Extract has run or answers are saved', () => {
     render(
       <InterviewStep
         workspaceId="w1"
@@ -143,16 +143,18 @@ describe('<InterviewStep>', () => {
         qaLens={null}
         interview={makeInterview()}
         onInterviewUpdated={vi.fn()}
-        onQaLensGenerated={vi.fn()}
+        onGenerateHouseLens={vi.fn()}
       />
     )
-    const btn = screen.getByRole('button', {
-      name: /generate house lens by q&a/i,
-    })
-    expect(btn).toBeDisabled()
+    // No captured_answers and no field_origin_flags → capture form hidden.
+    expect(
+      screen.queryByRole('button', { name: /^generate house lens$/i })
+    ).not.toBeInTheDocument()
+    // Section headers for the six answers should not render either.
+    expect(screen.queryByLabelText(/brand voice & personality/i)).not.toBeInTheDocument()
   })
 
-  it('enables Generate House Lens by Q&A once all six fields are filled', () => {
+  it('shows the capture form when prior captured_answers exist', () => {
     render(
       <InterviewStep
         workspaceId="w1"
@@ -170,13 +172,127 @@ describe('<InterviewStep>', () => {
           },
         })}
         onInterviewUpdated={vi.fn()}
-        onQaLensGenerated={vi.fn()}
+        onGenerateHouseLens={vi.fn()}
       />
     )
-    const btn = screen.getByRole('button', {
-      name: /generate house lens by q&a/i,
+    // Capture form is visible — Brand Voice textarea has id="answer-brand_voice".
+    expect(document.querySelector('#answer-brand_voice')).toBeInTheDocument()
+  })
+
+  it('renames the action button to "Generate House Lens" (no "by Q&A")', () => {
+    render(
+      <InterviewStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        sampleLens={makeLens()}
+        qaLens={null}
+        interview={makeInterview({
+          captured_answers: {
+            brand_voice: 'a',
+            target_audience: 'a',
+            topics_covered: 'a',
+            tone_style: 'a',
+            editorial_perspective: 'a',
+            content_goals: 'a',
+          },
+        })}
+        onInterviewUpdated={vi.fn()}
+        onGenerateHouseLens={vi.fn()}
+      />
+    )
+    // Old name should be gone.
+    expect(
+      screen.queryByRole('button', { name: /generate house lens by q&a/i })
+    ).not.toBeInTheDocument()
+    // New name should be present and enabled (all six filled).
+    expect(
+      screen.getByRole('button', { name: /^generate house lens$/i })
+    ).toBeEnabled()
+  })
+
+  it('disables per-section Save Answer when textarea matches saved snapshot', () => {
+    render(
+      <InterviewStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        sampleLens={makeLens()}
+        qaLens={null}
+        interview={makeInterview({
+          captured_answers: {
+            brand_voice: 'a',
+            target_audience: 'a',
+            topics_covered: 'a',
+            tone_style: 'a',
+            editorial_perspective: 'a',
+            content_goals: 'a',
+          },
+        })}
+        onInterviewUpdated={vi.fn()}
+        onGenerateHouseLens={vi.fn()}
+      />
+    )
+    // All six Save Answer buttons should be disabled — values match snapshots.
+    const saveButtons = screen.getAllByRole('button', { name: /^save .*/i })
+    expect(saveButtons.length).toBeGreaterThanOrEqual(6)
+    for (const btn of saveButtons) {
+      expect(btn).toBeDisabled()
+    }
+  })
+
+  it('enables per-section Save Answer when a textarea diverges from its saved snapshot', () => {
+    render(
+      <InterviewStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        sampleLens={makeLens()}
+        qaLens={null}
+        interview={makeInterview({
+          captured_answers: {
+            brand_voice: 'original',
+            target_audience: 'a',
+            topics_covered: 'a',
+            tone_style: 'a',
+            editorial_perspective: 'a',
+            content_goals: 'a',
+          },
+        })}
+        onInterviewUpdated={vi.fn()}
+        onGenerateHouseLens={vi.fn()}
+      />
+    )
+    const brandVoiceTextarea = document.querySelector(
+      '#answer-brand_voice'
+    ) as HTMLTextAreaElement
+    expect(brandVoiceTextarea).not.toBeNull()
+    fireEvent.change(brandVoiceTextarea, { target: { value: 'edited value' } })
+
+    const brandVoiceSaveBtn = screen.getByRole('button', {
+      name: /save brand voice & personality/i,
     })
-    expect(btn).toBeEnabled()
+    expect(brandVoiceSaveBtn).toBeEnabled()
+
+    // Reverting to the original value (paste-back) disables Save Answer again.
+    fireEvent.change(brandVoiceTextarea, { target: { value: 'original' } })
+    expect(brandVoiceSaveBtn).toBeDisabled()
+  })
+
+  it('does not render the Manual tab (transcript-only as of May 2026)', () => {
+    render(
+      <InterviewStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        sampleLens={makeLens()}
+        qaLens={null}
+        interview={makeInterview()}
+        onInterviewUpdated={vi.fn()}
+        onGenerateHouseLens={vi.fn()}
+      />
+    )
+    // Manual tab no longer rendered. Transcript textarea is now the only path.
+    expect(screen.queryByRole('tab', { name: /manual/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /transcript/i })).not.toBeInTheDocument()
+    // Transcript textarea is still there as the primary capture surface.
+    expect(screen.getByPlaceholderText(/paste the interview/i)).toBeInTheDocument()
   })
 
   it('hides the re-extract button when no transcript is stored', () => {
@@ -188,7 +304,7 @@ describe('<InterviewStep>', () => {
         qaLens={null}
         interview={makeInterview({ transcript: null })}
         onInterviewUpdated={vi.fn()}
-        onQaLensGenerated={vi.fn()}
+        onGenerateHouseLens={vi.fn()}
       />
     )
     expect(
@@ -205,7 +321,7 @@ describe('<InterviewStep>', () => {
         qaLens={null}
         interview={makeInterview({ transcript: 'previously pasted text' })}
         onInterviewUpdated={vi.fn()}
-        onQaLensGenerated={vi.fn()}
+        onGenerateHouseLens={vi.fn()}
       />
     )
     expect(

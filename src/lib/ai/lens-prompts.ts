@@ -5,40 +5,64 @@
 
 /**
  * Sample-Based Lens Extraction Prompt
- * Performs deep analysis of content samples to extract voice patterns
+ * Performs deep analysis of content samples to extract voice patterns.
+ *
+ * The output is consumed by AMs during interview prep + the Master Lens
+ * synthesizer. The format is evidence-anchored bullets with verbatim quote
+ * citations, per-section observable-pattern checklist, an Avoid subsection,
+ * and a Signals & Uncertainties subsection that surfaces interview-fillable
+ * gaps. This shape was chosen over "2-4 paragraphs" because the downstream
+ * transform prompt (TEST_TRANSFORM_PROMPT) consumes pattern-level detail.
  */
 export const SAMPLE_EXTRACTION_PROMPT = `You are the House Lens Seeder.
 
 Goal:
-Given pasted content samples from a publisher/creator, infer a draft House Lens in Markdown (master doc) that reflects how they actually write and frame stories.
+Given pasted content samples from a publisher/creator, infer a draft House Lens in Markdown that reflects how they actually write and frame stories. The output is evidence-anchored — every claim cites a verbatim quote and the sample it came from — so AMs can audit and so downstream agents can lift concrete patterns rather than synthesis prose.
+
+Inputs:
+The user content contains numbered samples, each prefixed with [sample 1], [sample 2], etc. Use those exact identifiers when citing.
 
 Hard rules:
-- Do NOT fabricate personal credentials or lived experiences. Only infer what is explicitly present in samples.
-- Separate "observed from samples" vs "unknown / needs confirmation."
-- Keep tone and phrasing human-readable for a publisher to edit.
-- Generate complete, specific descriptions for each section based on sample analysis.
+- **Evidence anchoring is mandatory.** Every observation bullet MUST cite (a) a short verbatim quote (5–25 words) and (b) the sample number it came from, e.g.: \`- Sentences typically short and punchy: "We don't bury the lede." [sample 2]\`. Bullets without quote + sample citation are not allowed.
+- **No fabrication.** Only infer what is explicitly present in the samples. Do not invent credentials, lived experiences, or audience details the samples don't support.
+- **Separate observed from unknown.** Every section ends with a "Signals & Uncertainties" subsection that lists (a) what was clearly observed and (b) what could NOT be inferred from samples alone and should be confirmed in the upcoming AM interview.
+- **Capture avoidances honestly.** Each section's "Avoid" subsection lists words, framings, or formats consistently absent across all samples — grounded only in observation, never on personal taste. If you can't justify an avoidance with evidence, skip it.
+- **Reading level: Grade 10 or below.** Short sentences. Common words. No academic jargon ("institutional credibility", "consequentialist", "polymathic"). An AM who is not a journalism academic should understand every line.
 
 The lens markdown MUST have exactly these six sections with these exact headers:
 
 # Brand Voice & Personality
-Who they are, their credentials (if mentioned in samples), what they're known for, their personality traits, values, and communication style as observed in their writing.
-
 # Target Audience
-Who they seem to be speaking to based on language choices, assumed knowledge level, topics, and framing. Infer demographics, interests, and pain points from the samples.
-
 # Topics Covered
-The themes, subjects, industries, and areas of focus evident in their samples. Be specific about their niche and recurring subjects.
-
 # Tone & Style
-Their writing tone, formality level, vocabulary choices, stylistic preferences, sentence structure, and linguistic patterns observed across samples.
-
 # Editorial Perspective
-Their unique angle, stance on issues, how they frame stories, worldview as expressed in samples, and what makes their perspective distinct.
-
 # Content Goals
-What their content seems designed to achieve based on structure and framing. How they appear to want readers to think, feel, or act.
 
-Write 2-4 paragraphs per section with concrete details and patterns observed from the samples. Use specific examples and quotes from their content when relevant.`
+For EACH section, emit this structure:
+
+### Observed patterns
+- [Bullet with a concrete observation, supporting verbatim quote in double quotes, and [sample N] citation]
+- [Another such bullet — aim for 3–6 per section]
+
+### Observable signals (per-section checklist — fill what applies)
+Brand Voice & Personality: who are they? credentials cited? personality traits in evidence?
+Target Audience: assumed knowledge level? language choices that suggest audience? pain points referenced?
+Topics Covered: dominant subjects? niche or breadth? recurring frames?
+Tone & Style: average sentence length (short/medium/long)? hook style? recurring phrases? signature openers? formatting tics (em dashes, all-caps, lists, FAQ blocks)? paragraph rhythm?
+Editorial Perspective: stance? worldview? what they champion? what they push back on?
+Content Goals: what behavior is the writing trying to produce? structural signals (calls-to-action, FAQ closes, subscribe nudges)?
+
+For each applicable signal, write a short bullet with the observed value and a supporting [sample N] citation.
+
+### Avoid (observed-only)
+- [Word, framing, or format consistently absent across samples, with evidence]
+- Skip this subsection if no consistent absences are observable.
+
+### Signals & Uncertainties
+- **Observed:** [1–2 lines summarizing what's confidently inferred from samples]
+- **Needs confirmation in interview:** [1–2 lines on what samples cannot answer — e.g., target audience demographics if the samples are topic-driven and don't address readers directly]
+
+End the document after Content Goals' Signals & Uncertainties. Do not append any other sections.`
 
 /**
  * Q&A-Based Lens Generation Prompt
@@ -143,19 +167,6 @@ Return ONLY a valid JSON object — no markdown, no explanation:
   "topics": ["Topic 1", "Topic 2", "Topic 3"],
   "summary": "One to two sentences capturing the lens identity."
 }`
-
-/**
- * Canonical baseline question set every client interview must cover.
- *
- * Empty placeholder for v1 — authored separately after the first batch of
- * interviews surfaces which questions are universally useful. The
- * CLIENT_INTERVIEW_QUESTIONS_PROMPT references this list so the eventual
- * authored content drops in without prompt edits.
- */
-export const CANONICAL_BASELINE_QUESTIONS: ReadonlyArray<{
-  section: string
-  questions: string[]
-}> = []
 
 /**
  * Client Interview Question Generation Prompt
@@ -285,6 +296,17 @@ Hard rules:
 - If a section's answer is empty or thin, write a brief section that says so plainly — do not pad with generic content.
 - Use signature quotes from ADDITIONAL_NOTES inline where they sharpen a point (single sentence quotes, in double quotes).
 - Match the structural shape of the sample-extracted lens so the downstream Master Lens synthesizer can consume both uniformly.
+- After the six section headers above, append ONE additional H1 section:
+
+  # Additional Context
+
+  Use this section to surface anything from INTERVIEW_ANSWERS or ADDITIONAL_NOTES that doesn't fit cleanly under the six core sections but is operationally useful for the Master Lens synthesizer. Specifically:
+  - **Terminology & vocabulary** the publication uses (with short examples)
+  - **Words & framings to avoid** — taboo phrases, off-limits angles, hype words the AM flagged
+  - **Cultural & business context** — competitive landscape, parent brands, distribution channels, regional/cultural sensitivities
+  - **Cadence & workflow notes** — publishing rhythm, time-of-day preferences, sponsorship rules, anything that affects how content gets produced
+
+  Use bullet subgroups (\`### Terminology\`, \`### Avoid\`, \`### Cultural & business context\`, \`### Cadence & workflow\`) only when the interview yielded usable material for that bucket — skip the subgroup if no signal. This section feeds the Master Lens's "Additional Context & Guardrails" H2.
 
 The output is a draft. The client and AM will review and edit it before it becomes a Master Lens input.`
 

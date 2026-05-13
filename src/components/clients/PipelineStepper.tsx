@@ -1,13 +1,12 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
+import { toast } from 'sonner'
 import { WizardAccordion, type WizardStep } from '@/components/ui/wizard-accordion'
 import { SampleStep } from './SampleStep'
 import { InterviewStep } from './InterviewStep'
-import { QaLensStep } from './QaLensStep'
 import { MasterLensStep } from './MasterLensStep'
-import { EditorialGuidelineStep } from './EditorialGuidelineStep'
 import type {
   ClientInterview,
   EditorialGuidelineVersion,
@@ -15,13 +14,23 @@ import type {
 import type { LensVersionLite } from './ClientDetailLayout'
 
 /**
- * Four-step House Lens pipeline stepper (U9 scaffolding).
+ * Three-step House Lens pipeline stepper (U5 streamline).
  *
- * Wraps the general-purpose `WizardAccordion` primitive with pipeline
- * gating rules: downstream steps stay disabled until upstream input exists.
- * All four slots are now wired to real components (U10 + U11). `StepPlaceholder`
- * is retained in the directory for potential future stepper additions but is
- * no longer referenced here.
+ * Steps surfaced to the AM:
+ *   1. Sample Lens
+ *   2. Interview
+ *   3. Master Lens
+ *
+ * The Q&A Lens (formerly step 3) and Editorial Guideline (formerly step 5)
+ * steps are intentionally hidden but their components, API routes, and DB
+ * paths remain functional (R29 — reactivation guarantee). To restore them,
+ * append their entries back to `PIPELINE_STEPS` below and re-add the
+ * `renderContent` branches; no other code changes required.
+ *
+ * When the AM clicks "Generate House Lens" in Step 2, this stepper runs the
+ * chained backend flow (qa-lens-generate → master-lens-generate) on its own
+ * and optimistically advances the user to Step 3 so they see progress feedback
+ * in the Master Lens panel rather than waiting on a frozen button.
  */
 
 export const PIPELINE_STEPS: WizardStep[] = [
@@ -36,21 +45,17 @@ export const PIPELINE_STEPS: WizardStep[] = [
     description: 'Generate questions, capture answers',
   },
   {
-    id: 'qa',
-    title: 'Q&A Lens',
-    description: 'Synthesize from interview answers',
-  },
-  {
     id: 'master',
     title: 'Master Lens',
-    description: 'Sample + Q&A → Definitive lens',
-  },
-  {
-    id: 'editorial_guideline',
-    title: 'Editorial Guideline',
-    description: 'Per-client guideline for the downstream newsroom',
+    description: 'Sample + interview → Definitive lens',
   },
 ]
+
+export type HouseLensGenerationState =
+  | 'idle'
+  | 'qa_running'
+  | 'master_running'
+  | 'failed'
 
 export interface PipelineStepperProps {
   workspaceId: string
@@ -61,7 +66,12 @@ export interface PipelineStepperProps {
   masterLens: LensVersionLite | null
   interview: ClientInterview | null
   initialSampleInputs: string[]
-  // ─── Editorial Guideline (Step 5) ───
+  // R29 reactivation reservations — these props feed `EditorialGuidelineStep`
+  // (currently hidden) when its entry is re-added to `PIPELINE_STEPS`. They
+  // look unused under the streamlined 3-step flow but are NOT dead code:
+  // removing them silently breaks the plan's reactivation guarantee. Do not
+  // delete without coordinating with the Editorial Guideline reactivation
+  // plan.
   currentGuidelineVersion: EditorialGuidelineVersion | null
   guidelineVersions: EditorialGuidelineVersion[]
   masterLensDefinitiveSet: boolean
@@ -72,12 +82,12 @@ export interface PipelineStepperProps {
 }
 
 /**
- * Compute the highest index of a step whose prerequisites are satisfied:
- *   - 0 (Sample)               — always reachable
- *   - 1 (Interview)            — reachable iff sample lens exists
- *   - 2 (Q&A)                  — reachable iff interview has any captured answers
- *   - 3 (Master)               — reachable iff Q&A lens exists
- *   - 4 (Editorial Guideline)  — reachable iff Master Lens is Definitive
+ * Compute the highest index reachable under the streamlined 3-step flow.
+ *   - 0 (Sample)     — always reachable
+ *   - 1 (Interview)  — reachable iff sample lens exists
+ *   - 2 (Master)     — reachable iff qa lens exists (the chained generation
+ *     also bumps this to 2 optimistically so the user lands on Step 3 while
+ *     the backend runs)
  *
  * Exported for the test suite.
  */
@@ -85,52 +95,142 @@ export function computeMaxStepReached(args: {
   sampleLens: LensVersionLite | null
   qaLens: LensVersionLite | null
   interview: ClientInterview | null
-  masterLensDefinitiveSet?: boolean
 }): number {
   if (!args.sampleLens) return 0
-  // Sample exists → Interview unlocked.
   let reached = 1
-  // Have any captured answers? Treat the row as in-progress regardless of
-  // which questions were answered; U10 will tighten this once it knows what
-  // "complete" looks like.
-  const answerKeys = args.interview?.captured_answers
-    ? Object.keys(args.interview.captured_answers)
-    : []
-  const hasCapturedAnswers = answerKeys.some(
-    k => k !== 'additional_notes' && args.interview!.captured_answers[k] !== undefined
-  )
-  if (hasCapturedAnswers) reached = 2
-  if (args.qaLens) reached = 3
-  // Editorial Guideline (Step 5) unlocks only when the Master Lens is
-  // Definitive. R1 — defense-in-depth in the API ensures the gate isn't
-  // bypassable; here we just hide the affordance.
-  if (args.masterLensDefinitiveSet === true && reached >= 3) reached = 4
+  if (args.qaLens) reached = 2
   return reached
 }
 
 export function PipelineStepper(props: PipelineStepperProps) {
   const router = useRouter()
-  const maxStepReached = computeMaxStepReached({
+  const maxStepReachedFromData = computeMaxStepReached({
     sampleLens: props.sampleLens,
     qaLens: props.qaLens,
     interview: props.interview,
-    masterLensDefinitiveSet: props.masterLensDefinitiveSet,
   })
 
-  // Start focused on the next actionable step. The user can navigate back
-  // freely; `WizardAccordion` clamps clicks to `index <= maxStepReached`.
-  const [currentStepIndex, setCurrentStepIndex] = useState(maxStepReached)
+  // The chained generation optimistically advances the user to the master
+  // step before qaLens is even persisted — so we OR the data-derived max
+  // with a state flag.
+  const [optimisticMasterReached, setOptimisticMasterReached] = useState(false)
+  const maxStepReached = Math.max(
+    maxStepReachedFromData,
+    optimisticMasterReached ? 2 : 0
+  )
 
-  // Each step component calls this on success to re-fetch Server-Component
-  // data (lens versions, interview row). Wrapped so steps don't need to
-  // import `useRouter` themselves.
+  const [currentStepIndex, setCurrentStepIndex] = useState(maxStepReached)
+  const [houseLensGenerationState, setHouseLensGenerationState] =
+    useState<HouseLensGenerationState>('idle')
+  const [houseLensError, setHouseLensError] = useState<string | null>(null)
+
+  // Track the in-flight AbortController for the chained generation so an
+  // unmount can cancel the fetch chain cleanly. Calling `abort()` resolves
+  // each fetch's promise with an `AbortError`, which we surface as a silent
+  // reset to `idle` (no toast — the user has navigated away).
+  const chainAbortRef = useRef<AbortController | null>(null)
+  useEffect(() => {
+    return () => {
+      chainAbortRef.current?.abort()
+    }
+  }, [])
+
   const refresh = () => {
     router.refresh()
   }
 
-  // Caller-visible map of stepId → index for `proceedToMaster` etc.
   const stepIndexById = (id: string) =>
     PIPELINE_STEPS.findIndex(s => s.id === id)
+
+  /**
+   * Chained generation orchestration (R18, AE6).
+   *
+   * Called by `<InterviewStep>` after it has persisted the latest answers.
+   * Runs qa-lens-generate, then master-lens-generate, advancing the user to
+   * Step 3 optimistically so they see in-progress UI rather than a frozen
+   * Generate button.
+   */
+  async function handleGenerateHouseLens() {
+    setHouseLensError(null)
+    setOptimisticMasterReached(true)
+    setCurrentStepIndex(stepIndexById('master'))
+
+    // Cancel any previous in-flight chain before starting a new one. The
+    // unmount cleanup (registered above) re-uses the same ref.
+    chainAbortRef.current?.abort()
+    const controller = new AbortController()
+    chainAbortRef.current = controller
+    const { signal } = controller
+
+    // ─── Phase 1: Q&A Lens generation ───
+    setHouseLensGenerationState('qa_running')
+    try {
+      const qaRes = await fetch(
+        `/api/clients/${props.workspaceId}/interview/generate-qa-lens`,
+        { method: 'POST', signal }
+      )
+      if (!qaRes.ok) {
+        const body = (await qaRes.json().catch(() => ({}))) as {
+          error?: string
+        }
+        throw new Error(
+          body?.error ?? `Q&A Lens generation failed (${qaRes.status})`
+        )
+      }
+    } catch (err) {
+      if (signal.aborted || (err as Error).name === 'AbortError') {
+        // Component unmounted (or a new chain pre-empted this one) — silently
+        // reset state and bail. No toast: the user has navigated away.
+        setHouseLensGenerationState('idle')
+        return
+      }
+      const msg = (err as Error).message || 'Q&A Lens generation failed'
+      setHouseLensError(msg)
+      setHouseLensGenerationState('failed')
+      toast.error(msg)
+      return
+    }
+
+    // Refresh Server-Component data so qaLens prop populates.
+    refresh()
+
+    // ─── Phase 2: Master Lens generation ───
+    setHouseLensGenerationState('master_running')
+    try {
+      const masterRes = await fetch(
+        `/api/clients/${props.workspaceId}/master-lens/generate`,
+        { method: 'POST', signal }
+      )
+      if (!masterRes.ok) {
+        const body = (await masterRes.json().catch(() => ({}))) as {
+          error?: string
+        }
+        throw new Error(
+          body?.error ?? `Master Lens generation failed (${masterRes.status})`
+        )
+      }
+    } catch (err) {
+      if (signal.aborted || (err as Error).name === 'AbortError') {
+        setHouseLensGenerationState('idle')
+        return
+      }
+      const msg = (err as Error).message || 'Master Lens generation failed'
+      setHouseLensError(msg)
+      setHouseLensGenerationState('failed')
+      toast.error(msg)
+      return
+    }
+
+    refresh()
+    setHouseLensGenerationState('idle')
+    toast.success(`House Lens generated for ${props.workspaceName}`)
+  }
+
+  function handleRetryHouseLens() {
+    handleGenerateHouseLens().catch(err => {
+      toast.error((err as Error).message || 'Retry failed')
+    })
+  }
 
   const renderContent = (stepId: string) => {
     if (stepId === 'sample') {
@@ -141,6 +241,9 @@ export function PipelineStepper(props: PipelineStepperProps) {
           currentLens={props.sampleLens}
           initialSampleInputs={props.initialSampleInputs}
           onLensUpdated={refresh}
+          onContinueToInterview={() => {
+            setCurrentStepIndex(stepIndexById('interview'))
+          }}
         />
       )
     }
@@ -153,21 +256,15 @@ export function PipelineStepper(props: PipelineStepperProps) {
           qaLens={props.qaLens}
           interview={props.interview}
           onInterviewUpdated={refresh}
-          onQaLensGenerated={() => {
-            refresh()
-            setCurrentStepIndex(stepIndexById('qa'))
+          onGenerateHouseLens={() => {
+            handleGenerateHouseLens().catch(err => {
+              toast.error((err as Error).message || 'Generation failed')
+            })
           }}
-        />
-      )
-    }
-    if (stepId === 'qa') {
-      return (
-        <QaLensStep
-          workspaceId={props.workspaceId}
-          workspaceName={props.workspaceName}
-          qaLens={props.qaLens}
-          onQaLensUpdated={refresh}
-          onProceedToMaster={() => setCurrentStepIndex(stepIndexById('master'))}
+          isGeneratingHouseLens={
+            houseLensGenerationState === 'qa_running' ||
+            houseLensGenerationState === 'master_running'
+          }
         />
       )
     }
@@ -180,20 +277,9 @@ export function PipelineStepper(props: PipelineStepperProps) {
           qaLens={props.qaLens}
           masterLens={props.masterLens}
           onMasterUpdated={refresh}
-        />
-      )
-    }
-    if (stepId === 'editorial_guideline') {
-      return (
-        <EditorialGuidelineStep
-          workspaceId={props.workspaceId}
-          currentGuidelineVersion={props.currentGuidelineVersion}
-          guidelineVersions={props.guidelineVersions}
-          masterLensDefinitiveSet={props.masterLensDefinitiveSet}
-          masterLensDefinitiveAt={props.masterLensDefinitiveAt}
-          sampleInputsUpdatedAt={props.sampleInputsUpdatedAt}
-          currentUserId={props.currentUserId}
-          currentUserDisplayName={props.currentUserDisplayName}
+          houseLensGenerationState={houseLensGenerationState}
+          houseLensError={houseLensError}
+          onRetryHouseLens={handleRetryHouseLens}
         />
       )
     }

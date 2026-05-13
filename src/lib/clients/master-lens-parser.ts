@@ -61,7 +61,17 @@ export interface ParsedMaster {
   signatureQuotes: Record<string, string>
   /** Paragraph text under `## Voice Fidelity Sample`. */
   fidelitySample: string
-  /** Best-effort parse of the `## Metadata` table (key → value). */
+  /**
+   * Paragraph text under `## Additional Context & Guardrails` if present
+   * (introduced by the May 2026 prompt update). `null` for legacy lenses
+   * generated under the old prompt that lack this section.
+   */
+  additionalContext: string | null
+  /**
+   * Best-effort parse of the `## Metadata` table (key → value). Empty object
+   * for new-format lenses where the Metadata block was dropped (May 2026).
+   * Retained for backward-compat with legacy lenses.
+   */
   metadataTable: Record<string, string>
   /** Pulled from the `Conflicts resolved (samples won)` metadata row. */
   conflictsResolvedSamplesWon: number
@@ -99,6 +109,14 @@ export function parseMasterMarkdown(markdown: string): ParsedMaster {
   // strip the `> ` prefix so consumers see plain prose.
   const fidelitySamplePlain = stripBlockquotePrefix(fidelitySample)
 
+  // Additional Context & Guardrails — new-format only; null when absent.
+  const additionalContextSection = sections.find(
+    s => s.title === 'Additional Context & Guardrails'
+  )
+  const additionalContext = additionalContextSection
+    ? additionalContextSection.body.trim() || null
+    : null
+
   const metadataSection = sections.find(s => s.title === 'Metadata')
   const metadataTable = metadataSection
     ? parseMetadataTable(metadataSection.body)
@@ -116,6 +134,7 @@ export function parseMasterMarkdown(markdown: string): ParsedMaster {
     cardSummary,
     signatureQuotes,
     fidelitySample: fidelitySamplePlain,
+    additionalContext,
     metadataTable,
     conflictsResolvedSamplesWon,
   }
@@ -326,4 +345,134 @@ function parseCardSummary(markdown: string): ParsedMaster['cardSummary'] {
     : []
 
   return { audience, tone, topics, summary }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Section slicers — used by MasterLensCards (U6) for slice-by-H2 inline edit.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Sentinel section name representing the Card Summary blockquote at the top
+ * of a master lens (which lives BEFORE the first H2, not under an H2 itself).
+ */
+export const CARD_SUMMARY_SECTION = '__cardSummary__'
+
+/**
+ * Error thrown by `replaceSectionSlice` when the proposed new slice contains
+ * a markdown `## H2` line. This would silently re-partition section boundaries
+ * on the next round-trip — the card editor surfaces this as an inline error
+ * so the AM can fix their text without losing it.
+ */
+export class SliceContainsH2Error extends Error {
+  constructor() {
+    super('Section bodies cannot contain `##` lines — use bold or `###` for subheadings.')
+    this.name = 'SliceContainsH2Error'
+  }
+}
+
+/**
+ * Extract the markdown slice for the named section from the full document.
+ *
+ * For regular H2 sections: returns the content AFTER the `## <name>` header
+ * line, up to (but not including) the next `## ` line or end of document.
+ * Does NOT include the header itself.
+ *
+ * For `CARD_SUMMARY_SECTION`: returns the contiguous `>`-prefixed blockquote
+ * at the top of the document (everything before the first `## ` line).
+ *
+ * Returns `null` if the section is not found.
+ *
+ * Example: `getSectionSlice('## A\nfoo\n## B\nbar', 'A')` → `'foo\n'`
+ */
+export function getSectionSlice(
+  markdown: string,
+  sectionName: string
+): string | null {
+  if (sectionName === CARD_SUMMARY_SECTION) {
+    return getCardSummarySlice(markdown)
+  }
+
+  const headerRegex = makeH2HeaderRegex(sectionName)
+  const headerMatch = headerRegex.exec(markdown)
+  if (!headerMatch) return null
+
+  const startOfBody = headerMatch.index + headerMatch[0].length
+  // Skip the trailing newline after the header line if present.
+  const bodyStart =
+    markdown[startOfBody] === '\n' ? startOfBody + 1 : startOfBody
+
+  // Find the next `## ` boundary. The regex has no `g`/`y` flag so
+  // `lastIndex` is not consulted by `.exec()` — no reset needed.
+  const nextHeader = /^##\s+/m
+  const remainder = markdown.slice(bodyStart)
+  const nextMatch = nextHeader.exec(remainder)
+  const bodyEnd = nextMatch ? bodyStart + nextMatch.index : markdown.length
+
+  return markdown.slice(bodyStart, bodyEnd)
+}
+
+/**
+ * Replace the slice for the named section with `newSlice`, preserving the
+ * `## <name>` header line and every other section verbatim.
+ *
+ * Throws `SliceContainsH2Error` if `newSlice` contains any `^## ` line. This
+ * prevents silent data corruption when an AM pastes quoted client content
+ * (e.g., into Voice Fidelity Sample) that happens to contain markdown-style
+ * `## Heading` lines — those would silently re-partition the section
+ * boundaries on the next round-trip.
+ *
+ * Throws `Error` if the section is not found.
+ */
+export function replaceSectionSlice(
+  markdown: string,
+  sectionName: string,
+  newSlice: string
+): string {
+  // Guard against `## ` lines in the new slice — would re-partition boundaries.
+  if (/^##\s+/m.test(newSlice)) {
+    throw new SliceContainsH2Error()
+  }
+
+  if (sectionName === CARD_SUMMARY_SECTION) {
+    return replaceCardSummarySlice(markdown, newSlice)
+  }
+
+  const headerRegex = makeH2HeaderRegex(sectionName)
+  const headerMatch = headerRegex.exec(markdown)
+  if (!headerMatch) {
+    throw new Error(`Section not found: ${sectionName}`)
+  }
+
+  const startOfBody = headerMatch.index + headerMatch[0].length
+  const bodyStart =
+    markdown[startOfBody] === '\n' ? startOfBody + 1 : startOfBody
+
+  const nextHeader = /^##\s+/m
+  const remainder = markdown.slice(bodyStart)
+  const nextMatch = nextHeader.exec(remainder)
+  const bodyEnd = nextMatch ? bodyStart + nextMatch.index : markdown.length
+
+  return markdown.slice(0, bodyStart) + newSlice + markdown.slice(bodyEnd)
+}
+
+function makeH2HeaderRegex(sectionName: string): RegExp {
+  const escaped = sectionName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`^##\\s+${escaped}\\s*$`, 'm')
+}
+
+/**
+ * The Card Summary slice is the contiguous block at the top of the document
+ * (everything before the first `## ` line). It typically contains the H1, the
+ * `> **Card Summary**` blockquote, and possibly a horizontal rule.
+ */
+function getCardSummarySlice(markdown: string): string | null {
+  const firstH2 = /^##\s+/m.exec(markdown)
+  if (!firstH2) return markdown // No H2s at all — whole doc is the "preamble".
+  return markdown.slice(0, firstH2.index)
+}
+
+function replaceCardSummarySlice(markdown: string, newSlice: string): string {
+  const firstH2 = /^##\s+/m.exec(markdown)
+  if (!firstH2) return newSlice
+  return newSlice + markdown.slice(firstH2.index)
 }

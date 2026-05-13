@@ -85,6 +85,32 @@ describe('<ClientDetailLayout>', () => {
     expect(screen.getByTestId('pipeline-stepper-stub')).toBeInTheDocument()
   })
 
+  it('renders a back link to the clients index', () => {
+    render(
+      <ClientDetailLayout
+        workspace={makeWorkspace()}
+        amName="Jamie Lee"
+        lastEditedByName="Sam Park"
+        sampleLens={null}
+        qaLens={null}
+        masterLens={null}
+        interview={null}
+        staffPublishers={[]}
+        currentGuidelineVersion={null}
+        guidelineVersions={[]}
+        masterLensDefinitiveSet={false}
+        masterLensDefinitiveAt={null}
+        sampleInputsUpdatedAt={null}
+        currentUserId="user-1"
+        currentUserDisplayName="Andre"
+      />
+    )
+
+    const backLink = screen.getByRole('link', { name: /all clients/i })
+    expect(backLink).toBeInTheDocument()
+    expect(backLink).toHaveAttribute('href', '/dashboard/clients')
+  })
+
   it('passes the resolved AM display name through to the header', () => {
     render(
       <ClientDetailLayout

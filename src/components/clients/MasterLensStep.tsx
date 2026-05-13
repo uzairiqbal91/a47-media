@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   Loader2,
@@ -12,30 +12,32 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
-import { MasterLensEditor } from './MasterLensEditor'
+import { MasterLensCards } from './MasterLensCards'
 import { DefinitiveConfirmDialog } from './DefinitiveConfirmDialog'
 import { LensVersionHistoryList } from './LensVersionHistoryList'
+import { buildMasterLensFilename } from '@/lib/clients/master-lens-filename'
 import type { LensVersionLite } from './ClientDetailLayout'
+import type { HouseLensGenerationState } from './PipelineStepper'
 
 /**
- * Pipeline step 4 — Master Lens (U11).
+ * Pipeline step 3 — Master Lens (U7 streamline).
  *
- * Two modes:
- *   - No master lens yet → "Generate Master Lens" button (gated on Q&A Lens
- *     existing). POSTs U7's generate route. Empty preview, no editor.
- *   - Master lens present → status badge (Definitive vs Draft), re-generate
- *     affordance (supersedes any non-Definitive draft per U7), editor with
- *     side-by-side preview, PDF download link, and the Definitive submit
- *     workflow when the current version is not already Definitive.
+ * Modes:
+ *   - No master lens, chain in flight (from Step 2 Generate House Lens) →
+ *     single-label progress banner.
+ *   - No master lens, chain failed → error banner with Retry.
+ *   - No master lens, qaLens exists, nothing running →
+ *     **auto-trigger** master-lens/generate on mount (refresh-recovery).
+ *   - No master lens, no qaLens → "Complete Step 2 first" prompt.
+ *   - Master lens exists → render `<MasterLensCards>` + Re-generate +
+ *     Definitive promotion + version history.
  *
- * The R24 atomic-replace contract applies — we hold the last successfully
- * rendered lens in local state so a re-gen failure does not blank the editor.
+ * The "Generate Master Lens" button is intentionally gone (R19, AE6) — the
+ * AM never clicks anything on this step; generation either chains from
+ * Step 2 or auto-fires on entry.
+ *
+ * Atomic-replace contract (R24) is preserved: the last successfully rendered
+ * lens stays mounted across re-gen / save failures.
  */
 export interface MasterLensStepProps {
   workspaceId: string
@@ -44,15 +46,18 @@ export interface MasterLensStepProps {
   qaLens: LensVersionLite | null
   masterLens: LensVersionLite | null
   onMasterUpdated: () => void
+  /**
+   * State of the parent-orchestrated chained generation (qa → master).
+   * Drives the single-label progress UI and disables the (now removed)
+   * manual Generate button.
+   */
+  houseLensGenerationState?: HouseLensGenerationState
+  /** Error surface for the chained generation. Shown when state === 'failed'. */
+  houseLensError?: string | null
+  /** Retry handler from the parent — re-runs the chained flow. */
+  onRetryHouseLens?: () => void
 }
 
-/**
- * Extract the `is_definitive` flag from the master json_payload. Defensive:
- * the generator persists `is_definitive: false`, the saver inherits it from
- * the prior version. After a Definitive promotion the underlying row column
- * is true but the JSON payload won't reflect that until the next save; the
- * parent re-fetch after `onMasterUpdated` is what surfaces the new state.
- */
 function readIsDefinitive(payload: Record<string, unknown>): boolean {
   const v = payload.is_definitive
   return typeof v === 'boolean' ? v : false
@@ -61,6 +66,29 @@ function readIsDefinitive(payload: Record<string, unknown>): boolean {
 function readExtractedAt(payload: Record<string, unknown>): string | null {
   const v = payload.extracted_at
   return typeof v === 'string' ? v : null
+}
+
+function downloadMarkdown(args: {
+  workspaceId: string
+  workspaceName: string
+  versionNumber: number
+  markdown: string
+}): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  const filename = buildMasterLensFilename(
+    { id: args.workspaceId, name: args.workspaceName },
+    args.versionNumber,
+  )
+  const blob = new Blob([args.markdown], { type: 'text/markdown' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
 }
 
 function formatDate(iso: string | null): string {
@@ -85,26 +113,136 @@ export function MasterLensStep({
   qaLens,
   masterLens,
   onMasterUpdated,
+  houseLensGenerationState = 'idle',
+  houseLensError = null,
+  onRetryHouseLens,
 }: MasterLensStepProps) {
-  const [isGenerating, setIsGenerating] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  // Hold the last successfully rendered master so re-gen / save failures
-  // never blank the editor (R24 atomic-replace contract).
+  const isChainedGenerating =
+    houseLensGenerationState === 'qa_running' ||
+    houseLensGenerationState === 'master_running'
+  const isChainedFailed = houseLensGenerationState === 'failed'
+
+  const [autoGenerating, setAutoGenerating] = useState(false)
+  const [autoError, setAutoError] = useState<string | null>(null)
   const [displayed, setDisplayed] = useState<LensVersionLite | null>(masterLens)
   const [definitiveChecked, setDefinitiveChecked] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  // Retry counter — bumping this re-runs the auto-trigger effect deterministically
+  // (replaces a previous `setDisplayed(prev => prev)` no-op which React may bail on).
+  const [retryTick, setRetryTick] = useState(0)
 
-  const canGenerate = qaLens !== null && !isGenerating
+  // Auto-trigger guard (R18 refresh-recovery) — ensures master-lens/generate
+  // fires at most once across re-renders. The route itself is also idempotent
+  // via the advisory-lock pattern in CLAUDE.md.
+  const autoTriggeredRef = useRef(false)
 
-  async function handleGenerate(isRegen: boolean) {
-    if (isRegen && typeof window !== 'undefined') {
+  // Stable ref to the latest workspaceName so the in-flight fetch toast reads
+  // the freshest value even when the parent re-renders mid-request without
+  // forcing a dep-array re-trigger of the auto-generate effect.
+  const workspaceNameRef = useRef(workspaceName)
+  useEffect(() => {
+    workspaceNameRef.current = workspaceName
+  }, [workspaceName])
+
+  // Sync prop → state on changes (prevents the useState-prop mount-capture
+  // anti-pattern documented in docs/solutions/ui-bugs/...).
+  useEffect(() => {
+    setDisplayed(masterLens)
+  }, [masterLens])
+
+  // Reset the auto-trigger guard when the workspace changes — otherwise a
+  // second workspace mounted in the same layout would silently skip
+  // auto-generation because the ref still carries the previous workspace's
+  // `true`.
+  useEffect(() => {
+    autoTriggeredRef.current = false
+  }, [workspaceId])
+
+  // Refresh-recovery: if we land here with qaLens but no masterLens and no
+  // chain currently running, kick off master-lens/generate exactly once.
+  useEffect(() => {
+    if (autoTriggeredRef.current) return
+    if (displayed) return
+    if (isChainedGenerating || isChainedFailed) return
+    if (!qaLens) return
+
+    autoTriggeredRef.current = true
+    setAutoGenerating(true)
+    setAutoError(null)
+
+    // Track unmount so the post-fetch setState / toast doesn't fire on an
+    // unmounted component during the 300s generation window.
+    let isMounted = true
+
+    fetch(`/api/clients/${workspaceId}/master-lens/generate`, {
+      method: 'POST',
+    })
+      .then(async res => {
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as {
+            error?: string
+          }
+          throw new Error(
+            body?.error ?? `Master Lens generation failed (${res.status})`
+          )
+        }
+        const body = (await res.json()) as {
+          lens_id: string
+          version_id: string
+          version_number: number
+          json_payload: Record<string, unknown>
+        }
+        if (!isMounted) return
+        setDisplayed({
+          lensId: body.lens_id,
+          versionId: body.version_id,
+          versionNumber: body.version_number,
+          jsonPayload: body.json_payload,
+        })
+        toast.success(
+          `Master Lens v${body.version_number} generated for ${workspaceNameRef.current}`
+        )
+        onMasterUpdated()
+      })
+      .catch(err => {
+        if (!isMounted) return
+        const msg = (err as Error).message || 'Master Lens generation failed'
+        setAutoError(msg)
+        toast.error(msg)
+      })
+      .finally(() => {
+        if (!isMounted) return
+        setAutoGenerating(false)
+      })
+
+    return () => {
+      isMounted = false
+    }
+    // We intentionally exclude `displayed` / `isChainedGenerating` /
+    // `isChainedFailed` from the dep array — the ref guard makes the effect
+    // idempotent, and re-evaluating on every state flip would double-fire
+    // during the post-success refresh round-trip. `workspaceName` is read via
+    // ref to keep the toast text fresh without retriggering. `retryTick` is
+    // included so the Retry button can force a re-run.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qaLens?.lensId, workspaceId, retryTick])
+
+  function handleRetryAuto() {
+    autoTriggeredRef.current = false
+    setAutoError(null)
+    // Force the auto-trigger effect to re-evaluate by bumping the retry tick.
+    setRetryTick(n => n + 1)
+  }
+
+  async function handleRegenerate() {
+    if (typeof window !== 'undefined') {
       const ok = window.confirm(
         'Re-generating will replace the current draft. Continue?'
       )
       if (!ok) return
     }
-    setIsGenerating(true)
-    setError(null)
+    setAutoGenerating(true)
+    setAutoError(null)
     try {
       const res = await fetch(
         `/api/clients/${workspaceId}/master-lens/generate`,
@@ -112,9 +250,9 @@ export function MasterLensStep({
       )
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string }
-        const msg =
+        throw new Error(
           body?.error ?? `Master Lens generation failed (${res.status})`
-        throw new Error(msg)
+        )
       }
       const body = (await res.json()) as {
         lens_id: string
@@ -135,41 +273,65 @@ export function MasterLensStep({
       onMasterUpdated()
     } catch (err) {
       const msg = (err as Error).message || 'Master Lens generation failed'
-      setError(msg)
+      setAutoError(msg)
       toast.error(msg)
     } finally {
-      setIsGenerating(false)
+      setAutoGenerating(false)
     }
   }
 
-  // No current master — generation entry point.
+  // ─── No-master branch ───
   if (!displayed) {
+    const showProgress = isChainedGenerating || autoGenerating
+    const errorMessage = isChainedFailed ? houseLensError : autoError
+    const showError = !!errorMessage && !showProgress
+    const showCompleteStep2 =
+      !qaLens && !showProgress && !showError
+
     return (
       <div className="p-6 space-y-6">
         <div>
           <h3 className="text-base font-display font-semibold text-foreground">
-            Generate the Master Lens
+            Master Lens
           </h3>
           <p className="text-xs text-muted-foreground font-sans mt-1">
-            Synthesizes the Sample Lens + Q&A Lens into the Definitive voice
-            anchor for autonomous publishing.
+            Synthesizes the Sample Lens + interview answers into the
+            Definitive voice anchor for autonomous publishing.
           </p>
         </div>
 
-        {error && (
+        {/* Single-label progress UI (R19, AE6). One container, one label. */}
+        {showProgress && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-lg border border-primary/30 bg-primary/5 p-4 flex items-start gap-3"
+          >
+            <Loader2 className="w-4 h-4 text-primary shrink-0 mt-0.5 animate-spin" />
+            <div className="flex-1 text-sm">
+              <p className="font-semibold text-foreground">
+                Generating House Lens…
+              </p>
+              <p className="text-muted-foreground mt-0.5">
+                This usually takes 2-3 minutes.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {showError && (
           <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 flex items-start gap-3">
             <AlertCircle className="w-4 h-4 text-destructive shrink-0 mt-0.5" />
             <div className="flex-1 text-sm">
               <p className="font-semibold text-destructive">
-                Generation failed
+                House Lens generation failed
               </p>
-              <p className="text-destructive/80 mt-0.5">{error}</p>
+              <p className="text-destructive/80 mt-0.5">{errorMessage}</p>
               <Button
                 variant="outline"
                 size="sm"
                 className="mt-3"
-                onClick={() => handleGenerate(false)}
-                disabled={!canGenerate}
+                onClick={isChainedFailed ? onRetryHouseLens : handleRetryAuto}
               >
                 Retry
               </Button>
@@ -177,43 +339,27 @@ export function MasterLensStep({
           </div>
         )}
 
-        <div className="flex items-center gap-3">
-          <TooltipProvider>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span tabIndex={0}>
-                  <Button
-                    onClick={() => handleGenerate(false)}
-                    disabled={!canGenerate}
-                    className="gap-2"
-                  >
-                    {isGenerating ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        Generating Master Lens…
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="w-4 h-4" />
-                        Generate Master Lens
-                      </>
-                    )}
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              {qaLens === null && (
-                <TooltipContent>Need a Q&amp;A Lens first</TooltipContent>
-              )}
-            </Tooltip>
-          </TooltipProvider>
-        </div>
+        {showCompleteStep2 && (
+          <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-4 flex items-start gap-3">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div className="flex-1 text-sm">
+              <p className="font-semibold text-foreground">
+                Complete the interview first
+              </p>
+              <p className="text-muted-foreground mt-0.5">
+                Go back to Step 2 and click <strong>Generate House Lens</strong>{' '}
+                — the Master Lens is generated automatically from there.
+              </p>
+            </div>
+          </div>
+        )}
 
         <LensVersionHistoryList workspaceId={workspaceId} lensType="master" />
       </div>
     )
   }
 
-  // Master exists — render badge + editor + Definitive controls.
+  // ─── Has-master branch ───
   const isDefinitive = readIsDefinitive(displayed.jsonPayload)
   const extractedAt = readExtractedAt(displayed.jsonPayload)
   const md =
@@ -254,11 +400,11 @@ export function MasterLensStep({
         <Button
           variant="outline"
           size="sm"
-          onClick={() => handleGenerate(true)}
-          disabled={isGenerating}
+          onClick={handleRegenerate}
+          disabled={autoGenerating}
           className="gap-2 shrink-0"
         >
-          {isGenerating ? (
+          {autoGenerating ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin" /> Re-generating…
             </>
@@ -270,20 +416,20 @@ export function MasterLensStep({
         </Button>
       </div>
 
-      {error && (
+      {autoError && (
         <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 flex items-start gap-3">
           <AlertCircle className="w-4 h-4 text-destructive shrink-0 mt-0.5" />
           <div className="flex-1 text-sm">
             <p className="font-semibold text-destructive">
               Re-generation failed
             </p>
-            <p className="text-destructive/80 mt-0.5">{error}</p>
+            <p className="text-destructive/80 mt-0.5">{autoError}</p>
             <Button
               variant="outline"
               size="sm"
               className="mt-3"
-              onClick={() => handleGenerate(true)}
-              disabled={isGenerating}
+              onClick={handleRegenerate}
+              disabled={autoGenerating}
             >
               Retry
             </Button>
@@ -291,11 +437,12 @@ export function MasterLensStep({
         </div>
       )}
 
-      <MasterLensEditor
+      <MasterLensCards
         workspaceId={workspaceId}
         lensId={displayed.lensId}
         initialMd={md}
         initialVersion={displayed.versionNumber}
+        isDefinitive={isDefinitive}
         onSaved={next => {
           setDisplayed(prev =>
             prev
@@ -305,6 +452,7 @@ export function MasterLensStep({
                   jsonPayload: {
                     ...prev.jsonPayload,
                     master_lens_md: next.masterLensMd,
+                    is_definitive: next.isDefinitive,
                   },
                 }
               : prev
@@ -314,14 +462,30 @@ export function MasterLensStep({
       />
 
       <div className="flex items-center justify-between gap-4 border-t border-border pt-4 flex-wrap">
-        <a
-          href={`/dashboard/clients/${workspaceId}/master-lens/print?version=${displayed.versionNumber}&print=1`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 text-sm text-primary hover:underline font-sans"
-        >
-          <Download className="w-4 h-4" /> Download as PDF
-        </a>
+        <div className="flex items-center gap-4 flex-wrap">
+          <a
+            href={`/dashboard/clients/${workspaceId}/master-lens/print?version=${displayed.versionNumber}&print=1`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-sm text-primary hover:underline font-sans"
+          >
+            <Download className="w-4 h-4" /> Download as PDF
+          </a>
+          <button
+            type="button"
+            onClick={() =>
+              downloadMarkdown({
+                workspaceId,
+                workspaceName,
+                versionNumber: displayed.versionNumber,
+                markdown: md,
+              })
+            }
+            className="inline-flex items-center gap-1.5 text-sm text-primary hover:underline font-sans"
+          >
+            <Download className="w-4 h-4" /> Download as Markdown
+          </button>
+        </div>
 
         {!isDefinitive && (
           <div className="flex items-center gap-3">
