@@ -165,7 +165,7 @@ export function VideoLightbox({
         ? prev
         : { id: video.id, url: video.video_url }
     ))
-  }, [video])
+  }, [video?.id, video?.video_url])
 
   // Early return AFTER all hooks
   if (!video) return null
