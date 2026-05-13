@@ -8,7 +8,6 @@ import { ImageModelSelector } from './ImageModelSelector'
 import { ImagePromptBar } from './ImagePromptBar'
 import { ImageGrid } from './ImageGrid'
 import { ImageLightbox } from './ImageLightbox'
-import { GalleryViewToggle, getInitialViewMode, persistViewMode, type GalleryViewMode } from '@/components/shared/GalleryViewToggle'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
 
 interface Props {
@@ -20,17 +19,11 @@ export function AiImageStudio({ initialImages }: Props) {
   const [isGenerating, setIsGenerating] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
-  const [viewMode, setViewMode] = useState<GalleryViewMode>(getInitialViewMode)
   const [selectedModel, setSelectedModel] = useState<ImageModelId>('seedream')
   const [gptQuality, setGptQuality] = useState<GptImage2Quality>('medium')
   const [gptSize, setGptSize] = useState<GptImage2Size>('1:1')
   const promptBarRef = useRef<{ setPrompt: (p: string) => void } | null>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
-
-  const handleViewModeChange = useCallback((mode: GalleryViewMode) => {
-    setViewMode(mode)
-    persistViewMode(mode)
-  }, [])
 
   const processingCount = useMemo(
     () => images.filter(img => img.status === 'processing').length,
@@ -201,9 +194,6 @@ export function AiImageStudio({ initialImages }: Props) {
               ({images.length})
             </span>
           )}
-          <div className="ml-auto">
-            <GalleryViewToggle mode={viewMode} onChange={handleViewModeChange} />
-          </div>
         </div>
 
         {/* Scrollable gallery */}
@@ -213,7 +203,6 @@ export function AiImageStudio({ initialImages }: Props) {
             onImageClick={(index) => setLightboxIndex(index)}
             onDelete={handleDelete}
             onRetry={handleRetry}
-            viewMode={viewMode}
           />
         </div>
 

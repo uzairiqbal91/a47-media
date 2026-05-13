@@ -1,6 +1,6 @@
 # A47 Media Workbench
 
-*Last Updated: May 8, 2026*
+*Last Updated: May 13, 2026*
 
 AI-powered content automation platform. News articles into multi-format content (video, audio, text, graphic) via "House Lens" brand voice system.
 
@@ -63,6 +63,7 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - **`sourceImageUrls`**: Must include `/public/` segment. Do NOT inject `news.image_scrape_url` (external URLs unreachable from VPS).
 
 ### AI Videos (safety-critical only — full details in [AI-VIDEOS.md](docs/AI-VIDEOS.md))
+- **Lightbox URL pinning**: `VideoLightbox` pins `video_url` per `video.id` so background reupload URL swaps do not restart playback, but arrow navigation MUST reset the pinned media when the selected ID changes. Keep the `<video>` keyed by `video.id`; otherwise prompts/metadata advance while the media stays stale.
 - **Seedance poll path**: `data.content.video_url` (NOT `data.output.video_url`).
 - **SSRF + CSP for new providers**: Update THREE places — SSRF allowlist in `ai-video-providers.ts`, `media-src`, AND `connect-src` in `next.config.js`. Missing any one fails silently.
 - **Frame URL validation**: `isValidFrameUrl()` accepts user-scoped Supabase uploads OR BytePlus CDN — excludes other Supabase paths to prevent cross-user access.
@@ -97,6 +98,7 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - **ZIP download removed**: `DownloadPasswordModal` and Download ZIP button removed from `InternalTemplatesSection`. `DownloadPasswordModal.tsx` and `POST /api/internal-templates/download` still exist but are no longer surfaced in the UI.
 
 ### AI Images (safety-critical only — full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md#ai-images-implementation-apr-2026))
+- **Gallery view toggle removed**: AI Images uses the masonry grid only. Do not re-add `GalleryViewToggle` unless `ImageGrid` implements both modes; the old compact/detailed buttons were dead controls.
 - **SSRF guard**: `isAllowedImageHost()` in `ai-image-models.ts`.
 - **Enhance prompt SSRF**: `IMAGE_URL_PREFIX` in `enhance-prompt/route.ts` must use bucket name `ai-generated-images` (not `ai_images`).
 - **Reference upload size**: 4.5MB hard limit per file (Vercel API constraint). `MAX_REFERENCE_IMAGE_SIZE` says 10MB but Vercel wins.

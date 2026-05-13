@@ -150,12 +150,27 @@ export function VideoLightbox({
     return () => clearInterval(id)
   }, [video])
 
-  // Pin URL on mount so background reupload URL swap doesn't restart playback
+  // Pin URL per video so background reupload URL swaps do not restart playback,
+  // while arrow navigation still loads the newly selected video's media.
   // Must be above early return to satisfy React Rules of Hooks
-  const [pinnedUrl] = useState(() => video?.video_url)
+  const [pinnedMedia, setPinnedMedia] = useState(() => ({
+    id: video?.id,
+    url: video?.video_url,
+  }))
+
+  useEffect(() => {
+    if (!video) return
+    setPinnedMedia(prev => (
+      prev.id === video.id && (prev.url || !video.video_url)
+        ? prev
+        : { id: video.id, url: video.video_url }
+    ))
+  }, [video])
 
   // Early return AFTER all hooks
   if (!video) return null
+
+  const pinnedUrl = pinnedMedia.id === video.id ? pinnedMedia.url : video.video_url
 
   const isProcessing = ['pending', 'processing', 'downloading'].includes(video.status)
   const isFailed = video.status === 'failed'
@@ -260,6 +275,7 @@ export function VideoLightbox({
               </div>
             ) : isCompleted && pinnedUrl ? (
               <video
+                key={video.id}
                 src={pinnedUrl}
                 controls
                 autoPlay
