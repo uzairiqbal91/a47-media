@@ -289,7 +289,12 @@ export function VideoCommandBuilder({
     if (!isFlagVisible(flag)) return null
 
     switch (flag.type) {
-      case 'select':
+      case 'select': {
+        const selectedOption = flag.choices.find(opt => opt.value === flagState[flag.key])
+        const previewVideoUrl = selectedOption?.previewVideoUrl
+        const previewImageUrl = selectedOption?.previewImageUrl
+        const hasOptionPreview = Boolean(previewVideoUrl || previewImageUrl)
+
         return (
           <div className="space-y-1.5" key={flag.key}>
             <div className="group relative inline-block">
@@ -315,8 +320,32 @@ export function VideoCommandBuilder({
                 </button>
               ))}
             </div>
+            {hasOptionPreview && (
+              <div className="mt-2 overflow-hidden rounded-md border border-border bg-muted max-w-[180px]">
+                {previewVideoUrl ? (
+                  <video
+                    src={previewVideoUrl}
+                    poster={previewImageUrl}
+                    controls
+                    muted
+                    loop
+                    playsInline
+                    preload="metadata"
+                    className="aspect-[9/16] w-full bg-black object-cover"
+                  />
+                ) : (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={previewImageUrl}
+                    alt={selectedOption ? `${selectedOption.label} preview` : 'Option preview'}
+                    className="aspect-[9/16] w-full bg-black object-cover"
+                  />
+                )}
+              </div>
+            )}
           </div>
         )
+      }
 
       case 'toggle':
         return (

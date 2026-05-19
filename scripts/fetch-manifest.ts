@@ -167,6 +167,14 @@ function validatePipelineFlags(
         throw new Error(`[fetch-manifest] ${ctx}: select requires non-empty "choices"`)
       }
       const choiceValues = new Set(flag.choices.map((c) => c.value))
+      for (const choice of flag.choices) {
+        if (choice.previewVideoUrl !== undefined && typeof choice.previewVideoUrl !== 'string') {
+          throw new Error(`[fetch-manifest] ${ctx}: choice "${choice.value}" previewVideoUrl must be a string when set`)
+        }
+        if (choice.previewImageUrl !== undefined && typeof choice.previewImageUrl !== 'string') {
+          throw new Error(`[fetch-manifest] ${ctx}: choice "${choice.value}" previewImageUrl must be a string when set`)
+        }
+      }
       if (typeof flag.default !== 'string' || !choiceValues.has(flag.default)) {
         throw new Error(`[fetch-manifest] ${ctx}: default "${String(flag.default)}" not in choices`)
       }

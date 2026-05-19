@@ -9,13 +9,20 @@
  * pulling in 'use client' boundaries.
  */
 
+export type PipelineFlagChoice = {
+  value: string
+  label: string
+  previewVideoUrl?: string
+  previewImageUrl?: string
+}
+
 /** A select-type pipeline flag rendered as pill buttons. */
 export type PipelineFlagSelect = {
   key: string
   flag: string
   label: string
   type: 'select'
-  choices: { value: string; label: string }[]
+  choices: PipelineFlagChoice[]
   default: string
   description?: string
   showWhen?: { key: string; equals: string | boolean }

@@ -3,10 +3,12 @@
 // callers already importing from this module.
 export type {
   PipelineFlag,
+  PipelineFlagChoice,
   PipelineFlagSelect,
   PipelineFlagSlider,
   PipelineFlagToggle,
   PipelineFlagNumber,
+  PipelineFlagText,
 } from '@/lib/templates/types'
 
 import type { PipelineFlag } from '@/lib/templates/types'
