@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { ArrowRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { AGENTS } from './constants'
+import { AgentMark } from './AgentMark'
 
 type Props = {
   className?: string
@@ -34,6 +35,7 @@ export function SixAgentGrid({ className, highlight }: Props) {
                 !isHighlight && 'hover:bg-editorial-callout',
               )}
             >
+              <AgentMark slug={agent.slug} name={agent.name} />
               <h3 className="font-editorial-serif text-3xl font-medium text-editorial-ink">
                 {agent.name}
               </h3>

@@ -1035,7 +1035,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             (isR2V && r2vImageUrls.length === 0) ||
             availableSlots === 0
           }
-          className="w-full gap-1.5 shadow-[0px_10px_15px_rgba(255,60,81,0.2),0px_4px_6px_rgba(255,60,81,0.2)] hover:shadow-[0px_14px_20px_rgba(255,60,81,0.3),0px_6px_8px_rgba(255,60,81,0.3)] transition-all duration-300"
+          className="w-full gap-1.5 shadow-[0px_10px_15px_rgba(237,39,64,0.2),0px_4px_6px_rgba(237,39,64,0.2)] hover:shadow-[0px_14px_20px_rgba(237,39,64,0.3),0px_6px_8px_rgba(237,39,64,0.3)] transition-all duration-300"
         >
           {isSubmitting ? (
             <>

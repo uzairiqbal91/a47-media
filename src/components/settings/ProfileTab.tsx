@@ -25,8 +25,8 @@ interface ProfileTabProps {
   publisher: Publisher | null
 }
 
-const AVATAR_BG_COLORS = ['#FF3C51', '#1A7F7F', '#7B3FF2', '#FFD600', '#12122E', '#0D9B9E', '#E7000B', '#4A90D9', '#F97316', '#10B981']
-const AVATAR_TEXT_COLORS = ['#FFFFFF', '#FFFFFF', '#FFFFFF', '#12122E', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF']
+const AVATAR_BG_COLORS = ['#ED2740', '#1A7F7F', '#7B3FF2', '#FFD600', '#1A1D34', '#0D9B9E', '#E7000B', '#4A90D9', '#F97316', '#10B981']
+const AVATAR_TEXT_COLORS = ['#FFFFFF', '#FFFFFF', '#FFFFFF', '#1A1D34', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF']
 
 function getInitials(name: string, email: string) {
   if (name && name.trim()) {
@@ -379,7 +379,7 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
                 <Button
                   type="submit"
                   disabled={profileLoading}
-                  className="bg-primary hover:brightness-110 text-white font-sans font-bold px-8 shadow-[0px_10px_15px_rgba(255,60,81,0.2),0px_4px_6px_rgba(255,60,81,0.2)] hover:shadow-[0px_14px_20px_rgba(255,60,81,0.3),0px_6px_8px_rgba(255,60,81,0.3)] transition-all duration-300"
+                  className="bg-primary hover:brightness-110 text-white font-sans font-bold px-8 shadow-[0px_10px_15px_rgba(237,39,64,0.2),0px_4px_6px_rgba(237,39,64,0.2)] hover:shadow-[0px_14px_20px_rgba(237,39,64,0.3),0px_6px_8px_rgba(237,39,64,0.3)] transition-all duration-300"
                 >
                   {profileLoading ? 'Saving...' : 'Save Profile Changes'}
                 </Button>

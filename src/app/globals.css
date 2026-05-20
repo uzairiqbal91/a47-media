@@ -56,9 +56,9 @@
 @layer base {
   :root {
     /* A47 Brand Colors */
-    --a47-red: #FF3C51;
+    --a47-red: #ED2740;
     --a47-red-hover: #E7000B;
-    --a47-navy: #12122E;
+    --a47-navy: #1A1D34;
     --a47-navy-light: #1C1C47;
     --a47-navy-dark: #0A0A1F;
     --a47-white: #F5F6FC;
@@ -69,8 +69,8 @@
     --a47-yellow: #FFD600;
 
     /* Marketing page tokens (exact Figma hex values) */
-    --marketing-red: #FF3C51;
-    --marketing-navy: #12122E;
+    --marketing-red: #ED2740;
+    --marketing-navy: #1A1D34;
     --marketing-bg: #FAFAFC;
     --marketing-surface: #EAEBF2;
     --marketing-surface-light: #F5F6FC;
@@ -80,7 +80,7 @@
 
     /* Editorial palette — May 2026 marketing rebuild (a47media.com).
        Restrained, magazine-grade. Warm rust is the only saturated color. */
-    --editorial-bg: #FBFAF7;
+    --editorial-bg: #F9FAFB;
     --editorial-ink: #1A1A1A;
     --editorial-muted: #7A7A7A;
     --editorial-rule: #D0D0D0;
@@ -89,21 +89,21 @@
     --editorial-teal: #0E4A5C;
     --editorial-callout: #F4F1EA;
 
-    /* shadcn semantic tokens */
+    /* shadcn semantic tokens (brand: coral #ED2740 / navy #1A1D34 — see DESIGN.md §3.1) */
     --background: 210 20% 98%;
     --foreground: 0 0% 4%;
     --card: 0 0% 100%;
     --card-foreground: 0 0% 4%;
     --popover: 0 0% 100%;
     --popover-foreground: 0 0% 4%;
-    --primary: 353 100% 62%;
+    --primary: 352 85% 54%;
     --primary-foreground: 0 0% 100%;
     --primary-dark: 346 100% 45%;
-    --secondary: 240 44% 13%;
+    --secondary: 233 33% 15%;
     --secondary-foreground: 0 0% 100%;
     --muted: 240 6% 93%;
     --muted-foreground: 240 5% 47%;
-    --accent: 353 100% 62%;
+    --accent: 352 85% 54%;
     --accent-foreground: 0 0% 100%;
     --destructive: 348 85% 46%;
     --destructive-foreground: 0 0% 100%;
@@ -111,16 +111,16 @@
     --input: 0 0% 0% / 0;
     --input-background: 240 5% 95%;
     --switch-background: 220 6% 80%;
-    --ring: 353 100% 62%;
+    --ring: 352 85% 54%;
     --radius: 0.625rem;
 
-    /* Sidebar tokens */
-    --sidebar-background: 240 44% 13%;
+    /* Sidebar tokens (coral active #ED2740 / navy bg #1A1D34) */
+    --sidebar-background: 233 33% 15%;
     --sidebar-foreground: 0 0% 100%;
-    --sidebar-primary: 353 100% 62%;
+    --sidebar-primary: 352 85% 54%;
     --sidebar-accent: 240 50% 19%;
     --sidebar-border: 240 20% 28%;
-    --sidebar-ring: 353 100% 62%;
+    --sidebar-ring: 352 85% 54%;
   }
 
   .dark {
@@ -180,7 +180,7 @@
   }
 
   h1, h2, h3, h4, h5, h6 {
-    font-family: var(--font-saira-sc), system-ui, sans-serif;
+    font-family: var(--font-fraunces), Georgia, "Times New Roman", serif;
   }
 
   /* Editorial scope — wrap any marketing route in <div class="theme-editorial">

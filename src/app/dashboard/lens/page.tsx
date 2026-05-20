@@ -6,7 +6,7 @@ import { LensCardGrid } from '@/components/lens/LensCardGrid'
 import { getCardSummary } from '@/lib/lens/types'
 
 // Icon colors for lens cards
-const ICON_COLORS = ['#FF3C51', '#1A7F7F', '#7B3FF2', '#FFD600', '#12122E', '#0D9B9E']
+const ICON_COLORS = ['#ED2740', '#1A7F7F', '#7B3FF2', '#FFD600', '#1A1D34', '#0D9B9E']
 
 export default async function LensPage() {
   const supabase = await createClient()

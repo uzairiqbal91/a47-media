@@ -71,9 +71,9 @@ const config: Config = {
   				callout: 'var(--editorial-callout)',
   			},
   			a47: {
-  				red: '#FF3C51',
+  				red: '#ED2740',
   				'red-hover': '#E7000B',
-  				navy: '#12122E',
+  				navy: '#1A1D34',
   				'navy-light': '#1C1C47',
   				'navy-dark': '#0A0A1F',
   				white: '#F5F6FC',
@@ -85,14 +85,15 @@ const config: Config = {
   		},
   		fontFamily: {
   			sans: [
-  				'var(--font-montserrat)',
+  				'var(--font-inter)',
   				'system-ui',
   				'sans-serif'
   			],
   			display: [
-  				'var(--font-saira-sc)',
-  				'system-ui',
-  				'sans-serif'
+  				'var(--font-fraunces)',
+  				'Georgia',
+  				'"Times New Roman"',
+  				'serif'
   			],
   			'editorial-serif': [
   				'var(--font-fraunces)',

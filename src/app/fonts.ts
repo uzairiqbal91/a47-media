@@ -1,19 +1,12 @@
-import { Saira_Semi_Condensed, Montserrat, Fraunces, Inter } from 'next/font/google'
+import { Fraunces, Inter } from 'next/font/google'
 
-export const sairaSemiCondensed = Saira_Semi_Condensed({
-  subsets: ['latin'],
-  weight: ['400', '600', '700', '800'],
-  display: 'swap',
-  variable: '--font-saira-sc',
-})
+// Unified type system (both surfaces) — see DESIGN.md §4.
+// Fraunces = headlines/display; Inter = body/UI + kicker (600).
+// Saira Semi Condensed and Montserrat were retired from the UI in May 2026.
+// The self-hosted carousel faces ('Saira SemiCondensed Carousel' /
+// 'Montserrat Carousel' in globals.css) are a separate ComfyUI render-parity
+// contract and are intentionally NOT loaded here.
 
-export const montserrat = Montserrat({
-  subsets: ['latin'],
-  display: 'swap',
-  variable: '--font-montserrat',
-})
-
-// Marketing site (editorial) typography — magazine-grade serif + clean sans.
 // `axes` is only valid for fully variable fonts (no explicit weight array),
 // so we let next/font load all variable axes at default and rely on
 // font-weight in CSS instead.

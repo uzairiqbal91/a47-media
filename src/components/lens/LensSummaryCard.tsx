@@ -29,7 +29,7 @@ export const LensSummaryCard = memo(function LensSummaryCard({
   onSelect,
   onDelete,
   actions,
-  iconColor = '#FF3C51',
+  iconColor = '#ED2740',
   isActive = true,
 }: LensSummaryCardProps) {
   const prefersReducedMotion = useReducedMotion()

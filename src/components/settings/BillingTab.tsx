@@ -80,7 +80,7 @@ export function BillingTab() {
             particleCount: 60,
             spread: 70,
             origin: { x: 0.5, y: 0.3 },
-            colors: ['#FF3C51', '#FFD600', '#FFFFFF'],
+            colors: ['#ED2740', '#FFD600', '#FFFFFF'],
             disableForReducedMotion: true,
           })
         })

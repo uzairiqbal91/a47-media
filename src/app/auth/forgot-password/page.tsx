@@ -60,7 +60,7 @@ export default function ForgotPasswordPage() {
             Click the link in the email to reset your password.
           </p>
           <Link href="/auth/login" className="mt-8 w-full">
-            <Button className="h-11 w-full rounded-[8px] font-semibold shadow-[0px_10px_15px_rgba(255,60,81,0.2),0px_4px_6px_rgba(255,60,81,0.2)] transition-all duration-300 hover:brightness-110 hover:shadow-[0px_14px_20px_rgba(255,60,81,0.3),0px_6px_8px_rgba(255,60,81,0.3)]">
+            <Button className="h-11 w-full rounded-[8px] font-semibold shadow-[0px_10px_15px_rgba(237,39,64,0.2),0px_4px_6px_rgba(237,39,64,0.2)] transition-all duration-300 hover:brightness-110 hover:shadow-[0px_14px_20px_rgba(237,39,64,0.3),0px_6px_8px_rgba(237,39,64,0.3)]">
               Back to Login
             </Button>
           </Link>
@@ -125,7 +125,7 @@ export default function ForgotPasswordPage() {
         <Button
           type="submit"
           disabled={loading}
-          className="h-11 w-full rounded-[8px] bg-primary font-semibold text-primary-foreground shadow-[0px_10px_15px_rgba(255,60,81,0.2),0px_4px_6px_rgba(255,60,81,0.2)] transition-all duration-300 hover:brightness-110 hover:shadow-[0px_14px_20px_rgba(255,60,81,0.3),0px_6px_8px_rgba(255,60,81,0.3)] disabled:opacity-70"
+          className="h-11 w-full rounded-[8px] bg-primary font-semibold text-primary-foreground shadow-[0px_10px_15px_rgba(237,39,64,0.2),0px_4px_6px_rgba(237,39,64,0.2)] transition-all duration-300 hover:brightness-110 hover:shadow-[0px_14px_20px_rgba(237,39,64,0.3),0px_6px_8px_rgba(237,39,64,0.3)] disabled:opacity-70"
         >
           {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
           {loading ? 'Sending...' : 'Send Reset Link'}

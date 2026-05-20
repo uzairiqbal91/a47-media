@@ -26,7 +26,7 @@ export function AuthLayout({ children, tagline = 'AI-powered content at scale.' 
           className="pointer-events-none absolute inset-0"
           style={{
             background:
-              'radial-gradient(ellipse at 50% 45%, rgba(255,60,81,0.06) 0%, transparent 70%)',
+              'radial-gradient(ellipse at 50% 45%, rgba(237,39,64,0.06) 0%, transparent 70%)',
           }}
         />
 

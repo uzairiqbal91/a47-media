@@ -7,6 +7,19 @@ export const A47_NEWS_URL = 'https://a47news.ai'
 export const ALI_EMAIL = 'ali@a47.ae'
 export const A47_LINKEDIN_URL = 'https://www.linkedin.com/company/a47-news-network/'
 
+// Web path base for the optimized agent media (marks + animations). Per-agent
+// assets follow `${AGENT_MEDIA_BASE}/${slug}.png` and `${slug}-anim.mp4`.
+// See docs/marketing-revamp-asset-punchlist.md.
+export const AGENT_MEDIA_BASE = '/marketing/agentic-newstoom'
+
+// Monochrome customer logos that have shipped as SVG. Partners not listed here
+// (e.g. Timebeam) fall back to a serif wordmark in <LogoStrip>.
+export const PARTNER_LOGOS: Record<string, string> = {
+  myco: '/marketing/logos/myco.svg',
+  'daman-markets': '/marketing/logos/daman-markets.svg',
+  'mena-fintech': '/marketing/logos/mena-fintech.svg',
+}
+
 export const AGENTS = [
   {
     slug: 'pulse',

@@ -99,7 +99,7 @@ export function TemplateAssigner({
       <div className="py-6">
         <div className="flex items-center gap-3">
           <div className="animate-spin h-5 w-5 border-2 border-primary border-t-transparent rounded-full" />
-          <span className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+          <span className="text-sm text-muted-foreground font-sans">
             Loading your templates...
           </span>
         </div>
@@ -110,7 +110,7 @@ export function TemplateAssigner({
   if (error) {
     return (
       <div className="py-6">
-        <p className="text-sm text-destructive font-['Montserrat',sans-serif]">{error}</p>
+        <p className="text-sm text-destructive font-sans">{error}</p>
       </div>
     )
   }
@@ -126,11 +126,11 @@ export function TemplateAssigner({
       <div>
         <div className="flex items-center gap-2 mb-1">
           <LayoutGrid className="w-4 h-4 text-primary" />
-          <h4 className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+          <h4 className="text-sm font-bold text-foreground font-display">
             Assign Templates to Slides
           </h4>
         </div>
-        <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-xs text-muted-foreground font-sans">
           Choose a Figma template for each slide. Click a slot, then pick a template.
         </p>
       </div>
@@ -197,7 +197,7 @@ export function TemplateAssigner({
       {activeSlotIndex !== null && (
         <div className="space-y-3">
           <div className="flex items-center justify-between">
-            <p className="text-xs font-semibold text-muted-foreground font-['Montserrat',sans-serif]">
+            <p className="text-xs font-semibold text-muted-foreground font-sans">
               Select template for Slide {activeSlotIndex + 1}
             </p>
           </div>
@@ -231,7 +231,7 @@ export function TemplateAssigner({
                     </div>
                   )}
                   <div className="px-2 py-1.5">
-                    <p className="text-xs font-medium text-foreground truncate font-['Montserrat',sans-serif]">
+                    <p className="text-xs font-medium text-foreground truncate font-sans">
                       {t.name}
                     </p>
                     <p className="text-[10px] text-muted-foreground">
@@ -262,7 +262,7 @@ export function TemplateAssigner({
 
       {/* Status */}
       {allAssigned && (
-        <div className="flex items-center gap-2 text-xs text-primary font-medium font-['Montserrat',sans-serif]">
+        <div className="flex items-center gap-2 text-xs text-primary font-medium font-sans">
           <Check className="w-4 h-4" />
           All {slideCount} slides assigned
         </div>

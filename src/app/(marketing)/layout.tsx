@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import { MarketingHeader } from '@/components/marketing/MarketingHeader'
 import { MarketingFooter } from '@/components/marketing/MarketingFooter'
+import { StickyCTA } from '@/components/marketing/StickyCTA'
 
 export const metadata: Metadata = {
   metadataBase: new URL('https://a47media.com'),
@@ -48,6 +49,7 @@ export default function MarketingLayout({
         {children}
       </main>
       <MarketingFooter />
+      <StickyCTA />
     </div>
   )
 }

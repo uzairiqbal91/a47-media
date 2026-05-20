@@ -18,7 +18,7 @@ interface FormatPreviewCardProps {
 /** Color + icon mapping for each format type */
 const FORMAT_VISUALS: Record<string, { icon: React.ElementType; color: string; bg: string }> = {
   // Graphic formats
-  'Carousel 5':           { icon: Layers, color: '#FF3C51', bg: 'from-red-500/10 to-red-500/5' },
+  'Carousel 5':           { icon: Layers, color: '#ED2740', bg: 'from-red-500/10 to-red-500/5' },
   'Carousel 7':           { icon: Layers, color: '#E03347', bg: 'from-red-600/10 to-red-500/5' },
   'Carousel 10':          { icon: Layers, color: '#CC2B3D', bg: 'from-red-700/10 to-red-500/5' },
   'Quote Card':           { icon: Quote, color: '#7B3FF2', bg: 'from-purple-500/10 to-purple-500/5' },
@@ -29,12 +29,12 @@ const FORMAT_VISUALS: Record<string, { icon: React.ElementType; color: string; b
   'Audio Essay':          { icon: BookOpen, color: '#F5A623', bg: 'from-amber-500/10 to-amber-500/5' },
   'Podcast (2-person, 5-10 min)': { icon: Users, color: '#FF8C00', bg: 'from-orange-500/10 to-orange-500/5' },
   // Video types
-  'AI Presenter + B-Roll':  { icon: Video, color: '#12122E', bg: 'from-indigo-500/10 to-indigo-500/5' },
+  'AI Presenter + B-Roll':  { icon: Video, color: '#1A1D34', bg: 'from-indigo-500/10 to-indigo-500/5' },
   'Voiceover + B-Roll':     { icon: Film, color: '#3B5998', bg: 'from-blue-500/10 to-blue-500/5' },
   'Kinetic Text Cards':     { icon: Type, color: '#6366F1', bg: 'from-violet-500/10 to-violet-500/5' },
 }
 
-const DEFAULT_VISUAL = { icon: FileText, color: '#FF3C51', bg: 'from-primary/10 to-primary/5' }
+const DEFAULT_VISUAL = { icon: FileText, color: '#ED2740', bg: 'from-primary/10 to-primary/5' }
 
 export function FormatPreviewCard({
   title,

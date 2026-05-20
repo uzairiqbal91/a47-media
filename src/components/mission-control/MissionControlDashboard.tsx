@@ -309,7 +309,7 @@ function StatCard({
       <div className="flex items-center justify-between mb-2">
         {icon}
       </div>
-      <div className={cn('font-["Saira_Semi_Condensed",sans-serif] text-3xl font-bold', color)}>
+      <div className={cn('font-display text-3xl font-bold', color)}>
         {value}
       </div>
       <div className="text-xs text-muted-foreground mt-1">{label}</div>

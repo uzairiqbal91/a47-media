@@ -26,8 +26,8 @@ interface LibraryAnalyticsProps {
 }
 
 const FORMAT_COLORS: Record<string, string> = {
-  video: '#FF3C51',
-  audio: '#12122E',
+  video: '#ED2740',
+  audio: '#1A1D34',
   text: '#727378',
   graphic: '#3B82F6',
 }
@@ -246,7 +246,7 @@ export function LibraryAnalytics({ runs }: LibraryAnalyticsProps) {
                   tick={{ fontSize: 12 }}
                 />
                 <Tooltip />
-                <Bar dataKey="count" fill="#FF3C51" radius={[0, 4, 4, 0]} />
+                <Bar dataKey="count" fill="#ED2740" radius={[0, 4, 4, 0]} />
               </BarChart>
             </ResponsiveContainer>
           ) : (
@@ -278,8 +278,8 @@ export function LibraryAnalytics({ runs }: LibraryAnalyticsProps) {
                 <Area
                   type="monotone"
                   dataKey="count"
-                  stroke="#FF3C51"
-                  fill="#FF3C51"
+                  stroke="#ED2740"
+                  fill="#ED2740"
                   fillOpacity={0.15}
                   strokeWidth={2}
                 />

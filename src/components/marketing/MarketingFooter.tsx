@@ -8,6 +8,9 @@ import {
   SOLUTIONS,
 } from './editorial/constants'
 
+// Footer hiring nudge — flip to false when not actively hiring.
+const IS_HIRING = true
+
 export function MarketingFooter() {
   return (
     <footer className="border-t border-editorial-rule bg-editorial-bg">
@@ -15,10 +18,33 @@ export function MarketingFooter() {
         <div className="grid grid-cols-2 gap-10 md:grid-cols-4 md:gap-12">
           <FooterCol heading="About">
             <FooterLink href="/company">A47 Media</FooterLink>
-            <FooterLink href={A47_NEWS_URL} external>
-              A47 News (a47news.ai)
-            </FooterLink>
+            <li>
+              <a
+                href={A47_NEWS_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Live now — the newsroom updates continuously"
+                className="inline-flex items-center gap-2 font-editorial-sans text-[14px] text-editorial-ink/75 transition-colors hover:text-editorial-ink"
+              >
+                A47 News (a47news.ai)
+                <span aria-hidden="true" className="relative inline-flex h-1.5 w-1.5">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-editorial-rust opacity-75" />
+                  <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-editorial-rust" />
+                </span>
+                <span className="sr-only">(live)</span>
+              </a>
+            </li>
             <FooterLink href="/customers">Customers</FooterLink>
+            {IS_HIRING && (
+              <li>
+                <Link
+                  href="/company"
+                  className="font-editorial-sans text-[14px] font-medium text-editorial-rust transition-colors hover:text-editorial-rust-hover"
+                >
+                  We&apos;re hiring &rarr;
+                </Link>
+              </li>
+            )}
           </FooterCol>
 
           <FooterCol heading="Solutions">
@@ -41,7 +67,7 @@ export function MarketingFooter() {
           <FooterCol heading="Connect">
             <FooterLink href={`mailto:${ALI_EMAIL}`}>{ALI_EMAIL}</FooterLink>
             <FooterLink href={CAL_BOOKING_URL} external>
-              Book a pilot
+              Book a paid pilot
             </FooterLink>
             <FooterLink href={A47_LINKEDIN_URL} external>
               LinkedIn

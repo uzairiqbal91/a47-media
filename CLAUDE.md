@@ -154,11 +154,12 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 
 ## Design System
 
-All visual decisions follow [DESIGN.md](DESIGN.md) — colors, typography, spacing, components, motion, anti-patterns.
+All visual decisions follow [DESIGN.md](DESIGN.md) — the single master for **both** surfaces (product + marketing): dual-palette, colors, typography, components, motion, anti-patterns.
 
-- **Brand**: Red (#FF3C51) = energy. Navy (#12122E) = authority. Red is the spark, navy is the anchor.
-- **Users**: Internal A47 operators — interface should feel efficient, powerful, in control.
-- **Principles**: Clarity over cleverness; systematic tokens not ad-hoc; motion with purpose; AI-native confidence.
+- **Dual palette**: Brand (coral `#ED2740` / navy `#1A1D34` / white) governs the product (dashboard, mission-control, workspaces, auth); Editorial (cream `#F9FAFB` / rust `#B8451E`) governs the marketing site. Never mix the two in one composition.
+- **Type**: Fraunces (headlines) + Inter (body/UI, kicker 600) across both surfaces. Saira/Montserrat retired from the UI (carousel `@font-face` faces preserved for render parity).
+- **Users**: Internal A47 operators (product) + investors/editors-in-chief (marketing).
+- **Principles**: Clarity over cleverness; systematic tokens not ad-hoc; restraint over reach; editorial over SaaS on the marketing site.
 
 ---
 

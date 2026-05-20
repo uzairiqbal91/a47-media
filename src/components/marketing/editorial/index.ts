@@ -20,7 +20,10 @@ export {
   A47_NEWS_URL,
   ALI_EMAIL,
   A47_LINKEDIN_URL,
+  AGENT_MEDIA_BASE,
+  PARTNER_LOGOS,
   AGENTS,
   SOLUTIONS,
   NAMED_PARTNERS,
 } from './constants'
+export { AgentMark } from './AgentMark'

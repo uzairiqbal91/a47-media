@@ -662,7 +662,7 @@ export function Step3SelectFormat({
       {/* Template Mode Toggle (for carousel formats when user has custom templates) */}
       {isCarouselFormat && hasFigmaTemplates === true && carouselSlideCount > 0 && (
         <div className="mb-6">
-          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-['Montserrat',sans-serif]">
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-sans">
             Template Style
           </p>
           <div className="grid grid-cols-2 gap-2">
@@ -674,12 +674,12 @@ export function Step3SelectFormat({
                   : 'bg-background/60 border border-border hover:bg-muted/50'
               }`}
             >
-              <p className={`text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] ${
+              <p className={`text-sm font-bold font-display ${
                 templateMode === 'standard' ? 'text-primary' : 'text-foreground'
               }`}>
                 A47 Standard
               </p>
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] mt-0.5">
+              <p className="text-xs text-muted-foreground font-sans mt-0.5">
                 Default templates with AI images
               </p>
             </button>
@@ -691,12 +691,12 @@ export function Step3SelectFormat({
                   : 'bg-background/60 border border-border hover:bg-muted/50'
               }`}
             >
-              <p className={`text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] ${
+              <p className={`text-sm font-bold font-display ${
                 templateMode === 'custom' ? 'text-primary' : 'text-foreground'
               }`}>
                 My Templates
               </p>
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] mt-0.5">
+              <p className="text-xs text-muted-foreground font-sans mt-0.5">
                 Your Figma designs with AI images
               </p>
             </button>

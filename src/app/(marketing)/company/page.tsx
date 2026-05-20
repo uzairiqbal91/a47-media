@@ -8,7 +8,10 @@ import {
   PullQuote,
   ArrowLink,
   FinalCTA,
+  AGENT_MEDIA_BASE,
 } from '@/components/marketing/editorial'
+import { AssetPlaceholder } from '@/components/marketing/AssetPlaceholder'
+import { FadeUpOnScroll } from '@/components/marketing/motion'
 
 export const metadata: Metadata = {
   title: 'Company — Built by operators who ran content at scale',
@@ -20,14 +23,17 @@ export const metadata: Metadata = {
 const WHY_NOW = [
   {
     n: 'One',
+    icon: 'Trust scaffolding',
     body: 'Model quality crossed the line where AI can be trusted to ship under a masthead, with the right scaffolding. Multi-model verification (the Verify approach) is the scaffolding.',
   },
   {
     n: 'Two',
+    icon: 'Newsroom economics',
     body: 'Newsroom economics broke. U.S. newsroom employment is down 26% since 2008. UK and US journalism shed 3,000+ more jobs in 2025 alone. Headcount can’t be the answer.',
   },
   {
     n: 'Three',
+    icon: 'Verification choke point',
     body: 'Verification became the choke point. AI-generated content jumped from 7% of fact-checked claims in 2024 to 16% in 2025. Hallucination is the reason most editors say no to AI. We built A47 around the verification problem first, the production engine second.',
   },
 ]
@@ -37,13 +43,13 @@ const FOUNDERS = [
     name: 'Ali Rizvi',
     title: 'Co-founder & CEO',
     bio: 'Founder and operator of Nukta, a digital-first media company. Previously Chief Growth & Partnerships Officer at Nukta, Influencer Marketing & Live Commerce at Alibaba Group, and at VEON. LSE, BSc Business Management. Prior AI ventures: Botwa.ai, STech.ai. 10+ years across AI, media, and technology.',
-    image: '/marketing/about/ali-rizvi.png',
+    image: `${AGENT_MEDIA_BASE}/ali.jpg`,
   },
   {
     name: 'Andre Teow',
     title: 'Co-founder & CPO',
     bio: 'Co-founder of Tiki, India’s #2 short-video platform — scaled to 30M monthly active users in under two years. Founder of BlueBolt Labs, an AI product studio. Founder of the Build with AI community. Co-Principal at Seastar Partners. Ex-Rocket Internet. BA Economics, University of Waikato.',
-    image: '/marketing/about/andre-teow.jpg',
+    image: `${AGENT_MEDIA_BASE}/andre.jpg`,
   },
 ]
 
@@ -90,6 +96,11 @@ export default function CompanyPage() {
                   key={point.n}
                   className="flex flex-col gap-4 bg-editorial-bg p-8 sm:p-10"
                 >
+                  <AssetPlaceholder
+                    label={point.icon}
+                    aspectClassName="aspect-square"
+                    className="w-20 px-3 py-3"
+                  />
                   <span className="font-editorial-serif text-2xl font-medium uppercase tracking-[0.18em] text-editorial-rust">
                     {point.n}
                   </span>
@@ -116,7 +127,7 @@ export default function CompanyPage() {
                   key={f.name}
                   className="flex flex-col gap-6 border-t border-editorial-rule pt-8"
                 >
-                  <div className="relative aspect-square w-full max-w-[320px] overflow-hidden rounded-sm bg-editorial-callout">
+                  <div className="relative aspect-[4/5] w-full max-w-[320px] overflow-hidden rounded-sm border border-editorial-rule bg-editorial-callout">
                     <Image
                       src={f.image}
                       alt={`${f.name}, ${f.title}, A47 Media`}
@@ -181,6 +192,11 @@ export default function CompanyPage() {
                 </p>
               </Prose>
             </div>
+            <AssetPlaceholder
+              label="Dubai ↔ Kuala Lumpur"
+              hint="HQ + engineering map"
+              aspectClassName="aspect-[5/2]"
+            />
           </div>
         </Container>
       </Section>
@@ -195,7 +211,9 @@ export default function CompanyPage() {
             <ul className="flex flex-col gap-8">
               {BELIEFS.map((belief, i) => (
                 <li key={belief}>
-                  <PullQuote attribution={`Belief ${i + 1}`}>{belief}</PullQuote>
+                  <FadeUpOnScroll delayMs={i * 120}>
+                    <PullQuote attribution={`Belief ${i + 1}`}>{belief}</PullQuote>
+                  </FadeUpOnScroll>
                 </li>
               ))}
             </ul>

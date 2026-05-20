@@ -14,10 +14,14 @@ import {
   Prose,
   SectionHeading,
   FinalCTA,
+  AGENT_MEDIA_BASE,
   A47_NEWS_URL,
   NAMED_PARTNERS,
   SOLUTIONS,
 } from '@/components/marketing/editorial'
+import { HeroVideoBackground } from '@/components/marketing/HeroVideoBackground'
+import { LiveNewsroom } from '@/components/marketing/LiveNewsroom'
+import { DemoModal } from '@/components/marketing/DemoModal'
 
 export const metadata: Metadata = {
   title: 'A47 Media — An AI-native service agency for publishers',
@@ -55,8 +59,9 @@ export default function HomePage() {
       />
 
       {/* HERO */}
-      <Section spacing="lg" className="border-b border-editorial-rule">
-        <Container size="wide">
+      <Section spacing="lg" className="relative overflow-hidden border-b border-editorial-rule">
+        <HeroVideoBackground />
+        <Container size="wide" className="relative z-10">
           <div className="flex flex-col gap-10">
             <h1 className="font-editorial-serif text-[44px] font-medium leading-[1.05] tracking-[-0.02em] text-editorial-ink sm:text-[64px] md:text-[80px] lg:text-[92px]">
               An AI-native
@@ -74,7 +79,11 @@ export default function HomePage() {
               </p>
             </Prose>
             <div className="flex flex-col gap-4 pt-2 sm:flex-row sm:items-center sm:gap-6">
-              <PrimaryCTA size="lg">Book a pilot</PrimaryCTA>
+              <PrimaryCTA size="lg">Book a paid pilot</PrimaryCTA>
+              <DemoModal
+                src={`${AGENT_MEDIA_BASE}/demo.mp4`}
+                poster={`${AGENT_MEDIA_BASE}/demo-poster.jpg`}
+              />
               <ArrowLink href={A47_NEWS_URL} external>
                 See it run live
               </ArrowLink>
@@ -219,6 +228,7 @@ export default function HomePage() {
                 </p>
               </Prose>
             </div>
+            <LiveNewsroom />
             <ThreeStatBlock
               stats={[
                 { value: '50,000+', label: 'stories shipped from a47news.ai' },
@@ -324,6 +334,29 @@ export default function HomePage() {
                 Engineering runs from Kuala Lumpur.
               </p>
             </Prose>
+            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 sm:gap-8">
+              {[
+                { name: 'Ali Rizvi', role: 'Co-founder · Dubai', img: `${AGENT_MEDIA_BASE}/ali.jpg` },
+                { name: 'Andre Teow', role: 'Co-founder · Kuala Lumpur', img: `${AGENT_MEDIA_BASE}/andre.jpg` },
+              ].map((f) => (
+                <figure key={f.name} className="flex flex-col gap-3">
+                  <div className="overflow-hidden rounded-sm border border-editorial-rule bg-editorial-callout">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={f.img}
+                      alt={f.name}
+                      className="aspect-[4/5] w-full object-cover"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </div>
+                  <figcaption className="flex flex-col">
+                    <span className="font-editorial-serif text-xl text-editorial-ink">{f.name}</span>
+                    <span className="font-editorial-sans text-sm text-editorial-muted">{f.role}</span>
+                  </figcaption>
+                </figure>
+              ))}
+            </div>
             <ArrowLink href="/company">Meet the team</ArrowLink>
           </div>
         </Container>

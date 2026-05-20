@@ -128,7 +128,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           </span>
           <span
             className={cn(
-              'font-["Saira_Semi_Condensed",sans-serif] font-semibold text-sm',
+              'font-display font-semibold text-sm',
               item.reviewStatus === 'rejected' && 'line-through'
             )}
           >

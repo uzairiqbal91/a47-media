@@ -99,7 +99,7 @@ export function MarketingHeader() {
                     aria-expanded={solutionsOpen}
                     aria-haspopup="menu"
                     className={cn(
-                      'flex items-center gap-1 font-editorial-sans text-[15px] font-medium transition-colors',
+                      'flex items-center gap-1 font-editorial-sans text-[15px] font-medium underline-offset-[6px] decoration-2 transition-colors hover:underline hover:decoration-editorial-rust',
                       isActive(item.href)
                         ? 'text-editorial-ink'
                         : 'text-editorial-ink/70 hover:text-editorial-ink',
@@ -150,7 +150,7 @@ export function MarketingHeader() {
                 key={item.label}
                 href={item.href}
                 className={cn(
-                  'font-editorial-sans text-[15px] font-medium transition-colors',
+                  'font-editorial-sans text-[15px] font-medium underline-offset-[6px] decoration-2 transition-colors hover:underline hover:decoration-editorial-rust',
                   isActive(item.href)
                     ? 'text-editorial-ink'
                     : 'text-editorial-ink/70 hover:text-editorial-ink',
@@ -176,7 +176,7 @@ export function MarketingHeader() {
             rel="noopener noreferrer"
             className="inline-flex items-center rounded-sm bg-editorial-rust px-5 py-2.5 font-editorial-sans text-[14px] font-medium text-white transition-colors hover:bg-editorial-rust-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-editorial-rust focus-visible:ring-offset-2 focus-visible:ring-offset-editorial-bg"
           >
-            Book a pilot
+            Book a paid pilot
           </a>
         </div>
 
@@ -188,7 +188,7 @@ export function MarketingHeader() {
             rel="noopener noreferrer"
             className="hidden sm:inline-flex items-center rounded-sm bg-editorial-rust px-3.5 py-2 font-editorial-sans text-[13px] font-medium text-white transition-colors hover:bg-editorial-rust-hover"
           >
-            Book a pilot
+            Book a paid pilot
           </a>
           <button
             type="button"
@@ -259,7 +259,7 @@ export function MarketingHeader() {
                 rel="noopener noreferrer"
                 className="inline-flex w-full items-center justify-center rounded-sm bg-editorial-rust px-5 py-3.5 font-editorial-sans text-[15px] font-medium text-white"
               >
-                Book a pilot
+                Book a paid pilot
               </a>
               <Link
                 href="/auth/login"
