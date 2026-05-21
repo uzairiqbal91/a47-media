@@ -1,0 +1,19 @@
+{
+  "name": "a47-remotion",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Isolated Remotion project that authors the six-agent pipeline animation. Renders a lightweight looping video into the marketing site; Remotion deps stay out of the Next app.",
+  "scripts": {
+    "studio": "remotion studio",
+    "render": "remotion render SixAgentPipeline out/six-agent-pipeline.mp4 --codec=h264"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.464",
+    "@types/react": "^19.2.15",
+    "@types/react-dom": "^19.2.3",
+    "react": "^19.2.6",
+    "react-dom": "^19.2.6",
+    "remotion": "^4.0.464",
+    "typescript": "^5.9.3"
+  }
+}

@@ -10,7 +10,9 @@ import {
   EngagementTimeline,
   Prose,
   CAL_BOOKING_URL,
+  AGENT_MEDIA_BASE,
 } from '@/components/marketing/editorial'
+import { LoopingVideo } from '@/components/marketing/LoopingVideo'
 
 export const metadata: Metadata = {
   title: "How A47 works: Six agents that run your newsroom's content operation",
@@ -54,7 +56,25 @@ export default function HowItWorksPage() {
             <SectionHeading eyebrow="The flow">
               From source to published, in sequence.
             </SectionHeading>
-            <WorkflowDiagram caption="Median time from source to a published story on a47news.ai: 12 minutes." />
+            {/* Desktop: the six-agent pipeline animation (rendered with Remotion). */}
+            <figure className="hidden flex-col gap-4 sm:flex">
+              <div className="overflow-hidden rounded-sm border border-editorial-rule">
+                <LoopingVideo
+                  src={`${AGENT_MEDIA_BASE}/six-agent-pipeline.mp4`}
+                  poster={`${AGENT_MEDIA_BASE}/six-agent-pipeline-poster.jpg`}
+                  className="aspect-[160/54]"
+                />
+              </div>
+              <figcaption className="font-editorial-sans text-sm italic leading-relaxed text-editorial-muted">
+                One signal flows through all six agents: source to verified, written,
+                in your voice, every format, published. Median time on a47news.ai:
+                12 minutes.
+              </figcaption>
+            </figure>
+            {/* Mobile: the responsive text flow (the animation is too wide to read on a phone). */}
+            <div className="sm:hidden">
+              <WorkflowDiagram caption="Median time from source to a published story on a47news.ai: 12 minutes." />
+            </div>
           </div>
         </Container>
       </Section>

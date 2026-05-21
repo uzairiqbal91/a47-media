@@ -35,3 +35,7 @@
 
 # Verification UI crop (a47news.ai story cards: source count + status) — Verify proof
 !a47news-verified.webp
+
+# Six-agent pipeline animation (rendered with Remotion; see /remotion) + poster
+!six-agent-pipeline.mp4
+!six-agent-pipeline-poster.jpg
