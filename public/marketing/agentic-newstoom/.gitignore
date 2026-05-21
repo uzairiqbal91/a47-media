@@ -13,21 +13,8 @@
 !ali.jpg
 !andre.jpg
 
-# Six agent marks (WebP, 256² — 122× smaller than the prior 640² PNGs)
-!pulse.webp
-!verify.webp
-!canvas.webp
-!editorial.webp
-!studio.webp
-!press.webp
-
-# Six agent animations (MP4, 640², silent)
-!pulse-anim.mp4
-!verify-anim.mp4
-!canvas-anim.mp4
-!editorial-anim.mp4
-!studio-anim.mp4
-!press-anim.mp4
+# (The six agent marks are now canonical single-colour SVGs in
+# /public/marketing/agents/. The old WebP marks + -anim.mp4 hover videos were removed.)
 
 # Hero loop + poster
 !hero-loop.mp4
