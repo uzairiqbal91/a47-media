@@ -7,6 +7,7 @@ import {
   Prose,
   CAL_BOOKING_URL,
 } from '@/components/marketing/editorial'
+import { YouTubeEmbed } from '@/components/marketing/YouTubeEmbed'
 
 export const metadata: Metadata = {
   title: 'Studio: Multi-format production from a single source',
@@ -68,6 +69,22 @@ export default function StudioPage() {
       ctaLabel="Book a Studio demo"
       ctaHref={CAL_BOOKING_URL}
     >
+      {/* SECTION 0 — SHOWREEL */}
+      <Section spacing="lg" className="border-b border-editorial-rule bg-editorial-callout">
+        <Container>
+          <div className="flex flex-col items-center gap-6">
+            <YouTubeEmbed
+              id="AyZKXCzesvo"
+              title="A47 Media showreel"
+              className="max-w-3xl"
+            />
+            <p className="font-editorial-sans text-sm italic text-editorial-muted">
+              What Studio produces, on screen.
+            </p>
+          </div>
+        </Container>
+      </Section>
+
       {/* SECTION 1 — FORMATS */}
       <Section spacing="lg">
         <Container size="wide">
