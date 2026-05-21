@@ -6,6 +6,7 @@ import {
   SectionHeading,
   Prose,
   EmbeddedChart,
+  SlopeChart,
   ThreeStatBlock,
   PrimaryCTA,
   A47_NEWS_URL,
@@ -13,7 +14,7 @@ import {
 } from '@/components/marketing/editorial'
 
 export const metadata: Metadata = {
-  title: 'Verify — Multi-source fact-checking before generation',
+  title: 'Verify: Multi-source fact-checking before generation',
   description:
     'Verify benchmarks every claim against multiple independent sources before a single word is generated. The defense against AI hallucination, built into the workflow.',
   alternates: { canonical: '/how-it-works/verify' },
@@ -59,7 +60,7 @@ export default function VerifyPage() {
         <Container>
           <div className="grid grid-cols-1 gap-12 lg:grid-cols-[1fr_1fr] lg:items-start lg:gap-16">
             <div className="flex flex-col gap-6">
-              <SectionHeading eyebrow="The problem every editor has">
+              <SectionHeading>
                 &ldquo;How do I know it didn&rsquo;t make this up?&rdquo;
               </SectionHeading>
               <Prose>
@@ -74,8 +75,8 @@ export default function VerifyPage() {
                   >
                     16% of audited claims now involve AI-generated content
                   </a>{' '}
-                  — more than double the prior year. Hallucinations aren&rsquo;t
-                  a bug — they&rsquo;re the failure mode of generative models
+                 , more than double the prior year. Hallucinations aren&rsquo;t
+                  a bug, they&rsquo;re the failure mode of generative models
                   running without grounding.
                 </p>
                 <p>
@@ -91,12 +92,14 @@ export default function VerifyPage() {
                 </p>
               </Prose>
             </div>
-            <EmbeddedChart
-              src="/marketing/charts/ai_hallucination_growth.png"
-              alt="The share of fact-checked claims involving AI-generated content rose from 7% in 2024 to 16% in 2025 — more than doubled in 12 months."
-              width={1200}
-              height={720}
-              caption='Source: Reuters Institute for the Study of Journalism, "AI and the Future of News 2026."'
+            <SlopeChart
+              startLabel="2024"
+              endLabel="2025"
+              format={(n) => `${n}%`}
+              series={[
+                { name: 'AI content in fact-checks', start: 7, end: 16, primary: true },
+              ]}
+              caption='Share of fact-checked claims involving AI-generated content, more than doubled in 12 months. Source: Reuters Institute, "AI and the Future of News 2026."'
             />
           </div>
         </Container>
@@ -106,7 +109,7 @@ export default function VerifyPage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-12">
-            <SectionHeading eyebrow="How verification works" as="h2">
+            <SectionHeading as="h2">
               Three checks. Every claim. Before generation.
             </SectionHeading>
             <ol className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule lg:grid-cols-3">
@@ -127,6 +130,14 @@ export default function VerifyPage() {
                 </li>
               ))}
             </ol>
+            <EmbeddedChart
+              src="/marketing/agentic-newstoom/a47news-verified.webp"
+              alt="Three stories on a47news.ai, each labelled with its source count (9 sources) and a verification status badge (Moderate, Low)."
+              width={600}
+              height={480}
+              caption="Live on a47news.ai: every story shows its source count and verification status. If a claim can't be verified, it doesn't publish."
+              className="mx-auto w-full max-w-xl"
+            />
           </div>
         </Container>
       </Section>
@@ -135,7 +146,7 @@ export default function VerifyPage() {
       <Section spacing="lg" className="border-t border-editorial-rule">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Configurable" as="h2">
+            <SectionHeading as="h2">
               Verification is configurable. Trust isn&rsquo;t.
             </SectionHeading>
             <Prose size="lg">
@@ -155,7 +166,7 @@ export default function VerifyPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container size="wide">
           <div className="flex flex-col gap-12">
-            <SectionHeading eyebrow="The proof" as="h2">
+            <SectionHeading as="h2">
               Audited. Not asserted.
             </SectionHeading>
             <ThreeStatBlock
@@ -163,16 +174,16 @@ export default function VerifyPage() {
                 {
                   value: '0.1%',
                   label:
-                    'manual correction rate across 50,000+ published stories on a47news.ai',
+                    'manual correction rate across 15,000+ published stories on a47news.ai',
                 },
                 {
                   value: '400+',
                   label: 'independent sources triangulated against',
                 },
                 {
-                  value: '40 min',
+                  value: '12 min',
                   label:
-                    'median cluster-to-publish, with verification baked in — not bolted on',
+                    'median signal-to-published, with verification baked in, not bolted on',
                 },
               ]}
             />
@@ -184,13 +195,13 @@ export default function VerifyPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-6">
-            <SectionHeading eyebrow="Verify standalone" as="h2">
+            <SectionHeading as="h2">
               Verify, before the rest of the stack.
             </SectionHeading>
             <Prose size="lg">
               <p>
                 Newsrooms touching breaking news, regulated industries, or
-                politically sensitive coverage often adopt Verify first — before
+                politically sensitive coverage often adopt Verify first, before
                 the rest of the stack. They license verification as a standalone
                 service, then expand to the full A47 workflow once the trust is
                 built.

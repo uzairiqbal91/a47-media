@@ -72,7 +72,7 @@ export function MarketingHeader() {
         {/* Logo / wordmark */}
         <Link
           href="/"
-          aria-label="A47 Media — home"
+          aria-label="A47 Media, home"
           className="flex items-baseline gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-editorial-rust focus-visible:ring-offset-4 focus-visible:ring-offset-editorial-bg"
         >
           <span className="font-editorial-serif text-2xl font-medium tracking-tight text-editorial-ink lg:text-3xl">
@@ -186,7 +186,7 @@ export function MarketingHeader() {
             href={CAL_BOOKING_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="hidden sm:inline-flex items-center rounded-sm bg-editorial-rust px-3.5 py-2 font-editorial-sans text-[13px] font-medium text-white transition-colors hover:bg-editorial-rust-hover"
+            className="hidden min-h-[44px] sm:inline-flex items-center rounded-sm bg-editorial-rust px-3.5 py-2 font-editorial-sans text-[13px] font-medium text-white transition-colors hover:bg-editorial-rust-hover"
           >
             Book a paid pilot
           </a>

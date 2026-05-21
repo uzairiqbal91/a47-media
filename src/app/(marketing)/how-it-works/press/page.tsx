@@ -10,7 +10,7 @@ import {
 } from '@/components/marketing/editorial'
 
 export const metadata: Metadata = {
-  title: 'Press — Distribution to every channel where your audience lives',
+  title: 'Press: Distribution to every channel where your audience lives',
   description:
     'Press takes finished stories from Studio and ships them to your CMS, newsletter, push, social, and syndication partners. Correctly formatted, on schedule, every time.',
   alternates: { canonical: '/how-it-works/press' },
@@ -58,7 +58,7 @@ export default function PressPage() {
       subhead={
         <>
           Press takes finished stories from Studio and ships them to every
-          channel where your audience lives — your CMS, your newsletter, your
+          channel where your audience lives, your CMS, your newsletter, your
           push, your social, your syndication partners. Correctly formatted, on
           schedule, every time.
         </>
@@ -70,7 +70,7 @@ export default function PressPage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Built for the channels publishers use" as="h2">
+            <SectionHeading as="h2">
               Publisher distribution, not marketing distribution.
             </SectionHeading>
             <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule sm:grid-cols-2 lg:grid-cols-3">
@@ -96,14 +96,14 @@ export default function PressPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Schedule or ship now" as="h2">
+            <SectionHeading as="h2">
               Breaking ships immediately. Features ship on cadence.
             </SectionHeading>
             <Prose size="lg">
               <p>
                 For breaking, Press ships immediately on Studio completion. For
                 features and explainers, it queues to your publication schedule
-                — peak audience times by region, by platform, by format. Your
+               , peak audience times by region, by platform, by format. Your
                 editor sets the rules. Press enforces them.
               </p>
             </Prose>
@@ -115,13 +115,13 @@ export default function PressPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Approval routing" as="h2">
+            <SectionHeading as="h2">
               Any chain you choose. Single editor. Two-editor sign-off. Legal
               review.
             </SectionHeading>
             <Prose size="lg">
               <p>
-                Stories can route through any approval chain you choose — single
+                Stories can route through any approval chain you choose, single
                 editor, two-editor sign-off, legal review for sensitive stories,
                 custom rules per topic. Nothing ships without your green light
                 if you don&rsquo;t want it to.

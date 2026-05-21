@@ -10,7 +10,8 @@ import {
   ThreeStatBlock,
   ThreeColumnVS,
   SixAgentGrid,
-  EmbeddedChart,
+  CostPerStoryChart,
+  SlopeChart,
   Prose,
   SectionHeading,
   FinalCTA,
@@ -21,10 +22,10 @@ import {
 } from '@/components/marketing/editorial'
 import { HeroVideoBackground } from '@/components/marketing/HeroVideoBackground'
 import { LiveNewsroom } from '@/components/marketing/LiveNewsroom'
-import { DemoModal } from '@/components/marketing/DemoModal'
+import { YouTubeEmbed } from '@/components/marketing/YouTubeEmbed'
 
 export const metadata: Metadata = {
-  title: 'A47 Media — An AI-native service agency for publishers',
+  title: 'A47 Media: An AI-native service agency for publishers',
   description:
     "We run your newsroom's content operations on a team of six AI agents. Verified, on-brand, every format, every channel. Book a pilot.",
   alternates: { canonical: '/' },
@@ -73,21 +74,33 @@ export default function HomePage() {
             <Prose size="lg" className="max-w-3xl">
               <p>
                 We run your newsroom&rsquo;s content operations on a team of six AI
-                agents — monitoring, verifying, writing, applying your editorial,
+                agents, monitoring, verifying, writing, applying your editorial,
                 producing every format, and publishing everywhere. The output of a
                 50-person newsroom. The headcount of two.
               </p>
             </Prose>
             <div className="flex flex-col gap-4 pt-2 sm:flex-row sm:items-center sm:gap-6">
               <PrimaryCTA size="lg">Book a paid pilot</PrimaryCTA>
-              <DemoModal
-                src={`${AGENT_MEDIA_BASE}/demo.mp4`}
-                poster={`${AGENT_MEDIA_BASE}/demo-poster.jpg`}
-              />
               <ArrowLink href={A47_NEWS_URL} external>
                 See it run live
               </ArrowLink>
             </div>
+          </div>
+        </Container>
+      </Section>
+
+      {/* SECTION 0.5 — INLINE DEMO */}
+      <Section spacing="md" className="border-b border-editorial-rule bg-editorial-callout">
+        <Container>
+          <div className="flex flex-col items-center gap-6">
+            <YouTubeEmbed
+              id="GQ0YxdEW2C4"
+              title="A47 in 90 seconds"
+              className="max-w-3xl"
+            />
+            <p className="font-editorial-sans text-sm italic text-editorial-muted">
+              A47, end to end, in 90 seconds.
+            </p>
           </div>
         </Container>
       </Section>
@@ -140,7 +153,7 @@ export default function HomePage() {
                   >
                     cut 28 journalists in a single round in January 2025
                   </a>{' '}
-                  — the biggest in the paper&rsquo;s history.
+                 , the biggest in the paper&rsquo;s history.
                 </p>
                 <p>
                   The publishers who survive the next decade aren&rsquo;t the ones
@@ -149,12 +162,15 @@ export default function HomePage() {
                 </p>
               </Prose>
             </div>
-            <EmbeddedChart
-              src="/marketing/charts/newsroom_decline.png"
-              alt="U.S. newsroom employment fell from 114,000 in 2008 to 85,000 in 2020 across all news industries; from 71,000 to 31,000 in newspapers alone."
-              width={1200}
-              height={720}
-              caption="Source: Pew Research Center, July 2021. Newsroom employees include reporters, editors, photographers, and videographers in newspaper, broadcast television, cable, radio, and digital-native publishing."
+            <SlopeChart
+              startLabel="2008"
+              endLabel="2020"
+              format={(n) => `${n}k`}
+              series={[
+                { name: 'All news industries', start: 114, end: 85 },
+                { name: 'Newspapers', start: 71, end: 31, primary: true },
+              ]}
+              caption="U.S. newsroom employment, thousands of journalists. Source: Pew Research Center, July 2021."
             />
           </div>
         </Container>
@@ -164,14 +180,14 @@ export default function HomePage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="What we do">
+            <SectionHeading>
               We don&rsquo;t sell software. We run your content operation.
             </SectionHeading>
             <div className="grid grid-cols-1 gap-10 lg:grid-cols-2 lg:gap-16">
               <Prose>
                 <p>
                   A47 is an AI-native service agency for publishers. We embed a
-                  team of six AI agents into your newsroom — monitoring sources,
+                  team of six AI agents into your newsroom, monitoring sources,
                   verifying every claim, writing in your voice, producing every
                   format, and publishing everywhere your audience lives. You get
                   the output of a 50-person newsroom for the cost of a senior
@@ -203,7 +219,7 @@ export default function HomePage() {
       <Section spacing="lg" className="border-t border-editorial-rule">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="The six agents">
+            <SectionHeading>
               Six agents. One newsroom. Yours.
             </SectionHeading>
             <SixAgentGrid />
@@ -216,7 +232,7 @@ export default function HomePage() {
         <Container>
           <div className="flex flex-col gap-12">
             <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1fr_1fr] lg:gap-16">
-              <SectionHeading eyebrow="Live proof">
+              <SectionHeading>
                 We bet our own newsroom on it.
               </SectionHeading>
               <Prose>
@@ -231,16 +247,16 @@ export default function HomePage() {
             <LiveNewsroom />
             <ThreeStatBlock
               stats={[
-                { value: '50,000+', label: 'stories shipped from a47news.ai' },
+                { value: '15,000+', label: 'stories shipped from a47news.ai' },
                 {
                   value: '400+',
                   label:
-                    'sources monitored — including The New York Post, Al Jazeera, BBC News, Financial Times, Bloomberg',
+                    'sources monitored, including The New York Post, Al Jazeera, BBC News, Financial Times, Bloomberg',
                 },
                 {
-                  value: '40 min',
+                  value: '12 min',
                   label:
-                    'median cluster-to-publish · 0.1% manual correction rate',
+                    'median signal-to-published · 0.1% manual correction rate',
                 },
               ]}
             />
@@ -253,11 +269,34 @@ export default function HomePage() {
         </Container>
       </Section>
 
+      {/* SECTION 5.5 — THE ECONOMICS */}
+      <Section spacing="lg">
+        <Container>
+          <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1fr_1.1fr] lg:items-center lg:gap-16">
+            <div className="flex flex-col gap-6">
+              <SectionHeading>
+                $0.20 a story. 400× to 8,500× cheaper.
+              </SectionHeading>
+              <Prose>
+                <p>
+                  The same verified, multi-format story costs a traditional
+                  newsroom hundreds to well over a thousand dollars in editorial
+                  labour. We produce it for twenty cents. That gap is the business.
+                </p>
+              </Prose>
+            </div>
+            <div className="rounded-sm border border-editorial-rule bg-editorial-callout p-6 sm:p-8">
+              <CostPerStoryChart />
+            </div>
+          </div>
+        </Container>
+      </Section>
+
       {/* SECTION 6 — WHO WE WORK WITH */}
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Who we work with">
+            <SectionHeading>
               Built for publishers. Used by publishers.
             </SectionHeading>
             <Prose>
@@ -291,7 +330,7 @@ export default function HomePage() {
       <Section spacing="lg" className="border-t border-editorial-rule">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Why A47">
+            <SectionHeading>
               Faster than your agency. Sharper than your stack.
             </SectionHeading>
             <ThreeColumnVS
@@ -304,7 +343,7 @@ export default function HomePage() {
                 {
                   label: 'vs. SaaS tools',
                   title: 'A service that ships.',
-                  body: 'You don’t get another tool to manage. You get a service that ships. The agents sit underneath — you only see the output.',
+                  body: 'You don’t get another tool to manage. You get a service that ships. The agents sit underneath. You only see the output.',
                 },
                 {
                   label: 'vs. In-house',
@@ -327,8 +366,8 @@ export default function HomePage() {
             </h2>
             <Prose size="lg">
               <p>
-                A47 is built by Ali Rizvi — operator of a digital-first media
-                company before A47, ex-Alibaba, and ex-VEON — and Andre Teow,
+                A47 is built by Ali Rizvi, operator of a digital-first media
+                company before A47, ex-Alibaba, and ex-VEON, and Andre Teow,
                 who scaled India&rsquo;s #2 short-video platform to 30M users in
                 under two years and ran an AI product studio before this.
                 Engineering runs from Kuala Lumpur.
@@ -368,7 +407,7 @@ export default function HomePage() {
         body={
           <p>
             Send three URLs from your masthead. Inside 48 hours we come back with
-            the same stories — verified across multiple sources, written in your
+            the same stories, verified across multiple sources, written in your
             editorial voice, produced as video, podcast, article, and carousel.
             No deck. No discovery call. The output is the pitch.
           </p>

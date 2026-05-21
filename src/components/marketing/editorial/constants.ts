@@ -17,7 +17,7 @@ export const AGENT_MEDIA_BASE = '/marketing/agentic-newstoom'
 export const PARTNER_LOGOS: Record<string, string> = {
   myco: '/marketing/logos/myco.svg',
   'daman-markets': '/marketing/logos/daman-markets.svg',
-  'mena-fintech': '/marketing/logos/mena-fintech.svg',
+  'mena-fintech': '/marketing/logos/mena-fintech.png',
 }
 
 export const AGENTS = [
@@ -41,7 +41,7 @@ export const AGENTS = [
     slug: 'editorial',
     name: 'Editorial',
     blurb:
-      "Your masthead's editorial DNA — voice, stance, audience, regional context. Cloned.",
+      "Your masthead's editorial DNA: voice, stance, audience, regional context. Cloned.",
   },
   {
     slug: 'studio',
@@ -85,27 +85,27 @@ export const NAMED_PARTNERS = [
   {
     name: 'Myco',
     slug: 'myco',
-    engagement: 'ICC × Myco — Sports Media Automation',
+    engagement: 'ICC × Myco: Sports Media Automation',
     scope:
       'Myco runs A47 across its sports streaming platform. We power the ICC × Myco AI Anthem, automate match-day social content across the cricket calendar (ICC and PSL Season 11), and operate a multi-region website content pipeline.',
     outcome:
       'Faster turnaround across every live event. One workflow, every match, every region.',
   },
   {
-    name: 'Daman Markets',
+    name: 'Daman',
     slug: 'daman-markets',
     engagement: 'AI Market Intelligence Articles',
     scope:
-      "Daman Markets uses A47 as the editorial production layer for its market analysis section — bilingual (English and Arabic) research-led articles, SEO-led topic selection, regulator-aligned sourcing, and drafts published directly into Daman's CMS.",
+      "Daman uses A47 as the editorial production layer for its market analysis section: bilingual (English and Arabic) research-led articles, SEO-led topic selection, regulator-aligned sourcing, and drafts published directly into Daman's CMS.",
     outcome:
-      'From discovery call to first published story in seven days — bilingual, compliant, and CMS-native by default.',
+      'From discovery call to first published story in seven days: bilingual, compliant, and CMS-native by default.',
   },
   {
     name: 'MENA Fintech',
     slug: 'mena-fintech',
     engagement: 'Website Content Automation',
     scope:
-      'The MENA Fintech Association runs A47 as its full editorial engine. News article generation, source monitoring, and a verification layer built for the integrity demands of fintech reporting — running end-to-end from source to publish.',
+      'The MENA Fintech Association runs A47 as its full editorial engine. News article generation, source monitoring, and a verification layer built for the integrity demands of fintech reporting, running end-to-end from source to publish.',
     outcome:
       'A self-running editorial operation. The site now publishes itself.',
   },
@@ -114,8 +114,8 @@ export const NAMED_PARTNERS = [
     slug: 'timebeam',
     engagement: 'Brand Animation',
     scope:
-      'Timebeam commissioned A47 for end-to-end creative production of a 2D brand spot — concept, character-led animation, and full sound design delivered as a finished master.',
+      'Timebeam commissioned A47 for end-to-end creative production of a 2D brand spot: concept, character-led animation, and full sound design delivered as a finished master.',
     outcome:
-      'A broadcast-ready brand asset, fully owned — produced inside one creative stack, with a forward roadmap into SEO and chatbot.',
+      'A broadcast-ready brand asset, fully owned, produced inside one creative stack, with a forward roadmap into SEO and chatbot.',
   },
 ] as const

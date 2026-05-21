@@ -11,7 +11,7 @@ import {
 import { CalEmbed } from '@/components/marketing/CalEmbed'
 
 export const metadata: Metadata = {
-  title: 'Contact — Two ways to start',
+  title: 'Contact: Two ways to start',
   description:
     'Book a pilot directly with our team, or email Ali. We respond inside 12 hours, every working day.',
   alternates: { canonical: '/contact' },
@@ -69,7 +69,7 @@ export default function ContactPage() {
               <Prose>
                 <p>
                   If you invest in AI infrastructure, vertical SaaS, or media
-                  technology — or you have anything else to discuss — email Ali
+                  technology, or you have anything else to discuss, email Ali
                   directly.
                 </p>
               </Prose>
@@ -83,7 +83,7 @@ export default function ContactPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container size="wide">
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Schedule directly" as="h2">
+            <SectionHeading as="h2">
               Pick a time that works.
             </SectionHeading>
             <div className="overflow-hidden rounded-sm border border-editorial-rule bg-white">
@@ -97,7 +97,7 @@ export default function ContactPage() {
       <Section spacing="md">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Where we are" as="h2">
+            <SectionHeading as="h2">
               Dubai &amp; Kuala Lumpur.
             </SectionHeading>
             <div className="grid grid-cols-1 gap-10 sm:grid-cols-2">

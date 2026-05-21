@@ -15,7 +15,7 @@ const FINANCIAL_PARTNERS = NAMED_PARTNERS.filter(
 )
 
 export const metadata: Metadata = {
-  title: 'Financial & Trade Media — Faster than the wire. Deeper than the desk.',
+  title: 'Financial & Trade Media: Faster than the wire. Deeper than the desk.',
   description:
     'A47 produces verified market-moving stories in minutes, in your house voice, with the editorial standards your subscribers pay for.',
   alternates: { canonical: '/solutions/financial-trade' },
@@ -24,7 +24,7 @@ export const metadata: Metadata = {
 const HOW_A47 = [
   {
     title: 'Verification.',
-    body: 'Verify benchmarks every market-moving claim across multiple wire and primary sources before generation. Earnings releases, regulatory filings, central bank statements — parsed and cross-checked, sub-minute.',
+    body: 'Verify benchmarks every market-moving claim across multiple wire and primary sources before generation. Earnings releases, regulatory filings, central bank statements, parsed and cross-checked, sub-minute.',
   },
   {
     title: 'Production.',
@@ -71,7 +71,7 @@ export default function FinancialTradePage() {
       <Section spacing="lg" className="border-b border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="The problem" as="h2">
+            <SectionHeading as="h2">
               Speed kills depth. Depth kills speed. Pick one.
             </SectionHeading>
             <Prose size="lg">
@@ -79,7 +79,7 @@ export default function FinancialTradePage() {
                 In financial and trade media, the unit of competition is the
                 story-minute. The first publication with the verified take wins.
                 The publication with the deepest take wins on the second day.
-                Most newsrooms can do one or the other — almost none can do
+                Most newsrooms can do one or the other. Almost none can do
                 both at scale. That gap is where A47 lives. We compress
                 production time without compromising verification rigor.
               </p>
@@ -92,7 +92,7 @@ export default function FinancialTradePage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="How A47 runs a markets desk" as="h2">
+            <SectionHeading as="h2">
               Verified. Produced. In your voice. Distributed.
             </SectionHeading>
             <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule sm:grid-cols-2">
@@ -118,7 +118,7 @@ export default function FinancialTradePage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Compliance & editorial standards" as="h2">
+            <SectionHeading as="h2">
               Your guardrails. Our enforcement.
             </SectionHeading>
             <Prose size="lg">
@@ -141,8 +141,8 @@ export default function FinancialTradePage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Proof" as="h2">
-              In paid pilot with Daman Markets and MENA Fintech.
+            <SectionHeading as="h2">
+              In paid pilot with Daman and MENA Fintech.
             </SectionHeading>
             <LogoStrip label="In paid pilot with" partners={FINANCIAL_PARTNERS} />
 
@@ -185,7 +185,7 @@ export default function FinancialTradePage() {
           <p>
             Pick a recent earnings release, regulatory filing, or central-bank
             announcement. Inside 48 hours we come back with the verified alert,
-            the explainer, the daily wrap, and the audio briefing — in your
+            the explainer, the daily wrap, and the audio briefing, in your
             voice, with full source logs.
           </p>
         }

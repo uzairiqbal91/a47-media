@@ -8,13 +8,13 @@ import {
   PullQuote,
   ArrowLink,
   FinalCTA,
+  RegionDotMap,
   AGENT_MEDIA_BASE,
 } from '@/components/marketing/editorial'
-import { AssetPlaceholder } from '@/components/marketing/AssetPlaceholder'
 import { FadeUpOnScroll } from '@/components/marketing/motion'
 
 export const metadata: Metadata = {
-  title: 'Company — Built by operators who ran content at scale',
+  title: 'Company: Built by operators who ran content at scale',
   description:
     'A47 was started by two operators who spent the last decade scaling digital media. Headquartered in Dubai. Engineered in Kuala Lumpur.',
   alternates: { canonical: '/company' },
@@ -48,7 +48,7 @@ const FOUNDERS = [
   {
     name: 'Andre Teow',
     title: 'Co-founder & CPO',
-    bio: 'Co-founder of Tiki, India’s #2 short-video platform — scaled to 30M monthly active users in under two years. Founder of BlueBolt Labs, an AI product studio. Founder of the Build with AI community. Co-Principal at Seastar Partners. Ex-Rocket Internet. BA Economics, University of Waikato.',
+    bio: 'Co-founder of Tiki, India’s #2 short-video platform, scaled to 30M monthly active users in under two years. Founder of BlueBolt Labs, an AI product studio. Founder of the Build with AI community. Co-Principal at Seastar Partners. Ex-Rocket Internet. BA Economics, University of Waikato.',
     image: `${AGENT_MEDIA_BASE}/andre.jpg`,
   },
 ]
@@ -74,7 +74,7 @@ export default function CompanyPage() {
             <Prose size="lg" className="max-w-3xl">
               <p>
                 A47 was started by two operators who spent the last decade
-                scaling digital media — and watched the industry try to solve
+                scaling digital media, and watched the industry try to solve
                 newsroom decline by hiring less. We thought there was a better
                 answer.
               </p>
@@ -87,7 +87,7 @@ export default function CompanyPage() {
       <Section spacing="lg" className="border-b border-editorial-rule bg-editorial-callout">
         <Container size="wide">
           <div className="flex flex-col gap-12">
-            <SectionHeading eyebrow="Why now" as="h2">
+            <SectionHeading as="h2">
               Three things changed in 18 months.
             </SectionHeading>
             <ol className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule lg:grid-cols-3">
@@ -96,11 +96,6 @@ export default function CompanyPage() {
                   key={point.n}
                   className="flex flex-col gap-4 bg-editorial-bg p-8 sm:p-10"
                 >
-                  <AssetPlaceholder
-                    label={point.icon}
-                    aspectClassName="aspect-square"
-                    className="w-20 px-3 py-3"
-                  />
                   <span className="font-editorial-serif text-2xl font-medium uppercase tracking-[0.18em] text-editorial-rust">
                     {point.n}
                   </span>
@@ -118,7 +113,7 @@ export default function CompanyPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-12">
-            <SectionHeading eyebrow="Founders" as="h2">
+            <SectionHeading as="h2">
               Two operators. One bet.
             </SectionHeading>
             <ul className="grid grid-cols-1 gap-12 lg:grid-cols-2 lg:gap-16">
@@ -150,6 +145,22 @@ export default function CompanyPage() {
                 </li>
               ))}
             </ul>
+            <div className="border-t border-editorial-rule pt-8">
+              <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.16em] text-editorial-rust">
+                Advisor
+              </p>
+              <div className="mt-4 flex flex-col gap-2">
+                <h3 className="font-editorial-serif text-2xl text-editorial-ink">
+                  Umair Masoom
+                </h3>
+                <p className="max-w-2xl font-editorial-sans text-[15px] leading-relaxed text-editorial-ink/85">
+                  Founder of Myco, one of South Asia&rsquo;s largest OTT platforms
+                  (~10M monthly active users, exclusive cricket and football rights).
+                  Group Head of Marketing at Gargash Enterprises. Brings GCC and South
+                  Asia distribution.
+                </p>
+              </div>
+            </div>
           </div>
         </Container>
       </Section>
@@ -158,7 +169,7 @@ export default function CompanyPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Why here" as="h2">
+            <SectionHeading as="h2">
               Built where the industry is moving fastest.
             </SectionHeading>
             <div className="grid grid-cols-1 gap-10 lg:grid-cols-2 lg:gap-16">
@@ -175,7 +186,7 @@ export default function CompanyPage() {
                     12.2% CAGR through 2030
                   </a>
                   ; Saudi digital formats are growing at 26%. Dubai sits at the
-                  center — the buyers are here, the audiences are next door,
+                  center, the buyers are here, the audiences are next door,
                   and the regulatory environment is the most operator-friendly
                   in the region. We&rsquo;re headquartered here because
                   that&rsquo;s where the customers are.
@@ -192,10 +203,12 @@ export default function CompanyPage() {
                 </p>
               </Prose>
             </div>
-            <AssetPlaceholder
-              label="Dubai ↔ Kuala Lumpur"
-              hint="HQ + engineering map"
+            <RegionDotMap
               aspectClassName="aspect-[5/2]"
+              points={[
+                { label: 'Dubai', lon: 55.3, lat: 25.2, primary: true },
+                { label: 'Kuala Lumpur', lon: 101.7, lat: 3.14, primary: true },
+              ]}
             />
           </div>
         </Container>
@@ -205,7 +218,7 @@ export default function CompanyPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="What we believe" as="h2">
+            <SectionHeading as="h2">
               Three sentences we hold to.
             </SectionHeading>
             <ul className="flex flex-col gap-8">
@@ -225,12 +238,12 @@ export default function CompanyPage() {
       <Section spacing="md" className="border-t border-editorial-rule">
         <Container>
           <div className="flex flex-col gap-6">
-            <SectionHeading eyebrow="Hiring" as="h2">
+            <SectionHeading as="h2">
               We hire for shipping velocity, ownership, and proximity to the customer.
             </SectionHeading>
             <Prose size="lg">
               <p>
-                We don&rsquo;t have a marketing team — this site is run by A47
+                We don&rsquo;t have a marketing team. This site is run by A47
                 itself.
               </p>
             </Prose>

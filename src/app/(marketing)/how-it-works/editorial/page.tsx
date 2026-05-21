@@ -9,9 +9,9 @@ import {
 } from '@/components/marketing/editorial'
 
 export const metadata: Metadata = {
-  title: "Editorial — Your masthead's editorial DNA, cloned",
+  title: "Editorial: Your masthead's editorial DNA, cloned",
   description:
-    'Editorial learns how your publication thinks — voice, stance, audience, recurring perspectives — and applies it to everything A47 produces. Not a brand voice tool. A masthead in code.',
+    'Editorial learns how your publication thinks, voice, stance, audience, recurring perspectives, and applies it to everything A47 produces. Not a brand voice tool. A masthead in code.',
   alternates: { canonical: '/how-it-works/editorial' },
 }
 
@@ -30,7 +30,7 @@ const VOICE_DIMENSIONS = [
   },
   {
     label: 'Recurring perspectives',
-    body: 'Your masthead has positions on recurring topics — crypto, AI safety, monetary policy, the local opposition. Editorial learns and applies them.',
+    body: 'Your masthead has positions on recurring topics, crypto, AI safety, monetary policy, the local opposition. Editorial learns and applies them.',
   },
 ]
 
@@ -81,8 +81,8 @@ export default function EditorialPage() {
       }
       subhead={
         <>
-          Editorial learns how your publication thinks — voice, stance,
-          audience, recurring perspectives — and applies it to everything A47
+          Editorial learns how your publication thinks, voice, stance,
+          audience, recurring perspectives, and applies it to everything A47
           produces. Not a brand voice tool. A masthead in code.
         </>
       }
@@ -93,7 +93,7 @@ export default function EditorialPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="What brand voice tools miss" as="h2">
+            <SectionHeading as="h2">
               Voice is the smallest dimension.
             </SectionHeading>
             <Prose size="lg">
@@ -127,7 +127,7 @@ export default function EditorialPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container size="wide">
           <div className="flex flex-col gap-12">
-            <SectionHeading eyebrow="How Editorial is built" as="h2">
+            <SectionHeading as="h2">
               Three weeks of training. One masthead in code.
             </SectionHeading>
             <ol className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule lg:grid-cols-3">
@@ -163,7 +163,7 @@ export default function EditorialPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Multiple voices" as="h2">
+            <SectionHeading as="h2">
               One publication. Many bylines.
             </SectionHeading>
             <Prose size="lg">
@@ -183,14 +183,14 @@ export default function EditorialPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Multilingual" as="h2">
-              English. Arabic. Urdu. The same Editorial, four languages.
+            <SectionHeading as="h2">
+              English. Arabic. Urdu. Hindi. Chinese. The same Editorial, five languages.
             </SectionHeading>
             <Prose size="lg">
               <p>
                 Built in Dubai, engineered in Kuala Lumpur, designed for
                 publishers who write across languages. Editorial preserves your
-                editorial standpoint when stories cross-translate — so the
+                editorial standpoint when stories cross-translate, so the
                 Arabic version reads like your masthead, not like a translation.
               </p>
             </Prose>
@@ -202,7 +202,7 @@ export default function EditorialPage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="What Editorial replaces" as="h2">
+            <SectionHeading as="h2">
               Three roles, fluent on day one.
             </SectionHeading>
             <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule md:grid-cols-3">

@@ -5,16 +5,16 @@ import {
   PrimaryCTA,
   SectionHeading,
   Prose,
-  EmbeddedChart,
+  SlopeChart,
   EngagementTimeline,
   PullQuote,
   FinalCTA,
 } from '@/components/marketing/editorial'
 
 export const metadata: Metadata = {
-  title: 'News & Publishing — A newsroom that scales without hiring',
+  title: 'News & Publishing: A newsroom that scales without hiring',
   description:
-    'A47 runs the production layer of your newsroom — monitoring, verifying, writing, producing, and publishing — so your editors focus on the work AI can’t do.',
+    'A47 runs the production layer of your newsroom, monitoring, verifying, writing, producing, and publishing, so your editors focus on the work AI can’t do.',
   alternates: { canonical: '/solutions/news-publishing' },
 }
 
@@ -51,9 +51,9 @@ export default function NewsPublishingPage() {
             </SectionHeading>
             <Prose size="lg" className="max-w-3xl">
               <p>
-                A47 runs the production layer of your newsroom — monitoring,
+                A47 runs the production layer of your newsroom, monitoring,
                 verifying, writing, applying your editorial, producing, and
-                publishing — so your editorial team focuses on the work AI
+                publishing, so your editorial team focuses on the work AI
                 can&rsquo;t do: judgment, sources, and original reporting.
               </p>
             </Prose>
@@ -69,7 +69,7 @@ export default function NewsPublishingPage() {
         <Container>
           <div className="grid grid-cols-1 gap-12 lg:grid-cols-[1fr_1.1fr] lg:items-start lg:gap-16">
             <div className="flex flex-col gap-6">
-              <SectionHeading eyebrow="The problem" as="h2">
+              <SectionHeading as="h2">
                 Your audience doubled. Your newsroom halved.
               </SectionHeading>
               <Prose>
@@ -98,26 +98,29 @@ export default function NewsPublishingPage() {
                   >
                     cut 28 journalists in January 2025
                   </a>{' '}
-                  — its biggest round ever. Audience demand grew across every
-                  platform — web, push, newsletter, six social channels, two
+                 , its biggest round ever. Audience demand grew across every
+                  platform, web, push, newsletter, six social channels, two
                   podcast feeds. The bridge between the two used to be agencies,
                   freelancers, and overworked staffers. None of it scales. None
                   of it survives the next cycle.
                 </p>
                 <p>
                   The publishers who get out of this trap are the ones who stop
-                  hiring for the work AI should be doing — and reinvest the
+                  hiring for the work AI should be doing, and reinvest the
                   savings in original reporting, investigations, and editorial
                   judgment.
                 </p>
               </Prose>
             </div>
-            <EmbeddedChart
-              src="/marketing/charts/newsroom_decline.png"
-              alt="U.S. newsroom employment fell from 114,000 in 2008 to 85,000 in 2020 across all news industries; from 71,000 to 31,000 in newspapers alone."
-              width={1200}
-              height={720}
-              caption="Source: Pew Research Center, July 2021."
+            <SlopeChart
+              startLabel="2008"
+              endLabel="2020"
+              format={(n) => `${n}k`}
+              series={[
+                { name: 'All news industries', start: 114, end: 85 },
+                { name: 'Newspapers', start: 71, end: 31, primary: true },
+              ]}
+              caption="U.S. newsroom employment, thousands of journalists. Source: Pew Research Center, July 2021."
             />
           </div>
         </Container>
@@ -127,7 +130,7 @@ export default function NewsPublishingPage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="What A47 runs" as="h2">
+            <SectionHeading as="h2">
               Production. Not editorial.
             </SectionHeading>
             <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule sm:grid-cols-2">
@@ -158,7 +161,7 @@ export default function NewsPublishingPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container size="wide">
           <div className="flex flex-col gap-12">
-            <SectionHeading eyebrow="Typical engagement" as="h2">
+            <SectionHeading as="h2">
               Annual paid engagement, sized to your masthead.
             </SectionHeading>
             <Prose>
@@ -203,7 +206,7 @@ export default function NewsPublishingPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="In pilot with" as="h2">
+            <SectionHeading as="h2">
               Active engagements across MENA, South Asia, and the UK.
             </SectionHeading>
             <Prose size="lg">
@@ -219,7 +222,7 @@ export default function NewsPublishingPage() {
                 testimonial — see Customer Copy Update Brief, Update 4. */}
             <figure className="border-t-2 border-editorial-ink bg-editorial-callout px-8 py-10 sm:px-12 sm:py-14">
               <p className="font-editorial-serif text-2xl leading-relaxed text-editorial-ink sm:text-[28px] sm:leading-[1.4]">
-                <strong className="font-medium tabular-nums">50,000+</strong>{' '}
+                <strong className="font-medium tabular-nums">15,000+</strong>{' '}
                 stories shipped on a47news.ai.{' '}
                 <strong className="font-medium tabular-nums">0.1%</strong>{' '}
                 manual correction across{' '}
@@ -239,7 +242,7 @@ export default function NewsPublishingPage() {
         body={
           <p>
             Send three URLs from your newsroom. Inside 48 hours we come back
-            with the same stories — verified, written in your editorial voice,
+            with the same stories, verified, written in your editorial voice,
             produced as video, podcast, article, and carousel. The output is
             the pitch.
           </p>
