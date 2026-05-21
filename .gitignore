@@ -78,3 +78,6 @@ docs/Infra-usage/
 .codex/
 .agents/
 AGENTS.md
+
+# Confidential review/pitch materials (investor docs, client numbers, raise) — never commit
+review-materials/
