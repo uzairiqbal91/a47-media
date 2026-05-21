@@ -24,7 +24,7 @@ import { LiveNewsroom } from '@/components/marketing/LiveNewsroom'
 import { DemoModal } from '@/components/marketing/DemoModal'
 
 export const metadata: Metadata = {
-  title: 'A47 Media — An AI-native service agency for publishers',
+  title: 'A47 Media: An AI-native service agency for publishers',
   description:
     "We run your newsroom's content operations on a team of six AI agents. Verified, on-brand, every format, every channel. Book a pilot.",
   alternates: { canonical: '/' },
@@ -73,7 +73,7 @@ export default function HomePage() {
             <Prose size="lg" className="max-w-3xl">
               <p>
                 We run your newsroom&rsquo;s content operations on a team of six AI
-                agents — monitoring, verifying, writing, applying your editorial,
+                agents, monitoring, verifying, writing, applying your editorial,
                 producing every format, and publishing everywhere. The output of a
                 50-person newsroom. The headcount of two.
               </p>
@@ -140,7 +140,7 @@ export default function HomePage() {
                   >
                     cut 28 journalists in a single round in January 2025
                   </a>{' '}
-                  — the biggest in the paper&rsquo;s history.
+                 , the biggest in the paper&rsquo;s history.
                 </p>
                 <p>
                   The publishers who survive the next decade aren&rsquo;t the ones
@@ -171,7 +171,7 @@ export default function HomePage() {
               <Prose>
                 <p>
                   A47 is an AI-native service agency for publishers. We embed a
-                  team of six AI agents into your newsroom — monitoring sources,
+                  team of six AI agents into your newsroom, monitoring sources,
                   verifying every claim, writing in your voice, producing every
                   format, and publishing everywhere your audience lives. You get
                   the output of a 50-person newsroom for the cost of a senior
@@ -235,7 +235,7 @@ export default function HomePage() {
                 {
                   value: '400+',
                   label:
-                    'sources monitored — including The New York Post, Al Jazeera, BBC News, Financial Times, Bloomberg',
+                    'sources monitored, including The New York Post, Al Jazeera, BBC News, Financial Times, Bloomberg',
                 },
                 {
                   value: '12 min',
@@ -304,7 +304,7 @@ export default function HomePage() {
                 {
                   label: 'vs. SaaS tools',
                   title: 'A service that ships.',
-                  body: 'You don’t get another tool to manage. You get a service that ships. The agents sit underneath — you only see the output.',
+                  body: 'You don’t get another tool to manage. You get a service that ships. The agents sit underneath. You only see the output.',
                 },
                 {
                   label: 'vs. In-house',
@@ -327,8 +327,8 @@ export default function HomePage() {
             </h2>
             <Prose size="lg">
               <p>
-                A47 is built by Ali Rizvi — operator of a digital-first media
-                company before A47, ex-Alibaba, and ex-VEON — and Andre Teow,
+                A47 is built by Ali Rizvi, operator of a digital-first media
+                company before A47, ex-Alibaba, and ex-VEON, and Andre Teow,
                 who scaled India&rsquo;s #2 short-video platform to 30M users in
                 under two years and ran an AI product studio before this.
                 Engineering runs from Kuala Lumpur.
@@ -368,7 +368,7 @@ export default function HomePage() {
         body={
           <p>
             Send three URLs from your masthead. Inside 48 hours we come back with
-            the same stories — verified across multiple sources, written in your
+            the same stories, verified across multiple sources, written in your
             editorial voice, produced as video, podcast, article, and carousel.
             No deck. No discovery call. The output is the pitch.
           </p>

@@ -9,9 +9,9 @@ import {
 } from '@/components/marketing/editorial'
 
 export const metadata: Metadata = {
-  title: 'Studio — Multi-format production from a single source',
+  title: 'Studio: Multi-format production from a single source',
   description:
-    'Studio takes any verified, on-brand story and produces every format your masthead ships in — article, video, podcast, carousel, newsletter, alert, long read. Drops into your CMS.',
+    'Studio takes any verified, on-brand story and produces every format your masthead ships in, article, video, podcast, carousel, newsletter, alert, long read. Drops into your CMS.',
   alternates: { canonical: '/how-it-works/studio' },
 }
 
@@ -61,7 +61,7 @@ export default function StudioPage() {
       subhead={
         <>
           Studio takes any verified, on-brand story and produces every format
-          your masthead ships in — article, video, podcast, carousel,
+          your masthead ships in, article, video, podcast, carousel,
           newsletter, alert, long read. Drops straight into your CMS.
         </>
       }

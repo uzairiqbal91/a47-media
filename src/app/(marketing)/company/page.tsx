@@ -14,7 +14,7 @@ import { AssetPlaceholder } from '@/components/marketing/AssetPlaceholder'
 import { FadeUpOnScroll } from '@/components/marketing/motion'
 
 export const metadata: Metadata = {
-  title: 'Company — Built by operators who ran content at scale',
+  title: 'Company: Built by operators who ran content at scale',
   description:
     'A47 was started by two operators who spent the last decade scaling digital media. Headquartered in Dubai. Engineered in Kuala Lumpur.',
   alternates: { canonical: '/company' },
@@ -48,7 +48,7 @@ const FOUNDERS = [
   {
     name: 'Andre Teow',
     title: 'Co-founder & CPO',
-    bio: 'Co-founder of Tiki, India’s #2 short-video platform — scaled to 30M monthly active users in under two years. Founder of BlueBolt Labs, an AI product studio. Founder of the Build with AI community. Co-Principal at Seastar Partners. Ex-Rocket Internet. BA Economics, University of Waikato.',
+    bio: 'Co-founder of Tiki, India’s #2 short-video platform, scaled to 30M monthly active users in under two years. Founder of BlueBolt Labs, an AI product studio. Founder of the Build with AI community. Co-Principal at Seastar Partners. Ex-Rocket Internet. BA Economics, University of Waikato.',
     image: `${AGENT_MEDIA_BASE}/andre.jpg`,
   },
 ]
@@ -74,7 +74,7 @@ export default function CompanyPage() {
             <Prose size="lg" className="max-w-3xl">
               <p>
                 A47 was started by two operators who spent the last decade
-                scaling digital media — and watched the industry try to solve
+                scaling digital media, and watched the industry try to solve
                 newsroom decline by hiring less. We thought there was a better
                 answer.
               </p>
@@ -175,7 +175,7 @@ export default function CompanyPage() {
                     12.2% CAGR through 2030
                   </a>
                   ; Saudi digital formats are growing at 26%. Dubai sits at the
-                  center — the buyers are here, the audiences are next door,
+                  center, the buyers are here, the audiences are next door,
                   and the regulatory environment is the most operator-friendly
                   in the region. We&rsquo;re headquartered here because
                   that&rsquo;s where the customers are.
@@ -230,7 +230,7 @@ export default function CompanyPage() {
             </SectionHeading>
             <Prose size="lg">
               <p>
-                We don&rsquo;t have a marketing team — this site is run by A47
+                We don&rsquo;t have a marketing team. This site is run by A47
                 itself.
               </p>
             </Prose>

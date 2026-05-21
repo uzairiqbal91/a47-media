@@ -10,7 +10,7 @@ import {
 } from '@/components/marketing/editorial'
 
 export const metadata: Metadata = {
-  title: 'Press — Distribution to every channel where your audience lives',
+  title: 'Press: Distribution to every channel where your audience lives',
   description:
     'Press takes finished stories from Studio and ships them to your CMS, newsletter, push, social, and syndication partners. Correctly formatted, on schedule, every time.',
   alternates: { canonical: '/how-it-works/press' },
@@ -58,7 +58,7 @@ export default function PressPage() {
       subhead={
         <>
           Press takes finished stories from Studio and ships them to every
-          channel where your audience lives — your CMS, your newsletter, your
+          channel where your audience lives, your CMS, your newsletter, your
           push, your social, your syndication partners. Correctly formatted, on
           schedule, every time.
         </>
@@ -103,7 +103,7 @@ export default function PressPage() {
               <p>
                 For breaking, Press ships immediately on Studio completion. For
                 features and explainers, it queues to your publication schedule
-                — peak audience times by region, by platform, by format. Your
+               , peak audience times by region, by platform, by format. Your
                 editor sets the rules. Press enforces them.
               </p>
             </Prose>
@@ -121,7 +121,7 @@ export default function PressPage() {
             </SectionHeading>
             <Prose size="lg">
               <p>
-                Stories can route through any approval chain you choose — single
+                Stories can route through any approval chain you choose, single
                 editor, two-editor sign-off, legal review for sensitive stories,
                 custom rules per topic. Nothing ships without your green light
                 if you don&rsquo;t want it to.

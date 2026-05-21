@@ -12,9 +12,9 @@ import {
 } from '@/components/marketing/editorial'
 
 export const metadata: Metadata = {
-  title: 'News & Publishing — A newsroom that scales without hiring',
+  title: 'News & Publishing: A newsroom that scales without hiring',
   description:
-    'A47 runs the production layer of your newsroom — monitoring, verifying, writing, producing, and publishing — so your editors focus on the work AI can’t do.',
+    'A47 runs the production layer of your newsroom, monitoring, verifying, writing, producing, and publishing, so your editors focus on the work AI can’t do.',
   alternates: { canonical: '/solutions/news-publishing' },
 }
 
@@ -51,9 +51,9 @@ export default function NewsPublishingPage() {
             </SectionHeading>
             <Prose size="lg" className="max-w-3xl">
               <p>
-                A47 runs the production layer of your newsroom — monitoring,
+                A47 runs the production layer of your newsroom, monitoring,
                 verifying, writing, applying your editorial, producing, and
-                publishing — so your editorial team focuses on the work AI
+                publishing, so your editorial team focuses on the work AI
                 can&rsquo;t do: judgment, sources, and original reporting.
               </p>
             </Prose>
@@ -98,15 +98,15 @@ export default function NewsPublishingPage() {
                   >
                     cut 28 journalists in January 2025
                   </a>{' '}
-                  — its biggest round ever. Audience demand grew across every
-                  platform — web, push, newsletter, six social channels, two
+                 , its biggest round ever. Audience demand grew across every
+                  platform, web, push, newsletter, six social channels, two
                   podcast feeds. The bridge between the two used to be agencies,
                   freelancers, and overworked staffers. None of it scales. None
                   of it survives the next cycle.
                 </p>
                 <p>
                   The publishers who get out of this trap are the ones who stop
-                  hiring for the work AI should be doing — and reinvest the
+                  hiring for the work AI should be doing, and reinvest the
                   savings in original reporting, investigations, and editorial
                   judgment.
                 </p>
@@ -239,7 +239,7 @@ export default function NewsPublishingPage() {
         body={
           <p>
             Send three URLs from your newsroom. Inside 48 hours we come back
-            with the same stories — verified, written in your editorial voice,
+            with the same stories, verified, written in your editorial voice,
             produced as video, podcast, article, and carousel. The output is
             the pitch.
           </p>

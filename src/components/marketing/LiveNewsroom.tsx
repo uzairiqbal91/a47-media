@@ -53,7 +53,7 @@ export function LiveNewsroom({ className }: { className?: string }) {
       <div className="pointer-events-none aspect-[16/10] w-full bg-editorial-callout">
         <iframe
           src={A47_NEWS_URL}
-          title="A47 News — the live newsroom"
+          title="A47 News, the live newsroom"
           loading="lazy"
           sandbox="allow-scripts allow-same-origin"
           tabIndex={-1}

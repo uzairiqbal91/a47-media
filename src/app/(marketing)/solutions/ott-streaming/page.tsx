@@ -14,20 +14,20 @@ import {
 const MYCO = NAMED_PARTNERS.find((p) => p.slug === 'myco')!
 
 export const metadata: Metadata = {
-  title: 'OTT & Streaming — Every show. Thirty assets. Thirty seconds.',
+  title: 'OTT & Streaming: Every show. Thirty assets. Thirty seconds.',
   description:
-    'A47 turns one episode into thirty marketing assets — clips, articles, social packages, newsletters, push — all in your platform’s voice, all on schedule.',
+    'A47 turns one episode into thirty marketing assets, clips, articles, social packages, newsletters, push, all in your platform’s voice, all on schedule.',
   alternates: { canonical: '/solutions/ott-streaming' },
 }
 
 const HOW_A47 = [
   {
     title: 'Episode → assets, automatically.',
-    body: 'We ingest the episode (or just the script, if it’s pre-release). Studio generates every marketing format — clips, articles, carousels, newsletters, push copy.',
+    body: 'We ingest the episode (or just the script, if it’s pre-release). Studio generates every marketing format, clips, articles, carousels, newsletters, push copy.',
   },
   {
     title: 'In your platform’s voice.',
-    body: 'Editorial learns your editorial voice across content categories — drama is written differently from comedy, premium differently from tentpole.',
+    body: 'Editorial learns your editorial voice across content categories, drama is written differently from comedy, premium differently from tentpole.',
   },
   {
     title: 'Per-show, per-talent.',
@@ -52,8 +52,8 @@ export default function OttStreamingPage() {
             <Prose size="lg" className="max-w-3xl">
               <p>
                 OTT platforms produce more original content than they can
-                promote. A47 turns one episode into thirty marketing assets —
-                clips, articles, social packages, newsletters, push — all in
+                promote. A47 turns one episode into thirty marketing assets:
+                clips, articles, social packages, newsletters, push, all in
                 your platform&rsquo;s voice, all on schedule.
               </p>
             </Prose>
@@ -148,7 +148,7 @@ export default function OttStreamingPage() {
                 {MYCO.engagement}
               </p>
               <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/85">
-                Myco runs A47 across its sports streaming platform — anchored
+                Myco runs A47 across its sports streaming platform, anchored
                 by the ICC × Myco AI Anthem, match-day social content
                 automation across the cricket calendar (ICC and PSL Season 11),
                 and a multi-region website content pipeline.
@@ -178,7 +178,7 @@ export default function OttStreamingPage() {
         body={
           <p>
             Send a single episode or script. Inside 48 hours we ship a sample
-            marketing surround in your platform&rsquo;s voice — clips, social,
+            marketing surround in your platform&rsquo;s voice, clips, social,
             newsletter, push, partner blurbs. Use it or kill it.
           </p>
         }

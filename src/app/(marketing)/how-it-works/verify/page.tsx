@@ -13,7 +13,7 @@ import {
 } from '@/components/marketing/editorial'
 
 export const metadata: Metadata = {
-  title: 'Verify — Multi-source fact-checking before generation',
+  title: 'Verify: Multi-source fact-checking before generation',
   description:
     'Verify benchmarks every claim against multiple independent sources before a single word is generated. The defense against AI hallucination, built into the workflow.',
   alternates: { canonical: '/how-it-works/verify' },
@@ -74,8 +74,8 @@ export default function VerifyPage() {
                   >
                     16% of audited claims now involve AI-generated content
                   </a>{' '}
-                  — more than double the prior year. Hallucinations aren&rsquo;t
-                  a bug — they&rsquo;re the failure mode of generative models
+                 , more than double the prior year. Hallucinations aren&rsquo;t
+                  a bug, they&rsquo;re the failure mode of generative models
                   running without grounding.
                 </p>
                 <p>
@@ -93,7 +93,7 @@ export default function VerifyPage() {
             </div>
             <EmbeddedChart
               src="/marketing/charts/ai_hallucination_growth.png"
-              alt="The share of fact-checked claims involving AI-generated content rose from 7% in 2024 to 16% in 2025 — more than doubled in 12 months."
+              alt="The share of fact-checked claims involving AI-generated content rose from 7% in 2024 to 16% in 2025, more than doubled in 12 months."
               width={1200}
               height={720}
               caption='Source: Reuters Institute for the Study of Journalism, "AI and the Future of News 2026."'
@@ -172,7 +172,7 @@ export default function VerifyPage() {
                 {
                   value: '12 min',
                   label:
-                    'median signal-to-published, with verification baked in — not bolted on',
+                    'median signal-to-published, with verification baked in, not bolted on',
                 },
               ]}
             />
@@ -190,7 +190,7 @@ export default function VerifyPage() {
             <Prose size="lg">
               <p>
                 Newsrooms touching breaking news, regulated industries, or
-                politically sensitive coverage often adopt Verify first — before
+                politically sensitive coverage often adopt Verify first, before
                 the rest of the stack. They license verification as a standalone
                 service, then expand to the full A47 workflow once the trust is
                 built.

@@ -1,7 +1,7 @@
 import { ImageResponse } from 'next/og'
 
 export const runtime = 'edge'
-export const alt = 'A47 Media — An AI-native service agency for publishers'
+export const alt = 'A47 Media: An AI-native service agency for publishers'
 export const size = { width: 1200, height: 630 }
 export const contentType = 'image/png'
 

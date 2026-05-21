@@ -9,9 +9,9 @@ import {
 } from '@/components/marketing/editorial'
 
 export const metadata: Metadata = {
-  title: "Editorial — Your masthead's editorial DNA, cloned",
+  title: "Editorial: Your masthead's editorial DNA, cloned",
   description:
-    'Editorial learns how your publication thinks — voice, stance, audience, recurring perspectives — and applies it to everything A47 produces. Not a brand voice tool. A masthead in code.',
+    'Editorial learns how your publication thinks, voice, stance, audience, recurring perspectives, and applies it to everything A47 produces. Not a brand voice tool. A masthead in code.',
   alternates: { canonical: '/how-it-works/editorial' },
 }
 
@@ -30,7 +30,7 @@ const VOICE_DIMENSIONS = [
   },
   {
     label: 'Recurring perspectives',
-    body: 'Your masthead has positions on recurring topics — crypto, AI safety, monetary policy, the local opposition. Editorial learns and applies them.',
+    body: 'Your masthead has positions on recurring topics, crypto, AI safety, monetary policy, the local opposition. Editorial learns and applies them.',
   },
 ]
 
@@ -81,8 +81,8 @@ export default function EditorialPage() {
       }
       subhead={
         <>
-          Editorial learns how your publication thinks — voice, stance,
-          audience, recurring perspectives — and applies it to everything A47
+          Editorial learns how your publication thinks, voice, stance,
+          audience, recurring perspectives, and applies it to everything A47
           produces. Not a brand voice tool. A masthead in code.
         </>
       }
@@ -184,13 +184,13 @@ export default function EditorialPage() {
         <Container>
           <div className="flex flex-col gap-8">
             <SectionHeading eyebrow="Multilingual" as="h2">
-              English. Arabic. Urdu. The same Editorial, four languages.
+              English. Arabic. Urdu. Hindi. Chinese. The same Editorial, five languages.
             </SectionHeading>
             <Prose size="lg">
               <p>
                 Built in Dubai, engineered in Kuala Lumpur, designed for
                 publishers who write across languages. Editorial preserves your
-                editorial standpoint when stories cross-translate — so the
+                editorial standpoint when stories cross-translate, so the
                 Arabic version reads like your masthead, not like a translation.
               </p>
             </Prose>

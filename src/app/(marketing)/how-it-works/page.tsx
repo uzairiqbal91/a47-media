@@ -13,9 +13,9 @@ import {
 } from '@/components/marketing/editorial'
 
 export const metadata: Metadata = {
-  title: "How A47 works — Six agents that run your newsroom's content operation",
+  title: "How A47 works: Six agents that run your newsroom's content operation",
   description:
-    'Pulse, Verify, Canvas, Editorial, Studio, Press. Six AI agents working in sequence to monitor, verify, write, brand, produce, and publish — under your masthead.',
+    'Pulse, Verify, Canvas, Editorial, Studio, Press. Six AI agents working in sequence to monitor, verify, write, brand, produce, and publish, under your masthead.',
   alternates: { canonical: '/how-it-works' },
 }
 
@@ -35,7 +35,7 @@ export default function HowItWorksPage() {
             </h1>
             <Prose size="lg" className="max-w-3xl">
               <p>
-                A47 runs as six AI agents working in sequence — Pulse, Verify,
+                A47 runs as six AI agents working in sequence, Pulse, Verify,
                 Canvas, Editorial, Studio, Press. Each does one job. Together they
                 replace the entire content operation.
               </p>
@@ -82,7 +82,7 @@ export default function HowItWorksPage() {
               <Prose>
                 <p>
                   The fastest way to lose time on a tool is to manage it. A47
-                  isn&rsquo;t a dashboard you log into — it&rsquo;s a service
+                  isn&rsquo;t a dashboard you log into. It&rsquo;s a service
                   that runs against your sources, your editorial, and your
                   channels. Your team sees the output. We handle everything
                   underneath.
@@ -92,7 +92,7 @@ export default function HowItWorksPage() {
                 <p>
                   If you want oversight, you have it: every story can route
                   through your editor&rsquo;s queue before publication. If you
-                  don&rsquo;t, it doesn&rsquo;t — A47 ships under your masthead
+                  don&rsquo;t, it doesn&rsquo;t. A47 ships under your masthead
                   with no human in the loop. Both modes work, side by side,
                   story type by story type.
                 </p>
@@ -116,7 +116,7 @@ export default function HowItWorksPage() {
                 review system. After 6 months on A47, the system knows your
                 editorial taste better than your own team&rsquo;s onboarding
                 documents. After 12 months, it&rsquo;s automatic. We call this
-                the compounding loop — and it&rsquo;s the reason switching costs
+                the compounding loop, and it&rsquo;s the reason switching costs
                 grow with every story you ship.
               </p>
             </Prose>
@@ -174,7 +174,7 @@ export default function HowItWorksPage() {
             </SectionHeading>
             <Prose size="lg">
               <p>
-                Annual paid engagement, sized to your masthead — volume,
+                Annual paid engagement, sized to your masthead, volume,
                 languages, integrations. We benchmark against agency cost, not
                 SaaS. You&rsquo;re hiring a team of agents to ship under your
                 masthead, not licensing seats for your team to manage.

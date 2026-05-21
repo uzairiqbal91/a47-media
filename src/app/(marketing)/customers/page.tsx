@@ -24,12 +24,12 @@ const CUSTOMER_VISUALS: Record<
 > = {
   myco: { video: `${AGENT_MEDIA_BASE}/myco-loop.mp4`, poster: `${AGENT_MEDIA_BASE}/myco-poster.jpg` },
   timebeam: { video: `${AGENT_MEDIA_BASE}/timebeam-loop.mp4`, poster: `${AGENT_MEDIA_BASE}/timebeam-poster.jpg` },
-  'daman-markets': { placeholder: 'Daman article — browser-chrome screenshot' },
-  'mena-fintech': { placeholder: 'MENA Fintech homepage — browser-chrome screenshot' },
+  'daman-markets': { placeholder: 'Daman article, browser-chrome screenshot' },
+  'mena-fintech': { placeholder: 'MENA Fintech homepage, browser-chrome screenshot' },
 }
 
 export const metadata: Metadata = {
-  title: 'Customers — The publishers running on A47',
+  title: 'Customers: The publishers running on A47',
   description:
     'Four named partners. A live newsroom shipping 15,000+ stories. Active pilots with publishers, OTT platforms, and financial media across MENA, South Asia, the UK, and the US.',
   alternates: { canonical: '/customers' },
@@ -88,7 +88,7 @@ export default function CustomersPage() {
                       />
                     ) : (
                       <AssetPlaceholder
-                        label={visual?.placeholder ?? `${p.name} — representative visual`}
+                        label={visual?.placeholder ?? `${p.name}, representative visual`}
                         aspectClassName="aspect-video"
                       />
                     )}
@@ -142,7 +142,7 @@ export default function CustomersPage() {
               ))}
             </ul>
             <AssetPlaceholder
-              label="Engagement map — MENA · South Asia · UK · US"
+              label="Engagement map, MENA · South Asia · UK · US"
               hint="anonymized footprint"
               aspectClassName="aspect-[2/1]"
             />
@@ -159,7 +159,7 @@ export default function CustomersPage() {
           <div className="flex flex-col gap-12">
             <div className="flex flex-col gap-6">
               <SectionHeading eyebrow="And our own" as="h2">
-                a47news.ai — the longest-running A47 deployment.
+                a47news.ai, the longest-running A47 deployment.
               </SectionHeading>
               <Prose size="lg">
                 <p>
@@ -178,7 +178,7 @@ export default function CustomersPage() {
                 {
                   value: '400+',
                   label:
-                    'sources monitored — including The New York Post, Al Jazeera, BBC News, Financial Times, Bloomberg',
+                    'sources monitored, including The New York Post, Al Jazeera, BBC News, Financial Times, Bloomberg',
                 },
                 {
                   value: '12 min',
@@ -213,7 +213,7 @@ export default function CustomersPage() {
               </p>
             </Prose>
             <AssetPlaceholder
-              label="Headcount comparison — traditional newsroom vs A47"
+              label="Headcount comparison, traditional newsroom vs A47"
               hint="chart, editorial style"
               aspectClassName="aspect-[16/9]"
             />
@@ -226,7 +226,7 @@ export default function CustomersPage() {
         body={
           <p>
             Send three URLs from your masthead. Inside 48 hours we come back
-            with the same stories — verified, written in your editorial voice,
+            with the same stories, verified, written in your editorial voice,
             produced as video, podcast, article, and carousel.
           </p>
         }

@@ -11,7 +11,7 @@ import {
 import { CalEmbed } from '@/components/marketing/CalEmbed'
 
 export const metadata: Metadata = {
-  title: 'Contact — Two ways to start',
+  title: 'Contact: Two ways to start',
   description:
     'Book a pilot directly with our team, or email Ali. We respond inside 12 hours, every working day.',
   alternates: { canonical: '/contact' },
@@ -69,7 +69,7 @@ export default function ContactPage() {
               <Prose>
                 <p>
                   If you invest in AI infrastructure, vertical SaaS, or media
-                  technology — or you have anything else to discuss — email Ali
+                  technology, or you have anything else to discuss, email Ali
                   directly.
                 </p>
               </Prose>

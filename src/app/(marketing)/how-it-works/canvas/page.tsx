@@ -9,7 +9,7 @@ import {
 } from '@/components/marketing/editorial'
 
 export const metadata: Metadata = {
-  title: 'Canvas — AI writing in your editorial voice',
+  title: 'Canvas: AI writing in your editorial voice',
   description:
     'Once Verify has confirmed the facts, Canvas researches, frames, and writes the story in your editorial voice. Three frontier models in parallel. The strongest draft wins.',
   alternates: { canonical: '/how-it-works/canvas' },
@@ -30,7 +30,7 @@ export default function CanvasPage() {
       subhead={
         <>
           Once Verify has confirmed the facts, Canvas researches additional
-          context, frames the story for your audience, and writes — running
+          context, frames the story for your audience, and writes, running
           three frontier models in parallel and picking the best output.
         </>
       }
@@ -48,8 +48,8 @@ export default function CanvasPage() {
             <Prose size="lg">
               <p>
                 Three independent frontier models each draft the story in
-                parallel. The best output — judged against your editorial
-                standards — is shipped. Single-model production is a single
+                parallel. The best output, judged against your editorial
+                standards, is shipped. Single-model production is a single
                 point of failure. Canvas eliminates it.
               </p>
             </Prose>
@@ -67,7 +67,7 @@ export default function CanvasPage() {
             <Prose size="lg">
               <p>
                 Canvas doesn&rsquo;t write generic AI prose. Every output is
-                conditioned on your Editorial — your stance, your audience, your
+                conditioned on your Editorial, your stance, your audience, your
                 recurring perspectives, your structural conventions. The version
                 your readers see is the version that passed three model checks
                 and your editorial enforcement.
@@ -87,8 +87,8 @@ export default function CanvasPage() {
             </SectionHeading>
             <Prose size="lg">
               <p>
-                Original reporting, source relationships, scoops, judgment —
-                that stays with your newsroom. Canvas handles the surrounding
+                Original reporting, source relationships, scoops, judgment. That
+                stays with your newsroom. Canvas handles the surrounding
                 work: research, context-gathering, the structural draft, the
                 format adaptations. Your reporters file. Canvas amplifies.
               </p>
@@ -106,7 +106,7 @@ export default function CanvasPage() {
             </SectionHeading>
             <Prose size="lg">
               <p>
-                Canvas handles every category your masthead covers — breaking,
+                Canvas handles every category your masthead covers, breaking,
                 explainer, feature, opinion, market wrap, podcast script, video
                 script, alert, long read. Each has its own conventions. Canvas
                 has trained models for each.

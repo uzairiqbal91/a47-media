@@ -6,7 +6,7 @@ import { StickyCTA } from '@/components/marketing/StickyCTA'
 export const metadata: Metadata = {
   metadataBase: new URL('https://a47media.com'),
   title: {
-    default: 'A47 Media — An AI-native service agency for publishers',
+    default: 'A47 Media: An AI-native service agency for publishers',
     template: '%s | A47 Media',
   },
   description:
@@ -15,7 +15,7 @@ export const metadata: Metadata = {
     'AI newsroom, AI publishing, AI for media, vertical AI, agentic newsroom, news verification, AI fact-checking, multi-format publishing, editorial DNA',
   authors: [{ name: 'A47 Media' }],
   openGraph: {
-    title: 'A47 Media — An AI-native service agency for publishers',
+    title: 'A47 Media: An AI-native service agency for publishers',
     description:
       "We run your newsroom's content operations on a team of six AI agents. Verified, on-brand, every format, every channel.",
     type: 'website',
@@ -25,7 +25,7 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'A47 Media — An AI-native service agency for publishers',
+    title: 'A47 Media: An AI-native service agency for publishers',
     description:
       "We run your newsroom's content operations on a team of six AI agents.",
   },

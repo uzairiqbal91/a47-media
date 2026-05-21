@@ -25,7 +25,7 @@ export function AssetPlaceholder({
   return (
     <div
       role="img"
-      aria-label={`Placeholder — ${label}`}
+      aria-label={`Placeholder, ${label}`}
       data-asset-placeholder
       className={cn(
         'flex flex-col items-center justify-center gap-3 rounded-sm border border-dashed border-editorial-rule bg-editorial-callout px-6 py-8 text-center text-editorial-muted',

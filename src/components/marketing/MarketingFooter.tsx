@@ -23,7 +23,7 @@ export function MarketingFooter() {
                 href={A47_NEWS_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                title="Live now — the newsroom updates continuously"
+                title="Live now, the newsroom updates continuously"
                 className="inline-flex items-center gap-2 font-editorial-sans text-[14px] text-editorial-ink/75 transition-colors hover:text-editorial-ink"
               >
                 A47 News (a47news.ai)
