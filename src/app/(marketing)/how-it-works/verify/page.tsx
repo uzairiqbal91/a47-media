@@ -6,6 +6,7 @@ import {
   SectionHeading,
   Prose,
   EmbeddedChart,
+  SlopeChart,
   ThreeStatBlock,
   PrimaryCTA,
   A47_NEWS_URL,
@@ -91,12 +92,14 @@ export default function VerifyPage() {
                 </p>
               </Prose>
             </div>
-            <EmbeddedChart
-              src="/marketing/charts/ai_hallucination_growth.png"
-              alt="The share of fact-checked claims involving AI-generated content rose from 7% in 2024 to 16% in 2025, more than doubled in 12 months."
-              width={1200}
-              height={720}
-              caption='Source: Reuters Institute for the Study of Journalism, "AI and the Future of News 2026."'
+            <SlopeChart
+              startLabel="2024"
+              endLabel="2025"
+              format={(n) => `${n}%`}
+              series={[
+                { name: 'AI content in fact-checks', start: 7, end: 16, primary: true },
+              ]}
+              caption='Share of fact-checked claims involving AI-generated content, more than doubled in 12 months. Source: Reuters Institute, "AI and the Future of News 2026."'
             />
           </div>
         </Container>

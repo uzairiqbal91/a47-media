@@ -5,7 +5,7 @@ import {
   PrimaryCTA,
   SectionHeading,
   Prose,
-  EmbeddedChart,
+  SlopeChart,
   EngagementTimeline,
   PullQuote,
   FinalCTA,
@@ -112,12 +112,15 @@ export default function NewsPublishingPage() {
                 </p>
               </Prose>
             </div>
-            <EmbeddedChart
-              src="/marketing/charts/newsroom_decline.png"
-              alt="U.S. newsroom employment fell from 114,000 in 2008 to 85,000 in 2020 across all news industries; from 71,000 to 31,000 in newspapers alone."
-              width={1200}
-              height={720}
-              caption="Source: Pew Research Center, July 2021."
+            <SlopeChart
+              startLabel="2008"
+              endLabel="2020"
+              format={(n) => `${n}k`}
+              series={[
+                { name: 'All news industries', start: 114, end: 85 },
+                { name: 'Newspapers', start: 71, end: 31, primary: true },
+              ]}
+              caption="U.S. newsroom employment, thousands of journalists. Source: Pew Research Center, July 2021."
             />
           </div>
         </Container>
