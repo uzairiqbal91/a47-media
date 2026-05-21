@@ -45,3 +45,6 @@
 
 # Live newsroom screenshot (a47news.ai, JPEG ~1280px) — P0 live-proof fallback
 !a47news-live.jpg
+
+# Verification UI crop (a47news.ai story cards: source count + status) — Verify proof
+!a47news-verified.webp

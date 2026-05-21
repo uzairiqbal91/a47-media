@@ -127,6 +127,14 @@ export default function VerifyPage() {
                 </li>
               ))}
             </ol>
+            <EmbeddedChart
+              src="/marketing/agentic-newstoom/a47news-verified.webp"
+              alt="Three stories on a47news.ai, each labelled with its source count (9 sources) and a verification status badge (Moderate, Low)."
+              width={600}
+              height={480}
+              caption="Live on a47news.ai: every story shows its source count and verification status. If a claim can't be verified, it doesn't publish."
+              className="mx-auto w-full max-w-xl"
+            />
           </div>
         </Container>
       </Section>
