@@ -11,6 +11,7 @@ import {
   ThreeColumnVS,
   SixAgentGrid,
   EmbeddedChart,
+  CostPerStoryChart,
   Prose,
   SectionHeading,
   FinalCTA,
@@ -248,6 +249,29 @@ export default function HomePage() {
               <ArrowLink href={A47_NEWS_URL} external>
                 Visit the live newsroom
               </ArrowLink>
+            </div>
+          </div>
+        </Container>
+      </Section>
+
+      {/* SECTION 5.5 — THE ECONOMICS */}
+      <Section spacing="lg">
+        <Container>
+          <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1fr_1.1fr] lg:items-center lg:gap-16">
+            <div className="flex flex-col gap-6">
+              <SectionHeading eyebrow="The economics">
+                $0.20 a story. 400× to 8,500× cheaper.
+              </SectionHeading>
+              <Prose>
+                <p>
+                  The same verified, multi-format story costs a traditional
+                  newsroom hundreds to well over a thousand dollars in editorial
+                  labour. We produce it for twenty cents. That gap is the business.
+                </p>
+              </Prose>
+            </div>
+            <div className="rounded-sm border border-editorial-rule bg-editorial-callout p-6 sm:p-8">
+              <CostPerStoryChart />
             </div>
           </div>
         </Container>
