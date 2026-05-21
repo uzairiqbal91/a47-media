@@ -6,6 +6,7 @@ import {
   Prose,
   ThreeStatBlock,
   HeadcountCompare,
+  RegionDotMap,
   ArrowLink,
   FinalCTA,
   AGENT_MEDIA_BASE,
@@ -153,10 +154,14 @@ export default function CustomersPage() {
                 </li>
               ))}
             </ul>
-            <AssetPlaceholder
-              label="Engagement map, MENA · South Asia · UK · US"
-              hint="anonymized footprint"
+            <RegionDotMap
               aspectClassName="aspect-[2/1]"
+              points={[
+                { label: 'US', lon: -74, lat: 40.7 },
+                { label: 'UK', lon: -0.13, lat: 51.5 },
+                { label: 'MENA', lon: 55.3, lat: 25.2, primary: true, labelDir: 'top' },
+                { label: 'South Asia', lon: 77.2, lat: 28.6 },
+              ]}
             />
             <p className="font-editorial-sans text-sm italic text-editorial-muted">
               References available under NDA.

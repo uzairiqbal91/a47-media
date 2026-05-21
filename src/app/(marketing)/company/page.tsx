@@ -8,9 +8,9 @@ import {
   PullQuote,
   ArrowLink,
   FinalCTA,
+  RegionDotMap,
   AGENT_MEDIA_BASE,
 } from '@/components/marketing/editorial'
-import { AssetPlaceholder } from '@/components/marketing/AssetPlaceholder'
 import { FadeUpOnScroll } from '@/components/marketing/motion'
 
 export const metadata: Metadata = {
@@ -96,11 +96,6 @@ export default function CompanyPage() {
                   key={point.n}
                   className="flex flex-col gap-4 bg-editorial-bg p-8 sm:p-10"
                 >
-                  <AssetPlaceholder
-                    label={point.icon}
-                    aspectClassName="aspect-square"
-                    className="w-20 px-3 py-3"
-                  />
                   <span className="font-editorial-serif text-2xl font-medium uppercase tracking-[0.18em] text-editorial-rust">
                     {point.n}
                   </span>
@@ -192,10 +187,12 @@ export default function CompanyPage() {
                 </p>
               </Prose>
             </div>
-            <AssetPlaceholder
-              label="Dubai ↔ Kuala Lumpur"
-              hint="HQ + engineering map"
+            <RegionDotMap
               aspectClassName="aspect-[5/2]"
+              points={[
+                { label: 'Dubai', lon: 55.3, lat: 25.2, primary: true },
+                { label: 'Kuala Lumpur', lon: 101.7, lat: 3.14, primary: true },
+              ]}
             />
           </div>
         </Container>
