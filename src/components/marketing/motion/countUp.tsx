@@ -37,14 +37,21 @@ export function CountUp({
   const inView = useInView(ref, { once: true, margin: '0px 0px -10% 0px' })
   const key = id ?? `${prefix ?? ''}|${value}|${suffix ?? ''}`
   const alreadyPlayed = typeof window !== 'undefined' && hasPlayed(key)
-  const [display, setDisplay] = useState<number>(reduced || alreadyPlayed ? value : 0)
+  // Resting state is ALWAYS the final value, so a proof stat can never render as
+  // "0+" (SSR, no-JS, a missed IntersectionObserver, or a fast scroll-past). The
+  // count-up is pure enhancement: it only drops to 0 and animates up at the moment
+  // the stat first scrolls into view, then lands back on the real value.
+  const [display, setDisplay] = useState<number>(value)
+  const startedRef = useRef(false)
 
   useEffect(() => {
     if (reduced || alreadyPlayed) {
       setDisplay(value)
       return
     }
-    if (!inView) return
+    if (!inView || startedRef.current) return
+    startedRef.current = true
+    setDisplay(0)
     const controls = animate(0, value, {
       duration: durationMs / 1000,
       ease: EASE_OUT_SOFT,

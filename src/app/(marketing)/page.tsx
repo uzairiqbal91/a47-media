@@ -231,16 +231,16 @@ export default function HomePage() {
             <LiveNewsroom />
             <ThreeStatBlock
               stats={[
-                { value: '50,000+', label: 'stories shipped from a47news.ai' },
+                { value: '15,000+', label: 'stories shipped from a47news.ai' },
                 {
                   value: '400+',
                   label:
                     'sources monitored — including The New York Post, Al Jazeera, BBC News, Financial Times, Bloomberg',
                 },
                 {
-                  value: '40 min',
+                  value: '12 min',
                   label:
-                    'median cluster-to-publish · 0.1% manual correction rate',
+                    'median signal-to-published · 0.1% manual correction rate',
                 },
               ]}
             />

@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { motion } from 'motion/react'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
+import Image from 'next/image'
 import { A47_NEWS_URL } from './editorial/constants'
-import { AssetPlaceholder } from './AssetPlaceholder'
 
 // If the live iframe hasn't loaded within this window, fall back to the static
 // "visit" card so the section never shows a blank white box on a flaky network
@@ -77,14 +77,22 @@ export function LiveNewsroom({ className }: { className?: string }) {
       target="_blank"
       rel="noopener noreferrer"
       aria-label="Visit the live A47 News newsroom in a new tab"
-      className="group relative block rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-editorial-rust focus-visible:ring-offset-2 focus-visible:ring-offset-editorial-bg"
+      className="group relative block overflow-hidden rounded-sm border border-editorial-rule focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-editorial-rust focus-visible:ring-offset-2 focus-visible:ring-offset-editorial-bg"
     >
-      <AssetPlaceholder
-        label="a47news.ai — the live newsroom"
-        hint="Visit the live newsroom →"
-        aspectClassName="aspect-[16/10]"
-      />
+      <div className="relative aspect-[16/10] w-full bg-editorial-callout">
+        <Image
+          src="/marketing/agentic-newstoom/a47news-live.jpg"
+          alt="The live A47 News newsroom at a47news.ai, showing verified multi-source stories across world, politics, and business"
+          fill
+          sizes="(max-width: 1024px) 100vw, 50vw"
+          className="object-cover object-top"
+        />
+      </div>
       <LiveBadge live={!failed} />
+      <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between bg-editorial-ink/85 px-4 py-2 font-editorial-sans text-[13px] text-white opacity-0 transition-opacity duration-300 group-hover:opacity-100">
+        a47news.ai
+        <span aria-hidden="true">Visit the live newsroom &rarr;</span>
+      </span>
     </a>
   )
 

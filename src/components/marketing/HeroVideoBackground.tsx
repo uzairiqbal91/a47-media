@@ -32,15 +32,16 @@ export function HeroVideoBackground() {
           loop
           playsInline
           preload="metadata"
-          className="h-full w-full object-cover"
+          className="h-full w-full scale-110 object-cover blur-lg"
         />
       ) : (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={poster} alt="" className="h-full w-full object-cover" />
+        <img src={poster} alt="" className="h-full w-full scale-110 object-cover blur-lg" />
       )}
-      {/* Cream scrim — text sits on the left where the wash is heaviest. */}
-      <div className="absolute inset-0 bg-gradient-to-r from-editorial-bg via-editorial-bg/90 to-editorial-bg/45" />
-      <div className="absolute inset-0 bg-editorial-bg/25" />
+      {/* Cream scrim — heavy wash so the headline never collides with text baked
+          into the background loop; lightest at the far right where no copy sits. */}
+      <div className="absolute inset-0 bg-gradient-to-r from-editorial-bg via-editorial-bg/95 to-editorial-bg/70" />
+      <div className="absolute inset-0 bg-editorial-bg/30" />
     </div>
   )
 }

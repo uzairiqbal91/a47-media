@@ -31,7 +31,7 @@ const CUSTOMER_VISUALS: Record<
 export const metadata: Metadata = {
   title: 'Customers — The publishers running on A47',
   description:
-    'Four named partners. A live newsroom shipping 50,000+ stories. Active pilots with publishers, OTT platforms, and financial media across MENA, South Asia, the UK, and the US.',
+    'Four named partners. A live newsroom shipping 15,000+ stories. Active pilots with publishers, OTT platforms, and financial media across MENA, South Asia, the UK, and the US.',
   alternates: { canonical: '/customers' },
 }
 
@@ -54,7 +54,7 @@ export default function CustomersPage() {
             </SectionHeading>
             <Prose size="lg" className="max-w-3xl">
               <p>
-                Four named partners. A live newsroom shipping 50,000+ stories.
+                Four named partners. A live newsroom shipping 15,000+ stories.
                 Active pilots with publishers, OTT platforms, and financial
                 media across MENA, South Asia, the UK, and the US.
               </p>
@@ -174,16 +174,16 @@ export default function CustomersPage() {
             <LiveNewsroom />
             <ThreeStatBlock
               stats={[
-                { value: '50,000+', label: 'stories shipped' },
+                { value: '15,000+', label: 'stories shipped' },
                 {
                   value: '400+',
                   label:
                     'sources monitored — including The New York Post, Al Jazeera, BBC News, Financial Times, Bloomberg',
                 },
                 {
-                  value: '40 min',
+                  value: '12 min',
                   label:
-                    'median cluster-to-publish · 0.1% manual correction rate',
+                    'median signal-to-published · 0.1% manual correction rate',
                 },
               ]}
             />

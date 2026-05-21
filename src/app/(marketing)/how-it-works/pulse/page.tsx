@@ -112,8 +112,7 @@ export default function PulsePage() {
                 Pulse doesn&rsquo;t just surface stories. It feeds them directly
                 into Verify for fact-checking, then to Canvas for writing, then
                 through Editorial, Studio, and Press. One ranked source becomes
-                a published story across every format in 40 minutes (median, on
-                a47news.ai).
+                a published story in 12 minutes (median, on a47news.ai).
               </p>
             </Prose>
             <div>

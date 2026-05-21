@@ -54,7 +54,7 @@ export default function HowItWorksPage() {
             <SectionHeading eyebrow="The flow">
               From source to published, in sequence.
             </SectionHeading>
-            <WorkflowDiagram caption="Median time from source to published story across every format on a47news.ai: 40 minutes." />
+            <WorkflowDiagram caption="Median time from source to a published story on a47news.ai: 12 minutes." />
           </div>
         </Container>
       </Section>

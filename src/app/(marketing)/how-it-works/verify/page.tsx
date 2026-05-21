@@ -163,16 +163,16 @@ export default function VerifyPage() {
                 {
                   value: '0.1%',
                   label:
-                    'manual correction rate across 50,000+ published stories on a47news.ai',
+                    'manual correction rate across 15,000+ published stories on a47news.ai',
                 },
                 {
                   value: '400+',
                   label: 'independent sources triangulated against',
                 },
                 {
-                  value: '40 min',
+                  value: '12 min',
                   label:
-                    'median cluster-to-publish, with verification baked in — not bolted on',
+                    'median signal-to-published, with verification baked in — not bolted on',
                 },
               ]}
             />
