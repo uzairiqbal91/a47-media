@@ -5,6 +5,7 @@ import {
   SectionHeading,
   Prose,
   ThreeStatBlock,
+  HeadcountCompare,
   ArrowLink,
   FinalCTA,
   AGENT_MEDIA_BASE,
@@ -212,11 +213,7 @@ export default function CustomersPage() {
                 multi-source verified before generation.
               </p>
             </Prose>
-            <AssetPlaceholder
-              label="Headcount comparison, traditional newsroom vs A47"
-              hint="chart, editorial style"
-              aspectClassName="aspect-[16/9]"
-            />
+            <HeadcountCompare />
           </div>
         </Container>
       </Section>
