@@ -72,7 +72,7 @@ export default function StudioPage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Every format your masthead ships" as="h2">
+            <SectionHeading as="h2">
               If you publish it, Studio produces it.
             </SectionHeading>
             <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule sm:grid-cols-2 lg:grid-cols-3">
@@ -104,7 +104,7 @@ export default function StudioPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Input is whatever you have" as="h2">
+            <SectionHeading as="h2">
               Wire copy. PDF. URL. Audio. Video. Brief.
             </SectionHeading>
             <Prose size="lg">
@@ -124,7 +124,7 @@ export default function StudioPage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Two modes" as="h2">
+            <SectionHeading as="h2">
               Review or automate. Story type by story type.
             </SectionHeading>
             <div className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule md:grid-cols-2">

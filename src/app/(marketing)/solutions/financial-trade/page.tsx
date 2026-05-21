@@ -71,7 +71,7 @@ export default function FinancialTradePage() {
       <Section spacing="lg" className="border-b border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="The problem" as="h2">
+            <SectionHeading as="h2">
               Speed kills depth. Depth kills speed. Pick one.
             </SectionHeading>
             <Prose size="lg">
@@ -92,7 +92,7 @@ export default function FinancialTradePage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="How A47 runs a markets desk" as="h2">
+            <SectionHeading as="h2">
               Verified. Produced. In your voice. Distributed.
             </SectionHeading>
             <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule sm:grid-cols-2">
@@ -118,7 +118,7 @@ export default function FinancialTradePage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Compliance & editorial standards" as="h2">
+            <SectionHeading as="h2">
               Your guardrails. Our enforcement.
             </SectionHeading>
             <Prose size="lg">
@@ -141,7 +141,7 @@ export default function FinancialTradePage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Proof" as="h2">
+            <SectionHeading as="h2">
               In paid pilot with Daman and MENA Fintech.
             </SectionHeading>
             <LogoStrip label="In paid pilot with" partners={FINANCIAL_PARTNERS} />

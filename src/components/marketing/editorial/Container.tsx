@@ -33,10 +33,11 @@ type SectionProps = {
   id?: string
 }
 
+// Mobile rhythm tightened (desktop unchanged) to cut the long phone scroll.
 const SPACING = {
-  sm: 'py-16 md:py-20',
-  md: 'py-20 md:py-24',
-  lg: 'py-24 md:py-32',
+  sm: 'py-12 md:py-20',
+  md: 'py-14 md:py-24',
+  lg: 'py-16 md:py-32',
 } as const
 
 export function Section({

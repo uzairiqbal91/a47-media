@@ -42,7 +42,7 @@ export default function CanvasPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Three models" as="h2">
+            <SectionHeading as="h2">
               Three frontier models. The strongest draft wins.
             </SectionHeading>
             <Prose size="lg">
@@ -61,7 +61,7 @@ export default function CanvasPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Conditioned on you" as="h2">
+            <SectionHeading as="h2">
               Writes to your Editorial.
             </SectionHeading>
             <Prose size="lg">
@@ -81,7 +81,7 @@ export default function CanvasPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Context, not replacement" as="h2">
+            <SectionHeading as="h2">
               Canvas doesn&rsquo;t replace your reporters. It does the surrounding
               work.
             </SectionHeading>
@@ -101,7 +101,7 @@ export default function CanvasPage() {
       <Section spacing="lg" className="border-t border-editorial-rule">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Categories" as="h2">
+            <SectionHeading as="h2">
               Every category your masthead covers.
             </SectionHeading>
             <Prose size="lg">

@@ -69,7 +69,7 @@ export default function NewsPublishingPage() {
         <Container>
           <div className="grid grid-cols-1 gap-12 lg:grid-cols-[1fr_1.1fr] lg:items-start lg:gap-16">
             <div className="flex flex-col gap-6">
-              <SectionHeading eyebrow="The problem" as="h2">
+              <SectionHeading as="h2">
                 Your audience doubled. Your newsroom halved.
               </SectionHeading>
               <Prose>
@@ -130,7 +130,7 @@ export default function NewsPublishingPage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="What A47 runs" as="h2">
+            <SectionHeading as="h2">
               Production. Not editorial.
             </SectionHeading>
             <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule sm:grid-cols-2">
@@ -161,7 +161,7 @@ export default function NewsPublishingPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container size="wide">
           <div className="flex flex-col gap-12">
-            <SectionHeading eyebrow="Typical engagement" as="h2">
+            <SectionHeading as="h2">
               Annual paid engagement, sized to your masthead.
             </SectionHeading>
             <Prose>
@@ -206,7 +206,7 @@ export default function NewsPublishingPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="In pilot with" as="h2">
+            <SectionHeading as="h2">
               Active engagements across MENA, South Asia, and the UK.
             </SectionHeading>
             <Prose size="lg">

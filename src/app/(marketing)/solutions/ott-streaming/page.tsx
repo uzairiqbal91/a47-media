@@ -68,7 +68,7 @@ export default function OttStreamingPage() {
       <Section spacing="lg" className="border-b border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="The problem" as="h2">
+            <SectionHeading as="h2">
               Your content team is buried.
             </SectionHeading>
             <Prose size="lg">
@@ -91,7 +91,7 @@ export default function OttStreamingPage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="How A47 runs your content surround" as="h2">
+            <SectionHeading as="h2">
               Episode in. Marketing surround out.
             </SectionHeading>
             <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule sm:grid-cols-2">
@@ -117,7 +117,7 @@ export default function OttStreamingPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Typical engagement" as="h2">
+            <SectionHeading as="h2">
               Marketing surround for every episode, on schedule, in your voice.
             </SectionHeading>
             <Prose size="lg">
@@ -137,7 +137,7 @@ export default function OttStreamingPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Proof" as="h2">
+            <SectionHeading as="h2">
               In paid pilot with Myco.
             </SectionHeading>
             <LogoStrip label="In paid pilot with" partners={[MYCO]} />

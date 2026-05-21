@@ -93,7 +93,7 @@ export default function EditorialPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="What brand voice tools miss" as="h2">
+            <SectionHeading as="h2">
               Voice is the smallest dimension.
             </SectionHeading>
             <Prose size="lg">
@@ -127,7 +127,7 @@ export default function EditorialPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container size="wide">
           <div className="flex flex-col gap-12">
-            <SectionHeading eyebrow="How Editorial is built" as="h2">
+            <SectionHeading as="h2">
               Three weeks of training. One masthead in code.
             </SectionHeading>
             <ol className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule lg:grid-cols-3">
@@ -163,7 +163,7 @@ export default function EditorialPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Multiple voices" as="h2">
+            <SectionHeading as="h2">
               One publication. Many bylines.
             </SectionHeading>
             <Prose size="lg">
@@ -183,7 +183,7 @@ export default function EditorialPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Multilingual" as="h2">
+            <SectionHeading as="h2">
               English. Arabic. Urdu. Hindi. Chinese. The same Editorial, five languages.
             </SectionHeading>
             <Prose size="lg">
@@ -202,7 +202,7 @@ export default function EditorialPage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="What Editorial replaces" as="h2">
+            <SectionHeading as="h2">
               Three roles, fluent on day one.
             </SectionHeading>
             <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule md:grid-cols-3">

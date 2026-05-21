@@ -168,7 +168,7 @@ export default function HomePage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="What we do">
+            <SectionHeading>
               We don&rsquo;t sell software. We run your content operation.
             </SectionHeading>
             <div className="grid grid-cols-1 gap-10 lg:grid-cols-2 lg:gap-16">
@@ -207,7 +207,7 @@ export default function HomePage() {
       <Section spacing="lg" className="border-t border-editorial-rule">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="The six agents">
+            <SectionHeading>
               Six agents. One newsroom. Yours.
             </SectionHeading>
             <SixAgentGrid />
@@ -220,7 +220,7 @@ export default function HomePage() {
         <Container>
           <div className="flex flex-col gap-12">
             <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1fr_1fr] lg:gap-16">
-              <SectionHeading eyebrow="Live proof">
+              <SectionHeading>
                 We bet our own newsroom on it.
               </SectionHeading>
               <Prose>
@@ -262,7 +262,7 @@ export default function HomePage() {
         <Container>
           <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1fr_1.1fr] lg:items-center lg:gap-16">
             <div className="flex flex-col gap-6">
-              <SectionHeading eyebrow="The economics">
+              <SectionHeading>
                 $0.20 a story. 400× to 8,500× cheaper.
               </SectionHeading>
               <Prose>
@@ -284,7 +284,7 @@ export default function HomePage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Who we work with">
+            <SectionHeading>
               Built for publishers. Used by publishers.
             </SectionHeading>
             <Prose>
@@ -318,7 +318,7 @@ export default function HomePage() {
       <Section spacing="lg" className="border-t border-editorial-rule">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Why A47">
+            <SectionHeading>
               Faster than your agency. Sharper than your stack.
             </SectionHeading>
             <ThreeColumnVS

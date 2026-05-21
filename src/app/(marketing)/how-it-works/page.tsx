@@ -83,7 +83,7 @@ export default function HowItWorksPage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="The six agents">
+            <SectionHeading>
               Each does one job. Together they replace the operation.
             </SectionHeading>
             <SixAgentGrid />
@@ -95,7 +95,7 @@ export default function HowItWorksPage() {
       <Section spacing="lg" className="border-t border-editorial-rule">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Service, not software">
+            <SectionHeading>
               You don&rsquo;t manage A47. A47 manages itself.
             </SectionHeading>
             <div className="grid grid-cols-1 gap-10 lg:grid-cols-2 lg:gap-16">
@@ -126,7 +126,7 @@ export default function HowItWorksPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="The compounding loop">
+            <SectionHeading>
               The system gets sharper every day you run it.
             </SectionHeading>
             <Prose size="lg">
@@ -148,7 +148,7 @@ export default function HowItWorksPage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-12">
-            <SectionHeading eyebrow="Typical engagement">
+            <SectionHeading>
               Week 1 to live, 30 days.
             </SectionHeading>
             <EngagementTimeline
@@ -189,7 +189,7 @@ export default function HowItWorksPage() {
       <Section spacing="lg" className="border-t border-editorial-rule">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Commercial model" as="h2">
+            <SectionHeading as="h2">
               How we structure engagements.
             </SectionHeading>
             <Prose size="lg">

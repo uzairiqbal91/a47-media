@@ -70,7 +70,7 @@ export default function PressPage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Built for the channels publishers use" as="h2">
+            <SectionHeading as="h2">
               Publisher distribution, not marketing distribution.
             </SectionHeading>
             <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule sm:grid-cols-2 lg:grid-cols-3">
@@ -96,7 +96,7 @@ export default function PressPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Schedule or ship now" as="h2">
+            <SectionHeading as="h2">
               Breaking ships immediately. Features ship on cadence.
             </SectionHeading>
             <Prose size="lg">
@@ -115,7 +115,7 @@ export default function PressPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Approval routing" as="h2">
+            <SectionHeading as="h2">
               Any chain you choose. Single editor. Two-editor sign-off. Legal
               review.
             </SectionHeading>

@@ -60,7 +60,7 @@ export default function VerifyPage() {
         <Container>
           <div className="grid grid-cols-1 gap-12 lg:grid-cols-[1fr_1fr] lg:items-start lg:gap-16">
             <div className="flex flex-col gap-6">
-              <SectionHeading eyebrow="The problem every editor has">
+              <SectionHeading>
                 &ldquo;How do I know it didn&rsquo;t make this up?&rdquo;
               </SectionHeading>
               <Prose>
@@ -109,7 +109,7 @@ export default function VerifyPage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-12">
-            <SectionHeading eyebrow="How verification works" as="h2">
+            <SectionHeading as="h2">
               Three checks. Every claim. Before generation.
             </SectionHeading>
             <ol className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule lg:grid-cols-3">
@@ -146,7 +146,7 @@ export default function VerifyPage() {
       <Section spacing="lg" className="border-t border-editorial-rule">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Configurable" as="h2">
+            <SectionHeading as="h2">
               Verification is configurable. Trust isn&rsquo;t.
             </SectionHeading>
             <Prose size="lg">
@@ -166,7 +166,7 @@ export default function VerifyPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container size="wide">
           <div className="flex flex-col gap-12">
-            <SectionHeading eyebrow="The proof" as="h2">
+            <SectionHeading as="h2">
               Audited. Not asserted.
             </SectionHeading>
             <ThreeStatBlock
@@ -195,7 +195,7 @@ export default function VerifyPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-6">
-            <SectionHeading eyebrow="Verify standalone" as="h2">
+            <SectionHeading as="h2">
               Verify, before the rest of the stack.
             </SectionHeading>
             <Prose size="lg">

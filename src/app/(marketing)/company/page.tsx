@@ -87,7 +87,7 @@ export default function CompanyPage() {
       <Section spacing="lg" className="border-b border-editorial-rule bg-editorial-callout">
         <Container size="wide">
           <div className="flex flex-col gap-12">
-            <SectionHeading eyebrow="Why now" as="h2">
+            <SectionHeading as="h2">
               Three things changed in 18 months.
             </SectionHeading>
             <ol className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule lg:grid-cols-3">
@@ -113,7 +113,7 @@ export default function CompanyPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-12">
-            <SectionHeading eyebrow="Founders" as="h2">
+            <SectionHeading as="h2">
               Two operators. One bet.
             </SectionHeading>
             <ul className="grid grid-cols-1 gap-12 lg:grid-cols-2 lg:gap-16">
@@ -169,7 +169,7 @@ export default function CompanyPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Why here" as="h2">
+            <SectionHeading as="h2">
               Built where the industry is moving fastest.
             </SectionHeading>
             <div className="grid grid-cols-1 gap-10 lg:grid-cols-2 lg:gap-16">
@@ -218,7 +218,7 @@ export default function CompanyPage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="What we believe" as="h2">
+            <SectionHeading as="h2">
               Three sentences we hold to.
             </SectionHeading>
             <ul className="flex flex-col gap-8">
@@ -238,7 +238,7 @@ export default function CompanyPage() {
       <Section spacing="md" className="border-t border-editorial-rule">
         <Container>
           <div className="flex flex-col gap-6">
-            <SectionHeading eyebrow="Hiring" as="h2">
+            <SectionHeading as="h2">
               We hire for shipping velocity, ownership, and proximity to the customer.
             </SectionHeading>
             <Prose size="lg">

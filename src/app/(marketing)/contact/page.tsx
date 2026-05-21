@@ -83,7 +83,7 @@ export default function ContactPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container size="wide">
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Schedule directly" as="h2">
+            <SectionHeading as="h2">
               Pick a time that works.
             </SectionHeading>
             <div className="overflow-hidden rounded-sm border border-editorial-rule bg-white">
@@ -97,7 +97,7 @@ export default function ContactPage() {
       <Section spacing="md">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Where we are" as="h2">
+            <SectionHeading as="h2">
               Dubai &amp; Kuala Lumpur.
             </SectionHeading>
             <div className="grid grid-cols-1 gap-10 sm:grid-cols-2">

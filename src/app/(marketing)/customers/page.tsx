@@ -69,7 +69,7 @@ export default function CustomersPage() {
       <Section spacing="lg">
         <Container size="wide">
           <div className="flex flex-col gap-10">
-            <SectionHeading eyebrow="Named partners" as="h2">
+            <SectionHeading as="h2">
               Four publishers shipping under A47.
             </SectionHeading>
             <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule sm:grid-cols-2">
@@ -141,7 +141,7 @@ export default function CustomersPage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Anonymized engagements" as="h2">
+            <SectionHeading as="h2">
               We&rsquo;re also in active engagement with:
             </SectionHeading>
             <ul className="flex flex-col divide-y divide-editorial-rule border-y border-editorial-rule">
@@ -175,7 +175,7 @@ export default function CustomersPage() {
         <Container>
           <div className="flex flex-col gap-12">
             <div className="flex flex-col gap-6">
-              <SectionHeading eyebrow="And our own" as="h2">
+              <SectionHeading as="h2">
                 a47news.ai, the longest-running A47 deployment.
               </SectionHeading>
               <Prose size="lg">
@@ -217,7 +217,7 @@ export default function CustomersPage() {
       <Section spacing="lg" className="border-t border-editorial-rule">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="What these numbers mean" as="h2">
+            <SectionHeading as="h2">
               30–100 FTEs of output. Inference cost. Unattended.
             </SectionHeading>
             <Prose size="lg">

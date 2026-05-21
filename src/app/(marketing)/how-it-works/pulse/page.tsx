@@ -44,7 +44,7 @@ export default function PulsePage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Coverage" as="h2">
+            <SectionHeading as="h2">
               400+ sources, monitored continuously.
             </SectionHeading>
             <Prose size="lg">
@@ -65,7 +65,7 @@ export default function PulsePage() {
       <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Ranking, not feeding" as="h2">
+            <SectionHeading as="h2">
               What stands out, ranked by what matters to you.
             </SectionHeading>
             <Prose size="lg">
@@ -85,7 +85,7 @@ export default function PulsePage() {
       <Section spacing="lg">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="Configurable" as="h2">
+            <SectionHeading as="h2">
               Custom configuration: your editor sets the rules.
             </SectionHeading>
             <Prose size="lg">
@@ -104,7 +104,7 @@ export default function PulsePage() {
       <Section spacing="lg" className="border-t border-editorial-rule">
         <Container>
           <div className="flex flex-col gap-8">
-            <SectionHeading eyebrow="The pipeline" as="h2">
+            <SectionHeading as="h2">
               Direct pipeline to Verify.
             </SectionHeading>
             <Prose size="lg">
