@@ -22,7 +22,7 @@ import {
 } from '@/components/marketing/editorial'
 import { HeroVideoBackground } from '@/components/marketing/HeroVideoBackground'
 import { LiveNewsroom } from '@/components/marketing/LiveNewsroom'
-import { DemoModal } from '@/components/marketing/DemoModal'
+import { YouTubeEmbed } from '@/components/marketing/YouTubeEmbed'
 
 export const metadata: Metadata = {
   title: 'A47 Media: An AI-native service agency for publishers',
@@ -81,14 +81,26 @@ export default function HomePage() {
             </Prose>
             <div className="flex flex-col gap-4 pt-2 sm:flex-row sm:items-center sm:gap-6">
               <PrimaryCTA size="lg">Book a paid pilot</PrimaryCTA>
-              <DemoModal
-                src={`${AGENT_MEDIA_BASE}/demo.mp4`}
-                poster={`${AGENT_MEDIA_BASE}/demo-poster.jpg`}
-              />
               <ArrowLink href={A47_NEWS_URL} external>
                 See it run live
               </ArrowLink>
             </div>
+          </div>
+        </Container>
+      </Section>
+
+      {/* SECTION 0.5 — INLINE DEMO */}
+      <Section spacing="md" className="border-b border-editorial-rule bg-editorial-callout">
+        <Container>
+          <div className="flex flex-col items-center gap-6">
+            <YouTubeEmbed
+              id="GQ0YxdEW2C4"
+              title="A47 in 90 seconds"
+              className="max-w-3xl"
+            />
+            <p className="font-editorial-sans text-sm italic text-editorial-muted">
+              A47, end to end, in 90 seconds.
+            </p>
           </div>
         </Container>
       </Section>
