@@ -13,13 +13,13 @@
 !ali.jpg
 !andre.jpg
 
-# Six agent marks (PNG, 640²)
-!pulse.png
-!verify.png
-!canvas.png
-!editorial.png
-!studio.png
-!press.png
+# Six agent marks (WebP, 256² — 122× smaller than the prior 640² PNGs)
+!pulse.webp
+!verify.webp
+!canvas.webp
+!editorial.webp
+!studio.webp
+!press.webp
 
 # Six agent animations (MP4, 640², silent)
 !pulse-anim.mp4

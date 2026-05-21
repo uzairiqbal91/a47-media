@@ -6,7 +6,7 @@ import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { AGENT_MEDIA_BASE } from './constants'
 
 export interface AgentMarkProps {
-  /** Agent slug — drives `${slug}.png` (static) and `${slug}-anim.mp4` (loop). */
+  /** Agent slug — drives `${slug}.webp` (static) and `${slug}-anim.mp4` (loop). */
   slug: string
   name: string
   className?: string
@@ -75,7 +75,7 @@ export function AgentMark({ slug, name, className }: AgentMarkProps) {
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
-        src={`${AGENT_MEDIA_BASE}/${slug}.png`}
+        src={`${AGENT_MEDIA_BASE}/${slug}.webp`}
         alt={`${name} agent mark`}
         className="absolute inset-0 h-full w-full object-contain"
         loading="lazy"
