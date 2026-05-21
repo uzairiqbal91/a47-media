@@ -12,12 +12,13 @@ export const A47_LINKEDIN_URL = 'https://www.linkedin.com/company/a47-news-netwo
 // See docs/marketing-revamp-asset-punchlist.md.
 export const AGENT_MEDIA_BASE = '/marketing/agentic-newstoom'
 
-// Monochrome customer logos that have shipped as SVG. Partners not listed here
-// (e.g. Timebeam) fall back to a serif wordmark in <LogoStrip>.
+// Monochrome (#959597) customer logos served from /public/marketing/logos.
+// Any partner not listed here falls back to a serif wordmark in <LogoStrip>.
 export const PARTNER_LOGOS: Record<string, string> = {
-  myco: '/marketing/logos/myco.svg',
-  'daman-markets': '/marketing/logos/daman-markets.svg',
+  myco: '/marketing/logos/myco.png',
+  'daman-markets': '/marketing/logos/daman-markets.png',
   'mena-fintech': '/marketing/logos/mena-fintech.png',
+  timebeam: '/marketing/logos/timebeam.svg',
 }
 
 export const AGENTS = [

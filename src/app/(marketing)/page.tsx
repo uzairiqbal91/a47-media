@@ -20,7 +20,7 @@ import {
   NAMED_PARTNERS,
   SOLUTIONS,
 } from '@/components/marketing/editorial'
-import { HeroVideoBackground } from '@/components/marketing/HeroVideoBackground'
+import { HeroLoop } from '@/components/marketing/HeroLoop'
 import { LiveNewsroom } from '@/components/marketing/LiveNewsroom'
 import { YouTubeEmbed } from '@/components/marketing/YouTubeEmbed'
 
@@ -60,30 +60,36 @@ export default function HomePage() {
       />
 
       {/* HERO */}
-      <Section spacing="lg" className="relative overflow-hidden border-b border-editorial-rule">
-        <HeroVideoBackground />
-        <Container size="wide" className="relative z-10">
-          <div className="flex flex-col gap-10">
-            <h1 className="font-editorial-serif text-[44px] font-medium leading-[1.05] tracking-[-0.02em] text-editorial-ink sm:text-[64px] md:text-[80px] lg:text-[92px]">
-              An AI-native
-              <br />
-              service agency
-              <br />
-              <span className="text-editorial-ink/55">for publishers.</span>
-            </h1>
-            <Prose size="lg" className="max-w-3xl">
-              <p>
-                We run your newsroom&rsquo;s content operations on a team of six AI
-                agents, monitoring, verifying, writing, applying your editorial,
-                producing every format, and publishing everywhere. The output of a
-                50-person newsroom. The headcount of two.
-              </p>
-            </Prose>
-            <div className="flex flex-col gap-4 pt-2 sm:flex-row sm:items-center sm:gap-6">
-              <PrimaryCTA size="lg">Book a paid pilot</PrimaryCTA>
-              <ArrowLink href={A47_NEWS_URL} external>
-                See it run live
-              </ArrowLink>
+      <Section spacing="lg" className="border-b border-editorial-rule">
+        <Container size="wide">
+          <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-12 lg:gap-10">
+            {/* Text */}
+            <div className="flex flex-col gap-10 lg:col-span-7">
+              <h1 className="font-editorial-serif text-[44px] font-medium leading-[1.05] tracking-[-0.02em] text-editorial-ink sm:text-[64px] md:text-[80px] lg:text-[80px]">
+                An AI-native
+                <br />
+                service agency
+                <br />
+                <span className="text-editorial-ink/55">for publishers.</span>
+              </h1>
+              <Prose size="lg" className="max-w-2xl">
+                <p>
+                  We run your newsroom&rsquo;s content operations on a team of six AI
+                  agents, monitoring, verifying, writing, applying your editorial,
+                  producing every format, and publishing everywhere. The output of a
+                  50-person newsroom. The headcount of two.
+                </p>
+              </Prose>
+              <div className="flex flex-col gap-4 pt-2 sm:flex-row sm:items-center sm:gap-6">
+                <PrimaryCTA size="lg">Book a pilot</PrimaryCTA>
+                <ArrowLink href={A47_NEWS_URL} external>
+                  See it run live
+                </ArrowLink>
+              </div>
+            </div>
+            {/* Looping explainer animation, aligned with the headline */}
+            <div className="lg:col-span-5">
+              <HeroLoop />
             </div>
           </div>
         </Container>

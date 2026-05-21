@@ -5,7 +5,7 @@ type Props = {
   className?: string
 }
 
-// Small-caps muted label used above sections (§7.1.1 "In paid pilot with").
+// Small-caps muted label used above sections (§7.1.1 "We have worked with").
 export function Eyebrow({ children, className }: Props) {
   return (
     <p

@@ -138,9 +138,9 @@ export default function OttStreamingPage() {
         <Container>
           <div className="flex flex-col gap-10">
             <SectionHeading as="h2">
-              In paid pilot with Myco.
+              We have worked with Myco.
             </SectionHeading>
-            <LogoStrip label="In paid pilot with" partners={[MYCO]} />
+            <LogoStrip label="We have worked with" partners={[MYCO]} />
 
             {/* Myco scope + outcome */}
             <div className="flex flex-col gap-5">
