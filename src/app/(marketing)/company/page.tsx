@@ -8,7 +8,7 @@ import {
   PullQuote,
   ArrowLink,
   FinalCTA,
-  RegionDotMap,
+  WorldReachMap,
   AGENT_MEDIA_BASE,
 } from '@/components/marketing/editorial'
 import { FadeUpOnScroll } from '@/components/marketing/motion'
@@ -203,11 +203,23 @@ export default function CompanyPage() {
                 </p>
               </Prose>
             </div>
-            <RegionDotMap
-              aspectClassName="aspect-[5/2]"
-              points={[
-                { label: 'Dubai', lon: 55.3, lat: 25.2, primary: true },
-                { label: 'Kuala Lumpur', lon: 101.7, lat: 3.14, primary: true },
+            <WorldReachMap
+              hubs={[
+                { label: 'Dubai', lon: 55.3, lat: 25.2 },
+                { label: 'Kuala Lumpur', lon: 101.7, lat: 3.14 },
+              ]}
+              customers={[
+                { label: 'United States', lon: -96, lat: 39 },
+                { label: 'United Kingdom', lon: -1.5, lat: 52.5 },
+                { label: 'Pakistan', lon: 69.5, lat: 30.5 },
+                { label: 'Singapore', lon: 103.8, lat: 1.35 },
+              ]}
+              legendCustomerNames={[
+                'United States',
+                'United Kingdom',
+                'Pakistan',
+                'Malaysia',
+                'Singapore',
               ]}
             />
           </div>

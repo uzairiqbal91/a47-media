@@ -16,7 +16,6 @@ import {
   SectionHeading,
   FinalCTA,
   AGENT_MEDIA_BASE,
-  A47_NEWS_URL,
   NAMED_PARTNERS,
   SOLUTIONS,
 } from '@/components/marketing/editorial'
@@ -62,9 +61,11 @@ export default function HomePage() {
       {/* HERO */}
       <Section spacing="lg" className="border-b border-editorial-rule">
         <Container size="wide">
-          <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-12 lg:gap-10">
-            {/* Text */}
-            <div className="flex flex-col gap-10 lg:col-span-7">
+          {/* Mobile order: headline → subhead → animation → CTAs (loop above the
+              CTA). Desktop: text left (rows 1-2), animation right, centered. */}
+          <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-10">
+            {/* Headline + subhead */}
+            <div className="flex flex-col gap-10 lg:col-span-7 lg:col-start-1 lg:row-start-1">
               <h1 className="font-editorial-serif text-[44px] font-medium leading-[1.05] tracking-[-0.02em] text-editorial-ink sm:text-[64px] md:text-[80px] lg:text-[80px]">
                 An AI-native
                 <br />
@@ -80,16 +81,15 @@ export default function HomePage() {
                   50-person newsroom. The headcount of two.
                 </p>
               </Prose>
-              <div className="flex flex-col gap-4 pt-2 sm:flex-row sm:items-center sm:gap-6">
-                <PrimaryCTA size="lg">Book a pilot</PrimaryCTA>
-                <ArrowLink href={A47_NEWS_URL} external>
-                  See it run live
-                </ArrowLink>
-              </div>
             </div>
             {/* Looping explainer animation, aligned with the headline */}
-            <div className="lg:col-span-5">
+            <div className="lg:col-span-5 lg:col-start-8 lg:row-start-1 lg:row-span-2 lg:self-center">
               <HeroLoop />
+            </div>
+            {/* CTAs — below the loop on mobile, below the headline on desktop */}
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-6 lg:col-span-7 lg:col-start-1 lg:row-start-2">
+              <PrimaryCTA size="lg">Book a pilot</PrimaryCTA>
+              <ArrowLink href="#live-newsroom">See it run live</ArrowLink>
             </div>
           </div>
         </Container>
@@ -234,7 +234,7 @@ export default function HomePage() {
       </Section>
 
       {/* SECTION 5 — LIVE PROOF */}
-      <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
+      <Section id="live-newsroom" spacing="lg" className="scroll-mt-24 border-y border-editorial-rule bg-editorial-callout">
         <Container>
           <div className="flex flex-col gap-12">
             <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1fr_1fr] lg:gap-16">
@@ -266,11 +266,6 @@ export default function HomePage() {
                 },
               ]}
             />
-            <div>
-              <ArrowLink href={A47_NEWS_URL} external>
-                Visit the live newsroom
-              </ArrowLink>
-            </div>
           </div>
         </Container>
       </Section>
@@ -281,7 +276,7 @@ export default function HomePage() {
           <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1fr_1.1fr] lg:items-center lg:gap-16">
             <div className="flex flex-col gap-6">
               <SectionHeading>
-                $0.20 a story. 400× to 8,500× cheaper.
+                $0.20 a story. 400× to 5,000× cheaper.
               </SectionHeading>
               <Prose>
                 <p>
