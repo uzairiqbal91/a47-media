@@ -17,7 +17,7 @@ export const AGENT_MEDIA_BASE = '/marketing/agentic-newstoom'
 export const PARTNER_LOGOS: Record<string, string> = {
   myco: '/marketing/logos/myco.svg',
   'daman-markets': '/marketing/logos/daman-markets.svg',
-  'mena-fintech': '/marketing/logos/mena-fintech.svg',
+  'mena-fintech': '/marketing/logos/mena-fintech.png',
 }
 
 export const AGENTS = [

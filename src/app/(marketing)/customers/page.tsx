@@ -87,6 +87,17 @@ export default function CustomersPage() {
                         poster={visual.poster as string}
                         className="aspect-video"
                       />
+                    ) : logo ? (
+                      <div className="flex aspect-video items-center justify-center bg-editorial-callout p-8">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={logo}
+                          alt={`${p.name} logo`}
+                          className="max-h-14 w-auto max-w-[65%] opacity-80"
+                          loading="lazy"
+                          decoding="async"
+                        />
+                      </div>
                     ) : (
                       <AssetPlaceholder
                         label={visual?.placeholder ?? `${p.name}, representative visual`}
@@ -95,7 +106,7 @@ export default function CustomersPage() {
                     )}
                   </div>
                   <div className="flex flex-col gap-2">
-                    {logo ? (
+                    {logo && visual?.video ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img src={logo} alt={p.name} className="h-5 w-auto self-start opacity-75" loading="lazy" decoding="async" />
                     ) : null}
