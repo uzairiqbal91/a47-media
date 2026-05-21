@@ -31,17 +31,18 @@ export function ThreeStatBlock({ stats, className }: Props) {
         const parsed = parseStat(stat.value)
         return (
           <div key={stat.label} className="flex flex-col gap-3 border-t border-editorial-rule pt-6">
-            <dt className="sr-only">{stat.label}</dt>
-            <dd className="font-editorial-serif text-5xl font-medium leading-none text-editorial-ink tabular-nums sm:text-6xl">
+            {/* dt (label) before dd (value) in the DOM for a valid dl; flex order
+                shows the value on top. */}
+            <dt className="order-2 font-editorial-sans text-base leading-snug text-editorial-muted">
+              {stat.label}
+            </dt>
+            <dd className="order-1 font-editorial-serif text-5xl font-medium leading-none text-editorial-ink tabular-nums sm:text-6xl">
               {parsed ? (
                 <CountUp value={parsed.num} prefix={parsed.prefix} suffix={parsed.suffix} />
               ) : (
                 <span data-stat>{stat.value}</span>
               )}
             </dd>
-            <p className="font-editorial-sans text-base leading-snug text-editorial-muted">
-              {stat.label}
-            </p>
           </div>
         )
       })}

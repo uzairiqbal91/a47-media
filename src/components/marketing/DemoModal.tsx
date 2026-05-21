@@ -113,7 +113,7 @@ export function DemoModal({
               type="button"
               onClick={close}
               aria-label="Close demo"
-              className="absolute -top-10 right-0 inline-flex h-9 w-9 items-center justify-center rounded-sm text-white/90 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              className="absolute -top-10 right-0 inline-flex h-11 w-11 items-center justify-center rounded-sm text-white/90 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
               <span aria-hidden="true" className="text-2xl leading-none">&times;</span>
             </button>
