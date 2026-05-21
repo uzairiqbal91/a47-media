@@ -145,6 +145,22 @@ export default function CompanyPage() {
                 </li>
               ))}
             </ul>
+            <div className="border-t border-editorial-rule pt-8">
+              <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.16em] text-editorial-rust">
+                Advisor
+              </p>
+              <div className="mt-4 flex flex-col gap-2">
+                <h3 className="font-editorial-serif text-2xl text-editorial-ink">
+                  Umair Masoom
+                </h3>
+                <p className="max-w-2xl font-editorial-sans text-[15px] leading-relaxed text-editorial-ink/85">
+                  Founder of Myco, one of South Asia&rsquo;s largest OTT platforms
+                  (~10M monthly active users, exclusive cricket and football rights).
+                  Group Head of Marketing at Gargash Enterprises. Brings GCC and South
+                  Asia distribution.
+                </p>
+              </div>
+            </div>
           </div>
         </Container>
       </Section>
