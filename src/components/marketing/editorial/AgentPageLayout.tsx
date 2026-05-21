@@ -28,11 +28,21 @@ export function AgentPageLayout({
   ctaExternal,
   children,
 }: Props) {
+  const agent = AGENTS.find((a) => a.slug === agentSlug)
   return (
     <>
       <Section spacing="lg" className="border-b border-editorial-rule">
         <Container>
           <div className="flex flex-col gap-8">
+            {agent && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={`/marketing/agents/${agent.slug}.svg`}
+                alt={`${agent.name} agent mark`}
+                className="h-20 w-20 object-contain sm:h-24 sm:w-24"
+                decoding="async"
+              />
+            )}
             <SectionHeading as="h1" eyebrow={eyebrow}>
               {h1}
             </SectionHeading>
