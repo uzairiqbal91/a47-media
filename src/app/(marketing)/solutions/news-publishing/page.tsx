@@ -6,6 +6,7 @@ import {
   SectionHeading,
   Prose,
   SlopeChart,
+  AssetExplosion,
   EngagementTimeline,
   PullQuote,
   FinalCTA,
@@ -133,6 +134,22 @@ export default function NewsPublishingPage() {
             <SectionHeading as="h2">
               Production. Not editorial.
             </SectionHeading>
+            <AssetExplosion
+              sourceLabel="1 filing"
+              sourceSub="one verified story"
+              count={7}
+              items={[
+                'Article',
+                'Vertical video',
+                'Podcast',
+                'Carousel',
+                'Newsletter',
+                'Alert',
+                'Long read',
+              ]}
+              countLabel="formats, ready to publish"
+              columns={4}
+            />
             <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule sm:grid-cols-2">
               {A47_RUNS.map((item) => (
                 <li

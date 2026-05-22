@@ -6,6 +6,7 @@ import {
   SectionHeading,
   Prose,
   LogoStrip,
+  AssetExplosion,
   FinalCTA,
   NAMED_PARTNERS,
 } from '@/components/marketing/editorial'
@@ -88,6 +89,31 @@ export default function OttStreamingPage() {
                 missed the launch window.
               </p>
             </Prose>
+          </div>
+        </Container>
+      </Section>
+
+      {/* SECTION 1.5 — ASSET EXPLOSION */}
+      <Section spacing="lg" className="border-b border-editorial-rule">
+        <Container size="wide">
+          <div className="flex flex-col gap-10">
+            <SectionHeading as="h2">One episode. Thirty assets.</SectionHeading>
+            <AssetExplosion
+              sourceLabel="1 episode"
+              sourceSub="or just the script"
+              count={30}
+              items={[
+                'Trailer',
+                'Reel',
+                'TikTok',
+                'Short',
+                'Article',
+                'Carousel',
+                'Newsletter',
+                'Push',
+              ]}
+              countLabel="marketing assets, in your platform’s voice"
+            />
           </div>
         </Container>
       </Section>

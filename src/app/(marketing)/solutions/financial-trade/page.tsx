@@ -6,6 +6,7 @@ import {
   SectionHeading,
   Prose,
   LogoStrip,
+  LatencyTimeline,
   FinalCTA,
   NAMED_PARTNERS,
 } from '@/components/marketing/editorial'
@@ -84,6 +85,23 @@ export default function FinancialTradePage() {
                 production time without compromising verification rigor.
               </p>
             </Prose>
+          </div>
+        </Container>
+      </Section>
+
+      {/* SECTION 1.5 — LATENCY TIMELINE */}
+      <Section spacing="lg" className="border-b border-editorial-rule">
+        <Container size="wide">
+          <div className="flex flex-col gap-10">
+            <SectionHeading as="h2">One event. Every format, by the close.</SectionHeading>
+            <LatencyTimeline
+              steps={[
+                { time: 'Seconds', label: 'Verified alert' },
+                { time: 'Minutes', label: 'Explainer' },
+                { time: 'By close', label: 'Daily wrap' },
+                { time: 'Next day', label: 'Deep analysis' },
+              ]}
+            />
           </div>
         </Container>
       </Section>
