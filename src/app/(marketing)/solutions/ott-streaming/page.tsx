@@ -11,10 +11,13 @@ import {
   NAMED_PARTNERS,
 } from '@/components/marketing/editorial'
 
-const MYCO = NAMED_PARTNERS.find((p) => p.slug === 'myco')
-if (!MYCO) {
+const mycoPartner = NAMED_PARTNERS.find((p) => p.slug === 'myco')
+if (!mycoPartner) {
   throw new Error("ott-streaming page: 'myco' is missing from NAMED_PARTNERS")
 }
+// Re-bind so MYCO's declared type is non-undefined (the throw narrows the
+// top-level flow but not closures, e.g. the JSX below).
+const MYCO = mycoPartner
 
 export const metadata: Metadata = {
   title: 'OTT & Streaming: Every show. Thirty assets. Thirty seconds.',
