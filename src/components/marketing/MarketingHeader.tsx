@@ -176,7 +176,7 @@ export function MarketingHeader() {
             rel="noopener noreferrer"
             className="inline-flex items-center rounded-sm bg-editorial-rust px-5 py-2.5 font-editorial-sans text-[14px] font-medium text-white transition-colors hover:bg-editorial-rust-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-editorial-rust focus-visible:ring-offset-2 focus-visible:ring-offset-editorial-bg"
           >
-            Book a paid pilot
+            Book a pilot
           </a>
         </div>
 
@@ -188,7 +188,7 @@ export function MarketingHeader() {
             rel="noopener noreferrer"
             className="hidden min-h-[44px] sm:inline-flex items-center rounded-sm bg-editorial-rust px-3.5 py-2 font-editorial-sans text-[13px] font-medium text-white transition-colors hover:bg-editorial-rust-hover"
           >
-            Book a paid pilot
+            Book a pilot
           </a>
           <button
             type="button"
@@ -259,7 +259,7 @@ export function MarketingHeader() {
                 rel="noopener noreferrer"
                 className="inline-flex w-full items-center justify-center rounded-sm bg-editorial-rust px-5 py-3.5 font-editorial-sans text-[15px] font-medium text-white"
               >
-                Book a paid pilot
+                Book a pilot
               </a>
               <Link
                 href="/auth/login"

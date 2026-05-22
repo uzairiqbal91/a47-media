@@ -9,10 +9,10 @@ type Props = {
   className?: string
 }
 
-// §6.3 Customer logo strip. Partners with a shipped monochrome SVG render as an
-// image; partners without one (e.g. Timebeam) fall back to a serif wordmark —
-// which reads as intentional, not broken. Items fade up in a stagger on scroll.
-export function LogoStrip({ label = 'In paid pilot with', partners, className }: Props) {
+// §6.3 Customer logo strip. Partners with a shipped monochrome logo render as an
+// image; any partner without one falls back to a serif wordmark — which reads as
+// intentional, not broken. Items fade up in a stagger on scroll.
+export function LogoStrip({ label = 'We have worked with', partners, className }: Props) {
   return (
     <div className={cn('flex flex-col items-center gap-6 text-center', className)}>
       <Eyebrow>{label}</Eyebrow>
@@ -30,7 +30,7 @@ export function LogoStrip({ label = 'In paid pilot with', partners, className }:
                   <img
                     src={logo}
                     alt={p.name}
-                    className="h-6 w-auto object-contain opacity-75 sm:h-7"
+                    className="h-12 w-auto max-w-[300px] object-contain opacity-75 sm:h-14"
                     loading="lazy"
                     decoding="async"
                   />

@@ -1,11 +1,13 @@
 import { cn } from '@/lib/utils'
 
-// Cost per published story: A47 (measured) vs traditional newsrooms (estimated).
-// The spread is ~$0.20 to ~$1,700, so bars use a logarithmic scale; the real
-// dollar values sit in text beside each bar (honest + screen-reader accessible).
-// Competitor figures are derivations (editorial budget ÷ output) and are labelled
-// "est." inline so no single number reads as a sourced fact. Numbers per the A47
-// source-of-truth (SR007).
+// Cost per published story: A47 (measured) vs published newsroom benchmarks. The
+// spread is ~$0.20 to ~$1,000+, so bars use a logarithmic scale; the real dollar
+// values sit in text beside each bar (honest + screen-reader accessible). The
+// newsroom figures are sourced — Columbia Journalism Review's "The Business of
+// Digital Journalism" (see the cited figcaption) — not internal estimates.
+
+const CJR_SOURCE_URL =
+  'https://www.cjr.org/the_business_of_digital_journalism/chapter_seven_dollars_and_dimes.php'
 
 type Row = {
   name: string
@@ -16,10 +18,10 @@ type Row = {
 
 const ROWS: readonly Row[] = [
   { name: 'A47', amount: 0.2, label: '$0.20', measured: true },
-  { name: 'Reuters', amount: 85, label: '~$85' },
-  { name: 'Bloomberg', amount: 260, label: '~$200–320' },
-  { name: 'Gulf News', amount: 950, label: '~$700–1,200' },
-  { name: 'The National', amount: 1400, label: '~$1,100–1,700' },
+  { name: 'Stringer story', amount: 85, label: '~$85' },
+  { name: 'Staff-written story', amount: 227, label: '~$227' },
+  { name: 'Nonprofit newsroom', amount: 450, label: '~$450' },
+  { name: 'Policy newsroom', amount: 1000, label: '~$1,000+' },
 ]
 
 const LOG_MIN = Math.log10(0.1)
@@ -58,11 +60,6 @@ export function CostPerStoryChart({ className }: { className?: string }) {
                 >
                   {row.label}
                 </span>
-                {row.measured ? null : (
-                  <span className="font-editorial-sans text-[10px] uppercase tracking-[0.14em] text-editorial-muted">
-                    est.
-                  </span>
-                )}
               </span>
             </div>
             <div
@@ -81,9 +78,19 @@ export function CostPerStoryChart({ className }: { className?: string }) {
         ))}
       </ul>
       <figcaption className="font-editorial-sans text-xs italic leading-relaxed text-editorial-muted">
-        Cost per published story. A47&rsquo;s $0.20 is measured; competitor figures
-        are estimates (annual editorial budget ÷ published output). Bars use a
-        logarithmic scale.
+        Cost per published story. A47&rsquo;s $0.20 is measured. Newsroom figures
+        are reported in Columbia Journalism Review&rsquo;s{' '}
+        <a
+          href={CJR_SOURCE_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline underline-offset-2 hover:text-editorial-ink"
+        >
+          The Business of Digital Journalism
+        </a>
+        : stringer $85 and staff-written $227 (before editing and production,
+        which can triple it) at a mid-size daily; $450 at nonprofit CT Mirror;
+        $1,000+ at Gotham Gazette. Bars use a logarithmic scale.
       </figcaption>
     </figure>
   )

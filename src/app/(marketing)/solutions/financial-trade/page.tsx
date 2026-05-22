@@ -142,9 +142,9 @@ export default function FinancialTradePage() {
         <Container>
           <div className="flex flex-col gap-10">
             <SectionHeading as="h2">
-              In paid pilot with Daman and MENA Fintech.
+              We have worked with Daman and MENA Fintech.
             </SectionHeading>
-            <LogoStrip label="In paid pilot with" partners={FINANCIAL_PARTNERS} />
+            <LogoStrip label="We have worked with" partners={FINANCIAL_PARTNERS} />
 
             {/* Two stacked scope+outcome entries — one per partner. */}
             <ul className="flex flex-col divide-y divide-editorial-rule border-y border-editorial-rule">

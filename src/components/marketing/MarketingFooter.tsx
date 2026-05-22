@@ -67,7 +67,7 @@ export function MarketingFooter() {
           <FooterCol heading="Connect">
             <FooterLink href={`mailto:${ALI_EMAIL}`}>{ALI_EMAIL}</FooterLink>
             <FooterLink href={CAL_BOOKING_URL} external>
-              Book a paid pilot
+              Book a pilot
             </FooterLink>
             <FooterLink href={A47_LINKEDIN_URL} external>
               LinkedIn

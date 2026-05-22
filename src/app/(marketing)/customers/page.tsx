@@ -6,12 +6,10 @@ import {
   Prose,
   ThreeStatBlock,
   HeadcountCompare,
-  RegionDotMap,
-  ArrowLink,
+  WorldReachMap,
   FinalCTA,
   AGENT_MEDIA_BASE,
   PARTNER_LOGOS,
-  A47_NEWS_URL,
   NAMED_PARTNERS,
 } from '@/components/marketing/editorial'
 import { AssetPlaceholder } from '@/components/marketing/AssetPlaceholder'
@@ -154,13 +152,23 @@ export default function CustomersPage() {
                 </li>
               ))}
             </ul>
-            <RegionDotMap
-              aspectClassName="aspect-[2/1]"
-              points={[
-                { label: 'US', lon: -74, lat: 40.7 },
-                { label: 'UK', lon: -0.13, lat: 51.5 },
-                { label: 'MENA', lon: 55.3, lat: 25.2, primary: true, labelDir: 'top' },
-                { label: 'South Asia', lon: 77.2, lat: 28.6 },
+            <WorldReachMap
+              hubs={[
+                { label: 'Dubai', lon: 55.3, lat: 25.2 },
+                { label: 'Kuala Lumpur', lon: 101.7, lat: 3.14 },
+              ]}
+              customers={[
+                { label: 'United States', lon: -96, lat: 39 },
+                { label: 'United Kingdom', lon: -1.5, lat: 52.5 },
+                { label: 'Pakistan', lon: 69.5, lat: 30.5 },
+                { label: 'Singapore', lon: 103.8, lat: 1.35 },
+              ]}
+              legendCustomerNames={[
+                'United States',
+                'United Kingdom',
+                'Pakistan',
+                'Malaysia',
+                'Singapore',
               ]}
             />
             <p className="font-editorial-sans text-sm italic text-editorial-muted">
@@ -204,11 +212,6 @@ export default function CustomersPage() {
                 },
               ]}
             />
-            <div>
-              <ArrowLink href={A47_NEWS_URL} external>
-                Visit the live newsroom
-              </ArrowLink>
-            </div>
           </div>
         </Container>
       </Section>
