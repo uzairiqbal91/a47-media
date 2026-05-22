@@ -40,6 +40,39 @@ export default function InvestorsPage() {
         </Container>
       </Section>
 
+      {/* THE 80-SECOND STORY */}
+      <Section spacing="lg" className="border-b border-editorial-rule">
+        <Container>
+          <figure className="flex flex-col gap-7">
+            <SectionHeading eyebrow="Watch" as="h2">
+              The 80-second story.
+            </SectionHeading>
+            <div className="overflow-hidden rounded-lg border border-editorial-rule bg-editorial-callout">
+              <video
+                className="aspect-video w-full"
+                controls
+                playsInline
+                preload="none"
+                poster="/marketing/investor-explainer-poster.jpg"
+                aria-label="A47 investor explainer: how an AI-run newsroom rebuilds the economics of news"
+              >
+                <source src="/marketing/investor-explainer.mp4" type="video/mp4" />
+                <track
+                  kind="captions"
+                  src="/marketing/investor-explainer.vtt"
+                  srcLang="en"
+                  label="English"
+                  default
+                />
+              </video>
+            </div>
+            <figcaption className="font-editorial-sans text-sm text-editorial-muted">
+              Narrated, 80 seconds. Produced by the same engine that runs a47news.ai.
+            </figcaption>
+          </figure>
+        </Container>
+      </Section>
+
       {/* TRACTION */}
       <Section spacing="lg" className="border-b border-editorial-rule bg-editorial-callout">
         <Container>
