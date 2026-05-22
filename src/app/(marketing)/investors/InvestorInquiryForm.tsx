@@ -85,7 +85,7 @@ export function InvestorInquiryForm() {
         <button
           type="submit"
           disabled={pending}
-          className="group inline-flex items-center gap-2 rounded-sm bg-editorial-rust px-7 py-4 font-editorial-sans text-base font-medium text-white shadow-sm transition-colors duration-300 hover:bg-editorial-rust-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-editorial-rust focus-visible:ring-offset-2 focus-visible:ring-offset-editorial-bg disabled:cursor-not-allowed disabled:opacity-60"
+          className="group inline-flex items-center gap-2 rounded-sm bg-editorial-rust px-7 py-4 font-editorial-sans text-base font-medium text-white transition-colors duration-300 hover:bg-editorial-rust-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-editorial-rust focus-visible:ring-offset-2 focus-visible:ring-offset-editorial-bg disabled:cursor-not-allowed disabled:opacity-60"
         >
           {pending ? 'Sending…' : 'Request the deck'}
           <ArrowUpRight

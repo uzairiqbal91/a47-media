@@ -45,7 +45,7 @@ export function LiveNewsroom({
       <LiveBadge />
       {showVerified && (
         <motion.span
-          className="pointer-events-none absolute right-3 top-3 z-10 inline-flex items-center gap-2 rounded-sm border border-editorial-rule px-3 py-1.5 shadow-[0_12px_30px_-16px_rgba(26,26,26,0.6)] backdrop-blur-sm"
+          className="pointer-events-none absolute right-3 top-3 z-10 inline-flex items-center gap-2 rounded-sm border border-editorial-rule px-3 py-1.5 backdrop-blur-sm"
           style={{ backgroundColor: 'rgba(249, 250, 251, 0.95)' }}
           initial={reduced ? false : { opacity: 0, scale: 0.92, y: -6 }}
           whileInView={{ opacity: 1, scale: 1, y: 0 }}

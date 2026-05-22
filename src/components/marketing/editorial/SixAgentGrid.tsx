@@ -21,38 +21,41 @@ export function SixAgentGrid({ className, highlight }: Props) {
     >
       {AGENTS.map((agent) => {
         const isLink = DEEP_AGENT_SLUGS.has(agent.slug) && highlight !== agent.slug
-        const Wrapper = isLink ? Link : 'div'
-        const wrapperProps = isLink
-          ? { href: `/how-it-works/${agent.slug}` as const }
-          : {}
+        const cardClassName = cn(
+          'group flex h-full flex-col gap-4 p-8 transition-colors duration-300 sm:p-10',
+          isLink && 'hover:bg-editorial-callout',
+        )
+        const inner = (
+          <>
+            <AgentMark slug={agent.slug} name={agent.name} />
+            <h3 className="font-editorial-serif text-3xl font-medium text-editorial-ink">
+              {agent.name}
+            </h3>
+            <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/85">
+              {agent.blurb}
+            </p>
+            {isLink && (
+              <span className="mt-auto inline-flex items-center gap-1.5 pt-2 font-editorial-sans text-sm font-medium text-editorial-rust">
+                Read about {agent.name}
+                <ArrowRight
+                  size={14}
+                  className="transition-transform duration-150 group-hover:translate-x-0.5"
+                  aria-hidden
+                />
+              </span>
+            )}
+          </>
+        )
 
         return (
           <li key={agent.slug} className="bg-editorial-bg">
-            <Wrapper
-              {...(wrapperProps as { href: string })}
-              className={cn(
-                'group flex h-full flex-col gap-4 p-8 transition-colors duration-300 sm:p-10',
-                isLink && 'hover:bg-editorial-callout',
-              )}
-            >
-              <AgentMark slug={agent.slug} name={agent.name} />
-              <h3 className="font-editorial-serif text-3xl font-medium text-editorial-ink">
-                {agent.name}
-              </h3>
-              <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/85">
-                {agent.blurb}
-              </p>
-              {isLink && (
-                <span className="mt-auto inline-flex items-center gap-1.5 pt-2 font-editorial-sans text-sm font-medium text-editorial-rust">
-                  Read about {agent.name}
-                  <ArrowRight
-                    size={14}
-                    className="transition-transform duration-150 group-hover:translate-x-0.5"
-                    aria-hidden
-                  />
-                </span>
-              )}
-            </Wrapper>
+            {isLink ? (
+              <Link href={`/how-it-works/${agent.slug}`} className={cardClassName}>
+                {inner}
+              </Link>
+            ) : (
+              <div className={cardClassName}>{inner}</div>
+            )}
           </li>
         )
       })}
