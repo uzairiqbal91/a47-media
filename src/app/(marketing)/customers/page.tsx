@@ -7,26 +7,10 @@ import {
   ThreeStatBlock,
   HeadcountCompare,
   WorldReachMap,
+  CustomerShowcase,
   FinalCTA,
-  AGENT_MEDIA_BASE,
-  PARTNER_LOGOS,
-  NAMED_PARTNERS,
 } from '@/components/marketing/editorial'
-import { AssetPlaceholder } from '@/components/marketing/AssetPlaceholder'
-import { LoopingVideo } from '@/components/marketing/LoopingVideo'
 import { LiveNewsroom } from '@/components/marketing/LiveNewsroom'
-
-// Representative visual per partner: video loops where we have footage,
-// browser-chrome screenshot placeholders until those are supplied (punch-list).
-const CUSTOMER_VISUALS: Record<
-  string,
-  { video?: string; poster?: string; placeholder?: string }
-> = {
-  myco: { video: `${AGENT_MEDIA_BASE}/myco-loop.mp4`, poster: `${AGENT_MEDIA_BASE}/myco-poster.jpg` },
-  timebeam: { video: `${AGENT_MEDIA_BASE}/timebeam-loop.mp4`, poster: `${AGENT_MEDIA_BASE}/timebeam-poster.jpg` },
-  daman: { placeholder: 'Daman article, browser-chrome screenshot' },
-  'mena-fintech': { placeholder: 'MENA Fintech homepage, browser-chrome screenshot' },
-}
 
 export const metadata: Metadata = {
   title: 'Customers: The publishers running on A47',
@@ -70,67 +54,7 @@ export default function CustomersPage() {
             <SectionHeading as="h2">
               Four publishers shipping under A47.
             </SectionHeading>
-            <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule sm:grid-cols-2">
-              {NAMED_PARTNERS.map((p) => {
-                const visual = CUSTOMER_VISUALS[p.slug]
-                const logo = PARTNER_LOGOS[p.slug]
-                return (
-                <li
-                  key={p.slug}
-                  className="flex flex-col gap-6 bg-editorial-bg p-10"
-                >
-                  <div className="overflow-hidden rounded-sm border border-editorial-rule">
-                    {visual?.video ? (
-                      <LoopingVideo
-                        src={visual.video}
-                        poster={visual.poster as string}
-                        className="aspect-video"
-                      />
-                    ) : logo ? (
-                      <div className="flex aspect-video items-center justify-center bg-editorial-callout p-8">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={logo}
-                          alt={`${p.name} logo`}
-                          className="max-h-14 w-auto max-w-[65%] opacity-80"
-                          loading="lazy"
-                          decoding="async"
-                        />
-                      </div>
-                    ) : (
-                      <AssetPlaceholder
-                        label={visual?.placeholder ?? `${p.name}, representative visual`}
-                        aspectClassName="aspect-video"
-                      />
-                    )}
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    {logo && visual?.video ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={logo} alt={p.name} className="h-5 w-auto self-start opacity-75" loading="lazy" decoding="async" />
-                    ) : null}
-                    <h3 className="font-editorial-serif text-3xl font-medium text-editorial-ink">
-                      {p.name}
-                    </h3>
-                    <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-rust">
-                      {p.engagement}
-                    </p>
-                  </div>
-                  <p className="font-editorial-sans text-[15px] leading-relaxed text-editorial-ink/85">
-                    {p.scope}
-                  </p>
-                  <div className="mt-auto flex flex-col gap-2 border-t border-editorial-rule pt-5">
-                    <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-muted">
-                      Outcome
-                    </p>
-                    <p className="font-editorial-serif text-lg leading-snug text-editorial-ink">
-                      {p.outcome}
-                    </p>
-                  </div>
-                </li>
-                )
-              })}
-            </ul>
+            <CustomerShowcase />
           </div>
         </Container>
       </Section>
@@ -167,7 +91,6 @@ export default function CustomersPage() {
                 'United States',
                 'United Kingdom',
                 'Pakistan',
-                'Malaysia',
                 'Singapore',
               ]}
             />

@@ -1,4 +1,8 @@
+'use client'
+
+import { motion } from 'motion/react'
 import { cn } from '@/lib/utils'
+import { useReducedMotion } from '@/hooks/useReducedMotion'
 
 // A "reach" map on a real dot-matrix world. Continents are a baked dot field
 // (public/marketing/world-dots.svg, generated from Natural Earth land at the
@@ -57,6 +61,7 @@ export function WorldReachMap({
   className?: string
   showLegend?: boolean
 }) {
+  const reduced = useReducedMotion()
   const hubPts = hubs.map((h) => ({ ...h, ...project(h.lon, h.lat) }))
   const custPts = customers.map((c) => ({ ...c, ...project(c.lon, c.lat) }))
 
@@ -105,28 +110,57 @@ export function WorldReachMap({
           preserveAspectRatio="none"
           aria-hidden="true"
         >
-          {arcs.map((d, i) => (
-            <path
-              key={i}
-              d={d}
-              fill="none"
-              stroke="var(--editorial-rust)"
-              strokeWidth={0.4}
-              strokeDasharray="1.2 1.4"
-              opacity={0.65}
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
+          {arcs.map((d, i) =>
+            reduced ? (
+              <path
+                key={i}
+                d={d}
+                fill="none"
+                stroke="var(--editorial-rust)"
+                strokeWidth={0.4}
+                opacity={0.65}
+                vectorEffect="non-scaling-stroke"
+              />
+            ) : (
+              <motion.path
+                key={i}
+                d={d}
+                fill="none"
+                stroke="var(--editorial-rust)"
+                strokeWidth={0.4}
+                opacity={0.65}
+                vectorEffect="non-scaling-stroke"
+                initial={{ pathLength: 0 }}
+                whileInView={{ pathLength: 1 }}
+                viewport={{ once: true, margin: '0px 0px -10% 0px' }}
+                transition={{ duration: 1.2, ease: [0.2, 0, 0, 1], delay: 0.15 + i * 0.12 }}
+              />
+            ),
+          )}
         </svg>
 
-        {/* Customers — smaller rust dots, no label (named in the legend) */}
-        {custPts.map((c) => (
+        {/* Customers — smaller rust dots, no label (named in the legend). The
+            outer span owns the translate-centering so Framer's scale on the inner
+            dot animates around its own center without fighting the transform. */}
+        {custPts.map((c, i) => (
           <span
             key={c.label}
-            className="absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-editorial-rust ring-[3px] ring-editorial-bg"
+            className="absolute -translate-x-1/2 -translate-y-1/2"
             style={{ left: `${c.x}%`, top: `${c.y}%` }}
             aria-hidden="true"
-          />
+          >
+            {reduced ? (
+              <span className="block h-2.5 w-2.5 rounded-full bg-editorial-rust ring-[3px] ring-editorial-bg" />
+            ) : (
+              <motion.span
+                className="block h-2.5 w-2.5 rounded-full bg-editorial-rust ring-[3px] ring-editorial-bg"
+                initial={{ scale: 0, opacity: 0 }}
+                whileInView={{ scale: 1, opacity: 1 }}
+                viewport={{ once: true, margin: '0px 0px -10% 0px' }}
+                transition={{ duration: 0.4, ease: [0.2, 0, 0, 1], delay: 0.5 + i * 0.1 }}
+              />
+            )}
+          </span>
         ))}
 
         {/* Hubs — larger ringed rust dots with labels */}
