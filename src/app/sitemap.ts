@@ -12,6 +12,7 @@ const ROUTES = [
   '/solutions/financial-trade',
   '/customers',
   '/company',
+  '/investors',
   '/contact',
   '/privacy-policy',
   '/terms-of-service',

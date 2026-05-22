@@ -35,6 +35,7 @@ export function MarketingFooter() {
               </a>
             </li>
             <FooterLink href="/customers">Customers</FooterLink>
+            <FooterLink href="/investors">For investors</FooterLink>
             {IS_HIRING && (
               <li>
                 <Link
@@ -58,7 +59,14 @@ export function MarketingFooter() {
           <FooterCol heading="How A47 works">
             <FooterLink href="/how-it-works">Overview</FooterLink>
             {AGENTS.map((a) => (
-              <FooterLink key={a.slug} href={`/how-it-works/${a.slug}`}>
+              <FooterLink
+                key={a.slug}
+                href={
+                  a.slug === 'verify' || a.slug === 'editorial'
+                    ? `/how-it-works/${a.slug}`
+                    : '/how-it-works'
+                }
+              >
                 {a.name}
               </FooterLink>
             ))}
