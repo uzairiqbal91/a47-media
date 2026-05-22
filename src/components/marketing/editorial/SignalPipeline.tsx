@@ -5,7 +5,6 @@ import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { useGSAP } from '@gsap/react'
 import { cn } from '@/lib/utils'
-import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { AgentMark } from './AgentMark'
 import { FadeUpOnScroll } from '../motion'
 
@@ -52,67 +51,79 @@ function fmtClock(minutes: number): string {
  */
 export function SignalPipeline({ className }: { className?: string }) {
   ensureRegistered()
-  const reduced = useReducedMotion()
   const scene = useRef<HTMLDivElement>(null)
   const dot = useRef<HTMLSpanElement>(null)
   const clock = useRef<HTMLSpanElement>(null)
 
   useGSAP(
     () => {
-      if (reduced || typeof window === 'undefined') return
-      const stations = gsap.utils.toArray<HTMLElement>('[data-station]')
-      const formats = gsap.utils.toArray<HTMLElement>('[data-format]')
-      const rail = scene.current?.querySelector('[data-rail-fill]') as HTMLElement | null
-      if (stations.length === 0 || !dot.current) return
+      if (typeof window === 'undefined') return
+      const mm = gsap.matchMedia()
+      // Only the desktop scene is laid out at >=1024px, and we only animate when
+      // the visitor hasn't asked for reduced motion. matchMedia reverts the pin
+      // automatically when either condition stops matching (a resize across the
+      // breakpoint, or an OS reduced-motion toggle), so we never pin the
+      // display:none desktop scene on mobile and never strand a half-finished
+      // scene. Selectors are scoped to scene.current so a second instance
+      // (e.g. on /how-it-works) never animates this one's stations.
+      mm.add('(min-width: 1024px) and (prefers-reduced-motion: no-preference)', () => {
+        const stations = gsap.utils.toArray<HTMLElement>('[data-station]', scene.current)
+        const formats = gsap.utils.toArray<HTMLElement>('[data-format]', scene.current)
+        const rail = scene.current?.querySelector('[data-rail-fill]') as HTMLElement | null
+        if (stations.length === 0 || !dot.current) return
 
-      // Resting state: only the first station lit, formats dim, clock at 0.
-      gsap.set(stations, { autoAlpha: 0.32 })
-      gsap.set(stations[0], { autoAlpha: 1 })
-      gsap.set(formats, { autoAlpha: 0.18, y: 10 })
-      gsap.set(dot.current, { left: `${(0.5 / STATIONS.length) * 100}%` })
-      if (rail) gsap.set(rail, { scaleX: 0, transformOrigin: 'left center' })
+        // Start state for the animated path — overrides the JSX "complete" resting
+        // state (clock 12:00, dot at the last station) that no-JS / reduced-motion
+        // visitors see.
+        if (clock.current) clock.current.textContent = fmtClock(0)
+        gsap.set(stations, { autoAlpha: 0.32 })
+        gsap.set(stations[0], { autoAlpha: 1 })
+        gsap.set(formats, { autoAlpha: 0.18, y: 10 })
+        gsap.set(dot.current, { left: `${(0.5 / STATIONS.length) * 100}%` })
+        if (rail) gsap.set(rail, { scaleX: 0, transformOrigin: 'left center' })
 
-      const clockObj = { t: 0 }
-      const tl = gsap.timeline({
-        scrollTrigger: {
-          trigger: scene.current,
-          start: 'top top',
-          end: '+=200%',
-          scrub: 0.6,
-          pin: true,
-          anticipatePin: 1,
-        },
-      })
-
-      // The clock runs across the whole travel (duration spans every station,
-      // not the GSAP default 0.5, so it counts steadily to 12:00 rather than
-      // snapping there in the first fraction of the scrub).
-      tl.to(
-        clockObj,
-        {
-          t: 12,
-          duration: STATIONS.length,
-          ease: 'none',
-          onUpdate: () => {
-            if (clock.current) clock.current.textContent = fmtClock(clockObj.t)
+        const clockObj = { t: 0 }
+        const tl = gsap.timeline({
+          scrollTrigger: {
+            trigger: scene.current,
+            start: 'top top',
+            end: '+=200%',
+            scrub: 0.6,
+            pin: true,
+            anticipatePin: 1,
           },
-        },
-        0,
-      )
+        })
 
-      // The signal travels station to station, lighting each as it arrives.
-      stations.forEach((station, i) => {
-        const at = i * 1
-        const leftPct = ((i + 0.5) / STATIONS.length) * 100
-        tl.to(dot.current, { left: `${leftPct}%`, ease: 'none' }, at)
-        if (rail) tl.to(rail, { scaleX: (i + 0.5) / STATIONS.length, ease: 'none' }, at)
-        tl.to(station, { autoAlpha: 1, ease: 'power1.out' }, at)
+        // The clock runs across the whole travel (duration spans every station,
+        // not the GSAP default 0.5, so it counts steadily to 12:00 rather than
+        // snapping there in the first fraction of the scrub).
+        tl.to(
+          clockObj,
+          {
+            t: 12,
+            duration: STATIONS.length,
+            ease: 'none',
+            onUpdate: () => {
+              if (clock.current) clock.current.textContent = fmtClock(clockObj.t)
+            },
+          },
+          0,
+        )
+
+        // The signal travels station to station, lighting each as it arrives.
+        stations.forEach((station, i) => {
+          const at = i * 1
+          const leftPct = ((i + 0.5) / STATIONS.length) * 100
+          tl.to(dot.current, { left: `${leftPct}%`, ease: 'none' }, at)
+          if (rail) tl.to(rail, { scaleX: (i + 0.5) / STATIONS.length, ease: 'none' }, at)
+          tl.to(station, { autoAlpha: 1, ease: 'power1.out' }, at)
+        })
+
+        // Payoff: every format lands.
+        tl.to(formats, { autoAlpha: 1, y: 0, stagger: 0.12, ease: 'power2.out' }, '>-0.2')
       })
-
-      // Payoff: every format lands.
-      tl.to(formats, { autoAlpha: 1, y: 0, stagger: 0.12, ease: 'power2.out' }, '>-0.2')
     },
-    { scope: scene, dependencies: [reduced] },
+    { scope: scene, dependencies: [] },
   )
 
   return (
@@ -136,7 +147,7 @@ export function SignalPipeline({ className }: { className?: string }) {
               ref={clock}
               className="font-editorial-serif text-5xl font-medium tabular-nums text-editorial-ink"
             >
-              00:00
+              12:00
             </span>
             <span className="font-editorial-sans text-xs uppercase tracking-[0.16em] text-editorial-muted">
               signal to published
@@ -156,6 +167,7 @@ export function SignalPipeline({ className }: { className?: string }) {
           {/* traveling signal */}
           <span
             ref={dot}
+            style={{ left: `${(5.5 / STATIONS.length) * 100}%` }}
             className="absolute top-8 z-10 -ml-1.5 -mt-1.5 h-3 w-3 rounded-full bg-editorial-rust shadow-[0_0_0_4px_var(--editorial-bg)]"
             aria-hidden="true"
           />
