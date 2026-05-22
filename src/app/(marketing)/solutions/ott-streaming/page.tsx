@@ -5,7 +5,6 @@ import {
   PrimaryCTA,
   SectionHeading,
   Prose,
-  PullQuote,
   LogoStrip,
   FinalCTA,
   NAMED_PARTNERS,
@@ -168,13 +167,6 @@ export default function OttStreamingPage() {
                 </p>
               </div>
             </div>
-
-            {/* Abdul Rehman testimonial — currently the only customer
-                quote on the site. §6.6 PullQuote treatment. */}
-            <PullQuote attribution="Abdul Rehman, Marketing, Myco">
-              Thanks for your support during ICC CWC. Just like ICC, we&rsquo;d
-              like to automate the posts for the PSL season as well.
-            </PullQuote>
           </div>
         </Container>
       </Section>

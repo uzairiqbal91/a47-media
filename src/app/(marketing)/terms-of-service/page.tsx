@@ -30,9 +30,10 @@ export default function TermsOfServicePage() {
         </h2>
         <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
           A47 Media provides an AI-powered content automation platform that
-          includes source monitoring (Corecast), content generation (Canvas),
-          brand voice learning (Imprint), and multi-platform distribution
-          (Resonance). Our services are designed for enterprise content
+          includes source monitoring (Pulse), multi-source verification
+          (Verify), content generation (Canvas), brand voice application
+          (Editorial), multi-format production (Studio), and multi-platform
+          distribution (Press). Our services are designed for enterprise content
           operations.
         </p>
       </section>

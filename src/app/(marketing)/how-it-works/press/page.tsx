@@ -102,9 +102,9 @@ export default function PressPage() {
             <Prose size="lg">
               <p>
                 For breaking, Press ships immediately on Studio completion. For
-                features and explainers, it queues to your publication schedule
-               , peak audience times by region, by platform, by format. Your
-                editor sets the rules. Press enforces them.
+                features and explainers, it queues to your publication
+                schedule, peak audience times by region, by platform, by format.
+                Your editor sets the rules. Press enforces them.
               </p>
             </Prose>
           </div>

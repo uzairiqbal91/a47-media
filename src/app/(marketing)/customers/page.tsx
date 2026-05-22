@@ -24,7 +24,7 @@ const CUSTOMER_VISUALS: Record<
 > = {
   myco: { video: `${AGENT_MEDIA_BASE}/myco-loop.mp4`, poster: `${AGENT_MEDIA_BASE}/myco-poster.jpg` },
   timebeam: { video: `${AGENT_MEDIA_BASE}/timebeam-loop.mp4`, poster: `${AGENT_MEDIA_BASE}/timebeam-poster.jpg` },
-  'daman-markets': { placeholder: 'Daman article, browser-chrome screenshot' },
+  daman: { placeholder: 'Daman article, browser-chrome screenshot' },
   'mena-fintech': { placeholder: 'MENA Fintech homepage, browser-chrome screenshot' },
 }
 

@@ -97,8 +97,8 @@ export default function NewsPublishingPage() {
                     rel="noopener noreferrer"
                   >
                     cut 28 journalists in January 2025
-                  </a>{' '}
-                 , its biggest round ever. Audience demand grew across every
+                  </a>
+                  , its biggest round ever. Audience demand grew across every
                   platform, web, push, newsletter, six social channels, two
                   podcast feeds. The bridge between the two used to be agencies,
                   freelancers, and overworked staffers. None of it scales. None
@@ -166,12 +166,11 @@ export default function NewsPublishingPage() {
             </SectionHeading>
             <Prose>
               <p>
-                Annual paid engagement, sized to your masthead. Volume,
-                languages, integrations. We benchmark against agency cost, not
-                SaaS. Onboarding runs four weeks: source mapping, Editorial
-                training, CMS integration, editor calibration. We embed with
-                your newsroom team weekly. Your editor controls the rules. We
-                ship under your masthead.
+                Volume, languages, and integrations are scoped to your masthead,
+                benchmarked against agency cost, not SaaS. Onboarding runs four
+                weeks: source mapping, Editorial training, CMS integration, editor
+                calibration. We embed with your newsroom team weekly. Your editor
+                controls the rules. We ship under your masthead.
               </p>
             </Prose>
             <EngagementTimeline

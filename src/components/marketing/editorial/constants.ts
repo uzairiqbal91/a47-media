@@ -16,7 +16,7 @@ export const AGENT_MEDIA_BASE = '/marketing/agentic-newstoom'
 // Any partner not listed here falls back to a serif wordmark in <LogoStrip>.
 export const PARTNER_LOGOS: Record<string, string> = {
   myco: '/marketing/logos/myco.png',
-  'daman-markets': '/marketing/logos/daman-markets.png',
+  daman: '/marketing/logos/daman.png',
   'mena-fintech': '/marketing/logos/mena-fintech.png',
   timebeam: '/marketing/logos/timebeam.svg',
 }
@@ -94,7 +94,7 @@ export const NAMED_PARTNERS = [
   },
   {
     name: 'Daman',
-    slug: 'daman-markets',
+    slug: 'daman',
     engagement: 'AI Market Intelligence Articles',
     scope:
       "Daman uses A47 as the editorial production layer for its market analysis section: bilingual (English and Arabic) research-led articles, SEO-led topic selection, regulator-aligned sourcing, and drafts published directly into Daman's CMS.",

@@ -11,7 +11,7 @@ import {
 } from '@/components/marketing/editorial'
 
 const FINANCIAL_PARTNERS = NAMED_PARTNERS.filter(
-  (p) => p.slug === 'daman-markets' || p.slug === 'mena-fintech',
+  (p) => p.slug === 'daman' || p.slug === 'mena-fintech',
 )
 
 export const metadata: Metadata = {
