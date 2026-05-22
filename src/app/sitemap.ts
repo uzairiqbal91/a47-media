@@ -5,12 +5,8 @@ const SITE = 'https://a47media.com'
 const ROUTES = [
   '',
   '/how-it-works',
-  '/how-it-works/pulse',
   '/how-it-works/verify',
-  '/how-it-works/canvas',
   '/how-it-works/editorial',
-  '/how-it-works/studio',
-  '/how-it-works/press',
   '/solutions/news-publishing',
   '/solutions/ott-streaming',
   '/solutions/financial-trade',

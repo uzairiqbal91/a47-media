@@ -23,13 +23,21 @@ const nextConfig = {
     // equivalents per docs/A47_Website_Implementation_Brief.md §3.4.
     return [
       { source: '/about', destination: '/company', permanent: true },
-      // Old /platform/* tree → consolidated /how-it-works tree.
+      // Old /platform/* tree → consolidated /how-it-works tree. (Point straight at
+      // the hub for the consolidated agents to avoid redirect chains.)
       { source: '/platform/content-video', destination: '/how-it-works', permanent: true },
-      { source: '/platform/content-video/corecast', destination: '/how-it-works/pulse', permanent: true },
-      { source: '/platform/content-video/canvas', destination: '/how-it-works/canvas', permanent: true },
+      { source: '/platform/content-video/corecast', destination: '/how-it-works', permanent: true },
+      { source: '/platform/content-video/canvas', destination: '/how-it-works', permanent: true },
       { source: '/platform/social-branding', destination: '/how-it-works', permanent: true },
       { source: '/platform/social-branding/imprint', destination: '/how-it-works/editorial', permanent: true },
-      { source: '/platform/social-branding/resonance', destination: '/how-it-works/press', permanent: true },
+      { source: '/platform/social-branding/resonance', destination: '/how-it-works', permanent: true },
+      // Consolidated agents (May 2026): Pulse, Canvas, Studio, and Press now live
+      // as sections of the hub's scroll pipeline; only Verify and Editorial keep
+      // standalone pages. Old per-agent URLs 301 to the hub.
+      { source: '/how-it-works/pulse', destination: '/how-it-works', permanent: true },
+      { source: '/how-it-works/canvas', destination: '/how-it-works', permanent: true },
+      { source: '/how-it-works/studio', destination: '/how-it-works', permanent: true },
+      { source: '/how-it-works/press', destination: '/how-it-works', permanent: true },
       // Old solutions tree → publisher-focused solutions tree.
       { source: '/solutions/corporate-enterprise', destination: '/solutions/news-publishing', permanent: true },
       { source: '/solutions/ecommerce-retail', destination: '/solutions/news-publishing', permanent: true },

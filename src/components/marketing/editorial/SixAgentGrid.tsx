@@ -10,6 +10,10 @@ type Props = {
   highlight?: (typeof AGENTS)[number]['slug']
 }
 
+// Agents that keep a standalone deep page. The other four (Pulse, Canvas, Studio,
+// Press) are explained in the hub's pipeline, so their cards are display-only.
+const DEEP = new Set(['verify', 'editorial'])
+
 // §6.7 Six-agent grid. 3×2 desktop, 2×3 tablet, 1×6 mobile.
 export function SixAgentGrid({ className, highlight }: Props) {
   return (
@@ -20,11 +24,11 @@ export function SixAgentGrid({ className, highlight }: Props) {
       )}
     >
       {AGENTS.map((agent) => {
-        const isHighlight = highlight === agent.slug
-        const Wrapper = isHighlight ? 'div' : Link
-        const wrapperProps = isHighlight
-          ? {}
-          : { href: `/how-it-works/${agent.slug}` as const }
+        const isLink = DEEP.has(agent.slug) && highlight !== agent.slug
+        const Wrapper = isLink ? Link : 'div'
+        const wrapperProps = isLink
+          ? { href: `/how-it-works/${agent.slug}` as const }
+          : {}
 
         return (
           <li key={agent.slug} className="bg-editorial-bg">
@@ -32,7 +36,7 @@ export function SixAgentGrid({ className, highlight }: Props) {
               {...(wrapperProps as { href: string })}
               className={cn(
                 'group flex h-full flex-col gap-4 p-8 transition-colors duration-300 sm:p-10',
-                !isHighlight && 'hover:bg-editorial-callout',
+                isLink && 'hover:bg-editorial-callout',
               )}
             >
               <AgentMark slug={agent.slug} name={agent.name} />
@@ -42,7 +46,7 @@ export function SixAgentGrid({ className, highlight }: Props) {
               <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/85">
                 {agent.blurb}
               </p>
-              {!isHighlight && (
+              {isLink && (
                 <span className="mt-auto inline-flex items-center gap-1.5 pt-2 font-editorial-sans text-sm font-medium text-editorial-rust">
                   Read about {agent.name}
                   <ArrowRight
