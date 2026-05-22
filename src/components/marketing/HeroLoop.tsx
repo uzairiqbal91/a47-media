@@ -13,19 +13,25 @@ import { AGENT_MEDIA_BASE } from './editorial/constants'
  */
 export function HeroLoop() {
   const reduced = useReducedMotion()
+  const [mounted, setMounted] = useState(false)
   const [saveData, setSaveData] = useState(false)
 
   useEffect(() => {
     const conn = (navigator as unknown as { connection?: { saveData?: boolean } }).connection
     if (conn?.saveData) setSaveData(true)
+    setMounted(true)
   }, [])
 
   const poster = `${AGENT_MEDIA_BASE}/hero-poster.jpg`
-  const showVideo = !reduced && !saveData
+  // Render the poster on the server and on the first client paint, then reveal
+  // the video after mount for motion-OK, non-data-saver users. The motion
+  // preference is only known client-side, so gating on `mounted` keeps server
+  // and first-render markup identical and avoids a reduced-motion hydration swap.
+  const showVideo = mounted && !reduced && !saveData
 
   return (
     <div
-      className="mx-auto w-full max-w-[560px] overflow-hidden rounded-xl border border-editorial-rule lg:max-w-none"
+      className="mx-auto w-full max-w-[560px] overflow-hidden rounded-sm border border-editorial-rule lg:max-w-none"
       aria-hidden="true"
     >
       {showVideo ? (

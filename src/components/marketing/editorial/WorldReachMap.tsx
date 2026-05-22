@@ -65,17 +65,19 @@ export function WorldReachMap({
   for (let i = 0; i < hubPts.length - 1; i += 1) {
     arcs.push(arcPath(hubPts[i], hubPts[i + 1]))
   }
-  for (const c of custPts) {
-    let nearest = hubPts[0]
-    let best = Infinity
-    for (const h of hubPts) {
-      const d = (h.x - c.x) ** 2 + (h.y - c.y) ** 2
-      if (d < best) {
-        best = d
-        nearest = h
+  if (hubPts.length > 0) {
+    for (const c of custPts) {
+      let nearest = hubPts[0]
+      let best = Infinity
+      for (const h of hubPts) {
+        const d = (h.x - c.x) ** 2 + (h.y - c.y) ** 2
+        if (d < best) {
+          best = d
+          nearest = h
+        }
       }
+      arcs.push(arcPath(nearest, c))
     }
-    if (nearest) arcs.push(arcPath(nearest, c))
   }
 
   const allLabels = [...hubs, ...customers].map((p) => p.label).join(', ')

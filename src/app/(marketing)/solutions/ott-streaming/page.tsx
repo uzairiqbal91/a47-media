@@ -11,7 +11,10 @@ import {
   NAMED_PARTNERS,
 } from '@/components/marketing/editorial'
 
-const MYCO = NAMED_PARTNERS.find((p) => p.slug === 'myco')!
+const MYCO = NAMED_PARTNERS.find((p) => p.slug === 'myco')
+if (!MYCO) {
+  throw new Error("ott-streaming page: 'myco' is missing from NAMED_PARTNERS")
+}
 
 export const metadata: Metadata = {
   title: 'OTT & Streaming: Every show. Thirty assets. Thirty seconds.',
