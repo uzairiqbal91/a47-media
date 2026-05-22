@@ -1,141 +1,133 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { Container, Section } from '@/components/marketing/editorial'
 
 export const metadata: Metadata = { title: 'Terms of Service' }
 
+const H2 = 'font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4'
+const P = 'font-editorial-sans text-base leading-relaxed text-editorial-ink/80'
+const UL = 'mt-3 flex flex-col gap-2 font-editorial-sans text-base leading-relaxed text-editorial-ink/80'
+const LI = 'flex gap-3 before:mt-2.5 before:h-1 before:w-1 before:shrink-0 before:rounded-full before:bg-editorial-rust'
+
 export default function TermsOfServicePage() {
   return (
-    <div className="max-w-3xl mx-auto px-5 sm:px-8 md:px-12 lg:px-24 py-20 leading-relaxed">
-      <h1 className="font-editorial-serif text-[40px] font-medium text-editorial-ink text-center leading-tight md:text-[64px]">
-        Terms of Service
-      </h1>
-      <p className="font-editorial-sans text-sm text-editorial-muted text-center mt-4 mb-12">
-        Effective: March 2026
-      </p>
-
-      <section>
-        <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-          1. Acceptance of Terms
-        </h2>
-        <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-          By accessing or using A47 Media&apos;s website and services, you agree
-          to be bound by these Terms of Service. If you do not agree to these
-          terms, please do not use our services.
+    <Section spacing="lg">
+      <Container size="narrow">
+        <h1 className="text-center font-editorial-serif text-[40px] font-medium leading-tight text-editorial-ink md:text-[64px]">
+          Terms of Service
+        </h1>
+        <p className="mb-12 mt-4 text-center font-editorial-sans text-sm text-editorial-muted">
+          Effective: March 2026
         </p>
-      </section>
 
-      <section>
-        <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-          2. Description of Services
-        </h2>
-        <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-          A47 Media provides an AI-powered content automation platform that
-          includes source monitoring (Pulse), multi-source verification
-          (Verify), content generation (Canvas), brand voice application
-          (Editorial), multi-format production (Studio), and multi-platform
-          distribution (Press). Our services are designed for enterprise content
-          operations.
-        </p>
-      </section>
+        <section>
+          <h2 className={H2}>1. Acceptance of Terms</h2>
+          <p className={P}>
+            By accessing or using A47 Media&apos;s website and services, you agree
+            to be bound by these Terms of Service. If you do not agree to these
+            terms, please do not use our services.
+          </p>
+        </section>
 
-      <section>
-        <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-          3. User Accounts
-        </h2>
-        <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-          To access certain features, you may be required to create an account.
-          You are responsible for maintaining the confidentiality of your account
-          credentials and for all activities that occur under your account.
-        </p>
-      </section>
+        <section>
+          <h2 className={H2}>2. Description of Services</h2>
+          <p className={P}>
+            A47 Media provides an AI-powered content automation platform that
+            includes source monitoring (Pulse), multi-source verification
+            (Verify), content generation (Canvas), brand voice application
+            (Editorial), multi-format production (Studio), and multi-platform
+            distribution (Press). Our services are designed for enterprise content
+            operations.
+          </p>
+        </section>
 
-      <section>
-        <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-          4. Acceptable Use
-        </h2>
-        <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-          You agree not to: use our services for any unlawful purpose, attempt
-          to gain unauthorized access to our systems, interfere with the proper
-          working of our services, transmit any malicious code, or use our
-          services to generate content that violates third-party intellectual
-          property rights.
-        </p>
-      </section>
+        <section>
+          <h2 className={H2}>3. User Accounts</h2>
+          <p className={P}>
+            To access certain features, you may be required to create an account.
+            You are responsible for maintaining the confidentiality of your account
+            credentials and for all activities that occur under your account.
+          </p>
+        </section>
 
-      <section>
-        <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-          5. Intellectual Property
-        </h2>
-        <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-          All content, features, and functionality of the A47 Media platform are
-          owned by A47 Media and are protected by international copyright,
-          trademark, and other intellectual property laws. Content generated by
-          our AI tools using your inputs remains your property.
-        </p>
-      </section>
+        <section>
+          <h2 className={H2}>4. Acceptable Use</h2>
+          <p className={P}>You agree not to:</p>
+          <ul className={UL}>
+            <li className={LI}>Use our services for any unlawful purpose.</li>
+            <li className={LI}>Attempt to gain unauthorized access to our systems.</li>
+            <li className={LI}>Interfere with the proper working of our services.</li>
+            <li className={LI}>Transmit any malicious code.</li>
+            <li className={LI}>
+              Generate content that violates third-party intellectual property
+              rights.
+            </li>
+          </ul>
+        </section>
 
-      <section>
-        <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-          6. Limitation of Liability
-        </h2>
-        <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-          A47 Media shall not be liable for any indirect, incidental, special,
-          consequential, or punitive damages resulting from your use of or
-          inability to use our services. Our total liability shall not exceed the
-          amount paid by you in the twelve months preceding the claim.
-        </p>
-      </section>
+        <section>
+          <h2 className={H2}>5. Intellectual Property</h2>
+          <p className={P}>
+            All content, features, and functionality of the A47 Media platform are
+            owned by A47 Media and are protected by international copyright,
+            trademark, and other intellectual property laws. Content generated by
+            our AI tools using your inputs remains your property.
+          </p>
+        </section>
 
-      <section>
-        <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-          7. Termination
-        </h2>
-        <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-          We may terminate or suspend your access to our services immediately,
-          without prior notice, for any breach of these Terms. Upon termination,
-          your right to use our services will immediately cease.
-        </p>
-      </section>
+        <section>
+          <h2 className={H2}>6. Limitation of Liability</h2>
+          <p className={P}>
+            A47 Media shall not be liable for any indirect, incidental, special,
+            consequential, or punitive damages resulting from your use of or
+            inability to use our services. Our total liability shall not exceed the
+            amount paid by you in the twelve months preceding the claim.
+          </p>
+        </section>
 
-      <section>
-        <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-          8. Governing Law
-        </h2>
-        <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-          These Terms shall be governed by and construed in accordance with the
-          laws of the United Arab Emirates, without regard to its conflict of law
-          provisions.
-        </p>
-      </section>
+        <section>
+          <h2 className={H2}>7. Termination</h2>
+          <p className={P}>
+            We may terminate or suspend your access to our services immediately,
+            without prior notice, for any breach of these Terms. Upon termination,
+            your right to use our services will immediately cease.
+          </p>
+        </section>
 
-      <section>
-        <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-          9. Changes to Terms
-        </h2>
-        <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-          We reserve the right to modify these terms at any time. We will
-          provide notice of significant changes by posting the new terms on our
-          website. Your continued use of our services after such modifications
-          constitutes acceptance of the updated terms.
-        </p>
-      </section>
+        <section>
+          <h2 className={H2}>8. Governing Law</h2>
+          <p className={P}>
+            These Terms shall be governed by and construed in accordance with the
+            laws of the United Arab Emirates, without regard to its conflict of law
+            provisions.
+          </p>
+        </section>
 
-      <section>
-        <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-          10. Contact Us
-        </h2>
-        <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-          If you have questions about these Terms of Service, please contact us
-          at{' '}
-          <Link
-            href="mailto:ali@a47.ae"
-            className="text-editorial-rust underline hover:opacity-80 transition-opacity"
-          >
-            ali@a47.ae
-          </Link>
-          .
-        </p>
-      </section>
-    </div>
+        <section>
+          <h2 className={H2}>9. Changes to Terms</h2>
+          <p className={P}>
+            We reserve the right to modify these terms at any time. We will provide
+            notice of significant changes by posting the new terms on our website.
+            Your continued use of our services after such modifications constitutes
+            acceptance of the updated terms.
+          </p>
+        </section>
+
+        <section>
+          <h2 className={H2}>10. Contact Us</h2>
+          <p className={P}>
+            If you have questions about these Terms of Service, please contact us
+            at{' '}
+            <Link
+              href="mailto:ali@a47.ae"
+              className="text-editorial-rust underline underline-offset-2 hover:opacity-80"
+            >
+              ali@a47.ae
+            </Link>
+            .
+          </p>
+        </section>
+      </Container>
+    </Section>
   )
 }
