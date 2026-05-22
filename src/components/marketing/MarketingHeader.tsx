@@ -242,7 +242,11 @@ export function MarketingHeader() {
                   {AGENTS.map((a) => (
                     <li key={a.slug}>
                       <Link
-                        href={`/how-it-works/${a.slug}`}
+                        href={
+                          a.slug === 'verify' || a.slug === 'editorial'
+                            ? `/how-it-works/${a.slug}`
+                            : '/how-it-works'
+                        }
                         className="block font-editorial-serif text-base text-editorial-ink"
                       >
                         {a.name}

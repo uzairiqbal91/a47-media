@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import Image from 'next/image'
 import {
   Container,
   Section,
@@ -323,14 +324,13 @@ export default function HomePage() {
                 { name: 'Andre Teow', role: 'Co-founder & CPO · Kuala Lumpur', img: `${AGENT_MEDIA_BASE}/andre.jpg` },
               ].map((f) => (
                 <figure key={f.name} className="flex flex-col gap-3">
-                  <div className="overflow-hidden rounded-sm border border-editorial-rule bg-editorial-callout">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
+                  <div className="relative aspect-[4/5] w-full overflow-hidden rounded-sm border border-editorial-rule bg-editorial-callout">
+                    <Image
                       src={f.img}
                       alt={f.name}
-                      className="aspect-[4/5] w-full object-cover"
-                      loading="lazy"
-                      decoding="async"
+                      fill
+                      sizes="(max-width: 640px) 100vw, 50vw"
+                      className="object-cover"
                     />
                   </div>
                   <figcaption className="flex flex-col">

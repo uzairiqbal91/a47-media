@@ -101,7 +101,8 @@ export function HeroSignal() {
               </div>
             </div>
             <motion.span
-              className="inline-flex items-center gap-1 rounded-full bg-editorial-teal/10 px-2.5 py-1 font-editorial-sans text-[11px] font-semibold uppercase tracking-[0.1em] text-editorial-teal"
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-editorial-sans text-[11px] font-semibold uppercase tracking-[0.1em] text-editorial-teal"
+              style={{ backgroundColor: 'rgba(14, 74, 92, 0.1)' }}
               animate={{ opacity: phase >= 2 ? 1 : 0.25 }}
               transition={{ duration: 0.4, ease: EASE_OUT }}
             >

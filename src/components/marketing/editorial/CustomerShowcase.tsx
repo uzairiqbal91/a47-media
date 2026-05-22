@@ -18,11 +18,14 @@ const VERTICAL: Record<string, string> = {
   timebeam: 'Brand',
 }
 
-const VISUALS: Record<string, { video?: string; poster?: string; placeholder?: string }> = {
+const VISUALS: Record<
+  string,
+  { video?: string; poster?: string; screenshot?: string; placeholder?: string }
+> = {
   myco: { video: `${AGENT_MEDIA_BASE}/myco-loop.mp4`, poster: `${AGENT_MEDIA_BASE}/myco-poster.jpg` },
   timebeam: { video: `${AGENT_MEDIA_BASE}/timebeam-loop.mp4`, poster: `${AGENT_MEDIA_BASE}/timebeam-poster.jpg` },
-  daman: { placeholder: 'Daman article, browser-chrome screenshot' },
-  'mena-fintech': { placeholder: 'MENA Fintech homepage, browser-chrome screenshot' },
+  daman: { screenshot: `${AGENT_MEDIA_BASE}/daman-site.jpg` },
+  'mena-fintech': { screenshot: `${AGENT_MEDIA_BASE}/mena-site.jpg` },
 }
 
 const FILTERS = ['All', 'OTT', 'Financial', 'Brand'] as const
@@ -69,6 +72,15 @@ export function CustomerShowcase() {
                     src={visual.video}
                     poster={visual.poster as string}
                     className="aspect-video"
+                  />
+                ) : visual?.screenshot ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={visual.screenshot}
+                    alt={`${p.name}'s live site, produced by A47`}
+                    className="aspect-video w-full object-cover object-top"
+                    loading="lazy"
+                    decoding="async"
                   />
                 ) : logo ? (
                   <div className="flex aspect-video items-center justify-center bg-editorial-callout p-8">
