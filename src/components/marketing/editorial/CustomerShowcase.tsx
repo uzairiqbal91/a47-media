@@ -12,16 +12,17 @@ import { AssetPlaceholder } from '../AssetPlaceholder'
 // Filtering is instant and accessible (aria-pressed chips); each card carries its
 // vertical as a chip.
 
-const VERTICAL: Record<string, string> = {
+type PartnerSlug = (typeof NAMED_PARTNERS)[number]['slug']
+
+const VERTICAL: Record<PartnerSlug, string> = {
   myco: 'OTT',
   daman: 'Financial',
   'mena-fintech': 'Financial',
   timebeam: 'Brand',
 }
 
-const VISUALS: Record<
-  string,
-  { video?: string; poster?: string; screenshot?: string; placeholder?: string }
+const VISUALS: Partial<
+  Record<PartnerSlug, { video?: string; poster?: string; screenshot?: string; placeholder?: string }>
 > = {
   myco: { video: `${AGENT_MEDIA_BASE}/myco-loop.mp4`, poster: `${AGENT_MEDIA_BASE}/myco-poster.jpg` },
   timebeam: { video: `${AGENT_MEDIA_BASE}/timebeam-loop.mp4`, poster: `${AGENT_MEDIA_BASE}/timebeam-poster.jpg` },

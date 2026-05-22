@@ -41,7 +41,7 @@ export function HeroSignal() {
   return (
     <div className="relative mx-auto w-full max-w-[460px] px-3 py-6 lg:max-w-none" aria-hidden="true">
       {/* The wire card */}
-      <div className="relative overflow-hidden rounded-md border border-editorial-rule bg-editorial-bg shadow-[0_24px_60px_-30px_rgba(26,26,26,0.35)]">
+      <div className="relative overflow-hidden rounded-sm border border-editorial-rule bg-editorial-bg">
         {/* phase progress hairline */}
         <div className="h-0.5 w-full bg-editorial-rule">
           <motion.div
@@ -158,7 +158,7 @@ function ProofChip({
   const reduced = useReducedMotion()
   return (
     <motion.div
-      className={`absolute z-20 inline-flex items-baseline gap-1.5 rounded-sm border border-editorial-rule bg-editorial-bg px-3 py-2 font-editorial-sans text-[13px] shadow-[0_12px_30px_-16px_rgba(26,26,26,0.5)] ${className ?? ''}`}
+      className={`absolute z-20 inline-flex items-baseline gap-1.5 rounded-sm border border-editorial-rule bg-editorial-bg px-3 py-2 font-editorial-sans text-[13px] ${className ?? ''}`}
       initial={reduced ? false : { opacity: 0, scale: 0.9, y: 8 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
       transition={{ duration: 0.5, ease: EASE_OUT, delay }}
