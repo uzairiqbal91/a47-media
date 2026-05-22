@@ -37,6 +37,7 @@ export function LiveNewsroom({
           src="/marketing/agentic-newstoom/a47news-live.jpg"
           alt="The live A47 News newsroom at a47news.ai, showing verified multi-source stories across world, politics, and business"
           fill
+          priority
           sizes="(max-width: 1024px) 100vw, 50vw"
           className="object-cover object-top"
         />

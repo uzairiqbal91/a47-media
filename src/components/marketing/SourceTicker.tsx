@@ -1,3 +1,5 @@
+'use client'
+
 import { Marquee } from './motion'
 
 // Real wires/sources A47 monitors, shown as a continuous ticker so "400+ sources,

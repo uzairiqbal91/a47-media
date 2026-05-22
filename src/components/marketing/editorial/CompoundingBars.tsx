@@ -3,6 +3,7 @@
 import { motion } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
+import { EASE_OUT } from './constants'
 
 // The compounding loop, made visual: editorial rules the system has learned for a
 // masthead grow month over month (and the gaps widen, so it reads as compounding,
@@ -17,7 +18,6 @@ const DATA = [
 ] as const
 
 const MAX = 50
-const EASE_OUT: [number, number, number, number] = [0.2, 0, 0, 1]
 
 export function CompoundingBars({ className }: { className?: string }) {
   const reduced = useReducedMotion()

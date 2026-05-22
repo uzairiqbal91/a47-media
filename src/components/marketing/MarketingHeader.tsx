@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { ChevronDown, Menu, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { CAL_BOOKING_URL, AGENTS, SOLUTIONS } from './editorial/constants'
+import { CAL_BOOKING_URL, AGENTS, SOLUTIONS, DEEP_AGENT_SLUGS } from './editorial/constants'
 
 const NAV = [
   { label: 'How it works', href: '/how-it-works' as const, kind: 'link' as const },
@@ -243,7 +243,7 @@ export function MarketingHeader() {
                     <li key={a.slug}>
                       <Link
                         href={
-                          a.slug === 'verify' || a.slug === 'editorial'
+                          DEEP_AGENT_SLUGS.has(a.slug)
                             ? `/how-it-works/${a.slug}`
                             : '/how-it-works'
                         }

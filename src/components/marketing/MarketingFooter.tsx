@@ -6,6 +6,7 @@ import {
   AGENTS,
   CAL_BOOKING_URL,
   SOLUTIONS,
+  DEEP_AGENT_SLUGS,
 } from './editorial/constants'
 
 // Footer hiring nudge — flip to false when not actively hiring.
@@ -28,7 +29,7 @@ export function MarketingFooter() {
               >
                 A47 News (a47news.ai)
                 <span aria-hidden="true" className="relative inline-flex h-1.5 w-1.5">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-editorial-rust opacity-75" />
+                  <span className="absolute inline-flex h-full w-full motion-safe:animate-ping rounded-full bg-editorial-rust opacity-75" />
                   <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-editorial-rust" />
                 </span>
                 <span className="sr-only">(live)</span>
@@ -62,7 +63,7 @@ export function MarketingFooter() {
               <FooterLink
                 key={a.slug}
                 href={
-                  a.slug === 'verify' || a.slug === 'editorial'
+                  DEEP_AGENT_SLUGS.has(a.slug)
                     ? `/how-it-works/${a.slug}`
                     : '/how-it-works'
                 }

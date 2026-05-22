@@ -3,12 +3,11 @@
 import { motion } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
+import { EASE_OUT } from './constants'
 
 // Horizontal time axis: one market event rendered into every format across the
 // trading day (alert in seconds, explainer in minutes, wrap by close). The track
 // fills and the markers reveal on scroll; resting state is fully drawn.
-
-const EASE_OUT: [number, number, number, number] = [0.2, 0, 0, 1]
 
 export type LatencyStep = { time: string; label: string }
 

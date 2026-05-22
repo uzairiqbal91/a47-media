@@ -1,7 +1,7 @@
 import Link from 'next/link'
 import { ArrowRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { AGENTS } from './constants'
+import { AGENTS, DEEP_AGENT_SLUGS } from './constants'
 import { AgentMark } from './AgentMark'
 
 type Props = {
@@ -9,10 +9,6 @@ type Props = {
   /** When true, the current agent is rendered without a card link. */
   highlight?: (typeof AGENTS)[number]['slug']
 }
-
-// Agents that keep a standalone deep page. The other four (Pulse, Canvas, Studio,
-// Press) are explained in the hub's pipeline, so their cards are display-only.
-const DEEP = new Set(['verify', 'editorial'])
 
 // §6.7 Six-agent grid. 3×2 desktop, 2×3 tablet, 1×6 mobile.
 export function SixAgentGrid({ className, highlight }: Props) {
@@ -24,7 +20,7 @@ export function SixAgentGrid({ className, highlight }: Props) {
       )}
     >
       {AGENTS.map((agent) => {
-        const isLink = DEEP.has(agent.slug) && highlight !== agent.slug
+        const isLink = DEEP_AGENT_SLUGS.has(agent.slug) && highlight !== agent.slug
         const Wrapper = isLink ? Link : 'div'
         const wrapperProps = isLink
           ? { href: `/how-it-works/${agent.slug}` as const }

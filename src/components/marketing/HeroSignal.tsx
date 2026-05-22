@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { motion } from 'motion/react'
 import { Check } from 'lucide-react'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
+import { EASE_OUT } from './editorial/constants'
 
 /**
  * Hero live panel: a self-running mini-demo of one signal becoming a verified,
@@ -23,7 +24,6 @@ const PHASES = [
 
 const SOURCES = Array.from({ length: 9 })
 const OUTPUT_FORMATS = ['Article', 'Video', 'Carousel', 'Alert'] as const
-const EASE_OUT: [number, number, number, number] = [0.2, 0, 0, 1]
 
 export function HeroSignal() {
   const reduced = useReducedMotion()
@@ -56,7 +56,7 @@ export function HeroSignal() {
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-2 font-editorial-sans text-[11px] font-semibold uppercase tracking-[0.18em] text-editorial-muted">
               <span className="relative inline-flex h-1.5 w-1.5">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-editorial-rust opacity-75" />
+                <span className="absolute inline-flex h-full w-full motion-safe:animate-ping rounded-full bg-editorial-rust opacity-75" />
                 <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-editorial-rust" />
               </span>
               A47 wire

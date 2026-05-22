@@ -1,5 +1,6 @@
 'use client'
 
+import Image from 'next/image'
 import { useState } from 'react'
 import { cn } from '@/lib/utils'
 import { NAMED_PARTNERS, PARTNER_LOGOS, AGENT_MEDIA_BASE } from './constants'
@@ -70,18 +71,19 @@ export function CustomerShowcase() {
                 {visual?.video ? (
                   <LoopingVideo
                     src={visual.video}
-                    poster={visual.poster as string}
+                    poster={visual.poster ?? ''}
                     className="aspect-video"
                   />
                 ) : visual?.screenshot ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={visual.screenshot}
-                    alt={`${p.name}'s live site, produced by A47`}
-                    className="aspect-video w-full object-cover object-top"
-                    loading="lazy"
-                    decoding="async"
-                  />
+                  <div className="relative aspect-video w-full">
+                    <Image
+                      src={visual.screenshot}
+                      alt={`${p.name}'s live site, produced by A47`}
+                      fill
+                      sizes="(max-width: 640px) 100vw, 50vw"
+                      className="object-cover object-top"
+                    />
+                  </div>
                 ) : logo ? (
                   <div className="flex aspect-video items-center justify-center bg-editorial-callout p-8">
                     {/* eslint-disable-next-line @next/next/no-img-element */}

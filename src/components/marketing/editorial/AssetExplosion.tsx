@@ -3,14 +3,13 @@
 import { motion } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
+import { EASE_OUT } from './constants'
 
 // One source detonating into many outputs (OTT: 1 episode -> 30 assets; News:
 // 1 filing -> 7 formats). The first `items` tiles are labelled formats; any
 // remaining tiles are blank, to convey volume without inventing labels. Tiles
 // stagger in on scroll; the resting state is the full set, so it is correct
 // under reduced motion / no JS.
-
-const EASE_OUT: [number, number, number, number] = [0.2, 0, 0, 1]
 
 export function AssetExplosion({
   sourceLabel,
@@ -39,7 +38,7 @@ export function AssetExplosion({
         className,
       )}
       role="img"
-      aria-label={`One ${sourceLabel} becomes ${count} ${countLabel}: ${items.join(', ')}, and more.`}
+      aria-label={`${sourceLabel} becomes ${count} ${countLabel}: ${items.join(', ')}, and more.`}
     >
       {/* Source */}
       <div className="flex items-center gap-4 lg:flex-col lg:items-start lg:gap-3">

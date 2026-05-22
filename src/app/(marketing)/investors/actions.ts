@@ -36,9 +36,13 @@ export async function submitInvestorInquiry(formData: FormData): Promise<Inquiry
       message: message || null,
       source: 'investors-page',
     })
-    if (error) return { ok: false, error: 'Something went wrong. Please email ali@a47.ae.' }
+    if (error) {
+      console.error('[investor-inquiry] insert failed', error)
+      return { ok: false, error: 'Something went wrong. Please email ali@a47.ae.' }
+    }
     return { ok: true }
-  } catch {
+  } catch (err) {
+    console.error('[investor-inquiry] unexpected error', err)
     return { ok: false, error: 'Something went wrong. Please email ali@a47.ae.' }
   }
 }

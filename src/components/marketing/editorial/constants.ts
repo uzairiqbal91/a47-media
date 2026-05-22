@@ -1,6 +1,13 @@
 // Single-source URLs and routes for the editorial marketing site.
 // Imported across pages and components so any change ripples to one place.
 
+// Shared cubic-bezier easing for editorial motion components (Framer Motion).
+export const EASE_OUT: [number, number, number, number] = [0.2, 0, 0, 1]
+
+// Slugs of the how-it-works agents that keep a standalone deep page. The other
+// four (Pulse, Canvas, Studio, Press) are explained in the hub's pipeline only.
+export const DEEP_AGENT_SLUGS = new Set(['verify', 'editorial'])
+
 export const CAL_BOOKING_URL = 'https://cal.com/alirizvi-a47/30min'
 export const CAL_BOOKING_LINK = 'alirizvi-a47/30min'
 export const A47_NEWS_URL = 'https://a47news.ai'

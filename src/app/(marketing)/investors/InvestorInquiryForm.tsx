@@ -55,24 +55,24 @@ export function InvestorInquiryForm() {
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
         <label className="flex flex-col gap-2">
           <span className={LABEL}>Name</span>
-          <input name="name" type="text" required autoComplete="name" className={FIELD} />
+          <input name="name" type="text" required maxLength={120} autoComplete="name" className={FIELD} />
         </label>
         <label className="flex flex-col gap-2">
           <span className={LABEL}>Email</span>
-          <input name="email" type="email" required autoComplete="email" className={FIELD} />
+          <input name="email" type="email" required maxLength={160} autoComplete="email" className={FIELD} />
         </label>
         <label className="flex flex-col gap-2">
           <span className={LABEL}>Firm</span>
-          <input name="firm" type="text" autoComplete="organization" className={FIELD} />
+          <input name="firm" type="text" maxLength={160} autoComplete="organization" className={FIELD} />
         </label>
         <label className="flex flex-col gap-2">
           <span className={LABEL}>Role</span>
-          <input name="role" type="text" className={FIELD} />
+          <input name="role" type="text" maxLength={120} className={FIELD} />
         </label>
       </div>
       <label className="flex flex-col gap-2">
         <span className={LABEL}>What would you like to know?</span>
-        <textarea name="message" rows={4} className={FIELD} />
+        <textarea name="message" rows={4} maxLength={2000} className={FIELD} />
       </label>
 
       {status === 'error' && (
