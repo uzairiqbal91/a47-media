@@ -10,7 +10,7 @@ describe('LogoStrip (U11)', () => {
   it('renders a monochrome logo image for every named partner', () => {
     render(<LogoStrip partners={NAMED_PARTNERS} />)
     expect(screen.getByAltText('Myco')).toHaveAttribute('src', '/marketing/logos/myco.png')
-    expect(screen.getByAltText('Daman')).toHaveAttribute('src', '/marketing/logos/daman-markets.png')
+    expect(screen.getByAltText('Daman')).toHaveAttribute('src', '/marketing/logos/daman.png')
     expect(screen.getByAltText('MENA Fintech')).toHaveAttribute('src', '/marketing/logos/mena-fintech.png')
     // Timebeam now ships a (recolored) logo too — image, not a wordmark fallback
     expect(screen.getByAltText('Timebeam')).toHaveAttribute('src', '/marketing/logos/timebeam.svg')

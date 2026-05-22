@@ -1,88 +1,97 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { Container, Section } from '@/components/marketing/editorial'
 
 export const metadata: Metadata = { title: 'Privacy Policy' }
 
+const H2 = 'font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4'
+const P = 'font-editorial-sans text-base leading-relaxed text-editorial-ink/80'
+const UL = 'mt-3 flex flex-col gap-2 font-editorial-sans text-base leading-relaxed text-editorial-ink/80'
+const LI = 'flex gap-3 before:mt-2.5 before:h-1 before:w-1 before:shrink-0 before:rounded-full before:bg-editorial-rust'
+
 export default function PrivacyPolicyPage() {
   return (
-    <div className="max-w-3xl mx-auto px-5 sm:px-8 md:px-12 lg:px-24 py-20 leading-relaxed">
-      <h1 className="font-editorial-serif text-[40px] md:text-[64px] font-medium text-center text-editorial-ink leading-tight">
-        Privacy Policy
-      </h1>
-      <p className="font-editorial-sans text-sm text-center text-editorial-muted mt-4">
-        Effective: March 2026
-      </p>
+    <Section spacing="lg">
+      <Container size="narrow">
+        <h1 className="text-center font-editorial-serif text-[40px] font-medium leading-tight text-editorial-ink md:text-[64px]">
+          Privacy Policy
+        </h1>
+        <p className="mt-4 text-center font-editorial-sans text-sm text-editorial-muted">
+          Effective: March 2026
+        </p>
 
-      {/* Introduction */}
-      <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-        Introduction
-      </h2>
-      <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-        A47 Media (&ldquo;we&rdquo;, &ldquo;us&rdquo;, or &ldquo;our&rdquo;) is committed to protecting your privacy. This Privacy Policy explains how we collect, use, disclose, and safeguard your information when you visit our website or use our services.
-      </p>
+        <h2 className={H2}>Introduction</h2>
+        <p className={P}>
+          A47 Media (&ldquo;we&rdquo;, &ldquo;us&rdquo;, or &ldquo;our&rdquo;) is
+          committed to protecting your privacy. This Privacy Policy explains how
+          we collect, use, disclose, and safeguard your information when you visit
+          our website or use our services.
+        </p>
 
-      {/* Information We Collect */}
-      <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-        Information We Collect
-      </h2>
-      <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-        We may collect information about you in a variety of ways including: Personal Data (name, email address, phone number), Usage Data (browser type, access times, pages viewed), and Device Data (IP address, operating system, device type).
-      </p>
+        <h2 className={H2}>Information We Collect</h2>
+        <p className={P}>We may collect information about you in several ways:</p>
+        <ul className={UL}>
+          <li className={LI}>Personal Data: name, email address, phone number.</li>
+          <li className={LI}>Usage Data: browser type, access times, pages viewed.</li>
+          <li className={LI}>Device Data: IP address, operating system, device type.</li>
+        </ul>
 
-      {/* How We Use Your Information */}
-      <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-        How We Use Your Information
-      </h2>
-      <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-        We use the information we collect to: provide and maintain our services, communicate with you about our products, send marketing and promotional content (with your consent), analyze usage patterns to improve our platform, and comply with legal obligations.
-      </p>
+        <h2 className={H2}>How We Use Your Information</h2>
+        <p className={P}>We use the information we collect to:</p>
+        <ul className={UL}>
+          <li className={LI}>Provide and maintain our services.</li>
+          <li className={LI}>Communicate with you about our products.</li>
+          <li className={LI}>Send marketing and promotional content, with your consent.</li>
+          <li className={LI}>Analyze usage patterns to improve our platform.</li>
+          <li className={LI}>Comply with legal obligations.</li>
+        </ul>
 
-      {/* Data Sharing */}
-      <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-        Data Sharing
-      </h2>
-      <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-        We do not sell your personal information. We may share your data with: service providers who assist in our operations, analytics partners, and as required by law.
-      </p>
+        <h2 className={H2}>Data Sharing</h2>
+        <p className={P}>
+          We do not sell your personal information. We may share your data with:
+        </p>
+        <ul className={UL}>
+          <li className={LI}>Service providers who assist in our operations.</li>
+          <li className={LI}>Analytics partners.</li>
+          <li className={LI}>Authorities, as required by law.</li>
+        </ul>
 
-      {/* Cookies */}
-      <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-        Cookies
-      </h2>
-      <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-        We use cookies and similar tracking technologies to track activity on our website and hold certain information. You can instruct your browser to refuse all cookies or to indicate when a cookie is being sent.
-      </p>
+        <h2 className={H2}>Cookies</h2>
+        <p className={P}>
+          We use cookies and similar tracking technologies to track activity on
+          our website and hold certain information. You can instruct your browser
+          to refuse all cookies or to indicate when a cookie is being sent.
+        </p>
 
-      {/* Data Security */}
-      <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-        Data Security
-      </h2>
-      <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-        We implement appropriate technical and organizational security measures to protect your personal information. However, no method of transmission over the Internet is 100% secure.
-      </p>
+        <h2 className={H2}>Data Security</h2>
+        <p className={P}>
+          We implement appropriate technical and organizational security measures
+          to protect your personal information. However, no method of transmission
+          over the Internet is 100% secure.
+        </p>
 
-      {/* Your Rights */}
-      <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-        Your Rights
-      </h2>
-      <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-        Depending on your location, you may have the right to: access your personal data, correct inaccurate data, request deletion of your data, object to processing, and data portability.
-      </p>
+        <h2 className={H2}>Your Rights</h2>
+        <p className={P}>Depending on your location, you may have the right to:</p>
+        <ul className={UL}>
+          <li className={LI}>Access your personal data.</li>
+          <li className={LI}>Correct inaccurate data.</li>
+          <li className={LI}>Request deletion of your data.</li>
+          <li className={LI}>Object to processing.</li>
+          <li className={LI}>Request data portability.</li>
+        </ul>
 
-      {/* Contact Us */}
-      <h2 className="font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4">
-        Contact Us
-      </h2>
-      <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/80">
-        If you have questions about this Privacy Policy, please contact us at{' '}
-        <Link
-          href="mailto:ali@a47.ae"
-          className="text-editorial-rust underline hover:opacity-80 transition-opacity"
-        >
-          ali@a47.ae
-        </Link>
-        .
-      </p>
-    </div>
+        <h2 className={H2}>Contact Us</h2>
+        <p className={P}>
+          If you have questions about this Privacy Policy, please contact us at{' '}
+          <Link
+            href="mailto:ali@a47.ae"
+            className="text-editorial-rust underline underline-offset-2 hover:opacity-80"
+          >
+            ali@a47.ae
+          </Link>
+          .
+        </p>
+      </Container>
+    </Section>
   )
 }

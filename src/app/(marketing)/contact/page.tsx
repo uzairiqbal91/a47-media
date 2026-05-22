@@ -11,7 +11,7 @@ import {
 import { CalEmbed } from '@/components/marketing/CalEmbed'
 
 export const metadata: Metadata = {
-  title: 'Contact: Two ways to start',
+  title: 'Contact: Book a pilot',
   description:
     'Book a pilot directly with our team, or email Ali. We respond inside 12 hours, every working day.',
   alternates: { canonical: '/contact' },
@@ -25,11 +25,12 @@ export default function ContactPage() {
         <Container>
           <div className="flex flex-col gap-8">
             <SectionHeading eyebrow="Contact" as="h1">
-              Two ways to start.
+              Book a pilot.
             </SectionHeading>
             <Prose size="lg" className="max-w-2xl">
               <p>
-                Pick the one that fits. We respond inside 12 hours, every
+                If you run a newsroom, an OTT platform, or a financial
+                publication, pick a time below. We respond inside 12 hours, every
                 working day.
               </p>
             </Prose>
@@ -37,55 +38,28 @@ export default function ContactPage() {
         </Container>
       </Section>
 
-      {/* SECTION 1 — TWO COLUMNS */}
+      {/* PRIMARY — publisher pilot, with the booking inline */}
       <Section spacing="lg">
         <Container size="wide">
-          <div className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule lg:grid-cols-2">
-            <div className="flex flex-col gap-6 bg-editorial-bg p-8 sm:p-12">
+          <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1fr_1.3fr] lg:gap-16">
+            <div className="flex flex-col gap-6">
               <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-rust">
-                Option 1
+                For publishers
               </p>
-              <h2 className="font-editorial-serif text-3xl leading-tight text-editorial-ink">
-                Book a pilot
+              <h2 className="font-editorial-serif text-3xl leading-tight text-editorial-ink sm:text-4xl">
+                A 30-minute pilot intro.
               </h2>
               <Prose>
                 <p>
-                  If you run a newsroom, OTT platform, or financial publication
-                  and want to see A47 in production, book directly with our
-                  team.
+                  We come back inside 48 hours with three of your own stories,
+                  verified, written in your voice, produced as video, podcast,
+                  article, and carousel. The output is the pitch.
                 </p>
               </Prose>
               <div>
-                <PrimaryCTA size="lg">Book a 30-min pilot intro</PrimaryCTA>
+                <PrimaryCTA size="lg">Book a pilot</PrimaryCTA>
               </div>
             </div>
-            <div className="flex flex-col gap-6 bg-editorial-bg p-8 sm:p-12">
-              <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-rust">
-                Option 2
-              </p>
-              <h2 className="font-editorial-serif text-3xl leading-tight text-editorial-ink">
-                Investor &amp; general inquiries
-              </h2>
-              <Prose>
-                <p>
-                  If you invest in AI infrastructure, vertical SaaS, or media
-                  technology, or you have anything else to discuss, email Ali
-                  directly.
-                </p>
-              </Prose>
-              <ArrowLink href={`mailto:${ALI_EMAIL}`}>Email {ALI_EMAIL}</ArrowLink>
-            </div>
-          </div>
-        </Container>
-      </Section>
-
-      {/* SECTION 2 — INLINE CAL EMBED */}
-      <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
-        <Container size="wide">
-          <div className="flex flex-col gap-8">
-            <SectionHeading as="h2">
-              Pick a time that works.
-            </SectionHeading>
             <div className="overflow-hidden rounded-sm border border-editorial-rule bg-white">
               <CalEmbed />
             </div>
@@ -93,15 +67,33 @@ export default function ContactPage() {
         </Container>
       </Section>
 
-      {/* SECTION 3 — OFFICES */}
+      {/* SECONDARY — investor / general */}
+      <Section spacing="md" className="border-y border-editorial-rule bg-editorial-callout">
+        <Container size="wide">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-10">
+            <div className="flex flex-col gap-2">
+              <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-muted">
+                Investors &amp; general
+              </p>
+              <p className="max-w-2xl font-editorial-sans text-base leading-relaxed text-editorial-ink/85">
+                Investing in AI infrastructure, vertical SaaS, or media
+                technology, or have something else to discuss? Email Ali directly.
+              </p>
+            </div>
+            <ArrowLink href={`mailto:${ALI_EMAIL}`} className="shrink-0">
+              Email {ALI_EMAIL}
+            </ArrowLink>
+          </div>
+        </Container>
+      </Section>
+
+      {/* OFFICES */}
       <Section spacing="md">
         <Container>
           <div className="flex flex-col gap-10">
-            <SectionHeading as="h2">
-              Dubai &amp; Kuala Lumpur.
-            </SectionHeading>
+            <SectionHeading as="h2">Dubai &amp; Kuala Lumpur.</SectionHeading>
             <div className="grid grid-cols-1 gap-10 sm:grid-cols-2">
-              <div className="flex flex-col gap-3 border-t-2 border-editorial-ink pt-5">
+              <div className="flex flex-col gap-3 border-t border-editorial-rule pt-5">
                 <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-rust">
                   Headquarters
                 </p>
@@ -113,7 +105,7 @@ export default function ContactPage() {
                   Dubai, United Arab Emirates
                 </p>
               </div>
-              <div className="flex flex-col gap-3 border-t-2 border-editorial-ink pt-5">
+              <div className="flex flex-col gap-3 border-t border-editorial-rule pt-5">
                 <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-rust">
                   Engineering
                 </p>

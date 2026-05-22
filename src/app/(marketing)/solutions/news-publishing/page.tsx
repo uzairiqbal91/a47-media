@@ -6,6 +6,7 @@ import {
   SectionHeading,
   Prose,
   SlopeChart,
+  AssetExplosion,
   EngagementTimeline,
   PullQuote,
   FinalCTA,
@@ -97,8 +98,8 @@ export default function NewsPublishingPage() {
                     rel="noopener noreferrer"
                   >
                     cut 28 journalists in January 2025
-                  </a>{' '}
-                 , its biggest round ever. Audience demand grew across every
+                  </a>
+                  , its biggest round ever. Audience demand grew across every
                   platform, web, push, newsletter, six social channels, two
                   podcast feeds. The bridge between the two used to be agencies,
                   freelancers, and overworked staffers. None of it scales. None
@@ -133,6 +134,22 @@ export default function NewsPublishingPage() {
             <SectionHeading as="h2">
               Production. Not editorial.
             </SectionHeading>
+            <AssetExplosion
+              sourceLabel="1 filing"
+              sourceSub="one verified story"
+              count={7}
+              items={[
+                'Article',
+                'Vertical video',
+                'Podcast',
+                'Carousel',
+                'Newsletter',
+                'Alert',
+                'Long read',
+              ]}
+              countLabel="formats, ready to publish"
+              columns={4}
+            />
             <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule sm:grid-cols-2">
               {A47_RUNS.map((item) => (
                 <li
@@ -166,12 +183,11 @@ export default function NewsPublishingPage() {
             </SectionHeading>
             <Prose>
               <p>
-                Annual paid engagement, sized to your masthead. Volume,
-                languages, integrations. We benchmark against agency cost, not
-                SaaS. Onboarding runs four weeks: source mapping, Editorial
-                training, CMS integration, editor calibration. We embed with
-                your newsroom team weekly. Your editor controls the rules. We
-                ship under your masthead.
+                Volume, languages, and integrations are scoped to your masthead,
+                benchmarked against agency cost, not SaaS. Onboarding runs four
+                weeks: source mapping, Editorial training, CMS integration, editor
+                calibration. We embed with your newsroom team weekly. Your editor
+                controls the rules. We ship under your masthead.
               </p>
             </Prose>
             <EngagementTimeline

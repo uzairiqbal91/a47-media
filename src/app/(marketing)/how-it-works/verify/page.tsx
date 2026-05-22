@@ -74,8 +74,8 @@ export default function VerifyPage() {
                     rel="noopener noreferrer"
                   >
                     16% of audited claims now involve AI-generated content
-                  </a>{' '}
-                 , more than double the prior year. Hallucinations aren&rsquo;t
+                  </a>
+                  , more than double the prior year. Hallucinations aren&rsquo;t
                   a bug, they&rsquo;re the failure mode of generative models
                   running without grounding.
                 </p>

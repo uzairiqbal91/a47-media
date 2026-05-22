@@ -1,4 +1,8 @@
+'use client'
+
+import { motion } from 'motion/react'
 import { cn } from '@/lib/utils'
+import { useReducedMotion } from '@/hooks/useReducedMotion'
 
 // Cost per published story: A47 (measured) vs published newsroom benchmarks. The
 // spread is ~$0.20 to ~$1,000+, so bars use a logarithmic scale; the real dollar
@@ -33,10 +37,11 @@ function widthPct(amount: number): number {
 }
 
 export function CostPerStoryChart({ className }: { className?: string }) {
+  const reduced = useReducedMotion()
   return (
     <figure className={cn('flex flex-col gap-6', className)}>
       <ul className="flex flex-col gap-5">
-        {ROWS.map((row) => (
+        {ROWS.map((row, i) => (
           <li key={row.name} className="flex flex-col gap-2">
             <div className="flex items-baseline justify-between gap-4">
               <span
@@ -66,13 +71,26 @@ export function CostPerStoryChart({ className }: { className?: string }) {
               className="h-2.5 w-full overflow-hidden rounded-full bg-editorial-rule"
               aria-hidden="true"
             >
-              <div
-                className={cn(
-                  'h-full rounded-full',
-                  row.measured ? 'bg-editorial-rust' : 'bg-editorial-muted',
-                )}
-                style={{ width: `${widthPct(row.amount)}%` }}
-              />
+              {reduced ? (
+                <div
+                  className={cn(
+                    'h-full rounded-full',
+                    row.measured ? 'bg-editorial-rust' : 'bg-editorial-muted',
+                  )}
+                  style={{ width: `${widthPct(row.amount)}%` }}
+                />
+              ) : (
+                <motion.div
+                  className={cn(
+                    'h-full rounded-full',
+                    row.measured ? 'bg-editorial-rust' : 'bg-editorial-muted',
+                  )}
+                  initial={{ width: 0 }}
+                  whileInView={{ width: `${widthPct(row.amount)}%` }}
+                  viewport={{ once: true, margin: '0px 0px -10% 0px' }}
+                  transition={{ duration: 1, ease: [0.2, 0, 0, 1], delay: i * 0.08 }}
+                />
+              )}
             </div>
           </li>
         ))}

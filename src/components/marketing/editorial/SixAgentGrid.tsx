@@ -1,7 +1,7 @@
 import Link from 'next/link'
 import { ArrowRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { AGENTS } from './constants'
+import { AGENTS, DEEP_AGENT_SLUGS } from './constants'
 import { AgentMark } from './AgentMark'
 
 type Props = {
@@ -20,11 +20,11 @@ export function SixAgentGrid({ className, highlight }: Props) {
       )}
     >
       {AGENTS.map((agent) => {
-        const isHighlight = highlight === agent.slug
-        const Wrapper = isHighlight ? 'div' : Link
-        const wrapperProps = isHighlight
-          ? {}
-          : { href: `/how-it-works/${agent.slug}` as const }
+        const isLink = DEEP_AGENT_SLUGS.has(agent.slug) && highlight !== agent.slug
+        const Wrapper = isLink ? Link : 'div'
+        const wrapperProps = isLink
+          ? { href: `/how-it-works/${agent.slug}` as const }
+          : {}
 
         return (
           <li key={agent.slug} className="bg-editorial-bg">
@@ -32,7 +32,7 @@ export function SixAgentGrid({ className, highlight }: Props) {
               {...(wrapperProps as { href: string })}
               className={cn(
                 'group flex h-full flex-col gap-4 p-8 transition-colors duration-300 sm:p-10',
-                !isHighlight && 'hover:bg-editorial-callout',
+                isLink && 'hover:bg-editorial-callout',
               )}
             >
               <AgentMark slug={agent.slug} name={agent.name} />
@@ -42,7 +42,7 @@ export function SixAgentGrid({ className, highlight }: Props) {
               <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/85">
                 {agent.blurb}
               </p>
-              {!isHighlight && (
+              {isLink && (
                 <span className="mt-auto inline-flex items-center gap-1.5 pt-2 font-editorial-sans text-sm font-medium text-editorial-rust">
                   Read about {agent.name}
                   <ArrowRight

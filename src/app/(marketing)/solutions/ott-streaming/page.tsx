@@ -5,8 +5,8 @@ import {
   PrimaryCTA,
   SectionHeading,
   Prose,
-  PullQuote,
   LogoStrip,
+  AssetExplosion,
   FinalCTA,
   NAMED_PARTNERS,
 } from '@/components/marketing/editorial'
@@ -93,6 +93,31 @@ export default function OttStreamingPage() {
         </Container>
       </Section>
 
+      {/* SECTION 1.5 — ASSET EXPLOSION */}
+      <Section spacing="lg" className="border-b border-editorial-rule">
+        <Container size="wide">
+          <div className="flex flex-col gap-10">
+            <SectionHeading as="h2">One episode. Thirty assets.</SectionHeading>
+            <AssetExplosion
+              sourceLabel="1 episode"
+              sourceSub="or just the script"
+              count={30}
+              items={[
+                'Trailer',
+                'Reel',
+                'TikTok',
+                'Short',
+                'Article',
+                'Carousel',
+                'Newsletter',
+                'Push',
+              ]}
+              countLabel="marketing assets, in your platform’s voice"
+            />
+          </div>
+        </Container>
+      </Section>
+
       {/* SECTION 2 — HOW */}
       <Section spacing="lg">
         <Container size="wide">
@@ -168,13 +193,6 @@ export default function OttStreamingPage() {
                 </p>
               </div>
             </div>
-
-            {/* Abdul Rehman testimonial — currently the only customer
-                quote on the site. §6.6 PullQuote treatment. */}
-            <PullQuote attribution="Abdul Rehman, Marketing, Myco">
-              Thanks for your support during ICC CWC. Just like ICC, we&rsquo;d
-              like to automate the posts for the PSL season as well.
-            </PullQuote>
           </div>
         </Container>
       </Section>

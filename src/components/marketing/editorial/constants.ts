@@ -1,6 +1,13 @@
 // Single-source URLs and routes for the editorial marketing site.
 // Imported across pages and components so any change ripples to one place.
 
+// Shared cubic-bezier easing for editorial motion components (Framer Motion).
+export const EASE_OUT: [number, number, number, number] = [0.2, 0, 0, 1]
+
+// Slugs of the how-it-works agents that keep a standalone deep page. The other
+// four (Pulse, Canvas, Studio, Press) are explained in the hub's pipeline only.
+export const DEEP_AGENT_SLUGS = new Set(['verify', 'editorial'])
+
 export const CAL_BOOKING_URL = 'https://cal.com/alirizvi-a47/30min'
 export const CAL_BOOKING_LINK = 'alirizvi-a47/30min'
 export const A47_NEWS_URL = 'https://a47news.ai'
@@ -16,7 +23,7 @@ export const AGENT_MEDIA_BASE = '/marketing/agentic-newstoom'
 // Any partner not listed here falls back to a serif wordmark in <LogoStrip>.
 export const PARTNER_LOGOS: Record<string, string> = {
   myco: '/marketing/logos/myco.png',
-  'daman-markets': '/marketing/logos/daman-markets.png',
+  daman: '/marketing/logos/daman.png',
   'mena-fintech': '/marketing/logos/mena-fintech.png',
   timebeam: '/marketing/logos/timebeam.svg',
 }
@@ -94,7 +101,7 @@ export const NAMED_PARTNERS = [
   },
   {
     name: 'Daman',
-    slug: 'daman-markets',
+    slug: 'daman',
     engagement: 'AI Market Intelligence Articles',
     scope:
       "Daman uses A47 as the editorial production layer for its market analysis section: bilingual (English and Arabic) research-led articles, SEO-led topic selection, regulator-aligned sourcing, and drafts published directly into Daman's CMS.",

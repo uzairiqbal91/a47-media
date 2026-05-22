@@ -6,6 +6,7 @@ import {
   AGENTS,
   CAL_BOOKING_URL,
   SOLUTIONS,
+  DEEP_AGENT_SLUGS,
 } from './editorial/constants'
 
 // Footer hiring nudge — flip to false when not actively hiring.
@@ -28,13 +29,14 @@ export function MarketingFooter() {
               >
                 A47 News (a47news.ai)
                 <span aria-hidden="true" className="relative inline-flex h-1.5 w-1.5">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-editorial-rust opacity-75" />
+                  <span className="absolute inline-flex h-full w-full motion-safe:animate-ping rounded-full bg-editorial-rust opacity-75" />
                   <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-editorial-rust" />
                 </span>
                 <span className="sr-only">(live)</span>
               </a>
             </li>
             <FooterLink href="/customers">Customers</FooterLink>
+            <FooterLink href="/investors">For investors</FooterLink>
             {IS_HIRING && (
               <li>
                 <Link
@@ -58,7 +60,14 @@ export function MarketingFooter() {
           <FooterCol heading="How A47 works">
             <FooterLink href="/how-it-works">Overview</FooterLink>
             {AGENTS.map((a) => (
-              <FooterLink key={a.slug} href={`/how-it-works/${a.slug}`}>
+              <FooterLink
+                key={a.slug}
+                href={
+                  DEEP_AGENT_SLUGS.has(a.slug)
+                    ? `/how-it-works/${a.slug}`
+                    : '/how-it-works'
+                }
+              >
                 {a.name}
               </FooterLink>
             ))}
