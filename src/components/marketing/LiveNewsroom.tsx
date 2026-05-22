@@ -2,6 +2,7 @@
 
 import { motion } from 'motion/react'
 import Image from 'next/image'
+import { Check } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { PrimaryCTA } from './editorial/PrimaryCTA'
@@ -14,7 +15,13 @@ import { A47_NEWS_URL } from './editorial/constants'
  * intermittently leave a blank box), and the button is a clearer call to action.
  * Scales in 0.98→1.0 on scroll (reduced-motion-safe).
  */
-export function LiveNewsroom({ className }: { className?: string }) {
+export function LiveNewsroom({
+  className,
+  showVerified = false,
+}: {
+  className?: string
+  showVerified?: boolean
+}) {
   const reduced = useReducedMotion()
 
   const card = (
@@ -35,6 +42,27 @@ export function LiveNewsroom({ className }: { className?: string }) {
         />
       </div>
       <LiveBadge />
+      {showVerified && (
+        <motion.span
+          className="pointer-events-none absolute right-3 top-3 z-10 inline-flex items-center gap-2 rounded-sm border border-editorial-rule bg-editorial-bg/95 px-3 py-1.5 shadow-[0_12px_30px_-16px_rgba(26,26,26,0.6)] backdrop-blur-sm"
+          initial={reduced ? false : { opacity: 0, scale: 0.92, y: -6 }}
+          whileInView={{ opacity: 1, scale: 1, y: 0 }}
+          viewport={{ once: true, margin: '0px 0px -10% 0px' }}
+          transition={{ duration: 0.5, ease: [0.2, 0, 0, 1], delay: 0.3 }}
+        >
+          <span className="grid h-5 w-5 place-items-center rounded-full bg-editorial-teal text-white">
+            <Check size={12} strokeWidth={3} aria-hidden />
+          </span>
+          <span className="flex flex-col leading-tight">
+            <span className="font-editorial-sans text-[12px] font-semibold text-editorial-ink">
+              Verified across 9 sources
+            </span>
+            <span className="font-editorial-sans text-[10px] uppercase tracking-[0.14em] text-editorial-teal">
+              High confidence
+            </span>
+          </span>
+        </motion.span>
+      )}
       <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between bg-editorial-ink/85 px-4 py-2 font-editorial-sans text-[13px] text-white opacity-0 transition-opacity duration-300 group-hover:opacity-100">
         a47news.ai
         <span aria-hidden="true">Visit the live newsroom &rarr;</span>
