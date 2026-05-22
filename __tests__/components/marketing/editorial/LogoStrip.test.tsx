@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { render, screen, cleanup, fireEvent } from '@testing-library/react'
+import { render, screen, cleanup } from '@testing-library/react'
 import { LogoStrip } from '@/components/marketing/editorial/LogoStrip'
 import { AgentMark } from '@/components/marketing/editorial/AgentMark'
 import { NAMED_PARTNERS } from '@/components/marketing/editorial/constants'
@@ -20,17 +20,12 @@ describe('LogoStrip (U11)', () => {
 describe('AgentMark (U11)', () => {
   beforeEach(() => cleanup())
 
-  it('shows the static mark and does not request the animation until hover', () => {
+  it('renders the canonical static SVG mark for the agent, lazily loaded', () => {
     render(<AgentMark slug="pulse" name="Pulse" />)
     const img = screen.getByAltText('Pulse agent mark')
-    expect(img).toHaveAttribute('src', '/marketing/agentic-newstoom/pulse.png')
-    // lazy: no video element before activation
+    expect(img).toHaveAttribute('src', '/marketing/agents/pulse.svg')
+    expect(img).toHaveAttribute('loading', 'lazy')
+    // The mark is now a static SVG — the old PNG + hover-video crossfade is gone.
     expect(document.querySelector('video')).toBeNull()
-
-    fireEvent.mouseEnter(img.parentElement as HTMLElement)
-    const video = document.querySelector('video')
-    expect(video).not.toBeNull()
-    expect(video).toHaveAttribute('src', '/marketing/agentic-newstoom/pulse-anim.mp4')
-    expect(video).toHaveAttribute('preload', 'none')
   })
 })

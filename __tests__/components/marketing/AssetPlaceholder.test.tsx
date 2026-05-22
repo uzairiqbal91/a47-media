@@ -10,7 +10,7 @@ describe('AssetPlaceholder', () => {
   it('renders the label and an accessible role/name', () => {
     render(<AssetPlaceholder label="Timebeam logo" />)
     expect(screen.getByText('Timebeam logo')).toBeInTheDocument()
-    expect(screen.getByRole('img', { name: 'Placeholder — Timebeam logo' })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Placeholder, Timebeam logo' })).toBeInTheDocument()
   })
 
   it('applies the slot aspect ratio and shows the hint', () => {
