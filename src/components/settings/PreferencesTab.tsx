@@ -102,7 +102,7 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
   return (
     <div className="space-y-6">
       {/* Notification Preferences */}
-      <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+      <Card className="hover:border-editorial-ink/40">
         <CardHeader>
           <CardTitle className="font-display text-xl font-bold text-foreground">
             Notification Preferences
@@ -190,7 +190,7 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
       </Card>
 
       {/* Content Defaults */}
-      <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+      <Card className="hover:border-editorial-ink/40">
         <CardHeader>
           <CardTitle className="font-display text-xl font-bold text-foreground">
             Content Defaults

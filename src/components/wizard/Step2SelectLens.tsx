@@ -11,7 +11,7 @@ import { LensSummaryCard } from '@/components/lens/LensSummaryCard'
 import { CardSlider } from './right-panels/CardSlider'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
 
-const ICON_COLORS = ['#ED2740', '#1A7F7F', '#7B3FF2', '#FFD600', '#1A1D34', '#0D9B9E']
+const ICON_COLORS = ['#B8451E', '#1A7F7F', '#7B3FF2', '#FFD600', '#1A1A1A', '#0D9B9E']
 
 interface Step2Props {
   wizardData: WizardData

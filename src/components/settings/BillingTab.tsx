@@ -80,7 +80,7 @@ export function BillingTab() {
             particleCount: 60,
             spread: 70,
             origin: { x: 0.5, y: 0.3 },
-            colors: ['#ED2740', '#FFD600', '#FFFFFF'],
+            colors: ['#B8451E', '#C7B9A8', '#FFFFFF'],
             disableForReducedMotion: true,
           })
         })
@@ -147,7 +147,7 @@ export function BillingTab() {
   return (
     <div className="space-y-6">
       {/* Credit Balance Hero */}
-      <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+      <Card className="hover:border-editorial-ink/40">
         <CardContent className="p-8 text-center">
         <div
           ref={zapRef}
@@ -183,7 +183,7 @@ export function BillingTab() {
       </Card>
 
       {/* Pricing Grid */}
-      <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+      <Card className="hover:border-editorial-ink/40">
         <CardHeader>
           <div className="flex items-center gap-3">
             <Sparkles className="h-5 w-5 text-primary" />
@@ -254,7 +254,7 @@ export function BillingTab() {
       </Card>
 
       {/* Transaction History */}
-      <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+      <Card className="hover:border-editorial-ink/40">
         <CardHeader>
           <CardTitle className="font-display text-lg font-bold text-foreground">
             Transaction History

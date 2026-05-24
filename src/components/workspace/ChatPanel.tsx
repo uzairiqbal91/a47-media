@@ -441,7 +441,7 @@ export function ChatPanel() {
       </div>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto px-5 py-4 bg-[#F5F6FC] space-y-3">
+      <div className="flex-1 overflow-y-auto px-5 py-4 bg-background space-y-3">
         {loadingHistory ? (
           <div className="flex items-center justify-center h-full">
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />

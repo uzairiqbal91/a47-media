@@ -1,39 +1,67 @@
-## Design Context
+# A47 Media — Product & Brand Context
 
-### Users
-Internal A47 operators who run AI-powered content workflows — monitoring news, generating multi-format content (video, audio, text, graphics), and distributing across social platforms. They are power users who need efficiency, speed, and control. The interface should make them feel **in command of a sophisticated system** without being overwhelmed by it.
+> The strategic/identity brief: who this is for, how it should feel, how it should sound.
+> For exact values (colors, type scales, component classes, tokens), see **DESIGN.md** — the single source of truth. When code conflicts with DESIGN.md, DESIGN.md wins.
 
-### Brand Personality
-**Dynamic, intelligent, sleek.** A47 is an AI engine for enterprises — it should feel like a precision instrument, not a toy. The coral (#ED2740) brings energy and confidence; the navy (#1A1D34) grounds it with authority. Together they create a brand that's both bold and trustworthy.
+## Register
 
-### Aesthetic Direction
-- **Visual tone**: Clean, modern, high-contrast. Generous whitespace with purposeful density where data demands it. Motion is subtle and functional — it communicates state, not decoration.
-- **References**: Notion (organized workspace feel, flexible layouts), Figma (collaborative polish, excellent component design), Jasper AI (AI-forward product surfaces, sleek dark accents), Clay.com (modern SaaS with personality, strong typography).
-- **Anti-references**: Generic SaaS (cookie-cutter blue dashboards, stock photos, bland layouts), Enterprise legacy (dense cluttered UIs, too many tabs, tiny text, grey everything).
-- **Theme**: Light mode primary. Dark mode tokens exist in CSS but are not actively used.
-- **North star**: The marketing homepage (`src/app/(marketing)/page.tsx`) sets the visual benchmark.
+A47 ships **two surfaces that share one visual system** (the Editorial system — see DESIGN.md):
 
-### Design Principles
+- **Marketing** (`src/app/(marketing)/**`) — **brand register**: design *is* the product. Magazine pacing, big type, generous air, one signature motion per section.
+- **Product** (`/dashboard`, `/mission-control`, `/w/[workspaceId]`, `/auth`) — **product register**: design *serves* the operator. Denser and faster, but the same cream/ink/rust palette, the same Fraunces + Inter, the same flat hairline surfaces.
 
-1. **Clarity over cleverness** — Every element earns its space. No decorative flourishes, no glassmorphism, no gradients for their own sake. If it doesn't help the operator complete a task, remove it.
+Identify the register from the surface in focus. Both render the editorial palette; only density and posture change.
 
-2. **Systematic, not ad-hoc** — Use semantic tokens (`bg-primary`, `text-muted-foreground`), not raw Tailwind colors. One type scale, one spacing grid, one shadow system. Consistency compounds into trust.
+## Product Purpose
 
-3. **Motion with purpose** — Animate to communicate: entrance reveals, hover feedback, state transitions. Never animate to impress. Respect `prefers-reduced-motion`. Default: `transition-all duration-300 ease-out`.
+A47 Media is the **agentic newsroom for digital publishers**. It runs a publisher's entire content operation on a team of six AI agents — monitoring sources, verifying facts, writing in the masthead's voice, producing every format (video, audio, text, graphics), and publishing everywhere. Source to verified, on-brand, multi-format story at **$0.20 each, with no editors in the loop**. An agency relationship with a software cost structure: the output of a 50-person newsroom at the headcount of two.
 
-4. **AI-native confidence** — The platform generates content autonomously. The UI should reflect that confidence — clear status indicators, silent loading (skeletons, not spinners), and empty states that guide rather than apologize.
+## Users
 
-5. **Coral is the spark, navy is the anchor** — Primary coral (#ED2740) for CTAs and active states only. Navy (#1A1D34) for structural surfaces (sidebar, dark sections). Never scatter coral across the interface — it should draw the eye to exactly one thing per viewport.
+- **Product surface** — internal A47 operators running the newsroom: monitoring news, generating multi-format content, distributing across platforms. Power users who need efficiency, speed, and control. The interface should make them feel **in command of a sophisticated newsroom**, not babysitting a tool.
+- **Marketing surface** — publishers, editors-in-chief, and investors evaluating A47. They buy from operators they can see and customers they can name. They read like editors, not like SaaS buyers.
 
-### Technical Stack
-- **Framework**: Next.js 16 + React 19 + TypeScript
-- **Component library**: shadcn/ui (new-york variant) + Radix primitives
-- **Styling**: Tailwind CSS with CSS variable tokens, class merging via `cn()` from `@/lib/utils`
-- **Icons**: Lucide React exclusively
-- **Fonts**: Fraunces (`font-display`) for headings, Inter (`font-sans`) for body/UI; kicker/eyebrow is Inter 600 uppercase. Saira/Montserrat retired from the UI (carousel `@font-face` faces preserved for render parity only)
-- **Motion**: CSS transitions + tailwindcss-animate + GSAP (marketing) + Framer Motion (dashboard)
-- **Charts**: Custom (chart color palette defined in DESIGN.md)
+## Brand Personality
+
+**A publication that happens to ship a product** — never a product that happens to have a marketing site. Editorial restraint over SaaS hype, magazine polish over startup color confetti, calm confidence over performative noise. Mature, exact, and quietly self-assured. The rust accent is the one place the brand raises its voice, so it raises it rarely.
+
+## Aesthetic Direction
+
+- **Visual tone**: Magazine-grade and flat. Warm cream surfaces, near-black ink, hairline rules, a single rust accent. Generous whitespace on marketing; purposeful density on the product where data demands it. Motion is slow, deliberate, and informational — it communicates state, never decorates.
+- **References**: Bloomberg Businessweek, Wired, The Information, *Stripe Press*, an annual report from a serious publication. Confident editorial typography, real numbers, real logos, real stories.
+- **Anti-references**: Generic SaaS dashboards (cookie-cutter blue, drop shadows, glassmorphism, gradient-mesh heroes, the big-number hero-metric template); coral/navy startup confetti; stock photography and "AI brain" clichés; enterprise-legacy density (tiny grey text, tab soup).
+- **Theme**: Light mode only. Dark-mode tokens exist in CSS but are not actively used.
+- **North star**: the live marketing site at `a47media.com` (`src/app/(marketing)/page.tsx`) is the visual benchmark for the entire app.
+
+## Design Principles
+
+1. **Editorial over SaaS** — Marketing: would this appear in a magazine? Product: does this make the operator faster and more in control *without* breaking the magazine feel? No decorative flourishes, no glassmorphism, no gradients, no shadows.
+
+2. **Service over software** — Every visual communicates what A47 does for the publisher, not how the software works. Say "we run / we ship / we produce," never "the platform enables."
+
+3. **Restraint over reach** — One accent (rust) per composition, one animation per section, one CTA per viewport. Rust earns its saturation by being rare: if two things on a screen are rust, one is wrong. Empty space is a feature.
+
+4. **Systematic, not ad-hoc** — Use semantic tokens (`bg-primary`, `text-muted-foreground`) and editorial tokens (`bg-editorial-rust`), never raw Tailwind colors. One type scale, one spacing grid, flat hairline surfaces everywhere. Consistency compounds into trust.
+
+5. **Specifics and proof** — A real number, a real logo, a real story beats a stock photo every time. Numbers always carry their unit ("$0.20 a story," "50,000+ stories," "40 min"). Show the operators and name the customers.
+
+6. **Motion with purpose** — Animate to communicate: entrance reveals, hover feedback, state transitions. Editorial pace, no bounce. Hover deepens a border or darkens a fill — it does not lift and shadow. Respect `prefers-reduced-motion`.
+
+## Voice
+
+Two-beat declarative headlines (*"Verified before it's written."*). Sentence case everywhere except eyebrows. Publisher language (masthead, byline, file, ship, desk), not marketer language (enterprise, brand, content team). Calm confidence, never hype words (revolutionary, powerful, AI-driven, seamless). No emojis. No exclamation marks in headlines. No em-dash `--` — use a real `—`. Full voice rules and the off-voice/on-voice table live in DESIGN.md §11.
+
+## Technical Stack
+
+- **Framework**: Next.js 16 (App Router) + React 19 + TypeScript
+- **Component library**: shadcn/ui (new-york variant) + Radix primitives (product); editorial component library in `src/components/marketing/editorial/` (marketing)
+- **Styling**: Tailwind CSS with CSS-variable tokens, class merging via `cn()` from `@/lib/utils`
+- **Icons**: Lucide React (product); agent identity marks + monochrome platform logos (marketing)
+- **Fonts**: Fraunces (`font-display` / `font-editorial-serif`) for headlines, Inter (`font-sans` / `font-editorial-sans`) for body/UI; kicker is Inter 600 uppercase. Saira/Montserrat retired from the UI (carousel `@font-face` faces preserved for render parity only)
+- **Motion**: CSS transitions + tailwindcss-animate (product) + GSAP & Framer Motion (marketing)
+- **Charts**: custom; editorial data-viz palette (rust/ink/teal) defined in DESIGN.md
 - **Toast**: Sonner (`position="bottom-right" richColors closeButton`)
 
-### Design System Source of Truth
-All visual specifications live in `DESIGN.md` at project root. When code conflicts with DESIGN.md, DESIGN.md wins.
+## Design System Source of Truth
+
+All visual specifications live in **DESIGN.md** at project root. When code conflicts with DESIGN.md, DESIGN.md wins.

@@ -60,7 +60,7 @@ function renderSectionValue(value: unknown): React.ReactNode {
 
 export const LensDetailView = React.memo(function LensDetailView({
   lens,
-  iconColor = '#ED2740',
+  iconColor = '#B8451E',
 }: LensDetailViewProps) {
   const currentVersion = lens.lens_versions?.[0]
   const payload = (currentVersion?.json_payload || {}) as Record<string, unknown>

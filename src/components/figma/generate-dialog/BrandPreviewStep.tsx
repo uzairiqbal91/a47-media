@@ -93,7 +93,7 @@ export function BrandPreviewStep({
             <label className="relative flex items-center gap-1.5 rounded-md border border-dashed px-2 py-1.5 cursor-pointer hover:bg-muted/50 transition-colors">
               <input
                 type="color"
-                defaultValue="#FF3C51"
+                defaultValue="#B8451E"
                 onChange={(e) => onUpdateBrand({ ...brandProfile, colors: [...brandProfile.colors, e.target.value] })}
                 className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
               />
@@ -176,7 +176,7 @@ export function BrandPreviewStep({
                   onClick={() => onUpdateOptions({ logoPosition: key })}
                   title={key}
                   className={`w-7 h-7 rounded text-xs font-bold flex items-center justify-center transition-all ${
-                    options.logoPosition === key ? 'bg-primary text-primary-foreground shadow-sm' : 'hover:bg-muted text-muted-foreground'
+                    options.logoPosition === key ? 'bg-primary text-primary-foreground' : 'hover:bg-muted text-muted-foreground'
                   }`}
                 >
                   {label}
@@ -464,11 +464,11 @@ function BaseTemplatePicker({
               <button
                 key={t.id}
                 onClick={() => onSelect(t.id)}
-                className="rounded-lg border bg-card p-2 text-left hover:border-primary/60 hover:shadow-sm transition-all group"
+                className="rounded-lg border bg-card p-2 text-left hover:border-primary/60 transition-all group"
               >
                 <div
                   className="aspect-[4/5] rounded mb-1.5 flex items-center justify-center overflow-hidden"
-                  style={{ backgroundColor: t.backgroundColor || '#12122E' }}
+                  style={{ backgroundColor: t.backgroundColor || '#1A1A1A' }}
                 >
                   {t.previewUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element

@@ -26,10 +26,10 @@ interface LibraryAnalyticsProps {
 }
 
 const FORMAT_COLORS: Record<string, string> = {
-  video: '#ED2740',
-  audio: '#1A1D34',
-  text: '#727378',
-  graphic: '#3B82F6',
+  video: '#B8451E',
+  audio: '#1A1A1A',
+  text: '#7A7A7A',
+  graphic: '#0E4A5C',
 }
 
 function mode(arr: string[]): string | null {
@@ -246,7 +246,7 @@ export function LibraryAnalytics({ runs }: LibraryAnalyticsProps) {
                   tick={{ fontSize: 12 }}
                 />
                 <Tooltip />
-                <Bar dataKey="count" fill="#ED2740" radius={[0, 4, 4, 0]} />
+                <Bar dataKey="count" fill="#B8451E" radius={[0, 4, 4, 0]} />
               </BarChart>
             </ResponsiveContainer>
           ) : (
@@ -278,8 +278,8 @@ export function LibraryAnalytics({ runs }: LibraryAnalyticsProps) {
                 <Area
                   type="monotone"
                   dataKey="count"
-                  stroke="#ED2740"
-                  fill="#ED2740"
+                  stroke="#B8451E"
+                  fill="#B8451E"
                   fillOpacity={0.15}
                   strokeWidth={2}
                 />

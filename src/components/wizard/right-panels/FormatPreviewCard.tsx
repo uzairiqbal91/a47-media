@@ -16,25 +16,25 @@ interface FormatPreviewCardProps {
 }
 
 /** Color + icon mapping for each format type */
-const FORMAT_VISUALS: Record<string, { icon: React.ElementType; color: string; bg: string }> = {
+const FORMAT_VISUALS: Record<string, { icon: React.ElementType; color: string }> = {
   // Graphic formats
-  'Carousel 5':           { icon: Layers, color: '#ED2740', bg: 'from-red-500/10 to-red-500/5' },
-  'Carousel 7':           { icon: Layers, color: '#E03347', bg: 'from-red-600/10 to-red-500/5' },
-  'Carousel 10':          { icon: Layers, color: '#CC2B3D', bg: 'from-red-700/10 to-red-500/5' },
-  'Quote Card':           { icon: Quote, color: '#7B3FF2', bg: 'from-purple-500/10 to-purple-500/5' },
-  'Single-page carousel': { icon: Image, color: '#0D9B9E', bg: 'from-teal-500/10 to-teal-500/5' },
-  'Infographic':          { icon: BarChart3, color: '#1A7F7F', bg: 'from-emerald-500/10 to-emerald-500/5' },
+  'Carousel 5':           { icon: Layers, color: '#B8451E' },
+  'Carousel 7':           { icon: Layers, color: '#A33D1B' },
+  'Carousel 10':          { icon: Layers, color: '#8F3517' },
+  'Quote Card':           { icon: Quote, color: '#7B3FF2' },
+  'Single-page carousel': { icon: Image, color: '#0D9B9E' },
+  'Infographic':          { icon: BarChart3, color: '#1A7F7F' },
   // Audio formats
-  'Audio Short':          { icon: Mic, color: '#FFD600', bg: 'from-yellow-500/10 to-yellow-500/5' },
-  'Audio Essay':          { icon: BookOpen, color: '#F5A623', bg: 'from-amber-500/10 to-amber-500/5' },
-  'Podcast (2-person, 5-10 min)': { icon: Users, color: '#FF8C00', bg: 'from-orange-500/10 to-orange-500/5' },
+  'Audio Short':          { icon: Mic, color: '#FFD600' },
+  'Audio Essay':          { icon: BookOpen, color: '#F5A623' },
+  'Podcast (2-person, 5-10 min)': { icon: Users, color: '#FF8C00' },
   // Video types
-  'AI Presenter + B-Roll':  { icon: Video, color: '#1A1D34', bg: 'from-indigo-500/10 to-indigo-500/5' },
-  'Voiceover + B-Roll':     { icon: Film, color: '#3B5998', bg: 'from-blue-500/10 to-blue-500/5' },
-  'Kinetic Text Cards':     { icon: Type, color: '#6366F1', bg: 'from-violet-500/10 to-violet-500/5' },
+  'AI Presenter + B-Roll':  { icon: Video, color: '#1A1A1A' },
+  'Voiceover + B-Roll':     { icon: Film, color: '#3B5998' },
+  'Kinetic Text Cards':     { icon: Type, color: '#6366F1' },
 }
 
-const DEFAULT_VISUAL = { icon: FileText, color: '#ED2740', bg: 'from-primary/10 to-primary/5' }
+const DEFAULT_VISUAL = { icon: FileText, color: '#B8451E' }
 
 export function FormatPreviewCard({
   title,
@@ -51,14 +51,14 @@ export function FormatPreviewCard({
       className={`
         rounded-xl border overflow-hidden transition-all cursor-pointer
         ${selected
-          ? 'border-2 border-primary bg-primary/5 shadow-md'
-          : 'border-border bg-card hover:border-primary/30 hover:shadow-sm'
+          ? 'border-2 border-primary bg-primary/5'
+          : 'border-border bg-card hover:border-primary/30'
         }
       `}
       onClick={onClick}
     >
       {/* Visual header area with large icon */}
-      <div className={`relative bg-gradient-to-br ${visual.bg} px-6 py-10 flex items-center justify-center`}>
+      <div className="relative bg-editorial-callout px-6 py-10 flex items-center justify-center">
         <div
           className="w-16 h-16 rounded-2xl flex items-center justify-center"
           style={{ backgroundColor: `${visual.color}15` }}

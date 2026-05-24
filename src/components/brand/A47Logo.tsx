@@ -20,7 +20,7 @@ export function A47Logo({ variant = 'icon', size = 'md', className }: A47LogoPro
       <div
         className={cn(
           s.box,
-          'rounded-lg bg-a47-red flex items-center justify-center flex-shrink-0'
+          'rounded-sm bg-primary flex items-center justify-center flex-shrink-0'
         )}
       >
         <span className={cn(s.text, 'font-display font-bold text-white leading-none')}>

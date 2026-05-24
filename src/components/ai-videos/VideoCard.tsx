@@ -27,8 +27,7 @@ function CardShell({ onClick, className, children }: { onClick: () => void; clas
     <div
       className={cn(
         'rounded-lg overflow-hidden bg-card border border-border cursor-pointer',
-        'shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)]',
-        'hover:shadow-[0px_30px_40px_0px_rgba(0,0,0,0.1)] hover:-translate-y-1',
+        'hover:border-editorial-ink/40',
         'transition-all duration-300',
         className
       )}

@@ -135,7 +135,7 @@ export function SmartAssembly({
       </div>
 
       {/* Scene strip (horizontal scroll) */}
-      <div className="px-6 py-4 bg-[#F5F6FC] border-b border-black/10 overflow-x-auto flex-shrink-0">
+      <div className="px-6 py-4 bg-background border-b border-black/10 overflow-x-auto flex-shrink-0">
         <div className="flex gap-3">
           {scenes.map((scene) => (
             <SceneCard

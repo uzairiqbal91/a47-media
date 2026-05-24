@@ -62,7 +62,7 @@ export function MissionControlHeader({
       <div className="flex items-center gap-5">
         {/* Credits */}
         <div
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-[#F5F6FC] rounded-lg text-xs"
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-background rounded-lg text-xs"
           aria-label={creditBalance === null ? 'Credits loading' : `${creditBalance} credits`}
         >
           <Zap className="h-3.5 w-3.5 text-primary" />

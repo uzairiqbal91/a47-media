@@ -6,7 +6,7 @@ import { LensCardGrid } from '@/components/lens/LensCardGrid'
 import { getCardSummary } from '@/lib/lens/types'
 
 // Icon colors for lens cards
-const ICON_COLORS = ['#ED2740', '#1A7F7F', '#7B3FF2', '#FFD600', '#1A1D34', '#0D9B9E']
+const ICON_COLORS = ['#B8451E', '#1A7F7F', '#7B3FF2', '#FFD600', '#1A1A1A', '#0D9B9E']
 
 export default async function LensPage() {
   const supabase = await createClient()
@@ -52,7 +52,7 @@ export default async function LensPage() {
         </h1>
         <div className="flex gap-3">
           <Link href="/dashboard/lens/create/qa">
-            <Button className="bg-primary hover:bg-primary/85 shadow-lg shadow-primary/20 h-11 px-6 font-semibold">
+            <Button className="bg-primary hover:bg-primary/85 h-11 px-6 font-semibold">
               <Plus className="w-5 h-5 mr-2" strokeWidth={3} />
               Create Your Lens
             </Button>
@@ -68,7 +68,7 @@ export default async function LensPage() {
 
       {/* Navy Hero Card — onboarding only (zero lenses) */}
       {serializedLenses.length === 0 && (
-        <div className="bg-secondary rounded-xl border border-white/5 shadow-xl p-6 lg:p-10 relative overflow-hidden">
+        <div className="bg-secondary rounded-xl border border-white/5 p-6 lg:p-10 relative overflow-hidden">
           <Dna className="absolute -right-8 -bottom-8 h-48 w-48 text-white opacity-5" />
           <div className="flex items-start gap-6 relative z-10">
             <div className="bg-white/10 rounded-2xl border border-white/10 p-5 flex-shrink-0">
@@ -78,7 +78,7 @@ export default async function LensPage() {
               <h2 className="text-white font-display text-2xl font-bold mb-2">
                 Your Brand DNA
               </h2>
-              <p className="text-[#DDE0E3] text-sm leading-relaxed max-w-2xl">
+              <p className="text-white/70 text-sm leading-relaxed max-w-2xl">
                 A House Lens captures your unique voice, editorial perspective, audience understanding,
                 and content patterns. It guides the AI in transforming news articles into content that
                 sounds authentically like you.

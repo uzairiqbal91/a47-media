@@ -278,7 +278,7 @@ export function VideoCommandBuilder({
   function FlagTooltip({ description }: { description?: string }) {
     if (!description) return null
     return (
-      <div className="pointer-events-none absolute bottom-full left-0 z-50 mb-1.5 hidden w-60 rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md group-hover:block">
+      <div className="pointer-events-none absolute bottom-full left-0 z-50 mb-1.5 hidden w-60 rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground group-hover:block">
         {description}
       </div>
     )
@@ -578,7 +578,7 @@ export function VideoCommandBuilder({
           <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
             Generated Command
           </Label>
-          <div className="relative rounded-xl border border-border bg-secondary/5 p-4 shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)]">
+          <div className="relative rounded-xl border border-border bg-secondary/5 p-4">
             <pre className="text-sm font-mono text-foreground whitespace-pre-wrap break-all pr-12">
               {command}
             </pre>
@@ -621,7 +621,7 @@ export function VideoCommandBuilder({
             />
           </div>
           {resumeCommand && (
-            <div className="relative rounded-xl border border-border bg-secondary/5 p-4 shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)]">
+            <div className="relative rounded-xl border border-border bg-secondary/5 p-4">
               <pre className="text-sm font-mono text-foreground whitespace-pre-wrap break-all pr-12">
                 {resumeCommand}
               </pre>

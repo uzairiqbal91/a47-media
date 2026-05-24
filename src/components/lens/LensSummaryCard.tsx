@@ -29,7 +29,7 @@ export const LensSummaryCard = memo(function LensSummaryCard({
   onSelect,
   onDelete,
   actions,
-  iconColor = '#ED2740',
+  iconColor = '#B8451E',
   isActive = true,
 }: LensSummaryCardProps) {
   const prefersReducedMotion = useReducedMotion()
@@ -68,7 +68,7 @@ export const LensSummaryCard = memo(function LensSummaryCard({
           isDark
             ? 'bg-white/5 border-white/10'
             : isSelected
-              ? 'border-primary bg-primary/5 shadow-lg'
+              ? 'border-primary bg-primary/5'
               : 'bg-card border-border'
         } ${variant === 'selection' ? 'cursor-pointer' : ''}`}
         onClick={handleSelect}
@@ -104,8 +104,8 @@ export const LensSummaryCard = memo(function LensSummaryCard({
       isDark
         ? 'bg-white/5 border-white/10'
         : isSelected
-          ? 'border-primary bg-primary/5 shadow-lg'
-          : 'bg-card border-border hover:shadow-xl transition-shadow'
+          ? 'border-primary bg-primary/5'
+          : 'bg-card border-border'
     } ${variant === 'selection' ? 'cursor-pointer' : ''}`}
       onClick={handleSelect}
     >

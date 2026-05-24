@@ -25,8 +25,8 @@ interface ProfileTabProps {
   publisher: Publisher | null
 }
 
-const AVATAR_BG_COLORS = ['#ED2740', '#1A7F7F', '#7B3FF2', '#FFD600', '#1A1D34', '#0D9B9E', '#E7000B', '#4A90D9', '#F97316', '#10B981']
-const AVATAR_TEXT_COLORS = ['#FFFFFF', '#FFFFFF', '#FFFFFF', '#1A1D34', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF']
+const AVATAR_BG_COLORS = ['#B8451E', '#1A7F7F', '#7B3FF2', '#FFD600', '#1A1A1A', '#0D9B9E', '#9A3818', '#4A90D9', '#F97316', '#10B981']
+const AVATAR_TEXT_COLORS = ['#FFFFFF', '#FFFFFF', '#FFFFFF', '#1A1A1A', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF']
 
 function getInitials(name: string, email: string) {
   if (name && name.trim()) {
@@ -191,11 +191,11 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
         {/* Left Column */}
         <div className="lg:col-span-1 space-y-6">
           {/* Avatar */}
-          <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+          <Card className="hover:border-editorial-ink/40">
             <CardContent className="p-6 flex flex-col items-center">
             <div className="relative mb-4">
               {avatarUrl ? (
-                <div className="h-32 w-32 rounded-full border-4 border-card shadow-xl overflow-hidden">
+                <div className="h-32 w-32 rounded-full border-4 border-card overflow-hidden">
                   <img
                     src={avatarUrl}
                     alt="Profile"
@@ -204,7 +204,7 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
                 </div>
               ) : (
                 <div
-                  className="h-32 w-32 rounded-full border-4 border-card shadow-xl flex items-center justify-center"
+                  className="h-32 w-32 rounded-full border-4 border-border flex items-center justify-center"
                   style={{ backgroundColor: AVATAR_BG_COLORS[avatarColorIndex] }}
                 >
                   <span
@@ -218,7 +218,7 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
               {!avatarUrl && (
                 <button
                   onClick={randomizeAvatar}
-                  className="absolute bottom-1 right-1 bg-primary text-white p-2 rounded-full hover:bg-primary/85 transition-colors shadow-lg"
+                  className="absolute bottom-1 right-1 bg-primary text-white p-2 rounded-full hover:bg-primary/85 transition-colors border border-primary/20"
                   title="Randomize color"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -267,7 +267,7 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
           </Card>
 
           {/* Interests */}
-          <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+          <Card className="hover:border-editorial-ink/40">
             <CardContent className="p-6">
               <label className="font-display font-bold text-lg text-foreground block mb-3">
                 Interests
@@ -283,7 +283,7 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
         {/* Right Column */}
         <div className="lg:col-span-2 space-y-6">
           {/* Personal Info */}
-          <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+          <Card className="hover:border-editorial-ink/40">
             <CardHeader>
               <CardTitle className="font-display text-xl font-bold text-foreground">
                 Personal Information
@@ -335,7 +335,7 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
                       aria-autocomplete="list"
                     />
                     {showTimezoneDropdown && (
-                      <div id="timezone-listbox" role="listbox" className="absolute z-50 w-full mt-1 bg-card border rounded-md shadow-[0px_15px_30px_0px_rgba(10,10,31,0.05)] max-h-48 overflow-y-auto">
+                      <div id="timezone-listbox" role="listbox" className="absolute z-50 w-full mt-1 bg-card border border-border rounded-md max-h-48 overflow-y-auto">
                         {filteredTimezones.slice(0, 50).map(tz => (
                           <button
                             key={tz}
@@ -379,7 +379,7 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
                 <Button
                   type="submit"
                   disabled={profileLoading}
-                  className="bg-primary hover:brightness-110 text-white font-sans font-bold px-8 shadow-[0px_10px_15px_rgba(237,39,64,0.2),0px_4px_6px_rgba(237,39,64,0.2)] hover:shadow-[0px_14px_20px_rgba(237,39,64,0.3),0px_6px_8px_rgba(237,39,64,0.3)] transition-all duration-300"
+                  className="bg-primary hover:bg-primary/90 text-white font-sans font-bold px-8 transition-colors duration-150"
                 >
                   {profileLoading ? 'Saving...' : 'Save Profile Changes'}
                 </Button>

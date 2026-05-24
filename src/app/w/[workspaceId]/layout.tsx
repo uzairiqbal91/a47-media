@@ -71,7 +71,7 @@ export default async function WorkspaceLayout({
     : workspace.workspace_content_stats ?? null
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[#F5F6FC]">
+    <div className="flex h-screen w-full overflow-hidden bg-background">
       <WorkspaceSidebar workspaces={sidebarWorkspaces} />
 
       <div className="flex-1 flex flex-col h-screen overflow-hidden">

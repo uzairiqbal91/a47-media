@@ -31,7 +31,7 @@ export function DashboardNav({ isUnlocked = false, isStaff = false }: DashboardN
       onMouseLeave={handleMouseLeave}
       className={cn(
         'hidden lg:flex fixed inset-y-0 left-0 z-40 flex-col',
-        'bg-secondary border-r border-[#393B54] transition-[width] duration-300 ease-in-out',
+        'bg-secondary border-r border-sidebar-border transition-[width] duration-300 ease-in-out',
         expanded ? 'w-[280px]' : 'w-20'
       )}
     >

@@ -113,7 +113,7 @@ export default function SignUpPage() {
             Check your email to confirm your account, or you&apos;ll be redirected to the dashboard shortly.
           </p>
           <Link href="/auth/login" className="mt-8 w-full">
-            <Button className="h-11 w-full rounded-[8px] font-semibold shadow-[0px_10px_15px_rgba(237,39,64,0.2),0px_4px_6px_rgba(237,39,64,0.2)] transition-all duration-300 hover:brightness-110 hover:shadow-[0px_14px_20px_rgba(237,39,64,0.3),0px_6px_8px_rgba(237,39,64,0.3)]">
+            <Button className="h-11 w-full rounded-sm font-semibold transition-colors duration-150 hover:bg-primary/90">
               Go to Login
             </Button>
           </Link>
@@ -140,7 +140,7 @@ export default function SignUpPage() {
         variant="outline"
         disabled={loading}
         onClick={handleGoogleSignIn}
-        className="mb-6 flex h-11 w-full items-center justify-center gap-2 rounded-[8px] border-border bg-card font-semibold text-foreground transition-all duration-200 hover:bg-muted/50"
+        className="mb-6 flex h-11 w-full items-center justify-center gap-2 rounded-sm border-border bg-card font-semibold text-foreground transition-all duration-200 hover:bg-muted/50"
       >
         <svg className="h-5 w-5" viewBox="0 0 24 24">
           <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4" />
@@ -260,7 +260,7 @@ export default function SignUpPage() {
         <Button
           type="submit"
           disabled={loading}
-          className="h-11 w-full rounded-[8px] bg-primary font-semibold text-primary-foreground shadow-[0px_10px_15px_rgba(237,39,64,0.2),0px_4px_6px_rgba(237,39,64,0.2)] transition-all duration-300 hover:brightness-110 hover:shadow-[0px_14px_20px_rgba(237,39,64,0.3),0px_6px_8px_rgba(237,39,64,0.3)] disabled:opacity-70"
+          className="h-11 w-full rounded-sm bg-primary font-semibold text-primary-foreground transition-colors duration-150 hover:bg-primary/90 disabled:opacity-70"
         >
           {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
           {loading ? 'Creating account...' : 'Create Account'}

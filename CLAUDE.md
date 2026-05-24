@@ -1,8 +1,8 @@
 # A47 Media Workbench
 
-*Last Updated: May 13, 2026*
+*Last Updated: May 24, 2026*
 
-AI-powered content automation platform. News articles into multi-format content (video, audio, text, graphic) via "House Lens" brand voice system.
+The **agentic newsroom for digital publishers**. A47 runs a publisher's content operation on a team of six AI agents — source to verified, on-brand, multi-format story (video, audio, text, graphic) at $0.20 each, in the masthead's voice via the "House Lens" brand-voice system, with no editors in the loop.
 
 **Stack**: Next.js 16 + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
@@ -154,12 +154,12 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 
 ## Design System
 
-All visual decisions follow [DESIGN.md](DESIGN.md) — the single master for **both** surfaces (product + marketing): dual-palette, colors, typography, components, motion, anti-patterns.
+All visual decisions follow [DESIGN.md](DESIGN.md) — the single source of truth (full tokens, type, components, motion, anti-patterns). Strategic/voice context lives in [PRODUCT.md](PRODUCT.md). The short version:
 
-- **Dual palette**: Brand (coral `#ED2740` / navy `#1A1D34` / white) governs the product (dashboard, mission-control, workspaces, auth); Editorial (cream `#F9FAFB` / rust `#B8451E`) governs the marketing site. Never mix the two in one composition.
+- **One editorial palette, every surface** (v3.0, May 2026 — dual-palette retired): warm cream `#F9FAFB`, near-black ink `#1A1A1A`, **rust `#B8451E` as the only saturated accent**. Governs the product (dashboard, mission-control, workspaces, auth) *and* the marketing site. Coral `#ED2740` / navy `#1A1D34` are removed from the UI (logo-export asset only). The benchmark is the live site at `a47media.com`.
+- **Flat, not SaaS**: hairline `border-editorial-rule` borders, no shadows, near-flat radius (`--radius: 6px`), hover deepens a border instead of lifting. Product consumes shadcn semantic tokens (which now resolve to editorial values: `--primary`→rust, `--secondary`→ink, sidebar→ink rail); marketing consumes the raw `--editorial-*` tokens.
 - **Type**: Fraunces (headlines) + Inter (body/UI, kicker 600) across both surfaces. Saira/Montserrat retired from the UI (carousel `@font-face` faces preserved for render parity).
-- **Users**: Internal A47 operators (product) + investors/editors-in-chief (marketing).
-- **Principles**: Clarity over cleverness; systematic tokens not ad-hoc; restraint over reach; editorial over SaaS on the marketing site.
+- **Principles**: Editorial over SaaS; service over software; restraint over reach (one rust accent per view); systematic tokens not ad-hoc; specifics and proof.
 
 ---
 

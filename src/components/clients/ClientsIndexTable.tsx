@@ -71,7 +71,7 @@ export function ClientsIndexTable({ clients }: ClientsIndexTableProps) {
           Add client
         </Button>
       </div>
-      <div className="rounded-lg border border-border bg-card shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] overflow-hidden">
+      <div className="rounded-lg border border-border bg-card overflow-hidden">
         {/* Desktop / tablet table */}
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -378,7 +378,7 @@ function formatRelative(iso: string): string | null {
 
 function ClientsEmptyState({ onAddClient }: { onAddClient: () => void }) {
   return (
-    <div className="bg-secondary rounded-xl border border-white/5 shadow-xl p-6 lg:p-10 relative overflow-hidden">
+    <div className="bg-secondary rounded-xl border border-white/5 p-6 lg:p-10 relative overflow-hidden">
       <UsersRound className="absolute -right-8 -bottom-8 h-48 w-48 text-white opacity-5" />
       <div className="flex items-start gap-6 relative z-10">
         <div className="bg-white/10 rounded-2xl border border-white/10 p-5 flex-shrink-0">
@@ -388,7 +388,7 @@ function ClientsEmptyState({ onAddClient }: { onAddClient: () => void }) {
           <h2 className="text-white font-display text-2xl font-bold mb-2">
             No clients yet
           </h2>
-          <p className="text-[#DDE0E3] text-sm leading-relaxed max-w-2xl mb-4">
+          <p className="text-white/70 text-sm leading-relaxed max-w-2xl mb-4">
             Internal-only CRM for the House Lens onboarding pipeline. Each client
             row tracks Sample Lens → Interview → Q&amp;A → Master Lens progress,
             plus AM ownership and refresh cadence.

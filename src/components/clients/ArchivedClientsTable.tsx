@@ -32,7 +32,7 @@ export function ArchivedClientsTable({
   }
 
   return (
-    <div className="rounded-lg border border-border bg-card shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] overflow-hidden">
+    <div className="rounded-lg border border-border bg-card overflow-hidden">
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-muted/50">

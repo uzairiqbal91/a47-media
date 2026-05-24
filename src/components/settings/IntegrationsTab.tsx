@@ -133,7 +133,7 @@ export function IntegrationsTab({ publisher_id, socialConnections }: Integration
 
   return (
     <div className="space-y-6">
-      <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+      <Card className="hover:border-editorial-ink/40">
         <CardHeader>
           <CardTitle className="font-display text-xl font-bold text-foreground">
             Social Media Integrations

@@ -496,7 +496,7 @@ export default function LibraryPage() {
                           {run.automation_id && (
                             <Badge
                               variant="default"
-                              className="text-[10px] bg-violet-500"
+                              className="text-[10px] bg-editorial-teal text-white"
                             >
                               Automated
                             </Badge>

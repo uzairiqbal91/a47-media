@@ -37,7 +37,7 @@ export default async function MissionControlLayout({
   }))
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[#F5F6FC]">
+    <div className="flex h-screen w-full overflow-hidden bg-background">
       <WorkspaceSidebar workspaces={workspaces} />
 
       <div className="flex-1 flex flex-col h-screen overflow-hidden">

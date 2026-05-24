@@ -48,7 +48,9 @@ const config: Config = {
   				DEFAULT: 'hsl(var(--sidebar-background))',
   				foreground: 'hsl(var(--sidebar-foreground))',
   				primary: 'hsl(var(--sidebar-primary))',
-  				accent: 'hsl(var(--sidebar-accent))'
+  				accent: 'hsl(var(--sidebar-accent))',
+  				border: 'hsl(var(--sidebar-border))',
+  				ring: 'hsl(var(--sidebar-ring))'
   			},
   			marketing: {
   				red: 'var(--marketing-red)',
@@ -70,17 +72,19 @@ const config: Config = {
   				teal: 'var(--editorial-teal)',
   				callout: 'var(--editorial-callout)',
   			},
+  			/* Legacy brand family — repointed to the aliased CSS vars (now editorial).
+  			   Do NOT use `a47-*` classes in new code; see DESIGN.md §15. */
   			a47: {
-  				red: '#ED2740',
-  				'red-hover': '#E7000B',
-  				navy: '#1A1D34',
-  				'navy-light': '#1C1C47',
-  				'navy-dark': '#0A0A1F',
-  				white: '#F5F6FC',
-  				gray: '#DDE0E3',
-  				green: '#1A7F7F',
-  				purple: '#7B3FF2',
-  				yellow: '#FFD600'
+  				red: 'var(--a47-red)',
+  				'red-hover': 'var(--a47-red-hover)',
+  				navy: 'var(--a47-navy)',
+  				'navy-light': 'var(--a47-navy-light)',
+  				'navy-dark': 'var(--a47-navy-dark)',
+  				white: 'var(--a47-white)',
+  				gray: 'var(--a47-gray)',
+  				green: 'var(--a47-green)',
+  				purple: 'var(--a47-purple)',
+  				yellow: 'var(--a47-yellow)'
   			},
   		},
   		fontFamily: {

@@ -26,7 +26,6 @@ const PresenterCard = memo(function PresenterCard({ presenter, isSelected, isSys
       onClick={onSelect}
       className={cn(
         'flex flex-col items-center gap-2 p-3 rounded-xl border bg-background transition-all',
-        'shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)]',
         'hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
         isSelected ? 'ring-2 ring-primary border-primary' : 'border-border'
       )}

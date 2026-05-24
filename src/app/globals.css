@@ -55,31 +55,8 @@
 
 @layer base {
   :root {
-    /* A47 Brand Colors */
-    --a47-red: #ED2740;
-    --a47-red-hover: #E7000B;
-    --a47-navy: #1A1D34;
-    --a47-navy-light: #1C1C47;
-    --a47-navy-dark: #0A0A1F;
-    --a47-white: #F5F6FC;
-    --a47-gray: #DDE0E3;
-    --a47-gray-dark: #6A7282;
-    --a47-green: #1A7F7F;
-    --a47-purple: #7B3FF2;
-    --a47-yellow: #FFD600;
-
-    /* Marketing page tokens (exact Figma hex values) */
-    --marketing-red: #ED2740;
-    --marketing-navy: #1A1D34;
-    --marketing-bg: #FAFAFC;
-    --marketing-surface: #EAEBF2;
-    --marketing-surface-light: #F5F6FC;
-    --marketing-text-secondary: #4E5068;
-    --marketing-text-tertiary: #7D7F91;
-    --marketing-border: #DADBE5;
-
-    /* Editorial palette — May 2026 marketing rebuild (a47media.com).
-       Restrained, magazine-grade. Warm rust is the only saturated color. */
+    /* Editorial palette — the ONLY palette (DESIGN.md v3.0, single-system unification).
+       Warm cream + near-black ink + a single rust accent. Governs every surface. */
     --editorial-bg: #F9FAFB;
     --editorial-ink: #1A1A1A;
     --editorial-muted: #7A7A7A;
@@ -89,38 +66,63 @@
     --editorial-teal: #0E4A5C;
     --editorial-callout: #F4F1EA;
 
-    /* shadcn semantic tokens (brand: coral #ED2740 / navy #1A1D34 — see DESIGN.md §3.1) */
-    --background: 210 20% 98%;
-    --foreground: 0 0% 4%;
-    --card: 0 0% 100%;
-    --card-foreground: 0 0% 4%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 0 0% 4%;
-    --primary: 352 85% 54%;
-    --primary-foreground: 0 0% 100%;
-    --primary-dark: 346 100% 45%;
-    --secondary: 233 33% 15%;
-    --secondary-foreground: 0 0% 100%;
-    --muted: 240 6% 93%;
-    --muted-foreground: 240 5% 47%;
-    --accent: 352 85% 54%;
-    --accent-foreground: 0 0% 100%;
-    --destructive: 348 85% 46%;
-    --destructive-foreground: 0 0% 100%;
-    --border: 0 0% 0% / 0.1;
-    --input: 0 0% 0% / 0;
-    --input-background: 240 5% 95%;
-    --switch-background: 220 6% 80%;
-    --ring: 352 85% 54%;
-    --radius: 0.625rem;
+    /* Legacy brand tokens — ALIASED to editorial values (do NOT use in new code).
+       Retired coral/navy. Kept only so any remaining consumer renders editorial
+       until the sweep removes the references. See DESIGN.md §15. */
+    --a47-red: var(--editorial-rust);
+    --a47-red-hover: var(--editorial-rust-hover);
+    --a47-navy: var(--editorial-ink);
+    --a47-navy-light: var(--editorial-muted);
+    --a47-navy-dark: var(--editorial-ink);
+    --a47-white: var(--editorial-bg);
+    --a47-gray: var(--editorial-rule);
+    --a47-gray-dark: var(--editorial-muted);
+    --a47-green: var(--editorial-teal);
+    --a47-purple: #7A7A7A;   /* data-viz series → muted (editorial has no purple) */
+    --a47-yellow: #C7B9A8;   /* data-viz series → warm tan */
 
-    /* Sidebar tokens (coral active #ED2740 / navy bg #1A1D34) */
-    --sidebar-background: 233 33% 15%;
-    --sidebar-foreground: 0 0% 100%;
-    --sidebar-primary: 352 85% 54%;
-    --sidebar-accent: 240 50% 19%;
-    --sidebar-border: 240 20% 28%;
-    --sidebar-ring: 352 85% 54%;
+    /* Legacy marketing tokens — ALIASED to editorial values (do NOT use in new code). */
+    --marketing-red: var(--editorial-rust);
+    --marketing-navy: var(--editorial-ink);
+    --marketing-bg: var(--editorial-bg);
+    --marketing-surface: var(--editorial-callout);
+    --marketing-surface-light: var(--editorial-bg);
+    --marketing-text-secondary: var(--editorial-ink);
+    --marketing-text-tertiary: var(--editorial-muted);
+    --marketing-border: var(--editorial-rule);
+
+    /* shadcn semantic tokens — all resolve to editorial values (DESIGN.md §3.2). */
+    --background: 210 20% 98%;          /* #F9FAFB editorial bg */
+    --foreground: 0 0% 10%;             /* #1A1A1A ink */
+    --card: 0 0% 100%;                  /* #FFFFFF */
+    --card-foreground: 0 0% 10%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 0 0% 10%;
+    --primary: 15 72% 42%;              /* #B8451E rust */
+    --primary-foreground: 0 0% 100%;
+    --primary-dark: 15 73% 35%;         /* #9A3818 rust hover */
+    --secondary: 0 0% 10%;              /* #1A1A1A ink */
+    --secondary-foreground: 40 30% 96%; /* cream */
+    --muted: 40 14% 93%;                /* warm light */
+    --muted-foreground: 0 0% 48%;       /* #7A7A7A */
+    --accent: 40 30% 94%;               /* #F4F1EA warm hover (NOT saturated) */
+    --accent-foreground: 0 0% 10%;
+    --destructive: 348 85% 46%;         /* #DA1241 functional red (distinct from rust) */
+    --destructive-foreground: 0 0% 100%;
+    --border: 0 0% 82%;                 /* #D0D0D0 editorial rule */
+    --input: 0 0% 82%;
+    --input-background: 40 14% 95%;
+    --switch-background: 0 0% 80%;
+    --ring: 15 72% 42%;                 /* rust */
+    --radius: 0.375rem;                 /* 6px → lg 6 / md 4 / sm 2 (editorial-flat) */
+
+    /* Sidebar — ink rail, cream text, rust active (the editorial sidebar). */
+    --sidebar-background: 0 0% 10%;     /* #1A1A1A ink */
+    --sidebar-foreground: 40 30% 96%;   /* cream */
+    --sidebar-primary: 15 72% 42%;      /* rust active */
+    --sidebar-accent: 0 0% 16%;         /* #2A2A2A lighter ink hover */
+    --sidebar-border: 0 0% 24%;         /* #3D3D3D */
+    --sidebar-ring: 15 72% 42%;         /* rust */
   }
 
   .dark {
@@ -130,25 +132,25 @@
     --card-foreground: 240 20% 97%;
     --popover: 240 44% 13%;
     --popover-foreground: 240 20% 97%;
-    --primary: 353 100% 62%;
-    --primary-foreground: 240 20% 97%;
+    --primary: 15 72% 42%;
+    --primary-foreground: 0 0% 100%;
     --secondary: 240 50% 19%;
     --secondary-foreground: 240 20% 97%;
     --muted: 243 21% 24%;
     --muted-foreground: 220 13% 87%;
-    --accent: 353 100% 62%;
-    --accent-foreground: 240 20% 97%;
+    --accent: 15 72% 42%;
+    --accent-foreground: 0 0% 100%;
     --destructive: 346 100% 45%;
     --destructive-foreground: 240 20% 97%;
     --border: 240 20% 28%;
     --input: 243 21% 24%;
-    --ring: 353 100% 62%;
+    --ring: 15 72% 42%;
   }
 
   * {
     @apply border-border;
     scrollbar-width: thin;
-    scrollbar-color: var(--a47-navy-light) transparent;
+    scrollbar-color: var(--editorial-muted) transparent;
   }
 
   /* Webkit scrollbar */
@@ -162,12 +164,12 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: var(--a47-navy-light);
+    background: var(--editorial-muted);
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: var(--a47-red);
+    background: var(--editorial-rust);
   }
 
   ::-webkit-scrollbar-corner {

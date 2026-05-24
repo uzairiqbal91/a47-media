@@ -90,24 +90,24 @@ export function NavSheetContent({
     >
       {/* Logo Header */}
       <div className={cn(
-        'flex items-center border-b border-[#393B54] min-h-[73px]',
+        'flex items-center border-b border-sidebar-border min-h-[73px]',
         showLabels ? 'px-6 py-5' : 'px-6 py-5'
       )}>
         {showLabels ? (
           <Link href={logoHref} className="flex items-center gap-3" onClick={onClose}>
-            <A47Logo variant="icon" className="text-[#F5F6FC] flex-shrink-0" />
+            <A47Logo variant="icon" className="text-sidebar-foreground flex-shrink-0" />
             <div className="overflow-hidden">
-              <h1 className="text-[#F5F6FC] font-display text-lg font-bold leading-tight whitespace-nowrap">
+              <h1 className="text-sidebar-foreground font-display text-lg font-bold leading-tight whitespace-nowrap">
                 Media Workbench
               </h1>
-              <p className="text-[#DDE0E3] text-xs font-sans whitespace-nowrap">
+              <p className="text-white/70 text-xs font-sans whitespace-nowrap">
                 Content Studio
               </p>
             </div>
           </Link>
         ) : (
           <Link href={logoHref} className="flex justify-center w-full">
-            <A47Logo variant="icon" className="text-[#F5F6FC]" />
+            <A47Logo variant="icon" className="text-sidebar-foreground" />
           </Link>
         )}
       </div>
@@ -125,8 +125,8 @@ export function NavSheetContent({
               className={cn(
                 'w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all font-medium text-sm',
                 active
-                  ? 'bg-primary text-white shadow-lg shadow-primary/20'
-                  : 'text-[#DDE0E3] hover:bg-[#1C1C47] hover:text-[#F5F6FC]',
+                  ? 'bg-primary text-white'
+                  : 'text-white/70 hover:bg-white/10 hover:text-sidebar-foreground',
                 showLabels ? 'justify-start' : 'justify-center'
               )}
               title={!showLabels ? item.label : undefined}
@@ -142,12 +142,12 @@ export function NavSheetContent({
 
       {/* Need Help Card — expanded: full card, collapsed: icon only */}
       {showLabels ? (
-        <div className="px-4 py-4 border-t border-[#393B54]">
-          <div className="bg-[#1C1C47] rounded-lg p-4">
-            <p className="text-[#F5F6FC] text-sm font-semibold mb-1">
+        <div className="px-4 py-4 border-t border-sidebar-border">
+          <div className="bg-white/10 rounded-lg p-4">
+            <p className="text-sidebar-foreground text-sm font-semibold mb-1">
               Need Help?
             </p>
-            <p className="text-[#DDE0E3] text-xs mb-3">
+            <p className="text-white/70 text-xs mb-3">
               Check our documentation
             </p>
             <Link
@@ -164,10 +164,10 @@ export function NavSheetContent({
           </div>
         </div>
       ) : (
-        <div className="px-4 py-4 border-t border-[#393B54] flex justify-center">
+        <div className="px-4 py-4 border-t border-sidebar-border flex justify-center">
           <Link
             href="/dashboard/help"
-            className="w-10 h-10 rounded-lg flex items-center justify-center text-[#DDE0E3] hover:bg-[#1C1C47] hover:text-[#F5F6FC] transition-colors"
+            className="w-10 h-10 rounded-lg flex items-center justify-center text-white/70 hover:bg-white/10 hover:text-sidebar-foreground transition-colors"
             title="Help & Docs"
           >
             <HelpCircle className="h-5 w-5" />
