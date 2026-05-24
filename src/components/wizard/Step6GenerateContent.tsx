@@ -1146,7 +1146,7 @@ export function Step6GenerateContent({
                   </svg>
                   Audio Generation
                   {isPodcast && (
-                    <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-semibold">
+                    <span className="text-xs bg-editorial-callout text-editorial-teal px-2 py-0.5 rounded-full font-semibold">
                       2-person
                     </span>
                   )}

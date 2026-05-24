@@ -126,9 +126,9 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
               </div>
             </div>
             {section.frameworkRationale && (
-              <div className="bg-indigo-50 rounded-xl p-4 border border-indigo-200">
-                <p className="text-xs font-semibold text-indigo-600 mb-1 font-sans">Why this framework:</p>
-                <p className="text-sm text-indigo-900 leading-relaxed font-sans">{section.frameworkRationale}</p>
+              <div className="bg-editorial-callout rounded-xl p-4 border border-border">
+                <p className="text-xs font-semibold text-editorial-teal mb-1 font-sans">Why this framework:</p>
+                <p className="text-sm text-foreground leading-relaxed font-sans">{section.frameworkRationale}</p>
               </div>
             )}
           </div>
@@ -169,19 +169,19 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
 
       case 'visual-hierarchy':
         return (
-          <div className="bg-purple-50 rounded-xl p-5 border border-purple-200">
+          <div className="bg-muted rounded-xl p-5 border border-border">
             <div className="grid grid-cols-1 gap-3 text-sm">
               <div>
-                <span className="font-semibold text-purple-700">Entry Point: </span>
-                <span className="text-purple-900">{section.hierarchy.entry_point}</span>
+                <span className="font-semibold text-muted-foreground">Entry Point: </span>
+                <span className="text-foreground">{section.hierarchy.entry_point}</span>
               </div>
               <div>
-                <span className="font-semibold text-purple-700">Focal Point: </span>
-                <span className="text-purple-900">{section.hierarchy.primary_focal_point}</span>
+                <span className="font-semibold text-muted-foreground">Focal Point: </span>
+                <span className="text-foreground">{section.hierarchy.primary_focal_point}</span>
               </div>
               <div>
-                <span className="font-semibold text-purple-700">Flow: </span>
-                <span className="text-purple-900">{section.hierarchy.flow_direction}</span>
+                <span className="font-semibold text-muted-foreground">Flow: </span>
+                <span className="text-foreground">{section.hierarchy.flow_direction}</span>
               </div>
             </div>
           </div>
@@ -509,8 +509,8 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
   function renderSupplementary(variant: string, items: any[]) {
     const config: Record<string, { bg: string; border: string; text: string; icon: string }> = {
       'retention-hooks': { bg: 'bg-green-50', border: 'border-green-200', text: 'text-green-800', icon: '🎯' },
-      'b-roll': { bg: 'bg-purple-50', border: 'border-purple-200', text: 'text-purple-800', icon: '🎬' },
-      'sound-design': { bg: 'bg-purple-50', border: 'border-purple-200', text: 'text-purple-800', icon: '🔊' },
+      'b-roll': { bg: 'bg-muted', border: 'border-border', text: 'text-muted-foreground', icon: '🎬' },
+      'sound-design': { bg: 'bg-muted', border: 'border-border', text: 'text-muted-foreground', icon: '🔊' },
       'segues': { bg: 'bg-blue-50', border: 'border-blue-200', text: 'text-blue-800', icon: '🔄' },
       'seo-notes': { bg: 'bg-green-50', border: 'border-green-200', text: 'text-green-800', icon: '📈' },
     }
@@ -522,9 +522,9 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
           <div className="space-y-2">
             {items.map((design: any, i: number) => (
               <div key={i} className="text-sm">
-                <span className="font-mono text-xs text-purple-700">{design.timing}</span>
-                <span className="mx-2 text-purple-600">→</span>
-                <span className="text-purple-900">{design.element}</span>
+                <span className="font-mono text-xs text-muted-foreground">{design.timing}</span>
+                <span className="mx-2 text-muted-foreground">→</span>
+                <span className="text-foreground">{design.element}</span>
               </div>
             ))}
           </div>

@@ -21,13 +21,13 @@ interface SceneCardProps {
   disabled?: boolean
 }
 
-const GRADIENTS = [
-  'bg-gradient-to-br from-primary to-pink-400',
-  'bg-gradient-to-br from-teal-600 to-emerald-400',
-  'bg-gradient-to-br from-primary to-purple-500',
-  'bg-gradient-to-br from-amber-500 to-yellow-400',
-  'bg-gradient-to-br from-purple-500 to-violet-400',
-  'bg-gradient-to-br from-secondary to-slate-500',
+const SWATCH_COLORS = [
+  'bg-primary',
+  'bg-teal-600',
+  'bg-editorial-teal',
+  'bg-amber-500',
+  'bg-secondary',
+  'bg-muted-foreground',
 ]
 
 function formatDuration(seconds: number): string {
@@ -37,7 +37,7 @@ function formatDuration(seconds: number): string {
 }
 
 export function SceneCard({ scene, isSelected, onSelect, disabled }: SceneCardProps) {
-  const gradient = GRADIENTS[scene.index % GRADIENTS.length]
+  const swatch = SWATCH_COLORS[scene.index % SWATCH_COLORS.length]
   const hasLowConfidence = scene.confidence != null && scene.confidence < 70
 
   return (
@@ -55,7 +55,7 @@ export function SceneCard({ scene, isSelected, onSelect, disabled }: SceneCardPr
       )}
     >
       {/* Thumbnail */}
-      <div className={cn('relative h-[100px]', gradient)}>
+      <div className={cn('relative h-[100px]', swatch)}>
         <div className="absolute inset-0 flex items-center justify-center">
           <div className="w-8 h-8 rounded-full bg-black/30 flex items-center justify-center">
             <Play className="h-4 w-4 text-white ml-0.5" />

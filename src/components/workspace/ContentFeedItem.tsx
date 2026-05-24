@@ -37,7 +37,7 @@ interface ContentFeedItemProps {
 
 const FORMAT_BADGES: Record<string, { label: string; className: string }> = {
   carousel: { label: 'Carousel', className: 'bg-secondary/10 text-secondary' },
-  video: { label: 'Video', className: 'bg-purple-500/10 text-purple-600' },
+  video: { label: 'Video', className: 'bg-editorial-callout text-editorial-teal' },
   text: { label: 'Text', className: 'bg-secondary/10 text-secondary' },
   audio: { label: 'Audio', className: 'bg-amber-500/10 text-amber-600' },
   infographic: { label: 'Infographic', className: 'bg-teal-600/10 text-teal-600' },
@@ -77,13 +77,13 @@ function timeAgo(dateStr: string): string {
   return `${days}d ago`
 }
 
-// Deterministic gradient from format key
-const GRADIENTS = [
-  'bg-gradient-to-br from-primary to-pink-400',
-  'bg-gradient-to-br from-purple-500 to-violet-400',
-  'bg-gradient-to-br from-teal-600 to-emerald-400',
-  'bg-gradient-to-br from-amber-500 to-yellow-400',
-  'bg-gradient-to-br from-secondary to-slate-500',
+// Deterministic swatch color from format key
+const SWATCH_COLORS = [
+  'bg-primary',
+  'bg-editorial-teal',
+  'bg-teal-600',
+  'bg-amber-500',
+  'bg-secondary',
 ]
 
 export const ContentFeedItem = React.memo(function ContentFeedItem({
@@ -98,7 +98,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
   const statusLabel = STATUS_LABELS[item.reviewStatus] ?? STATUS_LABELS.draft
   const borderStyle = BORDER_STYLES[item.reviewStatus] ?? ''
 
-  const gradientIndex = item.id.charCodeAt(0) % GRADIENTS.length
+  const swatchIndex = item.id.charCodeAt(0) % SWATCH_COLORS.length
 
   return (
     <div
@@ -111,7 +111,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
       <div
         className={cn(
           'w-20 h-20 rounded-lg flex-shrink-0',
-          GRADIENTS[gradientIndex]
+          SWATCH_COLORS[swatchIndex]
         )}
       />
 

@@ -62,7 +62,7 @@ export const STATUS_MARKER_SPEC: Record<StatusMarker, PillSpec> = {
   INFERRED: {
     label: 'Inferred',
     icon: Sparkles,
-    containerClasses: 'bg-purple-50 text-purple-700 border-purple-200',
+    containerClasses: 'bg-editorial-callout text-editorial-teal border-editorial-teal/30',
     tooltip: 'AI inferred this from your inputs. Review and edit if needed.',
   },
   INFERRED_NEEDS_VALIDATION: {

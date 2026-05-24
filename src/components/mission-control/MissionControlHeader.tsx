@@ -80,7 +80,7 @@ export function MissionControlHeader({
           <DropdownMenuTrigger asChild>
             <button className="focus:outline-none">
               <Avatar className="h-9 w-9 border-2 border-gray-200">
-                <AvatarFallback className="bg-gradient-to-br from-primary to-purple-500 text-white text-xs font-bold">
+                <AvatarFallback className="bg-primary text-white text-xs font-bold">
                   {initials}
                 </AvatarFallback>
               </Avatar>

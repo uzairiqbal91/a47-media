@@ -449,7 +449,7 @@ export function ChatPanel() {
         ) : messages.length === 0 ? (
           <div className="flex items-center justify-center h-full">
             <div className="text-center max-w-[280px]">
-              <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-primary to-purple-500 flex items-center justify-center mx-auto mb-4">
+              <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center mx-auto mb-4">
                 <Bot className="h-7 w-7 text-white" />
               </div>
               <h4 className="font-display font-semibold text-base mb-2">

@@ -14,7 +14,7 @@ function charCountColor(count: number): string {
 }
 
 const TWEET_TYPE_LABELS: Record<string, { label: string; color: string }> = {
-  hook: { label: 'Hook', color: 'bg-purple-100 text-purple-700' },
+  hook: { label: 'Hook', color: 'bg-editorial-callout text-editorial-teal' },
   context: { label: 'Context', color: 'bg-blue-100 text-blue-700' },
   evidence: { label: 'Evidence', color: 'bg-emerald-100 text-emerald-700' },
   insight: { label: 'Insight', color: 'bg-amber-100 text-amber-700' },

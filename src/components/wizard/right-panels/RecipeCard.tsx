@@ -107,7 +107,7 @@ export const RecipeCard = React.memo(function RecipeCard({
                   {format.spec_name}
                 </h5>
                 {format.format && (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-50 text-purple-600 capitalize">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-editorial-callout text-editorial-teal capitalize">
                     {format.format}
                   </span>
                 )}

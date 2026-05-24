@@ -62,7 +62,7 @@ export default function InstagramCallbackPage() {
     <div className="flex items-center justify-center min-h-[60vh]">
       <div className="max-w-md w-full rounded-lg border bg-card p-8 text-center space-y-4">
         <div className="flex justify-center">
-          <div className="w-14 h-14 rounded-full bg-pink-500/10 flex items-center justify-center">
+          <div className="w-14 h-14 rounded-full bg-muted flex items-center justify-center">
             <Instagram className="w-7 h-7 text-[#E4405F]" />
           </div>
         </div>

@@ -166,7 +166,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
             })}
           </p>
           {(run as any).automation_id && (
-            <span className="px-2 py-0.5 bg-violet-100 text-violet-700 rounded-lg text-xs font-medium">
+            <span className="px-2 py-0.5 bg-editorial-callout text-editorial-teal rounded-lg text-xs font-medium">
               Automated
             </span>
           )}
@@ -227,7 +227,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
           <summary className="p-5 cursor-pointer list-none">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <svg className="w-5 h-5 text-purple-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className="w-5 h-5 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
                 </svg>
                 <h2 className="text-sm font-bold text-foreground">Selected Angle</h2>
@@ -252,7 +252,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
                     <ul className="text-xs text-muted-foreground space-y-1">
                       {selectedAngle.key_focus.map((focus: string, i: number) => (
                         <li key={i} className="flex items-start gap-1">
-                          <span className="text-purple-500">•</span>
+                          <span className="text-muted-foreground">•</span>
                           <span>{focus}</span>
                         </li>
                       ))}
@@ -260,7 +260,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
                   </div>
                 )}
                 {selectedAngle.angle_type && (
-                  <span className="inline-block px-2 py-0.5 bg-purple-50 text-purple-700 rounded text-xs font-medium">
+                  <span className="inline-block px-2 py-0.5 bg-editorial-callout text-editorial-teal rounded text-xs font-medium">
                     {selectedAngle.angle_type}
                   </span>
                 )}
@@ -382,28 +382,28 @@ export default async function HistoryDetailPage({ params }: PageProps) {
             {storyboard.video_structure?.acts && Array.isArray(storyboard.video_structure.acts) && (
               <div className="space-y-4">
                 {storyboard.video_structure.acts.map((act: any, actIndex: number) => (
-                  <div key={actIndex} className="border border-purple-200 rounded-xl overflow-hidden">
-                    <div className="bg-purple-50 px-4 py-2 border-b border-purple-200">
+                  <div key={actIndex} className="border border-border rounded-xl overflow-hidden">
+                    <div className="bg-editorial-callout px-4 py-2 border-b border-border">
                       <div className="flex items-center justify-between">
-                        <h4 className="font-semibold text-purple-900">{act.act_name || `Act ${actIndex + 1}`}</h4>
-                        {act.timing && <span className="text-xs text-purple-600 font-mono">{act.timing}</span>}
+                        <h4 className="font-semibold text-foreground">{act.act_name || `Act ${actIndex + 1}`}</h4>
+                        {act.timing && <span className="text-xs text-muted-foreground font-mono">{act.timing}</span>}
                       </div>
                     </div>
                     <div className="p-4 space-y-3">
                       {act.beats?.map((beat: any, beatIndex: number) => (
                         <div key={beatIndex} className="p-3 bg-muted/50 rounded-lg">
                           <div className="flex items-start gap-3">
-                            <div className="flex-shrink-0 w-7 h-7 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center font-bold text-xs">
+                            <div className="flex-shrink-0 w-7 h-7 rounded-full bg-muted text-muted-foreground flex items-center justify-center font-bold text-xs">
                               {beat.beat_number || beatIndex + 1}
                             </div>
                             <div className="flex-1 min-w-0">
-                              {beat.timing && <span className="text-xs text-purple-600 font-mono mb-1 block">{beat.timing}</span>}
+                              {beat.timing && <span className="text-xs text-muted-foreground font-mono mb-1 block">{beat.timing}</span>}
                               {beat.narration && <p className="text-foreground text-sm mb-2">{beat.narration}</p>}
                               {beat.visual_description && (
                                 <p className="text-xs text-muted-foreground mb-1"><span className="font-semibold">Visual:</span> {beat.visual_description}</p>
                               )}
                               {beat.shot_type && (
-                                <span className="inline-block mr-2 px-2 py-0.5 bg-purple-50 text-purple-700 rounded text-xs">{beat.shot_type}</span>
+                                <span className="inline-block mr-2 px-2 py-0.5 bg-muted text-muted-foreground rounded text-xs">{beat.shot_type}</span>
                               )}
                               {beat.on_screen_text && (
                                 <p className="text-xs text-muted-foreground mt-1"><span className="font-semibold">Text:</span> {beat.on_screen_text}</p>

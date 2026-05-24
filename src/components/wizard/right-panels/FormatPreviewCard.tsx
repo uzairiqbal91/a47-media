@@ -21,7 +21,7 @@ const FORMAT_VISUALS: Record<string, { icon: React.ElementType; color: string }>
   'Carousel 5':           { icon: Layers, color: '#B8451E' },
   'Carousel 7':           { icon: Layers, color: '#A33D1B' },
   'Carousel 10':          { icon: Layers, color: '#8F3517' },
-  'Quote Card':           { icon: Quote, color: '#7B3FF2' },
+  'Quote Card':           { icon: Quote, color: '#0E4A5C' },
   'Single-page carousel': { icon: Image, color: '#0D9B9E' },
   'Infographic':          { icon: BarChart3, color: '#1A7F7F' },
   // Audio formats
@@ -31,7 +31,7 @@ const FORMAT_VISUALS: Record<string, { icon: React.ElementType; color: string }>
   // Video types
   'AI Presenter + B-Roll':  { icon: Video, color: '#1A1A1A' },
   'Voiceover + B-Roll':     { icon: Film, color: '#3B5998' },
-  'Kinetic Text Cards':     { icon: Type, color: '#6366F1' },
+  'Kinetic Text Cards':     { icon: Type, color: '#9A3818' },
 }
 
 const DEFAULT_VISUAL = { icon: FileText, color: '#B8451E' }

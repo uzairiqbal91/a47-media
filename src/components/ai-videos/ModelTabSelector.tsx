@@ -18,7 +18,7 @@ const MODEL_ORDER: ModelId[] = (Object.keys(AI_VIDEO_MODELS) as ModelId[])
 function providerColor(provider: string) {
   switch (provider) {
     case 'byteplus': return 'bg-blue-500/10 text-blue-600'
-    case 'dashscope': return 'bg-purple-500/10 text-purple-600'
+    case 'dashscope': return 'bg-editorial-callout text-editorial-teal'
     default: return 'bg-muted text-muted-foreground'
   }
 }

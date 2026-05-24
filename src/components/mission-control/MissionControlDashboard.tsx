@@ -55,11 +55,11 @@ function getInitials(name: string): string {
 }
 
 const AVATAR_COLORS = [
-  'bg-gradient-to-br from-primary to-pink-400',
-  'bg-gradient-to-br from-purple-500 to-violet-400',
-  'bg-gradient-to-br from-teal-600 to-emerald-400',
-  'bg-gradient-to-br from-amber-500 to-yellow-400',
-  'bg-gradient-to-br from-secondary to-slate-500',
+  'bg-primary',
+  'bg-editorial-teal',
+  'bg-teal-600',
+  'bg-amber-500',
+  'bg-secondary',
 ]
 
 export function MissionControlDashboard({

@@ -303,7 +303,7 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
             <h3 className="text-lg font-bold text-foreground font-display">
               {isCarouselFlow ? 'Choose a Carousel Concept' : isImageFlow ? 'Choose an Image Concept' : 'Choose a Video Concept'}
             </h3>
-            <span className={`text-[10px] font-sans font-bold uppercase px-2 py-0.5 rounded-full ${isCarouselFlow ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' : isImageFlow ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400' : 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400'
+            <span className={`text-[10px] font-sans font-bold uppercase px-2 py-0.5 rounded-full ${isCarouselFlow ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' : isImageFlow ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400' : 'bg-editorial-callout text-editorial-teal'
               }`}>
               {isCarouselFlow ? 'Carousel' : isImageFlow ? 'Image' : 'Video'}
             </span>

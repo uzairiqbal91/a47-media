@@ -60,7 +60,7 @@ export function LayerProperties({ layer, onUpdate, onClose, mode = 'template' }:
       case 'text': return 'bg-primary/10 text-primary'
       case 'image': return 'bg-green-50 text-green-700'
       case 'decorative': return 'bg-muted text-muted-foreground'
-      case 'overlay': return 'bg-purple-50 text-purple-700'
+      case 'overlay': return 'bg-editorial-callout text-editorial-teal'
       case 'shape': return 'bg-orange-50 text-orange-700'
     }
   }

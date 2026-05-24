@@ -249,12 +249,12 @@ function VideoStoryboardDisplay({
       )}
 
       {video.b_roll_opportunities && video.b_roll_opportunities.length > 0 && (
-        <div className="bg-purple-50 rounded-lg p-4 border border-purple-200">
-          <h5 className="font-bold text-purple-900 mb-2 text-sm">🎬 B-Roll Opportunities</h5>
-          <ul className="space-y-1 text-sm text-purple-800">
+        <div className="bg-muted rounded-lg p-4 border border-border">
+          <h5 className="font-bold text-foreground mb-2 text-sm">🎬 B-Roll Opportunities</h5>
+          <ul className="space-y-1 text-sm text-muted-foreground">
             {video.b_roll_opportunities.map((opportunity, i) => (
               <li key={i} className="flex items-start gap-2">
-                <span className="text-purple-600 mt-1">•</span>
+                <span className="text-muted-foreground mt-1">•</span>
                 <span>{opportunity}</span>
               </li>
             ))}
@@ -404,14 +404,14 @@ function AudioStoryboardDisplay({
       ))}
 
       {audio.sound_design && audio.sound_design.length > 0 && (
-        <div className="bg-purple-50 rounded-lg p-4 border border-purple-200">
-          <h5 className="font-bold text-purple-900 mb-2 text-sm">🔊 Sound Design</h5>
+        <div className="bg-muted rounded-lg p-4 border border-border">
+          <h5 className="font-bold text-foreground mb-2 text-sm">🔊 Sound Design</h5>
           <div className="space-y-2">
             {audio.sound_design.map((design, i) => (
               <div key={i} className="text-sm">
-                <span className="font-mono text-xs text-purple-700">{design.timing}</span>
-                <span className="mx-2 text-purple-600">→</span>
-                <span className="text-purple-900">{design.element}</span>
+                <span className="font-mono text-xs text-muted-foreground">{design.timing}</span>
+                <span className="mx-2 text-muted-foreground">→</span>
+                <span className="text-foreground">{design.element}</span>
               </div>
             ))}
           </div>
@@ -682,20 +682,20 @@ function GraphicStoryboardDisplay({
 }) {
   return (
     <div className="space-y-4">
-      <div className="bg-purple-50 rounded-lg p-4 border border-purple-200 mb-4">
-        <h5 className="font-bold text-purple-900 mb-3 text-sm">🎨 Visual Hierarchy</h5>
+      <div className="bg-muted rounded-lg p-4 border border-border mb-4">
+        <h5 className="font-bold text-foreground mb-3 text-sm">🎨 Visual Hierarchy</h5>
         <div className="grid grid-cols-3 gap-4 text-sm">
           <div>
-            <span className="font-semibold text-purple-700">Entry Point: </span>
-            <span className="text-purple-900">{graphic.visual_hierarchy.entry_point}</span>
+            <span className="font-semibold text-muted-foreground">Entry Point: </span>
+            <span className="text-foreground">{graphic.visual_hierarchy.entry_point}</span>
           </div>
           <div>
-            <span className="font-semibold text-purple-700">Focal Point: </span>
-            <span className="text-purple-900">{graphic.visual_hierarchy.primary_focal_point}</span>
+            <span className="font-semibold text-muted-foreground">Focal Point: </span>
+            <span className="text-foreground">{graphic.visual_hierarchy.primary_focal_point}</span>
           </div>
           <div>
-            <span className="font-semibold text-purple-700">Flow: </span>
-            <span className="text-purple-900">{graphic.visual_hierarchy.flow_direction}</span>
+            <span className="font-semibold text-muted-foreground">Flow: </span>
+            <span className="text-foreground">{graphic.visual_hierarchy.flow_direction}</span>
           </div>
         </div>
       </div>
@@ -1252,9 +1252,9 @@ export function Step6ReviewStoryboard({
 
           {/* Narrative Framework Rationale */}
           {displayStoryboard?.narrative_framework?.rationale && (
-            <div className="bg-indigo-50 rounded-xl p-4 border border-indigo-200 mb-6">
-              <p className="text-xs font-semibold text-indigo-600 mb-1">Why this framework:</p>
-              <p className="text-sm text-indigo-900 leading-relaxed">{displayStoryboard.narrative_framework.rationale}</p>
+            <div className="bg-editorial-callout rounded-xl p-4 border border-border mb-6">
+              <p className="text-xs font-semibold text-editorial-teal mb-1">Why this framework:</p>
+              <p className="text-sm text-foreground leading-relaxed">{displayStoryboard.narrative_framework.rationale}</p>
             </div>
           )}
 

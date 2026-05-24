@@ -34,7 +34,7 @@ export function PodcastScriptDisplay({ data }: PodcastScriptDisplayProps) {
       {/* Metadata bar */}
       <div className="flex items-center justify-between mb-4 pb-3 border-b">
         <div className="flex items-center gap-4 text-xs text-muted-foreground">
-          <span className="px-2 py-1 bg-purple-100 text-purple-700 rounded-full font-semibold">
+          <span className="px-2 py-1 bg-muted text-foreground rounded-full font-semibold">
             {generation_meta.format}
           </span>
           <span className="font-semibold text-muted-foreground">
@@ -102,7 +102,7 @@ export function PodcastScriptDisplay({ data }: PodcastScriptDisplayProps) {
           >
             {/* Segment header */}
             <div className="flex items-center gap-3 px-5 py-3 bg-muted/50 border-b">
-              <span className="w-7 h-7 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center text-xs font-bold">
+              <span className="w-7 h-7 rounded-full bg-muted text-muted-foreground flex items-center justify-center text-xs font-bold">
                 {segIdx + 1}
               </span>
               <h4 className="font-bold text-foreground text-sm">{segment.segment_name}</h4>
