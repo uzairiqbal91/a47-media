@@ -4,21 +4,21 @@ import { fraunces, inter } from './fonts'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'A47 Media - AI Video Studio',
-  description: 'Create stunning AI-generated videos in seconds. AI-powered platform for video, audio, text, and graphics content creation.',
-  keywords: 'AI video generation, AI content creation, text to video, multi-format publishing, content generation',
+  title: 'A47 Media — The agentic newsroom for digital publishers',
+  description: 'A47 runs your newsroom on six AI agents — source to verified, on-brand, multi-format story at $0.20 each, with no editors in the loop.',
+  keywords: 'agentic newsroom, AI newsroom, AI publishing, AI for media, vertical AI, news verification, AI fact-checking, multi-format publishing',
   authors: [{ name: 'A47 Media' }],
   openGraph: {
-    title: 'A47 Media - AI Video Studio',
-    description: 'Create stunning AI-generated videos in seconds. AI-powered platform for video, audio, text, and graphics content creation.',
+    title: 'A47 Media — The agentic newsroom for digital publishers',
+    description: 'A47 runs your newsroom on six AI agents — source to verified, on-brand, multi-format story at $0.20 each, with no editors in the loop.',
     type: 'website',
     locale: 'en_US',
     siteName: 'A47 Media',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'A47 Media - AI Video Studio',
-    description: 'Create stunning AI-generated videos in seconds. AI-powered platform for video, audio, text, and graphics content creation.',
+    title: 'A47 Media — The agentic newsroom for digital publishers',
+    description: 'Six AI agents run your newsroom — source to verified, on-brand, multi-format story at $0.20 each.',
   },
   robots: {
     index: true,

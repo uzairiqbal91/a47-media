@@ -2,7 +2,12 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { Container, Section } from '@/components/marketing/editorial'
 
-export const metadata: Metadata = { title: 'Privacy Policy' }
+export const metadata: Metadata = {
+  title: 'Privacy Policy',
+  description:
+    'How A47 Media collects, uses, and safeguards your information across our website and services.',
+  alternates: { canonical: '/privacy-policy' },
+}
 
 const H2 = 'font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4'
 const P = 'font-editorial-sans text-base leading-relaxed text-editorial-ink/80'

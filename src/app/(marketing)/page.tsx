@@ -29,7 +29,7 @@ import { YouTubeEmbed } from '@/components/marketing/YouTubeEmbed'
 export const metadata: Metadata = {
   title: 'A47 Media: The agentic newsroom for digital publishers',
   description:
-    'A47 runs your newsroom on a team of six AI agents. Source to verified, on-brand, multi-format story at $0.20 each, with no editors in the loop. Book a pilot.',
+    'A47 runs your newsroom on a team of six AI agents. Source to verified, on-brand, multi-format story at $0.20 each, with no editors in the loop. See how it works.',
   alternates: { canonical: '/' },
 }
 

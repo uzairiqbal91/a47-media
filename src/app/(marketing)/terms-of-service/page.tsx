@@ -2,7 +2,12 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { Container, Section } from '@/components/marketing/editorial'
 
-export const metadata: Metadata = { title: 'Terms of Service' }
+export const metadata: Metadata = {
+  title: 'Terms of Service',
+  description:
+    'The terms that govern your access to and use of A47 Media’s website and services.',
+  alternates: { canonical: '/terms-of-service' },
+}
 
 const H2 = 'font-editorial-serif text-2xl font-medium text-editorial-ink mt-10 mb-4'
 const P = 'font-editorial-sans text-base leading-relaxed text-editorial-ink/80'
