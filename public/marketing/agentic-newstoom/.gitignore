@@ -20,13 +20,19 @@
 !hero-loop.mp4
 !hero-poster.jpg
 
-# Customer 3s loops + posters
+# Customer loops + posters (myco/timebeam ~3s; daman ~8s composited portrait;
+# mena ~12s designed "live newsroom" ticker rendered via puppeteer-seek + ffmpeg)
 !myco-loop.mp4
 !myco-poster.jpg
 !timebeam-loop.mp4
 !timebeam-poster.jpg
+!daman-loop.mp4
+!daman-poster.jpg
+!mena-loop.mp4
+!mena-poster.jpg
 
-# Customer live-site screenshots (Daman + MENA Fintech cards on /customers, JPEG)
+# Customer live-site screenshots — superseded by daman-loop/mena-loop above,
+# kept tracked as fallback
 !daman-site.jpg
 !mena-site.jpg
 

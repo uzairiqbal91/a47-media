@@ -26,8 +26,8 @@ const VISUALS: Partial<
 > = {
   myco: { video: `${AGENT_MEDIA_BASE}/myco-loop.mp4`, poster: `${AGENT_MEDIA_BASE}/myco-poster.jpg` },
   timebeam: { video: `${AGENT_MEDIA_BASE}/timebeam-loop.mp4`, poster: `${AGENT_MEDIA_BASE}/timebeam-poster.jpg` },
-  daman: { screenshot: `${AGENT_MEDIA_BASE}/daman-site.jpg` },
-  'mena-fintech': { screenshot: `${AGENT_MEDIA_BASE}/mena-site.jpg` },
+  daman: { video: `${AGENT_MEDIA_BASE}/daman-loop.mp4`, poster: `${AGENT_MEDIA_BASE}/daman-poster.jpg` },
+  'mena-fintech': { video: `${AGENT_MEDIA_BASE}/mena-loop.mp4`, poster: `${AGENT_MEDIA_BASE}/mena-poster.jpg` },
 }
 
 const FILTERS = ['All', 'OTT', 'Financial', 'Brand'] as const
