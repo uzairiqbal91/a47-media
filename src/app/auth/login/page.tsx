@@ -86,7 +86,7 @@ function LoginForm() {
   }
 
   return (
-    <AuthLayout tagline="AI-powered content at scale.">
+    <AuthLayout>
       {/* Header */}
       <div className="mb-8 space-y-2">
         <h1 className="font-display text-2xl font-bold tracking-tight text-foreground lg:text-3xl">

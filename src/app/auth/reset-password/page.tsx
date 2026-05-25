@@ -73,7 +73,7 @@ export default function ResetPasswordPage() {
   // Invalid/expired session state
   if (!validSession && error) {
     return (
-      <AuthLayout tagline="AI-powered content at scale.">
+      <AuthLayout>
         <div className="flex flex-col items-center text-center">
           <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-amber-50">
             <AlertTriangle className="h-8 w-8 text-amber-500" />

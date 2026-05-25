@@ -1,45 +1,49 @@
 import Image from 'next/image'
 import Link from 'next/link'
+import { LoopingVideo } from '@/components/marketing/LoopingVideo'
 
 interface AuthLayoutProps {
   children: React.ReactNode
-  /** Tagline displayed below the logo on the brand panel */
+  /** Caption rendered beneath the pipeline plate on the brand panel. State-reactive
+   *  (e.g. "Check your inbox."); falls back to the on-voice default. */
   tagline?: string
 }
 
-export function AuthLayout({ children, tagline = 'AI-powered content at scale.' }: AuthLayoutProps) {
+export function AuthLayout({
+  children,
+  tagline = 'Your masthead’s voice, every format. No editors in the loop.',
+}: AuthLayoutProps) {
   return (
     <div className="flex min-h-screen">
       {/* Left brand panel — hidden on mobile */}
-      <div className="relative hidden lg:flex lg:w-[480px] xl:w-[560px] flex-col items-center justify-center bg-secondary overflow-hidden">
-        {/* Subtle diagonal accent lines */}
-        <div
-          className="pointer-events-none absolute inset-0 opacity-[0.04]"
-          style={{
-            backgroundImage:
-              'repeating-linear-gradient(135deg, transparent, transparent 60px, rgba(255,255,255,1) 60px, rgba(255,255,255,1) 61px)',
-          }}
-        />
-
-        {/* Subtle radial glow behind logo */}
-        <div
-          className="pointer-events-none absolute inset-0"
-          style={{
-            background:
-              'radial-gradient(ellipse at 50% 45%, rgba(184,69,30,0.06) 0%, transparent 70%)',
-          }}
-        />
-
-        <div className="relative z-10 flex flex-col items-center px-12">
+      <div className="relative hidden flex-col items-center justify-center bg-secondary lg:flex lg:w-[480px] xl:w-[560px]">
+        <div className="flex w-full max-w-[480px] flex-col items-center px-10">
           <Image
             src="/a47-logo.png"
             alt="A47 Media"
-            width={220}
-            height={56}
+            width={200}
+            height={51}
             priority
             className="brightness-0 invert"
           />
-          <p className="mt-6 text-center font-sans text-base font-medium tracking-wide text-white/50">
+
+          {/* Framed pipeline plate — the six agents running a story, source to published */}
+          <div className="mt-12 w-full overflow-hidden rounded-sm border border-white/15 bg-editorial-bg">
+            <div className="aspect-[1600/540]">
+              <LoopingVideo
+                src="/marketing/agentic-newstoom/six-agent-pipeline.mp4"
+                poster="/marketing/agentic-newstoom/six-agent-pipeline-poster.jpg"
+              />
+            </div>
+          </div>
+
+          {/* Kicker — rust on ink, mirrors the sidebar active state */}
+          <p className="mt-10 font-sans text-xs font-semibold uppercase tracking-[0.2em] text-primary">
+            The agentic newsroom
+          </p>
+
+          {/* Caption — state-reactive on-voice line */}
+          <p className="mt-3 text-center font-display text-lg font-medium leading-snug text-white/90">
             {tagline}
           </p>
         </div>
