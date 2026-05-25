@@ -73,7 +73,7 @@ export default function ForgotPasswordPage() {
   }
 
   return (
-    <AuthLayout tagline="AI-powered content at scale.">
+    <AuthLayout>
       {/* Back link */}
       <Link
         href="/auth/login"
