@@ -3,6 +3,7 @@
 import { headers } from 'next/headers'
 import { createServiceClient } from '@/lib/supabase/server'
 import { consumeRateLimit } from '@/lib/rateLimit'
+import { sendInvestorInquiryNotification } from '@/lib/email/investor-inquiry-notification'
 
 // Server-side validation: the insert runs with the service role (bypasses RLS),
 // so never trust the client. Caps + email check + a honeypot are the guardrails.
@@ -58,6 +59,11 @@ export async function submitInvestorInquiry(formData: FormData): Promise<Inquiry
       console.error('[investor-inquiry] insert failed', error)
       return { ok: false, error: 'Something went wrong. Please email ali@a47.ae.' }
     }
+
+    // Best-effort internal notification — the row above is the source of truth,
+    // so a send failure never blocks the visitor's success state.
+    await sendInvestorInquiryNotification({ name, email, firm, role, message })
+
     return { ok: true }
   } catch (err) {
     console.error('[investor-inquiry] unexpected error', err)
