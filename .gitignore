@@ -81,3 +81,6 @@ AGENTS.md
 
 # Confidential review/pitch materials (investor docs, client numbers, raise) — never commit
 review-materials/
+
+# Internal reports — contain user PII (emails, web-research dossiers). Never commit.
+reports/
