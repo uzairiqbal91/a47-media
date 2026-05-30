@@ -7,17 +7,20 @@ import { Button } from '@/components/ui/button'
 import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
 import { Spinner } from '@/components/ui/spinner'
 import { isStructuredTextContent } from '@/types/text-content'
-import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import { HARDCODED_HOST_VOICE, HARDCODED_GUEST_VOICE } from '@/lib/audio/synthesize-audio'
 import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
 import { serializeContentToText } from '@/lib/wizard/serialize-content'
 import { FigmaSlideDisplay } from '@/components/figma/FigmaSlideDisplay'
 import type { FigmaSlideDisplayHandle } from '@/components/figma/FigmaSlideDisplay'
-import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
+import type { HeroImageMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
+import { AudioGenerationPanel } from './step6/AudioGenerationPanel'
+import { VersionControls } from './step6/VersionControls'
+import { RefinementPresets } from './step6/RefinementPresets'
+import type { ContentOutputRow } from './step6/types'
 import { Check } from 'lucide-react'
 import type { WizardData, WizardContent } from '@/types/wizard'
-import { CAROUSEL_FORMATS, getRefinementPresets, type RefinementPreset } from '@/lib/wizard/format-config'
+import { CAROUSEL_FORMATS, type RefinementPreset } from '@/lib/wizard/format-config'
 import { toast } from 'sonner'
 import { useBackgroundJobs } from '@/stores/background-jobs'
 import { useImagePolling } from './hooks/useImagePolling'
@@ -25,21 +28,6 @@ import { useVideoPolling } from './hooks/useVideoPolling'
 import { useAudioGeneration } from './hooks/useAudioGeneration'
 import { useHeroImagePolling } from './hooks/useHeroImagePolling'
 import { useSilentStoryboard } from './hooks/useSilentStoryboard'
-
-/** Lightweight shape of a content_outputs row used for version switching */
-interface ContentOutputRow {
-  id: string
-  version_number: number
-  is_current: boolean
-  created_at: string
-  content: Record<string, any> | null
-  carousel_structure?: Record<string, any> | null
-  carousel_copy?: Record<string, any> | null
-  generated_image_urls?: string[] | null
-  infographic_image?: { image_url: string; [key: string]: unknown } | null
-  audio_file?: AudioFileMetadata | null
-  hero_image?: HeroImageMetadata | null
-}
 
 interface Step6Props {
   wizardData: WizardData
@@ -1008,280 +996,39 @@ export function Step6GenerateContent({
           )}
 
           {/* Refinement Presets */}
-          {isInfographicFormat ? (
-            <div className="mb-6">
-              <h4 className="text-sm font-bold text-foreground mb-3 font-display">
-                Refine Infographic
-                {isRefining && <span className="ml-2 text-primary">(Regenerating...)</span>}
-              </h4>
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                {[
-                  { label: 'Bolder Colors', instruction: 'Use more vibrant, bold colors with higher contrast' },
-                  { label: 'Simpler Layout', instruction: 'Simplify the layout with fewer visual elements and more whitespace' },
-                  { label: 'More Detail', instruction: 'Add more data points, icons, and visual detail to the infographic' },
-                ].map((preset) => {
-                  const isThisRefining = refiningPreset === preset.label
-                  return (
-                    <Button
-                      key={preset.label}
-                      variant="outline"
-                      size="sm"
-                      onClick={() => handleRefine(preset)}
-                      disabled={isRefining}
-                      className="justify-start text-xs"
-                    >
-                      {isThisRefining ? (
-                        <Spinner className="w-3.5 h-3.5" />
-                      ) : (
-                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                        </svg>
-                      )}
-                      {preset.label}
-                    </Button>
-                  )
-                })}
-              </div>
-              <p className="text-xs text-muted-foreground mt-2 font-sans">
-                Each refinement regenerates the infographic as a new version.
-              </p>
-            </div>
-          ) : isCarouselFormat ? (
-            <div className="mb-6">
-              <p className="text-sm text-muted-foreground font-sans">
-                To regenerate carousel content with different templates or copy, use the Regenerate button below.
-              </p>
-            </div>
-          ) : (() => {
-            const presets = getRefinementPresets(wizardData.format?.format)
-            if (presets.length === 0) return null
-            return (
-              <div className="mb-6">
-                <h4 className="text-sm font-bold text-foreground mb-3 font-display">
-                  Quick Refinements
-                  {isRefining && <span className="ml-2 text-primary">(Refining...)</span>}
-                </h4>
-                <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                  {presets.map((preset) => {
-                    const isThisRefining = refiningPreset === preset.label
-                    return (
-                      <Button
-                        key={preset.label}
-                        variant="outline"
-                        size="sm"
-                        onClick={() => handleRefine(preset)}
-                        disabled={isRefining}
-                        className="justify-start text-xs"
-                      >
-                        {isThisRefining ? (
-                          <Spinner className="w-3.5 h-3.5" />
-                        ) : (
-                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                          </svg>
-                        )}
-                        {preset.label}
-                      </Button>
-                    )
-                  })}
-                </div>
-                <p className="text-xs text-muted-foreground mt-2 font-sans">
-                  Each refinement creates a new version you can compare.
-                </p>
-              </div>
-            )
-          })()}
+          <RefinementPresets
+            isInfographicFormat={isInfographicFormat}
+            isCarouselFormat={isCarouselFormat}
+            formatType={wizardData.format?.format}
+            isRefining={isRefining}
+            refiningPreset={refiningPreset}
+            onRefine={handleRefine}
+          />
 
           {/* Audio Generation — voice selector + Generate TTS */}
-          {isAudioFormat && content && (isAudioScriptOutput(content) || isPodcastScriptOutput(content)) && (() => {
-            const isPodcast = isPodcastScriptOutput(content)
-            const totalTurns = isPodcast
-              ? content.script.segments.reduce((acc: number, seg: { dialogue?: unknown[] }) => acc + (seg.dialogue?.length || 0), 0)
-              : content.script.segments.length
-
-            return (
-              <div className="mb-6 p-4 bg-muted/50 rounded-xl border">
-                <h4 className="font-bold text-foreground mb-3 text-sm flex items-center gap-2 font-display">
-                  <svg className="w-4 h-4 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
-                  </svg>
-                  Audio Generation
-                  {isPodcast && (
-                    <span className="text-xs bg-editorial-callout text-editorial-teal px-2 py-0.5 rounded-full font-semibold">
-                      2-person
-                    </span>
-                  )}
-                </h4>
-
-                {/* Voice info (hardcoded Ali + Aisha) */}
-                <div className="mb-3 flex items-center gap-2 text-xs text-muted-foreground font-sans">
-                  <span className="px-2 py-0.5 bg-blue-50 text-blue-700 rounded font-medium">Ali (Host)</span>
-                  {isPodcast && <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded font-medium">Aisha (Guest)</span>}
-                </div>
-
-                {/* Script review gate */}
-                {!isScriptApproved && !audioGen.audioFile && (
-                  <div className="mb-3">
-                    <p className="text-xs text-muted-foreground mb-2 font-sans">
-                      Review the script in the right panel. When satisfied, approve to generate audio.
-                    </p>
-                    <Button
-                      variant="default"
-                      size="default"
-                      onClick={() => setIsScriptApproved(true)}
-                      className="w-full"
-                    >
-                      <Check className="w-4 h-4" />
-                      Approve Script
-                    </Button>
-                  </div>
-                )}
-
-                {/* Audio error */}
-                {audioGen.audioError && (
-                  <div className="mb-3 px-3 py-2 bg-destructive/5 border border-destructive/20 rounded-lg text-xs text-destructive">
-                    {audioGen.audioError}
-                  </div>
-                )}
-
-                {/* Generate button (shown after script approval) */}
-                {isScriptApproved && !audioGen.audioFile && (
-                  <Button
-                    variant="default"
-                    size="default"
-                    onClick={audioGen.handleGenerateAudio}
-                    disabled={audioGen.isGeneratingAudio}
-                    className="w-full"
-                  >
-                    {audioGen.isGeneratingAudio ? (
-                      <>
-                        <Spinner className="w-4 h-4" />
-                        {audioGen.audioProgress || `Synthesising ${totalTurns} ${isPodcast ? 'dialogue turns' : 'segments'}...`}
-                      </>
-                    ) : (
-                      <>
-                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
-                        </svg>
-                        Generate Audio
-                      </>
-                    )}
-                  </Button>
-                )}
-
-                {/* Re-generate link (when audio already generated) */}
-                {audioGen.audioFile && (
-                  <button
-                    onClick={() => { audioGen.setAudioFile(null); audioGen.setAudioError(null); setIsScriptApproved(false) }}
-                    className="text-xs text-primary hover:text-primary/80 font-semibold"
-                  >
-                    Re-generate audio
-                  </button>
-                )}
-              </div>
-            )
-          })()}
-
-          {/* Version Controls */}
-          {allVersions.length > 1 && (
-            <div className="mb-6 p-4 bg-muted/50 rounded-xl border">
-              <div className="flex items-center justify-between mb-3">
-                <h4 className="text-sm font-bold text-foreground font-display">
-                  Version {currentVersion} of {allVersions.length}
-                </h4>
-                <button
-                  onClick={() => setShowVersionComparison(!showVersionComparison)}
-                  className="text-xs text-primary hover:text-primary/80 font-semibold"
-                >
-                  {showVersionComparison ? 'Hide' : 'Compare'} Versions
-                </button>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => handleVersionSwitch(currentVersion - 1)}
-                  disabled={currentVersion === 1}
-                >
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                  </svg>
-                  Prev
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => handleVersionSwitch(currentVersion + 1)}
-                  disabled={currentVersion === allVersions.length}
-                >
-                  Next
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                  </svg>
-                </Button>
-                {!allVersions.find(v => v.version_number === currentVersion)?.is_current && (
-                  <Button
-                    variant="default"
-                    size="sm"
-                    onClick={() => handleMakeCurrentVersion(currentVersion)}
-                    className="ml-auto"
-                  >
-                    Make Current
-                  </Button>
-                )}
-              </div>
-            </div>
+          {isAudioFormat && (
+            <AudioGenerationPanel
+              content={content}
+              isGeneratingAudio={audioGen.isGeneratingAudio}
+              audioProgress={audioGen.audioProgress}
+              audioError={audioGen.audioError}
+              audioFile={audioGen.audioFile}
+              isScriptApproved={isScriptApproved}
+              onApproveScript={() => setIsScriptApproved(true)}
+              onGenerateAudio={audioGen.handleGenerateAudio}
+              onResetAudio={() => { audioGen.setAudioFile(null); audioGen.setAudioError(null); setIsScriptApproved(false) }}
+            />
           )}
 
-          {/* Version Comparison */}
-          {showVersionComparison && allVersions.length > 1 && (
-            <div className="mb-6 p-4 bg-background rounded-xl border">
-              <h4 className="text-sm font-bold text-foreground mb-3 font-display">Version Comparison</h4>
-              <div className="grid grid-cols-1 gap-3">
-                {allVersions.map((version) => (
-                  <div
-                    key={version.version_number}
-                    className={`p-3 rounded-lg border-2 transition-all cursor-pointer ${
-                      version.version_number === currentVersion
-                        ? 'bg-primary/5 border-primary'
-                        : 'bg-muted/50 border hover:border-primary/50'
-                    }`}
-                    onClick={() => handleVersionSwitch(version.version_number)}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="font-semibold text-foreground text-sm">
-                        Version {version.version_number}
-                      </span>
-                      {version.is_current && (
-                        <span className="px-2 py-0.5 bg-primary text-white rounded text-xs font-semibold">
-                          Current
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs text-muted-foreground mb-2">
-                      {new Date(version.created_at).toLocaleString()}
-                    </div>
-                    <div className="text-xs text-foreground line-clamp-2">
-                      {version.infographic_image ? (
-                        <img
-                          src={version.infographic_image.image_url}
-                          alt={`Infographic V${version.version_number}`}
-                          className="w-full max-w-[80px] h-auto rounded border"
-                        />
-                      ) : (
-                        <>
-                          {version.carousel_copy?.story_summary ||
-                           version.content?.body?.substring(0, 120) ||
-                           (version.carousel_structure ? `Carousel with ${version.carousel_structure.total_slides} slides` : 'No preview available')}
-                          {!version.carousel_copy?.story_summary && version.content?.body && '...'}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          {/* Version Controls + Comparison */}
+          <VersionControls
+            allVersions={allVersions}
+            currentVersion={currentVersion}
+            showVersionComparison={showVersionComparison}
+            onToggleComparison={() => setShowVersionComparison(!showVersionComparison)}
+            onVersionSwitch={handleVersionSwitch}
+            onMakeCurrent={handleMakeCurrentVersion}
+          />
 
           {/* Regenerate Button */}
           <div className="mb-6 text-center">
