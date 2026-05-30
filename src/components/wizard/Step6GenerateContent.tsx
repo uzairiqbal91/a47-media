@@ -10,6 +10,7 @@ import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import { HARDCODED_HOST_VOICE, HARDCODED_GUEST_VOICE } from '@/lib/audio/synthesize-audio'
 import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
+import { serializeContentToText } from '@/lib/wizard/serialize-content'
 import { FigmaSlideDisplay } from '@/components/figma/FigmaSlideDisplay'
 import type { FigmaSlideDisplayHandle } from '@/components/figma/FigmaSlideDisplay'
 import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
@@ -647,47 +648,7 @@ export function Step6GenerateContent({
         await downloadFile(videoPolling.videoUrl, `video-${runSlug}.mp4`)
       } else {
         // Text-based content
-        let text: string
-        if (isPodcastScriptOutput(content)) {
-          text = content.script.segments
-            .map((seg: any) =>
-              seg.dialogue
-                .map((turn: any) => `${turn.speaker}: ${turn.text}`)
-                .join('\n')
-            )
-            .join('\n\n')
-        } else if (isAudioScriptOutput(content)) {
-          text = content.script.segments.map((s) => s.script).join('\n\n')
-        } else if (isStructuredTextContent(content)) {
-          const c = content.content || content
-          if (c.full_text) {
-            text = c.full_text
-          } else if (c.tweets) {
-            text = c.tweets.map((t: any) => t.text).join('\n\n')
-          } else if (c.subject_line) {
-            const parts = [
-              `Subject: ${c.subject_line}`,
-              c.greeting, '', c.introduction, '',
-              ...(c.sections || []).flatMap((s: any) => [
-                `## ${s.heading}`, s.body, s.key_takeaway ? `> ${s.key_takeaway}` : '', '',
-              ]),
-              c.cta?.text, c.sign_off,
-            ]
-            text = parts.filter(Boolean).join('\n')
-          } else if (c.title && c.sections) {
-            const parts = [
-              `# ${c.title}`, '', c.introduction, '',
-              ...(c.sections || []).flatMap((s: any) => [`## ${s.heading}`, '', s.body, '']),
-              c.conclusion,
-            ]
-            text = parts.filter(Boolean).join('\n')
-          } else {
-            text = JSON.stringify(content, null, 2)
-          }
-        } else {
-          text = content.body || JSON.stringify(content, null, 2)
-        }
-        downloadText(text, `content-${runSlug}.txt`)
+        downloadText(serializeContentToText(content), `content-${runSlug}.txt`)
       }
     } catch (err) {
       console.error('[Step6] Download error:', err)
