@@ -1,77 +1,25 @@
 'use client'
 
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import React from 'react'
 import { motion } from 'motion/react'
 import { Button } from '@/components/ui/button'
 import { sectionCardStagger, sectionCardItem } from '@/lib/animations'
+import type { StoryboardSectionData } from './storyboard-sections/types'
+import { VideoActSection } from './storyboard-sections/VideoActSection'
+import { AudioSegmentSection } from './storyboard-sections/AudioSegmentSection'
+import { TextIntroSection, TextBodySection, TextConclusionSection } from './storyboard-sections/TextSections'
+import { GraphicSlideSection } from './storyboard-sections/GraphicSlideSection'
+import {
+  SummarySection,
+  ListSection,
+  VisualHierarchySection,
+  DesignSpecsSection,
+  SupplementarySection,
+} from './storyboard-sections/StaticSections'
 
-// -- Editable Field Helper --
-function EditableField({
-  label,
-  value,
-  isEditing,
-  onChange,
-  multiline = false,
-  rows = 2,
-  placeholder,
-  small = false,
-}: {
-  label: string
-  value: string
-  isEditing: boolean
-  onChange: (value: string) => void
-  multiline?: boolean
-  rows?: number
-  placeholder?: string
-  small?: boolean
-}) {
-  const labelClass = small
-    ? 'font-semibold text-muted-foreground text-xs'
-    : 'font-semibold text-muted-foreground text-sm'
-  const inputClass =
-    'w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm font-[\'Montserrat\',sans-serif]'
-
-  return (
-    <div>
-      <span className={labelClass}>{label}: </span>
-      {isEditing ? (
-        multiline ? (
-          <textarea
-            value={value}
-            onChange={(e) => onChange(e.target.value)}
-            className={inputClass}
-            rows={rows}
-            placeholder={placeholder}
-          />
-        ) : (
-          <input
-            type="text"
-            value={value}
-            onChange={(e) => onChange(e.target.value)}
-            className={inputClass}
-            placeholder={placeholder}
-          />
-        )
-      ) : (
-        <span className="text-foreground font-sans">{value}</span>
-      )}
-    </div>
-  )
-}
-
-// -- Section Data Types --
-export type StoryboardSectionData =
-  | { type: 'summary'; angleName: string; formatName: string; frameworkName: string; frameworkRationale?: string; formatType: string }
-  | { type: 'list'; items: string[] }
-  | { type: 'video-act'; act: any; actIndex: number }
-  | { type: 'audio-segment'; segment: any; segmentIndex: number }
-  | { type: 'text-intro'; intro: any }
-  | { type: 'text-section'; section: any; sectionIndex: number }
-  | { type: 'text-conclusion'; conclusion: any }
-  | { type: 'graphic-slide'; slide: any; slideIndex: number }
-  | { type: 'supplementary'; variant: 'retention-hooks' | 'b-roll' | 'sound-design' | 'segues' | 'seo-notes'; items: any[] }
-  | { type: 'visual-hierarchy'; hierarchy: any }
-  | { type: 'design-specs'; specs: any }
+// Re-exported for existing consumers (Step5ReviewStoryboard, StoryboardFullView)
+export type { StoryboardSectionData } from './storyboard-sections/types'
 
 interface StoryboardSectionViewProps {
   section: StoryboardSectionData
@@ -89,7 +37,6 @@ interface StoryboardSectionViewProps {
 
 export const StoryboardSectionView = React.memo(function StoryboardSectionView({
   section,
-  sectionId,
   sectionTitle,
   isEditing,
   canEdit,
@@ -100,450 +47,50 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
   storyboardImages,
   isImagePolling,
 }: StoryboardSectionViewProps) {
-  const renderContent = () => {
+  function renderContent() {
     switch (section.type) {
       case 'summary':
         return (
-          <div className="space-y-4">
-            <div className="bg-primary/5 rounded-xl p-5 border border-primary/20">
-              <div className="grid grid-cols-2 gap-4 text-sm">
-                <div>
-                  <p className="text-xs font-semibold text-primary mb-1 font-sans">Angle</p>
-                  <p className="font-bold text-foreground font-display">{section.angleName}</p>
-                </div>
-                <div>
-                  <p className="text-xs font-semibold text-primary mb-1 font-sans">Framework</p>
-                  <p className="font-bold text-foreground font-display">{section.frameworkName}</p>
-                </div>
-                <div>
-                  <p className="text-xs font-semibold text-primary mb-1 font-sans">Format</p>
-                  <p className="font-bold text-foreground font-display">{section.formatName}</p>
-                </div>
-                <div>
-                  <p className="text-xs font-semibold text-primary mb-1 font-sans">Type</p>
-                  <p className="font-bold text-foreground uppercase font-display">{section.formatType}</p>
-                </div>
-              </div>
-            </div>
-            {section.frameworkRationale && (
-              <div className="bg-editorial-callout rounded-xl p-4 border border-border">
-                <p className="text-xs font-semibold text-editorial-teal mb-1 font-sans">Why this framework:</p>
-                <p className="text-sm text-foreground leading-relaxed font-sans">{section.frameworkRationale}</p>
-              </div>
-            )}
-          </div>
+          <SummarySection
+            angleName={section.angleName}
+            frameworkName={section.frameworkName}
+            formatName={section.formatName}
+            formatType={section.formatType}
+            frameworkRationale={section.frameworkRationale}
+          />
         )
-
       case 'list':
-        return (
-          <ul className="space-y-2">
-            {section.items.map((item, i) => (
-              <li key={i} className="flex items-start gap-2 text-sm text-foreground font-sans">
-                <span className="text-primary mt-1">•</span>
-                <span>{item}</span>
-              </li>
-            ))}
-          </ul>
-        )
-
+        return <ListSection items={section.items} />
       case 'video-act':
-        return renderVideoAct(section.act, section.actIndex, sectionId, storyboardImages, isImagePolling)
-
+        return (
+          <VideoActSection
+            act={section.act}
+            actIndex={section.actIndex}
+            isEditing={isEditing}
+            onUpdateField={onUpdateField}
+            images={storyboardImages}
+            polling={isImagePolling}
+          />
+        )
       case 'audio-segment':
-        return renderAudioSegment(section.segment, section.segmentIndex)
-
+        return <AudioSegmentSection segment={section.segment} isEditing={isEditing} onUpdateField={onUpdateField} />
       case 'text-intro':
-        return renderTextIntro(section.intro)
-
+        return <TextIntroSection intro={section.intro} isEditing={isEditing} onUpdateField={onUpdateField} />
       case 'text-section':
-        return renderTextSection(section.section, section.sectionIndex)
-
+        return <TextBodySection section={section.section} isEditing={isEditing} onUpdateField={onUpdateField} />
       case 'text-conclusion':
-        return renderTextConclusion(section.conclusion)
-
+        return <TextConclusionSection conclusion={section.conclusion} isEditing={isEditing} onUpdateField={onUpdateField} />
       case 'graphic-slide':
-        return renderGraphicSlide(section.slide, section.slideIndex)
-
+        return <GraphicSlideSection slide={section.slide} isEditing={isEditing} onUpdateField={onUpdateField} />
       case 'supplementary':
-        return renderSupplementary(section.variant, section.items)
-
+        return <SupplementarySection variant={section.variant} items={section.items} />
       case 'visual-hierarchy':
-        return (
-          <div className="bg-muted rounded-xl p-5 border border-border">
-            <div className="grid grid-cols-1 gap-3 text-sm">
-              <div>
-                <span className="font-semibold text-muted-foreground">Entry Point: </span>
-                <span className="text-foreground">{section.hierarchy.entry_point}</span>
-              </div>
-              <div>
-                <span className="font-semibold text-muted-foreground">Focal Point: </span>
-                <span className="text-foreground">{section.hierarchy.primary_focal_point}</span>
-              </div>
-              <div>
-                <span className="font-semibold text-muted-foreground">Flow: </span>
-                <span className="text-foreground">{section.hierarchy.flow_direction}</span>
-              </div>
-            </div>
-          </div>
-        )
-
+        return <VisualHierarchySection hierarchy={section.hierarchy} />
       case 'design-specs':
-        return (
-          <div className="bg-teal-50 rounded-xl p-5 border border-teal-200 space-y-3 text-sm">
-            <div>
-              <span className="font-semibold text-teal-700">Colors: </span>
-              <div className="flex items-center gap-2 mt-1">
-                {section.specs.color_palette?.map((color: string, i: number) => (
-                  <div key={i} className="flex items-center gap-1">
-                    <div className="w-6 h-6 rounded border" style={{ backgroundColor: color }} />
-                    <span className="text-xs text-teal-900">{color}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-            <div>
-              <span className="font-semibold text-teal-700">Typography: </span>
-              <span className="text-teal-900">{section.specs.typography}</span>
-            </div>
-            <div>
-              <span className="font-semibold text-teal-700">Icon Style: </span>
-              <span className="text-teal-900">{section.specs.icon_style}</span>
-            </div>
-            {section.specs.consistency_notes && (
-              <div>
-                <span className="font-semibold text-teal-700">Consistency: </span>
-                <span className="text-teal-900">{section.specs.consistency_notes}</span>
-              </div>
-            )}
-          </div>
-        )
-
+        return <DesignSpecsSection specs={section.specs} />
       default:
         return null
     }
-  }
-
-  // -- Video Act Renderer --
-  function renderVideoAct(act: any, actIndex: number, actSectionId?: string, images?: Record<string, string>, polling?: boolean) {
-    return (
-      <div className="space-y-5">
-        <p className="text-xs text-muted-foreground font-sans">
-          {act.timing} · {act.beats?.length || 0} beats
-        </p>
-        {act.beats?.map((beat: any, beatIndex: number) => {
-          const imageKey = `act-${actIndex}-beat-${beatIndex}`
-          const imageUrl = images?.[imageKey]
-
-          return (
-          <div key={beatIndex} className="border-l-4 border-primary pl-4 space-y-2 text-sm">
-            {/* Storyboard image (video beats only) */}
-            {imageUrl ? (
-              <div className="rounded-lg overflow-hidden border border-border mb-2">
-                <img
-                  src={imageUrl}
-                  alt={`Beat ${beat.beat_number} storyboard`}
-                  className="w-full aspect-[4/3] object-cover"
-                  loading="lazy"
-                />
-              </div>
-            ) : images !== undefined ? (
-              <div className={`w-full aspect-[4/3] rounded-lg border border-dashed border-border mb-2 flex items-center justify-center ${polling ? 'bg-muted/50 animate-pulse' : 'bg-muted/30'}`}>
-                <span className="text-xs text-muted-foreground">
-                  {polling ? 'Generating...' : 'Image unavailable'}
-                </span>
-              </div>
-            ) : null}
-
-            <div className="flex items-start justify-between mb-1">
-              <h5 className="font-bold text-primary font-display">Beat {beat.beat_number}</h5>
-              <span className="text-xs font-mono bg-primary/10 text-primary px-2 py-1 rounded">{beat.timing}</span>
-            </div>
-
-            <div>
-              <span className="font-semibold text-muted-foreground">Shot: </span>
-              {isEditing ? (
-                <select
-                  value={beat.shot_type}
-                  onChange={(e) => onUpdateField(`beats.${beatIndex}.shot_type`, e.target.value)}
-                  className="ml-2 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                >
-                  <option value="extreme close-up">Extreme Close-up</option>
-                  <option value="close-up">Close-up</option>
-                  <option value="medium">Medium</option>
-                  <option value="wide">Wide</option>
-                  <option value="establishing">Establishing</option>
-                </select>
-              ) : (
-                <span className="text-foreground capitalize">{beat.shot_type}</span>
-              )}
-            </div>
-
-            <EditableField
-              label="Visual"
-              value={beat.visual_description || ''}
-              isEditing={isEditing}
-              onChange={(v) => onUpdateField(`beats.${beatIndex}.visual_description`, v)}
-              multiline
-            />
-
-            <EditableField
-              label="Narration"
-              value={beat.narration || ''}
-              isEditing={isEditing}
-              onChange={(v) => onUpdateField(`beats.${beatIndex}.narration`, v)}
-              multiline
-            />
-
-            {(beat.audio_notes || isEditing) && (
-              <EditableField
-                label="Audio"
-                value={beat.audio_notes || ''}
-                isEditing={isEditing}
-                onChange={(v) => onUpdateField(`beats.${beatIndex}.audio_notes`, v)}
-                placeholder="Music/SFX cues (optional)"
-              />
-            )}
-
-            {(beat.on_screen_text || isEditing) && (
-              <EditableField
-                label="On-Screen Text"
-                value={beat.on_screen_text || ''}
-                isEditing={isEditing}
-                onChange={(v) => onUpdateField(`beats.${beatIndex}.on_screen_text`, v)}
-                placeholder="Graphics, captions (optional)"
-              />
-            )}
-
-            {beat.article_anchor && !isEditing && (
-              <div className="text-xs text-blue-600 mt-2 font-sans">
-                📎 {beat.article_anchor}
-              </div>
-            )}
-          </div>
-          )
-        })}
-      </div>
-    )
-  }
-
-  // -- Audio Segment Renderer --
-  function renderAudioSegment(segment: any, segmentIndex: number) {
-    const scriptContent = Array.isArray(segment.script_or_points)
-      ? segment.script_or_points.join('\n')
-      : segment.script_or_points || ''
-
-    return (
-      <div className="space-y-4">
-        <p className="text-xs text-muted-foreground font-sans">
-          {segment.timing} · ~{segment.duration_minutes} min
-        </p>
-
-        <EditableField
-          label="Segment Name"
-          value={segment.segment_name || ''}
-          isEditing={isEditing}
-          onChange={(v) => onUpdateField('segment_name', v)}
-        />
-
-        {isEditing && (
-          <div className="flex gap-2">
-            <EditableField
-              label="Timing"
-              value={segment.timing || ''}
-              isEditing={isEditing}
-              onChange={(v) => onUpdateField('timing', v)}
-            />
-          </div>
-        )}
-
-        <div>
-          <span className="font-semibold text-muted-foreground text-sm">Content: </span>
-          {isEditing ? (
-            <textarea
-              value={scriptContent}
-              onChange={(e) => onUpdateField('script_or_points', e.target.value)}
-              className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm font-sans"
-              rows={6}
-              placeholder="Script or talking points"
-            />
-          ) : Array.isArray(segment.script_or_points) ? (
-            <ul className="space-y-1 mt-1">
-              {segment.script_or_points.map((point: string, i: number) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-foreground font-sans">
-                  <span className="text-primary mt-1">•</span>
-                  <span>{point}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-sm text-foreground whitespace-pre-wrap italic font-sans">{segment.script_or_points}</p>
-          )}
-        </div>
-
-        {segment.pacing_cues?.length > 0 && (
-          <div className="bg-yellow-50 rounded-lg p-3 border border-yellow-200">
-            <h5 className="font-semibold text-yellow-900 mb-2 text-xs">Pacing Cues</h5>
-            <ul className="space-y-1">
-              {segment.pacing_cues.map((cue: string, i: number) => (
-                <li key={i} className="text-xs text-yellow-800">{cue}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        {segment.article_anchor && !isEditing && (
-          <div className="text-xs text-blue-600 font-sans">📎 {segment.article_anchor}</div>
-        )}
-      </div>
-    )
-  }
-
-  // -- Text Introduction Renderer --
-  function renderTextIntro(intro: any) {
-    return (
-      <div className="space-y-3 text-sm">
-        <p className="text-xs text-muted-foreground font-sans">~{intro.word_count_target} words</p>
-        <EditableField label="Hook" value={intro.hook || ''} isEditing={isEditing} onChange={(v) => onUpdateField('hook', v)} multiline />
-        <EditableField label="Stakes" value={intro.stakes || ''} isEditing={isEditing} onChange={(v) => onUpdateField('stakes', v)} multiline />
-        <EditableField label="Preview" value={intro.preview || ''} isEditing={isEditing} onChange={(v) => onUpdateField('preview', v)} multiline />
-      </div>
-    )
-  }
-
-  // -- Text Body Section Renderer --
-  function renderTextSection(sec: any, sectionIndex: number) {
-    return (
-      <div className="space-y-3">
-        <p className="text-xs text-muted-foreground font-sans">
-          {sec.heading_level} · ~{sec.word_count_target} words
-        </p>
-
-        {isEditing && (
-          <EditableField label="Title" value={sec.title || ''} isEditing onChange={(v) => onUpdateField('title', v)} />
-        )}
-
-        {sec.content_outline && (
-          <div>
-            <span className="font-semibold text-muted-foreground text-sm">Content Outline: </span>
-            {isEditing ? (
-              <textarea
-                value={sec.content_outline.join('\n')}
-                onChange={(e) => onUpdateField('content_outline', e.target.value.split('\n'))}
-                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm font-sans"
-                rows={4}
-                placeholder="One point per line"
-              />
-            ) : (
-              <ul className="space-y-1 mt-1">
-                {sec.content_outline.map((point: string, i: number) => (
-                  <li key={i} className="flex items-start gap-2 text-sm text-foreground font-sans">
-                    <span className="text-primary mt-1">•</span>
-                    <span>{point}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-
-        {sec.article_anchor && !isEditing && (
-          <div className="text-xs text-blue-600 mt-2 font-sans">📎 {sec.article_anchor}</div>
-        )}
-      </div>
-    )
-  }
-
-  // -- Text Conclusion Renderer --
-  function renderTextConclusion(conclusion: any) {
-    return (
-      <div className="space-y-3 text-sm">
-        <p className="text-xs text-muted-foreground font-sans">~{conclusion.word_count_target} words</p>
-        <EditableField label="Summary" value={conclusion.summary || ''} isEditing={isEditing} onChange={(v) => onUpdateField('summary', v)} multiline />
-        <EditableField label="CTA" value={conclusion.cta || ''} isEditing={isEditing} onChange={(v) => onUpdateField('cta', v)} multiline />
-      </div>
-    )
-  }
-
-  // -- Graphic Slide Renderer --
-  function renderGraphicSlide(slide: any, slideIndex: number) {
-    return (
-      <div className="space-y-3 text-sm">
-        <EditableField
-          label="Headline"
-          value={slide.headline || ''}
-          isEditing={isEditing}
-          onChange={(v) => onUpdateField('headline', v)}
-        />
-        <EditableField
-          label="Body Text"
-          value={slide.body_text || ''}
-          isEditing={isEditing}
-          onChange={(v) => onUpdateField('body_text', v)}
-          multiline
-          placeholder="Max 20 words for slides"
-        />
-        <EditableField
-          label="Visual"
-          value={slide.visual_description || ''}
-          isEditing={isEditing}
-          onChange={(v) => onUpdateField('visual_description', v)}
-          multiline
-        />
-        {(slide.layout_notes || isEditing) && (
-          <EditableField
-            label="Layout"
-            value={slide.layout_notes || ''}
-            isEditing={isEditing}
-            onChange={(v) => onUpdateField('layout_notes', v)}
-            placeholder="Layout notes (optional)"
-          />
-        )}
-        {slide.article_anchor && !isEditing && (
-          <div className="text-xs text-blue-600 mt-2 font-sans">📎 {slide.article_anchor}</div>
-        )}
-      </div>
-    )
-  }
-
-  // -- Supplementary Renderer --
-  function renderSupplementary(variant: string, items: any[]) {
-    const config: Record<string, { bg: string; border: string; text: string; icon: string }> = {
-      'retention-hooks': { bg: 'bg-green-50', border: 'border-green-200', text: 'text-green-800', icon: '🎯' },
-      'b-roll': { bg: 'bg-muted', border: 'border-border', text: 'text-muted-foreground', icon: '🎬' },
-      'sound-design': { bg: 'bg-muted', border: 'border-border', text: 'text-muted-foreground', icon: '🔊' },
-      'segues': { bg: 'bg-blue-50', border: 'border-blue-200', text: 'text-blue-800', icon: '🔄' },
-      'seo-notes': { bg: 'bg-green-50', border: 'border-green-200', text: 'text-green-800', icon: '📈' },
-    }
-    const c = config[variant] || config['retention-hooks']
-
-    if (variant === 'sound-design') {
-      return (
-        <div className={`${c.bg} rounded-xl p-5 border ${c.border}`}>
-          <div className="space-y-2">
-            {items.map((design: any, i: number) => (
-              <div key={i} className="text-sm">
-                <span className="font-mono text-xs text-muted-foreground">{design.timing}</span>
-                <span className="mx-2 text-muted-foreground">→</span>
-                <span className="text-foreground">{design.element}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )
-    }
-
-    return (
-      <div className={`${c.bg} rounded-xl p-5 border ${c.border}`}>
-        <ul className="space-y-1.5 text-sm">
-          {items.map((item: any, i: number) => (
-            <li key={i} className={`${c.text} flex items-start gap-2`}>
-              <span className="mt-0.5">{c.icon}</span>
-              <span>{typeof item === 'string' ? item : item.element || JSON.stringify(item)}</span>
-            </li>
-          ))}
-        </ul>
-      </div>
-    )
   }
 
   return (
