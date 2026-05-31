@@ -6,6 +6,7 @@ import { getContentCreditCost } from '@/lib/credits/content-costs'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getOrCacheBrandContext } from '@/lib/rag/brand-context'
 import { CAROUSEL_FORMATS, isStoryboardExempt } from '@/lib/wizard/format-config'
+import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import type { ContentGenContext } from '@/lib/content/types'
 import { generateInfographic } from '@/lib/content/generate-infographic'
 import { generateCarousel } from '@/lib/content/generate-carousel'
@@ -161,80 +162,100 @@ export async function POST(
       )
     }
 
-    // Deduct credits before generation (atomic — prevents race conditions)
-    // Cost varies by format: text=1, graphic=5, audio=10, video=30
-    creditCost = getContentCreditCost(format.format)
+    // Serialize generation per-run with a row-lease advisory lock. A double-fire
+    // for the same run (double-click, 502 retry) would otherwise both read the
+    // same max version_number and insert duplicate versions / two is_current rows
+    // (the per-publisher concurrency check above only catches status='processing'
+    // formats — carousel/infographic/text insert status='final' and slip past it).
+    // Fail-fast: a second concurrent request gets 409 before any credits are spent.
+    const lease = await withAdvisoryLock(
+      serviceClient,
+      hashLockKey(`content-gen:${runId}`),
+      async () => {
+        // Deduct credits before generation (atomic — prevents race conditions)
+        // Cost varies by format: text=1, graphic=5, audio=10, video=30
+        creditCost = getContentCreditCost(format.format)
 
-    const { error: deductError } = await serviceClient.rpc('deduct_credits', {
-      p_publisher_id: run.publisher_id,
-      p_amount: creditCost,
-      p_description: `Content generation: ${format.spec_name} (${creditCost} credits)`,
-      p_related_id: runId,
-    })
-
-    if (deductError) {
-      console.error('[Content Route] Credit deduction failed:', deductError)
-      return NextResponse.json(
-        { error: `Insufficient credits. You need ${creditCost} credits to generate ${format.spec_name}.` },
-        { status: 402 }
-      )
-    }
-
-    // Helper: refund credits on any failure path after deduction
-    const refundCredits = async (reason: string) => {
-      try {
-        await serviceClient.rpc('refund_credits', {
+        const { error: deductError } = await serviceClient.rpc('deduct_credits', {
           p_publisher_id: run.publisher_id,
           p_amount: creditCost,
-          p_description: `Content generation failed: ${reason} (${creditCost} credits refunded)`,
+          p_description: `Content generation: ${format.spec_name} (${creditCost} credits)`,
           p_related_id: runId,
-          p_video_gen_id: null,
         })
-        console.log(`[Content Route] ${creditCost} credit(s) refunded: ${reason}`)
-      } catch (refundErr) {
-        console.error('[Content Route] Failed to refund credits:', refundErr)
+
+        if (deductError) {
+          console.error('[Content Route] Credit deduction failed:', deductError)
+          return NextResponse.json(
+            { error: `Insufficient credits. You need ${creditCost} credits to generate ${format.spec_name}.` },
+            { status: 402 }
+          )
+        }
+
+        // Helper: refund credits on any failure path after deduction
+        const refundCredits = async (reason: string) => {
+          try {
+            await serviceClient.rpc('refund_credits', {
+              p_publisher_id: run.publisher_id,
+              p_amount: creditCost,
+              p_description: `Content generation failed: ${reason} (${creditCost} credits refunded)`,
+              p_related_id: runId,
+              p_video_gen_id: null,
+            })
+            console.log(`[Content Route] ${creditCost} credit(s) refunded: ${reason}`)
+          } catch (refundErr) {
+            console.error('[Content Route] Failed to refund credits:', refundErr)
+          }
+        }
+
+        // Convert JSON payload to markdown for AI consumption
+        const lensMarkdown = lensVersion.json_payload
+          ? lensDataToMarkdown(lensVersion.json_payload)
+          : '(No creator lens defined)'
+
+        // Fetch brand context from cache (populated by angles route)
+        const queryText = [news?.title, news?.summary].filter(Boolean).join(' ').slice(0, 500)
+        const brandContext = await getOrCacheBrandContext(supabase, runId, queryText, user.id)
+
+        // Shared context for every format-specific generator
+        const ctx: ContentGenContext = {
+          runId,
+          supabase,
+          serviceClient,
+          user,
+          run,
+          news,
+          format,
+          storyboard: storyboardArtifact?.content || null,
+          storyboardArtifact,
+          lensMarkdown,
+          brandContext,
+          aspectRatio,
+          refundCredits,
+        }
+
+        // Dispatch by format
+        const isInfographicFormat = format.spec_name === 'Infographic'
+        const isCarouselFormat = CAROUSEL_FORMATS.includes(format.spec_name)
+
+        if (isInfographicFormat) {
+          return await generateInfographic(ctx)
+        } else if (isCarouselFormat) {
+          return await generateCarousel(ctx)
+        } else if (formatCategory === 'video') {
+          return await generateVideo(ctx)
+        } else {
+          return await generateTextOrAudio(ctx)
+        }
       }
+    )
+
+    if (!lease.acquired) {
+      return NextResponse.json(
+        { error: 'A content generation is already in progress for this run. Please wait for it to finish.' },
+        { status: 409 }
+      )
     }
-
-    // Convert JSON payload to markdown for AI consumption
-    const lensMarkdown = lensVersion.json_payload
-      ? lensDataToMarkdown(lensVersion.json_payload)
-      : '(No creator lens defined)'
-
-    // Fetch brand context from cache (populated by angles route)
-    const queryText = [news?.title, news?.summary].filter(Boolean).join(' ').slice(0, 500)
-    const brandContext = await getOrCacheBrandContext(supabase, runId, queryText, user.id)
-
-    // Shared context for every format-specific generator
-    const ctx: ContentGenContext = {
-      runId,
-      supabase,
-      serviceClient,
-      user,
-      run,
-      news,
-      format,
-      storyboard: storyboardArtifact?.content || null,
-      storyboardArtifact,
-      lensMarkdown,
-      brandContext,
-      aspectRatio,
-      refundCredits,
-    }
-
-    // Dispatch by format
-    const isInfographicFormat = format.spec_name === 'Infographic'
-    const isCarouselFormat = CAROUSEL_FORMATS.includes(format.spec_name)
-
-    if (isInfographicFormat) {
-      return await generateInfographic(ctx)
-    } else if (isCarouselFormat) {
-      return await generateCarousel(ctx)
-    } else if (formatCategory === 'video') {
-      return await generateVideo(ctx)
-    } else {
-      return await generateTextOrAudio(ctx)
-    }
+    return lease.result
   } catch (error) {
     console.error('Content generation error:', error)
 
