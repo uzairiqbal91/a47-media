@@ -11,7 +11,8 @@ import { ResearchBriefView } from './right-panels/ResearchBriefView'
 import { SocialPostInputPanel } from './right-panels/SocialPostInputPanel'
 import { SocialPostResultsPanel } from './right-panels/SocialPostResultsPanel'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
-import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
+import { SourceTile } from './step1/SourceTile'
+import { SocialMediaResultsPanel } from './step1/SocialMediaResultsPanel'
 import { detectInputType } from '@/lib/search/detect-input-type'
 import type { WizardData, WizardArticle, Step1State, Step1ActiveTile, SocialPostConfig, SocialPostVariation, BrandKnowledgeSource } from '@/types/wizard'
 
@@ -534,139 +535,16 @@ export function Step1SelectArticle({
         // Show generated media (video + image) in right panel
         onRightPanelUpdate(
           <RightPanelLayout label="Generated media">
-            <div className="space-y-4">
-              {/* Video generating indicator */}
-              {viewState.videoTaskId && !viewState.videoUrl && (
-                <div className="rounded-xl border border-border bg-muted/30 p-6 flex flex-col items-center text-center">
-                  <Loader2 className="w-6 h-6 text-primary animate-spin mb-3" />
-                  <h3 className="text-sm font-semibold text-foreground font-sans mb-1">
-                    Generating Video...
-                  </h3>
-                  <p className="text-xs text-muted-foreground font-sans">
-                    Your video is being created. This usually takes 1-3 minutes. It will appear here automatically.
-                  </p>
-                </div>
-              )}
-
-              {/* Carousel preview — reuses the same widget as library detail screen */}
-              {viewState.carouselRunId && viewState.carouselCopy && (
-                <FinalContentDisplay
-                  contentData={null}
-                  infographicImage={null}
-                  carouselStructure={null}
-                  carouselCopy={viewState.carouselCopy}
-                  generatedImageUrls={viewState.carouselGeneratedImageUrls || null}
-                  formatSpecName="graphic"
-                  isEditable={!!viewState.carouselCopy?.figma_template_mode}
-                  runId={viewState.carouselRunId}
-                />
-              )}
-
-              {/* Video player */}
-              {viewState.videoUrl && (
-                  <>
-                    <h3 className="text-sm font-semibold text-foreground font-sans">
-                      Generated Video
-                    </h3>
-                    <div className="rounded-xl overflow-hidden border border-border bg-black">
-                      <video
-                        src={viewState.videoUrl}
-                        controls
-                        autoPlay
-                        loop
-                        muted
-                        playsInline
-                        className="w-full h-auto"
-                      />
-                    </div>
-                    <div className="flex gap-2">
-                      <a
-                        href={viewState.videoUrl}
-                        download="social-post-video.mp4"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex-1 text-center px-3 py-2 rounded-lg bg-primary text-white text-sm font-sans font-medium hover:bg-primary/90 transition-colors"
-                      >
-                        Download Video
-                      </a>
-                      <button
-                        onClick={async () => {
-                          if (viewState.view === 'social-results' && viewState.videoUrl) {
-                            await navigator.clipboard.writeText(viewState.videoUrl)
-                          }
-                        }}
-                        className="px-3 py-2 rounded-lg border border-border text-sm font-sans font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
-                      >
-                        Copy URL
-                      </button>
-                    </div>
-                  </>
-                )}
-
-                {/* Image preview — only for image content type, not video */}
-                {viewState.imageUrl && viewState.config.contentType === 'image' && (
-                  <>
-                    <h3 className="text-sm font-semibold text-foreground font-sans">
-                      Generated Image
-                    </h3>
-                    <div className="rounded-xl overflow-hidden border border-border">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={viewState.imageUrl}
-                        alt="Generated social post image"
-                        className="w-full h-auto object-cover"
-                      />
-                    </div>
-                    <div className="flex gap-2">
-                      <a
-                        href={viewState.imageUrl}
-                        download="social-post-image.png"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex-1 text-center px-3 py-2 rounded-lg bg-primary text-white text-sm font-sans font-medium hover:bg-primary/90 transition-colors"
-                      >
-                        Download Image
-                      </a>
-                      <button
-                        onClick={async () => {
-                          if (viewState.view === 'social-results' && viewState.imageUrl) {
-                            await navigator.clipboard.writeText(viewState.imageUrl)
-                          }
-                        }}
-                        className="px-3 py-2 rounded-lg border border-border text-sm font-sans font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
-                      >
-                        Copy URL
-                      </button>
-                    </div>
-                  </>
-                )}
-                {/* Media generation error */}
-                {viewState.mediaError && (
-                  <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/20 p-4">
-                    <h3 className="text-sm font-semibold text-red-600 dark:text-red-400 font-sans mb-1">
-                      {viewState.config.contentType === 'video' ? 'Video Generation Failed' : 'Image Generation Failed'}
-                    </h3>
-                    <p className="text-xs text-red-500 dark:text-red-400/80 font-sans">
-                      {viewState.mediaError}
-                    </p>
-                    <p className="text-xs text-muted-foreground font-sans mt-2">
-                      Your captions are still available on the left. You can try regenerating.
-                    </p>
-                  </div>
-                )}
-                {/* No media fallback — captions are on the left */}
-                {!viewState.videoUrl && !viewState.videoTaskId && !viewState.imageUrl && !viewState.mediaError && !viewState.carouselRunId && (
-                  <div className="flex flex-col items-center justify-center text-center py-12">
-                    <Share2 className="w-8 h-8 text-primary/40 mb-3" />
-                    <h3 className="text-lg font-display font-semibold text-foreground mb-2">
-                      Captions Generated
-                    </h3>
-                    <p className="text-sm text-muted-foreground font-sans max-w-sm">
-                      Your captions are ready. Select a variation on the left and copy it to your clipboard.
-                    </p>
-                  </div>
-                )}
-            </div>
+            <SocialMediaResultsPanel
+              contentType={viewState.config.contentType}
+              videoTaskId={viewState.videoTaskId ?? null}
+              videoUrl={viewState.videoUrl ?? null}
+              imageUrl={viewState.imageUrl ?? null}
+              mediaError={viewState.mediaError ?? null}
+              carouselRunId={viewState.carouselRunId ?? null}
+              carouselCopy={viewState.carouselCopy}
+              carouselGeneratedImageUrls={viewState.carouselGeneratedImageUrls ?? null}
+            />
           </RightPanelLayout>,
           `step1-social-media-${viewState.carouselRunId || viewState.videoUrl || viewState.videoTaskId || viewState.imageUrl || 'none'}`
         )
@@ -732,93 +610,34 @@ export function Step1SelectArticle({
 
       {/* Top row: Browse Feed + Research & Create */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
-        {/* Browse Feed */}
-        <button
+        <SourceTile
+          icon={<Newspaper className="w-5 h-5 text-primary" />}
+          title="Browse Feed"
+          description="Browse A47's curated news feed"
+          isActive={activeTile === 'browse'}
+          isProcessing={isProcessing}
           onClick={handleBrowseClick}
-          disabled={isProcessing}
-          className={`rounded-xl border-2 p-5 text-left transition-all ${
-            isProcessing
-              ? 'opacity-50 cursor-not-allowed border-border bg-muted/30'
-              : activeTile === 'browse'
-              ? 'border-primary bg-primary/5'
-              : 'border-dashed border-border hover:border-primary hover:bg-primary/5 cursor-pointer'
-          }`}
-        >
-          <div className="flex items-start gap-3">
-            <div className={`w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 transition-colors ${
-              activeTile === 'browse' ? 'bg-primary/20' : 'bg-primary/10'
-            }`}>
-              <Newspaper className="w-5 h-5 text-primary" />
-            </div>
-            <div>
-              <h4 className="text-sm font-bold text-foreground font-display mb-0.5">
-                Browse Feed
-              </h4>
-              <p className="text-xs text-muted-foreground font-sans">
-                Browse A47&apos;s curated news feed
-              </p>
-            </div>
-          </div>
-        </button>
-
-        {/* Research & Create */}
-        <button
+        />
+        <SourceTile
+          icon={<Search className="w-5 h-5 text-primary" />}
+          title="Research & Create"
+          description="Type a topic or paste a URL"
+          isActive={activeTile === 'research'}
+          isProcessing={isProcessing}
           onClick={handleResearchClick}
-          disabled={isProcessing}
-          className={`rounded-xl border-2 p-5 text-left transition-all ${
-            isProcessing
-              ? 'opacity-50 cursor-not-allowed border-border bg-muted/30'
-              : activeTile === 'research'
-              ? 'border-primary bg-primary/5'
-              : 'border-dashed border-border hover:border-primary hover:bg-primary/5 cursor-pointer'
-          }`}
-        >
-          <div className="flex items-start gap-3">
-            <div className={`w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 transition-colors ${
-              activeTile === 'research' ? 'bg-primary/20' : 'bg-primary/10'
-            }`}>
-              <Search className="w-5 h-5 text-primary" />
-            </div>
-            <div>
-              <h4 className="text-sm font-bold text-foreground font-display mb-0.5">
-                Research &amp; Create
-              </h4>
-              <p className="text-xs text-muted-foreground font-sans">
-                Type a topic or paste a URL
-              </p>
-            </div>
-          </div>
-        </button>
+        />
       </div>
 
       {/* Second row: Social Post (full width) */}
-      <button
+      <SourceTile
+        icon={<Share2 className="w-5 h-5 text-primary" />}
+        title="Social Post"
+        description="Create platform-optimized posts using your brand voice & knowledge"
+        isActive={activeTile === 'social'}
+        isProcessing={isProcessing}
         onClick={handleSocialClick}
-        disabled={isProcessing}
-        className={`w-full rounded-xl border-2 p-5 text-left transition-all mb-6 ${
-          isProcessing
-            ? 'opacity-50 cursor-not-allowed border-border bg-muted/30'
-            : activeTile === 'social'
-            ? 'border-primary bg-primary/5'
-            : 'border-dashed border-border hover:border-primary hover:bg-primary/5 cursor-pointer'
-        }`}
-      >
-        <div className="flex items-start gap-3">
-          <div className={`w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 transition-colors ${
-            activeTile === 'social' ? 'bg-primary/20' : 'bg-primary/10'
-          }`}>
-            <Share2 className="w-5 h-5 text-primary" />
-          </div>
-          <div>
-            <h4 className="text-sm font-bold text-foreground font-display mb-0.5">
-              Social Post
-            </h4>
-            <p className="text-xs text-muted-foreground font-sans">
-              Create platform-optimized posts using your brand voice &amp; knowledge
-            </p>
-          </div>
-        </div>
-      </button>
+        fullWidth
+      />
 
       {/* ── Social post inline flow (self-contained, no wizard progression) ── */}
       {isSocialFlow && viewState.view === 'social-input' && (
