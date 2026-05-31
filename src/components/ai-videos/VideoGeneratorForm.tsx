@@ -17,8 +17,8 @@ import {
 } from './video-form/image-constants'
 import { FrameUploadSlot } from './video-form/FrameUploadSlot'
 import { ImageDropZone } from './video-form/ImageDropZone'
-import { RatioIcon } from './video-form/RatioIcon'
 import { ToggleSwitch } from './video-form/ToggleSwitch'
+import { RatioSelector, DurationSlider, ResolutionPills, QuantityPills } from './video-form/OptionControls'
 
 interface VideoGeneratorFormProps {
   onSubmit: (data: SubmitFormData) => Promise<void>
@@ -334,7 +334,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   }
 
   const durationSec = Number(options.duration ?? 5)
-  const frames = Math.round(durationSec * 24)
   const quantity = Math.min(Number(options.quantity ?? 1), 4)
   const resolution = String(options.resolution ?? '720p')
 
@@ -523,50 +522,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
         {/* Aspect ratio (icon-grid for Seedance, pill-group for Wan T2V) */}
         {hasRatio && (
-          <div>
-            <label className="text-xs text-muted-foreground mb-2 block">Aspect ratio</label>
-            <div className="flex flex-wrap gap-1.5">
-              {(modelOptions.ratio.choices ?? []).map((choice, i) => {
-                const ratioValue = String(options.ratio ?? modelOptions.ratio.default)
-                const labels = modelOptions.ratio.labels ?? null
-                return (
-                  <button key={choice} type="button" onClick={() => handleOptionChange('ratio', choice)}
-                    className={cn(
-                      'flex flex-col items-center gap-0.5 rounded-lg border px-2.5 py-2 text-[10px] font-medium transition-colors min-w-[40px]',
-                      ratioValue === choice
-                        ? 'border-primary bg-primary/10 text-primary'
-                        : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                    )}>
-                    {modelOptions.ratio.type === 'icon-grid' && (
-                      <RatioIcon ratio={choice} className="h-4 w-4" />
-                    )}
-                    <span>{labels ? labels[i] : choice}</span>
-                  </button>
-                )
-              })}
-            </div>
-          </div>
+          <RatioSelector
+            option={modelOptions.ratio}
+            value={String(options.ratio ?? modelOptions.ratio.default)}
+            onChange={(v) => handleOptionChange('ratio', v)}
+          />
         )}
 
         {/* Duration slider */}
         {hasDuration && (
-          <div>
-            <label className="text-xs text-muted-foreground mb-2 block">Duration</label>
-            <div className="flex items-center gap-3">
-              <input
-                type="range"
-                min={modelOptions.duration.min ?? 2}
-                max={modelOptions.duration.max ?? 10}
-                step={modelOptions.duration.step ?? 1}
-                value={durationSec}
-                onChange={e => handleOptionChange('duration', Number(e.target.value))}
-                className="flex-1 accent-primary h-4"
-              />
-              <span className="text-xs font-medium text-foreground tabular-nums whitespace-nowrap">
-                {durationSec}s <span className="text-muted-foreground/60">/ {frames}f</span>
-              </span>
-            </div>
-          </div>
+          <DurationSlider
+            option={modelOptions.duration}
+            value={durationSec}
+            onChange={(v) => handleOptionChange('duration', v)}
+          />
         )}
 
         {/* Output sound toggle */}
@@ -663,45 +632,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
         {/* Resolution pills */}
         {hasResolution && (
-          <div>
-            <label className="text-xs text-muted-foreground mb-2 block">Resolution</label>
-            <div className="flex gap-1.5">
-              {(modelOptions.resolution.choices ?? []).map(choice => (
-                <button key={choice} type="button" onClick={() => handleOptionChange('resolution', choice)}
-                  className={cn(
-                    'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
-                    resolution === choice
-                      ? 'border-primary bg-primary/10 text-primary'
-                      : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                  )}>
-                  {choice}
-                </button>
-              ))}
-            </div>
-          </div>
+          <ResolutionPills
+            option={modelOptions.resolution}
+            value={resolution}
+            onChange={(v) => handleOptionChange('resolution', v)}
+          />
         )}
 
         {/* Quantity */}
         {hasQuantity && (
-          <div>
-            <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>
-            <div className="flex gap-1.5">
-              {Array.from(
-                { length: (modelOptions.quantity.max ?? 4) - (modelOptions.quantity.min ?? 1) + 1 },
-                (_, i) => i + (modelOptions.quantity.min ?? 1)
-              ).map(n => (
-                <button key={n} type="button" onClick={() => handleOptionChange('quantity', n)}
-                  className={cn(
-                    'rounded-md border px-3 py-1.5 text-xs font-medium transition-colors',
-                    quantity === n
-                      ? 'border-primary bg-primary/10 text-primary'
-                      : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                  )}>
-                  {n}
-                </button>
-              ))}
-            </div>
-          </div>
+          <QuantityPills
+            option={modelOptions.quantity}
+            value={quantity}
+            onChange={(v) => handleOptionChange('quantity', v)}
+          />
         )}
 
         {/* Negative prompt — not supported for Seedance 2.0 (undocumented) */}
