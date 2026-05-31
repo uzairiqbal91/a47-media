@@ -2,15 +2,23 @@
 
 import { useState, useEffect, useRef, forwardRef, useImperativeHandle } from 'react'
 import { toast } from 'sonner'
-import { Sparkles, Zap, ImagePlus, X as XIcon, Volume2, Music, ChevronDown, Upload, Loader2 } from 'lucide-react'
+import { Sparkles, Zap, X as XIcon, Volume2, Music, ChevronDown, Upload, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Switch } from '@/components/ui/switch'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, isSeedance2, type ModelId } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import type { SubmitFormData } from './AiVideoStudio'
+import {
+  MAX_FILE_SIZE_MB_BYTEPLUS,
+  MAX_FILE_SIZE_MB_DASHSCOPE,
+  validateImageDimensions,
+} from './video-form/image-constants'
+import { FrameUploadSlot } from './video-form/FrameUploadSlot'
+import { ImageDropZone } from './video-form/ImageDropZone'
+import { ToggleSwitch } from './video-form/ToggleSwitch'
+import { RatioSelector, DurationSlider, ResolutionPills, QuantityPills } from './video-form/OptionControls'
 
 interface VideoGeneratorFormProps {
   onSubmit: (data: SubmitFormData) => Promise<void>
@@ -21,272 +29,6 @@ interface VideoGeneratorFormProps {
 
 export interface VideoGeneratorFormHandle {
   focusPrompt: () => void
-}
-
-// ── Image constraints ──
-
-const MIN_IMAGE_PX = 300
-const MAX_IMAGE_PX = 6000
-const MAX_FILE_SIZE_MB_BYTEPLUS = 4
-const MAX_FILE_SIZE_MB_DASHSCOPE = 10
-const ACCEPTED_IMAGE_TYPES = 'image/jpeg,image/png,image/webp'
-
-function validateImageDimensions(file: File): Promise<{ valid: boolean; error?: string }> {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(file)
-    const img = new Image()
-    img.onload = () => {
-      URL.revokeObjectURL(url)
-      const { naturalWidth: w, naturalHeight: h } = img
-      if (w < MIN_IMAGE_PX || h < MIN_IMAGE_PX) {
-        resolve({ valid: false, error: `Image too small (${w}×${h}). Minimum ${MIN_IMAGE_PX}×${MIN_IMAGE_PX} pixels required.` })
-      } else if (w > MAX_IMAGE_PX || h > MAX_IMAGE_PX) {
-        resolve({ valid: false, error: `Image too large (${w}×${h}). Maximum ${MAX_IMAGE_PX}×${MAX_IMAGE_PX} pixels allowed.` })
-      } else {
-        resolve({ valid: true })
-      }
-    }
-    img.onerror = () => {
-      URL.revokeObjectURL(url)
-      resolve({ valid: false, error: 'Could not read image. Please use a JPEG or PNG file.' })
-    }
-    img.src = url
-  })
-}
-
-// ── Frame Upload Slot ────────────────────────────────────────
-
-interface FrameUploadSlotProps {
-  label: string
-  url: string | null
-  isUploading: boolean
-  onUpload: (file: File) => Promise<void>
-  onClear: () => void
-}
-
-function FrameUploadSlot({ label, url, isUploading, onUpload, onClear }: FrameUploadSlotProps) {
-  const inputRef = useRef<HTMLInputElement>(null)
-
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    if (!file) return
-    await onUpload(file)
-    e.target.value = ''
-  }
-
-  return (
-    <div
-      className={cn(
-        'relative w-16 h-16 rounded-lg border-2 border-dashed transition-all duration-300',
-        url ? 'border-border cursor-default' : 'border-border/50 hover:border-primary/50 cursor-pointer',
-        isUploading ? 'opacity-60 pointer-events-none' : ''
-      )}
-      onClick={() => !url && inputRef.current?.click()}
-    >
-      <input
-        ref={inputRef}
-        type="file"
-        accept="image/jpeg,image/png,image/webp"
-        className="hidden"
-        onChange={handleFileChange}
-      />
-      {isUploading ? (
-        <Spinner className="absolute inset-0 m-auto h-4 w-4" />
-      ) : url ? (
-        <>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={url} alt={label} className="w-full h-full object-cover rounded-lg" />
-          <button
-            type="button"
-            onClick={(e) => { e.stopPropagation(); onClear() }}
-            className="absolute -top-1.5 -right-1.5 h-4 w-4 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-destructive"
-            aria-label={`Remove ${label}`}
-          >
-            <XIcon className="h-2.5 w-2.5" />
-          </button>
-        </>
-      ) : (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1">
-          <ImagePlus className="h-4 w-4 text-muted-foreground/50" />
-          <span className="text-xs text-muted-foreground/50 leading-tight text-center">{label}</span>
-        </div>
-      )}
-    </div>
-  )
-}
-
-// ── Image Drop Zone (drag-and-drop + click, single or multi) ──
-
-interface ImageDropZoneProps {
-  urls: string[]
-  maxFiles: number
-  isUploading: boolean
-  onUpload: (files: File[]) => Promise<void>
-  onClear: (index: number) => void
-  maxSizeMB: number
-  helpText?: string
-}
-
-function ImageDropZone({ urls, maxFiles, isUploading, onUpload, onClear, maxSizeMB, helpText }: ImageDropZoneProps) {
-  const inputRef = useRef<HTMLInputElement>(null)
-  const [isDragging, setIsDragging] = useState(false)
-
-  const canAddMore = urls.length < maxFiles
-
-  function handleDragOver(e: React.DragEvent) {
-    e.preventDefault()
-    e.stopPropagation()
-    if (canAddMore) setIsDragging(true)
-  }
-  function handleDragLeave(e: React.DragEvent) {
-    e.preventDefault()
-    e.stopPropagation()
-    setIsDragging(false)
-  }
-  async function handleDrop(e: React.DragEvent) {
-    e.preventDefault()
-    e.stopPropagation()
-    setIsDragging(false)
-    if (!canAddMore) return
-    const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/'))
-    if (files.length > 0) await onUpload(files.slice(0, maxFiles - urls.length))
-  }
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(e.target.files ?? [])
-    if (files.length > 0) await onUpload(files.slice(0, maxFiles - urls.length))
-    e.target.value = ''
-  }
-
-  return (
-    <div>
-      {/* Existing thumbnails */}
-      {urls.length > 0 && (
-        <div className="flex flex-wrap gap-2 mb-2">
-          {urls.map((url, i) => (
-            <div key={i} className="relative w-16 h-16 rounded-lg border border-border overflow-hidden">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={url} alt={`Image ${i + 1}`} className="w-full h-full object-cover" />
-              <button
-                type="button"
-                onClick={() => onClear(i)}
-                className="absolute -top-1 -right-1 h-4 w-4 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-destructive"
-                aria-label={`Remove image ${i + 1}`}
-              >
-                <svg className="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Drop zone */}
-      {canAddMore && (
-        <div
-          className={cn(
-            'relative rounded-lg border-2 border-dashed transition-colors py-4 px-3 text-center cursor-pointer',
-            isDragging ? 'border-primary bg-primary/5' : 'border-border/50 hover:border-primary/50',
-            isUploading && 'opacity-60 pointer-events-none'
-          )}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onDrop={handleDrop}
-          onClick={() => inputRef.current?.click()}
-        >
-          <input
-            ref={inputRef}
-            type="file"
-            accept={ACCEPTED_IMAGE_TYPES}
-            className="hidden"
-            multiple={maxFiles > 1}
-            onChange={handleFileChange}
-          />
-          {isUploading ? (
-            <div className="flex items-center justify-center gap-2">
-              <Spinner className="h-4 w-4" />
-              <span className="text-xs text-muted-foreground">Uploading...</span>
-            </div>
-          ) : (
-            <div className="flex flex-col items-center gap-1">
-              <svg className="h-5 w-5 text-muted-foreground/50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
-                  d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-              </svg>
-              <span className="text-xs text-muted-foreground">
-                {isDragging ? 'Drop here' : maxFiles > 1 ? 'Click or drag images here' : 'Click or drag image here'}
-              </span>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Limits + help */}
-      <p className="text-[10px] text-muted-foreground/60 mt-1.5 leading-snug">
-        {helpText}
-        {' '}Max {maxSizeMB} MB per image, {MIN_IMAGE_PX}–{MAX_IMAGE_PX}px. JPEG, PNG, or WebP.
-        {maxFiles > 1 && ` (${urls.length}/${maxFiles})`}
-      </p>
-    </div>
-  )
-}
-
-// ── Ratio Icon ───────────────────────────────────────────────
-
-function RatioIcon({ ratio, className }: { ratio: string; className?: string }) {
-  const dims: Record<string, { w: number; h: number }> = {
-    '16:9':     { w: 16, h: 9  },
-    '4:3':      { w: 4,  h: 3  },
-    '1:1':      { w: 1,  h: 1  },
-    '3:4':      { w: 3,  h: 4  },
-    '9:16':     { w: 9,  h: 16 },
-    '21:9':     { w: 21, h: 9  },
-    'adaptive': { w: 10, h: 10 },
-  }
-  const d = dims[ratio] ?? { w: 1, h: 1 }
-  const maxDim = 16
-  const scale = maxDim / Math.max(d.w, d.h)
-  const w = Math.round(d.w * scale)
-  const h = Math.round(d.h * scale)
-  const x = Math.round((maxDim - w) / 2)
-  const y = Math.round((maxDim - h) / 2)
-
-  if (ratio === 'adaptive') {
-    return (
-      <svg className={className} viewBox="0 0 16 16" fill="none">
-        <path d="M8 2l1 3 3 1-3 1-1 3-1-3-3-1 3-1 1-3z" stroke="currentColor" strokeWidth={1.2} strokeLinejoin="round" />
-      </svg>
-    )
-  }
-
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none">
-      <rect x={x} y={y} width={w} height={h} rx={1} stroke="currentColor" strokeWidth={1.5} />
-    </svg>
-  )
-}
-
-// ── Toggle Switch ────────────────────────────────────────────
-
-function ToggleSwitch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
-  return (
-    <button
-      type="button"
-      onClick={() => onChange(!checked)}
-      className={cn(
-        'relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40',
-        checked ? 'bg-primary' : 'bg-muted'
-      )}
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-    >
-      <span className={cn(
-        'inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform',
-        checked ? 'translate-x-[18px]' : 'translate-x-[3px]'
-      )} />
-    </button>
-  )
 }
 
 // ── Main Component ───────────────────────────────────────────
@@ -592,7 +334,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   }
 
   const durationSec = Number(options.duration ?? 5)
-  const frames = Math.round(durationSec * 24)
   const quantity = Math.min(Number(options.quantity ?? 1), 4)
   const resolution = String(options.resolution ?? '720p')
 
@@ -781,50 +522,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
         {/* Aspect ratio (icon-grid for Seedance, pill-group for Wan T2V) */}
         {hasRatio && (
-          <div>
-            <label className="text-xs text-muted-foreground mb-2 block">Aspect ratio</label>
-            <div className="flex flex-wrap gap-1.5">
-              {(modelOptions.ratio.choices ?? []).map((choice, i) => {
-                const ratioValue = String(options.ratio ?? modelOptions.ratio.default)
-                const labels = modelOptions.ratio.labels ?? null
-                return (
-                  <button key={choice} type="button" onClick={() => handleOptionChange('ratio', choice)}
-                    className={cn(
-                      'flex flex-col items-center gap-0.5 rounded-lg border px-2.5 py-2 text-[10px] font-medium transition-colors min-w-[40px]',
-                      ratioValue === choice
-                        ? 'border-primary bg-primary/10 text-primary'
-                        : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                    )}>
-                    {modelOptions.ratio.type === 'icon-grid' && (
-                      <RatioIcon ratio={choice} className="h-4 w-4" />
-                    )}
-                    <span>{labels ? labels[i] : choice}</span>
-                  </button>
-                )
-              })}
-            </div>
-          </div>
+          <RatioSelector
+            option={modelOptions.ratio}
+            value={String(options.ratio ?? modelOptions.ratio.default)}
+            onChange={(v) => handleOptionChange('ratio', v)}
+          />
         )}
 
         {/* Duration slider */}
         {hasDuration && (
-          <div>
-            <label className="text-xs text-muted-foreground mb-2 block">Duration</label>
-            <div className="flex items-center gap-3">
-              <input
-                type="range"
-                min={modelOptions.duration.min ?? 2}
-                max={modelOptions.duration.max ?? 10}
-                step={modelOptions.duration.step ?? 1}
-                value={durationSec}
-                onChange={e => handleOptionChange('duration', Number(e.target.value))}
-                className="flex-1 accent-primary h-4"
-              />
-              <span className="text-xs font-medium text-foreground tabular-nums whitespace-nowrap">
-                {durationSec}s <span className="text-muted-foreground/60">/ {frames}f</span>
-              </span>
-            </div>
-          </div>
+          <DurationSlider
+            option={modelOptions.duration}
+            value={durationSec}
+            onChange={(v) => handleOptionChange('duration', v)}
+          />
         )}
 
         {/* Output sound toggle */}
@@ -921,45 +632,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
         {/* Resolution pills */}
         {hasResolution && (
-          <div>
-            <label className="text-xs text-muted-foreground mb-2 block">Resolution</label>
-            <div className="flex gap-1.5">
-              {(modelOptions.resolution.choices ?? []).map(choice => (
-                <button key={choice} type="button" onClick={() => handleOptionChange('resolution', choice)}
-                  className={cn(
-                    'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
-                    resolution === choice
-                      ? 'border-primary bg-primary/10 text-primary'
-                      : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                  )}>
-                  {choice}
-                </button>
-              ))}
-            </div>
-          </div>
+          <ResolutionPills
+            option={modelOptions.resolution}
+            value={resolution}
+            onChange={(v) => handleOptionChange('resolution', v)}
+          />
         )}
 
         {/* Quantity */}
         {hasQuantity && (
-          <div>
-            <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>
-            <div className="flex gap-1.5">
-              {Array.from(
-                { length: (modelOptions.quantity.max ?? 4) - (modelOptions.quantity.min ?? 1) + 1 },
-                (_, i) => i + (modelOptions.quantity.min ?? 1)
-              ).map(n => (
-                <button key={n} type="button" onClick={() => handleOptionChange('quantity', n)}
-                  className={cn(
-                    'rounded-md border px-3 py-1.5 text-xs font-medium transition-colors',
-                    quantity === n
-                      ? 'border-primary bg-primary/10 text-primary'
-                      : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                  )}>
-                  {n}
-                </button>
-              ))}
-            </div>
-          </div>
+          <QuantityPills
+            option={modelOptions.quantity}
+            value={quantity}
+            onChange={(v) => handleOptionChange('quantity', v)}
+          />
         )}
 
         {/* Negative prompt — not supported for Seedance 2.0 (undocumented) */}
