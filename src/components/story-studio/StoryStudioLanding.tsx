@@ -1,0 +1,238 @@
+'use client'
+
+import { useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
+import { Badge } from '@/components/ui/badge'
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter,
+} from '@/components/ui/dialog'
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Spinner } from '@/components/ui/spinner'
+import { Clapperboard, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
+import {
+  GENRE_LABELS, IDEA_MAX_CHARS, IDEA_MIN_CHARS, STORY_GENRES,
+  type StoryGenre, type WizardStep,
+} from '@/types/story-studio'
+
+interface ProjectListItem {
+  id: string
+  name: string
+  genre: StoryGenre
+  created_at: string
+  updated_at: string
+  story_episodes: Array<{ id: string; episode_number: number; current_step: WizardStep }>
+}
+
+const STEP_LABELS: Record<WizardStep, string> = {
+  idea: 'Idea',
+  beats: 'Beat sheet',
+  script: 'Script',
+  references: 'Characters & world',
+  storyboard: 'Storyboard',
+  shots: 'Rendering shots',
+  done: 'Complete',
+}
+
+export function StoryStudioLanding({ initialProjects }: { initialProjects: ProjectListItem[] }) {
+  const router = useRouter()
+  const [projects, setProjects] = useState(initialProjects)
+  const [createOpen, setCreateOpen] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
+  const [name, setName] = useState('')
+  const [genre, setGenre] = useState<StoryGenre | ''>('')
+  const [ideaText, setIdeaText] = useState('')
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+
+  const canCreate = name.trim().length > 0 && genre !== '' && ideaText.trim().length >= IDEA_MIN_CHARS
+
+  async function handleCreate() {
+    if (!canCreate || creating) return
+    setCreating(true)
+    setCreateError(null)
+    try {
+      const res = await fetch('/api/story-studio/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim(), genre, ideaText: ideaText.trim() }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setCreateError(json.error ?? 'Failed to create project')
+        return
+      }
+      router.push(`/dashboard/story-studio/${json.project.id}`)
+    } catch {
+      setCreateError('Network error — please try again')
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  async function handleRename(id: string) {
+    const newName = renameValue.trim()
+    setRenamingId(null)
+    if (!newName) return
+    const prev = projects
+    setProjects(p => p.map(x => (x.id === id ? { ...x, name: newName } : x)))
+    const res = await fetch(`/api/story-studio/projects/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: newName }),
+    })
+    if (!res.ok) setProjects(prev)
+  }
+
+  async function handleDelete(id: string) {
+    if (!window.confirm('Delete this project? Generated clips remain in your AI Videos history, but the project, script, and storyboard are removed permanently.')) return
+    const prev = projects
+    setProjects(p => p.filter(x => x.id !== id))
+    const res = await fetch(`/api/story-studio/projects/${id}`, { method: 'DELETE' })
+    if (!res.ok) setProjects(prev)
+  }
+
+  return (
+    <div className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6">
+      <div className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="font-serif text-3xl text-foreground">Story Studio</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Turn an idea, brief, or chapter into a multi-shot vertical video — script, characters, storyboard, and clips.
+          </p>
+        </div>
+        <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+          <DialogTrigger asChild>
+            <Button>
+              <Clapperboard className="mr-2 h-4 w-4" />
+              New story
+            </Button>
+          </DialogTrigger>
+          <DialogContent className="sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>New story project</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="story-name">Project name</Label>
+                <Input
+                  id="story-name"
+                  value={name}
+                  maxLength={100}
+                  placeholder="e.g. Latte Fortunes — Ep. 1"
+                  onChange={e => setName(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Genre</Label>
+                <Select value={genre} onValueChange={v => setGenre(v as StoryGenre)}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Choose how the story should be written" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {STORY_GENRES.map(g => (
+                      <SelectItem key={g} value={g}>{GENRE_LABELS[g]}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="story-idea">Story idea, script, or chapter</Label>
+                <Textarea
+                  id="story-idea"
+                  value={ideaText}
+                  rows={6}
+                  maxLength={IDEA_MAX_CHARS}
+                  placeholder="One line is enough — or paste a full script or novel chapter (up to 50,000 characters)."
+                  onChange={e => setIdeaText(e.target.value)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {ideaText.trim().length < IDEA_MIN_CHARS
+                    ? `At least ${IDEA_MIN_CHARS} characters`
+                    : `${ideaText.length.toLocaleString()} / ${IDEA_MAX_CHARS.toLocaleString()}`}
+                </p>
+              </div>
+              {createError && <p className="text-sm text-destructive">{createError}</p>}
+            </div>
+            <DialogFooter>
+              <Button onClick={handleCreate} disabled={!canCreate || creating}>
+                {creating ? <Spinner className="mr-2 h-4 w-4" /> : null}
+                Create & start
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      </div>
+
+      {projects.length === 0 ? (
+        <div className="mt-16 flex flex-col items-center text-center">
+          <Clapperboard className="h-10 w-10 text-muted-foreground" />
+          <p className="mt-4 font-serif text-xl text-foreground">No stories yet</p>
+          <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+            Start with a one-line idea or paste a full chapter — the studio walks you from beats to rendered clips.
+          </p>
+        </div>
+      ) : (
+        <ul className="mt-6 divide-y divide-border">
+          {projects.map(project => {
+            const episode = project.story_episodes[0]
+            const step = episode?.current_step ?? 'idea'
+            return (
+              <li key={project.id} className="group flex items-center gap-4 py-4">
+                <button
+                  type="button"
+                  className="flex min-w-0 flex-1 flex-col items-start text-left"
+                  onClick={() => router.push(`/dashboard/story-studio/${project.id}`)}
+                >
+                  {renamingId === project.id ? (
+                    <Input
+                      autoFocus
+                      value={renameValue}
+                      maxLength={100}
+                      className="h-8 max-w-xs"
+                      onChange={e => setRenameValue(e.target.value)}
+                      onBlur={() => handleRename(project.id)}
+                      onKeyDown={e => { if (e.key === 'Enter') handleRename(project.id) }}
+                      onClick={e => e.stopPropagation()}
+                    />
+                  ) : (
+                    <span className="truncate text-base font-medium text-foreground group-hover:underline">
+                      {project.name}
+                    </span>
+                  )}
+                  <span className="mt-0.5 text-xs text-muted-foreground">
+                    Updated {new Date(project.updated_at).toLocaleDateString()}
+                  </span>
+                </button>
+                <Badge variant="secondary">{GENRE_LABELS[project.genre]}</Badge>
+                <Badge variant={step === 'done' ? 'default' : 'outline'}>{STEP_LABELS[step]}</Badge>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="icon" aria-label="Project actions">
+                      <MoreHorizontal className="h-4 w-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onClick={() => { setRenamingId(project.id); setRenameValue(project.name) }}>
+                      <Pencil className="mr-2 h-4 w-4" /> Rename
+                    </DropdownMenuItem>
+                    <DropdownMenuItem className="text-destructive" onClick={() => handleDelete(project.id)}>
+                      <Trash2 className="mr-2 h-4 w-4" /> Delete
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}

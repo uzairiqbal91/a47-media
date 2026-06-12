@@ -1,0 +1,153 @@
+import { z } from 'zod'
+
+// ============================================================
+// Story Studio — shared types + zod schemas
+// Plan: docs/plans/2026-06-12-feat-story-studio-m1-core-wizard-plan.md
+// DB: supabase/migrations/20260612_create_story_studio_tables.sql
+// ============================================================
+
+export const STORY_GENRES = ['brand_story', 'ugc_ad', 'fictional_drama'] as const
+export type StoryGenre = (typeof STORY_GENRES)[number]
+
+export const GENRE_LABELS: Record<StoryGenre, string> = {
+  brand_story: 'Brand Story',
+  ugc_ad: 'UGC Ad',
+  fictional_drama: 'Fictional Drama',
+}
+
+export const WIZARD_STEPS = ['idea', 'beats', 'script', 'references', 'storyboard', 'shots', 'done'] as const
+export type WizardStep = (typeof WIZARD_STEPS)[number]
+
+export const VIN_ROLES = ['open_loop', 'credibility', 'escalation', 'payoff'] as const
+export type VinRole = (typeof VIN_ROLES)[number]
+
+// Caps (B2): per-shot 4–12s, ≤4 shots/scene, ≤20 shots/episode, ≤180s total
+export const SHOT_DURATION_MIN = 4
+export const SHOT_DURATION_MAX = 12
+export const MAX_SHOTS_PER_SCENE = 4
+export const MAX_SHOTS_PER_EPISODE = 20
+export const MAX_EPISODE_SECONDS = 180
+
+export const IDEA_MIN_CHARS = 10
+export const IDEA_MAX_CHARS = 50000
+
+// Live DB CHECK constraints (verified 2026-06-12):
+// ai_image_generations.prompt ≤ 1000, ai_video_generations.prompt ≤ 5000
+export const IMAGE_PROMPT_MAX_CHARS = 1000
+export const VIDEO_PROMPT_MAX_CHARS = 5000
+
+/** Discriminator written to ai_image_generations.source / ai_video_generations.source */
+export const STORY_STUDIO_SOURCE = 'story-studio'
+
+// ============================================================
+// Request schemas
+// ============================================================
+
+export const createProjectSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  genre: z.enum(STORY_GENRES),
+  ideaText: z.string().trim().min(IDEA_MIN_CHARS).max(IDEA_MAX_CHARS),
+})
+export type CreateProjectInput = z.infer<typeof createProjectSchema>
+
+export const renameProjectSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+})
+
+// ============================================================
+// Row shapes (subset of DB columns the client consumes)
+// ============================================================
+
+export interface StoryProject {
+  id: string
+  publisher_id: string
+  name: string
+  genre: StoryGenre
+  idea_text: string
+  created_at: string
+  updated_at: string
+}
+
+export interface StoryEpisode {
+  id: string
+  project_id: string
+  episode_number: number
+  current_step: WizardStep
+  beat_sheet: BeatSheet | null
+  created_at: string
+  updated_at: string
+}
+
+export interface StoryScene {
+  id: string
+  episode_id: string
+  scene_number: number
+  description: string | null
+  script_text: string | null
+  stale: boolean
+}
+
+export type KeyframeStatus = 'none' | 'generating' | 'ready' | 'approved' | 'failed'
+export type ShotVideoStatus = 'none' | 'queued' | 'rendering' | 'completed' | 'failed'
+
+export interface StoryShot {
+  id: string
+  scene_id: string
+  episode_id: string
+  shot_number: number
+  vin_role: VinRole | null
+  duration_sec: number
+  image_prompt: string | null
+  video_prompt: string | null
+  keyframe_url: string | null
+  keyframe_status: KeyframeStatus
+  video_generation_id: string | null
+  video_status: ShotVideoStatus
+  video_url: string | null
+  stale: boolean
+  error_message: string | null
+  updated_at: string
+}
+
+export interface StoryReferenceAsset {
+  id: string
+  project_id: string
+  kind: 'character' | 'environment' | 'style'
+  name: string
+  description: string
+  image_url: string | null
+  status: 'pending' | 'generating' | 'ready' | 'failed'
+}
+
+// ============================================================
+// Beat sheet (story_episodes.beat_sheet jsonb)
+// ============================================================
+
+export const beatSchema = z.object({
+  beatNumber: z.number().int().positive(),
+  title: z.string().min(1).max(200),
+  summary: z.string().min(1).max(2000),
+  vinRole: z.enum(VIN_ROLES),
+  emotionalIntensity: z.number().int().min(1).max(10),
+  durationSec: z.number().int().min(SHOT_DURATION_MIN).max(60),
+})
+export type Beat = z.infer<typeof beatSchema>
+
+export const beatSheetSchema = z.object({
+  beats: z.array(beatSchema).min(1).max(12),
+})
+export type BeatSheet = z.infer<typeof beatSheetSchema>
+
+// ============================================================
+// Status reconciliation: ai_video_generations.status is authoritative
+// post-submission; story_shots.video_status is a reconciled cache.
+// ============================================================
+
+export const GENERATION_TO_SHOT_STATUS: Record<string, ShotVideoStatus> = {
+  pending: 'rendering', // submitted into the global queue; renders without further user action
+  processing: 'rendering',
+  downloading: 'rendering',
+  completed: 'completed',
+  failed: 'failed',
+  cancelled: 'failed',
+}

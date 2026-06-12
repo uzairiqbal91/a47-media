@@ -118,8 +118,10 @@ CREATE TABLE story_shots (
 
 CREATE TABLE story_shot_references (
   shot_id             UUID NOT NULL REFERENCES story_shots(id) ON DELETE CASCADE,
-  -- RESTRICT: UI must detach/stale shots before an asset can be deleted
-  reference_asset_id  UUID NOT NULL REFERENCES story_reference_assets(id) ON DELETE RESTRICT,
+  -- NO ACTION (not RESTRICT): blocks deleting a still-referenced asset
+  -- directly, but is checked at statement end so a whole-project cascade
+  -- (which removes shots → shot_references in the same statement) succeeds.
+  reference_asset_id  UUID NOT NULL REFERENCES story_reference_assets(id) ON DELETE NO ACTION,
   -- r2v media budget: keyframe (first_frame) + up to 4 refs = 5 items max
   position            INT NOT NULL CHECK (position BETWEEN 1 AND 4),
   PRIMARY KEY (shot_id, reference_asset_id),
