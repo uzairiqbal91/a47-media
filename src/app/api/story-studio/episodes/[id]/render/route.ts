@@ -1,0 +1,68 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
+
+export const maxDuration = 30
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * "Render all": pre-checks the full batch cost against the balance (B3),
+ * then atomically marks every approved, non-stale, idle shot as `queued`.
+ * The client loop + per-shot render endpoint do the actual submission.
+ */
+export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const { data: episode } = await supabase
+    .from('story_episodes')
+    .select('id')
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+    .single()
+  if (!episode) return NextResponse.json({ error: 'Episode not found' }, { status: 404 })
+
+  const { data: eligible } = await supabase
+    .from('story_shots')
+    .select('id, duration_sec')
+    .eq('episode_id', id)
+    .eq('keyframe_status', 'approved')
+    .eq('stale', false)
+    .in('video_status', ['none', 'failed'])
+  if (!eligible?.length) {
+    return NextResponse.json({ error: 'No approved shots are ready to render' }, { status: 409 })
+  }
+
+  const totalCost = eligible.reduce((s, x) => s + calculateVideoCreditCost('seedance-2-0', x.duration_sec, '720p'), 0)
+  const { data: credits } = await supabase
+    .from('credits')
+    .select('balance')
+    .eq('publisher_id', user.id)
+    .single()
+  if ((credits?.balance ?? 0) < totalCost) {
+    return NextResponse.json(
+      { error: `Insufficient credits: this batch needs ${totalCost}, you have ${credits?.balance ?? 0}`, required: totalCost },
+      { status: 402 }
+    )
+  }
+
+  // atomic queue marking — the WHERE clause is the double-submit guard (S10):
+  // shots already queued/rendering are untouched by definition of the filter
+  const serviceClient = await createServiceClient()
+  const { data: queued } = await serviceClient
+    .from('story_shots')
+    .update({ video_status: 'queued', error_message: null })
+    .eq('episode_id', id)
+    .eq('publisher_id', user.id)
+    .eq('keyframe_status', 'approved')
+    .eq('stale', false)
+    .in('video_status', ['none', 'failed'])
+    .select('id')
+
+  return NextResponse.json({ queued: queued?.length ?? 0, totalCost }, { status: 202 })
+}

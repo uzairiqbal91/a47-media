@@ -7,6 +7,7 @@ import { Step2Beats } from './Step2Beats'
 import { Step3Script } from './Step3Script'
 import { Step4References } from './Step4References'
 import { Step5Storyboard } from './Step5Storyboard'
+import { Step6Shots } from './Step6Shots'
 import {
   GENRE_LABELS,
   type Beat, type BeatSheet, type StoryGenre, type StoryReferenceAsset,
@@ -458,6 +459,111 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     }
   }
 
+  // ---------- rendering (Step 6): poll loop + client-driven submission ----------
+
+  const [startingBatch, setStartingBatch] = useState(false)
+  const [renderError, setRenderError] = useState<string | null>(null)
+  const pollAbortRef = useRef<AbortController | null>(null)
+  const shotsRef = useRef(shots)
+  shotsRef.current = shots
+
+  const STATUS_RANK: Record<string, number> = { none: 0, queued: 1, rendering: 2, completed: 3, failed: 3 }
+  const hasActiveRenders = shots.some(s => s.video_status === 'queued' || s.video_status === 'rendering')
+
+  useEffect(() => {
+    if (!hasActiveRenders) return
+    if (pollAbortRef.current) return // single loop per wizard (Strict-Mode double-mount guard)
+    const controller = new AbortController()
+    pollAbortRef.current = controller
+    let latestApplied = 0
+    let requestSeq = 0
+
+    const sleep = (ms: number) => new Promise<void>(resolve => {
+      const t = setTimeout(resolve, ms)
+      controller.signal.addEventListener('abort', () => { clearTimeout(t); resolve() }, { once: true })
+    })
+
+    void (async () => {
+      while (!controller.signal.aborted) {
+        const current = shotsRef.current
+        const queuedShots = current.filter(s => s.video_status === 'queued')
+        const renderingCount = current.filter(s => s.video_status === 'rendering').length
+        if (queuedShots.length === 0 && renderingCount === 0) break
+
+        if (document.visibilityState === 'visible') {
+          // submit the next queued shot when a slot looks free (server re-checks)
+          if (queuedShots.length > 0 && renderingCount < 2) {
+            const next = queuedShots[0]
+            try {
+              const res = await fetch(`/api/story-studio/shots/${next.id}/render`, { method: 'POST' })
+              if (res.status === 402) {
+                const json = await res.json()
+                setRenderError(json.error)
+                setShots(prev => prev.map(s => (s.id === next.id ? { ...s, video_status: 'queued' } : s)))
+              }
+              // 202/409/429 all resolve via the status poll below
+            } catch { /* next tick retries */ }
+          }
+
+          const mySeq = ++requestSeq
+          try {
+            const res = await fetch(`/api/story-studio/episodes/${episode.id}/status`, { signal: controller.signal })
+            if (res.ok && mySeq > latestApplied) {
+              latestApplied = mySeq
+              const json = await res.json()
+              const byId = new Map((json.shots as ShotWithMeta[]).map(s => [s.id, s]))
+              // monotonic merge: a shot never moves backwards from a poll
+              setShots(prev => prev.map(s => {
+                const fresh = byId.get(s.id)
+                if (!fresh) return s
+                if ((STATUS_RANK[fresh.video_status] ?? 0) < (STATUS_RANK[s.video_status] ?? 0)) return s
+                return { ...s, ...fresh, uiError: s.uiError }
+              }))
+            }
+          } catch { /* aborted or transient */ }
+        }
+
+        const stillQueued = shotsRef.current.some(s => s.video_status === 'queued')
+        await sleep(stillQueued ? 15_000 : 30_000)
+      }
+      if (pollAbortRef.current === controller) pollAbortRef.current = null
+    })()
+
+    return () => {
+      controller.abort()
+      if (pollAbortRef.current === controller) pollAbortRef.current = null
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasActiveRenders, episode.id])
+
+  async function renderAll() {
+    setStartingBatch(true)
+    setRenderError(null)
+    try {
+      const res = await fetch(`/api/story-studio/episodes/${episode.id}/render`, { method: 'POST' })
+      const json = await res.json()
+      if (!res.ok) {
+        setRenderError(json.error ?? 'Failed to start rendering')
+        return
+      }
+      // reflect queued state immediately; the poll loop takes over
+      setShots(prev => prev.map(s =>
+        s.keyframe_status === 'approved' && !s.stale && ['none', 'failed'].includes(s.video_status)
+          ? { ...s, video_status: 'queued', uiError: undefined }
+          : s
+      ))
+    } catch {
+      setRenderError('Network error — please retry')
+    } finally {
+      setStartingBatch(false)
+    }
+  }
+
+  async function renderSingleShot(shotId: string) {
+    setRenderError(null)
+    setShots(prev => prev.map(s => (s.id === shotId ? { ...s, video_status: 'queued', uiError: undefined } : s)))
+  }
+
   // ---------- summaries ----------
 
   const selectionSummaries = useMemo(() => {
@@ -474,6 +580,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     }
     if (shots.length > 0) {
       summaries.storyboard = `${shots.filter(s => s.keyframe_status === 'approved').length}/${shots.length} keyframes approved`
+      const done = shots.filter(s => s.video_status === 'completed').length
+      if (done > 0) summaries.shots = `${done} clip${done === 1 ? '' : 's'} rendered`
     }
     return summaries
   }, [project, beatSheet, scenes.length, references, shots])
@@ -527,6 +635,17 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             onGenerate={generateReference}
             onApprove={approveReferences}
             approving={approving}
+          />
+        )
+      case 'shots':
+        return (
+          <Step6Shots
+            shots={shots}
+            scenes={scenes}
+            starting={startingBatch}
+            error={renderError}
+            onRenderAll={renderAll}
+            onRenderShot={renderSingleShot}
           />
         )
       case 'storyboard':

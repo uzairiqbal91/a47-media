@@ -1,0 +1,140 @@
+'use client'
+
+import { useRef } from 'react'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Spinner } from '@/components/ui/spinner'
+import { Clapperboard, Download, RefreshCw } from 'lucide-react'
+import type { StoryScene } from '@/types/story-studio'
+import type { ShotWithMeta } from './StoryWizard'
+
+interface Step6ShotsProps {
+  shots: ShotWithMeta[]
+  scenes: Pick<StoryScene, 'id' | 'scene_number'>[]
+  starting: boolean
+  error: string | null
+  onRenderAll: () => void
+  onRenderShot: (shotId: string) => void
+}
+
+const STATUS_LABEL: Record<string, string> = {
+  none: 'Not rendered',
+  queued: 'Queued',
+  rendering: 'Rendering…',
+  completed: 'Done',
+  failed: 'Failed',
+}
+
+export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRenderShot }: Step6ShotsProps) {
+  // pin media URLs per shot id so background URL swaps (reupload cron) never
+  // restart playback mid-watch (VideoLightbox lesson)
+  const pinnedUrls = useRef<Map<string, string>>(new Map())
+
+  const renderable = shots.filter(s => s.keyframe_status === 'approved' && !s.stale && ['none', 'failed'].includes(s.video_status))
+  const totalCost = renderable.reduce((s, x) => s + x.duration_sec, 0)
+  const queued = shots.filter(s => s.video_status === 'queued').length
+  const rendering = shots.filter(s => s.video_status === 'rendering').length
+  const completed = shots.filter(s => s.video_status === 'completed').length
+  const eligible = shots.filter(s => s.keyframe_status === 'approved' && !s.stale)
+
+  if (eligible.length === 0) {
+    return (
+      <div className="px-5 py-8 text-center text-sm text-muted-foreground">
+        Approve at least one keyframe in the storyboard step to unlock rendering.
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-4 px-5 py-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-muted-foreground">
+          {queued + rendering > 0
+            ? `Rendering ${completed}/${eligible.length} done · ${rendering} active · ${queued} queued`
+            : `${completed} of ${eligible.length} shots rendered`}
+        </p>
+        {renderable.length > 0 && (
+          <Button onClick={onRenderAll} disabled={starting}>
+            {starting ? <Spinner className="mr-2 h-4 w-4" /> : <Clapperboard className="mr-2 h-4 w-4" />}
+            Render {renderable.length} shot{renderable.length === 1 ? '' : 's'} — {totalCost} credits
+          </Button>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Clips render two at a time (shared with AI Videos). You can close this tab — rendering resumes when you come back.
+      </p>
+
+      <ol className="space-y-3">
+        {eligible.map(shot => {
+          const scene = scenes.find(s => s.id === shot.scene_id)
+          if (shot.video_status === 'completed' && shot.video_url && !pinnedUrls.current.has(shot.id)) {
+            pinnedUrls.current.set(shot.id, shot.video_url)
+          }
+          const mediaUrl = pinnedUrls.current.get(shot.id) ?? shot.video_url
+          return (
+            <li key={shot.id} className="flex gap-4 rounded-lg border border-border p-4">
+              <div className="w-28 shrink-0 sm:w-36">
+                {shot.video_status === 'completed' && mediaUrl ? (
+                  <video
+                    key={shot.id}
+                    src={mediaUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="aspect-[9/16] w-full rounded-md border border-border bg-black object-cover"
+                  />
+                ) : shot.keyframe_url ? (
+                  <div className="relative">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={shot.keyframe_url} alt={`Shot ${shot.shot_number}`} className="aspect-[9/16] w-full rounded-md border border-border object-cover" />
+                    {(shot.video_status === 'rendering' || shot.video_status === 'queued') && (
+                      <div className="absolute inset-0 flex items-center justify-center rounded-md bg-black/40">
+                        <Spinner className="h-5 w-5 text-white" />
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+              <div className="flex min-w-0 flex-1 flex-col">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-sm font-semibold text-foreground">
+                    Scene {scene?.scene_number ?? '?'} · Shot {shot.shot_number}
+                  </p>
+                  <Badge variant={shot.video_status === 'completed' ? 'default' : 'outline'}>
+                    {STATUS_LABEL[shot.video_status]}
+                  </Badge>
+                  <span className="text-xs text-muted-foreground">{shot.duration_sec}s · {shot.duration_sec} credits</span>
+                </div>
+                <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{shot.video_prompt}</p>
+                {shot.video_status === 'failed' && (
+                  <p className="mt-1 text-xs text-destructive">
+                    {shot.error_message ?? 'Render failed'} — credits refunded.
+                  </p>
+                )}
+                {shot.uiError && <p className="mt-1 text-xs text-destructive">{shot.uiError}</p>}
+                <div className="mt-auto flex gap-2 pt-2">
+                  {['none', 'failed', 'completed'].includes(shot.video_status) && (
+                    <Button variant="outline" size="sm" onClick={() => onRenderShot(shot.id)}>
+                      <RefreshCw className="mr-2 h-3.5 w-3.5" />
+                      {shot.video_status === 'completed' ? `Re-render — ${shot.duration_sec} credits` : `Render — ${shot.duration_sec} credits`}
+                    </Button>
+                  )}
+                  {shot.video_status === 'completed' && mediaUrl && (
+                    <Button variant="ghost" size="sm" asChild>
+                      <a href={mediaUrl} download={`shot-${shot.shot_number}.mp4`} target="_blank" rel="noreferrer">
+                        <Download className="mr-2 h-3.5 w-3.5" />
+                        Download
+                      </a>
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </li>
+          )
+        })}
+      </ol>
+
+      {error && <p className="text-sm text-destructive">{error}</p>}
+    </div>
+  )
+}
