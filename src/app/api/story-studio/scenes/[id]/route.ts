@@ -1,0 +1,61 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+import { z } from 'zod'
+
+export const maxDuration = 30
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const patchSchema = z.object({
+  scriptText: z.string().min(1).max(10000).optional(),
+  description: z.string().min(1).max(2000).optional(),
+  // optimistic concurrency: stale tabs get a 409 instead of silently
+  // overwriting newer edits (autosave race rule from the plan)
+  expectedUpdatedAt: z.string().min(1),
+}).refine(b => b.scriptText !== undefined || b.description !== undefined, { message: 'Nothing to update' })
+
+export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const body = await req.json().catch(() => null)
+  const parsed = patchSchema.safeParse(body)
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, { status: 400 })
+  }
+
+  const update: Record<string, unknown> = {}
+  if (parsed.data.scriptText !== undefined) update.script_text = parsed.data.scriptText
+  if (parsed.data.description !== undefined) update.description = parsed.data.description
+
+  const { data, error } = await supabase
+    .from('story_scenes')
+    .update(update)
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+    .eq('updated_at', parsed.data.expectedUpdatedAt)
+    .select('id, scene_number, description, script_text, stale, updated_at')
+    .maybeSingle()
+  if (error) {
+    console.error('[story-studio] scene patch failed:', error)
+    return NextResponse.json({ error: 'Failed to save scene' }, { status: 500 })
+  }
+  if (!data) {
+    // row exists but updated_at moved (another tab), or not owned/missing
+    const { data: current } = await supabase
+      .from('story_scenes')
+      .select('id, scene_number, description, script_text, stale, updated_at')
+      .eq('id', id)
+      .eq('publisher_id', user.id)
+      .maybeSingle()
+    if (current) {
+      return NextResponse.json({ error: 'Scene was modified elsewhere', scene: current }, { status: 409 })
+    }
+    return NextResponse.json({ error: 'Scene not found' }, { status: 404 })
+  }
+  return NextResponse.json({ scene: data })
+}

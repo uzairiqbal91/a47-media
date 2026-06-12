@@ -135,8 +135,22 @@ export type Beat = z.infer<typeof beatSchema>
 
 export const beatSheetSchema = z.object({
   beats: z.array(beatSchema).min(1).max(12),
+  // condensed source digest so later per-scene LLM calls don't re-send 50k chars
+  digest: z.string().max(4000).optional(),
 })
 export type BeatSheet = z.infer<typeof beatSheetSchema>
+
+/** LLM response shape for the beats stage (digest required from the model) */
+export const beatsResponseSchema = z.object({
+  digest: z.string().min(1).max(4000),
+  beats: z.array(beatSchema).min(3).max(8),
+})
+
+/** LLM response shape for a single scene's script */
+export const sceneScriptResponseSchema = z.object({
+  description: z.string().min(1).max(2000),
+  scriptText: z.string().min(1).max(10000),
+})
 
 // ============================================================
 // Status reconciliation: ai_video_generations.status is authoritative

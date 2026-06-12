@@ -1,0 +1,81 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
+import { buildBeatSheetPrompts } from '@/lib/ai/story-studio/prompts'
+import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
+import { beatsResponseSchema, MAX_EPISODE_SECONDS, type StoryGenre } from '@/types/story-studio'
+
+export const maxDuration = 300
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const rate = checkStoryLlmRateLimit(user.id)
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: `Generation limit reached (${rate.limit}/hour). Try again later.` },
+      { status: 429 }
+    )
+  }
+
+  const { data: episode } = await supabase
+    .from('story_episodes')
+    .select('id, current_step, story_projects(genre, idea_text)')
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+    .single()
+  if (!episode) return NextResponse.json({ error: 'Episode not found' }, { status: 404 })
+
+  const project = Array.isArray(episode.story_projects) ? episode.story_projects[0] : episode.story_projects
+  if (!project) return NextResponse.json({ error: 'Project not found' }, { status: 404 })
+
+  const { system, user: userPrompt } = buildBeatSheetPrompts(project.genre as StoryGenre, project.idea_text)
+
+  let raw: string
+  try {
+    raw = await callOpenRouter(system, userPrompt, {
+      temperature: 0.7,
+      maxTokens: 8192,
+      timeout: 280_000,
+      responseFormat: { type: 'json_object' },
+    })
+  } catch (error) {
+    console.error('[story-studio] beats LLM call failed:', error)
+    return NextResponse.json({ error: 'Beat generation failed — please retry' }, { status: 502 })
+  }
+
+  const parsed = parseAIResponse(raw)
+  const validated = beatsResponseSchema.safeParse(parsed)
+  if (!validated.success) {
+    console.error('[story-studio] beats validation failed:', validated.error.issues[0], 'raw head:', raw.slice(0, 500))
+    return NextResponse.json({ error: 'Beat generation returned an invalid structure — please retry' }, { status: 502 })
+  }
+
+  const { digest, beats } = validated.data
+  const totalSec = beats.reduce((s, b) => s + b.durationSec, 0)
+  if (totalSec > MAX_EPISODE_SECONDS) {
+    // soft-normalize: scale durations down proportionally rather than failing
+    const scale = MAX_EPISODE_SECONDS / totalSec
+    for (const b of beats) b.durationSec = Math.max(4, Math.floor(b.durationSec * scale))
+  }
+
+  const beatSheet = { digest, beats }
+  const { error: saveError } = await supabase
+    .from('story_episodes')
+    .update({ beat_sheet: beatSheet, current_step: episode.current_step === 'idea' ? 'beats' : episode.current_step })
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+  if (saveError) {
+    console.error('[story-studio] beats save failed:', saveError)
+    return NextResponse.json({ error: 'Failed to save beat sheet' }, { status: 500 })
+  }
+
+  return NextResponse.json({ beatSheet })
+}

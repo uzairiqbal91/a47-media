@@ -1,0 +1,51 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+import { beatSheetSchema, MAX_EPISODE_SECONDS, WIZARD_STEPS } from '@/types/story-studio'
+import { z } from 'zod'
+
+export const maxDuration = 30
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const patchSchema = z.object({
+  beatSheet: beatSheetSchema.optional(),
+  currentStep: z.enum(WIZARD_STEPS).optional(),
+}).refine(b => b.beatSheet !== undefined || b.currentStep !== undefined, { message: 'Nothing to update' })
+
+export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const body = await req.json().catch(() => null)
+  const parsed = patchSchema.safeParse(body)
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, { status: 400 })
+  }
+
+  const update: Record<string, unknown> = {}
+  if (parsed.data.beatSheet) {
+    const totalSec = parsed.data.beatSheet.beats.reduce((s, b) => s + b.durationSec, 0)
+    if (totalSec > MAX_EPISODE_SECONDS) {
+      return NextResponse.json(
+        { error: `Total beat duration ${totalSec}s exceeds the ${MAX_EPISODE_SECONDS}s episode cap` },
+        { status: 400 }
+      )
+    }
+    update.beat_sheet = parsed.data.beatSheet
+  }
+  if (parsed.data.currentStep) update.current_step = parsed.data.currentStep
+
+  const { data, error } = await supabase
+    .from('story_episodes')
+    .update(update)
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+    .select('id, current_step, beat_sheet, updated_at')
+    .single()
+  if (error || !data) return NextResponse.json({ error: 'Episode not found' }, { status: 404 })
+  return NextResponse.json({ episode: data })
+}
