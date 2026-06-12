@@ -1,0 +1,97 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate-image'
+import { buildKeyframePrompt } from '@/lib/ai/story-studio/prompts'
+import { passesLikenessGate } from '@/lib/ai/story-studio/likeness-gate'
+
+export const maxDuration = 300
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** Generate (or regenerate) a shot's keyframe — 1 credit. Regeneration resets approval. */
+export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const { data: shot } = await supabase
+    .from('story_shots')
+    .select('id, image_prompt, keyframe_status, video_status, story_shot_references(position, story_reference_assets(id, image_url, status))')
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+    .single()
+  if (!shot) return NextResponse.json({ error: 'Shot not found' }, { status: 404 })
+  if (!shot.image_prompt) return NextResponse.json({ error: 'Shot has no image prompt' }, { status: 400 })
+
+  // a keyframe swap under a queued/rendering shot would render the wrong frame
+  if (shot.video_status === 'queued' || shot.video_status === 'rendering') {
+    return NextResponse.json(
+      { error: 'This shot is rendering — wait for it to finish before changing the keyframe' },
+      { status: 409 }
+    )
+  }
+
+  if (!(await passesLikenessGate(shot.image_prompt))) {
+    return NextResponse.json(
+      { error: 'The image prompt resembles a real person — adjust it before generating' },
+      { status: 422 }
+    )
+  }
+
+  const serviceClient = await createServiceClient()
+
+  // CAS → generating (double-click ≠ double-charge)
+  const { data: claimed } = await serviceClient
+    .from('story_shots')
+    .update({ keyframe_status: 'generating' })
+    .eq('id', id)
+    .in('keyframe_status', ['none', 'ready', 'approved', 'failed'])
+    .select('id')
+    .maybeSingle()
+  if (!claimed) return NextResponse.json({ error: 'Already generating' }, { status: 409 })
+
+  // condition on the shot's READY reference images, ordered by position (≤4)
+  const refUrls = (shot.story_shot_references ?? [])
+    .sort((a, b) => a.position - b.position)
+    .map(link => {
+      const asset = Array.isArray(link.story_reference_assets)
+        ? link.story_reference_assets[0]
+        : link.story_reference_assets
+      return asset?.status === 'ready' ? asset.image_url : null
+    })
+    .filter((u): u is string => !!u)
+    .slice(0, 4)
+
+  try {
+    const result = await generateStoryImage({
+      userId: user.id,
+      prompt: buildKeyframePrompt(shot.image_prompt),
+      referenceUrls: refUrls,
+      description: 'Story Studio keyframe',
+      supabase,
+      serviceClient,
+    })
+    const { data: updated, error: updateError } = await serviceClient
+      .from('story_shots')
+      .update({
+        keyframe_status: 'ready', // regeneration resets approval by definition
+        keyframe_url: result.imageUrl,
+        keyframe_storage_path: result.storagePath,
+      })
+      .eq('id', id)
+      .select('id, keyframe_url, keyframe_status, updated_at')
+      .single()
+    if (updateError || !updated) throw new StoryImageError('Failed to save keyframe', 500)
+    return NextResponse.json({ shot: updated })
+  } catch (err) {
+    await serviceClient.from('story_shots').update({ keyframe_status: 'failed' }).eq('id', id)
+    if (err instanceof StoryImageError) {
+      return NextResponse.json({ error: err.message }, { status: err.status })
+    }
+    console.error('[story-studio] keyframe generation failed:', err)
+    return NextResponse.json({ error: 'Generation failed — credit refunded, please retry' }, { status: 502 })
+  }
+}

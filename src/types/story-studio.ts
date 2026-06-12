@@ -152,6 +152,27 @@ export const sceneScriptResponseSchema = z.object({
   scriptText: z.string().min(1).max(10000),
 })
 
+/** LLM response shape for reference-asset proposals (Step 4) */
+export const referenceProposalSchema = z.object({
+  references: z.array(z.object({
+    kind: z.enum(['character', 'environment', 'style']),
+    name: z.string().min(1).max(100),
+    description: z.string().min(1).max(2000),
+  })).min(1).max(8),
+})
+
+/** LLM response shape for one scene's storyboard shots (Step 5) */
+export const storyboardSceneResponseSchema = z.object({
+  shots: z.array(z.object({
+    shotNumber: z.number().int().positive(),
+    vinRole: z.enum(VIN_ROLES),
+    durationSec: z.number().int().min(SHOT_DURATION_MIN).max(SHOT_DURATION_MAX),
+    imagePrompt: z.string().min(1).max(950), // headroom under the 1000-char DB CHECK
+    videoPrompt: z.string().min(1).max(4500), // headroom under the 5000-char DB CHECK
+    referenceNames: z.array(z.string()).max(4),
+  })).min(1).max(MAX_SHOTS_PER_SCENE),
+})
+
 // ============================================================
 // Status reconciliation: ai_video_generations.status is authoritative
 // post-submission; story_shots.video_status is a reconciled cache.

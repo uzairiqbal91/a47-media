@@ -1,0 +1,104 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate-image'
+import { buildReferenceImagePrompt } from '@/lib/ai/story-studio/prompts'
+import { passesLikenessGate } from '@/lib/ai/story-studio/likeness-gate'
+import { z } from 'zod'
+
+export const maxDuration = 300
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const patchSchema = z.object({
+  name: z.string().trim().min(1).max(100).optional(),
+  description: z.string().trim().min(1).max(2000).optional(),
+}).refine(b => b.name !== undefined || b.description !== undefined, { message: 'Nothing to update' })
+
+/** Edit name/description (client-editable columns only — image/status are trigger-protected). */
+export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const parsed = patchSchema.safeParse(await req.json().catch(() => null))
+  if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+
+  const { data, error } = await supabase
+    .from('story_reference_assets')
+    .update(parsed.data)
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+    .select('id, kind, name, description, image_url, status')
+    .single()
+  if (error || !data) return NextResponse.json({ error: 'Reference not found' }, { status: 404 })
+  return NextResponse.json({ reference: data })
+}
+
+/** Generate (or regenerate) the reference image — 1 credit. */
+export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  // ownership via RLS client; values re-read server-side (never trust the client)
+  const { data: asset } = await supabase
+    .from('story_reference_assets')
+    .select('id, kind, name, description, status')
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+    .single()
+  if (!asset) return NextResponse.json({ error: 'Reference not found' }, { status: 404 })
+
+  if (!(await passesLikenessGate(`${asset.name}: ${asset.description}`))) {
+    return NextResponse.json(
+      { error: 'This description resembles a real person — adjust it before generating' },
+      { status: 422 }
+    )
+  }
+
+  const serviceClient = await createServiceClient()
+
+  // CAS pending|ready|failed → generating (double-click ≠ double-charge)
+  const { data: claimed } = await serviceClient
+    .from('story_reference_assets')
+    .update({ status: 'generating' })
+    .eq('id', id)
+    .in('status', ['pending', 'ready', 'failed'])
+    .select('id')
+    .maybeSingle()
+  if (!claimed) {
+    return NextResponse.json({ error: 'Already generating' }, { status: 409 })
+  }
+
+  try {
+    const prompt = buildReferenceImagePrompt(asset.kind, asset.name, asset.description)
+    const result = await generateStoryImage({
+      userId: user.id,
+      prompt,
+      description: `Story Studio reference: ${asset.name}`,
+      supabase,
+      serviceClient,
+    })
+    const { data: updated, error: updateError } = await serviceClient
+      .from('story_reference_assets')
+      .update({ status: 'ready', image_url: result.imageUrl, storage_path: result.storagePath })
+      .eq('id', id)
+      .select('id, kind, name, description, image_url, status')
+      .single()
+    if (updateError || !updated) throw new StoryImageError('Failed to save reference image', 500)
+    return NextResponse.json({ reference: updated })
+  } catch (err) {
+    await serviceClient.from('story_reference_assets').update({ status: 'failed' }).eq('id', id)
+    if (err instanceof StoryImageError) {
+      return NextResponse.json({ error: err.message }, { status: err.status })
+    }
+    console.error('[story-studio] reference generation failed:', err)
+    return NextResponse.json({ error: 'Generation failed — credit refunded, please retry' }, { status: 502 })
+  }
+}

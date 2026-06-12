@@ -1,0 +1,115 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import {
+  IMAGE_PROMPT_MAX_CHARS, SHOT_DURATION_MAX, SHOT_DURATION_MIN, VIDEO_PROMPT_MAX_CHARS,
+} from '@/types/story-studio'
+import { z } from 'zod'
+
+export const maxDuration = 30
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const patchSchema = z.object({
+  imagePrompt: z.string().trim().min(1).max(IMAGE_PROMPT_MAX_CHARS).optional(),
+  videoPrompt: z.string().trim().min(1).max(VIDEO_PROMPT_MAX_CHARS).optional(),
+  durationSec: z.number().int().min(SHOT_DURATION_MIN).max(SHOT_DURATION_MAX).optional(),
+  // approval is requested via PATCH but executed with the service client
+  // (keyframe_status is a trigger-protected column)
+  approveKeyframe: z.literal(true).optional(),
+}).refine(b => Object.keys(b).length > 0, { message: 'Nothing to update' })
+
+export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const parsed = patchSchema.safeParse(await req.json().catch(() => null))
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, { status: 400 })
+  }
+
+  const { data: shot } = await supabase
+    .from('story_shots')
+    .select('id, keyframe_status, video_status')
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+    .single()
+  if (!shot) return NextResponse.json({ error: 'Shot not found' }, { status: 404 })
+
+  if (shot.video_status === 'queued' || shot.video_status === 'rendering') {
+    return NextResponse.json({ error: 'This shot is rendering — wait for it to finish' }, { status: 409 })
+  }
+
+  const { imagePrompt, videoPrompt, durationSec, approveKeyframe } = parsed.data
+
+  if (approveKeyframe) {
+    if (shot.keyframe_status !== 'ready') {
+      return NextResponse.json({ error: 'Generate a keyframe before approving it' }, { status: 409 })
+    }
+    const serviceClient = await createServiceClient()
+    const { data: approved } = await serviceClient
+      .from('story_shots')
+      .update({ keyframe_status: 'approved' })
+      .eq('id', id)
+      .eq('keyframe_status', 'ready')
+      .select('id, keyframe_status, updated_at')
+      .maybeSingle()
+    if (!approved) return NextResponse.json({ error: 'Keyframe changed — refresh and retry' }, { status: 409 })
+    return NextResponse.json({ shot: approved })
+  }
+
+  // prompt/duration edits (client-editable columns)
+  const update: Record<string, unknown> = {}
+  if (imagePrompt !== undefined) update.image_prompt = imagePrompt
+  if (videoPrompt !== undefined) update.video_prompt = videoPrompt
+  if (durationSec !== undefined) update.duration_sec = durationSec
+
+  const { data: updated, error } = await supabase
+    .from('story_shots')
+    .update(update)
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+    .select('id, image_prompt, video_prompt, duration_sec, keyframe_status, updated_at')
+    .single()
+  if (error || !updated) {
+    console.error('[story-studio] shot patch failed:', error)
+    return NextResponse.json({ error: 'Failed to save shot' }, { status: 500 })
+  }
+
+  // editing the image prompt invalidates the current keyframe (S7: triggers
+  // regen + approval reset) — server-owned column, service client
+  if (imagePrompt !== undefined && ['ready', 'approved'].includes(shot.keyframe_status)) {
+    const serviceClient = await createServiceClient()
+    await serviceClient.from('story_shots').update({ keyframe_status: 'none' }).eq('id', id)
+    return NextResponse.json({ shot: { ...updated, keyframe_status: 'none' } })
+  }
+
+  return NextResponse.json({ shot: updated })
+}
+
+export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const { data: shot } = await supabase
+    .from('story_shots')
+    .select('id, video_status')
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+    .single()
+  if (!shot) return NextResponse.json({ error: 'Shot not found' }, { status: 404 })
+  if (shot.video_status === 'queued' || shot.video_status === 'rendering') {
+    return NextResponse.json({ error: 'This shot is rendering — wait for it to finish' }, { status: 409 })
+  }
+
+  const { error } = await supabase.from('story_shots').delete().eq('id', id).eq('publisher_id', user.id)
+  if (error) return NextResponse.json({ error: 'Failed to delete shot' }, { status: 500 })
+  return NextResponse.json({ ok: true })
+}
