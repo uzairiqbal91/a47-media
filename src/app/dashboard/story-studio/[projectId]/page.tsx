@@ -23,17 +23,31 @@ export default async function StoryProjectPage({ params }: { params: Promise<{ p
   const episode = project.story_episodes[0]
   if (!episode) notFound()
 
-  const { data: scenes } = await supabase
-    .from('story_scenes')
-    .select('id, episode_id, scene_number, description, script_text, stale, updated_at')
-    .eq('episode_id', episode.id)
-    .order('scene_number')
+  const [{ data: scenes }, { data: references }, { data: shots }] = await Promise.all([
+    supabase
+      .from('story_scenes')
+      .select('id, episode_id, scene_number, description, script_text, stale, updated_at')
+      .eq('episode_id', episode.id)
+      .order('scene_number'),
+    supabase
+      .from('story_reference_assets')
+      .select('id, project_id, kind, name, description, image_url, status')
+      .eq('project_id', project.id)
+      .order('created_at'),
+    supabase
+      .from('story_shots')
+      .select('id, scene_id, episode_id, shot_number, vin_role, duration_sec, image_prompt, video_prompt, keyframe_url, keyframe_status, video_generation_id, video_status, video_url, stale, error_message, updated_at')
+      .eq('episode_id', episode.id)
+      .order('shot_number'),
+  ])
 
   return (
     <StoryWizard
       project={{ id: project.id, name: project.name, genre: project.genre, idea_text: project.idea_text }}
       episode={episode}
       initialScenes={scenes ?? []}
+      initialReferences={references ?? []}
+      initialShots={shots ?? []}
     />
   )
 }

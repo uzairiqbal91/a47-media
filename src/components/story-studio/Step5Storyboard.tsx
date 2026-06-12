@@ -1,0 +1,162 @@
+'use client'
+
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
+import { Badge } from '@/components/ui/badge'
+import { Spinner } from '@/components/ui/spinner'
+import { Check, LayoutGrid, RefreshCw, Trash2 } from 'lucide-react'
+import type { StoryScene } from '@/types/story-studio'
+import type { ShotWithMeta } from './StoryWizard'
+
+interface Step5StoryboardProps {
+  shots: ShotWithMeta[]
+  scenes: Pick<StoryScene, 'id' | 'scene_number' | 'description'>[]
+  proposing: boolean
+  error: string | null
+  busyShotIds: Set<string>
+  onPropose: () => void
+  onGenerateKeyframe: (shotId: string) => void
+  onApproveKeyframe: (shotId: string) => void
+  onEditPrompt: (shotId: string, field: 'imagePrompt' | 'videoPrompt', value: string) => void
+  onDeleteShot: (shotId: string) => void
+  onApprove: () => void
+  approving: boolean
+}
+
+export function Step5Storyboard({
+  shots, scenes, proposing, error, busyShotIds,
+  onPropose, onGenerateKeyframe, onApproveKeyframe, onEditPrompt, onDeleteShot, onApprove, approving,
+}: Step5StoryboardProps) {
+  if (shots.length === 0) {
+    return (
+      <div className="flex flex-col items-center gap-3 px-5 py-10 text-center">
+        <p className="max-w-md text-sm text-muted-foreground">
+          Each scene becomes 1–4 shots, each with a still keyframe you approve before any video credits are spent. Keyframes cost 1 credit each; approving here is what unlocks rendering.
+        </p>
+        {error && <p className="text-sm text-destructive">{error}</p>}
+        <Button onClick={onPropose} disabled={proposing}>
+          {proposing ? <Spinner className="mr-2 h-4 w-4" /> : <LayoutGrid className="mr-2 h-4 w-4" />}
+          {proposing ? 'Storyboarding…' : 'Build storyboard'}
+        </Button>
+      </div>
+    )
+  }
+
+  const approvedCount = shots.filter(s => s.keyframe_status === 'approved').length
+
+  return (
+    <div className="space-y-6 px-5 py-5">
+      <p className="text-sm text-muted-foreground">
+        {approvedCount} of {shots.length} keyframes approved · only approved shots render in the next step
+      </p>
+
+      {scenes.map(scene => {
+        const sceneShots = shots.filter(s => s.scene_id === scene.id)
+        if (sceneShots.length === 0) return null
+        return (
+          <section key={scene.id}>
+            <h3 className="text-sm font-semibold text-foreground">Scene {scene.scene_number}</h3>
+            <div className="mt-2 grid gap-4 sm:grid-cols-2">
+              {sceneShots.map(shot => {
+                const busy = busyShotIds.has(shot.id) || shot.keyframe_status === 'generating'
+                const isApproved = shot.keyframe_status === 'approved'
+                return (
+                  <div key={shot.id} className={`rounded-lg border p-4 ${isApproved ? 'border-primary/40' : 'border-border'}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-muted-foreground">
+                        Shot {shot.shot_number} · {shot.duration_sec}s
+                      </p>
+                      <div className="flex items-center gap-1.5">
+                        {shot.vin_role && <Badge variant="outline">{shot.vin_role}</Badge>}
+                        {shot.stale && <Badge variant="secondary">outdated</Badge>}
+                        <Button
+                          variant="ghost" size="icon" className="h-7 w-7"
+                          disabled={busy}
+                          onClick={() => onDeleteShot(shot.id)}
+                          aria-label="Delete shot"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="relative mt-2 aspect-[9/16] max-h-80 w-full overflow-hidden rounded-md border border-border bg-muted">
+                      {shot.keyframe_url && shot.keyframe_status !== 'none' ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={shot.keyframe_url} alt={`Shot ${shot.shot_number} keyframe`} className="h-full w-full object-cover" />
+                      ) : (
+                        <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+                          {busy ? <Spinner className="h-5 w-5" /> : 'No keyframe yet'}
+                        </div>
+                      )}
+                      {isApproved && (
+                        <span className="absolute right-2 top-2 rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-white">
+                          Approved
+                        </span>
+                      )}
+                    </div>
+
+                    <label className="mt-2 block text-[11px] font-medium text-muted-foreground">
+                      Keyframe prompt {isApproved ? '(editing resets approval)' : ''}
+                    </label>
+                    <Textarea
+                      value={shot.image_prompt ?? ''}
+                      rows={2}
+                      maxLength={950}
+                      className="mt-1 text-xs"
+                      disabled={busy}
+                      onChange={e => onEditPrompt(shot.id, 'imagePrompt', e.target.value)}
+                    />
+                    <label className="mt-2 block text-[11px] font-medium text-muted-foreground">Motion prompt (used at render)</label>
+                    <Textarea
+                      value={shot.video_prompt ?? ''}
+                      rows={2}
+                      maxLength={4500}
+                      className="mt-1 text-xs"
+                      disabled={busy}
+                      onChange={e => onEditPrompt(shot.id, 'videoPrompt', e.target.value)}
+                    />
+
+                    <div className="mt-2 flex gap-2">
+                      <Button
+                        variant="outline" size="sm" className="flex-1"
+                        disabled={busy || !shot.image_prompt}
+                        onClick={() => onGenerateKeyframe(shot.id)}
+                      >
+                        {busy ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <RefreshCw className="mr-2 h-3.5 w-3.5" />}
+                        {shot.keyframe_url ? 'Regenerate — 1 credit' : 'Generate — 1 credit'}
+                      </Button>
+                      {shot.keyframe_status === 'ready' && (
+                        <Button size="sm" className="flex-1" disabled={busy} onClick={() => onApproveKeyframe(shot.id)}>
+                          <Check className="mr-2 h-3.5 w-3.5" />
+                          Approve
+                        </Button>
+                      )}
+                    </div>
+                    {shot.keyframe_status === 'failed' && (
+                      <p className="mt-1 text-xs text-destructive">
+                        Keyframe failed — credit refunded. Adjust the prompt and retry.
+                      </p>
+                    )}
+                    {shot.uiError && <p className="mt-1 text-xs text-destructive">{shot.uiError}</p>}
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        )
+      })}
+
+      {error && <p className="text-sm text-destructive">{error}</p>}
+      <div className="flex items-center justify-end gap-3">
+        <p className="text-xs text-muted-foreground">
+          You can continue with a subset — only approved shots render.
+        </p>
+        <Button onClick={onApprove} disabled={approvedCount === 0 || approving}>
+          {approving ? <Spinner className="mr-2 h-4 w-4" /> : null}
+          Continue to rendering ({approvedCount} shot{approvedCount === 1 ? '' : 's'})
+        </Button>
+      </div>
+    </div>
+  )
+}
