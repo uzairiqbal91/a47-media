@@ -80,6 +80,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
         keyframe_status: 'ready', // regeneration resets approval by definition
         keyframe_url: result.imageUrl,
         keyframe_storage_path: result.storagePath,
+        stale: false, // regenerating the keyframe is how a stale shot recovers
       })
       .eq('id', id)
       .select('id, keyframe_url, keyframe_status, updated_at')

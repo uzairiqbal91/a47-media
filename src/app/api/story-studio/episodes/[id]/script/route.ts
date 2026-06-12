@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildSceneScriptPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
@@ -98,6 +98,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         console.error('[story-studio] scene save failed:', error)
         return { sceneNumber: beat.beatNumber, ok: false, error: 'Failed to save scene' }
       }
+      // regenerating a scene's script is how a stale scene recovers (stale is
+      // a server-owned column — service client)
+      const serviceClient = await createServiceClient()
+      await serviceClient.from('story_scenes')
+        .update({ stale: false })
+        .eq('episode_id', id).eq('scene_number', beat.beatNumber).eq('stale', true)
       return { sceneNumber: beat.beatNumber, ok: true }
     } catch (error) {
       console.error(`[story-studio] scene ${beat.beatNumber} generation failed:`, error)

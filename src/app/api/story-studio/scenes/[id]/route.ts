@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { z } from 'zod'
 
 export const maxDuration = 30
@@ -38,7 +38,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     .eq('id', id)
     .eq('publisher_id', user.id)
     .eq('updated_at', parsed.data.expectedUpdatedAt)
-    .select('id, scene_number, description, script_text, stale, updated_at')
+    .select('id, episode_id, scene_number, description, script_text, stale, updated_at')
     .maybeSingle()
   if (error) {
     console.error('[story-studio] scene patch failed:', error)
@@ -48,7 +48,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     // row exists but updated_at moved (another tab), or not owned/missing
     const { data: current } = await supabase
       .from('story_scenes')
-      .select('id, scene_number, description, script_text, stale, updated_at')
+      .select('id, episode_id, scene_number, description, script_text, stale, updated_at')
       .eq('id', id)
       .eq('publisher_id', user.id)
       .maybeSingle()
@@ -57,5 +57,20 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     }
     return NextResponse.json({ error: 'Scene not found' }, { status: 404 })
   }
+
+  // Coarse staleness (B5): editing the script after a storyboard exists marks
+  // the episode's shots stale and dequeues queued ones (idempotent).
+  const serviceClient = await createServiceClient()
+  await Promise.all([
+    serviceClient.from('story_shots')
+      .update({ stale: true })
+      .eq('episode_id', data.episode_id ?? '')
+      .eq('stale', false),
+    serviceClient.from('story_shots')
+      .update({ video_status: 'none' })
+      .eq('episode_id', data.episode_id ?? '')
+      .eq('video_status', 'queued'),
+  ])
+
   return NextResponse.json({ scene: data })
 }

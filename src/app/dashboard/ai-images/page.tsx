@@ -18,6 +18,7 @@ export default async function AiImagesPage() {
     .select('*')
     .eq('publisher_id', user.id)
     .is('deleted_at', null)
+    .is('source', null) // Story Studio keyframes/references live in their own project view
     .order('created_at', { ascending: false })
     .limit(50)
 

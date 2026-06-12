@@ -87,6 +87,7 @@ export async function GET(request: NextRequest) {
       .from('ai_video_generations')
       .select('*', { count: 'exact' })
       .eq('publisher_id', user.id)
+      .is('source', null) // Story Studio clips live in their own project view
       .order('created_at', { ascending: false })
       .range(offset, offset + PAGE_SIZE - 1),
     supabase
