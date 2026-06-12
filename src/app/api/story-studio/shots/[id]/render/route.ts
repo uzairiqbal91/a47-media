@@ -112,22 +112,30 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       if (insertError || !genRow) throw new Error(`Failed to create render job: ${insertError?.message}`)
       generationRowId = genRow.id
 
+      // NOTE: p_dedupe_id is intentionally NOT passed — related_run_id has an
+      // FK to runs(id), so a generation-row id violates it (found in E2E).
+      // Charge-once semantics are already guaranteed by the CAS claim above +
+      // the per-user advisory lock. The dedupe column migration
+      // (20260612_credit_dedupe_column.sql) re-enables it properly.
       const { error: deductError } = await serviceClient.rpc('deduct_credits', {
         p_publisher_id: user.id,
         p_amount: route.creditCost,
         p_description: `Story Studio shot render (${shot.duration_sec}s)`,
         p_related_id: null,
-        p_dedupe_id: genRow.id,
       })
       if (deductError) {
+        const insufficient = deductError.message?.includes('Insufficient credits')
+        console.error('[story-studio] deduct_credits failed:', deductError)
         await serviceClient.from('ai_video_generations')
-          .update({ status: 'cancelled', error_message: 'Insufficient credits' }).eq('id', genRow.id)
+          .update({ status: 'cancelled', error_message: deductError.message?.slice(0, 200) ?? 'charge failed' })
+          .eq('id', genRow.id)
+        // back to 'none' — a terminal charge failure must NOT stay queued, or
+        // the client loop retries it forever
         await serviceClient.from('story_shots')
-          .update({ video_status: 'queued' }).eq('id', id)
-        return {
-          status: 402 as const,
-          body: { error: `Insufficient credits — this shot needs ${route.creditCost}` },
-        }
+          .update({ video_status: 'none' }).eq('id', id)
+        return insufficient
+          ? { status: 402 as const, body: { error: `Insufficient credits — this shot needs ${route.creditCost}` } }
+          : { status: 500 as const, body: { error: 'Charging failed — shot was not submitted, no credits taken' } }
       }
 
       await serviceClient.from('story_shots')

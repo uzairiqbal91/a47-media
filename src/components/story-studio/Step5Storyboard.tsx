@@ -43,12 +43,22 @@ export function Step5Storyboard({
   }
 
   const approvedCount = shots.filter(s => s.keyframe_status === 'approved').length
+  const scenesWithShots = new Set(shots.map(s => s.scene_id))
+  const missingScenes = scenes.filter(s => !scenesWithShots.has(s.id))
 
   return (
     <div className="space-y-6 px-5 py-5">
-      <p className="text-sm text-muted-foreground">
-        {approvedCount} of {shots.length} keyframes approved · only approved shots render in the next step
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-muted-foreground">
+          {approvedCount} of {shots.length} keyframes approved · only approved shots render in the next step
+        </p>
+        {missingScenes.length > 0 && (
+          <Button variant="outline" size="sm" onClick={onPropose} disabled={proposing}>
+            {proposing ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <LayoutGrid className="mr-2 h-3.5 w-3.5" />}
+            Storyboard remaining {missingScenes.length} scene{missingScenes.length === 1 ? '' : 's'}
+          </Button>
+        )}
+      </div>
 
       {scenes.map(scene => {
         const sceneShots = shots.filter(s => s.scene_id === scene.id)

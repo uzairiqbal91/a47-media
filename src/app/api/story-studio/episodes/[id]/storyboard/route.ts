@@ -41,7 +41,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: 'Approve the script first' }, { status: 409 })
   }
 
-  const [{ data: scenes }, { data: references }, { count: existingShots }] = await Promise.all([
+  const [{ data: allScenes }, { data: references }, { data: existingShots }] = await Promise.all([
     supabase.from('story_scenes')
       .select('id, scene_number, description, script_text')
       .eq('episode_id', id).order('scene_number'),
@@ -49,12 +49,17 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       .select('id, name, kind, status')
       .eq('project_id', project.id),
     supabase.from('story_shots')
-      .select('id', { count: 'exact', head: true })
+      .select('id, scene_id')
       .eq('episode_id', id),
   ])
-  if (!scenes?.length) return NextResponse.json({ error: 'Approve the script first' }, { status: 409 })
-  if ((existingShots ?? 0) > 0) {
-    return NextResponse.json({ error: 'Storyboard already exists' }, { status: 409 })
+  if (!allScenes?.length) return NextResponse.json({ error: 'Approve the script first' }, { status: 409 })
+
+  // only storyboard scenes that have no shots yet — so a partially failed run
+  // (or a scene added later) is retryable without disturbing existing shots
+  const scenesWithShots = new Set((existingShots ?? []).map(s => s.scene_id))
+  const scenes = allScenes.filter(s => !scenesWithShots.has(s.id))
+  if (scenes.length === 0) {
+    return NextResponse.json({ error: 'All scenes already have storyboards' }, { status: 409 })
   }
 
   const refList = (references ?? []).map(r => ({ id: r.id, name: r.name, kind: r.kind }))
@@ -82,8 +87,27 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       const raw = await callOpenRouter(system, userPrompt, {
         temperature: 0.7, maxTokens: 4096, timeout: 120_000, responseFormat: { type: 'json_object' },
       })
-      const validated = storyboardSceneResponseSchema.safeParse(parseAIResponse(raw))
+      const parsed = parseAIResponse(raw) as { shots?: Array<Record<string, unknown>> } | null
+      // clamp small LLM overshoots instead of failing the scene (e.g. a 3s
+      // shot for a short UGC hook beat, or a slightly long prompt)
+      if (parsed?.shots && Array.isArray(parsed.shots)) {
+        for (const shot of parsed.shots) {
+          if (typeof shot.durationSec === 'number') {
+            shot.durationSec = Math.round(Math.min(12, Math.max(4, shot.durationSec)))
+          }
+          if (typeof shot.imagePrompt === 'string') shot.imagePrompt = shot.imagePrompt.slice(0, 950)
+          if (typeof shot.videoPrompt === 'string') shot.videoPrompt = shot.videoPrompt.slice(0, 4500)
+          if (Array.isArray(shot.referenceNames)) shot.referenceNames = shot.referenceNames.slice(0, 4)
+        }
+        parsed.shots = parsed.shots.slice(0, 4)
+      }
+      const validated = storyboardSceneResponseSchema.safeParse(parsed)
       if (!validated.success) {
+        console.error(
+          `[story-studio] storyboard scene ${scene.scene_number} validation failed:`,
+          JSON.stringify(validated.error.issues.slice(0, 3)),
+          'raw head:', raw.slice(0, 300)
+        )
         return { sceneId: scene.id, sceneNumber: scene.scene_number, ok: false, error: 'Invalid structure — retry' }
       }
       return { sceneId: scene.id, sceneNumber: scene.scene_number, ok: true, shots: validated.data.shots }
@@ -101,8 +125,8 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     }
   }
 
-  // Insert shots scene by scene, enforcing the episode cap
-  let totalShots = 0
+  // Insert shots scene by scene, enforcing the episode cap (counting existing)
+  let totalShots = existingShots?.length ?? 0
   for (const result of sceneResults) {
     if (!result.ok || !result.shots) continue
     const room = MAX_SHOTS_PER_EPISODE - totalShots

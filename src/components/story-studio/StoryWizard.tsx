@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { WizardAccordion, type WizardStep as AccordionStep } from '@/components/ui/wizard-accordion'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Step2Beats } from './Step2Beats'
 import { Step3Script } from './Step3Script'
 import { Step4References } from './Step4References'
@@ -37,9 +38,9 @@ const STEPS: AccordionStep[] = [
   { id: 'idea', title: 'Idea', description: 'Your story input and genre' },
   { id: 'beats', title: 'Beat sheet', description: 'Story structure with narrative roles' },
   { id: 'script', title: 'Script', description: 'Per-scene descriptions and spoken lines' },
-  { id: 'references', title: 'Characters & world', description: 'Reference images for consistency (next phase)' },
-  { id: 'storyboard', title: 'Storyboard', description: 'Approve keyframes before video credits (next phase)' },
-  { id: 'shots', title: 'Shots', description: 'Rendered clips (next phase)' },
+  { id: 'references', title: 'Characters & world', description: 'Reference images that keep characters consistent' },
+  { id: 'storyboard', title: 'Storyboard', description: 'Approve keyframes before any video credits are spent' },
+  { id: 'shots', title: 'Shots', description: 'Rendered 9:16 clips, individually downloadable' },
 ]
 
 const STEP_INDEX: Record<WizardStep, number> = {
@@ -89,6 +90,13 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ currentStep: step }),
     })
+  }
+
+  // ---------- step 1 → 2 ----------
+
+  function continueToBeats() {
+    setMaxStepReached(m => Math.max(m, 1))
+    setCurrentStepIndex(1)
   }
 
   // ---------- beats ----------
@@ -496,10 +504,11 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             const next = queuedShots[0]
             try {
               const res = await fetch(`/api/story-studio/shots/${next.id}/render`, { method: 'POST' })
-              if (res.status === 402) {
+              if (res.status === 402 || res.status === 500) {
+                // terminal for this shot — stop retrying, surface the reason
                 const json = await res.json()
                 setRenderError(json.error)
-                setShots(prev => prev.map(s => (s.id === next.id ? { ...s, video_status: 'queued' } : s)))
+                setShots(prev => prev.map(s => (s.id === next.id ? { ...s, video_status: 'none', uiError: json.error } : s)))
               }
               // 202/409/429 all resolve via the status poll below
             } catch { /* next tick retries */ }
@@ -596,6 +605,11 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             <p className="text-xs text-muted-foreground">
               The idea is locked at creation in this version — start a new project to change it.
             </p>
+            <div className="flex justify-end">
+              <Button onClick={continueToBeats} disabled={isAnyGenerating}>
+                Continue — generate the beat sheet
+              </Button>
+            </div>
           </div>
         )
       case 'beats':
