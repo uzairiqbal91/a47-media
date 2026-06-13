@@ -36,9 +36,12 @@ xyflow-docs agents. Net changes folded in:
    (attach) and DELETE (detach) on the join set `story_shots.stale=true` (via
    service client) when `keyframe_status ∈ {ready,approved}` — because the
    keyframe is *conditioned on* the reference set. (architecture I1.)
-6. **Beats get a stable `id` (uuid)** added to each beat object in
-   `beatSheetSchema` + the beats route, so beat node identity and saved
-   positions don't flicker on edit/reorder. (architecture I3.)
+6. **Beats get a stable `id` (uuid)** in `beatSheetSchema` + the beats route, so
+   beat node identity and saved positions don't flicker on edit/reorder.
+   **Schema-compat (Kieran review):** existing `story_episodes.beat_sheet` rows
+   lack `id`, so it must be `id: z.string().uuid().optional()` with read-time
+   backfill (or a data migration) — not a bare required add, or every existing
+   episode fails `beatSheetSchema.parse`. (architecture I3.)
 7. **Edge endpoint guards**: re-read `keyframe_status` *inside* the lease (409
    if `generating` — the keyframe route holds no shared lock); compute lowest
    free position from committed rows inside the lease spanning INSERT+COMMIT
@@ -194,20 +197,65 @@ interaction; the revert contract is mandatory, not polish.
 - No new graph table; no `serialise.ts`-style snapshot (the graph *is* the rows
   + positions). `checkGraphSize`-style guard applied to the positions jsonb.
 
+## Type Contracts (technical review — specify these so implementers can't reach for `any`)
+
+Four discriminated unions + a typed hook result are the artifacts to define up
+front (`src/lib/story-studio/canvas-types.ts`):
+
+```ts
+// 1. Shot reducer — one exhaustive action union, replaces 3 ad-hoc setters
+type ShotAction =
+  | { type: 'enqueue'; shotId: string }
+  | { type: 'terminal'; shotId: string; error: string }   // 402/500 → pins video_status:'none'+uiError until forcePoll/enqueue
+  | { type: 'mergePoll'; shots: StoryShot[] }              // monotonic merge
+
+// 2. Status-map value — richer than ai-flow's NodeRuntime (4-state)
+interface ShotRuntime {
+  keyframeStatus: KeyframeStatus; videoStatus: ShotVideoStatus
+  stale: boolean; keyframeUrl: string | null; videoUrl: string | null; uiError?: string
+}
+type StoryStatusMap = Map<string, ShotRuntime>   // delivered via StoryCanvasContext, keyed by shotId
+
+// 3. Node data — ShotNode.data carries ONLY structural identity; status comes from the map
+type StoryNodeData =
+  | { nodeType: 'project'; project: StoryProject }
+  | { nodeType: 'beat'; beat: Beat }
+  | { nodeType: 'scene'; scene: StoryScene }
+  | { nodeType: 'reference'; reference: StoryReferenceAsset }
+  | { nodeType: 'shot'; shotId: string; sceneId: string; shotNumber: number }
+  | { nodeType: 'episode-output' }
+
+// 4. Edge lifecycle — grace-window counter lives IN the state, not a side Map
+type EdgeState =
+  | { kind: 'confirmed' }
+  | { kind: 'pending_add'; since: number }
+  | { kind: 'pending_remove'; since: number }
+  | { kind: 'reverting' }
+```
+
+Hard rules from the review:
+- **No `as` cast on the poll response.** Define `interface EpisodeStatusResponse { shots: StoryShot[] }` and **zod-parse** it (the file already uses zod). The wire shape is `StoryShot`, not the client-only `ShotWithMeta`.
+- **`applyLocalShotPatch` patch type is client-writable fields only** (`uiError`, `video_status ∈ {'none','queued'}`) — never `Partial<ShotWithMeta>`, which would type-bless writing server-owned columns the plan forbids.
+- **`STATUS_RANK: Record<ShotVideoStatus, number>`** (exhaustive; delete the `?? 0` guards). Give `completed` and `failed` **distinct ranks** — they both rank 3 today, so the monotonic guard does NOT block a `completed→failed` flip, and the canvas edge-state machine keys off these transitions. (Or document terminality as non-sticky and make the edge machine not assume it.)
+- **`'none'`-survives-poll must be an explicit reducer rule** (terminal-`uiError` shots pinned until `forcePoll`/`enqueue`), not a reliance on the server never advancing the row — else the Phase 5 test passes for the wrong reason.
+- **Edge reconcile off typed `source`/`target`** (reference-node id / shot-node id), never `.split('->')` the id string; reconciler exhaustive over `EdgeState['kind']`.
+- **`nodeTypes` keeps the source's single ESLint-disabled `any`** (`Record<string, ComponentType<any>>`) — xyflow has no clean heterogeneous-component-map type; don't "fix" it into something worse.
+- **Hook returns a named `UseEpisodeStatusResult`** (not inferred — 6+ members). `StoryStudioWorkspace` passes it as a **prop** to the mounted surface; the canvas re-publishes the `StoryStatusMap` slice via `StoryCanvasContext` for deep `ShotNode` reads; the wizard consumes the prop directly keeping its local-state-shaped read (preserves Phase 0 zero-behavior-change).
+
 ## Technical Approach — Phases
 
 ### Phase 0 — Dependency + migration + shared-hook extraction (the refactor)
 - [ ] Add `@xyflow/react ^12.10.x` to `package.json` (verify React 19 / Next 16 ok); `npm install`.
 - [ ] Write migration `2026XXXX_add_story_episode_canvas_positions.sql` (add `positions jsonb`); **hand to Ken to run manually**; verify column live.
 - [ ] **Extract `src/lib/story-studio/useEpisodeStatus.ts`** from `StoryWizard`'s poll+submit loop. It owns: the abort loop, monotonic merge, **single submitter (visibility-gated)**, 15s/30s cadence, `requestSeq`/`latestApplied` stale-drop, AND the **optimistic shot reducer** — `applyLocalShotPatch(id,patch)`, `enqueueRender(id)`, `markTerminal(id,error)` — preserving client-only fields (`uiError`, and `'none'`-survives-poll for 402/500 terminals). Mounted **above** the toggle (survives surface switch); exposes `forcePoll()` and a `flushAll()` that drains scene autosaves + field debounces + dirty beatSheet + positions.
-- [ ] Lift shared autosave helpers (`editShotPrompt`/`editReferenceDescription`/scene-autosave + their debounce queues) out of `StoryWizard` now, so the toggle has one `flushAll()` to call.
+- [ ] Lift shared autosave helpers out of `StoryWizard`. **Correction (Kieran review):** `fieldSaveTimers` is currently **declared but dead** — the ref-description/shot-prompt field-debounce path must be **built**, not lifted. `flushAll()` drains three real queues today (`saveStates` scenes, dirty `beatSheet`, positions) **plus** the new field queue once built.
 - [ ] Refactor `StoryWizard` to consume the hook + shared helpers — **zero behavior change**.
 - [ ] **Decide multi-tab now (not Phase 5):** document "one tab per episode" for v1; the submitter is visibility-gated and the server prevents double-charge. No BroadcastChannel.
 - Verify: `tsc` clean; wizard E2E identical — explicitly assert `uiError`-survives-poll, `'none'`-survives-poll (no resurrection of a 402'd shot), no double-submit, and **flush-before-unmount loses no beat/scene/field edit**.
 
 ### Phase 1 — Workspace shell + toggle + read-only canvas
 - [ ] `src/components/story-studio/StoryStudioWorkspace.tsx` (`'use client'`) — owns Wizard⇄Canvas toggle (shadcn `Tabs` or segmented control), renders one surface at a time, flush-pending-saves-before-switch. The project page renders this instead of `StoryWizard` directly.
-- [ ] Lift from `feat/ai-flow-node-editor` (adapt): `FlowCanvas.tsx`, `AiFlowContext.tsx` → `StoryCanvasContext`, `nodes/NodeShell.tsx`, `nodes/HandleLabel.tsx`. `next/dynamic({ssr:false})` import inside the client shell (never the server page).
+- [ ] Lift from `feat/ai-flow-node-editor` **selectively** (Kieran review): lift `nodes/NodeShell.tsx`, `nodes/HandleLabel.tsx`, and the `AiFlowContext` *pattern* → `StoryCanvasContext`. **Do NOT lift `FlowCanvas.tsx` wholesale** — it imports four ai-flow node types + the `@/lib/ai-flow/*` type tree you don't use. Write a fresh thin `StoryCanvas.tsx` (controlled `ReactFlow`, module-scope `nodeTypes`, `Background`/`Controls`, `onlyRenderVisibleElements`); port only the needed types into `src/lib/story-studio/canvas-types.ts`. `next/dynamic({ssr:false})` import inside the client shell (never the server page).
 - [ ] `src/lib/story-studio/build-graph.ts` — **structure** derivation only: (project, episode, scenes, references, shot_references, positions) → `{nodes, edges}` with stage auto-layout + saved-position overlay (`position = saved[nodeKey] ?? autoLayout(stage,row)`; orphan keys ignored). Memoized on a structural signature (`shotIds + refIds + shotRefs.length + positionsVersion`) so it recomputes only on structural change, **never per poll**. Stable node `id` per element (beats use their new uuid). Per-stage **empty states** (idea→project+CTA; beats→beats; etc.).
 - [ ] Status flows separately: a `StoryCanvasContext` status-map (the ai-flow `runtimeMap` pattern) updated by the poll; node bodies read it by id. A poll patches node `data`/status only — never `position`, never the array. Positions frozen while `isDragging` (`onNodeDragStart/Stop`).
 - [ ] Node components (read-only first): `ProjectNode`, `BeatNode`, `SceneNode`, `ReferenceNode`, `ShotNode`, `EpisodeOutputNode` — each via `NodeShell` (`React.memo`), status from context map. `ShotNode` video: `preload="none"` + `poster={keyframe_url}`, mount `<video key={shotId}>` only on play-intent, URL pinned per shot id (survives reupload swap). `onlyRenderVisibleElements` on `<ReactFlow>`. Module-scope `nodeTypes`.
