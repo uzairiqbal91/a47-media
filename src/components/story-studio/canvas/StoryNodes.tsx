@@ -113,8 +113,8 @@ function ReferenceNode({ data }: NodeProps<StoryNode & { data: Extract_<'referen
           {reference.image_url ? 'Regenerate — 1 cr' : 'Generate — 1 cr'}
         </NodeBtn>
       )}
-      {/* reference → shot is the editable edge (Phase 3); connectable source */}
-      <Handle type="source" position={Position.Right} className="!h-2.5 !w-2.5 !border !border-primary !bg-primary" />
+      {/* reference → shot is the editable edge (Phase 3); larger handle to grab */}
+      <Handle type="source" position={Position.Right} title="Drag to a shot to assign this reference" className="!h-4 !w-4 !border-2 !border-primary !bg-primary hover:!scale-125 transition-transform" />
     </NodeShell>
   )
 }
@@ -173,7 +173,7 @@ function ShotNode({ data }: NodeProps<StoryNode & { data: Extract_<'shot'> }>) {
       )}
 
       {/* scene→shot in; reference→shot in (editable, Phase 3); shot→output out */}
-      <Handle type="target" position={Position.Left} className="!h-2.5 !w-2.5 !border !border-primary !bg-primary" />
+      <Handle type="target" position={Position.Left} title="Drop a reference here to assign it" className="!h-4 !w-4 !border-2 !border-primary !bg-primary hover:!scale-125 transition-transform" />
       <Handle type="source" position={Position.Right} className={handleStyle} isConnectable={false} />
     </NodeShell>
   )

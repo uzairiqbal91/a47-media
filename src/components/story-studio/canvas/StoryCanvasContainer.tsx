@@ -41,7 +41,10 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
 
   // Add a reference→shot link (drag). Optimistic; revert + toast on failure.
   const addLink = useCallback(async (referenceId: string, shotId: string) => {
-    if (links.some(l => l.shot_id === shotId && l.reference_asset_id === referenceId)) return
+    if (links.some(l => l.shot_id === shotId && l.reference_asset_id === referenceId)) {
+      toast.info('That reference is already linked to this shot')
+      return
+    }
     setLinks(prev => [...prev, { shot_id: shotId, reference_asset_id: referenceId, position: 0 }])
     try {
       const res = await fetch(`/api/story-studio/shots/${shotId}/references`, {
