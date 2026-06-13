@@ -18,6 +18,13 @@ export interface StoryCanvasContextValue {
   onEditShotPrompt?: (shotId: string, field: 'imagePrompt' | 'videoPrompt', value: string) => void
   onRenderShot?: (shotId: string) => void
   busyIds?: Set<string>
+  // Click-to-link (an alternative to dragging the reference→shot edge):
+  // "arm" a reference, then click shots to attach/detach it.
+  linkingReference?: { id: string; name: string } | null
+  startLinking?: (referenceId: string, name: string) => void
+  stopLinking?: () => void
+  toggleShotLink?: (referenceId: string, shotId: string) => void
+  isShotLinked?: (referenceId: string, shotId: string) => boolean
 }
 
 const StoryCanvasContext = createContext<StoryCanvasContextValue>({ statusMap: new Map() })

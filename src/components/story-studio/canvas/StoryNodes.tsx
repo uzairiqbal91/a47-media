@@ -2,7 +2,7 @@
 
 import { memo, useState } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import { Lightbulb, ListOrdered, FileText, User, Clapperboard, Film, RefreshCw, Check, Play, Loader2 } from 'lucide-react'
+import { Lightbulb, ListOrdered, FileText, User, Clapperboard, Film, RefreshCw, Check, Play, Loader2, Link2, X, Plus } from 'lucide-react'
 import { NodeShell, type NodeTone } from './NodeShell'
 import { useStoryCanvas } from './StoryCanvasContext'
 import { GENRE_LABELS } from '@/types/story-studio'
@@ -98,10 +98,11 @@ const REF_TONE: Record<string, NodeTone> = { pending: 'idle', generating: 'activ
 
 function ReferenceNode({ data }: NodeProps<StoryNode & { data: Extract_<'reference'> }>) {
   const { reference } = data
-  const { onGenerateReference, busyIds } = useStoryCanvas()
+  const { onGenerateReference, busyIds, linkingReference, startLinking, stopLinking } = useStoryCanvas()
   const busy = busyIds?.has(reference.id) || reference.status === 'generating'
+  const armed = linkingReference?.id === reference.id
   return (
-    <NodeShell title={reference.kind} icon={<User className="h-3.5 w-3.5" />} tone={REF_TONE[reference.status] ?? 'idle'} badge={reference.status === 'generating' ? 'generating' : null}>
+    <NodeShell title={reference.kind} icon={<User className="h-3.5 w-3.5" />} tone={armed ? 'active' : REF_TONE[reference.status] ?? 'idle'} badge={armed ? 'linking' : reference.status === 'generating' ? 'generating' : null}>
       <p className="text-sm font-medium text-foreground">{reference.name}</p>
       {reference.image_url
         // eslint-disable-next-line @next/next/no-img-element
@@ -113,7 +114,13 @@ function ReferenceNode({ data }: NodeProps<StoryNode & { data: Extract_<'referen
           {reference.image_url ? 'Regenerate — 1 cr' : 'Generate — 1 cr'}
         </NodeBtn>
       )}
-      {/* reference → shot is the editable edge (Phase 3); larger handle to grab */}
+      {startLinking && (
+        armed
+          ? <NodeBtn onClick={() => stopLinking?.()} primary icon={<X className="h-3 w-3" />}>Done linking</NodeBtn>
+          : <NodeBtn onClick={() => startLinking(reference.id, reference.name)} icon={<Link2 className="h-3 w-3" />}>Link to shots</NodeBtn>
+      )}
+      {armed && <p className="text-[10px] text-muted-foreground">Click shots to add/remove {reference.name}.</p>}
+      {/* drag this handle to a shot, OR use Link-to-shots above */}
       <Handle type="source" position={Position.Right} title="Drag to a shot to assign this reference" className="!h-4 !w-4 !border-2 !border-primary !bg-primary hover:!scale-125 transition-transform" />
     </NodeShell>
   )
@@ -122,7 +129,7 @@ function ReferenceNode({ data }: NodeProps<StoryNode & { data: Extract_<'referen
 const KEYFRAME_BADGE: Record<string, string> = { none: 'no keyframe', generating: 'generating', ready: 'review', approved: 'approved', failed: 'failed' }
 
 function ShotNode({ data }: NodeProps<StoryNode & { data: Extract_<'shot'> }>) {
-  const { statusMap, busyIds, onGenerateKeyframe, onApproveKeyframe, onRenderShot } = useStoryCanvas()
+  const { statusMap, busyIds, onGenerateKeyframe, onApproveKeyframe, onRenderShot, linkingReference, toggleShotLink, isShotLinked } = useStoryCanvas()
   const rt = statusMap.get(data.shotId)
   const videoStatus = rt?.videoStatus ?? 'none'
   const keyframeStatus = rt?.keyframeStatus ?? 'none'
@@ -140,8 +147,22 @@ function ShotNode({ data }: NodeProps<StoryNode & { data: Extract_<'shot'> }>) {
     : videoStatus === 'queued' ? 'queued'
     : KEYFRAME_BADGE[keyframeStatus]
 
+  const linking = linkingReference ?? null
+  const linkedToArmed = linking ? (isShotLinked?.(linking.id, data.shotId) ?? false) : false
+
   return (
-    <NodeShell title={`Shot ${data.shotNumber}`} icon={<Clapperboard className="h-3.5 w-3.5" />} tone={tone} badge={badge} className="w-56" errorMessage={rt?.uiError}>
+    <NodeShell title={`Shot ${data.shotNumber}`} icon={<Clapperboard className="h-3.5 w-3.5" />} tone={linking ? 'active' : tone} badge={badge} className="w-56" errorMessage={rt?.uiError}>
+      {/* Click-to-link target: when a reference is armed, add/remove it here */}
+      {linking && !isRendering && (
+        <NodeBtn
+          onClick={() => toggleShotLink?.(linking.id, data.shotId)}
+          busy={busy}
+          primary={!linkedToArmed}
+          icon={linkedToArmed ? <X className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
+        >
+          {linkedToArmed ? `Remove ${linking.name}` : `Add ${linking.name}`}
+        </NodeBtn>
+      )}
       <div className="aspect-[9/16] max-h-44 w-full overflow-hidden rounded border border-border bg-muted">
         {videoStatus === 'completed' && rt?.videoUrl
           ? <video key={data.shotId} src={rt.videoUrl} poster={rt.keyframeUrl ?? undefined} controls playsInline preload="none" className="h-full w-full object-cover" />

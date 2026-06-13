@@ -135,6 +135,17 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     }]),
   ), [shots])
 
+  // Click-to-link: arm a reference, then click shots to attach/detach it.
+  const [linkingReference, setLinkingReference] = useState<{ id: string; name: string } | null>(null)
+  const isShotLinked = useCallback(
+    (referenceId: string, shotId: string) => links.some(l => l.shot_id === shotId && l.reference_asset_id === referenceId),
+    [links],
+  )
+  const toggleShotLink = useCallback((referenceId: string, shotId: string) => {
+    if (isShotLinked(referenceId, shotId)) void removeLink(referenceId, shotId)
+    else void addLink(referenceId, shotId)
+  }, [isShotLinked, addLink, removeLink])
+
   const ctx: StoryCanvasContextValue = useMemo(() => ({
     statusMap,
     busyIds: actions.busyIds,
@@ -143,7 +154,12 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     onGenerateKeyframe: actions.generateKeyframe,
     onApproveKeyframe: actions.approveKeyframe,
     onRenderShot: actions.renderShot,
-  }), [statusMap, actions])
+    linkingReference,
+    startLinking: (id, name) => setLinkingReference({ id, name }),
+    stopLinking: () => setLinkingReference(null),
+    toggleShotLink,
+    isShotLinked,
+  }), [statusMap, actions, linkingReference, toggleShotLink, isShotLinked])
 
   if (nodes.length <= 1) {
     return (
