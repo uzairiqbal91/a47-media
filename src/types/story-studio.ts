@@ -21,12 +21,19 @@ export type WizardStep = (typeof WIZARD_STEPS)[number]
 export const VIN_ROLES = ['open_loop', 'credibility', 'escalation', 'payoff'] as const
 export type VinRole = (typeof VIN_ROLES)[number]
 
-// Caps (B2): per-shot 4–12s, ≤4 shots/scene, ≤20 shots/episode, ≤180s total
+// Per-shot duration: 4–15s. Floor 4 = Seedance 2.0's minimum (safe for both
+// providers regardless of routing). Ceiling 15 = empirically verified
+// 2026-06-13 that HappyHorse R2V and Seedance both honor 15s exactly.
+// A shot is one continuous generation; fine cut-rhythm lives inside the
+// videoPrompt (timecoded), never via trimming.
 export const SHOT_DURATION_MIN = 4
-export const SHOT_DURATION_MAX = 12
+export const SHOT_DURATION_MAX = 15
 export const MAX_SHOTS_PER_SCENE = 4
 export const MAX_SHOTS_PER_EPISODE = 20
-export const MAX_EPISODE_SECONDS = 180
+// Episode budget ceiling (4 min). Enforced at BOTH the beat stage (proportional
+// scale-down) and the shot stage (cumulative duration cap), so the cost the
+// user is shown actually binds the rendered output.
+export const MAX_EPISODE_SECONDS = 240
 
 export const IDEA_MIN_CHARS = 10
 export const IDEA_MAX_CHARS = 50000
@@ -168,7 +175,7 @@ export const storyboardSceneResponseSchema = z.object({
     vinRole: z.enum(VIN_ROLES),
     durationSec: z.number().int().min(SHOT_DURATION_MIN).max(SHOT_DURATION_MAX),
     imagePrompt: z.string().min(1).max(950), // headroom under the 1000-char DB CHECK
-    videoPrompt: z.string().min(1).max(4500), // headroom under the 5000-char DB CHECK
+    videoPrompt: z.string().min(1).max(4900), // headroom under the 5000-char DB CHECK; montage shot-lists run long
     referenceNames: z.array(z.string()).max(4),
   })).min(1).max(MAX_SHOTS_PER_SCENE),
 })

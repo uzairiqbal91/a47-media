@@ -55,9 +55,11 @@ describe('storyboardSceneResponseSchema — DB CHECK headroom', () => {
     expect(r.success).toBe(false)
   })
 
-  it('rejects durations outside the 4-12s window', () => {
+  it('rejects durations outside the 4-15s window (provider-verified range)', () => {
     expect(storyboardSceneResponseSchema.safeParse({ shots: [{ ...validShot, durationSec: 3 }] }).success).toBe(false)
-    expect(storyboardSceneResponseSchema.safeParse({ shots: [{ ...validShot, durationSec: 15 }] }).success).toBe(false)
+    expect(storyboardSceneResponseSchema.safeParse({ shots: [{ ...validShot, durationSec: 16 }] }).success).toBe(false)
+    // 15 is now valid — both HappyHorse R2V and Seedance 2.0 honor it (measured 2026-06-13)
+    expect(storyboardSceneResponseSchema.safeParse({ shots: [{ ...validShot, durationSec: 15 }] }).success).toBe(true)
   })
 
   it('rejects more than 4 shots per scene', () => {

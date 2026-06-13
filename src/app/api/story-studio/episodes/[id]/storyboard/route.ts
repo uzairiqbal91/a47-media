@@ -5,6 +5,7 @@ import { buildStoryboardScenePrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import {
   beatSheetSchema, storyboardSceneResponseSchema, MAX_SHOTS_PER_EPISODE,
+  MAX_SHOTS_PER_SCENE, MAX_EPISODE_SECONDS, SHOT_DURATION_MIN, SHOT_DURATION_MAX,
   type Beat, type StoryGenre,
 } from '@/types/story-studio'
 
@@ -49,7 +50,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       .select('id, name, kind, status')
       .eq('project_id', project.id),
     supabase.from('story_shots')
-      .select('id, scene_id')
+      .select('id, scene_id, duration_sec')
       .eq('episode_id', id),
   ])
   if (!allScenes?.length) return NextResponse.json({ error: 'Approve the script first' }, { status: 409 })
@@ -88,18 +89,18 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
         temperature: 0.7, maxTokens: 4096, timeout: 120_000, responseFormat: { type: 'json_object' },
       })
       const parsed = parseAIResponse(raw) as { shots?: Array<Record<string, unknown>> } | null
-      // clamp small LLM overshoots instead of failing the scene (e.g. a 3s
-      // shot for a short UGC hook beat, or a slightly long prompt)
+      // clamp small LLM overshoots instead of failing the scene (provider-valid
+      // range is 4–15s; a slightly long prompt is truncated, not rejected)
       if (parsed?.shots && Array.isArray(parsed.shots)) {
         for (const shot of parsed.shots) {
           if (typeof shot.durationSec === 'number') {
-            shot.durationSec = Math.round(Math.min(12, Math.max(4, shot.durationSec)))
+            shot.durationSec = Math.round(Math.min(SHOT_DURATION_MAX, Math.max(SHOT_DURATION_MIN, shot.durationSec)))
           }
           if (typeof shot.imagePrompt === 'string') shot.imagePrompt = shot.imagePrompt.slice(0, 950)
-          if (typeof shot.videoPrompt === 'string') shot.videoPrompt = shot.videoPrompt.slice(0, 4500)
+          if (typeof shot.videoPrompt === 'string') shot.videoPrompt = shot.videoPrompt.slice(0, 4900)
           if (Array.isArray(shot.referenceNames)) shot.referenceNames = shot.referenceNames.slice(0, 4)
         }
-        parsed.shots = parsed.shots.slice(0, 4)
+        parsed.shots = parsed.shots.slice(0, MAX_SHOTS_PER_SCENE)
       }
       const validated = storyboardSceneResponseSchema.safeParse(parsed)
       if (!validated.success) {
@@ -125,16 +126,28 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     }
   }
 
-  // Insert shots scene by scene, enforcing the episode cap (counting existing)
+  // Insert shots scene by scene, enforcing BOTH caps (counting existing shots):
+  // shot count (≤20) and cumulative duration (≤MAX_EPISODE_SECONDS). The
+  // duration cap binds the rendered output to the budget the user was shown at
+  // the beat stage — beats are scaled to the budget, shots must respect it too.
   let totalShots = existingShots?.length ?? 0
+  let totalSeconds = (existingShots ?? []).reduce((s, x) => s + (x.duration_sec ?? 0), 0)
   for (const result of sceneResults) {
     if (!result.ok || !result.shots) continue
-    const room = MAX_SHOTS_PER_EPISODE - totalShots
-    const shots = result.shots.slice(0, Math.max(0, room))
-    if (shots.length < result.shots.length) {
-      result.error = `Episode shot cap (${MAX_SHOTS_PER_EPISODE}) reached — some shots dropped`
+    const shots: typeof result.shots = []
+    for (const shot of result.shots) {
+      if (totalShots >= MAX_SHOTS_PER_EPISODE) {
+        result.error = `Episode shot cap (${MAX_SHOTS_PER_EPISODE}) reached — some shots dropped`
+        break
+      }
+      if (totalSeconds + shot.durationSec > MAX_EPISODE_SECONDS) {
+        result.error = `Episode duration budget (${MAX_EPISODE_SECONDS}s) reached — some shots dropped`
+        break
+      }
+      shots.push(shot)
+      totalShots += 1
+      totalSeconds += shot.durationSec
     }
-    totalShots += shots.length
     if (shots.length === 0) continue
 
     const { data: insertedShots, error: shotError } = await supabase
