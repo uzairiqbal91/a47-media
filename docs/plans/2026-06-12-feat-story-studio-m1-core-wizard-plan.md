@@ -397,11 +397,11 @@ Migration `supabase/migrations/20260612_create_story_studio_tables.sql`
 
 #### Phase 0 — Spikes & migration (de-risk before building)
 
-- [ ] **Branch from latest `upstream/main` first** (verified 2026-06-12: local
+- [x] **Branch from latest `upstream/main` first** (verified 2026-06-12: local
       checkout is 87 commits behind; upstream PRs #252–#255 refactored
       `VideoGeneratorForm` and decomposed the wizard Step1/Step6/Storyboard
       components — re-anchor the plan's file references after pulling).
-- [ ] **Live-DB cross-check done 2026-06-12** (A47 project `cfsktcwxalknmohpuocg`):
+- [x] **Live-DB cross-check done 2026-06-12** (A47 project `cfsktcwxalknmohpuocg`):
       no `story_*`/`ai_workflows` tables exist (no collisions; the old ai-flow
       migration was never applied); `ai_video_generations_model_check` already
       includes `seedance-2-0` and `happyhorse-1.0-r2v` → **no model-constraint
@@ -413,43 +413,43 @@ Migration `supabase/migrations/20260612_create_story_studio_tables.sql`
       prompt instructions), or inserts 500 at the DB.
 - [x] **Spike A** (2026-06-12): r2v rejects `first_frame` media type at submit — B1 fallback adopted (keyframe as `reference_image`, "style reference" labeling). Fallback render validation in progress.
 - [x] **Spike B** (2026-06-12): GPT Image 2 with 2 refs at `aspect_ratio: '9:16'` produced 1440×2560 (exact 9:16) with character identity preserved and no rendered text, ~57s. **Keyframe model locked: GPT Image 2.** (Seedream comparison skipped — no ratio param + no local ARK key; not needed.) Seedance-Supabase-URL question answered from production data: 4,260 completed BytePlus videos already used `ai_videos/{uid}/uploads/` Supabase URLs as frame inputs — the bridge rides a proven path. Bonus from Spike A: DashScope also downloads Supabase URLs fine.
-- [ ] Migration `20260612_create_story_studio_tables.sql` — six tables per ERD with the full constraint/index/trigger/RLS spec above, incl. column-level write protection and parent-ownership INSERT checks.
-- [ ] Additive migration: `source` discriminator on **both** `ai_image_generations` **and** `ai_video_generations` (verified live: neither has one — without it, story keyframes pollute `/dashboard/ai-images` history AND story shot clips pollute `/dashboard/ai-videos` history; both history queries must filter `source IS DISTINCT FROM 'story-studio'`); extend `deduct_credits` with an optional dedupe id mirroring `refund_credits.p_video_gen_id` (charge idempotency).
-- [ ] `SELECT DISTINCT model FROM ai_video_generations` / `SELECT DISTINCT size FROM ai_image_generations` audits before touching any CHECK constraint.
+- [x] Migration `20260612_create_story_studio_tables.sql` — six tables per ERD with the full constraint/index/trigger/RLS spec above, incl. column-level write protection and parent-ownership INSERT checks.
+- [x] Additive migration: `source` discriminator on **both** `ai_image_generations` **and** `ai_video_generations` (verified live: neither has one — without it, story keyframes pollute `/dashboard/ai-images` history AND story shot clips pollute `/dashboard/ai-videos` history; both history queries must filter `source IS DISTINCT FROM 'story-studio'`); extend `deduct_credits` with an optional dedupe id mirroring `refund_credits.p_video_gen_id` (charge idempotency).
+- [x] `SELECT DISTINCT model FROM ai_video_generations` / `SELECT DISTINCT size FROM ai_image_generations` audits before touching any CHECK constraint.
 
 #### Phase 1 — Project shell & landing
 
-- [ ] `src/app/dashboard/story-studio/page.tsx` — SSR auth pattern from `ai-videos/page.tsx`.
-- [ ] `src/components/story-studio/StoryStudioLanding.tsx` — project list, create (name + genre + idea), rename, delete (row cascade; storage objects left for M2 GC cron, scoped to `{uid}/uploads/story/` — documented M1 limitation).
-- [ ] `src/app/api/story-studio/projects/route.ts` (GET/POST, projects-per-user cap) + `projects/[id]/route.ts` (PATCH/DELETE). All routes export `maxDuration`.
-- [ ] Nav: `navItems` (`NavSheetContent.tsx:24`) + `ALLOWED_ROUTES_FOR_GATED_USERS`.
-- [ ] `src/types/story-studio.ts` — zod schemas (value-level bounds) + status-mapping constant.
+- [x] `src/app/dashboard/story-studio/page.tsx` — SSR auth pattern from `ai-videos/page.tsx`.
+- [x] `src/components/story-studio/StoryStudioLanding.tsx` — project list, create (name + genre + idea), rename, delete (row cascade; storage objects left for M2 GC cron, scoped to `{uid}/uploads/story/` — documented M1 limitation).
+- [x] `src/app/api/story-studio/projects/route.ts` (GET/POST, projects-per-user cap) + `projects/[id]/route.ts` (PATCH/DELETE). All routes export `maxDuration`.
+- [x] Nav: `navItems` (`NavSheetContent.tsx:24`) + `ALLOWED_ROUTES_FOR_GATED_USERS`.
+- [x] `src/types/story-studio.ts` — zod schemas (value-level bounds) + status-mapping constant.
 - Verify: CRUD works; RLS cross-user tests fail closed **including child-insert pointing at a foreign parent**.
 
 #### Phase 2 — LLM steps (Beats, Script)
 
-- [ ] Prompts: `src/lib/ai/story-studio/prompts.ts` — one template per stage + genre guidance blocks; VIN vocabulary; 2.5 words/sec calibration; delimited source-material blocks.
-- [ ] `episodes/[id]/beats/route.ts` — beats + condensed chapter digest; `maxDuration = 300`, `timeout: 280_000`, rate-limited, free to retry.
-- [ ] `episodes/[id]/script/route.ts` — **per-scene generation** (concurrency 3, `Promise.allSettled`); creates `story_scenes` rows at approval with `script_text`.
-- [ ] `StoryWizard.tsx` (WizardAccordion shell — shares the accordion + `ChangeStepDialog`, not `ContentWizard` itself), `StaleConfirmDialog.tsx` (server-computed counts), epoch-based fetch invalidation, `Step1Idea.tsx`, `Step2Beats.tsx` (editable beat cards, duration-sum warning at 180s), `Step3Script.tsx` (per-scene editing with the autosave race rules above).
+- [x] Prompts: `src/lib/ai/story-studio/prompts.ts` — one template per stage + genre guidance blocks; VIN vocabulary; 2.5 words/sec calibration; delimited source-material blocks.
+- [x] `episodes/[id]/beats/route.ts` — beats + condensed chapter digest; `maxDuration = 300`, `timeout: 280_000`, rate-limited, free to retry.
+- [x] `episodes/[id]/script/route.ts` — **per-scene generation** (concurrency 3, `Promise.allSettled`); creates `story_scenes` rows at approval with `script_text`.
+- [x] `StoryWizard.tsx` (WizardAccordion shell — shares the accordion + `ChangeStepDialog`, not `ContentWizard` itself), `StaleConfirmDialog.tsx` (server-computed counts), epoch-based fetch invalidation, `Step1Idea.tsx`, `Step2Beats.tsx` (editable beat cards, duration-sum warning at 180s), `Step3Script.tsx` (per-scene editing with the autosave race rules above).
 - Verify: generate/edit/persist/resume; flush-on-approve race test (throttled network); two-tab 409 conflict.
 
 #### Phase 3 — Reference bank & storyboard keyframes
 
-- [ ] `references/route.ts` (LLM proposal, post-LLM likeness gate) + `references/[id]/generate/route.ts` — shared helper extracted from `ai-images/route.ts` internals (not HTTP self-call), creates `ai_image_generations` rows with `source: 'story-studio'`, 1 credit, CAS `status → generating` per asset (double-click ≠ double-charge), filter-failure → refund + sanitized reason.
-- [ ] `episodes/[id]/storyboard/route.ts` — per-scene shot proposal (dual prompts + vin_role + duration + reference assignments into `story_shot_references`).
-- [ ] `shots/[id]/keyframe/route.ts` — keyframe gen conditioned on the shot's refs (≤4, downscaled); fail-fast; 409 while shot `queued|rendering`; regen resets approval.
-- [ ] `Step4References.tsx`, `Step5Storyboard.tsx` (shot grid grouped by scene_number; approve/regenerate; add/delete shot; per-item error+retry; progressive approval — expected wall time ~8–9 min for 20 keyframes at the 4-concurrent cap, UI must not imply "wait for all").
+- [x] `references/route.ts` (LLM proposal, post-LLM likeness gate) + `references/[id]/generate/route.ts` — shared helper extracted from `ai-images/route.ts` internals (not HTTP self-call), creates `ai_image_generations` rows with `source: 'story-studio'`, 1 credit, CAS `status → generating` per asset (double-click ≠ double-charge), filter-failure → refund + sanitized reason.
+- [x] `episodes/[id]/storyboard/route.ts` — per-scene shot proposal (dual prompts + vin_role + duration + reference assignments into `story_shot_references`).
+- [x] `shots/[id]/keyframe/route.ts` — keyframe gen conditioned on the shot's refs (≤4, downscaled); fail-fast; 409 while shot `queued|rendering`; regen resets approval.
+- [x] `Step4References.tsx`, `Step5Storyboard.tsx` (shot grid grouped by scene_number; approve/regenerate; add/delete shot; per-item error+retry; progressive approval — expected wall time ~8–9 min for 20 keyframes at the 4-concurrent cap, UI must not imply "wait for all").
 - Verify: refs condition keyframes; per-item failure isolation; adversarial `idea_text` cannot produce a real-person keyframe submission (test).
 
 #### Phase 4 — Shot rendering
 
-- [ ] `src/lib/story-studio/model-routing.ts` — pure function: shot + refs → `{ model, options }`, flag-driven.
-- [ ] `src/lib/story-studio/bucket-bridge.ts` — idempotent, episode-scoped ref dedupe, server-derived paths, ownership re-validation.
-- [ ] `episodes/[id]/render/route.ts` — batch: balance pre-check + atomic conditional-UPDATE queue marking (S10).
-- [ ] `shots/[id]/render/route.ts` — per shot, inside `withAdvisoryLock('story-render:{uid}')`: ownership+ref validation → CAS `queued → rendering` → bridge copy → `deduct_credits` (dedupe-keyed) → insert pending `ai_video_generations` row → invoke existing `drainPendingJobs` path → link `video_generation_id`. Compensation on failure: revert CAS or mark `failed` + refund; never strand `rendering`.
-- [ ] `episodes/[id]/status/route.ts` — **read-only** rollup (explicit columns, no jsonb), reconciles shot statuses from joined generation rows (incl. 30-min auto-fail), denormalizes `video_url` on completion, sweeps stranded `rendering` rows (>5 min, null generation id) back to `queued`. `maxDuration = 60`.
-- [ ] `Step6Shots.tsx` — ordered shot list grouped by scene: pinned-URL clip player, status, re-render (CAS-guarded), download; "rendering 5/12" header; abort-controlled poll loop (15s/30s/stop/visibility rules).
+- [x] `src/lib/story-studio/model-routing.ts` — pure function: shot + refs → `{ model, options }`, flag-driven.
+- [x] `src/lib/story-studio/bucket-bridge.ts` — idempotent, episode-scoped ref dedupe, server-derived paths, ownership re-validation.
+- [x] `episodes/[id]/render/route.ts` — batch: balance pre-check + atomic conditional-UPDATE queue marking (S10).
+- [x] `shots/[id]/render/route.ts` — per shot, inside `withAdvisoryLock('story-render:{uid}')`: ownership+ref validation → CAS `queued → rendering` → bridge copy → `deduct_credits` (dedupe-keyed) → insert pending `ai_video_generations` row → invoke existing `drainPendingJobs` path → link `video_generation_id`. Compensation on failure: revert CAS or mark `failed` + refund; never strand `rendering`.
+- [x] `episodes/[id]/status/route.ts` — **read-only** rollup (explicit columns, no jsonb), reconciles shot statuses from joined generation rows (incl. 30-min auto-fail), denormalizes `video_url` on completion, sweeps stranded `rendering` rows (>5 min, null generation id) back to `queued`. `maxDuration = 60`.
+- [x] `Step6Shots.tsx` — ordered shot list grouped by scene: pinned-URL clip player, status, re-render (CAS-guarded), download; "rendering 5/12" header; abort-controlled poll loop (15s/30s/stop/visibility rules).
 - Verify: E2E — 6-shot episode (2 character r2v, 4 seedance) renders; credits = Σ durations exactly once each; forced provider failure refunds + retries; two-tab concurrent render → one submission/one charge (test); tab close + reopen resumes; slot sharing with `/dashboard/ai-videos` surfaces as "waiting for a free slot".
 
 #### Phase 5 — Hardening & polish
