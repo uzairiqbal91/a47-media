@@ -1,0 +1,128 @@
+'use client'
+
+import { memo } from 'react'
+import { Handle, Position, type NodeProps } from '@xyflow/react'
+import { Lightbulb, ListOrdered, FileText, User, Clapperboard, Film } from 'lucide-react'
+import { NodeShell, type NodeTone } from './NodeShell'
+import { useStoryCanvas } from './StoryCanvasContext'
+import { GENRE_LABELS } from '@/types/story-studio'
+import type { StoryNode } from '@/lib/story-studio/canvas-types'
+
+// Read-only node renderers (Phase 1). Structural data comes from node.data;
+// live shot status comes from the StoryCanvasContext status map (keyed by
+// shotId) so the graph object set stays stable across status polls.
+
+type Extract_<T extends StoryNode['data']['nodeType']> = Extract<StoryNode['data'], { nodeType: T }>
+
+const handleStyle = '!h-2 !w-2 !border !border-border !bg-muted-foreground'
+
+function ProjectNode({ data }: NodeProps<StoryNode & { data: Extract_<'project'> }>) {
+  const { project } = data
+  return (
+    <NodeShell title="Idea" icon={<Lightbulb className="h-3.5 w-3.5" />}>
+      <p className="text-sm font-medium text-foreground">{project.name}</p>
+      <p className="text-[11px] text-muted-foreground">{GENRE_LABELS[project.genre]}</p>
+      <p className="line-clamp-3 text-xs text-muted-foreground">{project.idea_text}</p>
+      <Handle type="source" position={Position.Right} className={handleStyle} isConnectable={false} />
+    </NodeShell>
+  )
+}
+
+function BeatNode({ data }: NodeProps<StoryNode & { data: Extract_<'beat'> }>) {
+  const { beat } = data
+  return (
+    <NodeShell title={`Beat ${beat.beatNumber}`} icon={<ListOrdered className="h-3.5 w-3.5" />} badge={beat.vinRole} tone="idle">
+      <p className="text-sm font-medium text-foreground">{beat.title}</p>
+      <p className="line-clamp-2 text-xs text-muted-foreground">{beat.summary}</p>
+      <p className="text-[10px] text-muted-foreground">{beat.durationSec}s · intensity {beat.emotionalIntensity}/10</p>
+      <Handle type="target" position={Position.Left} className={handleStyle} isConnectable={false} />
+      <Handle type="source" position={Position.Right} className={handleStyle} isConnectable={false} />
+    </NodeShell>
+  )
+}
+
+function SceneNode({ data }: NodeProps<StoryNode & { data: Extract_<'scene'> }>) {
+  const { scene } = data
+  return (
+    <NodeShell title={`Scene ${scene.scene_number}`} icon={<FileText className="h-3.5 w-3.5" />} tone={scene.stale ? 'stale' : 'idle'} badge={scene.stale ? 'outdated' : null}>
+      <p className="line-clamp-2 text-xs text-muted-foreground">{scene.description ?? '—'}</p>
+      {scene.script_text && <p className="line-clamp-2 text-[11px] italic text-muted-foreground">“{scene.script_text}”</p>}
+      <Handle type="target" position={Position.Left} className={handleStyle} isConnectable={false} />
+      <Handle type="source" position={Position.Right} className={handleStyle} isConnectable={false} />
+    </NodeShell>
+  )
+}
+
+const REF_TONE: Record<string, NodeTone> = { pending: 'idle', generating: 'active', ready: 'done', failed: 'error' }
+
+function ReferenceNode({ data }: NodeProps<StoryNode & { data: Extract_<'reference'> }>) {
+  const { reference } = data
+  return (
+    <NodeShell title={reference.kind} icon={<User className="h-3.5 w-3.5" />} tone={REF_TONE[reference.status] ?? 'idle'} badge={reference.status === 'generating' ? 'generating' : null}>
+      <p className="text-sm font-medium text-foreground">{reference.name}</p>
+      {reference.image_url
+        // eslint-disable-next-line @next/next/no-img-element
+        ? <img src={reference.image_url} alt={reference.name} className="aspect-[9/16] max-h-40 w-full rounded border border-border object-cover" />
+        : <p className="line-clamp-3 text-xs text-muted-foreground">{reference.description}</p>}
+      {/* reference → shot is the editable edge (Phase 3); connectable source */}
+      <Handle type="source" position={Position.Right} className="!h-2.5 !w-2.5 !border !border-primary !bg-primary" />
+    </NodeShell>
+  )
+}
+
+const KEYFRAME_BADGE: Record<string, string> = { none: 'no keyframe', generating: 'generating', ready: 'review', approved: 'approved', failed: 'failed' }
+
+function ShotNode({ data }: NodeProps<StoryNode & { data: Extract_<'shot'> }>) {
+  const { statusMap } = useStoryCanvas()
+  const rt = statusMap.get(data.shotId)
+  const videoStatus = rt?.videoStatus ?? 'none'
+  const keyframeStatus = rt?.keyframeStatus ?? 'none'
+  const tone: NodeTone =
+    rt?.stale ? 'stale'
+    : videoStatus === 'rendering' || keyframeStatus === 'generating' ? 'active'
+    : videoStatus === 'completed' || keyframeStatus === 'approved' ? 'done'
+    : videoStatus === 'failed' || keyframeStatus === 'failed' ? 'error'
+    : 'idle'
+  const badge = rt?.stale ? 'outdated'
+    : videoStatus === 'completed' ? 'clip ready'
+    : videoStatus === 'rendering' ? 'rendering'
+    : videoStatus === 'queued' ? 'queued'
+    : KEYFRAME_BADGE[keyframeStatus]
+
+  return (
+    <NodeShell title={`Shot ${data.shotNumber}`} icon={<Clapperboard className="h-3.5 w-3.5" />} tone={tone} badge={badge} className="w-56" errorMessage={rt?.uiError}>
+      <div className="aspect-[9/16] max-h-44 w-full overflow-hidden rounded border border-border bg-muted">
+        {videoStatus === 'completed' && rt?.videoUrl
+          ? <video key={data.shotId} src={rt.videoUrl} poster={rt.keyframeUrl ?? undefined} controls playsInline preload="none" className="h-full w-full object-cover" />
+          : rt?.keyframeUrl
+            // eslint-disable-next-line @next/next/no-img-element
+            ? <img src={rt.keyframeUrl} alt={`Shot ${data.shotNumber}`} className="h-full w-full object-cover" />
+            : <div className="flex h-full items-center justify-center text-[10px] text-muted-foreground">no keyframe</div>}
+      </div>
+      <p className="text-[10px] text-muted-foreground">{data.durationSec}s{data.vinRole ? ` · ${data.vinRole}` : ''}</p>
+      {/* scene→shot in; reference→shot in (editable, Phase 3); shot→output out */}
+      <Handle type="target" position={Position.Left} className="!h-2.5 !w-2.5 !border !border-primary !bg-primary" />
+      <Handle type="source" position={Position.Right} className={handleStyle} isConnectable={false} />
+    </NodeShell>
+  )
+}
+
+function EpisodeOutputNode() {
+  return (
+    <NodeShell title="Episode" icon={<Film className="h-3.5 w-3.5" />} className="w-44">
+      <p className="text-xs text-muted-foreground">Rendered shots assemble here (M2).</p>
+      <Handle type="target" position={Position.Left} className={handleStyle} isConnectable={false} />
+    </NodeShell>
+  )
+}
+
+// Module-scope stable map — never recreate inline (xyflow remount footgun).
+export const storyNodeTypes = {
+  project: memo(ProjectNode),
+  beat: memo(BeatNode),
+  scene: memo(SceneNode),
+  reference: memo(ReferenceNode),
+  shot: memo(ShotNode),
+  'episode-output': memo(EpisodeOutputNode),
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+} as Record<string, React.ComponentType<any>>

@@ -1,6 +1,6 @@
 import { redirect, notFound } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
-import { StoryWizard } from '@/components/story-studio/StoryWizard'
+import { StoryStudioWorkspace } from '@/components/story-studio/StoryStudioWorkspace'
 
 export const metadata = {
   title: 'Story Studio | A47 Media Workbench',
@@ -41,13 +41,20 @@ export default async function StoryProjectPage({ params }: { params: Promise<{ p
       .order('shot_number'),
   ])
 
+  // reference→shot links for the canvas graph (RLS: select via shot ownership)
+  const shotIds = (shots ?? []).map(s => s.id)
+  const { data: shotRefs } = shotIds.length
+    ? await supabase.from('story_shot_references').select('shot_id, reference_asset_id, position').in('shot_id', shotIds)
+    : { data: [] }
+
   return (
-    <StoryWizard
+    <StoryStudioWorkspace
       project={{ id: project.id, name: project.name, genre: project.genre, idea_text: project.idea_text }}
       episode={episode}
       initialScenes={scenes ?? []}
       initialReferences={references ?? []}
       initialShots={shots ?? []}
+      shotRefs={shotRefs ?? []}
     />
   )
 }
