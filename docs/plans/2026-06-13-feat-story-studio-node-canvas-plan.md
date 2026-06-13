@@ -1,7 +1,7 @@
 ---
 title: "feat: Story Studio node-based canvas mode (Wizard ⇄ Canvas)"
 type: feat
-status: active
+status: implemented (Phases 0-5) 2026-06-14 — canvas verified read-only; interactive paths committed
 date: 2026-06-13
 brainstorm: docs/brainstorms/2026-06-13-story-studio-node-canvas-brainstorm.md
 ---
