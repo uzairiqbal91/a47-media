@@ -1,6 +1,6 @@
 'use client'
 
-import { memo } from 'react'
+import { memo, useState } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
 import { Lightbulb, ListOrdered, FileText, User, Clapperboard, Film, RefreshCw, Check, Play, Loader2 } from 'lucide-react'
 import { NodeShell, type NodeTone } from './NodeShell'
@@ -35,13 +35,35 @@ type Extract_<T extends StoryNode['data']['nodeType']> = Extract<StoryNode['data
 
 const handleStyle = '!h-2 !w-2 !border !border-border !bg-muted-foreground'
 
+// Clamped text with a Show more/less toggle (nodrag). Only shows the toggle
+// when the text is long enough to be clamped. Node grows when expanded —
+// xyflow v12 re-measures node height automatically.
+function ExpandableText({ text, className = '', clampThreshold = 110 }: { text: string; className?: string; clampThreshold?: number }) {
+  const [expanded, setExpanded] = useState(false)
+  const long = text.length > clampThreshold
+  return (
+    <div>
+      <p className={`${expanded || !long ? '' : 'line-clamp-2'} ${className}`}>{text}</p>
+      {long && (
+        <button
+          type="button"
+          onClick={e => { e.stopPropagation(); setExpanded(v => !v) }}
+          className="nodrag mt-0.5 text-[10px] font-medium text-primary hover:underline"
+        >
+          {expanded ? 'Show less' : 'Show more'}
+        </button>
+      )}
+    </div>
+  )
+}
+
 function ProjectNode({ data }: NodeProps<StoryNode & { data: Extract_<'project'> }>) {
   const { project } = data
   return (
     <NodeShell title="Idea" icon={<Lightbulb className="h-3.5 w-3.5" />}>
       <p className="text-sm font-medium text-foreground">{project.name}</p>
       <p className="text-[11px] text-muted-foreground">{GENRE_LABELS[project.genre]}</p>
-      <p className="line-clamp-3 text-xs text-muted-foreground">{project.idea_text}</p>
+      <ExpandableText text={project.idea_text} className="text-xs text-muted-foreground" />
       <Handle type="source" position={Position.Right} className={handleStyle} isConnectable={false} />
     </NodeShell>
   )
@@ -52,7 +74,7 @@ function BeatNode({ data }: NodeProps<StoryNode & { data: Extract_<'beat'> }>) {
   return (
     <NodeShell title={`Beat ${beat.beatNumber}`} icon={<ListOrdered className="h-3.5 w-3.5" />} badge={beat.vinRole} tone="idle">
       <p className="text-sm font-medium text-foreground">{beat.title}</p>
-      <p className="line-clamp-2 text-xs text-muted-foreground">{beat.summary}</p>
+      <ExpandableText text={beat.summary} className="text-xs text-muted-foreground" />
       <p className="text-[10px] text-muted-foreground">{beat.durationSec}s · intensity {beat.emotionalIntensity}/10</p>
       <Handle type="target" position={Position.Left} className={handleStyle} isConnectable={false} />
       <Handle type="source" position={Position.Right} className={handleStyle} isConnectable={false} />
@@ -64,8 +86,8 @@ function SceneNode({ data }: NodeProps<StoryNode & { data: Extract_<'scene'> }>)
   const { scene } = data
   return (
     <NodeShell title={`Scene ${scene.scene_number}`} icon={<FileText className="h-3.5 w-3.5" />} tone={scene.stale ? 'stale' : 'idle'} badge={scene.stale ? 'outdated' : null}>
-      <p className="line-clamp-2 text-xs text-muted-foreground">{scene.description ?? '—'}</p>
-      {scene.script_text && <p className="line-clamp-2 text-[11px] italic text-muted-foreground">“{scene.script_text}”</p>}
+      <ExpandableText text={scene.description ?? '—'} className="text-xs text-muted-foreground" />
+      {scene.script_text && <ExpandableText text={`“${scene.script_text}”`} className="text-[11px] italic text-muted-foreground" />}
       <Handle type="target" position={Position.Left} className={handleStyle} isConnectable={false} />
       <Handle type="source" position={Position.Right} className={handleStyle} isConnectable={false} />
     </NodeShell>
@@ -84,7 +106,7 @@ function ReferenceNode({ data }: NodeProps<StoryNode & { data: Extract_<'referen
       {reference.image_url
         // eslint-disable-next-line @next/next/no-img-element
         ? <img src={reference.image_url} alt={reference.name} className="aspect-[9/16] max-h-40 w-full rounded border border-border object-cover" />
-        : <p className="line-clamp-3 text-xs text-muted-foreground">{reference.description}</p>}
+        : <ExpandableText text={reference.description} className="text-xs text-muted-foreground" />}
       {reference.status === 'failed' && <p className="text-[10px] text-destructive">Generation failed — credit refunded.</p>}
       {onGenerateReference && (
         <NodeBtn onClick={() => onGenerateReference(reference.id)} busy={busy} icon={<RefreshCw className="h-3 w-3" />}>
