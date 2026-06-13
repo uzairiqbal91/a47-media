@@ -30,12 +30,18 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
   // restart playback mid-watch (VideoLightbox lesson)
   const pinnedUrls = useRef<Map<string, string>>(new Map())
 
+  // Narrative order = scene order, then shot order within a scene. shot_number
+  // resets per scene, so sorting by shot_number alone would interleave scenes.
+  const sceneOrder = new Map(scenes.map(s => [s.id, s.scene_number]))
+  const byNarrativeOrder = (a: ShotWithMeta, b: ShotWithMeta) =>
+    (sceneOrder.get(a.scene_id) ?? 0) - (sceneOrder.get(b.scene_id) ?? 0) || a.shot_number - b.shot_number
+
   const renderable = shots.filter(s => s.keyframe_status === 'approved' && !s.stale && ['none', 'failed'].includes(s.video_status))
   const totalCost = renderable.reduce((s, x) => s + x.duration_sec, 0)
   const queued = shots.filter(s => s.video_status === 'queued').length
   const rendering = shots.filter(s => s.video_status === 'rendering').length
   const completed = shots.filter(s => s.video_status === 'completed').length
-  const eligible = shots.filter(s => s.keyframe_status === 'approved' && !s.stale)
+  const eligible = shots.filter(s => s.keyframe_status === 'approved' && !s.stale).sort(byNarrativeOrder)
 
   if (eligible.length === 0) {
     return (
@@ -65,7 +71,7 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
       </p>
 
       <ol className="space-y-3">
-        {eligible.map(shot => {
+        {eligible.map((shot, index) => {
           const scene = scenes.find(s => s.id === shot.scene_id)
           if (shot.video_status === 'completed' && shot.video_url && !pinnedUrls.current.has(shot.id)) {
             pinnedUrls.current.set(shot.id, shot.video_url)
@@ -97,6 +103,9 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
               </div>
               <div className="flex min-w-0 flex-1 flex-col">
                 <div className="flex flex-wrap items-center gap-2">
+                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-muted-foreground" title="Position in the final sequence">
+                    {index + 1}
+                  </span>
                   <p className="text-sm font-semibold text-foreground">
                     Scene {scene?.scene_number ?? '?'} · Shot {shot.shot_number}
                   </p>
