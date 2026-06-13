@@ -1,7 +1,7 @@
 ---
 title: "feat: Story Studio M1 — core wizard (idea → beats → script → characters → storyboard → shots)"
 type: feat
-status: implemented — pending E2E verification
+status: implemented + E2E verified 2026-06-13 (PR parked; more work pending)
 date: 2026-06-12
 brainstorm: docs/brainstorms/2026-06-12-story-studio-drama-video-brainstorm.md
 ---
