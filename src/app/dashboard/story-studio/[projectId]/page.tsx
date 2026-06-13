@@ -14,7 +14,7 @@ export default async function StoryProjectPage({ params }: { params: Promise<{ p
 
   const { data: project } = await supabase
     .from('story_projects')
-    .select('id, name, genre, idea_text, story_episodes(id, episode_number, current_step, beat_sheet)')
+    .select('id, name, genre, idea_text, story_episodes(id, episode_number, current_step, beat_sheet, positions)')
     .eq('id', projectId)
     .eq('publisher_id', user.id)
     .single()

@@ -8,7 +8,7 @@ import {
 import '@xyflow/react/dist/style.css'
 import { storyNodeTypes } from './StoryNodes'
 import { StoryCanvasProvider, type StoryCanvasContextValue } from './StoryCanvasContext'
-import type { StoryNode, StoryEdge } from '@/lib/story-studio/canvas-types'
+import type { StoryNode, StoryEdge, CanvasPositions } from '@/lib/story-studio/canvas-types'
 import { nodeKey } from '@/lib/story-studio/canvas-types'
 
 // Thin controlled ReactFlow wrapper (written fresh — not lifted from the ai-flow
@@ -24,19 +24,32 @@ interface Props {
   /** drag reference→shot to assign; delete the edge to detach */
   onAddLink?: (referenceId: string, shotId: string) => void
   onRemoveLink?: (referenceId: string, shotId: string) => void
+  /** drag-stop → persist the full position map */
+  onPositionsChange?: (positions: CanvasPositions) => void
 }
 
 // node-id ↔ underlying entity id helpers (keys are `reference:<id>` / `shot:<id>`)
 const stripRef = (id: string) => (id.startsWith(nodeKey.reference('')) ? id.slice(nodeKey.reference('').length) : null)
 const stripShot = (id: string) => (id.startsWith(nodeKey.shot('')) ? id.slice(nodeKey.shot('').length) : null)
 
-export function StoryCanvas({ nodes, edges, ctx, onAddLink, onRemoveLink }: Props) {
+export function StoryCanvas({ nodes, edges, ctx, onAddLink, onRemoveLink, onPositionsChange }: Props) {
   // local copy so xyflow can own positions/selection; re-seeded when the
-  // structural node set changes (positions auto-layout for now; Phase 4 persists).
+  // structural node set changes (positions overlaid from saved map on build).
   const [localNodes, setLocalNodes] = useReactFlowNodes(nodes)
 
   const onNodesChange = (changes: NodeChange<StoryNode>[]) =>
     setLocalNodes(prev => applyNodeChanges(changes, prev))
+
+  // On drag-stop, serialize the COMPLETE current position map (every node) and
+  // hand it up to persist — single-flight upstream avoids clobbering.
+  const onNodeDragStop = useCallback(() => {
+    setLocalNodes(prev => {
+      const map: CanvasPositions = {}
+      for (const n of prev) map[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) }
+      onPositionsChange?.(map)
+      return prev
+    })
+  }, [onPositionsChange])
 
   // Only reference→shot connections are writable; everything else is rejected.
   const isValidConnection = useCallback<IsValidConnection<StoryEdge>>(conn => {
@@ -69,6 +82,7 @@ export function StoryCanvas({ nodes, edges, ctx, onAddLink, onRemoveLink }: Prop
           edges={edges}
           nodeTypes={storyNodeTypes}
           onNodesChange={onNodesChange}
+          onNodeDragStop={onNodeDragStop}
           onConnect={onConnect}
           onEdgesDelete={onEdgesDelete}
           isValidConnection={isValidConnection}

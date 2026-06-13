@@ -8,6 +8,7 @@ import type {
   BeatSheet, StoryGenre, StoryReferenceAsset, StorySceneWithMeta, ShotWithMeta, WizardStep,
 } from '@/types/story-studio'
 import type { ShotRefLink } from '@/lib/story-studio/build-graph'
+import type { CanvasPositions } from '@/lib/story-studio/canvas-types'
 
 // next/dynamic ssr:false MUST live in a client component (Next 16) — @xyflow
 // touches window. Wizard-only users never pay the xyflow bundle.
@@ -18,7 +19,7 @@ const StoryCanvasContainer = dynamic(
 
 interface Props {
   project: { id: string; name: string; genre: StoryGenre; idea_text: string }
-  episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null }
+  episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null; positions?: CanvasPositions | null }
   initialScenes: StorySceneWithMeta[]
   initialReferences: StoryReferenceAsset[]
   initialShots: ShotWithMeta[]

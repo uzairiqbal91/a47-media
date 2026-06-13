@@ -51,8 +51,11 @@ interface SceneSaveState {
 
 export function StoryWizard({ project, episode, initialScenes, initialReferences, initialShots }: StoryWizardProps) {
   const persistedIndex = STEP_INDEX[episode.current_step]
+  // Unlock steps from the furthest-progressed DATA too (not just current_step),
+  // so progress made on the Canvas doesn't leave wizard steps locked on re-entry.
+  const dataIndex = initialShots.length ? 5 : initialReferences.length ? 3 : initialScenes.length ? 2 : episode.beat_sheet ? 1 : 0
   const [currentStepIndex, setCurrentStepIndex] = useState(persistedIndex)
-  const [maxStepReached, setMaxStepReached] = useState(persistedIndex)
+  const [maxStepReached, setMaxStepReached] = useState(Math.max(persistedIndex, dataIndex))
   const [beatSheet, setBeatSheet] = useState<BeatSheet | null>(episode.beat_sheet)
   const [scenes, setScenes] = useState<StorySceneWithMeta[]>(initialScenes)
   const [references, setReferences] = useState<StoryReferenceAsset[]>(initialReferences)

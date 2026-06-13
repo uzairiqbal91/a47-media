@@ -7,10 +7,19 @@ export const maxDuration = 30
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+// Canvas node positions: { nodeKey: {x,y} }. Capped to bound the episode row
+// (it's on the hot poll path); ~50 nodes max in an episode, allow headroom.
+const positionsSchema = z.record(z.string().max(80), z.object({ x: z.number(), y: z.number() }))
+const MAX_POSITION_KEYS = 200
+
 const patchSchema = z.object({
   beatSheet: beatSheetSchema.optional(),
   currentStep: z.enum(WIZARD_STEPS).optional(),
-}).refine(b => b.beatSheet !== undefined || b.currentStep !== undefined, { message: 'Nothing to update' })
+  positions: positionsSchema.optional(),
+}).refine(
+  b => b.beatSheet !== undefined || b.currentStep !== undefined || b.positions !== undefined,
+  { message: 'Nothing to update' },
+)
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -38,6 +47,12 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     update.beat_sheet = ensureBeatIds(parsed.data.beatSheet)
   }
   if (parsed.data.currentStep) update.current_step = parsed.data.currentStep
+  if (parsed.data.positions) {
+    if (Object.keys(parsed.data.positions).length > MAX_POSITION_KEYS) {
+      return NextResponse.json({ error: 'Too many node positions' }, { status: 400 })
+    }
+    update.positions = parsed.data.positions
+  }
 
   const { data, error } = await supabase
     .from('story_episodes')

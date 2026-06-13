@@ -1,13 +1,13 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { StoryCanvasMounted } from './StoryCanvas'
 import type { StoryCanvasContextValue } from './StoryCanvasContext'
 import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
 import { useStoryActions } from '@/lib/story-studio/useStoryActions'
 import { buildGraph, graphStructureSignature, type ShotRefLink } from '@/lib/story-studio/build-graph'
-import type { StoryStatusMap } from '@/lib/story-studio/canvas-types'
+import type { CanvasPositions, StoryStatusMap } from '@/lib/story-studio/canvas-types'
 import type {
   BeatSheet, StoryGenre, StoryReferenceAsset, StorySceneWithMeta, ShotWithMeta, WizardStep,
 } from '@/types/story-studio'
@@ -20,7 +20,7 @@ import type {
 
 interface Props {
   project: { id: string; name: string; genre: StoryGenre; idea_text: string }
-  episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null }
+  episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null; positions?: CanvasPositions | null }
   initialScenes: StorySceneWithMeta[]
   initialReferences: StoryReferenceAsset[]
   initialShots: ShotWithMeta[]
@@ -88,6 +88,9 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     }
   }, [links, setShots])
 
+  // Saved positions seed the layout once (build-graph overlays them); after that
+  // xyflow owns live positions and drag-stop persists them. Re-seeding from the
+  // poll is avoided (positions aren't in the structural signature).
   const graphInput = useMemo(() => ({
     project,
     beatSheet: episode.beat_sheet,
@@ -95,8 +98,21 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     references,
     shots,
     shotRefs: links,
-    positions: null,
-  }), [project, episode.beat_sheet, initialScenes, references, shots, links])
+    positions: episode.positions ?? null,
+  }), [project, episode.beat_sheet, initialScenes, references, shots, links, episode.positions])
+
+  // Persist drag positions — single-flight, serializes the COMPLETE current map
+  // from a ref (not a stale closure) so rapid drags don't clobber the jsonb.
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const persistPositions = useCallback((map: CanvasPositions) => {
+    if (saveTimer.current) clearTimeout(saveTimer.current)
+    saveTimer.current = setTimeout(() => {
+      void fetch(`/api/story-studio/episodes/${episode.id}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ positions: map }),
+      })
+    }, 600)
+  }, [episode.id])
 
   // STRUCTURE derivation — recompute only when the node set changes, NOT per poll.
   const signature = graphStructureSignature(graphInput)
@@ -137,5 +153,11 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     )
   }
 
-  return <StoryCanvasMounted nodes={nodes} edges={edges} ctx={ctx} onAddLink={addLink} onRemoveLink={removeLink} />
+  return (
+    <StoryCanvasMounted
+      nodes={nodes} edges={edges} ctx={ctx}
+      onAddLink={addLink} onRemoveLink={removeLink}
+      onPositionsChange={persistPositions}
+    />
+  )
 }
