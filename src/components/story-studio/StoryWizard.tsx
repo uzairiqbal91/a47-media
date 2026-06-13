@@ -12,19 +12,13 @@ import { Step6Shots } from './Step6Shots'
 import {
   GENRE_LABELS,
   type Beat, type BeatSheet, type StoryGenre, type StoryReferenceAsset,
-  type StoryScene, type StoryShot, type WizardStep,
+  type StorySceneWithMeta, type ShotWithMeta, type WizardStep,
 } from '@/types/story-studio'
+import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
 
-export interface StorySceneWithMeta extends StoryScene {
-  updated_at: string
-  saving?: boolean
-  conflict?: boolean
-  generationError?: string
-}
-
-export interface ShotWithMeta extends StoryShot {
-  uiError?: string
-}
+// Re-exported from the canonical location so existing imports
+// (Step3Script/Step5Storyboard/Step6Shots) keep working unchanged.
+export type { StorySceneWithMeta, ShotWithMeta } from '@/types/story-studio'
 
 interface StoryWizardProps {
   project: { id: string; name: string; genre: StoryGenre; idea_text: string }
@@ -62,7 +56,11 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   const [beatSheet, setBeatSheet] = useState<BeatSheet | null>(episode.beat_sheet)
   const [scenes, setScenes] = useState<StorySceneWithMeta[]>(initialScenes)
   const [references, setReferences] = useState<StoryReferenceAsset[]>(initialReferences)
-  const [shots, setShots] = useState<ShotWithMeta[]>(initialShots)
+  // Render-status engine (poll + single submitter + render triggers) — shared,
+  // owns the shots array; surfaces still do optimistic shot edits via setShots.
+  const {
+    shots, setShots, renderError, startingBatch, renderAll, queueShot,
+  } = useEpisodeStatus(episode.id, initialShots)
   const [generatingBeats, setGeneratingBeats] = useState(false)
   const [generatingScript, setGeneratingScript] = useState(false)
   const [proposingRefs, setProposingRefs] = useState(false)
@@ -467,112 +465,6 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     }
   }
 
-  // ---------- rendering (Step 6): poll loop + client-driven submission ----------
-
-  const [startingBatch, setStartingBatch] = useState(false)
-  const [renderError, setRenderError] = useState<string | null>(null)
-  const pollAbortRef = useRef<AbortController | null>(null)
-  const shotsRef = useRef(shots)
-  shotsRef.current = shots
-
-  const STATUS_RANK: Record<string, number> = { none: 0, queued: 1, rendering: 2, completed: 3, failed: 3 }
-  const hasActiveRenders = shots.some(s => s.video_status === 'queued' || s.video_status === 'rendering')
-
-  useEffect(() => {
-    if (!hasActiveRenders) return
-    if (pollAbortRef.current) return // single loop per wizard (Strict-Mode double-mount guard)
-    const controller = new AbortController()
-    pollAbortRef.current = controller
-    let latestApplied = 0
-    let requestSeq = 0
-
-    const sleep = (ms: number) => new Promise<void>(resolve => {
-      const t = setTimeout(resolve, ms)
-      controller.signal.addEventListener('abort', () => { clearTimeout(t); resolve() }, { once: true })
-    })
-
-    void (async () => {
-      while (!controller.signal.aborted) {
-        const current = shotsRef.current
-        const queuedShots = current.filter(s => s.video_status === 'queued')
-        const renderingCount = current.filter(s => s.video_status === 'rendering').length
-        if (queuedShots.length === 0 && renderingCount === 0) break
-
-        if (document.visibilityState === 'visible') {
-          // submit the next queued shot when a slot looks free (server re-checks)
-          if (queuedShots.length > 0 && renderingCount < 2) {
-            const next = queuedShots[0]
-            try {
-              const res = await fetch(`/api/story-studio/shots/${next.id}/render`, { method: 'POST' })
-              if (res.status === 402 || res.status === 500) {
-                // terminal for this shot — stop retrying, surface the reason
-                const json = await res.json()
-                setRenderError(json.error)
-                setShots(prev => prev.map(s => (s.id === next.id ? { ...s, video_status: 'none', uiError: json.error } : s)))
-              }
-              // 202/409/429 all resolve via the status poll below
-            } catch { /* next tick retries */ }
-          }
-
-          const mySeq = ++requestSeq
-          try {
-            const res = await fetch(`/api/story-studio/episodes/${episode.id}/status`, { signal: controller.signal })
-            if (res.ok && mySeq > latestApplied) {
-              latestApplied = mySeq
-              const json = await res.json()
-              const byId = new Map((json.shots as ShotWithMeta[]).map(s => [s.id, s]))
-              // monotonic merge: a shot never moves backwards from a poll
-              setShots(prev => prev.map(s => {
-                const fresh = byId.get(s.id)
-                if (!fresh) return s
-                if ((STATUS_RANK[fresh.video_status] ?? 0) < (STATUS_RANK[s.video_status] ?? 0)) return s
-                return { ...s, ...fresh, uiError: s.uiError }
-              }))
-            }
-          } catch { /* aborted or transient */ }
-        }
-
-        const stillQueued = shotsRef.current.some(s => s.video_status === 'queued')
-        await sleep(stillQueued ? 15_000 : 30_000)
-      }
-      if (pollAbortRef.current === controller) pollAbortRef.current = null
-    })()
-
-    return () => {
-      controller.abort()
-      if (pollAbortRef.current === controller) pollAbortRef.current = null
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasActiveRenders, episode.id])
-
-  async function renderAll() {
-    setStartingBatch(true)
-    setRenderError(null)
-    try {
-      const res = await fetch(`/api/story-studio/episodes/${episode.id}/render`, { method: 'POST' })
-      const json = await res.json()
-      if (!res.ok) {
-        setRenderError(json.error ?? 'Failed to start rendering')
-        return
-      }
-      // reflect queued state immediately; the poll loop takes over
-      setShots(prev => prev.map(s =>
-        s.keyframe_status === 'approved' && !s.stale && ['none', 'failed'].includes(s.video_status)
-          ? { ...s, video_status: 'queued', uiError: undefined }
-          : s
-      ))
-    } catch {
-      setRenderError('Network error — please retry')
-    } finally {
-      setStartingBatch(false)
-    }
-  }
-
-  async function renderSingleShot(shotId: string) {
-    setRenderError(null)
-    setShots(prev => prev.map(s => (s.id === shotId ? { ...s, video_status: 'queued', uiError: undefined } : s)))
-  }
-
   // ---------- summaries ----------
 
   const selectionSummaries = useMemo(() => {
@@ -659,7 +551,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             starting={startingBatch}
             error={renderError}
             onRenderAll={renderAll}
-            onRenderShot={renderSingleShot}
+            onRenderShot={queueShot}
           />
         )
       case 'storyboard':

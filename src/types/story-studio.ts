@@ -197,6 +197,17 @@ export const storyboardSceneResponseSchema = z.object({
 // post-submission; story_shots.video_status is a reconciled cache.
 // ============================================================
 
+// Client-only meta extensions (shared by the wizard + canvas).
+export interface StorySceneWithMeta extends StoryScene {
+  updated_at: string
+  saving?: boolean
+  conflict?: boolean
+  generationError?: string
+}
+export interface ShotWithMeta extends StoryShot {
+  uiError?: string
+}
+
 export const GENERATION_TO_SHOT_STATUS: Record<string, ShotVideoStatus> = {
   pending: 'rendering', // submitted into the global queue; renders without further user action
   processing: 'rendering',
