@@ -2,11 +2,30 @@
 
 import { memo } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import { Lightbulb, ListOrdered, FileText, User, Clapperboard, Film } from 'lucide-react'
+import { Lightbulb, ListOrdered, FileText, User, Clapperboard, Film, RefreshCw, Check, Play, Loader2 } from 'lucide-react'
 import { NodeShell, type NodeTone } from './NodeShell'
 import { useStoryCanvas } from './StoryCanvasContext'
 import { GENRE_LABELS } from '@/types/story-studio'
 import type { StoryNode } from '@/lib/story-studio/canvas-types'
+
+// Compact node action button (nodrag so clicks don't pan/drag the canvas).
+function NodeBtn({ onClick, disabled, busy, icon, children, primary }: {
+  onClick: () => void; disabled?: boolean; busy?: boolean; icon: React.ReactNode; children: React.ReactNode; primary?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      onClick={e => { e.stopPropagation(); onClick() }}
+      disabled={disabled || busy}
+      className={`nodrag flex w-full items-center justify-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-40 ${
+        primary ? 'border-primary bg-primary text-primary-foreground hover:bg-primary/90' : 'border-border text-foreground hover:bg-muted'
+      }`}
+    >
+      {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : icon}
+      {children}
+    </button>
+  )
+}
 
 // Read-only node renderers (Phase 1). Structural data comes from node.data;
 // live shot status comes from the StoryCanvasContext status map (keyed by
@@ -57,6 +76,8 @@ const REF_TONE: Record<string, NodeTone> = { pending: 'idle', generating: 'activ
 
 function ReferenceNode({ data }: NodeProps<StoryNode & { data: Extract_<'reference'> }>) {
   const { reference } = data
+  const { onGenerateReference, busyIds } = useStoryCanvas()
+  const busy = busyIds?.has(reference.id) || reference.status === 'generating'
   return (
     <NodeShell title={reference.kind} icon={<User className="h-3.5 w-3.5" />} tone={REF_TONE[reference.status] ?? 'idle'} badge={reference.status === 'generating' ? 'generating' : null}>
       <p className="text-sm font-medium text-foreground">{reference.name}</p>
@@ -64,6 +85,12 @@ function ReferenceNode({ data }: NodeProps<StoryNode & { data: Extract_<'referen
         // eslint-disable-next-line @next/next/no-img-element
         ? <img src={reference.image_url} alt={reference.name} className="aspect-[9/16] max-h-40 w-full rounded border border-border object-cover" />
         : <p className="line-clamp-3 text-xs text-muted-foreground">{reference.description}</p>}
+      {reference.status === 'failed' && <p className="text-[10px] text-destructive">Generation failed — credit refunded.</p>}
+      {onGenerateReference && (
+        <NodeBtn onClick={() => onGenerateReference(reference.id)} busy={busy} icon={<RefreshCw className="h-3 w-3" />}>
+          {reference.image_url ? 'Regenerate — 1 cr' : 'Generate — 1 cr'}
+        </NodeBtn>
+      )}
       {/* reference → shot is the editable edge (Phase 3); connectable source */}
       <Handle type="source" position={Position.Right} className="!h-2.5 !w-2.5 !border !border-primary !bg-primary" />
     </NodeShell>
@@ -73,10 +100,12 @@ function ReferenceNode({ data }: NodeProps<StoryNode & { data: Extract_<'referen
 const KEYFRAME_BADGE: Record<string, string> = { none: 'no keyframe', generating: 'generating', ready: 'review', approved: 'approved', failed: 'failed' }
 
 function ShotNode({ data }: NodeProps<StoryNode & { data: Extract_<'shot'> }>) {
-  const { statusMap } = useStoryCanvas()
+  const { statusMap, busyIds, onGenerateKeyframe, onApproveKeyframe, onRenderShot } = useStoryCanvas()
   const rt = statusMap.get(data.shotId)
   const videoStatus = rt?.videoStatus ?? 'none'
   const keyframeStatus = rt?.keyframeStatus ?? 'none'
+  const busy = busyIds?.has(data.shotId) ?? false
+  const isRendering = videoStatus === 'queued' || videoStatus === 'rendering'
   const tone: NodeTone =
     rt?.stale ? 'stale'
     : videoStatus === 'rendering' || keyframeStatus === 'generating' ? 'active'
@@ -100,6 +129,27 @@ function ShotNode({ data }: NodeProps<StoryNode & { data: Extract_<'shot'> }>) {
             : <div className="flex h-full items-center justify-center text-[10px] text-muted-foreground">no keyframe</div>}
       </div>
       <p className="text-[10px] text-muted-foreground">{data.durationSec}s{data.vinRole ? ` · ${data.vinRole}` : ''}</p>
+
+      {/* Actions mirror the wizard (same M1 routes + guards): keyframe gen →
+          approve (credit gate) → render. Keyframe regen blocked while rendering. */}
+      {onGenerateKeyframe && (
+        <div className="space-y-1">
+          {!isRendering && (
+            <NodeBtn onClick={() => onGenerateKeyframe(data.shotId)} busy={busy} icon={<RefreshCw className="h-3 w-3" />}>
+              {keyframeStatus === 'none' || keyframeStatus === 'failed' ? 'Generate keyframe — 1 cr' : 'Regenerate — 1 cr'}
+            </NodeBtn>
+          )}
+          {keyframeStatus === 'ready' && !isRendering && onApproveKeyframe && (
+            <NodeBtn onClick={() => onApproveKeyframe(data.shotId)} busy={busy} primary icon={<Check className="h-3 w-3" />}>Approve keyframe</NodeBtn>
+          )}
+          {keyframeStatus === 'approved' && !rt?.stale && ['none', 'failed', 'completed'].includes(videoStatus) && onRenderShot && (
+            <NodeBtn onClick={() => onRenderShot(data.shotId)} icon={<Play className="h-3 w-3" />} primary={videoStatus !== 'completed'}>
+              {videoStatus === 'completed' ? `Re-render — ${data.durationSec} cr` : `Render — ${data.durationSec} cr`}
+            </NodeBtn>
+          )}
+        </div>
+      )}
+
       {/* scene→shot in; reference→shot in (editable, Phase 3); shot→output out */}
       <Handle type="target" position={Position.Left} className="!h-2.5 !w-2.5 !border !border-primary !bg-primary" />
       <Handle type="source" position={Position.Right} className={handleStyle} isConnectable={false} />

@@ -1,9 +1,10 @@
 'use client'
 
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { StoryCanvasMounted } from './StoryCanvas'
 import type { StoryCanvasContextValue } from './StoryCanvasContext'
 import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
+import { useStoryActions } from '@/lib/story-studio/useStoryActions'
 import { buildGraph, graphStructureSignature, type ShotRefLink } from '@/lib/story-studio/build-graph'
 import type { StoryStatusMap } from '@/lib/story-studio/canvas-types'
 import type {
@@ -26,7 +27,9 @@ interface Props {
 }
 
 export function StoryCanvasContainer({ project, episode, initialScenes, initialReferences, initialShots, shotRefs }: Props) {
-  const { shots, forcePoll } = useEpisodeStatus(episode.id, initialShots)
+  const { shots, setShots, queueShot, forcePoll } = useEpisodeStatus(episode.id, initialShots)
+  const [references, setReferences] = useState<StoryReferenceAsset[]>(initialReferences)
+  const actions = useStoryActions({ episodeId: episode.id, setShots, setReferences, queueShot })
 
   // Force one poll on mount so rendering shots show live status immediately.
   useEffect(() => { forcePoll() }, [forcePoll])
@@ -35,11 +38,11 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     project,
     beatSheet: episode.beat_sheet,
     scenes: initialScenes,
-    references: initialReferences,
+    references,
     shots,
     shotRefs,
     positions: null,
-  }), [project, episode.beat_sheet, initialScenes, initialReferences, shots, shotRefs])
+  }), [project, episode.beat_sheet, initialScenes, references, shots, shotRefs])
 
   // STRUCTURE derivation — recompute only when the node set changes, NOT per poll.
   const signature = graphStructureSignature(graphInput)
@@ -62,7 +65,15 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     }]),
   ), [shots])
 
-  const ctx: StoryCanvasContextValue = useMemo(() => ({ statusMap }), [statusMap])
+  const ctx: StoryCanvasContextValue = useMemo(() => ({
+    statusMap,
+    busyIds: actions.busyIds,
+    onGenerateReference: actions.generateReference,
+    onEditReferenceDescription: actions.editReferenceDescription,
+    onGenerateKeyframe: actions.generateKeyframe,
+    onApproveKeyframe: actions.approveKeyframe,
+    onRenderShot: actions.renderShot,
+  }), [statusMap, actions])
 
   if (nodes.length <= 1) {
     return (
