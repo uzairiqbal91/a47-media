@@ -101,7 +101,7 @@ export function buildGraph(input: BuildGraphInput): BuildGraphResult {
     edges.push({ id: `${sceneKey}->${key}`, source: sceneKey, target: key, data: { kind: 'scene-shot' } })
   })
 
-  // reference→shot edges (editable; labeled by kind)
+  // reference→shot edges (editable: deletable + a distinct dashed/animated style)
   for (const link of shotRefs) {
     const ref = refById.get(link.reference_asset_id)
     if (!ref) continue
@@ -110,6 +110,9 @@ export function buildGraph(input: BuildGraphInput): BuildGraphResult {
       source: nodeKey.reference(link.reference_asset_id),
       target: nodeKey.shot(link.shot_id),
       data: { kind: 'reference', refKind: ref.kind },
+      deletable: true,
+      animated: true,
+      style: { stroke: 'var(--primary)', strokeDasharray: '4 3' },
     })
   }
 
@@ -120,6 +123,11 @@ export function buildGraph(input: BuildGraphInput): BuildGraphResult {
     shots.forEach(shot => {
       edges.push({ id: `${nodeKey.shot(shot.id)}->${outKey}`, source: nodeKey.shot(shot.id), target: outKey, data: { kind: 'shot-output' } })
     })
+  }
+
+  // structural edges are derived, not user-editable: lock them from deletion
+  for (const e of edges) {
+    if (e.data?.kind !== 'reference') e.deletable = false
   }
 
   return { nodes, edges }

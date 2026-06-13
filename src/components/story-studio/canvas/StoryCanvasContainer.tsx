@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { toast } from 'sonner'
 import { StoryCanvasMounted } from './StoryCanvas'
 import type { StoryCanvasContextValue } from './StoryCanvasContext'
 import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
@@ -29,10 +30,60 @@ interface Props {
 export function StoryCanvasContainer({ project, episode, initialScenes, initialReferences, initialShots, shotRefs }: Props) {
   const { shots, setShots, queueShot, forcePoll } = useEpisodeStatus(episode.id, initialShots)
   const [references, setReferences] = useState<StoryReferenceAsset[]>(initialReferences)
+  // reference→shot links owned locally (the status poll never touches these, so
+  // optimistic edits + a structural rebuild are race-free — no edge state machine
+  // needed for v1; revisit if links ever become server-polled / realtime).
+  const [links, setLinks] = useState<ShotRefLink[]>(shotRefs)
   const actions = useStoryActions({ episodeId: episode.id, setShots, setReferences, queueShot })
 
   // Force one poll on mount so rendering shots show live status immediately.
   useEffect(() => { forcePoll() }, [forcePoll])
+
+  // Add a reference→shot link (drag). Optimistic; revert + toast on failure.
+  const addLink = useCallback(async (referenceId: string, shotId: string) => {
+    if (links.some(l => l.shot_id === shotId && l.reference_asset_id === referenceId)) return
+    setLinks(prev => [...prev, { shot_id: shotId, reference_asset_id: referenceId, position: 0 }])
+    try {
+      const res = await fetch(`/api/story-studio/shots/${shotId}/references`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ referenceAssetId: referenceId }),
+      })
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}))
+        setLinks(prev => prev.filter(l => !(l.shot_id === shotId && l.reference_asset_id === referenceId)))
+        toast.error(json.error ?? 'Could not attach reference')
+        return
+      }
+      // mark the shot stale locally (keyframe was conditioned on the old set)
+      setShots(prev => prev.map(s => (s.id === shotId ? { ...s, stale: true } : s)))
+    } catch {
+      setLinks(prev => prev.filter(l => !(l.shot_id === shotId && l.reference_asset_id === referenceId)))
+      toast.error('Network error — could not attach reference')
+    }
+  }, [links, setShots])
+
+  // Remove a reference→shot link (delete edge). Optimistic; re-add on failure.
+  const removeLink = useCallback(async (referenceId: string, shotId: string) => {
+    const removed = links.find(l => l.shot_id === shotId && l.reference_asset_id === referenceId)
+    if (!removed) return
+    setLinks(prev => prev.filter(l => l !== removed))
+    try {
+      const res = await fetch(`/api/story-studio/shots/${shotId}/references`, {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ referenceAssetId: referenceId }),
+      })
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}))
+        setLinks(prev => [...prev, removed])
+        toast.error(json.error ?? 'Could not detach reference')
+        return
+      }
+      setShots(prev => prev.map(s => (s.id === shotId ? { ...s, stale: true } : s)))
+    } catch {
+      setLinks(prev => [...prev, removed])
+      toast.error('Network error — could not detach reference')
+    }
+  }, [links, setShots])
 
   const graphInput = useMemo(() => ({
     project,
@@ -40,9 +91,9 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     scenes: initialScenes,
     references,
     shots,
-    shotRefs,
+    shotRefs: links,
     positions: null,
-  }), [project, episode.beat_sheet, initialScenes, references, shots, shotRefs])
+  }), [project, episode.beat_sheet, initialScenes, references, shots, links])
 
   // STRUCTURE derivation — recompute only when the node set changes, NOT per poll.
   const signature = graphStructureSignature(graphInput)
@@ -83,5 +134,5 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     )
   }
 
-  return <StoryCanvasMounted nodes={nodes} edges={edges} ctx={ctx} />
+  return <StoryCanvasMounted nodes={nodes} edges={edges} ctx={ctx} onAddLink={addLink} onRemoveLink={removeLink} />
 }

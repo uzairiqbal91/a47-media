@@ -1,14 +1,15 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ReactFlow, ReactFlowProvider, Background, BackgroundVariant, Controls,
-  applyNodeChanges, type NodeChange,
+  applyNodeChanges, type NodeChange, type Connection, type IsValidConnection, type Edge,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { storyNodeTypes } from './StoryNodes'
 import { StoryCanvasProvider, type StoryCanvasContextValue } from './StoryCanvasContext'
 import type { StoryNode, StoryEdge } from '@/lib/story-studio/canvas-types'
+import { nodeKey } from '@/lib/story-studio/canvas-types'
 
 // Thin controlled ReactFlow wrapper (written fresh — not lifted from the ai-flow
 // FlowCanvas, which is wired to executable pipeline nodes). Structural nodes are
@@ -20,16 +21,45 @@ interface Props {
   nodes: StoryNode[]
   edges: StoryEdge[]
   ctx: StoryCanvasContextValue
+  /** drag reference→shot to assign; delete the edge to detach */
+  onAddLink?: (referenceId: string, shotId: string) => void
+  onRemoveLink?: (referenceId: string, shotId: string) => void
 }
 
-export function StoryCanvas({ nodes, edges, ctx }: Props) {
+// node-id ↔ underlying entity id helpers (keys are `reference:<id>` / `shot:<id>`)
+const stripRef = (id: string) => (id.startsWith(nodeKey.reference('')) ? id.slice(nodeKey.reference('').length) : null)
+const stripShot = (id: string) => (id.startsWith(nodeKey.shot('')) ? id.slice(nodeKey.shot('').length) : null)
+
+export function StoryCanvas({ nodes, edges, ctx, onAddLink, onRemoveLink }: Props) {
   // local copy so xyflow can own positions/selection; re-seeded when the
-  // structural node set changes (Phase 1 read-only: positions still derive
-  // from build-graph; Phase 4 adds drag-persist).
+  // structural node set changes (positions auto-layout for now; Phase 4 persists).
   const [localNodes, setLocalNodes] = useReactFlowNodes(nodes)
 
   const onNodesChange = (changes: NodeChange<StoryNode>[]) =>
     setLocalNodes(prev => applyNodeChanges(changes, prev))
+
+  // Only reference→shot connections are writable; everything else is rejected.
+  const isValidConnection = useCallback<IsValidConnection<StoryEdge>>(conn => {
+    const ref = conn.source ? stripRef(conn.source) : null
+    const shot = conn.target ? stripShot(conn.target) : null
+    return !!ref && !!shot
+  }, [])
+
+  const onConnect = useCallback((conn: Connection) => {
+    const ref = conn.source ? stripRef(conn.source) : null
+    const shot = conn.target ? stripShot(conn.target) : null
+    if (ref && shot) onAddLink?.(ref, shot)
+  }, [onAddLink])
+
+  const onEdgesDelete = useCallback((deleted: Edge[]) => {
+    for (const e of deleted) {
+      const ref = stripRef(e.source); const shot = stripShot(e.target)
+      // only reference→shot edges are deletable; structural edges shouldn't reach here
+      if (ref && shot) onRemoveLink?.(ref, shot)
+    }
+  }, [onRemoveLink])
+
+  const editable = !!onAddLink
 
   return (
     <StoryCanvasProvider value={ctx}>
@@ -39,11 +69,15 @@ export function StoryCanvas({ nodes, edges, ctx }: Props) {
           edges={edges}
           nodeTypes={storyNodeTypes}
           onNodesChange={onNodesChange}
+          onConnect={onConnect}
+          onEdgesDelete={onEdgesDelete}
+          isValidConnection={isValidConnection}
           onlyRenderVisibleElements
           fitView
           fitViewOptions={{ padding: 0.2 }}
           proOptions={{ hideAttribution: true }}
-          nodesConnectable={false}
+          nodesConnectable={editable}
+          edgesReconnectable={false}
         >
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} className="!bg-muted/30" />
           <Controls showInteractive={false} />
@@ -77,3 +111,4 @@ function useReactFlowNodes(serverNodes: StoryNode[]) {
 export function StoryCanvasMounted(props: Props) {
   return <ReactFlowProvider><StoryCanvas {...props} /></ReactFlowProvider>
 }
+export type { Props as StoryCanvasProps }
