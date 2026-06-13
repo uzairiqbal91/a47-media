@@ -3,7 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildBeatSheetPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
-import { beatsResponseSchema, MAX_EPISODE_SECONDS, type StoryGenre } from '@/types/story-studio'
+import { beatsResponseSchema, ensureBeatIds, MAX_EPISODE_SECONDS, type StoryGenre } from '@/types/story-studio'
 
 export const maxDuration = 300
 
@@ -66,7 +66,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     for (const b of beats) b.durationSec = Math.max(4, Math.floor(b.durationSec * scale))
   }
 
-  const beatSheet = { digest, beats }
+  const beatSheet = ensureBeatIds({ digest, beats })
   const { error: saveError } = await supabase
     .from('story_episodes')
     .update({ beat_sheet: beatSheet, current_step: episode.current_step === 'idea' ? 'beats' : episode.current_step })

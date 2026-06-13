@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { beatSheetSchema, MAX_EPISODE_SECONDS, WIZARD_STEPS } from '@/types/story-studio'
+import { beatSheetSchema, ensureBeatIds, MAX_EPISODE_SECONDS, WIZARD_STEPS } from '@/types/story-studio'
 import { z } from 'zod'
 
 export const maxDuration = 30
@@ -35,7 +35,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         { status: 400 }
       )
     }
-    update.beat_sheet = parsed.data.beatSheet
+    update.beat_sheet = ensureBeatIds(parsed.data.beatSheet)
   }
   if (parsed.data.currentStep) update.current_step = parsed.data.currentStep
 

@@ -131,6 +131,10 @@ export interface StoryReferenceAsset {
 // ============================================================
 
 export const beatSchema = z.object({
+  // Stable identity for canvas node keys + saved positions. Optional because
+  // (a) the LLM doesn't produce it and (b) existing beat_sheet rows predate it;
+  // backfilled server-side via ensureBeatIds() on read/save.
+  id: z.string().uuid().optional(),
   beatNumber: z.number().int().positive(),
   title: z.string().min(1).max(200),
   summary: z.string().min(1).max(2000),
@@ -139,6 +143,14 @@ export const beatSchema = z.object({
   durationSec: z.number().int().min(SHOT_DURATION_MIN).max(60),
 })
 export type Beat = z.infer<typeof beatSchema>
+
+/** Backfill stable uuids onto beats that lack one (existing rows + fresh LLM output). */
+export function ensureBeatIds(beatSheet: BeatSheet): BeatSheet {
+  return {
+    ...beatSheet,
+    beats: beatSheet.beats.map(b => (b.id ? b : { ...b, id: crypto.randomUUID() })),
+  }
+}
 
 export const beatSheetSchema = z.object({
   beats: z.array(beatSchema).min(1).max(12),
