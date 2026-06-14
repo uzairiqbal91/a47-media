@@ -10,8 +10,10 @@ import { useStoryActions } from '@/lib/story-studio/useStoryActions'
 import { buildGraph, graphStructureSignature, type ShotRefLink } from '@/lib/story-studio/build-graph'
 import type { CanvasPositions, StoryStatusMap, ShotReferenceMap } from '@/lib/story-studio/canvas-types'
 import type {
-  BeatSheet, StoryGenre, StoryReferenceAsset, StorySceneWithMeta, ShotWithMeta, WizardStep,
+  Beat, BeatSheet, StoryGenre, StoryReferenceAsset, StorySceneWithMeta, ShotWithMeta, WizardStep,
 } from '@/types/story-studio'
+
+const FIELD_DEBOUNCE_MS = 800
 
 // Read-only canvas (Phase 1). Owns its own useEpisodeStatus instance — only ONE
 // surface is mounted at a time (the workspace toggle unmounts the wizard), so
@@ -36,6 +38,19 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
   // needed for v1; revisit if links ever become server-polled / realtime).
   const [links, setLinks] = useState<ShotRefLink[]>(shotRefs)
   const actions = useStoryActions({ episodeId: episode.id, setShots, setReferences, queueShot })
+
+  // Editable upstream entities now live in local state so canvas edits persist +
+  // re-render. None of their text fields are in the structural signature, so
+  // edits bump `contentVersion` to refresh node faces without a per-keystroke
+  // rebuild (the inspector reads live state directly, so it's always current).
+  const [scenes, setScenes] = useState<StorySceneWithMeta[]>(initialScenes)
+  const [beatSheet, setBeatSheet] = useState<BeatSheet | null>(episode.beat_sheet)
+  const [projectMeta, setProjectMeta] = useState(project)
+  const [contentVersion, setContentVersion] = useState(0)
+  const bumpContent = useCallback(() => setContentVersion(v => v + 1), [])
+  // refs for stale-free reads inside debounced/async savers
+  const scenesRef = useRef(scenes); scenesRef.current = scenes
+  const beatSheetRef = useRef(beatSheet); beatSheetRef.current = beatSheet
 
   // Force one poll on mount so rendering shots show live status immediately.
   useEffect(() => { forcePoll() }, [forcePoll])
@@ -89,18 +104,108 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     }
   }, [links, setShots])
 
+  // ── Scene editing (description/script) — single-flight saver mirroring the
+  // wizard's autosave: optimistic, debounced, expectedUpdatedAt concurrency, and
+  // coarse staleness (editing a scene restales the episode's shots). ──
+  const sceneSavers = useRef<Map<string, { dirty: { description?: string; scriptText?: string }; inFlight: Promise<void> | null; timer: ReturnType<typeof setTimeout> | null }>>(new Map())
+  const saveScene = useCallback(async (sceneId: string): Promise<void> => {
+    const st = sceneSavers.current.get(sceneId)
+    if (!st || Object.keys(st.dirty).length === 0) return
+    if (st.inFlight) return st.inFlight.then(() => saveScene(sceneId))
+    const payload = { ...st.dirty }; st.dirty = {}
+    const scene = scenesRef.current.find(s => s.id === sceneId)
+    if (!scene) return
+    st.inFlight = (async () => {
+      try {
+        const res = await fetch(`/api/story-studio/scenes/${sceneId}`, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...payload, expectedUpdatedAt: scene.updated_at }),
+        })
+        const json = await res.json().catch(() => ({}))
+        if (res.status === 409) {
+          if (json.scene) setScenes(prev => prev.map(s => (s.id === sceneId ? { ...json.scene } : s)))
+          toast.error('Scene was edited elsewhere — reloaded the latest')
+        } else if (res.ok && json.scene) {
+          setScenes(prev => prev.map(s => (s.id === sceneId ? { ...s, updated_at: json.scene.updated_at } : s)))
+          setShots(prev => prev.map(s => ({ ...s, stale: true }))) // coarse cascade
+          bumpContent()
+        } else {
+          st.dirty = { ...payload, ...st.dirty } // failed → retry on next edit/flush
+          toast.error(json.error ?? 'Could not save scene')
+        }
+      } catch {
+        st.dirty = { ...payload, ...st.dirty }
+      } finally {
+        st.inFlight = null
+      }
+    })()
+    await st.inFlight
+    if (Object.keys(st.dirty).length > 0) await saveScene(sceneId) // trailing edge
+  }, [setShots, bumpContent])
+
+  const editScene = useCallback((sceneId: string, field: 'description' | 'scriptText', value: string) => {
+    const col = field === 'description' ? 'description' : 'script_text'
+    setScenes(prev => prev.map(s => (s.id === sceneId ? { ...s, [col]: value } : s)))
+    let st = sceneSavers.current.get(sceneId)
+    if (!st) { st = { dirty: {}, inFlight: null, timer: null }; sceneSavers.current.set(sceneId, st) }
+    st.dirty[field] = value
+    if (st.timer) clearTimeout(st.timer)
+    st.timer = setTimeout(() => void saveScene(sceneId), FIELD_DEBOUNCE_MS)
+  }, [saveScene])
+
+  // ── Beat editing — optimistic patch into the sheet, debounced full-sheet PATCH
+  // (episode route validates the whole sheet + the 240s cap). Beats restale
+  // scenes + shots (same coarse rule the wizard applies on beat re-approval). ──
+  const beatTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  const editBeat = useCallback((beatId: string, patch: Partial<Beat>) => {
+    setBeatSheet(prev => (prev ? { ...prev, beats: prev.beats.map(b => (b.id === beatId ? { ...b, ...patch } : b)) } : prev))
+    const t = beatTimers.current.get(beatId)
+    if (t) clearTimeout(t)
+    beatTimers.current.set(beatId, setTimeout(async () => {
+      const sheet = beatSheetRef.current
+      if (!sheet) return
+      try {
+        const res = await fetch(`/api/story-studio/episodes/${episode.id}`, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ beatSheet: sheet }),
+        })
+        const json = await res.json().catch(() => ({}))
+        if (!res.ok) { toast.error(json.error ?? 'Could not save beat'); return }
+        if (json.episode?.beat_sheet) setBeatSheet(json.episode.beat_sheet)
+        setScenes(prev => prev.map(s => ({ ...s, stale: true })))
+        setShots(prev => prev.map(s => ({ ...s, stale: true })))
+        bumpContent()
+      } catch { toast.error('Network error — beat not saved') }
+    }, FIELD_DEBOUNCE_MS))
+  }, [episode.id, setShots, bumpContent])
+
+  // ── Project name editing (the only field the projects route accepts). ──
+  const projectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const editProjectName = useCallback((name: string) => {
+    setProjectMeta(prev => ({ ...prev, name }))
+    if (projectTimer.current) clearTimeout(projectTimer.current)
+    projectTimer.current = setTimeout(() => {
+      if (!name.trim()) return
+      void fetch(`/api/story-studio/projects/${project.id}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      })
+      bumpContent()
+    }, FIELD_DEBOUNCE_MS)
+  }, [project.id, bumpContent])
+
   // Saved positions seed the layout once (build-graph overlays them); after that
   // xyflow owns live positions and drag-stop persists them. Re-seeding from the
   // poll is avoided (positions aren't in the structural signature).
   const graphInput = useMemo(() => ({
-    project,
-    beatSheet: episode.beat_sheet,
-    scenes: initialScenes,
+    project: projectMeta,
+    beatSheet,
+    scenes,
     references,
     shots,
     shotRefs: links,
     positions: episode.positions ?? null,
-  }), [project, episode.beat_sheet, initialScenes, references, shots, links, episode.positions])
+  }), [projectMeta, beatSheet, scenes, references, shots, links, episode.positions])
 
   // Persist drag positions — single-flight, serializes the COMPLETE current map
   // from a ref (not a stale closure) so rapid drags don't clobber the jsonb.
@@ -115,12 +220,13 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     }, 600)
   }, [episode.id])
 
-  // STRUCTURE derivation — recompute only when the node set changes, NOT per poll.
+  // STRUCTURE derivation — recompute when the node SET changes (signature) or a
+  // committed content edit bumps contentVersion (faces refresh). Not per poll.
   const signature = graphStructureSignature(graphInput)
   const { nodes, edges } = useMemo(
     () => buildGraph(graphInput),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [signature],
+    [signature, contentVersion],
   )
 
   // STATUS map — cheap, recomputed every render from the live shots array;
@@ -214,14 +320,20 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
           node={selectedNode}
           shots={shots}
           references={references}
-          scenes={initialScenes}
+          scenes={scenes}
+          beats={beatSheet?.beats ?? []}
+          projectName={projectMeta.name}
           links={links}
           shotReferences={shotReferences}
           actions={actions}
           linkingReference={linkingReference}
           onStartLinking={(id, name) => setLinkingReference({ id, name })}
           onStopLinking={() => setLinkingReference(null)}
+          onAddLink={addLink}
           onRemoveLink={removeLink}
+          onEditScene={editScene}
+          onEditBeat={editBeat}
+          onEditProjectName={editProjectName}
           onClose={() => setSelectedNodeId(null)}
         />
       )}

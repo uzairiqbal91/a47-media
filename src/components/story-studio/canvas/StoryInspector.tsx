@@ -3,12 +3,14 @@
 import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { X, RefreshCw, Check, Play, Link2, User, Clapperboard, FileText, ListOrdered, Lightbulb } from 'lucide-react'
+import { X, RefreshCw, Check, Play, Link2, Plus, User, Clapperboard, FileText, ListOrdered, Lightbulb } from 'lucide-react'
+import { useState } from 'react'
 import {
-  GENRE_LABELS, IMAGE_PROMPT_MAX_CHARS, SHOT_DURATION_MIN, SHOT_DURATION_MAX, VIDEO_PROMPT_MAX_CHARS,
-  type Beat, type ShotWithMeta, type StoryProject, type StoryReferenceAsset, type StoryScene, type StorySceneWithMeta,
+  GENRE_LABELS, IMAGE_PROMPT_MAX_CHARS, SHOT_DURATION_MIN, SHOT_DURATION_MAX, VIDEO_PROMPT_MAX_CHARS, VIN_ROLES,
+  type Beat, type ShotWithMeta, type StoryProject, type StoryReferenceAsset, type StorySceneWithMeta,
 } from '@/types/story-studio'
-// (Beat / Project read-only views read from node.data, not props.)
+
+const BEAT_DURATION_MAX = 60 // beatSchema cap (per-beat); shots cap at 15
 import type { StoryActions } from '@/lib/story-studio/useStoryActions'
 import type { StoryNode, RefThumb } from '@/lib/story-studio/canvas-types'
 import type { ShotRefLink } from '@/lib/story-studio/build-graph'
@@ -23,15 +25,23 @@ interface Props {
   shots: ShotWithMeta[]
   references: StoryReferenceAsset[]
   scenes: StorySceneWithMeta[]
+  beats: Beat[]
+  projectName: string
   links: ShotRefLink[]
   shotReferences: Map<string, RefThumb[]>
   actions: StoryActions
   linkingReference: { id: string; name: string } | null
   onStartLinking: (referenceId: string, name: string) => void
   onStopLinking: () => void
+  onAddLink: (referenceId: string, shotId: string) => void
   onRemoveLink: (referenceId: string, shotId: string) => void
+  onEditScene: (sceneId: string, field: 'description' | 'scriptText', value: string) => void
+  onEditBeat: (beatId: string, patch: Partial<Beat>) => void
+  onEditProjectName: (name: string) => void
   onClose: () => void
 }
+
+const MAX_REFS_PER_SHOT = 4
 
 const KIND_ICON = { character: User, environment: FileText, style: Lightbulb } as const
 
@@ -51,9 +61,9 @@ export function StoryInspector(props: Props) {
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
         {d.nodeType === 'shot' && <ShotInspector {...props} shotId={d.shotId} sceneId={d.sceneId} shotNumber={d.shotNumber} vinRole={d.vinRole} />}
         {d.nodeType === 'reference' && <ReferenceInspector {...props} reference={d.reference} />}
-        {d.nodeType === 'scene' && <ReadOnlyScene scene={d.scene} />}
-        {d.nodeType === 'beat' && <ReadOnlyBeat beat={d.beat} />}
-        {d.nodeType === 'project' && <ReadOnlyProject project={d.project} />}
+        {d.nodeType === 'scene' && <SceneInspector {...props} sceneId={d.scene.id} />}
+        {d.nodeType === 'beat' && <BeatInspector {...props} beatId={d.beat.id ?? ''} fallback={d.beat} />}
+        {d.nodeType === 'project' && <ProjectInspector {...props} project={d.project} />}
         {d.nodeType === 'episode-output' && (
           <p className="text-sm text-muted-foreground">Rendered shots assemble into the final episode here (M2).</p>
         )}
@@ -64,12 +74,15 @@ export function StoryInspector(props: Props) {
 
 // ── Shot: the powerhouse panel (prompts, duration, references, render) ──
 function ShotInspector({
-  shots, shotReferences, actions, onRemoveLink, scenes,
+  shots, references, shotReferences, actions, onAddLink, onRemoveLink, scenes,
   shotId, sceneId, shotNumber, vinRole,
 }: Props & { shotId: string; sceneId: string; shotNumber: number; vinRole: ShotWithMeta['vin_role'] }) {
+  const [picking, setPicking] = useState(false)
   const shot = shots.find(s => s.id === shotId)
   if (!shot) return <p className="text-sm text-muted-foreground">Shot not found.</p>
   const refs = shotReferences.get(shotId) ?? []
+  const attachedIds = new Set(refs.map(r => r.id))
+  const available = references.filter(r => !attachedIds.has(r.id))
   const sceneNumber = scenes.find(s => s.id === sceneId)?.scene_number
   const busy = actions.busyIds.has(shotId) || shot.keyframe_status === 'generating'
   const isRendering = shot.video_status === 'queued' || shot.video_status === 'rendering'
@@ -127,33 +140,63 @@ function ShotInspector({
         />
       </Field>
 
-      {/* attached references (the r2v inputs) */}
-      <Field label={`Reference photos (${refs.length}/4)`}>
-        {refs.length === 0
-          ? <p className="text-[11px] text-muted-foreground">None. With no references this shot renders I2V (keyframe only). Select a reference node and click “Link to shots” to attach one.</p>
-          : (
-            <div className="space-y-1.5">
-              {refs.map(r => (
-                <div key={r.id} className="flex items-center gap-2 rounded-md border border-border p-1.5">
-                  <div className="h-9 w-9 shrink-0 overflow-hidden rounded bg-muted">
-                    {r.imageUrl
+      {/* attached references (the r2v inputs) — add/remove inline */}
+      <Field label={`Reference photos (${refs.length}/${MAX_REFS_PER_SHOT})`}>
+        {refs.length === 0 && (
+          <p className="mb-1.5 text-[11px] text-muted-foreground">None — this shot renders I2V (keyframe only). Add a reference to switch it to R2V.</p>
+        )}
+        <div className="space-y-1.5">
+          {refs.map(r => (
+            <div key={r.id} className="flex items-center gap-2 rounded-md border border-border p-1.5">
+              <div className="h-9 w-9 shrink-0 overflow-hidden rounded bg-muted">
+                {r.imageUrl
+                  // eslint-disable-next-line @next/next/no-img-element
+                  ? <img src={r.imageUrl} alt={r.name} className="h-full w-full object-cover" />
+                  : <div className="flex h-full items-center justify-center text-[8px] text-muted-foreground">{r.kind}</div>}
+              </div>
+              <span className="min-w-0 flex-1 truncate text-xs text-foreground">{r.name}</span>
+              <button
+                onClick={() => onRemoveLink(r.id, shotId)}
+                disabled={isRendering}
+                className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-destructive disabled:opacity-40"
+                aria-label={`Remove ${r.name}`}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+        {/* add picker */}
+        {refs.length < MAX_REFS_PER_SHOT && available.length > 0 && !isRendering && (
+          picking ? (
+            <div className="mt-1.5 space-y-1 rounded-md border border-border p-1.5">
+              {available.map(r => (
+                <button
+                  key={r.id}
+                  onClick={() => { onAddLink(r.id, shotId); setPicking(false) }}
+                  className="flex w-full items-center gap-2 rounded p-1 text-left hover:bg-muted"
+                >
+                  <div className="h-7 w-7 shrink-0 overflow-hidden rounded bg-muted">
+                    {r.image_url
                       // eslint-disable-next-line @next/next/no-img-element
-                      ? <img src={r.imageUrl} alt={r.name} className="h-full w-full object-cover" />
-                      : <div className="flex h-full items-center justify-center text-[8px] text-muted-foreground">{r.kind}</div>}
+                      ? <img src={r.image_url} alt={r.name} className="h-full w-full object-cover" />
+                      : <div className="flex h-full items-center justify-center text-[7px] text-muted-foreground">{r.kind}</div>}
                   </div>
                   <span className="min-w-0 flex-1 truncate text-xs text-foreground">{r.name}</span>
-                  <button
-                    onClick={() => onRemoveLink(r.id, shotId)}
-                    disabled={isRendering}
-                    className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-destructive disabled:opacity-40"
-                    aria-label={`Remove ${r.name}`}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                  <span className="text-[9px] capitalize text-muted-foreground">{r.kind}</span>
+                </button>
               ))}
+              <button onClick={() => setPicking(false)} className="w-full rounded py-1 text-[11px] text-muted-foreground hover:bg-muted">Cancel</button>
             </div>
-          )}
+          ) : (
+            <button
+              onClick={() => setPicking(true)}
+              className="mt-1.5 flex w-full items-center justify-center gap-1 rounded-md border border-dashed border-border py-1.5 text-[11px] text-muted-foreground hover:bg-muted"
+            >
+              <Plus className="h-3 w-3" /> Add reference
+            </button>
+          )
+        )}
       </Field>
 
       {/* actions (mirror the node face + wizard guards) */}
@@ -242,39 +285,72 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   )
 }
 
-function ReadOnlyScene({ scene }: { scene: StoryScene }) {
+const inputCls = 'w-full rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground disabled:opacity-50'
+
+function SceneInspector({ scenes, onEditScene, sceneId }: Props & { sceneId: string }) {
+  const scene = scenes.find(s => s.id === sceneId)
+  if (!scene) return <p className="text-sm text-muted-foreground">Scene not found.</p>
   return (
     <>
-      <div className="flex items-center gap-2"><FileText className="h-4 w-4 text-muted-foreground" /><h3 className="text-sm font-semibold text-foreground">Scene {scene.scene_number}</h3></div>
-      <Field label="Description"><p className="whitespace-pre-wrap text-xs text-muted-foreground">{scene.description || '—'}</p></Field>
-      {scene.script_text && <Field label="Script"><p className="whitespace-pre-wrap text-xs italic text-muted-foreground">“{scene.script_text}”</p></Field>}
-      <WizardHint />
+      <div className="flex items-center gap-2">
+        <FileText className="h-4 w-4 text-muted-foreground" />
+        <h3 className="text-sm font-semibold text-foreground">Scene {scene.scene_number}</h3>
+        {scene.saving && <span className="text-[10px] text-muted-foreground">saving…</span>}
+      </div>
+      {scene.conflict && <p className="text-[11px] text-destructive">Edited elsewhere — reloaded the latest copy.</p>}
+      <Field label="Description">
+        <Textarea value={scene.description ?? ''} rows={4} maxLength={2000} className="text-xs" onChange={e => onEditScene(sceneId, 'description', e.target.value)} />
+      </Field>
+      <Field label="Script">
+        <Textarea value={scene.script_text ?? ''} rows={6} maxLength={10000} className="text-xs" onChange={e => onEditScene(sceneId, 'scriptText', e.target.value)} />
+      </Field>
+      <p className="border-t border-border pt-3 text-[11px] text-muted-foreground">Editing a scene marks its shots outdated — regenerate affected keyframes before rendering.</p>
     </>
   )
 }
 
-function ReadOnlyBeat({ beat }: { beat: Beat }) {
+function BeatInspector({ beats, onEditBeat, beatId, fallback }: Props & { beatId: string; fallback: Beat }) {
+  const beat = beats.find(b => b.id === beatId) ?? fallback
+  const canEdit = !!beatId
+  const clampNum = (v: string, lo: number, hi: number) => Math.max(lo, Math.min(hi, Number(v) || lo))
   return (
     <>
-      <div className="flex items-center gap-2"><ListOrdered className="h-4 w-4 text-muted-foreground" /><h3 className="text-sm font-semibold text-foreground">Beat {beat.beatNumber}: {beat.title}</h3></div>
-      <p className="text-[11px] text-muted-foreground">{beat.vinRole} · {beat.durationSec}s · intensity {beat.emotionalIntensity}/10</p>
-      <Field label="Summary"><p className="whitespace-pre-wrap text-xs text-muted-foreground">{beat.summary}</p></Field>
-      <WizardHint />
+      <div className="flex items-center gap-2"><ListOrdered className="h-4 w-4 text-muted-foreground" /><h3 className="text-sm font-semibold text-foreground">Beat {beat.beatNumber}</h3></div>
+      <Field label="Title">
+        <input value={beat.title} maxLength={200} disabled={!canEdit} className={inputCls} onChange={e => onEditBeat(beatId, { title: e.target.value })} />
+      </Field>
+      <Field label="Summary">
+        <Textarea value={beat.summary} rows={4} maxLength={2000} disabled={!canEdit} className="text-xs" onChange={e => onEditBeat(beatId, { summary: e.target.value })} />
+      </Field>
+      <Field label="Role">
+        <select value={beat.vinRole} disabled={!canEdit} className={inputCls} onChange={e => onEditBeat(beatId, { vinRole: e.target.value as Beat['vinRole'] })}>
+          {VIN_ROLES.map(r => <option key={r} value={r}>{r}</option>)}
+        </select>
+      </Field>
+      <div className="flex gap-2">
+        <Field label="Intensity (1–10)">
+          <input type="number" min={1} max={10} value={beat.emotionalIntensity} disabled={!canEdit} className={inputCls} onChange={e => onEditBeat(beatId, { emotionalIntensity: clampNum(e.target.value, 1, 10) })} />
+        </Field>
+        <Field label={`Duration (${SHOT_DURATION_MIN}–${BEAT_DURATION_MAX}s)`}>
+          <input type="number" min={SHOT_DURATION_MIN} max={BEAT_DURATION_MAX} value={beat.durationSec} disabled={!canEdit} className={inputCls} onChange={e => onEditBeat(beatId, { durationSec: clampNum(e.target.value, SHOT_DURATION_MIN, BEAT_DURATION_MAX) })} />
+        </Field>
+      </div>
+      {!canEdit && <p className="text-[11px] text-destructive">This beat predates canvas editing — edit it once in the Wizard to enable it here.</p>}
+      <p className="border-t border-border pt-3 text-[11px] text-muted-foreground">Editing a beat marks downstream scenes + shots outdated.</p>
     </>
   )
 }
 
-function ReadOnlyProject({ project }: { project: StoryProject }) {
+function ProjectInspector({ projectName, onEditProjectName, project }: Props & { project: StoryProject }) {
   return (
     <>
-      <div className="flex items-center gap-2"><Lightbulb className="h-4 w-4 text-muted-foreground" /><h3 className="text-sm font-semibold text-foreground">{project.name}</h3></div>
+      <div className="flex items-center gap-2"><Lightbulb className="h-4 w-4 text-muted-foreground" /><span className="text-[11px] font-medium text-muted-foreground">Project</span></div>
+      <Field label="Name">
+        <input value={projectName} maxLength={100} className={inputCls} onChange={e => onEditProjectName(e.target.value)} />
+      </Field>
       <p className="text-[11px] text-muted-foreground">{GENRE_LABELS[project.genre]}</p>
       <Field label="Idea"><p className="whitespace-pre-wrap text-xs text-muted-foreground">{project.idea_text}</p></Field>
-      <WizardHint />
+      <p className="border-t border-border pt-3 text-[11px] text-muted-foreground">The idea + genre are set in the Wizard — changing the idea after beats exist would restructure the whole pipeline, so that stays a Wizard action.</p>
     </>
   )
-}
-
-function WizardHint() {
-  return <p className="border-t border-border pt-3 text-[11px] text-muted-foreground">Edit beats, scripts, and the idea in the Wizard view — those changes cascade staleness through the pipeline.</p>
 }
