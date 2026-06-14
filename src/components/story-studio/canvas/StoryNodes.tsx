@@ -187,8 +187,11 @@ function ReferenceNode({ data }: NodeProps<StoryNode & { data: Extract_<'referen
 const KEYFRAME_BADGE: Record<string, string> = { none: 'no keyframe', generating: 'generating', ready: 'review', approved: 'approved', failed: 'failed' }
 
 function ShotNode({ data }: NodeProps<StoryNode & { data: Extract_<'shot'> }>) {
-  const { statusMap, busyIds, onGenerateKeyframe, onApproveKeyframe, onRenderShot, linkingReference, toggleShotLink, isShotLinked } = useStoryCanvas()
+  const { statusMap, shotReferences, busyIds, onGenerateKeyframe, onApproveKeyframe, onRenderShot, linkingReference, toggleShotLink, isShotLinked } = useStoryCanvas()
   const rt = statusMap.get(data.shotId)
+  const refs = shotReferences?.get(data.shotId) ?? []
+  // model is auto-routed: ≥1 reference → HappyHorse R2V; otherwise Seedance I2V
+  const modelLabel = refs.length > 0 ? 'R2V' : 'I2V'
   const videoStatus = rt?.videoStatus ?? 'none'
   const keyframeStatus = rt?.keyframeStatus ?? 'none'
   const busy = busyIds?.has(data.shotId) ?? false
@@ -233,7 +236,27 @@ function ShotNode({ data }: NodeProps<StoryNode & { data: Extract_<'shot'> }>) {
             ? <ZoomableImage src={rt.keyframeUrl} alt={`Shot ${data.shotNumber}`} className="h-full w-full object-contain" />
             : <div className="flex h-full items-center justify-center text-[10px] text-muted-foreground">no keyframe</div>}
       </div>
-      <p className="text-[10px] text-muted-foreground">{data.durationSec}s{data.vinRole ? ` · ${data.vinRole}` : ''}</p>
+      <div className="flex items-center justify-between gap-1">
+        <p className="text-[10px] text-muted-foreground">{rt?.durationSec ?? data.durationSec}s{data.vinRole ? ` · ${data.vinRole}` : ''}</p>
+        <span className="rounded-full bg-muted px-1.5 py-0.5 text-[9px] font-semibold text-muted-foreground" title={refs.length > 0 ? 'Reference-to-video (HappyHorse) — uses the keyframe + attached reference photos' : 'Image-to-video (Seedance) — uses the keyframe only'}>{modelLabel}</span>
+      </div>
+
+      {/* Attached reference photos (the r2v inputs) — visible at a glance */}
+      {refs.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {refs.map(r => (
+            <div key={r.id} title={`${r.name} (${r.kind})`} className="h-8 w-8 overflow-hidden rounded border border-border bg-muted">
+              {r.imageUrl
+                // eslint-disable-next-line @next/next/no-img-element
+                ? <img src={r.imageUrl} alt={r.name} className="h-full w-full object-cover" />
+                : <div className="flex h-full items-center justify-center text-[7px] text-muted-foreground">{r.name.slice(0, 3)}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Motion prompt preview (the text sent to the video model at render) */}
+      {rt?.videoPrompt && <ExpandableText text={rt.videoPrompt} className="text-[10px] text-muted-foreground" clampThreshold={80} />}
 
       {/* Actions mirror the wizard (same M1 routes + guards): keyframe gen →
           approve (credit gate) → render. Keyframe regen blocked while rendering. */}

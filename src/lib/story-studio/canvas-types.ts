@@ -23,16 +23,31 @@ export type LocalShotPatch =
   | { video_status: Extract<ShotVideoStatus, 'none' | 'queued'>; uiError?: string | undefined }
 
 // ── 2. Status-map value (richer than ai-flow's 4-state NodeRuntime) ──
+// Carries the client-editable shot fields (prompts, duration) too, so the node
+// face + inspector update live on edit without a structural graph rebuild.
 export interface ShotRuntime {
   keyframeStatus: KeyframeStatus
   videoStatus: ShotVideoStatus
   stale: boolean
   keyframeUrl: string | null
   videoUrl: string | null
+  imagePrompt: string | null
+  videoPrompt: string | null
+  durationSec: number
   uiError?: string
 }
 /** Delivered via StoryCanvasContext, keyed by shotId — deep ShotNode reads. */
 export type StoryStatusMap = Map<string, ShotRuntime>
+
+// Compact reference info attached to a shot (for the node-face thumbnail strip
+// and the inspector's attached-references list). Keyed by shotId.
+export interface RefThumb {
+  id: string
+  name: string
+  kind: StoryReferenceAsset['kind']
+  imageUrl: string | null
+}
+export type ShotReferenceMap = Map<string, RefThumb[]>
 
 // Monotonic merge order: a shot never moves backward from a poll. completed and
 // failed are DISTINCT ranks so a completed→failed flip is permitted (terminal

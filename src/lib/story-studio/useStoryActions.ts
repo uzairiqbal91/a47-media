@@ -20,6 +20,8 @@ export interface StoryActions {
   busyIds: Set<string>
   generateReference: (referenceId: string) => Promise<void>
   editReferenceDescription: (referenceId: string, description: string) => void
+  editShotPrompt: (shotId: string, field: 'imagePrompt' | 'videoPrompt', value: string) => void
+  editShotDuration: (shotId: string, durationSec: number) => void
   generateKeyframe: (shotId: string) => Promise<void>
   approveKeyframe: (shotId: string) => Promise<void>
   renderShot: (shotId: string) => void
@@ -70,6 +72,42 @@ export function useStoryActions({ episodeId, setShots, setReferences, queueShot 
     }, DEBOUNCE_MS))
   }, [setReferences])
 
+  // Edit a shot prompt (image/video) — optimistic, debounced PATCH. Editing the
+  // image prompt invalidates an existing keyframe server-side (keyframe_status →
+  // 'none'); we merge the route's returned shot so that resets reflect in the UI.
+  const editShotPrompt = useCallback((shotId: string, field: 'imagePrompt' | 'videoPrompt', value: string) => {
+    const col = field === 'imagePrompt' ? 'image_prompt' : 'video_prompt'
+    setShots(prev => prev.map(s => (s.id === shotId ? { ...s, [col]: value } : s)))
+    const key = `shot:${shotId}:${field}`
+    const existing = fieldTimers.current.get(key)
+    if (existing) clearTimeout(existing)
+    fieldTimers.current.set(key, setTimeout(async () => {
+      // skip the round-trip if the field was cleared (route requires min(1))
+      if (!value.trim()) return
+      try {
+        const res = await fetch(`/api/story-studio/shots/${shotId}`, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ [field]: value }),
+        })
+        const json = await res.json().catch(() => ({}))
+        if (res.ok && json.shot) setShots(prev => prev.map(s => (s.id === shotId ? { ...s, ...json.shot } : s)))
+      } catch { /* optimistic value stays; next edit retries */ }
+    }, DEBOUNCE_MS))
+  }, [setShots])
+
+  const editShotDuration = useCallback((shotId: string, durationSec: number) => {
+    setShots(prev => prev.map(s => (s.id === shotId ? { ...s, duration_sec: durationSec } : s)))
+    const key = `shot:${shotId}:duration`
+    const existing = fieldTimers.current.get(key)
+    if (existing) clearTimeout(existing)
+    fieldTimers.current.set(key, setTimeout(() => {
+      void fetch(`/api/story-studio/shots/${shotId}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ durationSec }),
+      })
+    }, DEBOUNCE_MS))
+  }, [setShots])
+
   const generateKeyframe = useCallback(async (shotId: string) => {
     setBusy(shotId, true)
     setShots(prev => prev.map(s => (s.id === shotId ? { ...s, uiError: undefined } : s)))
@@ -104,5 +142,5 @@ export function useStoryActions({ episodeId, setShots, setReferences, queueShot 
 
   const renderShot = useCallback((shotId: string) => { queueShot(shotId) }, [queueShot])
 
-  return { busyIds, generateReference, editReferenceDescription, generateKeyframe, approveKeyframe, renderShot }
+  return { busyIds, generateReference, editReferenceDescription, editShotPrompt, editShotDuration, generateKeyframe, approveKeyframe, renderShot }
 }

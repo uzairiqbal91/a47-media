@@ -7,7 +7,7 @@ import type { StoryCanvasContextValue } from './StoryCanvasContext'
 import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
 import { useStoryActions } from '@/lib/story-studio/useStoryActions'
 import { buildGraph, graphStructureSignature, type ShotRefLink } from '@/lib/story-studio/build-graph'
-import type { CanvasPositions, StoryStatusMap } from '@/lib/story-studio/canvas-types'
+import type { CanvasPositions, StoryStatusMap, ShotReferenceMap } from '@/lib/story-studio/canvas-types'
 import type {
   BeatSheet, StoryGenre, StoryReferenceAsset, StorySceneWithMeta, ShotWithMeta, WizardStep,
 } from '@/types/story-studio'
@@ -124,6 +124,7 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
 
   // STATUS map — cheap, recomputed every render from the live shots array;
   // delivered via context so node bodies update without rebuilding the graph.
+  // Carries the editable prompt/duration fields too (live on edit, no rebuild).
   const statusMap: StoryStatusMap = useMemo(() => new Map(
     shots.map(s => [s.id, {
       keyframeStatus: s.keyframe_status,
@@ -131,9 +132,28 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
       stale: s.stale,
       keyframeUrl: s.keyframe_url,
       videoUrl: s.video_url,
+      imagePrompt: s.image_prompt,
+      videoPrompt: s.video_prompt,
+      durationSec: s.duration_sec,
       uiError: s.uiError,
     }]),
   ), [shots])
+
+  // Reference assets attached to each shot (the r2v "input photos"), ordered by
+  // join-row position — feeds the node-face thumbnail strip + the inspector list.
+  const shotReferences: ShotReferenceMap = useMemo(() => {
+    const refById = new Map(references.map(r => [r.id, r]))
+    const map: ShotReferenceMap = new Map()
+    const ordered = [...links].sort((a, b) => a.position - b.position)
+    for (const link of ordered) {
+      const ref = refById.get(link.reference_asset_id)
+      if (!ref) continue
+      const list = map.get(link.shot_id) ?? []
+      list.push({ id: ref.id, name: ref.name, kind: ref.kind, imageUrl: ref.image_url })
+      map.set(link.shot_id, list)
+    }
+    return map
+  }, [links, references])
 
   // Click-to-link: arm a reference, then click shots to attach/detach it.
   const [linkingReference, setLinkingReference] = useState<{ id: string; name: string } | null>(null)
@@ -148,18 +168,21 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
 
   const ctx: StoryCanvasContextValue = useMemo(() => ({
     statusMap,
+    shotReferences,
     busyIds: actions.busyIds,
     onGenerateReference: actions.generateReference,
     onEditReferenceDescription: actions.editReferenceDescription,
     onGenerateKeyframe: actions.generateKeyframe,
     onApproveKeyframe: actions.approveKeyframe,
+    onEditShotPrompt: actions.editShotPrompt,
+    onEditShotDuration: actions.editShotDuration,
     onRenderShot: actions.renderShot,
     linkingReference,
     startLinking: (id, name) => setLinkingReference({ id, name }),
     stopLinking: () => setLinkingReference(null),
     toggleShotLink,
     isShotLinked,
-  }), [statusMap, actions, linkingReference, toggleShotLink, isShotLinked])
+  }), [statusMap, shotReferences, actions, linkingReference, toggleShotLink, isShotLinked])
 
   if (nodes.length <= 1) {
     return (
