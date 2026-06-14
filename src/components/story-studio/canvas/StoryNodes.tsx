@@ -188,7 +188,7 @@ function ShotNode({ data }: NodeProps<StoryNode & { data: Extract_<'shot'> }>) {
   const linkedToArmed = linking ? (isShotLinked?.(linking.id, data.shotId) ?? false) : false
 
   return (
-    <NodeShell title={`Shot ${data.shotNumber}`} icon={<Clapperboard className="h-3.5 w-3.5" />} tone={linking ? 'active' : tone} badge={badge} className="w-56" errorMessage={rt?.uiError}>
+    <NodeShell title={`Shot ${data.shotNumber}`} icon={<Clapperboard className="h-3.5 w-3.5" />} tone={tone} badge={badge} className={`w-56 ${linking ? 'ring-2 ring-primary/40 ring-offset-1' : ''}`} errorMessage={rt?.uiError}>
       {/* Click-to-link target: when a reference is armed, add/remove it here */}
       {linking && !isRendering && (
         <NodeBtn
