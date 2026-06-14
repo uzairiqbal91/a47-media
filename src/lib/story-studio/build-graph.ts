@@ -17,6 +17,12 @@ const STAGE_STEP = 360
 const MARGIN_Y = 60
 const ROW_STEP = 200
 
+// Default size for the resizable image nodes (9:16 portrait media). Compact by
+// default; users drag the NodeResizer handles to grow them. Without an explicit
+// size these nodes grow to fit the image at full width (~410px tall).
+const REFERENCE_SIZE = { width: 192, height: 288 }
+const SHOT_SIZE = { width: 192, height: 320 } // taller: room for action buttons
+
 // Stage index per node type (column, left→right).
 const STAGE = { project: 0, beat: 1, scene: 2, reference: 3, shot: 4, output: 5 } as const
 
@@ -84,7 +90,7 @@ export function buildGraph(input: BuildGraphInput): BuildGraphResult {
   // Stage 3 — reference assets (shared; fan out to shots)
   references.forEach((reference, i) => {
     const key = nodeKey.reference(reference.id)
-    nodes.push({ id: key, type: 'reference', position: place(positions, key, STAGE.reference, i), data: { nodeType: 'reference', reference } })
+    nodes.push({ id: key, type: 'reference', position: place(positions, key, STAGE.reference, i), ...REFERENCE_SIZE, data: { nodeType: 'reference', reference } })
   })
 
   // Stage 4 — shots; scene→shot edges; reference→shot fan-out edges
@@ -95,6 +101,7 @@ export function buildGraph(input: BuildGraphInput): BuildGraphResult {
       id: key,
       type: 'shot',
       position: place(positions, key, STAGE.shot, i),
+      ...SHOT_SIZE,
       data: { nodeType: 'shot', shotId: shot.id, sceneId: shot.scene_id, shotNumber: shot.shot_number, vinRole: shot.vin_role, durationSec: shot.duration_sec },
     })
     const sceneKey = nodeKey.scene(shot.scene_id)

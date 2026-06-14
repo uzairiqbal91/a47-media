@@ -144,8 +144,8 @@ function ReferenceNode({ data }: NodeProps<StoryNode & { data: Extract_<'referen
       title={reference.kind} icon={<User className="h-3.5 w-3.5" />}
       tone={armed ? 'active' : REF_TONE[reference.status] ?? 'idle'}
       badge={armed ? 'linking' : reference.status === 'generating' ? 'generating' : null}
-      className="w-64" fill
-      beforeHeader={<NodeResizer minWidth={220} minHeight={260} lineClassName="!border-primary/40" handleClassName="!h-2.5 !w-2.5 !rounded-sm !border-primary !bg-card" />}
+      className="" fill
+      beforeHeader={<NodeResizer minWidth={150} minHeight={200} lineClassName="!border-primary/40" handleClassName="!h-2.5 !w-2.5 !rounded-sm !border-primary !bg-card" />}
     >
       <p className="text-sm font-medium text-foreground">{reference.name}</p>
       {reference.image_url
@@ -197,8 +197,8 @@ function ShotNode({ data }: NodeProps<StoryNode & { data: Extract_<'shot'> }>) {
     <NodeShell
       title={`Shot ${data.shotNumber}`} icon={<Clapperboard className="h-3.5 w-3.5" />}
       tone={tone} badge={badge} errorMessage={rt?.uiError}
-      className={`w-56 ${linking ? 'ring-2 ring-primary/40 ring-offset-1' : ''}`} fill
-      beforeHeader={<NodeResizer minWidth={200} minHeight={260} lineClassName="!border-primary/40" handleClassName="!h-2.5 !w-2.5 !rounded-sm !border-primary !bg-card" />}
+      className={linking ? 'ring-2 ring-primary/40 ring-offset-1' : ''} fill
+      beforeHeader={<NodeResizer minWidth={150} minHeight={220} lineClassName="!border-primary/40" handleClassName="!h-2.5 !w-2.5 !rounded-sm !border-primary !bg-card" />}
     >
       {/* Click-to-link target: when a reference is armed, add/remove it here */}
       {linking && !isRendering && (
