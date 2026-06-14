@@ -26,13 +26,15 @@ interface Props {
   onRemoveLink?: (referenceId: string, shotId: string) => void
   /** drag-stop → persist the full position map */
   onPositionsChange?: (positions: CanvasPositions) => void
+  /** node selected (click) → open inspector; pane click → null (close) */
+  onSelectNode?: (node: StoryNode | null) => void
 }
 
 // node-id ↔ underlying entity id helpers (keys are `reference:<id>` / `shot:<id>`)
 const stripRef = (id: string) => (id.startsWith(nodeKey.reference('')) ? id.slice(nodeKey.reference('').length) : null)
 const stripShot = (id: string) => (id.startsWith(nodeKey.shot('')) ? id.slice(nodeKey.shot('').length) : null)
 
-export function StoryCanvas({ nodes, edges, ctx, onAddLink, onRemoveLink, onPositionsChange }: Props) {
+export function StoryCanvas({ nodes, edges, ctx, onAddLink, onRemoveLink, onPositionsChange, onSelectNode }: Props) {
   // local copy so xyflow can own positions/selection; re-seeded when the
   // structural node set changes (positions overlaid from saved map on build).
   const [localNodes, setLocalNodes] = useReactFlowNodes(nodes)
@@ -85,6 +87,8 @@ export function StoryCanvas({ nodes, edges, ctx, onAddLink, onRemoveLink, onPosi
           onNodeDragStop={onNodeDragStop}
           onConnect={onConnect}
           onEdgesDelete={onEdgesDelete}
+          onNodeClick={(_, node) => onSelectNode?.(node as StoryNode)}
+          onPaneClick={() => onSelectNode?.(null)}
           isValidConnection={isValidConnection}
           onlyRenderVisibleElements
           fitView

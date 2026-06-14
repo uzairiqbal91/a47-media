@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { StoryCanvasMounted } from './StoryCanvas'
+import { StoryInspector } from './StoryInspector'
 import type { StoryCanvasContextValue } from './StoryCanvasContext'
 import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
 import { useStoryActions } from '@/lib/story-studio/useStoryActions'
@@ -155,6 +156,9 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     return map
   }, [links, references])
 
+  // Node selection drives the inspector panel (Figma-Weave-style property panel).
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
+
   // Click-to-link: arm a reference, then click shots to attach/detach it.
   const [linkingReference, setLinkingReference] = useState<{ id: string; name: string } | null>(null)
   const isShotLinked = useCallback(
@@ -192,11 +196,35 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     )
   }
 
+  // resolve the selected node (closes itself if a rebuild removed it)
+  const selectedNode = selectedNodeId ? nodes.find(n => n.id === selectedNodeId) ?? null : null
+
   return (
-    <StoryCanvasMounted
-      nodes={nodes} edges={edges} ctx={ctx}
-      onAddLink={addLink} onRemoveLink={removeLink}
-      onPositionsChange={persistPositions}
-    />
+    <div className="relative flex h-full w-full">
+      <div className="min-w-0 flex-1">
+        <StoryCanvasMounted
+          nodes={nodes} edges={edges} ctx={ctx}
+          onAddLink={addLink} onRemoveLink={removeLink}
+          onPositionsChange={persistPositions}
+          onSelectNode={n => setSelectedNodeId(n?.id ?? null)}
+        />
+      </div>
+      {selectedNode && (
+        <StoryInspector
+          node={selectedNode}
+          shots={shots}
+          references={references}
+          scenes={initialScenes}
+          links={links}
+          shotReferences={shotReferences}
+          actions={actions}
+          linkingReference={linkingReference}
+          onStartLinking={(id, name) => setLinkingReference({ id, name })}
+          onStopLinking={() => setLinkingReference(null)}
+          onRemoveLink={removeLink}
+          onClose={() => setSelectedNodeId(null)}
+        />
+      )}
+    </div>
   )
 }
