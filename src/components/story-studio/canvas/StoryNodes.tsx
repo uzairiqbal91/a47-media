@@ -1,6 +1,7 @@
 'use client'
 
-import { memo, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
 import { Lightbulb, ListOrdered, FileText, User, Clapperboard, Film, RefreshCw, Check, Play, Loader2, Link2, X, Plus } from 'lucide-react'
 import { NodeShell, type NodeTone } from './NodeShell'
@@ -34,6 +35,43 @@ function NodeBtn({ onClick, disabled, busy, icon, children, primary }: {
 type Extract_<T extends StoryNode['data']['nodeType']> = Extract<StoryNode['data'], { nodeType: T }>
 
 const handleStyle = '!h-2 !w-2 !border !border-border !bg-muted-foreground'
+
+// Click-to-zoom image: compact object-cover thumbnail in the node; click opens
+// the FULL image (object-contain) in a fixed overlay. Dismiss by click or Esc.
+function ZoomableImage({ src, alt, className = '' }: { src: string; alt: string; className?: string }) {
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open])
+  return (
+    <>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={src} alt={alt}
+        onClick={e => { e.stopPropagation(); setOpen(true) }}
+        title="Click to view full image"
+        className={`nodrag cursor-zoom-in ${className}`}
+      />
+      {open && createPortal(
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-6"
+          onClick={() => setOpen(false)}
+          role="dialog"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={src} alt={alt} className="max-h-full max-w-full rounded object-contain shadow-2xl" onClick={e => e.stopPropagation()} />
+          <button onClick={() => setOpen(false)} className="absolute right-4 top-4 rounded-full bg-white/10 p-2 text-white hover:bg-white/20" aria-label="Close">
+            <X className="h-5 w-5" />
+          </button>
+        </div>,
+        document.body,
+      )}
+    </>
+  )
+}
 
 // Clamped text with a Show more/less toggle (nodrag). Only shows the toggle
 // when the text is long enough to be clamped. Node grows when expanded —
@@ -105,8 +143,7 @@ function ReferenceNode({ data }: NodeProps<StoryNode & { data: Extract_<'referen
     <NodeShell title={reference.kind} icon={<User className="h-3.5 w-3.5" />} tone={armed ? 'active' : REF_TONE[reference.status] ?? 'idle'} badge={armed ? 'linking' : reference.status === 'generating' ? 'generating' : null}>
       <p className="text-sm font-medium text-foreground">{reference.name}</p>
       {reference.image_url
-        // eslint-disable-next-line @next/next/no-img-element
-        ? <img src={reference.image_url} alt={reference.name} className="aspect-[9/16] max-h-40 w-full rounded border border-border object-cover" />
+        ? <ZoomableImage src={reference.image_url} alt={reference.name} className="aspect-[9/16] max-h-40 w-full rounded border border-border object-cover" />
         : <ExpandableText text={reference.description} className="text-xs text-muted-foreground" />}
       {reference.status === 'failed' && <p className="text-[10px] text-destructive">Generation failed — credit refunded.</p>}
       {onGenerateReference && (
@@ -167,8 +204,7 @@ function ShotNode({ data }: NodeProps<StoryNode & { data: Extract_<'shot'> }>) {
         {videoStatus === 'completed' && rt?.videoUrl
           ? <video key={data.shotId} src={rt.videoUrl} poster={rt.keyframeUrl ?? undefined} controls playsInline preload="none" className="h-full w-full object-cover" />
           : rt?.keyframeUrl
-            // eslint-disable-next-line @next/next/no-img-element
-            ? <img src={rt.keyframeUrl} alt={`Shot ${data.shotNumber}`} className="h-full w-full object-cover" />
+            ? <ZoomableImage src={rt.keyframeUrl} alt={`Shot ${data.shotNumber}`} className="h-full w-full object-cover" />
             : <div className="flex h-full items-center justify-center text-[10px] text-muted-foreground">no keyframe</div>}
       </div>
       <p className="text-[10px] text-muted-foreground">{data.durationSec}s{data.vinRole ? ` · ${data.vinRole}` : ''}</p>
