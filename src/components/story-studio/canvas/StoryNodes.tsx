@@ -2,7 +2,7 @@
 
 import { memo, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Handle, Position, NodeResizer, type NodeProps } from '@xyflow/react'
+import { Handle, Position, NodeResizeControl, type NodeProps } from '@xyflow/react'
 import { Lightbulb, ListOrdered, FileText, User, Clapperboard, Film, RefreshCw, Check, Play, Loader2, Link2, X, Plus } from 'lucide-react'
 import { NodeShell, type NodeTone } from './NodeShell'
 import { useStoryCanvas } from './StoryCanvasContext'
@@ -35,6 +35,21 @@ function NodeBtn({ onClick, disabled, busy, icon, children, primary }: {
 type Extract_<T extends StoryNode['data']['nodeType']> = Extract<StoryNode['data'], { nodeType: T }>
 
 const handleStyle = '!h-2 !w-2 !border !border-border !bg-muted-foreground'
+
+// Single bottom-right resize grip (replaces NodeResizer's full handle set —
+// the corner/edge dots are visually noisy). Drag the corner to resize.
+function ResizeGrip({ minWidth, minHeight }: { minWidth: number; minHeight: number }) {
+  return (
+    <NodeResizeControl
+      position="bottom-right"
+      minWidth={minWidth}
+      minHeight={minHeight}
+      style={{ background: 'transparent', border: 'none' }}
+    >
+      <div className="absolute bottom-1 right-1 h-2.5 w-2.5 cursor-se-resize rounded-[2px] border-b-2 border-r-2 border-muted-foreground/50 transition-colors hover:border-primary" />
+    </NodeResizeControl>
+  )
+}
 
 // Click-to-zoom image: compact object-cover thumbnail in the node; click opens
 // the FULL image (object-contain) in a fixed overlay. Dismiss by click or Esc.
@@ -145,7 +160,7 @@ function ReferenceNode({ data }: NodeProps<StoryNode & { data: Extract_<'referen
       tone={armed ? 'active' : REF_TONE[reference.status] ?? 'idle'}
       badge={armed ? 'linking' : reference.status === 'generating' ? 'generating' : null}
       className="" fill
-      beforeHeader={<NodeResizer minWidth={150} minHeight={200} lineClassName="!border-primary/40" handleClassName="!h-2.5 !w-2.5 !rounded-sm !border-primary !bg-card" />}
+      beforeHeader={<ResizeGrip minWidth={150} minHeight={200} />}
     >
       <p className="text-sm font-medium text-foreground">{reference.name}</p>
       {reference.image_url
@@ -198,7 +213,7 @@ function ShotNode({ data }: NodeProps<StoryNode & { data: Extract_<'shot'> }>) {
       title={`Shot ${data.shotNumber}`} icon={<Clapperboard className="h-3.5 w-3.5" />}
       tone={tone} badge={badge} errorMessage={rt?.uiError}
       className={linking ? 'ring-2 ring-primary/40 ring-offset-1' : ''} fill
-      beforeHeader={<NodeResizer minWidth={150} minHeight={220} lineClassName="!border-primary/40" handleClassName="!h-2.5 !w-2.5 !rounded-sm !border-primary !bg-card" />}
+      beforeHeader={<ResizeGrip minWidth={150} minHeight={220} />}
     >
       {/* Click-to-link target: when a reference is armed, add/remove it here */}
       {linking && !isRendering && (
