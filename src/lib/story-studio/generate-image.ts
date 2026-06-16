@@ -12,8 +12,11 @@ import { STORY_STUDIO_SOURCE } from '@/types/story-studio'
 // history stays clean.
 
 const MAX_REFS = 4 // payload budget (perf review): 4 × ≤2MB ≪ OpenRouter limits
-const REF_MAX_DIM = 1024
-const REF_JPEG_QUALITY = 85
+// Higher-fidelity reference conditioning — a sharper reference gives GPT Image 2
+// a stronger identity/style signal (consistency hardening). 1536px JPEG90 still
+// lands ≤~1.5MB/ref, well under the 2MB/ref budget.
+const REF_MAX_DIM = 1536
+const REF_JPEG_QUALITY = 90
 
 export class StoryImageError extends Error {
   constructor(message: string, public status: number = 500) {

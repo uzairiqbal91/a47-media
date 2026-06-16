@@ -13,6 +13,32 @@ export const maxDuration = 300
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SCENE_CONCURRENCY = 3
+const MAX_SHOT_REFS = 4
+
+// Consistency hardening: don't rely solely on the LLM's `referenceNames` — a
+// reference it forgets to list leaves that shot unconditioned and the character
+// drifts. Union the explicit names with any reference whose name actually
+// appears in the shot's own prompts (word-boundary, case-insensitive). Returns
+// ordered reference ids (explicit first, then auto-detected), capped at 4.
+function referencesForShot(
+  spec: { imagePrompt: string; videoPrompt: string; referenceNames: string[] },
+  refList: Array<{ id: string; name: string }>,
+  refByName: Map<string, string>,
+): string[] {
+  const ids: string[] = []
+  const add = (id: string | undefined) => { if (id && !ids.includes(id)) ids.push(id) }
+  for (const name of spec.referenceNames) add(refByName.get(name.toLowerCase()))
+  const text = `${spec.imagePrompt} ${spec.videoPrompt}`
+  for (const r of refList) {
+    const n = r.name.trim()
+    if (n.length < 3) continue
+    let hit = false
+    try { hit = new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text) }
+    catch { hit = text.toLowerCase().includes(n.toLowerCase()) }
+    if (hit) add(r.id)
+  }
+  return ids.slice(0, MAX_SHOT_REFS)
+}
 
 /** Propose shots for every scene that has none yet (LLM, free). */
 export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -172,15 +198,15 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       continue
     }
 
-    // shot → reference links (RLS WITH CHECK verifies ownership + same project)
+    // shot → reference links (RLS WITH CHECK verifies ownership + same project).
+    // Auto-attaches references the LLM named OR that appear in the shot prompts.
     const links = []
     for (const shot of insertedShots) {
       const spec = shots.find(s => s.shotNumber === shot.shot_number)
       if (!spec) continue
       let position = 1
-      for (const name of spec.referenceNames.slice(0, 4)) {
-        const refId = refByName.get(name.toLowerCase())
-        if (refId) links.push({ shot_id: shot.id, reference_asset_id: refId, position: position++ })
+      for (const refId of referencesForShot(spec, refList, refByName)) {
+        links.push({ shot_id: shot.id, reference_asset_id: refId, position: position++ })
       }
     }
     if (links.length > 0) {
