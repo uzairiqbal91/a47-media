@@ -19,7 +19,8 @@ import { Clapperboard, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
 import {
   GENRE_LABELS, IDEA_MAX_CHARS, IDEA_MIN_CHARS, STORY_GENRES,
   DRAMA_SUBGENRES, DRAMA_SUBGENRE_LABELS,
-  type DramaSubgenre, type StoryGenre, type WizardStep,
+  STORY_VISUAL_STYLES, VISUAL_STYLE_LABELS, DEFAULT_VISUAL_STYLE,
+  type DramaSubgenre, type StoryGenre, type VisualStyle, type WizardStep,
 } from '@/types/story-studio'
 
 interface ProjectListItem {
@@ -50,6 +51,7 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
   const [name, setName] = useState('')
   const [genre, setGenre] = useState<StoryGenre | ''>('')
   const [subGenre, setSubGenre] = useState<DramaSubgenre | ''>('')
+  const [visualStyle, setVisualStyle] = useState<VisualStyle>(DEFAULT_VISUAL_STYLE)
   const [ideaText, setIdeaText] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -65,7 +67,7 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: name.trim(), genre, ideaText: ideaText.trim(),
+          name: name.trim(), genre, ideaText: ideaText.trim(), visualStyle,
           ...(genre === 'fictional_drama' && subGenre ? { subGenre } : {}),
         }),
       })
@@ -167,6 +169,20 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
                   <p className="text-xs text-muted-foreground">Tunes the beat structure to that style&apos;s conventions (e.g. revenge reveals, regression dramatic irony). Leave blank for generic drama.</p>
                 </div>
               )}
+              <div className="space-y-1.5">
+                <Label>Visual style</Label>
+                <Select value={visualStyle} onValueChange={v => setVisualStyle(v as VisualStyle)}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {STORY_VISUAL_STYLES.map(s => (
+                      <SelectItem key={s} value={s}>{VISUAL_STYLE_LABELS[s]}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">Locks the art direction across every character, location, and shot. You can change it at the Characters &amp; world step.</p>
+              </div>
               <div className="space-y-1.5">
                 <Label htmlFor="story-idea">Story idea, script, or chapter</Label>
                 <Textarea

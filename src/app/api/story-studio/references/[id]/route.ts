@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate-image'
 import { buildReferenceImagePrompt } from '@/lib/ai/story-studio/prompts'
 import { passesLikenessGate } from '@/lib/ai/story-studio/likeness-gate'
+import type { VisualStyle } from '@/types/story-studio'
 import { z } from 'zod'
 
 export const maxDuration = 300
@@ -49,11 +50,13 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   // ownership via RLS client; values re-read server-side (never trust the client)
   const { data: asset } = await supabase
     .from('story_reference_assets')
-    .select('id, kind, name, description, status')
+    .select('id, kind, name, description, status, story_projects(visual_style)')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
   if (!asset) return NextResponse.json({ error: 'Reference not found' }, { status: 404 })
+  const proj = Array.isArray(asset.story_projects) ? asset.story_projects[0] : asset.story_projects
+  const visualStyle = (proj?.visual_style ?? null) as VisualStyle | null
 
   if (!(await passesLikenessGate(`${asset.name}: ${asset.description}`))) {
     return NextResponse.json(
@@ -77,7 +80,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   }
 
   try {
-    const prompt = buildReferenceImagePrompt(asset.kind, asset.name, asset.description)
+    const prompt = buildReferenceImagePrompt(asset.kind, asset.name, asset.description, visualStyle)
     const result = await generateStoryImage({
       userId: user.id,
       prompt,

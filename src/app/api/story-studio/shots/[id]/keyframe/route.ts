@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate-image'
 import { buildKeyframePrompt } from '@/lib/ai/story-studio/prompts'
 import { passesLikenessGate } from '@/lib/ai/story-studio/likeness-gate'
+import type { VisualStyle } from '@/types/story-studio'
 
 export const maxDuration = 300
 
@@ -19,12 +20,17 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: shot } = await supabase
     .from('story_shots')
-    .select('id, image_prompt, keyframe_status, video_status, story_shot_references(position, story_reference_assets(id, image_url, status))')
+    .select('id, image_prompt, keyframe_status, video_status, story_episodes(story_projects(visual_style)), story_shot_references(position, story_reference_assets(id, image_url, status))')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
   if (!shot) return NextResponse.json({ error: 'Shot not found' }, { status: 404 })
   if (!shot.image_prompt) return NextResponse.json({ error: 'Shot has no image prompt' }, { status: 400 })
+
+  // project visual style (the look-lock) — episode → project
+  const ep = Array.isArray(shot.story_episodes) ? shot.story_episodes[0] : shot.story_episodes
+  const proj = ep && (Array.isArray(ep.story_projects) ? ep.story_projects[0] : ep.story_projects)
+  const visualStyle = (proj?.visual_style ?? null) as VisualStyle | null
 
   // a keyframe swap under a queued/rendering shot would render the wrong frame
   if (shot.video_status === 'queued' || shot.video_status === 'rendering') {
@@ -68,7 +74,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   try {
     const result = await generateStoryImage({
       userId: user.id,
-      prompt: buildKeyframePrompt(shot.image_prompt),
+      prompt: buildKeyframePrompt(shot.image_prompt, visualStyle),
       referenceUrls: refUrls,
       description: 'Story Studio keyframe',
       supabase,

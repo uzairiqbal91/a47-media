@@ -10,9 +10,9 @@ import { Step4References } from './Step4References'
 import { Step5Storyboard } from './Step5Storyboard'
 import { Step6Shots } from './Step6Shots'
 import {
-  GENRE_LABELS,
+  GENRE_LABELS, DEFAULT_VISUAL_STYLE,
   type Beat, type BeatSheet, type StoryGenre, type StoryReferenceAsset,
-  type StorySceneWithMeta, type ShotWithMeta, type WizardStep,
+  type StorySceneWithMeta, type ShotWithMeta, type VisualStyle, type WizardStep,
 } from '@/types/story-studio'
 import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
 
@@ -21,7 +21,7 @@ import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
 export type { StorySceneWithMeta, ShotWithMeta } from '@/types/story-studio'
 
 interface StoryWizardProps {
-  project: { id: string; name: string; genre: StoryGenre; idea_text: string }
+  project: { id: string; name: string; genre: StoryGenre; visual_style: VisualStyle | null; idea_text: string }
   episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null }
   initialScenes: StorySceneWithMeta[]
   initialReferences: StoryReferenceAsset[]
@@ -59,6 +59,16 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   const [beatSheet, setBeatSheet] = useState<BeatSheet | null>(episode.beat_sheet)
   const [scenes, setScenes] = useState<StorySceneWithMeta[]>(initialScenes)
   const [references, setReferences] = useState<StoryReferenceAsset[]>(initialReferences)
+  // Visual style (the look-lock) — set at creation, adjustable here at the
+  // References step; persisted to the project, applied to ref + keyframe images.
+  const [visualStyle, setVisualStyle] = useState<VisualStyle>(project.visual_style ?? DEFAULT_VISUAL_STYLE)
+  const changeVisualStyle = useCallback((style: VisualStyle) => {
+    setVisualStyle(style)
+    void fetch(`/api/story-studio/projects/${project.id}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ visualStyle: style }),
+    })
+  }, [project.id])
   // Render-status engine (poll + single submitter + render triggers) — shared,
   // owns the shots array; surfaces still do optimistic shot edits via setShots.
   const {
@@ -544,6 +554,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             onGenerate={generateReference}
             onApprove={approveReferences}
             approving={approving}
+            visualStyle={visualStyle}
+            onChangeVisualStyle={changeVisualStyle}
           />
         )
       case 'shots':

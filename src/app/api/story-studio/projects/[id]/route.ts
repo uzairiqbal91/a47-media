@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { renameProjectSchema } from '@/types/story-studio'
+import { renameProjectSchema, STORY_VISUAL_STYLES } from '@/types/story-studio'
+import { z } from 'zod'
+
+// rename and/or change the visual style (the References-stage look-lock)
+const patchProjectSchema = z.object({
+  name: renameProjectSchema.shape.name.optional(),
+  visualStyle: z.enum(STORY_VISUAL_STYLES).optional(),
+}).refine(b => b.name !== undefined || b.visualStyle !== undefined, { message: 'Nothing to update' })
 
 export const maxDuration = 30
 
@@ -15,14 +22,18 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const body = await req.json().catch(() => null)
-  const parsed = renameProjectSchema.safeParse(body)
+  const parsed = patchProjectSchema.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid name' }, { status: 400 })
+    return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, { status: 400 })
   }
+
+  const update: Record<string, unknown> = {}
+  if (parsed.data.name !== undefined) update.name = parsed.data.name
+  if (parsed.data.visualStyle !== undefined) update.visual_style = parsed.data.visualStyle
 
   const { data, error } = await supabase
     .from('story_projects')
-    .update({ name: parsed.data.name })
+    .update(update)
     .eq('id', id)
     .eq('publisher_id', user.id)
     .select()

@@ -4,8 +4,9 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
 import { Spinner } from '@/components/ui/spinner'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { RefreshCw, Sparkles } from 'lucide-react'
-import type { StoryReferenceAsset } from '@/types/story-studio'
+import { STORY_VISUAL_STYLES, VISUAL_STYLE_LABELS, type StoryReferenceAsset, type VisualStyle } from '@/types/story-studio'
 
 const KIND_LABELS: Record<StoryReferenceAsset['kind'], string> = {
   character: 'Character',
@@ -23,22 +24,47 @@ interface Step4ReferencesProps {
   onGenerate: (id: string) => void
   onApprove: () => void
   approving: boolean
+  visualStyle: VisualStyle
+  onChangeVisualStyle: (style: VisualStyle) => void
+}
+
+function VisualStyleBar({ value, onChange }: { value: VisualStyle; onChange: (s: VisualStyle) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-muted/30 px-4 py-3">
+      <div className="min-w-0">
+        <p className="text-sm font-medium text-foreground">Visual style</p>
+        <p className="text-xs text-muted-foreground">Locks the art direction across every character, location, and shot. Change it before generating images.</p>
+      </div>
+      <div className="ml-auto w-48">
+        <Select value={value} onValueChange={v => onChange(v as VisualStyle)}>
+          <SelectTrigger><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {STORY_VISUAL_STYLES.map(s => <SelectItem key={s} value={s}>{VISUAL_STYLE_LABELS[s]}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
+    </div>
+  )
 }
 
 export function Step4References({
   references, proposing, error, generatingIds, onPropose, onEditDescription, onGenerate, onApprove, approving,
+  visualStyle, onChangeVisualStyle,
 }: Step4ReferencesProps) {
   if (references.length === 0) {
     return (
-      <div className="flex flex-col items-center gap-3 px-5 py-10 text-center">
-        <p className="max-w-md text-sm text-muted-foreground">
-          The AI proposes your cast and locations from the script. You edit the descriptions, then generate each as a reference image — the anchor that keeps characters looking identical in every shot. 1 credit per image.
-        </p>
-        {error && <p className="text-sm text-destructive">{error}</p>}
-        <Button onClick={onPropose} disabled={proposing}>
-          {proposing ? <Spinner className="mr-2 h-4 w-4" /> : <Sparkles className="mr-2 h-4 w-4" />}
-          {proposing ? 'Casting…' : 'Propose characters & world'}
-        </Button>
+      <div className="space-y-4 px-5 py-5">
+        <VisualStyleBar value={visualStyle} onChange={onChangeVisualStyle} />
+        <div className="flex flex-col items-center gap-3 py-6 text-center">
+          <p className="max-w-md text-sm text-muted-foreground">
+            The AI proposes your cast and locations from the script. You edit the descriptions, then generate each as a reference image — the anchor that keeps characters looking identical in every shot. 1 credit per image.
+          </p>
+          {error && <p className="text-sm text-destructive">{error}</p>}
+          <Button onClick={onPropose} disabled={proposing}>
+            {proposing ? <Spinner className="mr-2 h-4 w-4" /> : <Sparkles className="mr-2 h-4 w-4" />}
+            {proposing ? 'Casting…' : 'Propose characters & world'}
+          </Button>
+        </div>
       </div>
     )
   }
@@ -47,6 +73,7 @@ export function Step4References({
 
   return (
     <div className="space-y-4 px-5 py-5">
+      <VisualStyleBar value={visualStyle} onChange={onChangeVisualStyle} />
       <div className="grid gap-4 sm:grid-cols-2">
         {references.map(ref => {
           const generating = generatingIds.has(ref.id) || ref.status === 'generating'

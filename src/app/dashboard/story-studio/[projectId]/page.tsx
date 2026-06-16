@@ -14,7 +14,7 @@ export default async function StoryProjectPage({ params }: { params: Promise<{ p
 
   const { data: project } = await supabase
     .from('story_projects')
-    .select('id, name, genre, idea_text, story_episodes(id, episode_number, current_step, beat_sheet, positions)')
+    .select('id, name, genre, sub_genre, visual_style, idea_text, story_episodes(id, episode_number, current_step, beat_sheet, positions)')
     .eq('id', projectId)
     .eq('publisher_id', user.id)
     .single()
@@ -49,7 +49,7 @@ export default async function StoryProjectPage({ params }: { params: Promise<{ p
 
   return (
     <StoryStudioWorkspace
-      project={{ id: project.id, name: project.name, genre: project.genre, idea_text: project.idea_text }}
+      project={{ id: project.id, name: project.name, genre: project.genre, visual_style: project.visual_style, idea_text: project.idea_text }}
       episode={episode}
       initialScenes={scenes ?? []}
       initialReferences={references ?? []}

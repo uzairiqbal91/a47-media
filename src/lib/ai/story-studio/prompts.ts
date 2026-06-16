@@ -1,5 +1,21 @@
-import type { Beat, DramaSubgenre, StoryGenre } from '@/types/story-studio'
+import type { Beat, DramaSubgenre, StoryGenre, VisualStyle } from '@/types/story-studio'
 import { MAX_EPISODE_SECONDS, MAX_SHOTS_PER_SCENE } from '@/types/story-studio'
+
+// Visual art-direction lock. Injected into EVERY reference-image + keyframe
+// prompt so the whole episode shares one rendering style (the enforcement for
+// cross-shot/character style consistency). Empty when unset (legacy projects).
+const VISUAL_STYLE_GUIDANCE: Record<VisualStyle, string> = {
+  cinematic: 'photorealistic cinematic live-action — natural lighting, real-camera depth of field, filmic color grade',
+  anime: 'Japanese anime / cel animation — clean line art, flat cel shading, expressive features, vibrant palette',
+  cartoon_2d: 'modern 2D cartoon — bold outlines, flat colors, simple shapes, playful proportions',
+  cartoon_3d: 'polished 3D animated-film look (Pixar-style) — soft global illumination, subsurface skin, rounded stylized-but-believable design',
+  watercolor: 'hand-painted watercolor illustration — soft washes, visible paper texture, gentle bleeding edges',
+  comic: 'comic-book / manga illustration — inked linework, halftone shading, bold graphic contrast',
+}
+export function styleDirective(visualStyle?: VisualStyle | null): string {
+  if (!visualStyle) return ''
+  return `Art style, applied consistently to every image in this production: ${VISUAL_STYLE_GUIDANCE[visualStyle]}.`
+}
 
 // ============================================================
 // Story Studio prompt templates — one template per stage with a
@@ -211,22 +227,25 @@ Break this scene into shots.`
   return { system, user }
 }
 
-/** Deterministic image prompt for a reference asset (not LLM-generated). */
-export function buildReferenceImagePrompt(kind: string, name: string, description: string): string {
+/** Deterministic image prompt for a reference asset (not LLM-generated). The
+ *  visual-style directive leads so the canonical look is locked from the start;
+ *  the no-text/likeness safeguard is always preserved at the tail. */
+export function buildReferenceImagePrompt(kind: string, name: string, description: string, visualStyle?: VisualStyle | null): string {
   const framing = kind === 'character'
     ? 'Full-body character reference, neutral stance, facing camera, clean simple background.'
     : kind === 'environment'
       ? 'Wide establishing view of the location, no people.'
       : 'Style reference frame demonstrating the visual treatment.'
-  return [
-    `Vertical 9:16 production reference image. ${framing}`,
-    `${name}: ${description}`,
-    'No rendered text, no captions, no watermarks, no real-person likeness.',
-  ].join(' ').slice(0, 1000)
+  const safeguard = ' No rendered text, no captions, no watermarks, no real-person likeness.'
+  const head = [styleDirective(visualStyle), `Vertical 9:16 production reference image. ${framing}`, `${name}: ${description}`]
+    .filter(Boolean).join(' ')
+  return head.slice(0, 1000 - safeguard.length) + safeguard
 }
 
-/** Deterministic keyframe prompt: the shot's image prompt + the no-text safeguard appended server-side. */
-export function buildKeyframePrompt(imagePrompt: string): string {
-  const safeguard = ' Strictly no rendered text, captions, subtitles, or watermarks. Maintain the exact appearance of the people and places shown in the reference images.'
-  return (imagePrompt.slice(0, 1000 - safeguard.length) + safeguard)
+/** Deterministic keyframe prompt: style directive + the shot's image prompt +
+ *  the no-text/consistency safeguard appended server-side (kept ≤1000 chars). */
+export function buildKeyframePrompt(imagePrompt: string, visualStyle?: VisualStyle | null): string {
+  const safeguard = ' Strictly no rendered text, captions, subtitles, or watermarks. Maintain the exact appearance AND rendering style of the people and places shown in the reference images.'
+  const head = [styleDirective(visualStyle), imagePrompt].filter(Boolean).join(' ')
+  return head.slice(0, 1000 - safeguard.length) + safeguard
 }

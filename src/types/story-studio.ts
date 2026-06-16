@@ -33,6 +33,26 @@ export const DRAMA_SUBGENRE_LABELS: Record<DramaSubgenre, string> = {
   supernatural: 'Supernatural / Fated Love',
 }
 
+// Visual style — the art-direction LOCK. Applies to ALL genres. Injected into
+// every reference-image AND keyframe prompt (ai/story-studio/prompts.ts) so the
+// whole episode shares one look — the enforcement for cross-shot/character
+// style consistency. Identity (same character) is locked by the reference
+// images; this locks the rendering STYLE on top of that.
+export const STORY_VISUAL_STYLES = [
+  'cinematic', 'anime', 'cartoon_2d', 'cartoon_3d', 'watercolor', 'comic',
+] as const
+export type VisualStyle = (typeof STORY_VISUAL_STYLES)[number]
+export const DEFAULT_VISUAL_STYLE: VisualStyle = 'cinematic'
+
+export const VISUAL_STYLE_LABELS: Record<VisualStyle, string> = {
+  cinematic: 'Cinematic (Realistic)',
+  anime: 'Anime',
+  cartoon_2d: '2D Cartoon',
+  cartoon_3d: '3D Animated (Pixar-style)',
+  watercolor: 'Watercolor / Illustrated',
+  comic: 'Comic / Manga',
+}
+
 export const WIZARD_STEPS = ['idea', 'beats', 'script', 'references', 'storyboard', 'shots', 'done'] as const
 export type WizardStep = (typeof WIZARD_STEPS)[number]
 
@@ -74,6 +94,8 @@ export const createProjectSchema = z.object({
   ideaText: z.string().trim().min(IDEA_MIN_CHARS).max(IDEA_MAX_CHARS),
   // optional drama sub-type; ignored (nulled) by the route unless genre is drama
   subGenre: z.enum(DRAMA_SUBGENRES).nullish(),
+  // visual art-direction style (all genres); defaults to cinematic at the route
+  visualStyle: z.enum(STORY_VISUAL_STYLES).optional(),
 })
 export type CreateProjectInput = z.infer<typeof createProjectSchema>
 
@@ -91,6 +113,7 @@ export interface StoryProject {
   name: string
   genre: StoryGenre
   sub_genre: DramaSubgenre | null
+  visual_style: VisualStyle | null
   idea_text: string
   created_at: string
   updated_at: string
