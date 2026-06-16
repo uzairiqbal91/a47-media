@@ -1,0 +1,158 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
+import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+import { bridgeImage, BridgeError } from '@/lib/story-studio/bucket-bridge'
+import { routeShot } from '@/lib/story-studio/model-routing'
+import { STORY_STUDIO_SOURCE } from '@/types/story-studio'
+
+// Single source of truth for submitting ONE story shot to render. Used by the
+// per-shot render route (interactive) AND the queue-drain cron (server-side
+// fallback so a closed tab never strands queued shots). Charges duration × 1
+// credit upfront (idempotency keyed to the generation row), inserts a pending
+// ai_video_generations row, and hands it to the existing drain machinery.
+// Serialized per user via advisory lock (slot-budget TOCTOU guard).
+
+const MAX_USER_CONCURRENT = () => parseInt(process.env.MAX_USER_CONCURRENT_JOBS ?? '2', 10) || 2
+
+export interface SubmitShotResult {
+  status: 202 | 400 | 402 | 409 | 429 | 500 | 502
+  body: Record<string, unknown>
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function submitShotRender(serviceClient: SupabaseClient<any>, userId: string, shotId: string): Promise<SubmitShotResult> {
+  // ownership + current state (service client + explicit publisher_id = same
+  // guarantee as the route's RLS fetch); stored values re-derived server-side
+  const { data: shot } = await serviceClient
+    .from('story_shots')
+    .select(`id, episode_id, duration_sec, video_prompt, keyframe_status, keyframe_storage_path, video_status, stale,
+             story_shot_references(position, story_reference_assets(id, storage_path, status))`)
+    .eq('id', shotId)
+    .eq('publisher_id', userId)
+    .single()
+  if (!shot) return { status: 400, body: { error: 'Shot not found' } }
+
+  if (shot.keyframe_status !== 'approved' || !shot.keyframe_storage_path) {
+    return { status: 409, body: { error: 'Approve a keyframe before rendering' } }
+  }
+  if (shot.stale) {
+    return { status: 409, body: { error: 'This shot is outdated — regenerate its keyframe first' } }
+  }
+  if (!shot.video_prompt) {
+    return { status: 400, body: { error: 'Shot has no motion prompt' } }
+  }
+
+  const lock = await withAdvisoryLock(serviceClient, hashLockKey(`story-render:${userId}`), async (): Promise<SubmitShotResult> => {
+    // user slot budget (shared with /dashboard/ai-videos by design)
+    const { count: active } = await serviceClient
+      .from('ai_video_generations')
+      .select('*', { count: 'exact', head: true })
+      .eq('publisher_id', userId)
+      .in('status', ['pending', 'processing', 'downloading'])
+    if ((active ?? 0) >= MAX_USER_CONCURRENT()) {
+      return { status: 429, body: { error: 'Render slots full — retrying shortly', retryable: true } }
+    }
+
+    // CAS claim (double-click / two tabs / cron race → exactly one submission)
+    const { data: claimed } = await serviceClient
+      .from('story_shots')
+      .update({ video_status: 'rendering', error_message: null })
+      .eq('id', shotId)
+      .in('video_status', ['queued', 'none', 'failed', 'completed'])
+      .select('id')
+      .maybeSingle()
+    if (!claimed) {
+      return { status: 409, body: { error: 'Shot is already rendering' } }
+    }
+
+    let generationRowId: string | null = null
+    try {
+      // bucket bridge: keyframe per shot; shared refs deduped per episode
+      const keyframeUrl = await bridgeImage(
+        serviceClient, userId, shot.keyframe_storage_path!, `kf-${shot.id}.png`, shot.episode_id
+      )
+      const refLinks = (shot.story_shot_references ?? [])
+        .sort((a, b) => a.position - b.position)
+        .map(l => (Array.isArray(l.story_reference_assets) ? l.story_reference_assets[0] : l.story_reference_assets))
+        .filter((a): a is { id: string; storage_path: string; status: string } => !!a && a.status === 'ready' && !!a.storage_path)
+      const referenceUrls: string[] = []
+      for (const asset of refLinks.slice(0, 4)) {
+        referenceUrls.push(
+          await bridgeImage(serviceClient, userId, asset.storage_path, `${asset.id}.png`, shot.episode_id)
+        )
+      }
+
+      const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls })
+
+      // pending generation row first → charge keyed to the row id, so a future
+      // retry (new row) charges correctly while replays of THIS row never double-charge
+      const { data: genRow, error: insertError } = await serviceClient
+        .from('ai_video_generations')
+        .insert({
+          publisher_id: userId,
+          prompt: shot.video_prompt,
+          model: route.model,
+          provider: route.provider,
+          options: route.options,
+          status: 'pending',
+          credit_cost: route.creditCost,
+          source: STORY_STUDIO_SOURCE,
+        })
+        .select('id')
+        .single()
+      if (insertError || !genRow) throw new Error(`Failed to create render job: ${insertError?.message}`)
+      generationRowId = genRow.id
+
+      // NOTE: p_dedupe_id intentionally NOT passed — related_run_id FKs runs(id),
+      // so a generation-row id violates it. Charge-once is guaranteed by the CAS
+      // claim + the per-user advisory lock.
+      const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+        p_publisher_id: userId,
+        p_amount: route.creditCost,
+        p_description: `Story Studio shot render (${shot.duration_sec}s)`,
+        p_related_id: null,
+      })
+      if (deductError) {
+        const insufficient = deductError.message?.includes('Insufficient credits')
+        console.error('[story-studio] deduct_credits failed:', deductError)
+        await serviceClient.from('ai_video_generations')
+          .update({ status: 'cancelled', error_message: deductError.message?.slice(0, 200) ?? 'charge failed' })
+          .eq('id', genRow.id)
+        // terminal charge failure must NOT stay queued/rendering or the loop retries forever
+        await serviceClient.from('story_shots').update({ video_status: 'none' }).eq('id', shotId)
+        return insufficient
+          ? { status: 402, body: { error: `Insufficient credits — this shot needs ${route.creditCost}` } }
+          : { status: 500, body: { error: 'Charging failed — shot was not submitted, no credits taken' } }
+      }
+
+      await serviceClient.from('story_shots').update({ video_generation_id: genRow.id }).eq('id', shotId)
+
+      // hand to the existing queue machinery (global capacity, account pick,
+      // provider submit, refund-on-failure keyed to the row)
+      await drainPendingJobs(serviceClient)
+
+      return { status: 202, body: { shotId, generationId: genRow.id, creditCost: route.creditCost } }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Submission failed'
+      console.error(`[story-studio] shot render failed (${shotId}):`, message)
+      // compensation: never strand `rendering`
+      await serviceClient.from('story_shots')
+        .update({
+          video_status: 'failed',
+          error_message: err instanceof BridgeError ? message : 'Submission failed — retry',
+        })
+        .eq('id', shotId)
+      if (generationRowId) {
+        await serviceClient.from('ai_video_generations')
+          .update({ status: 'cancelled', error_message: message.slice(0, 200) })
+          .eq('id', generationRowId).eq('status', 'pending')
+      }
+      return { status: 502, body: { error: 'Submission failed — no credits were kept, retry the shot' } }
+    }
+  })
+
+  if (!lock.acquired) {
+    return { status: 409, body: { error: 'Another render is being submitted — retrying shortly', retryable: true } }
+  }
+  return lock.result
+}
