@@ -20,7 +20,8 @@ import {
   GENRE_LABELS, IDEA_MAX_CHARS, IDEA_MIN_CHARS, STORY_GENRES,
   DRAMA_SUBGENRES, DRAMA_SUBGENRE_LABELS,
   STORY_VISUAL_STYLES, VISUAL_STYLE_LABELS, DEFAULT_VISUAL_STYLE,
-  type DramaSubgenre, type StoryGenre, type VisualStyle, type WizardStep,
+  STORY_LANGUAGES, LANGUAGE_LABELS, DEFAULT_LANGUAGE,
+  type DramaSubgenre, type StoryGenre, type StoryLanguage, type VisualStyle, type WizardStep,
 } from '@/types/story-studio'
 
 interface ProjectListItem {
@@ -52,6 +53,7 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
   const [genre, setGenre] = useState<StoryGenre | ''>('')
   const [subGenre, setSubGenre] = useState<DramaSubgenre | ''>('')
   const [visualStyle, setVisualStyle] = useState<VisualStyle>(DEFAULT_VISUAL_STYLE)
+  const [language, setLanguage] = useState<StoryLanguage>(DEFAULT_LANGUAGE)
   const [ideaText, setIdeaText] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -67,7 +69,7 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: name.trim(), genre, ideaText: ideaText.trim(), visualStyle,
+          name: name.trim(), genre, ideaText: ideaText.trim(), visualStyle, language,
           ...(genre === 'fictional_drama' && subGenre ? { subGenre } : {}),
         }),
       })
@@ -182,6 +184,20 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
                   </SelectContent>
                 </Select>
                 <p className="text-xs text-muted-foreground">Locks the art direction across every character, location, and shot. You can change it at the Characters &amp; world step.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Spoken language</Label>
+                <Select value={language} onValueChange={v => setLanguage(v as StoryLanguage)}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {STORY_LANGUAGES.map(l => (
+                      <SelectItem key={l} value={l}>{LANGUAGE_LABELS[l]}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">The dialogue/narration script is written in this language (the voiceover). Visuals stay unaffected.</p>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="story-idea">Story idea, script, or chapter</Label>

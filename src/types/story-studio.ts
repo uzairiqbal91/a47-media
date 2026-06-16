@@ -53,6 +53,21 @@ export const VISUAL_STYLE_LABELS: Record<VisualStyle, string> = {
   comic: 'Comic / Manga',
 }
 
+// Spoken-output language — applied to the scene SCRIPT (the dialogue/narration
+// that becomes voiceover). Visual prompts + internal planning stay English by
+// design (robust image gen, no rendered foreign text). Project-level so every
+// scene's script uses the same language. Default English; null = English.
+export const STORY_LANGUAGES = [
+  'en', 'zh', 'es', 'hi', 'ar', 'pt', 'fr', 'de', 'ja', 'ko', 'id', 'vi', 'th', 'ms',
+] as const
+export type StoryLanguage = (typeof STORY_LANGUAGES)[number]
+export const DEFAULT_LANGUAGE: StoryLanguage = 'en'
+export const LANGUAGE_LABELS: Record<StoryLanguage, string> = {
+  en: 'English', zh: 'Mandarin Chinese', es: 'Spanish', hi: 'Hindi', ar: 'Arabic',
+  pt: 'Portuguese', fr: 'French', de: 'German', ja: 'Japanese', ko: 'Korean',
+  id: 'Indonesian', vi: 'Vietnamese', th: 'Thai', ms: 'Malay',
+}
+
 export const WIZARD_STEPS = ['idea', 'beats', 'script', 'references', 'storyboard', 'shots', 'done'] as const
 export type WizardStep = (typeof WIZARD_STEPS)[number]
 
@@ -96,6 +111,8 @@ export const createProjectSchema = z.object({
   subGenre: z.enum(DRAMA_SUBGENRES).nullish(),
   // visual art-direction style (all genres); defaults to cinematic at the route
   visualStyle: z.enum(STORY_VISUAL_STYLES).optional(),
+  // spoken-script language (all genres); defaults to English at the route
+  language: z.enum(STORY_LANGUAGES).optional(),
 })
 export type CreateProjectInput = z.infer<typeof createProjectSchema>
 
@@ -114,6 +131,7 @@ export interface StoryProject {
   genre: StoryGenre
   sub_genre: DramaSubgenre | null
   visual_style: VisualStyle | null
+  language: StoryLanguage | null
   idea_text: string
   created_at: string
   updated_at: string
