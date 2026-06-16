@@ -18,7 +18,8 @@ import { Spinner } from '@/components/ui/spinner'
 import { Clapperboard, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
 import {
   GENRE_LABELS, IDEA_MAX_CHARS, IDEA_MIN_CHARS, STORY_GENRES,
-  type StoryGenre, type WizardStep,
+  DRAMA_SUBGENRES, DRAMA_SUBGENRE_LABELS,
+  type DramaSubgenre, type StoryGenre, type WizardStep,
 } from '@/types/story-studio'
 
 interface ProjectListItem {
@@ -48,6 +49,7 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
   const [createError, setCreateError] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [genre, setGenre] = useState<StoryGenre | ''>('')
+  const [subGenre, setSubGenre] = useState<DramaSubgenre | ''>('')
   const [ideaText, setIdeaText] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -62,7 +64,10 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
       const res = await fetch('/api/story-studio/projects', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name.trim(), genre, ideaText: ideaText.trim() }),
+        body: JSON.stringify({
+          name: name.trim(), genre, ideaText: ideaText.trim(),
+          ...(genre === 'fictional_drama' && subGenre ? { subGenre } : {}),
+        }),
       })
       const json = await res.json()
       if (!res.ok) {
@@ -132,7 +137,10 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
               </div>
               <div className="space-y-1.5">
                 <Label>Genre</Label>
-                <Select value={genre} onValueChange={v => setGenre(v as StoryGenre)}>
+                <Select
+                  value={genre}
+                  onValueChange={v => { setGenre(v as StoryGenre); if (v !== 'fictional_drama') setSubGenre('') }}
+                >
                   <SelectTrigger>
                     <SelectValue placeholder="Choose how the story should be written" />
                   </SelectTrigger>
@@ -143,6 +151,22 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
                   </SelectContent>
                 </Select>
               </div>
+              {genre === 'fictional_drama' && (
+                <div className="space-y-1.5">
+                  <Label>Drama type <span className="font-normal text-muted-foreground">(optional)</span></Label>
+                  <Select value={subGenre} onValueChange={v => setSubGenre(v as DramaSubgenre)}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Generic drama — or pick a vertical-drama style" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {DRAMA_SUBGENRES.map(s => (
+                        <SelectItem key={s} value={s}>{DRAMA_SUBGENRE_LABELS[s]}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">Tunes the beat structure to that style&apos;s conventions (e.g. revenge reveals, regression dramatic irony). Leave blank for generic drama.</p>
+                </div>
+              )}
               <div className="space-y-1.5">
                 <Label htmlFor="story-idea">Story idea, script, or chapter</Label>
                 <Textarea

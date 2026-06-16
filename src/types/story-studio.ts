@@ -15,6 +15,24 @@ export const GENRE_LABELS: Record<StoryGenre, string> = {
   fictional_drama: 'Fictional Drama',
 }
 
+// Optional drama sub-types — only meaningful when genre is `fictional_drama`.
+// Each maps to a guidance block (ai/story-studio/prompts.ts) appended after the
+// genre guidance so the beat sheet reliably hits that sub-type's conventions
+// (e.g. revenge "face-slap" payoffs, regression dramatic irony).
+export const DRAMA_SUBGENRES = [
+  'revenge', 'ceo_romance', 'contract_marriage', 'rebirth', 'hidden_identity', 'supernatural',
+] as const
+export type DramaSubgenre = (typeof DRAMA_SUBGENRES)[number]
+
+export const DRAMA_SUBGENRE_LABELS: Record<DramaSubgenre, string> = {
+  revenge: 'Revenge & Redemption',
+  ceo_romance: 'CEO / Billionaire Romance',
+  contract_marriage: 'Contract / Fake Marriage',
+  rebirth: 'Rebirth / Second Chance',
+  hidden_identity: 'Hidden Identity',
+  supernatural: 'Supernatural / Fated Love',
+}
+
 export const WIZARD_STEPS = ['idea', 'beats', 'script', 'references', 'storyboard', 'shots', 'done'] as const
 export type WizardStep = (typeof WIZARD_STEPS)[number]
 
@@ -54,6 +72,8 @@ export const createProjectSchema = z.object({
   name: z.string().trim().min(1).max(100),
   genre: z.enum(STORY_GENRES),
   ideaText: z.string().trim().min(IDEA_MIN_CHARS).max(IDEA_MAX_CHARS),
+  // optional drama sub-type; ignored (nulled) by the route unless genre is drama
+  subGenre: z.enum(DRAMA_SUBGENRES).nullish(),
 })
 export type CreateProjectInput = z.infer<typeof createProjectSchema>
 
@@ -70,6 +90,7 @@ export interface StoryProject {
   publisher_id: string
   name: string
   genre: StoryGenre
+  sub_genre: DramaSubgenre | null
   idea_text: string
   created_at: string
   updated_at: string

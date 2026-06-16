@@ -3,7 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildBeatSheetPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
-import { beatsResponseSchema, ensureBeatIds, MAX_EPISODE_SECONDS, type StoryGenre } from '@/types/story-studio'
+import { beatsResponseSchema, ensureBeatIds, MAX_EPISODE_SECONDS, type DramaSubgenre, type StoryGenre } from '@/types/story-studio'
 
 export const maxDuration = 300
 
@@ -27,7 +27,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: episode } = await supabase
     .from('story_episodes')
-    .select('id, current_step, story_projects(genre, idea_text)')
+    .select('id, current_step, story_projects(genre, sub_genre, idea_text)')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -36,7 +36,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   const project = Array.isArray(episode.story_projects) ? episode.story_projects[0] : episode.story_projects
   if (!project) return NextResponse.json({ error: 'Project not found' }, { status: 404 })
 
-  const { system, user: userPrompt } = buildBeatSheetPrompts(project.genre as StoryGenre, project.idea_text)
+  const { system, user: userPrompt } = buildBeatSheetPrompts(project.genre as StoryGenre, project.idea_text, project.sub_genre as DramaSubgenre | null)
 
   let raw: string
   try {

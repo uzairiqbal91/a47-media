@@ -6,7 +6,7 @@ import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import {
   beatSheetSchema, storyboardSceneResponseSchema, MAX_SHOTS_PER_EPISODE,
   MAX_SHOTS_PER_SCENE, MAX_EPISODE_SECONDS, SHOT_DURATION_MIN, SHOT_DURATION_MAX,
-  type Beat, type StoryGenre,
+  type Beat, type DramaSubgenre, type StoryGenre,
 } from '@/types/story-studio'
 
 export const maxDuration = 300
@@ -30,7 +30,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: episode } = await supabase
     .from('story_episodes')
-    .select('id, beat_sheet, current_step, story_projects(id, genre)')
+    .select('id, beat_sheet, current_step, story_projects(id, genre, sub_genre)')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -66,6 +66,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   const refList = (references ?? []).map(r => ({ id: r.id, name: r.name, kind: r.kind }))
   const refByName = new Map(refList.map(r => [r.name.toLowerCase(), r.id]))
   const genre = project.genre as StoryGenre
+  const subGenre = project.sub_genre as DramaSubgenre | null
   const { digest, beats } = beatSheet.data
 
   interface SceneShots {
@@ -83,7 +84,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       const { system, user: userPrompt } = buildStoryboardScenePrompts(
         genre, digest!,
         { sceneNumber: scene.scene_number, description: scene.description ?? '', scriptText: scene.script_text ?? '' },
-        beat, refList,
+        beat, refList, subGenre,
       )
       const raw = await callOpenRouter(system, userPrompt, {
         temperature: 0.7, maxTokens: 4096, timeout: 120_000, responseFormat: { type: 'json_object' },

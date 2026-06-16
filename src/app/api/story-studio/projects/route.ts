@@ -49,10 +49,12 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const { name, genre, ideaText } = parsed.data
+  const { name, genre, ideaText, subGenre } = parsed.data
+  // sub-genre only applies to drama; ignore it for other genres
+  const sub_genre = genre === 'fictional_drama' ? (subGenre ?? null) : null
   const { data: project, error: projectError } = await supabase
     .from('story_projects')
-    .insert({ publisher_id: user.id, name, genre, idea_text: ideaText })
+    .insert({ publisher_id: user.id, name, genre, sub_genre, idea_text: ideaText })
     .select()
     .single()
   if (projectError || !project) {

@@ -5,7 +5,7 @@ import { buildSceneScriptPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import {
   beatSheetSchema, sceneScriptResponseSchema,
-  type Beat, type StoryGenre,
+  type Beat, type DramaSubgenre, type StoryGenre,
 } from '@/types/story-studio'
 import { z } from 'zod'
 
@@ -47,7 +47,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const { data: episode } = await supabase
     .from('story_episodes')
-    .select('id, beat_sheet, current_step, story_projects(genre)')
+    .select('id, beat_sheet, current_step, story_projects(genre, sub_genre)')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -61,6 +61,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const { beats, digest } = beatSheet.data
   const genre = project.genre as StoryGenre
+  const subGenre = project.sub_genre as DramaSubgenre | null
   const wanted = parsedBody.data.sceneNumbers
   const targetBeats = wanted ? beats.filter(b => wanted.includes(b.beatNumber)) : beats
   if (targetBeats.length === 0) {
@@ -69,7 +70,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   async function generateScene(beat: Beat): Promise<SceneResult> {
     try {
-      const { system, user: userPrompt } = buildSceneScriptPrompts(genre, digest!, beat, beats.length)
+      const { system, user: userPrompt } = buildSceneScriptPrompts(genre, digest!, beat, beats.length, subGenre)
       const raw = await callOpenRouter(system, userPrompt, {
         temperature: 0.7,
         maxTokens: 2048,
