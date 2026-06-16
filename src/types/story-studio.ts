@@ -233,6 +233,8 @@ export const storyboardSceneResponseSchema = z.object({
     imagePrompt: z.string().min(1).max(950), // headroom under the 1000-char DB CHECK
     videoPrompt: z.string().min(1).max(4900), // headroom under the 5000-char DB CHECK; montage shot-lists run long
     referenceNames: z.array(z.string()).max(4),
+    // how this shot follows the previous one (continuity-aware storyboard, Stage 1)
+    transition: z.enum(['continuous', 'cut', 'match_cut']).optional(),
   })).min(1).max(MAX_SHOTS_PER_SCENE),
 })
 

@@ -12,7 +12,6 @@ import {
 export const maxDuration = 300
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const SCENE_CONCURRENCY = 3
 const MAX_SHOT_REFS = 4
 
 // Consistency hardening: don't rely solely on the LLM's `referenceNames` — a
@@ -76,7 +75,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       .select('id, name, kind, status')
       .eq('project_id', project.id),
     supabase.from('story_shots')
-      .select('id, scene_id, duration_sec')
+      .select('id, scene_id, shot_number, duration_sec, image_prompt, video_prompt')
       .eq('episode_id', id),
   ])
   if (!allScenes?.length) return NextResponse.json({ error: 'Approve the script first' }, { status: 409 })
@@ -101,17 +100,24 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     sceneNumber: number
     ok: boolean
     error?: string
-    shots?: Array<{ shotNumber: number; vinRole: string; durationSec: number; imagePrompt: string; videoPrompt: string; referenceNames: string[] }>
+    shots?: Array<{ shotNumber: number; vinRole: string; durationSec: number; imagePrompt: string; videoPrompt: string; referenceNames: string[]; transition?: string }>
   }
 
-  async function generateForScene(scene: NonNullable<typeof scenes>[number]): Promise<SceneShots> {
+  // One-line "where we left off" summary fed into the next scene for continuity.
+  const tailContext = (sceneNumber: number, shots: SceneShots['shots']): string | null => {
+    const last = shots?.[shots.length - 1]
+    if (!last) return null
+    return `Scene ${sceneNumber} ended on — opening frame: "${last.imagePrompt.slice(0, 220)}"; motion: "${last.videoPrompt.slice(0, 160)}".`
+  }
+
+  async function generateForScene(scene: NonNullable<typeof scenes>[number], priorContext: string | null): Promise<SceneShots> {
     const beat: Beat | undefined = beats.find(b => b.beatNumber === scene.scene_number)
     if (!beat) return { sceneId: scene.id, sceneNumber: scene.scene_number, ok: false, error: 'No matching beat' }
     try {
       const { system, user: userPrompt } = buildStoryboardScenePrompts(
         genre, digest!,
         { sceneNumber: scene.scene_number, description: scene.description ?? '', scriptText: scene.script_text ?? '' },
-        beat, refList, subGenre, visualStyle,
+        beat, refList, subGenre, visualStyle, priorContext,
       )
       const raw = await callOpenRouter(system, userPrompt, {
         temperature: 0.7, maxTokens: 4096, timeout: 120_000, responseFormat: { type: 'json_object' },
@@ -146,11 +152,29 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     }
   }
 
+  // Sequential pass over ALL scenes in order so each carries continuity context
+  // from the previous one (Stage 1). Already-storyboarded scenes aren't
+  // regenerated — their stored tail still seeds the next scene's context.
+  const toGenerate = new Set(scenes.map(s => s.id))
+  const existingByScene = new Map<string, Array<{ shot_number: number; image_prompt: string | null; video_prompt: string | null }>>()
+  for (const s of existingShots ?? []) {
+    const arr = existingByScene.get(s.scene_id) ?? []
+    arr.push({ shot_number: s.shot_number, image_prompt: s.image_prompt, video_prompt: s.video_prompt })
+    existingByScene.set(s.scene_id, arr)
+  }
+
   const sceneResults: SceneShots[] = []
-  for (let i = 0; i < scenes.length; i += SCENE_CONCURRENCY) {
-    const settled = await Promise.allSettled(scenes.slice(i, i + SCENE_CONCURRENCY).map(generateForScene))
-    for (const s of settled) {
-      if (s.status === 'fulfilled') sceneResults.push(s.value)
+  let priorContext: string | null = null
+  for (const scene of allScenes) {
+    if (toGenerate.has(scene.id)) {
+      const result = await generateForScene(scene, priorContext)
+      sceneResults.push(result)
+      if (result.ok && result.shots?.length) priorContext = tailContext(scene.scene_number, result.shots)
+    } else {
+      // already storyboarded — seed context from its stored last shot
+      const prior = (existingByScene.get(scene.id) ?? []).sort((a, b) => a.shot_number - b.shot_number)
+      const last = prior[prior.length - 1]
+      if (last) priorContext = `Scene ${scene.scene_number} ended on — opening frame: "${(last.image_prompt ?? '').slice(0, 220)}"; motion: "${(last.video_prompt ?? '').slice(0, 160)}".`
     }
   }
 
