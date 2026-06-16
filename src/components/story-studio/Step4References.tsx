@@ -26,6 +26,8 @@ interface Step4ReferencesProps {
   approving: boolean
   visualStyle: VisualStyle
   onChangeVisualStyle: (style: VisualStyle) => void
+  styleChanged: boolean
+  onRegenerateAll: () => void
 }
 
 function VisualStyleBar({ value, onChange }: { value: VisualStyle; onChange: (s: VisualStyle) => void }) {
@@ -49,8 +51,9 @@ function VisualStyleBar({ value, onChange }: { value: VisualStyle; onChange: (s:
 
 export function Step4References({
   references, proposing, error, generatingIds, onPropose, onEditDescription, onGenerate, onApprove, approving,
-  visualStyle, onChangeVisualStyle,
+  visualStyle, onChangeVisualStyle, styleChanged, onRegenerateAll,
 }: Step4ReferencesProps) {
+  const anyGenerating = references.some(r => generatingIds.has(r.id) || r.status === 'generating')
   if (references.length === 0) {
     return (
       <div className="space-y-4 px-5 py-5">
@@ -74,6 +77,17 @@ export function Step4References({
   return (
     <div className="space-y-4 px-5 py-5">
       <VisualStyleBar value={visualStyle} onChange={onChangeVisualStyle} />
+      {styleChanged && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/50 bg-amber-500/10 px-4 py-3">
+          <p className="min-w-0 flex-1 text-xs text-amber-800">
+            Style changed. These characters &amp; locations are still in the old style, and shot keyframes are now marked outdated. Regenerate the references to apply the new style (1 credit each), then regenerate keyframes in the Storyboard step.
+          </p>
+          <Button size="sm" variant="outline" disabled={anyGenerating} onClick={onRegenerateAll}>
+            {anyGenerating ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <RefreshCw className="mr-2 h-3.5 w-3.5" />}
+            Regenerate all in new style
+          </Button>
+        </div>
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
         {references.map(ref => {
           const generating = generatingIds.has(ref.id) || ref.status === 'generating'

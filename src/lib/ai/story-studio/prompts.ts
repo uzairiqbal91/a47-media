@@ -175,12 +175,19 @@ export function buildStoryboardScenePrompts(
   scene: { sceneNumber: number; description: string; scriptText: string },
   beat: Beat,
   referenceNames: Array<{ name: string; kind: string }>,
-  subGenre?: DramaSubgenre | null
+  subGenre?: DramaSubgenre | null,
+  visualStyle?: VisualStyle | null
 ): { system: string; user: string } {
   const budget = beat.durationSec
+  // Keep imagePrompts consistent with the production's locked art style so the
+  // LLM never requests a conflicting medium (the style directive is also
+  // prepended at keyframe generation; this prevents the prompt fighting it).
+  const styleLock = visualStyle
+    ? `\nVISUAL STYLE LOCK: the whole production is rendered in ${VISUAL_STYLE_GUIDANCE[visualStyle]}. Each imagePrompt must describe content that suits this style; never request a different art medium or rendering style (e.g. don't say "photorealistic" unless that IS the style).`
+    : ''
   const system = `You are a storyboard artist breaking one scene of a vertical (9:16) video into shots.
 
-${guidanceBlock(genre, subGenre)}
+${guidanceBlock(genre, subGenre)}${styleLock}
 
 CRITICAL — how a "shot" maps to generation:
 Each shot is ONE continuous AI-video generation of 4–15 seconds, rendered and shown in FULL (it is never trimmed). It must NOT be shorter than 4s.

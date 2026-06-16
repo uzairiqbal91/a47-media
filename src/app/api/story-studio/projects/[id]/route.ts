@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { renameProjectSchema, STORY_VISUAL_STYLES } from '@/types/story-studio'
 import { z } from 'zod'
 
@@ -27,6 +27,16 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, { status: 400 })
   }
 
+  // detect a REAL style change (so a no-op rename doesn't restale anything)
+  const { data: current } = await supabase
+    .from('story_projects')
+    .select('visual_style')
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+    .single()
+  if (!current) return NextResponse.json({ error: 'Project not found' }, { status: 404 })
+  const styleChanged = parsed.data.visualStyle !== undefined && parsed.data.visualStyle !== current.visual_style
+
   const update: Record<string, unknown> = {}
   if (parsed.data.name !== undefined) update.name = parsed.data.name
   if (parsed.data.visualStyle !== undefined) update.visual_style = parsed.data.visualStyle
@@ -41,7 +51,26 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (error || !data) {
     return NextResponse.json({ error: 'Project not found' }, { status: 404 })
   }
-  return NextResponse.json({ project: data })
+
+  // Changing the style restyles the whole project: existing keyframes were
+  // generated in the old style, so mark every shot stale (regen applies the new
+  // style) and dequeue any queued renders. References lack a stale column — the
+  // UI prompts the user to regenerate those. (Already-rendered videos are kept.)
+  let restyled = { shots: 0 }
+  if (styleChanged) {
+    const serviceClient = await createServiceClient()
+    const { data: eps } = await serviceClient.from('story_episodes').select('id').eq('project_id', id)
+    const epIds = (eps ?? []).map(e => e.id)
+    if (epIds.length) {
+      const { data: staled } = await serviceClient
+        .from('story_shots').update({ stale: true }).in('episode_id', epIds).eq('stale', false).select('id')
+      await serviceClient
+        .from('story_shots').update({ video_status: 'none' }).in('episode_id', epIds).eq('video_status', 'queued')
+      restyled = { shots: staled?.length ?? 0 }
+    }
+  }
+
+  return NextResponse.json({ project: data, restyled })
 }
 
 export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {

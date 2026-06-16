@@ -62,18 +62,28 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   // Visual style (the look-lock) — set at creation, adjustable here at the
   // References step; persisted to the project, applied to ref + keyframe images.
   const [visualStyle, setVisualStyle] = useState<VisualStyle>(project.visual_style ?? DEFAULT_VISUAL_STYLE)
-  const changeVisualStyle = useCallback((style: VisualStyle) => {
-    setVisualStyle(style)
-    void fetch(`/api/story-studio/projects/${project.id}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ visualStyle: style }),
-    })
-  }, [project.id])
+  const [styleDirty, setStyleDirty] = useState(false) // existing assets are off-style after a change
   // Render-status engine (poll + single submitter + render triggers) — shared,
   // owns the shots array; surfaces still do optimistic shot edits via setShots.
   const {
     shots, setShots, renderError, startingBatch, renderAll, queueShot,
   } = useEpisodeStatus(episode.id, initialShots)
+
+  const changeVisualStyle = useCallback((style: VisualStyle) => {
+    setVisualStyle(prev => {
+      if (style !== prev) {
+        // existing keyframes were generated in the old style → mark them stale
+        // (server does the same); references are flagged via the UI warning
+        setShots(s => s.map(sh => (sh.keyframe_status !== 'none' ? { ...sh, stale: true } : sh)))
+        setStyleDirty(true)
+      }
+      return style
+    })
+    void fetch(`/api/story-studio/projects/${project.id}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ visualStyle: style }),
+    })
+  }, [project.id, setShots])
   const [generatingBeats, setGeneratingBeats] = useState(false)
   const [generatingScript, setGeneratingScript] = useState(false)
   const [proposingRefs, setProposingRefs] = useState(false)
@@ -359,6 +369,17 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     }
   }
 
+  // Re-style: regenerate every reference in the new style (sequential → stays
+  // under the per-user image concurrency cap). Keyframes are already stale and
+  // regenerate per-shot in the storyboard step.
+  async function regenerateAllReferences() {
+    setStyleDirty(false)
+    for (const ref of references) {
+      if (ref.status === 'generating') continue
+      await generateReference(ref.id)
+    }
+  }
+
   async function approveReferences() {
     setApproving(true)
     try {
@@ -556,6 +577,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             approving={approving}
             visualStyle={visualStyle}
             onChangeVisualStyle={changeVisualStyle}
+            styleChanged={styleDirty}
+            onRegenerateAll={regenerateAllReferences}
           />
         )
       case 'shots':
