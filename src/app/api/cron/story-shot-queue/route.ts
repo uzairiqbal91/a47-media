@@ -12,7 +12,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { drainQueuedShots } from '@/lib/story-studio/drain-queued-shots'
+import { drainStoryShots } from '@/lib/story-studio/drain-queued-shots'
 
 export const maxDuration = 120
 
@@ -24,7 +24,7 @@ export async function GET(request: NextRequest) {
   }
 
   const client = await createServiceClient()
-  const result = await drainQueuedShots(client)
+  const result = await drainStoryShots(client)
   console.log('[story-shot-queue] Cron drain complete:', result)
 
   return NextResponse.json({ success: true, ...result })

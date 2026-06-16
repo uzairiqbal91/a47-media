@@ -1,55 +1,87 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { GENERATION_TO_SHOT_STATUS } from '@/types/story-studio'
 import { submitShotRender } from './submit-shot-render'
 
-// Server-side fallback for Story Studio render queueing. The interactive client
-// loop (useEpisodeStatus) only submits queued shots while its tab is VISIBLE, so
-// closing/leaving the episode mid-batch would otherwise strand queued shots
-// forever (they have no ai_video_generations row yet, so the /ai-videos
-// drainPendingJobs cron can't see them). This drains them on a schedule:
-//  - submits eligible queued shots, oldest first, respecting the per-user 2-cap
-//    (submitShotRender re-checks the budget and returns 429 when full)
-//  - resets ineligible queued shots (stale / unapproved / no prompt) to 'none'
-//    so they don't sit "queued" forever and can't be silently dropped
+// Server-side fallback for Story Studio render state. Both halves of the render
+// lifecycle are otherwise driven ONLY by the interactive client poll
+// (useEpisodeStatus / episodes/[id]/status), which runs only while that
+// episode's tab is visible. So leaving/closing an episode mid-batch would
+// strand shots in two ways — this cron fixes both:
+//   1. RECONCILE: a shot stuck `rendering` whose generation already finished
+//      (the clip exists) → flip to completed/failed + denormalize the URL.
+//   2. DRAIN: a shot stuck `queued` that was never submitted (no gen row yet,
+//      so the /ai-videos drainPendingJobs cron can't see it) → submit it,
+//      respecting the per-user 2-cap; reset ineligible ones to `none`.
 
-const MAX_QUEUED_PER_RUN = 100
+const MAX_PER_RUN = 200
 
-export interface DrainResult { submitted: number; reset: number; skipped: number }
+export interface DrainResult { reconciled: number; submitted: number; reset: number; skipped: number }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function drainQueuedShots(serviceClient: SupabaseClient<any>): Promise<DrainResult> {
+export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promise<DrainResult> {
+  let reconciled = 0, submitted = 0, reset = 0, skipped = 0
+
+  // ── 1) RECONCILE finished renders (mirrors episodes/[id]/status, server-side) ──
+  const { data: rendering } = await serviceClient
+    .from('story_shots')
+    .select('id, video_generation_id')
+    .eq('video_status', 'rendering')
+    .not('video_generation_id', 'is', null)
+    .limit(MAX_PER_RUN)
+  if (rendering?.length) {
+    const { data: gens } = await serviceClient
+      .from('ai_video_generations')
+      .select('id, status, video_url, storage_path')
+      .in('id', rendering.map(s => s.video_generation_id))
+    const genById = new Map((gens ?? []).map(g => [g.id, g]))
+    for (const shot of rendering) {
+      const gen = genById.get(shot.video_generation_id)
+      if (!gen) continue
+      const mapped = GENERATION_TO_SHOT_STATUS[gen.status] // pending/processing/downloading→rendering
+      if (mapped !== 'completed' && mapped !== 'failed') continue // still in flight
+      const { data: updated } = await serviceClient
+        .from('story_shots')
+        .update({
+          video_status: mapped,
+          ...(mapped === 'completed' && { video_url: gen.video_url, video_storage_path: gen.storage_path }),
+        })
+        .eq('id', shot.id)
+        .eq('video_status', 'rendering') // CAS: don't clobber a concurrent client reconcile
+        .select('id')
+        .maybeSingle()
+      if (updated) reconciled++
+    }
+  }
+
+  // ── 2) DRAIN queued shots (submit eligible, reset ineligible) ──
   const { data: queued } = await serviceClient
     .from('story_shots')
     .select('id, publisher_id, keyframe_status, stale, video_prompt')
     .eq('video_status', 'queued')
     .order('updated_at', { ascending: true })
-    .limit(MAX_QUEUED_PER_RUN)
-  if (!queued?.length) return { submitted: 0, reset: 0, skipped: 0 }
-
-  let submitted = 0, reset = 0, skipped = 0
-  // once a user hits their slot cap (429), stop trying their remaining shots
-  // this run — they drain on the next tick as slots free.
-  const fullUsers = new Set<string>()
-
-  for (const shot of queued) {
-    // ineligible-but-queued can never render → reset (cleanup), CAS-guarded
-    if (shot.keyframe_status !== 'approved' || shot.stale || !shot.video_prompt) {
-      const { data: cleared } = await serviceClient
-        .from('story_shots')
-        .update({ video_status: 'none', error_message: shot.stale ? 'Outdated — regenerate the keyframe before rendering' : null })
-        .eq('id', shot.id)
-        .eq('video_status', 'queued')
-        .select('id')
-        .maybeSingle()
-      if (cleared) reset++
-      continue
+    .limit(MAX_PER_RUN)
+  if (queued?.length) {
+    // once a user hits their slot cap (429), skip their remaining shots this run
+    const fullUsers = new Set<string>()
+    for (const shot of queued) {
+      if (shot.keyframe_status !== 'approved' || shot.stale || !shot.video_prompt) {
+        const { data: cleared } = await serviceClient
+          .from('story_shots')
+          .update({ video_status: 'none', error_message: shot.stale ? 'Outdated — regenerate the keyframe before rendering' : null })
+          .eq('id', shot.id)
+          .eq('video_status', 'queued')
+          .select('id')
+          .maybeSingle()
+        if (cleared) reset++
+        continue
+      }
+      if (fullUsers.has(shot.publisher_id)) { skipped++; continue }
+      const result = await submitShotRender(serviceClient, shot.publisher_id, shot.id)
+      if (result.status === 202) submitted++
+      else if (result.status === 429) { fullUsers.add(shot.publisher_id); skipped++ }
+      else skipped++ // 402/409/500/502 — submitShotRender already set none/failed
     }
-    if (fullUsers.has(shot.publisher_id)) { skipped++; continue }
-
-    const result = await submitShotRender(serviceClient, shot.publisher_id, shot.id)
-    if (result.status === 202) submitted++
-    else if (result.status === 429) { fullUsers.add(shot.publisher_id); skipped++ }
-    else skipped++ // 402/409/500/502 — submitShotRender already set none/failed as appropriate
   }
 
-  return { submitted, reset, skipped }
+  return { reconciled, submitted, reset, skipped }
 }
