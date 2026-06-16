@@ -3,7 +3,7 @@
 import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { X, RefreshCw, Check, Play, Link2, Plus, User, Clapperboard, FileText, ListOrdered, Lightbulb } from 'lucide-react'
+import { X, RefreshCw, Check, Play, Link2, Plus, Download, User, Clapperboard, FileText, ListOrdered, Lightbulb } from 'lucide-react'
 import { useState } from 'react'
 import {
   GENRE_LABELS, IMAGE_PROMPT_MAX_CHARS, SHOT_DURATION_MIN, SHOT_DURATION_MAX, VIDEO_PROMPT_MAX_CHARS, VIN_ROLES,
@@ -35,6 +35,7 @@ interface Props {
   onStopLinking: () => void
   onAddLink: (referenceId: string, shotId: string) => void
   onRemoveLink: (referenceId: string, shotId: string) => void
+  onDownloadShot: (shotId: string) => void
   onEditScene: (sceneId: string, field: 'description' | 'scriptText', value: string) => void
   onEditBeat: (beatId: string, patch: Partial<Beat>) => void
   onEditProjectName: (name: string) => void
@@ -74,7 +75,7 @@ export function StoryInspector(props: Props) {
 
 // ── Shot: the powerhouse panel (prompts, duration, references, render) ──
 function ShotInspector({
-  shots, references, shotReferences, actions, onAddLink, onRemoveLink, scenes,
+  shots, references, shotReferences, actions, onAddLink, onRemoveLink, onDownloadShot, scenes,
   shotId, sceneId, shotNumber, vinRole,
 }: Props & { shotId: string; sceneId: string; shotNumber: number; vinRole: ShotWithMeta['vin_role'] }) {
   const [picking, setPicking] = useState(false)
@@ -216,6 +217,11 @@ function ShotInspector({
           <Button size="sm" className="w-full" variant={shot.video_status === 'completed' ? 'outline' : 'default'} onClick={() => actions.renderShot(shotId)}>
             <Play className="mr-2 h-3.5 w-3.5" />
             {shot.video_status === 'completed' ? `Re-render — ${shot.duration_sec} cr` : `Render — ${shot.duration_sec} cr`}
+          </Button>
+        )}
+        {shot.video_status === 'completed' && shot.video_url && (
+          <Button size="sm" variant="outline" className="w-full" onClick={() => onDownloadShot(shotId)}>
+            <Download className="mr-2 h-3.5 w-3.5" /> Download clip
           </Button>
         )}
         {isRendering && <p className="text-center text-[11px] text-muted-foreground">Rendering… settings locked until it finishes.</p>}

@@ -2,6 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { Download, FileText, Loader2 } from 'lucide-react'
+import { downloadFile } from '@/components/ai-videos/utils'
+import {
+  downloadAllClips, buildManifestCsv, downloadManifest, clipFilename, isDownloadable, type ExportShot,
+} from '@/lib/story-studio/episode-export'
 import { StoryCanvasMounted } from './StoryCanvas'
 import { StoryInspector } from './StoryInspector'
 import type { StoryCanvasContextValue } from './StoryCanvasContext'
@@ -262,6 +267,39 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     return map
   }, [links, references])
 
+  // ── Offline export (download clips + manifest for post-editing) ──
+  const exportItems: ExportShot[] = useMemo(() => {
+    const sceneById = new Map(scenes.map(s => [s.id, s]))
+    return shots
+      .map(sh => {
+        const sc = sceneById.get(sh.scene_id)
+        return {
+          shot: sh,
+          sceneNumber: sc?.scene_number ?? 0,
+          scriptText: sc?.script_text ?? null,
+          model: (shotReferences.get(sh.id)?.length ?? 0) > 0 ? 'R2V' : 'I2V',
+        } as ExportShot
+      })
+      .sort((a, b) => a.sceneNumber - b.sceneNumber || a.shot.shot_number - b.shot.shot_number)
+  }, [shots, scenes, shotReferences])
+  const completedCount = exportItems.filter(it => isDownloadable(it.shot)).length
+
+  const [downloadingAll, setDownloadingAll] = useState(false)
+  const handleDownloadAll = useCallback(async () => {
+    setDownloadingAll(true)
+    try {
+      const n = await downloadAllClips(exportItems)
+      toast.success(n > 0 ? `Downloading ${n} clip${n === 1 ? '' : 's'}…` : 'No completed clips to download yet')
+    } finally { setDownloadingAll(false) }
+  }, [exportItems])
+  const handleDownloadManifest = useCallback(() => {
+    downloadManifest(projectMeta.name, buildManifestCsv(exportItems))
+  }, [exportItems, projectMeta.name])
+  const handleDownloadShot = useCallback((shotId: string) => {
+    const it = exportItems.find(x => x.shot.id === shotId)
+    if (it && isDownloadable(it.shot)) void downloadFile(it.shot.video_url!, clipFilename(it.sceneNumber, it.shot.shot_number))
+  }, [exportItems])
+
   // Node selection drives the inspector panel (Figma-Weave-style property panel).
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
 
@@ -307,7 +345,28 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
 
   return (
     <div className="relative flex h-full w-full">
-      <div className="min-w-0 flex-1">
+      <div className="relative min-w-0 flex-1">
+        {/* Offline export toolbar — clips for post-editing + a manifest (edit
+            sheet + script). Only shown once at least one clip has rendered. */}
+        {completedCount > 0 && (
+          <div className="absolute right-3 top-3 z-10 flex gap-2">
+            <button
+              onClick={handleDownloadAll} disabled={downloadingAll}
+              title="Download every completed clip in story order (sceneNN-shotNN.mp4)"
+              className="flex items-center gap-1.5 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs font-medium text-foreground shadow-sm backdrop-blur hover:bg-muted disabled:opacity-50"
+            >
+              {downloadingAll ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+              Download all ({completedCount})
+            </button>
+            <button
+              onClick={handleDownloadManifest}
+              title="Download a CSV edit sheet: clip order, durations, model, and the script for voiceover"
+              className="flex items-center gap-1.5 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs font-medium text-foreground shadow-sm backdrop-blur hover:bg-muted"
+            >
+              <FileText className="h-3.5 w-3.5" /> Manifest
+            </button>
+          </div>
+        )}
         <StoryCanvasMounted
           nodes={nodes} edges={edges} ctx={ctx}
           onAddLink={addLink} onRemoveLink={removeLink}
@@ -331,6 +390,7 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
           onStopLinking={() => setLinkingReference(null)}
           onAddLink={addLink}
           onRemoveLink={removeLink}
+          onDownloadShot={handleDownloadShot}
           onEditScene={editScene}
           onEditBeat={editBeat}
           onEditProjectName={editProjectName}

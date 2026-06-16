@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Spinner } from '@/components/ui/spinner'
 import { Clapperboard, Download, RefreshCw } from 'lucide-react'
+import { downloadFile } from '@/components/ai-videos/utils'
 import type { StoryScene } from '@/types/story-studio'
 import type { ShotWithMeta } from './StoryWizard'
 
@@ -129,11 +130,9 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
                     </Button>
                   )}
                   {shot.video_status === 'completed' && mediaUrl && (
-                    <Button variant="ghost" size="sm" asChild>
-                      <a href={mediaUrl} download={`shot-${shot.shot_number}.mp4`} target="_blank" rel="noreferrer">
-                        <Download className="mr-2 h-3.5 w-3.5" />
-                        Download
-                      </a>
+                    <Button variant="ghost" size="sm" onClick={() => downloadFile(mediaUrl, `shot-${shot.shot_number}.mp4`)}>
+                      <Download className="mr-2 h-3.5 w-3.5" />
+                      Download
                     </Button>
                   )}
                 </div>
