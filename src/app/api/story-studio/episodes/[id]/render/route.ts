@@ -8,16 +8,22 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /**
  * "Render all": pre-checks the full batch cost against the balance (B3),
- * then atomically marks every approved, non-stale, idle shot as `queued`.
- * The client loop + per-shot render endpoint do the actual submission.
+ * then atomically marks every approved, non-stale shot as `queued`. The client
+ * loop + per-shot render endpoint do the actual submission.
+ * { includeCompleted: true } also re-queues already-rendered shots (explicit
+ * redo on a different model — re-charges); default skips completed.
  */
-export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
 
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const body = await req.json().catch(() => null)
+  const includeCompleted = body?.includeCompleted === true
+  const statuses = includeCompleted ? ['none', 'failed', 'completed'] : ['none', 'failed']
 
   const { data: episode } = await supabase
     .from('story_episodes')
@@ -33,7 +39,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     .eq('episode_id', id)
     .eq('keyframe_status', 'approved')
     .eq('stale', false)
-    .in('video_status', ['none', 'failed'])
+    .in('video_status', statuses)
   if (!eligible?.length) {
     return NextResponse.json({ error: 'No approved shots are ready to render' }, { status: 409 })
   }
@@ -61,7 +67,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     .eq('publisher_id', user.id)
     .eq('keyframe_status', 'approved')
     .eq('stale', false)
-    .in('video_status', ['none', 'failed'])
+    .in('video_status', statuses)
     .select('id')
 
   return NextResponse.json({ queued: queued?.length ?? 0, totalCost }, { status: 202 })

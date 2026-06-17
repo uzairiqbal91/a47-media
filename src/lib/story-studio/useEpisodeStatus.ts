@@ -25,8 +25,9 @@ export interface UseEpisodeStatusResult {
   setRenderError: (e: string | null) => void
   startingBatch: boolean
   /** "Render all": pre-check + queue eligible shots; the poll loop submits them.
-   *  Optional model override applies to every shot queued by this call. */
-  renderAll: (model?: StoryRenderModel) => Promise<void>
+   *  model applies to every shot queued by this call; includeCompleted also
+   *  re-queues already-rendered shots (explicit redo — re-charges). */
+  renderAll: (model?: StoryRenderModel, includeCompleted?: boolean) => Promise<void>
   /** Queue a single shot for render; the poll loop submits it when a slot frees.
    *  Optional model override (re-render on a different model). */
   queueShot: (shotId: string, model?: StoryRenderModel) => void
@@ -123,17 +124,21 @@ export function useEpisodeStatus(episodeId: string, initialShots: ShotWithMeta[]
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasActiveRenders, episodeId])
 
-  const renderAll = useCallback(async (model?: StoryRenderModel) => {
+  const renderAll = useCallback(async (model?: StoryRenderModel, includeCompleted?: boolean) => {
     setStartingBatch(true)
     setRenderError(null)
     try {
-      const res = await fetch(`/api/story-studio/episodes/${episodeId}/render`, { method: 'POST' })
+      const res = await fetch(`/api/story-studio/episodes/${episodeId}/render`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ includeCompleted: !!includeCompleted }),
+      })
       const json = await res.json()
       if (!res.ok) {
         setRenderError(json.error ?? 'Failed to start rendering')
         return
       }
-      const eligible = (s: ShotWithMeta) => s.keyframe_status === 'approved' && !s.stale && ['none', 'failed'].includes(s.video_status)
+      const statuses = includeCompleted ? ['none', 'failed', 'completed'] : ['none', 'failed']
+      const eligible = (s: ShotWithMeta) => s.keyframe_status === 'approved' && !s.stale && statuses.includes(s.video_status)
       // apply the chosen model to every shot this batch queues
       if (model) for (const s of shotsRef.current) if (eligible(s)) renderModelRef.current.set(s.id, model)
       // reflect queued state immediately; the poll loop takes over

@@ -15,7 +15,7 @@ interface Step6ShotsProps {
   scenes: Pick<StoryScene, 'id' | 'scene_number'>[]
   starting: boolean
   error: string | null
-  onRenderAll: (model?: StoryRenderModel) => void
+  onRenderAll: (model?: StoryRenderModel, includeCompleted?: boolean) => void
   onRenderShot: (shotId: string, model?: StoryRenderModel) => void
 }
 
@@ -42,6 +42,9 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
 
   const renderable = shots.filter(s => s.keyframe_status === 'approved' && !s.stale && ['none', 'failed'].includes(s.video_status))
   const totalCost = renderable.reduce((s, x) => s + x.duration_sec, 0)
+  // redo = every approved, non-stale shot (incl. completed) — re-render on a new model
+  const redoable = shots.filter(s => s.keyframe_status === 'approved' && !s.stale)
+  const redoCost = redoable.reduce((s, x) => s + x.duration_sec, 0)
   const queued = shots.filter(s => s.video_status === 'queued').length
   const rendering = shots.filter(s => s.video_status === 'rendering').length
   const completed = shots.filter(s => s.video_status === 'completed').length
@@ -63,22 +66,36 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
             ? `Rendering ${completed}/${eligible.length} done · ${rendering} active · ${queued} queued`
             : `${completed} of ${eligible.length} shots rendered`}
         </p>
-        {renderable.length > 0 && (
-          <div className="flex items-center gap-2">
-            <select
-              value={renderModel}
-              onChange={e => setRenderModel(e.target.value as StoryRenderModel)}
-              title="Video model for rendering (applies to Render all + per-shot re-render)"
-              className="rounded-md border border-border bg-background px-2 py-2 text-xs text-foreground"
-            >
-              {STORY_RENDER_MODELS.map(m => <option key={m} value={m}>{STORY_RENDER_MODEL_LABELS[m]}</option>)}
-            </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={renderModel}
+            onChange={e => setRenderModel(e.target.value as StoryRenderModel)}
+            title="Video model for rendering (applies to Render all, Re-render all, and per-shot re-render)"
+            className="rounded-md border border-border bg-background px-2 py-2 text-xs text-foreground"
+          >
+            {STORY_RENDER_MODELS.map(m => <option key={m} value={m}>{STORY_RENDER_MODEL_LABELS[m]}</option>)}
+          </select>
+          {renderable.length > 0 && (
             <Button onClick={() => onRenderAll(renderModel)} disabled={starting}>
               {starting ? <Spinner className="mr-2 h-4 w-4" /> : <Clapperboard className="mr-2 h-4 w-4" />}
               Render {renderable.length} shot{renderable.length === 1 ? '' : 's'} — {totalCost} credits
             </Button>
-          </div>
-        )}
+          )}
+          {completed > 0 && (
+            <Button
+              variant="outline" disabled={starting}
+              title={`Re-render every shot (including the ${completed} already done) in ${STORY_RENDER_MODEL_LABELS[renderModel]} — re-charges credits`}
+              onClick={() => {
+                if (window.confirm(`Re-render all ${redoable.length} shots in ${STORY_RENDER_MODEL_LABELS[renderModel]}? This re-charges ${redoCost} credits (the ${completed} completed shots will render again).`)) {
+                  onRenderAll(renderModel, true)
+                }
+              }}
+            >
+              <RefreshCw className="mr-2 h-4 w-4" />
+              Re-render all in {STORY_RENDER_MODEL_LABELS[renderModel]} — {redoCost} cr
+            </Button>
+          )}
+        </div>
       </div>
       <p className="text-xs text-muted-foreground">
         Clips render two at a time (shared with AI Videos). You can close this tab — rendering resumes when you come back.
