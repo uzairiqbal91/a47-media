@@ -20,6 +20,14 @@ export const copyrightRefineResponseSchema = z.object({
     to: z.string().min(1).max(200),
     reason: z.string().min(1).max(300),
   })).max(20),
+  // true when the risky terms describe a VISUAL likeness (a recognizable face,
+  // character design, or branded object) that almost certainly also lives in
+  // the keyframe/reference image — so a prompt rewrite alone may not clear it
+  // and the user should expect to regenerate the image. False when the terms
+  // are purely textual (a named title/place) the image doesn't depict.
+  likelyNeedsImageChange: z.boolean(),
+  // one short sentence shown as a heads-up when likelyNeedsImageChange is true.
+  imageAssessment: z.string().max(300).optional(),
 })
 export type CopyrightRefineResponse = z.infer<typeof copyrightRefineResponseSchema>
 
@@ -41,12 +49,16 @@ RULES:
 - The rewritten prompt must read naturally and contain NO proper nouns that name third-party IP.
 - If a word is generic already (e.g. "car", "street", "rain"), leave it.
 
+Then assess whether a prompt rewrite ALONE is likely to clear moderation. The provider also screens the keyframe and reference IMAGES. If the risky terms describe a VISUAL likeness — a recognizable face/character design, or a distinctive branded object (a specific car model, logo) — that same likeness almost certainly lives in the image too, so the rewrite may not be enough and the user should expect to regenerate the keyframe/reference. If the terms are purely textual (a named title, franchise, or place the image doesn't actually depict), the prompt rewrite alone should suffice.
+
 Respond with ONLY a JSON object:
 {
   "videoPrompt": "<the full rewritten motion prompt>",
-  "changes": [{ "from": "<original term>", "to": "<replacement>", "reason": "<why it was risky>" }]
+  "changes": [{ "from": "<original term>", "to": "<replacement>", "reason": "<why it was risky>" }],
+  "likelyNeedsImageChange": <true|false>,
+  "imageAssessment": "<one short sentence; only meaningful when likelyNeedsImageChange is true>"
 }
-If you find no IP references, still return the prompt (lightly generalized) with an empty changes array.`
+If you find no IP references, still return the prompt (lightly generalized) with an empty changes array and likelyNeedsImageChange false.`
 
 export function buildCopyrightRefineUser(input: {
   videoPrompt: string

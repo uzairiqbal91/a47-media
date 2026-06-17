@@ -63,11 +63,23 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: 'Failed to save the rewritten prompt' }, { status: 500 })
   }
 
-  // re-queue on the shot's persisted model (no override → submitShotRender reads render_model)
+  // re-queue on the shot's persisted model (no override → submitShotRender reads
+  // render_model). submitShotRender's CAS clears copyright_refined, so we mark
+  // it true AFTER a successful submit — a repeat copyright failure then escalates
+  // the UI to "the keyframe/reference image is the trigger".
   const result = await submitShotRender(serviceClient, user.id, id)
+  if (result.status === 202) {
+    await serviceClient.from('story_shots').update({ copyright_refined: true }).eq('id', id)
+  }
 
   return NextResponse.json(
-    { videoPrompt: refined.videoPrompt, changes: refined.changes, render: result.body },
+    {
+      videoPrompt: refined.videoPrompt,
+      changes: refined.changes,
+      likelyNeedsImageChange: refined.likelyNeedsImageChange,
+      imageAssessment: refined.imageAssessment ?? null,
+      render: result.body,
+    },
     { status: result.status === 202 ? 200 : result.status },
   )
 }

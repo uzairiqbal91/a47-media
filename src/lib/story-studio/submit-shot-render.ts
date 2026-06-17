@@ -67,10 +67,12 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       return { status: 429, body: { error: 'Render slots full — retrying shortly', retryable: true } }
     }
 
-    // CAS claim (double-click / two tabs / cron race → exactly one submission)
+    // CAS claim (double-click / two tabs / cron race → exactly one submission).
+    // Every fresh attempt clears copyright_refined; the refine route re-sets it
+    // AFTER this submit so a repeat copyright failure escalates to the image.
     const { data: claimed } = await serviceClient
       .from('story_shots')
-      .update({ video_status: 'rendering', error_message: null })
+      .update({ video_status: 'rendering', error_message: null, copyright_refined: false })
       .eq('id', shotId)
       .in('video_status', ['queued', 'none', 'failed', 'completed'])
       .select('id')

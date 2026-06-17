@@ -178,6 +178,9 @@ export interface StoryShot {
   video_url: string | null
   stale: boolean
   error_message: string | null
+  // true once the copyright refiner has rewritten this shot's motion prompt;
+  // a repeat copyright failure then means the image (keyframe/refs) is the cause
+  copyright_refined: boolean
   updated_at: string
 }
 

@@ -153,9 +153,9 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
                   isCopyrightError(shot.error_message) ? (
                     <div className="mt-1">
                       <p className="text-xs text-destructive">
-                        Blocked for copyright: the prompt names recognizable IP (a brand, franchise, or character) the video model won&apos;t render. Credits refunded.
+                        Blocked for copyright: the video model detected recognizable IP (a brand, franchise, or character). Credits refunded.
                       </p>
-                      <RefineCopyrightButton shotId={shot.id} />
+                      <RefineCopyrightButton shotId={shot.id} refined={shot.copyright_refined} />
                     </div>
                   ) : (
                     <p className="mt-1 text-xs text-destructive">

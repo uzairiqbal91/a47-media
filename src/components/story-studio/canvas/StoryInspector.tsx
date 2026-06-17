@@ -121,9 +121,9 @@ function ShotInspector({
         isCopyrightError(shot.error_message) ? (
           <div>
             <p className="text-[11px] text-destructive">
-              Blocked for copyright: the motion prompt names recognizable IP (a brand, franchise, or character). Credits refunded.
+              Blocked for copyright: the video model detected recognizable IP (a brand, franchise, or character). Credits refunded.
             </p>
-            <RefineCopyrightButton shotId={shotId} />
+            <RefineCopyrightButton shotId={shotId} refined={shot.copyright_refined} />
           </div>
         ) : shot.error_message ? (
           <p className="text-[11px] text-destructive">{shot.error_message} — credits refunded.</p>
