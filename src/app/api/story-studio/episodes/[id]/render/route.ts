@@ -62,11 +62,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   // atomic queue marking — the WHERE clause is the double-submit guard (S10):
-  // shots already queued/rendering are untouched by definition of the filter
+  // shots already queued/rendering are untouched by definition of the filter.
+  // Detach the old generation (video_generation_id = null): otherwise the status
+  // reconciler reads the prior COMPLETED gen and flips a re-queued shot straight
+  // back to completed before it can re-render (broke "re-render all incl
+  // completed"). The old gen stays a stamped variant; video_url is kept so the
+  // previous clip still shows until the new render lands.
   const serviceClient = await createServiceClient()
   const { data: queued } = await serviceClient
     .from('story_shots')
-    .update({ video_status: 'queued', error_message: null, ...(model ? { render_model: model } : {}) })
+    .update({ video_status: 'queued', error_message: null, video_generation_id: null, ...(model ? { render_model: model } : {}) })
     .eq('episode_id', id)
     .eq('publisher_id', user.id)
     .eq('keyframe_status', 'approved')
