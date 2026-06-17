@@ -4,7 +4,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { X, RefreshCw, Check, Play, Link2, Plus, Download, User, Clapperboard, FileText, ListOrdered, Lightbulb } from 'lucide-react'
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import {
   GENRE_LABELS, IMAGE_PROMPT_MAX_CHARS, SHOT_DURATION_MIN, SHOT_DURATION_MAX, VIDEO_PROMPT_MAX_CHARS, VIN_ROLES,
   type Beat, type ShotWithMeta, type StoryProject, type StoryReferenceAsset, type StorySceneWithMeta,
@@ -40,12 +40,80 @@ interface Props {
   onEditScene: (sceneId: string, field: 'description' | 'scriptText', value: string) => void
   onEditBeat: (beatId: string, patch: Partial<Beat>) => void
   onEditProjectName: (name: string) => void
+  onVariantChosen: (shot: Partial<ShotWithMeta> & { id: string }) => void
   onClose: () => void
 }
 
 const MAX_REFS_PER_SHOT = 4
 
 const KIND_ICON = { character: User, environment: FileText, style: Lightbulb } as const
+
+interface ShotVariant { id: string; model: string; video_url: string; created_at: string }
+
+// Render versions: every completed render of this shot (different models, same
+// prompt+refs). Compare by previewing each, then "Use" sets it as the keeper.
+function ShotVariants({ shotId, onChosen }: { shotId: string; onChosen: (shot: Partial<ShotWithMeta> & { id: string }) => void }) {
+  const [data, setData] = useState<{ currentGenerationId: string | null; variants: ShotVariant[] } | null>(null)
+  const [preview, setPreview] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    setData(null); setPreview(null)
+    fetch(`/api/story-studio/shots/${shotId}/variants`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (!cancelled) setData(d) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [shotId])
+
+  if (!data || data.variants.length < 2) return null // nothing to compare
+
+  const use = async (genId: string) => {
+    setBusy(true)
+    try {
+      const res = await fetch(`/api/story-studio/shots/${shotId}/variants`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ generationId: genId }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && json.shot) {
+        onChosen(json.shot)
+        setData(d => (d ? { ...d, currentGenerationId: genId } : d))
+        setPreview(null)
+      }
+    } finally { setBusy(false) }
+  }
+
+  return (
+    <Field label={`Versions (${data.variants.length}) — compare models`}>
+      {preview && (
+        <video key={preview} src={preview} controls autoPlay playsInline className="mb-2 aspect-[9/16] max-h-72 w-full rounded-md border border-border bg-muted object-contain" />
+      )}
+      <div className="space-y-1.5">
+        {data.variants.map(v => {
+          const current = v.id === data.currentGenerationId
+          return (
+            <div key={v.id} className="flex items-center gap-2 rounded-md border border-border p-1.5">
+              <span className="min-w-0 flex-1 truncate text-xs text-foreground">
+                {STORY_RENDER_MODEL_LABELS[v.model as StoryRenderModel] ?? v.model}
+              </span>
+              {current && <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary">current</span>}
+              <button onClick={() => setPreview(v.video_url)} title="Preview this version" className="rounded p-1 text-muted-foreground hover:bg-muted">
+                <Play className="h-3.5 w-3.5" />
+              </button>
+              {!current && (
+                <button onClick={() => use(v.id)} disabled={busy} className="rounded-md border border-border px-2 py-1 text-[11px] font-medium hover:bg-muted disabled:opacity-40">
+                  Use
+                </button>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </Field>
+  )
+}
 
 export function StoryInspector(props: Props) {
   const { node, onClose } = props
@@ -76,7 +144,7 @@ export function StoryInspector(props: Props) {
 
 // ── Shot: the powerhouse panel (prompts, duration, references, render) ──
 function ShotInspector({
-  shots, references, shotReferences, actions, onAddLink, onRemoveLink, onDownloadShot, scenes,
+  shots, references, shotReferences, actions, onAddLink, onRemoveLink, onDownloadShot, onVariantChosen, scenes,
   shotId, sceneId, shotNumber, vinRole,
 }: Props & { shotId: string; sceneId: string; shotNumber: number; vinRole: ShotWithMeta['vin_role'] }) {
   const [picking, setPicking] = useState(false)
@@ -112,6 +180,9 @@ function ShotInspector({
             : <div className="flex h-full items-center justify-center text-xs text-muted-foreground">{busy ? <Spinner className="h-5 w-5" /> : 'No keyframe yet'}</div>}
       </div>
       {shot.uiError && <p className="text-xs text-destructive">{shot.uiError}</p>}
+
+      {/* render versions (compare models that rendered this shot) */}
+      {shot.video_status === 'completed' && <ShotVariants shotId={shotId} onChosen={onVariantChosen} />}
 
       {/* keyframe prompt (image) */}
       <Field label={`Keyframe prompt${['ready', 'approved'].includes(shot.keyframe_status) ? ' (editing resets approval)' : ''}`}>

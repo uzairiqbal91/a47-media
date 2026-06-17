@@ -412,6 +412,7 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
           onEditScene={editScene}
           onEditBeat={editBeat}
           onEditProjectName={editProjectName}
+          onVariantChosen={shot => setShots(prev => prev.map(s => (s.id === shot.id ? { ...s, ...shot } : s)))}
           onClose={() => setSelectedNodeId(null)}
         />
       )}

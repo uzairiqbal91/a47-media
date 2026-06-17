@@ -97,6 +97,7 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
           status: 'pending',
           credit_cost: route.creditCost,
           source: STORY_STUDIO_SOURCE,
+          story_shot_id: shotId, // per-shot render history (model comparison)
         })
         .select('id')
         .single()
