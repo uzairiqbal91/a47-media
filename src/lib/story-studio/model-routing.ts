@@ -1,11 +1,23 @@
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 
-// Pure model routing for story shots (plan B1, resolved by Spike A):
-// - shots with reference assets → happyhorse-1.0-r2v (DashScope). r2v rejects
-//   first_frame media, so the approved keyframe rides as the FIRST
-//   reference_image ("style reference") followed by the asset refs (≤5 total).
-// - shots without references → seedance-2-0 (BytePlus) I2V, keyframe honored
-//   exactly via a first_frame reference.
+// Model routing for story shots.
+// - Auto: shots with reference assets → happyhorse-1.0-r2v (DashScope); shots
+//   without → seedance-2-0 (BytePlus) I2V (keyframe as first_frame).
+// - Override: the user can re-render a shot (or a whole batch) on a different
+//   R2V model. All three consume the keyframe + reference assets; the submit
+//   layer dispatches by provider (DashScope buildWanInput reads options.media;
+//   BytePlus submitSeedance2Job reads options.references).
+
+export const STORY_RENDER_MODELS = ['happyhorse-1.0-r2v', 'wan2.7-r2v', 'seedance-2-0'] as const
+export type StoryRenderModel = (typeof STORY_RENDER_MODELS)[number]
+export const STORY_RENDER_MODEL_LABELS: Record<StoryRenderModel, string> = {
+  'happyhorse-1.0-r2v': 'HappyHorse R2V',
+  'wan2.7-r2v': 'Wan 2.7 R2V',
+  'seedance-2-0': 'Seedance 2.0 R2V',
+}
+export function isStoryRenderModel(v: unknown): v is StoryRenderModel {
+  return typeof v === 'string' && (STORY_RENDER_MODELS as readonly string[]).includes(v)
+}
 
 export interface ShotRouteInput {
   durationSec: number
@@ -14,45 +26,49 @@ export interface ShotRouteInput {
 }
 
 export interface ShotRoute {
-  model: 'happyhorse-1.0-r2v' | 'seedance-2-0'
+  model: StoryRenderModel
   provider: 'dashscope' | 'byteplus'
   creditCost: number
   options: Record<string, unknown>
 }
 
-export function routeShot(input: ShotRouteInput): ShotRoute {
-  const { durationSec, keyframeUrl, referenceUrls } = input
+/** Default model when the user hasn't overridden: r2v if refs exist, else i2v. */
+export function autoModel(referenceUrls: string[]): StoryRenderModel {
+  return referenceUrls.length > 0 ? 'happyhorse-1.0-r2v' : 'seedance-2-0'
+}
 
-  if (referenceUrls.length > 0) {
-    const media = [
-      { type: 'reference_image', url: keyframeUrl, name: 'keyframe.png' },
-      ...referenceUrls.slice(0, 4).map((url, i) => ({
-        type: 'reference_image',
-        url,
-        name: `ref${i + 1}.png`,
-      })),
-    ].slice(0, 5)
+export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderModel | null): ShotRoute {
+  const { durationSec, keyframeUrl, referenceUrls } = input
+  const model = modelOverride ?? autoModel(referenceUrls)
+  const refs = referenceUrls.slice(0, 4)
+
+  if (model === 'seedance-2-0') {
+    // R2V (reference_image roles, mutually exclusive with first_frame) when refs
+    // exist; otherwise I2V (keyframe as first_frame). BytePlus content[] builder.
+    const references = refs.length > 0
+      ? [
+          { type: 'image', url: keyframeUrl, role: 'reference_image' },
+          ...refs.map(url => ({ type: 'image', url, role: 'reference_image' })),
+        ]
+      : [{ type: 'image', url: keyframeUrl, role: 'first_frame' }]
     return {
-      model: 'happyhorse-1.0-r2v',
-      provider: 'dashscope',
-      creditCost: calculateVideoCreditCost('happyhorse-1.0-r2v', durationSec, '720P'),
-      // buildWanInput (requiresReferences) consumes options.media; HappyHorse
-      // takes no ratio param (route.ts precedent) — orientation comes from refs
-      options: { duration: durationSec, resolution: '720P', media },
+      model,
+      provider: 'byteplus',
+      creditCost: calculateVideoCreditCost('seedance-2-0', durationSec, '720p'),
+      options: { ratio: '9:16', duration: durationSec, resolution: '720p', generate_audio: false, watermark: false, references },
     }
   }
 
+  // DashScope r2v (happyhorse-1.0-r2v | wan2.7-r2v) — both consume options.media
+  // via buildWanInput. The approved keyframe rides as the FIRST reference_image.
+  const media = [
+    { type: 'reference_image', url: keyframeUrl, name: 'keyframe.png' },
+    ...refs.map((url, i) => ({ type: 'reference_image', url, name: `ref${i + 1}.png` })),
+  ].slice(0, 5)
   return {
-    model: 'seedance-2-0',
-    provider: 'byteplus',
-    creditCost: calculateVideoCreditCost('seedance-2-0', durationSec, '720p'),
-    options: {
-      ratio: '9:16',
-      duration: durationSec,
-      resolution: '720p',
-      generate_audio: false,
-      watermark: false,
-      references: [{ type: 'image', url: keyframeUrl, role: 'first_frame' }],
-    },
+    model,
+    provider: 'dashscope',
+    creditCost: calculateVideoCreditCost(model, durationSec, '720P'),
+    options: { duration: durationSec, resolution: '720P', media },
   }
 }

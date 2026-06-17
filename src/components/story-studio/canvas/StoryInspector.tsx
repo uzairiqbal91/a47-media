@@ -12,6 +12,7 @@ import {
 
 const BEAT_DURATION_MAX = 60 // beatSchema cap (per-beat); shots cap at 15
 import type { StoryActions } from '@/lib/story-studio/useStoryActions'
+import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, autoModel, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import type { StoryNode, RefThumb } from '@/lib/story-studio/canvas-types'
 import type { ShotRefLink } from '@/lib/story-studio/build-graph'
 
@@ -80,8 +81,9 @@ function ShotInspector({
 }: Props & { shotId: string; sceneId: string; shotNumber: number; vinRole: ShotWithMeta['vin_role'] }) {
   const [picking, setPicking] = useState(false)
   const shot = shots.find(s => s.id === shotId)
-  if (!shot) return <p className="text-sm text-muted-foreground">Shot not found.</p>
   const refs = shotReferences.get(shotId) ?? []
+  const [renderModel, setRenderModel] = useState<StoryRenderModel>(() => autoModel(refs.map(r => r.id)))
+  if (!shot) return <p className="text-sm text-muted-foreground">Shot not found.</p>
   const attachedIds = new Set(refs.map(r => r.id))
   const available = references.filter(r => !attachedIds.has(r.id))
   const sceneNumber = scenes.find(s => s.id === sceneId)?.scene_number
@@ -214,10 +216,16 @@ function ShotInspector({
           </Button>
         )}
         {shot.keyframe_status === 'approved' && !shot.stale && ['none', 'failed', 'completed'].includes(shot.video_status) && (
-          <Button size="sm" className="w-full" variant={shot.video_status === 'completed' ? 'outline' : 'default'} onClick={() => actions.renderShot(shotId)}>
-            <Play className="mr-2 h-3.5 w-3.5" />
-            {shot.video_status === 'completed' ? `Re-render — ${shot.duration_sec} cr` : `Render — ${shot.duration_sec} cr`}
-          </Button>
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-medium text-muted-foreground">Render model</label>
+            <select value={renderModel} onChange={e => setRenderModel(e.target.value as StoryRenderModel)} className={inputCls}>
+              {STORY_RENDER_MODELS.map(m => <option key={m} value={m}>{STORY_RENDER_MODEL_LABELS[m]}</option>)}
+            </select>
+            <Button size="sm" className="w-full" variant={shot.video_status === 'completed' ? 'outline' : 'default'} onClick={() => actions.renderShot(shotId, renderModel)}>
+              <Play className="mr-2 h-3.5 w-3.5" />
+              {shot.video_status === 'completed' ? `Re-render — ${shot.duration_sec} cr` : `Render — ${shot.duration_sec} cr`}
+            </Button>
+          </div>
         )}
         {shot.video_status === 'completed' && shot.video_url && (
           <Button size="sm" variant="outline" className="w-full" onClick={() => onDownloadShot(shotId)}>

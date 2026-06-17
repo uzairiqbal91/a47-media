@@ -1,11 +1,12 @@
 'use client'
 
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Spinner } from '@/components/ui/spinner'
 import { Clapperboard, Download, RefreshCw } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
+import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import type { StoryScene } from '@/types/story-studio'
 import type { ShotWithMeta } from './StoryWizard'
 
@@ -14,8 +15,8 @@ interface Step6ShotsProps {
   scenes: Pick<StoryScene, 'id' | 'scene_number'>[]
   starting: boolean
   error: string | null
-  onRenderAll: () => void
-  onRenderShot: (shotId: string) => void
+  onRenderAll: (model?: StoryRenderModel) => void
+  onRenderShot: (shotId: string, model?: StoryRenderModel) => void
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -30,6 +31,8 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
   // pin media URLs per shot id so background URL swaps (reupload cron) never
   // restart playback mid-watch (VideoLightbox lesson)
   const pinnedUrls = useRef<Map<string, string>>(new Map())
+  // shared render-model selector — applies to the batch render + per-shot re-renders
+  const [renderModel, setRenderModel] = useState<StoryRenderModel>('happyhorse-1.0-r2v')
 
   // Narrative order = scene order, then shot order within a scene. shot_number
   // resets per scene, so sorting by shot_number alone would interleave scenes.
@@ -61,10 +64,20 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
             : `${completed} of ${eligible.length} shots rendered`}
         </p>
         {renderable.length > 0 && (
-          <Button onClick={onRenderAll} disabled={starting}>
-            {starting ? <Spinner className="mr-2 h-4 w-4" /> : <Clapperboard className="mr-2 h-4 w-4" />}
-            Render {renderable.length} shot{renderable.length === 1 ? '' : 's'} — {totalCost} credits
-          </Button>
+          <div className="flex items-center gap-2">
+            <select
+              value={renderModel}
+              onChange={e => setRenderModel(e.target.value as StoryRenderModel)}
+              title="Video model for rendering (applies to Render all + per-shot re-render)"
+              className="rounded-md border border-border bg-background px-2 py-2 text-xs text-foreground"
+            >
+              {STORY_RENDER_MODELS.map(m => <option key={m} value={m}>{STORY_RENDER_MODEL_LABELS[m]}</option>)}
+            </select>
+            <Button onClick={() => onRenderAll(renderModel)} disabled={starting}>
+              {starting ? <Spinner className="mr-2 h-4 w-4" /> : <Clapperboard className="mr-2 h-4 w-4" />}
+              Render {renderable.length} shot{renderable.length === 1 ? '' : 's'} — {totalCost} credits
+            </Button>
+          </div>
         )}
       </div>
       <p className="text-xs text-muted-foreground">
@@ -124,7 +137,7 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
                 {shot.uiError && <p className="mt-1 text-xs text-destructive">{shot.uiError}</p>}
                 <div className="mt-auto flex gap-2 pt-2">
                   {['none', 'failed', 'completed'].includes(shot.video_status) && (
-                    <Button variant="outline" size="sm" onClick={() => onRenderShot(shot.id)}>
+                    <Button variant="outline" size="sm" onClick={() => onRenderShot(shot.id, renderModel)}>
                       <RefreshCw className="mr-2 h-3.5 w-3.5" />
                       {shot.video_status === 'completed' ? `Re-render — ${shot.duration_sec} credits` : `Render — ${shot.duration_sec} credits`}
                     </Button>

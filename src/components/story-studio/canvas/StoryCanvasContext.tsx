@@ -2,6 +2,7 @@
 
 import { createContext, useContext } from 'react'
 import type { StoryStatusMap, ShotReferenceMap } from '@/lib/story-studio/canvas-types'
+import type { StoryRenderModel } from '@/lib/story-studio/model-routing'
 
 // Context-without-remount pattern (from ai-flow): node components read live
 // status + action callbacks from here, so the stable nodeTypes map never has to
@@ -19,7 +20,7 @@ export interface StoryCanvasContextValue {
   onApproveKeyframe?: (shotId: string) => void
   onEditShotPrompt?: (shotId: string, field: 'imagePrompt' | 'videoPrompt', value: string) => void
   onEditShotDuration?: (shotId: string, durationSec: number) => void
-  onRenderShot?: (shotId: string) => void
+  onRenderShot?: (shotId: string, model?: StoryRenderModel) => void
   busyIds?: Set<string>
   // Click-to-link (an alternative to dragging the reference→shot edge):
   // "arm" a reference, then click shots to attach/detach it.

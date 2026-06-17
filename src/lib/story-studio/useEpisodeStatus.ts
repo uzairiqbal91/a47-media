@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { ShotWithMeta } from '@/types/story-studio'
+import type { StoryRenderModel } from './model-routing'
 import { STATUS_RANK } from './canvas-types'
 
 // Shared episode render-status engine: owns the shot array, the abort-controlled
@@ -23,10 +24,12 @@ export interface UseEpisodeStatusResult {
   renderError: string | null
   setRenderError: (e: string | null) => void
   startingBatch: boolean
-  /** "Render all": pre-check + queue eligible shots; the poll loop submits them. */
-  renderAll: () => Promise<void>
-  /** Queue a single shot for render; the poll loop submits it when a slot frees. */
-  queueShot: (shotId: string) => void
+  /** "Render all": pre-check + queue eligible shots; the poll loop submits them.
+   *  Optional model override applies to every shot queued by this call. */
+  renderAll: (model?: StoryRenderModel) => Promise<void>
+  /** Queue a single shot for render; the poll loop submits it when a slot frees.
+   *  Optional model override (re-render on a different model). */
+  queueShot: (shotId: string, model?: StoryRenderModel) => void
   /** Force one immediate status poll (e.g. on canvas mount). */
   forcePoll: () => void
 }
@@ -39,6 +42,9 @@ export function useEpisodeStatus(episodeId: string, initialShots: ShotWithMeta[]
   const forcePollRef = useRef<(() => void) | null>(null)
   const shotsRef = useRef(shots)
   shotsRef.current = shots
+  // per-shot model override (re-render / batch on a different model); the
+  // submitter reads it when POSTing the render. Empty = auto-route.
+  const renderModelRef = useRef<Map<string, StoryRenderModel>>(new Map())
 
   const hasActiveRenders = shots.some(s => s.video_status === 'queued' || s.video_status === 'rendering')
 
@@ -70,8 +76,12 @@ export function useEpisodeStatus(episodeId: string, initialShots: ShotWithMeta[]
           // submit the next queued shot when a slot looks free (server re-checks)
           if (queuedShots.length > 0 && renderingCount < 2) {
             const next = queuedShots[0]
+            const model = renderModelRef.current.get(next.id)
             try {
-              const res = await fetch(`/api/story-studio/shots/${next.id}/render`, { method: 'POST' })
+              const res = await fetch(`/api/story-studio/shots/${next.id}/render`, {
+                method: 'POST',
+                ...(model ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }) } : {}),
+              })
               if (res.status === 402 || res.status === 500) {
                 // terminal for this shot — stop retrying, surface the reason
                 const json = await res.json()
@@ -113,7 +123,7 @@ export function useEpisodeStatus(episodeId: string, initialShots: ShotWithMeta[]
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasActiveRenders, episodeId])
 
-  const renderAll = useCallback(async () => {
+  const renderAll = useCallback(async (model?: StoryRenderModel) => {
     setStartingBatch(true)
     setRenderError(null)
     try {
@@ -123,12 +133,11 @@ export function useEpisodeStatus(episodeId: string, initialShots: ShotWithMeta[]
         setRenderError(json.error ?? 'Failed to start rendering')
         return
       }
+      const eligible = (s: ShotWithMeta) => s.keyframe_status === 'approved' && !s.stale && ['none', 'failed'].includes(s.video_status)
+      // apply the chosen model to every shot this batch queues
+      if (model) for (const s of shotsRef.current) if (eligible(s)) renderModelRef.current.set(s.id, model)
       // reflect queued state immediately; the poll loop takes over
-      setShots(prev => prev.map(s =>
-        s.keyframe_status === 'approved' && !s.stale && ['none', 'failed'].includes(s.video_status)
-          ? { ...s, video_status: 'queued', uiError: undefined }
-          : s
-      ))
+      setShots(prev => prev.map(s => (eligible(s) ? { ...s, video_status: 'queued', uiError: undefined } : s)))
     } catch {
       setRenderError('Network error — please retry')
     } finally {
@@ -136,8 +145,9 @@ export function useEpisodeStatus(episodeId: string, initialShots: ShotWithMeta[]
     }
   }, [episodeId])
 
-  const queueShot = useCallback((shotId: string) => {
+  const queueShot = useCallback((shotId: string, model?: StoryRenderModel) => {
     setRenderError(null)
+    if (model) renderModelRef.current.set(shotId, model)
     setShots(prev => prev.map(s => (s.id === shotId ? { ...s, video_status: 'queued', uiError: undefined } : s)))
   }, [])
 

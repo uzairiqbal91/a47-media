@@ -2,6 +2,7 @@
 
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { ShotWithMeta, StoryReferenceAsset } from '@/types/story-studio'
+import type { StoryRenderModel } from './model-routing'
 
 // Canvas node actions — thin wrappers over the same M1 routes the wizard uses,
 // with the uniform error contract (402 = insufficient credits / terminal,
@@ -13,7 +14,7 @@ interface Deps {
   episodeId: string
   setShots: Dispatch<SetStateAction<ShotWithMeta[]>>
   setReferences: Dispatch<SetStateAction<StoryReferenceAsset[]>>
-  queueShot: (shotId: string) => void
+  queueShot: (shotId: string, model?: StoryRenderModel) => void
 }
 
 export interface StoryActions {
@@ -24,7 +25,7 @@ export interface StoryActions {
   editShotDuration: (shotId: string, durationSec: number) => void
   generateKeyframe: (shotId: string) => Promise<void>
   approveKeyframe: (shotId: string) => Promise<void>
-  renderShot: (shotId: string) => void
+  renderShot: (shotId: string, model?: StoryRenderModel) => void
 }
 
 const DEBOUNCE_MS = 800
@@ -140,7 +141,7 @@ export function useStoryActions({ episodeId, setShots, setReferences, queueShot 
     }
   }, [setBusy, setShots])
 
-  const renderShot = useCallback((shotId: string) => { queueShot(shotId) }, [queueShot])
+  const renderShot = useCallback((shotId: string, model?: StoryRenderModel) => { queueShot(shotId, model) }, [queueShot])
 
   return { busyIds, generateReference, editReferenceDescription, editShotPrompt, editShotDuration, generateKeyframe, approveKeyframe, renderShot }
 }

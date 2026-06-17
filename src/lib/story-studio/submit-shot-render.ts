@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { bridgeImage, BridgeError } from '@/lib/story-studio/bucket-bridge'
-import { routeShot } from '@/lib/story-studio/model-routing'
+import { routeShot, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import { STORY_STUDIO_SOURCE } from '@/types/story-studio'
 
 // Single source of truth for submitting ONE story shot to render. Used by the
@@ -20,7 +20,7 @@ export interface SubmitShotResult {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function submitShotRender(serviceClient: SupabaseClient<any>, userId: string, shotId: string): Promise<SubmitShotResult> {
+export async function submitShotRender(serviceClient: SupabaseClient<any>, userId: string, shotId: string, modelOverride?: StoryRenderModel | null): Promise<SubmitShotResult> {
   // ownership + current state (service client + explicit publisher_id = same
   // guarantee as the route's RLS fetch); stored values re-derived server-side
   const { data: shot } = await serviceClient
@@ -82,7 +82,7 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
         )
       }
 
-      const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls })
+      const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls }, modelOverride)
 
       // pending generation row first → charge keyed to the row id, so a future
       // retry (new row) charges correctly while replays of THIS row never double-charge
