@@ -130,7 +130,7 @@ export function useEpisodeStatus(episodeId: string, initialShots: ShotWithMeta[]
     try {
       const res = await fetch(`/api/story-studio/episodes/${episodeId}/render`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ includeCompleted: !!includeCompleted }),
+        body: JSON.stringify({ includeCompleted: !!includeCompleted, ...(model ? { model } : {}) }),
       })
       const json = await res.json()
       if (!res.ok) {

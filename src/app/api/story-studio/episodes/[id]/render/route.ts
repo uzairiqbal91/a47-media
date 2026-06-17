@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
+import { isStoryRenderModel } from '@/lib/story-studio/model-routing'
 
 export const maxDuration = 30
 
@@ -24,6 +25,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const body = await req.json().catch(() => null)
   const includeCompleted = body?.includeCompleted === true
   const statuses = includeCompleted ? ['none', 'failed', 'completed'] : ['none', 'failed']
+  // persist the chosen model on the queued shots so the server drain renders on
+  // it (survives a closed tab); null = leave existing / auto-route
+  const model = isStoryRenderModel(body?.model) ? body.model : null
 
   const { data: episode } = await supabase
     .from('story_episodes')
@@ -62,7 +66,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const serviceClient = await createServiceClient()
   const { data: queued } = await serviceClient
     .from('story_shots')
-    .update({ video_status: 'queued', error_message: null })
+    .update({ video_status: 'queued', error_message: null, ...(model ? { render_model: model } : {}) })
     .eq('episode_id', id)
     .eq('publisher_id', user.id)
     .eq('keyframe_status', 'approved')

@@ -25,12 +25,16 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
   // guarantee as the route's RLS fetch); stored values re-derived server-side
   const { data: shot } = await serviceClient
     .from('story_shots')
-    .select(`id, episode_id, duration_sec, video_prompt, keyframe_status, keyframe_storage_path, video_status, stale,
+    .select(`id, episode_id, duration_sec, video_prompt, keyframe_status, keyframe_storage_path, video_status, stale, render_model,
              story_shot_references(position, story_reference_assets(id, storage_path, status))`)
     .eq('id', shotId)
     .eq('publisher_id', userId)
     .single()
   if (!shot) return { status: 400, body: { error: 'Shot not found' } }
+
+  // explicit override wins; otherwise the shot's persisted choice (so the drain
+  // renders on the chosen model even after a closed tab); else auto-route.
+  const effectiveModel = (modelOverride ?? (shot.render_model as StoryRenderModel | null)) ?? null
 
   if (shot.keyframe_status !== 'approved' || !shot.keyframe_storage_path) {
     return { status: 409, body: { error: 'Approve a keyframe before rendering' } }
@@ -65,6 +69,11 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       return { status: 409, body: { error: 'Shot is already rendering' } }
     }
 
+    // persist an explicit override so a drain retry uses the same model
+    if (modelOverride && modelOverride !== shot.render_model) {
+      await serviceClient.from('story_shots').update({ render_model: modelOverride }).eq('id', shotId)
+    }
+
     let generationRowId: string | null = null
     try {
       // bucket bridge: keyframe per shot; shared refs deduped per episode
@@ -82,7 +91,7 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
         )
       }
 
-      const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls }, modelOverride)
+      const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls }, effectiveModel)
 
       // pending generation row first → charge keyed to the row id, so a future
       // retry (new row) charges correctly while replays of THIS row never double-charge
