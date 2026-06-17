@@ -15,6 +15,7 @@ import {
   type StorySceneWithMeta, type ShotWithMeta, type VisualStyle, type WizardStep,
 } from '@/types/story-studio'
 import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
+import { fetchEpisodeState } from '@/lib/story-studio/episode-state'
 
 // Re-exported from the canonical location so existing imports
 // (Step3Script/Step5Storyboard/Step6Shots) keep working unchanged.
@@ -68,6 +69,24 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   const {
     shots, setShots, renderError, startingBatch, renderAll, queueShot,
   } = useEpisodeStatus(episode.id, initialShots)
+
+  // Re-hydrate from DB truth on mount — the initial* props are a page-load
+  // snapshot, so a remount (Wizard⇄Canvas toggle) or a cached RSC payload would
+  // otherwise show stale/empty state and lose in-session generations.
+  useEffect(() => {
+    let cancelled = false
+    void fetchEpisodeState(episode.id).then(state => {
+      if (cancelled || !state) return
+      setBeatSheet(state.beatSheet)
+      setScenes(state.scenes)
+      setReferences(state.references)
+      setShots(state.shots)
+      const di = state.shots.length ? 5 : state.references.length ? 3 : state.scenes.length ? 2 : state.beatSheet ? 1 : 0
+      setMaxStepReached(m => Math.max(m, di))
+    })
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [episode.id])
 
   const changeVisualStyle = useCallback((style: VisualStyle) => {
     setVisualStyle(prev => {
@@ -318,6 +337,11 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
       const res = await fetch(`/api/story-studio/projects/${project.id}/references`, { method: 'POST' })
       const json = await res.json()
       if (!res.ok) {
+        // they already exist but our state was stale → hydrate + show them
+        if (res.status === 409 && /already exist/i.test(json.error ?? '')) {
+          const state = await fetchEpisodeState(episode.id)
+          if (state?.references.length) { setReferences(state.references); return }
+        }
         setRefsError(json.error ?? 'Proposal failed — please retry')
         return
       }

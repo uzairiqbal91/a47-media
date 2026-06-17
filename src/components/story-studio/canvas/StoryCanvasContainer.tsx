@@ -12,6 +12,7 @@ import { StoryInspector } from './StoryInspector'
 import type { StoryCanvasContextValue } from './StoryCanvasContext'
 import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
 import { useStoryActions } from '@/lib/story-studio/useStoryActions'
+import { fetchEpisodeState } from '@/lib/story-studio/episode-state'
 import { buildGraph, graphStructureSignature, type ShotRefLink } from '@/lib/story-studio/build-graph'
 import type { CanvasPositions, StoryStatusMap, ShotReferenceMap } from '@/lib/story-studio/canvas-types'
 import type {
@@ -59,6 +60,23 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
 
   // Force one poll on mount so rendering shots show live status immediately.
   useEffect(() => { forcePoll() }, [forcePoll])
+
+  // Re-hydrate from DB truth on mount — props are a page-load snapshot, so a
+  // remount (Wizard⇄Canvas toggle) or cached RSC payload would otherwise show
+  // stale state and lose in-session generations.
+  useEffect(() => {
+    let cancelled = false
+    void fetchEpisodeState(episode.id).then(state => {
+      if (cancelled || !state) return
+      setReferences(state.references)
+      setScenes(state.scenes)
+      setBeatSheet(state.beatSheet)
+      setLinks(state.shotRefs)
+      setShots(state.shots)
+    })
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [episode.id])
 
   // Add a reference→shot link (drag). Optimistic; revert + toast on failure.
   const addLink = useCallback(async (referenceId: string, shotId: string) => {
