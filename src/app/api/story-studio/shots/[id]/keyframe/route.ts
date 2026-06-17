@@ -89,7 +89,10 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
         stale: false, // regenerating the keyframe is how a stale shot recovers
       })
       .eq('id', id)
-      .select('id, keyframe_url, keyframe_status, updated_at')
+      // MUST return `stale` — it was just cleared; without it the client's
+      // optimistic merge keeps stale=true and Step 6 (approved && !stale) stays
+      // locked even though the shot is renderable.
+      .select('id, keyframe_url, keyframe_status, stale, updated_at')
       .single()
     if (updateError || !updated) throw new StoryImageError('Failed to save keyframe', 500)
     return NextResponse.json({ shot: updated })
