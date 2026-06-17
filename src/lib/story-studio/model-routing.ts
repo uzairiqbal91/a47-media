@@ -23,6 +23,28 @@ export interface ShotRouteInput {
   durationSec: number
   keyframeUrl: string // bridged ai_videos/{uid}/uploads/story/... URL
   referenceUrls: string[] // bridged, ordered by position
+  // project-level "generate audio" choice. Maps to Seedance's `generate_audio`
+  // flag; HappyHorse/Wan (DashScope) have no toggle (HappyHorse is natively
+  // audio), so this is a no-op there. Defaults on.
+  generateAudio?: boolean
+}
+
+// Moderation/copyright rejection detection. Both providers screen the prompt
+// text pre-generation and reject recognizable IP: BytePlus/Seedance returns
+// "...output video may be related to copyright restrictions"; DashScope maps
+// IPInfringementSuspect to a "copyrighted characters or brands" message and
+// DataInspectionFailed to a moderation message. Used to surface a copyright-
+// specific error + the "Refine prompt & retry" affordance.
+export function isCopyrightError(message: string | null | undefined): boolean {
+  if (!message) return false
+  const m = message.toLowerCase()
+  return (
+    m.includes('copyright') ||
+    m.includes('copyrighted characters') ||
+    m.includes('intellectual property') ||
+    m.includes('ip infringement') ||
+    m.includes('infringement')
+  )
 }
 
 export interface ShotRoute {
@@ -38,7 +60,7 @@ export function autoModel(referenceUrls: string[]): StoryRenderModel {
 }
 
 export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderModel | null): ShotRoute {
-  const { durationSec, keyframeUrl, referenceUrls } = input
+  const { durationSec, keyframeUrl, referenceUrls, generateAudio = true } = input
   const model = modelOverride ?? autoModel(referenceUrls)
   const refs = referenceUrls.slice(0, 4)
 
@@ -55,7 +77,7 @@ export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderMode
       model,
       provider: 'byteplus',
       creditCost: calculateVideoCreditCost('seedance-2-0', durationSec, '720p'),
-      options: { ratio: '9:16', duration: durationSec, resolution: '720p', generate_audio: false, watermark: false, references },
+      options: { ratio: '9:16', duration: durationSec, resolution: '720p', generate_audio: generateAudio, watermark: false, references },
     }
   }
 

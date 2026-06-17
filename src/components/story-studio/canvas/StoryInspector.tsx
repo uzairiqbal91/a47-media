@@ -12,8 +12,9 @@ import {
 
 const BEAT_DURATION_MAX = 60 // beatSchema cap (per-beat); shots cap at 15
 import type { StoryActions } from '@/lib/story-studio/useStoryActions'
-import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, autoModel, type StoryRenderModel } from '@/lib/story-studio/model-routing'
+import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, autoModel, isCopyrightError, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import { ShotVersions } from '../ShotVersions'
+import { RefineCopyrightButton } from '../RefineCopyrightButton'
 import type { StoryNode, RefThumb } from '@/lib/story-studio/canvas-types'
 import type { ShotRefLink } from '@/lib/story-studio/build-graph'
 
@@ -114,6 +115,20 @@ function ShotInspector({
             : <div className="flex h-full items-center justify-center text-xs text-muted-foreground">{busy ? <Spinner className="h-5 w-5" /> : 'No keyframe yet'}</div>}
       </div>
       {shot.uiError && <p className="text-xs text-destructive">{shot.uiError}</p>}
+
+      {/* render failure — copyright gets a dedicated refine affordance */}
+      {shot.video_status === 'failed' && (
+        isCopyrightError(shot.error_message) ? (
+          <div>
+            <p className="text-[11px] text-destructive">
+              Blocked for copyright: the motion prompt names recognizable IP (a brand, franchise, or character). Credits refunded.
+            </p>
+            <RefineCopyrightButton shotId={shotId} />
+          </div>
+        ) : shot.error_message ? (
+          <p className="text-[11px] text-destructive">{shot.error_message} — credits refunded.</p>
+        ) : null
+      )}
 
       {/* render versions (compare models that rendered this shot) */}
       {shot.video_status === 'completed' && <ShotVersions shotId={shotId} onChosen={onVariantChosen} />}

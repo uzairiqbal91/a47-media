@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { Switch } from '@/components/ui/switch'
 import { Badge } from '@/components/ui/badge'
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter,
@@ -54,6 +55,7 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
   const [subGenre, setSubGenre] = useState<DramaSubgenre | ''>('')
   const [visualStyle, setVisualStyle] = useState<VisualStyle>(DEFAULT_VISUAL_STYLE)
   const [language, setLanguage] = useState<StoryLanguage>(DEFAULT_LANGUAGE)
+  const [generateAudio, setGenerateAudio] = useState(true)
   const [ideaText, setIdeaText] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -69,7 +71,7 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: name.trim(), genre, ideaText: ideaText.trim(), visualStyle, language,
+          name: name.trim(), genre, ideaText: ideaText.trim(), visualStyle, language, generateAudio,
           ...(genre === 'fictional_drama' && subGenre ? { subGenre } : {}),
         }),
       })
@@ -198,6 +200,13 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
                   </SelectContent>
                 </Select>
                 <p className="text-xs text-muted-foreground">The dialogue/narration script is written in this language (the voiceover). Visuals stay unaffected.</p>
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-md border border-border p-3">
+                <div className="space-y-0.5">
+                  <Label htmlFor="story-audio">Generate audio</Label>
+                  <p className="text-xs text-muted-foreground">Render clips with native sound (ambience, effects, and any spoken audio the model produces). Turn off for silent clips.</p>
+                </div>
+                <Switch id="story-audio" checked={generateAudio} onCheckedChange={setGenerateAudio} />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="story-idea">Story idea, script, or chapter</Label>

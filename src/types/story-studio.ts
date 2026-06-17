@@ -113,6 +113,8 @@ export const createProjectSchema = z.object({
   visualStyle: z.enum(STORY_VISUAL_STYLES).optional(),
   // spoken-script language (all genres); defaults to English at the route
   language: z.enum(STORY_LANGUAGES).optional(),
+  // native render audio on/off (all genres); defaults to true at the route
+  generateAudio: z.boolean().optional(),
 })
 export type CreateProjectInput = z.infer<typeof createProjectSchema>
 
@@ -132,6 +134,7 @@ export interface StoryProject {
   sub_genre: DramaSubgenre | null
   visual_style: VisualStyle | null
   language: StoryLanguage | null
+  generate_audio: boolean | null
   idea_text: string
   created_at: string
   updated_at: string

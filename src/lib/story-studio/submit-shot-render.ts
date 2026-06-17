@@ -32,6 +32,16 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
     .single()
   if (!shot) return { status: 400, body: { error: 'Shot not found' } }
 
+  // project-level "generate audio" choice (set at creation). Drives Seedance's
+  // generate_audio flag in routeShot; no-op for DashScope models. Defaults on.
+  const { data: ep } = await serviceClient
+    .from('story_episodes')
+    .select('story_projects(generate_audio)')
+    .eq('id', shot.episode_id)
+    .single()
+  const proj = Array.isArray(ep?.story_projects) ? ep?.story_projects[0] : ep?.story_projects
+  const generateAudio = (proj as { generate_audio?: boolean } | null)?.generate_audio ?? true
+
   // explicit override wins; otherwise the shot's persisted choice (so the drain
   // renders on the chosen model even after a closed tab); else auto-route.
   const effectiveModel = (modelOverride ?? (shot.render_model as StoryRenderModel | null)) ?? null
@@ -91,7 +101,7 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
         )
       }
 
-      const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls }, effectiveModel)
+      const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls, generateAudio }, effectiveModel)
 
       // pending generation row first → charge keyed to the row id, so a future
       // retry (new row) charges correctly while replays of THIS row never double-charge

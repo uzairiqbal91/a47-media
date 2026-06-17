@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const { name, genre, ideaText, subGenre, visualStyle, language } = parsed.data
+  const { name, genre, ideaText, subGenre, visualStyle, language, generateAudio } = parsed.data
   // sub-genre only applies to drama; ignore it for other genres
   const sub_genre = genre === 'fictional_drama' ? (subGenre ?? null) : null
   const { data: project, error: projectError } = await supabase
@@ -58,6 +58,7 @@ export async function POST(req: NextRequest) {
       publisher_id: user.id, name, genre, sub_genre,
       visual_style: visualStyle ?? DEFAULT_VISUAL_STYLE,
       language: language ?? DEFAULT_LANGUAGE,
+      generate_audio: generateAudio ?? true,
       idea_text: ideaText,
     })
     .select()

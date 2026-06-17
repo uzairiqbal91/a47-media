@@ -6,8 +6,9 @@ import { Badge } from '@/components/ui/badge'
 import { Spinner } from '@/components/ui/spinner'
 import { Clapperboard, Download, RefreshCw } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
-import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, type StoryRenderModel } from '@/lib/story-studio/model-routing'
+import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, isCopyrightError, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import { ShotVersions } from './ShotVersions'
+import { RefineCopyrightButton } from './RefineCopyrightButton'
 import type { StoryScene } from '@/types/story-studio'
 import type { ShotWithMeta } from './StoryWizard'
 
@@ -149,9 +150,18 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
                 </div>
                 <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{shot.video_prompt}</p>
                 {shot.video_status === 'failed' && (
-                  <p className="mt-1 text-xs text-destructive">
-                    {shot.error_message ?? 'Render failed'} — credits refunded.
-                  </p>
+                  isCopyrightError(shot.error_message) ? (
+                    <div className="mt-1">
+                      <p className="text-xs text-destructive">
+                        Blocked for copyright: the prompt names recognizable IP (a brand, franchise, or character) the video model won&apos;t render. Credits refunded.
+                      </p>
+                      <RefineCopyrightButton shotId={shot.id} />
+                    </div>
+                  ) : (
+                    <p className="mt-1 text-xs text-destructive">
+                      {shot.error_message ?? 'Render failed'} — credits refunded.
+                    </p>
+                  )
                 )}
                 {shot.uiError && <p className="mt-1 text-xs text-destructive">{shot.uiError}</p>}
                 <div className="mt-auto flex gap-2 pt-2">
