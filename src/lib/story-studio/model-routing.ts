@@ -61,6 +61,8 @@ export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderMode
 
   // DashScope r2v (happyhorse-1.0-r2v | wan2.7-r2v) — both consume options.media
   // via buildWanInput. The approved keyframe rides as the FIRST reference_image.
+  // ratio '9:16' is REQUIRED: DashScope R2V defaults to 16:9 landscape without
+  // it (the keyframe/refs don't drive orientation), which broke vertical output.
   const media = [
     { type: 'reference_image', url: keyframeUrl, name: 'keyframe.png' },
     ...refs.map((url, i) => ({ type: 'reference_image', url, name: `ref${i + 1}.png` })),
@@ -69,6 +71,6 @@ export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderMode
     model,
     provider: 'dashscope',
     creditCost: calculateVideoCreditCost(model, durationSec, '720P'),
-    options: { duration: durationSec, resolution: '720P', media },
+    options: { ratio: '9:16', duration: durationSec, resolution: '720P', media },
   }
 }
