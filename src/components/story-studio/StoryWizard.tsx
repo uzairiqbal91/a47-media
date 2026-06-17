@@ -614,6 +614,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             error={renderError}
             onRenderAll={renderAll}
             onRenderShot={queueShot}
+            onVariantChosen={shot => setShots(prev => prev.map(s => (s.id === shot.id ? { ...s, ...shot } : s)))}
           />
         )
       case 'storyboard':

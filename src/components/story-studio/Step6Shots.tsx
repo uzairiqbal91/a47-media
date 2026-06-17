@@ -7,6 +7,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Clapperboard, Download, RefreshCw } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, type StoryRenderModel } from '@/lib/story-studio/model-routing'
+import { ShotVersions } from './ShotVersions'
 import type { StoryScene } from '@/types/story-studio'
 import type { ShotWithMeta } from './StoryWizard'
 
@@ -17,6 +18,7 @@ interface Step6ShotsProps {
   error: string | null
   onRenderAll: (model?: StoryRenderModel, includeCompleted?: boolean) => void
   onRenderShot: (shotId: string, model?: StoryRenderModel) => void
+  onVariantChosen: (shot: Partial<ShotWithMeta> & { id: string }) => void
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -27,7 +29,7 @@ const STATUS_LABEL: Record<string, string> = {
   failed: 'Failed',
 }
 
-export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRenderShot }: Step6ShotsProps) {
+export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRenderShot, onVariantChosen }: Step6ShotsProps) {
   // pin media URLs per shot id so background URL swaps (reupload cron) never
   // restart playback mid-watch (VideoLightbox lesson)
   const pinnedUrls = useRef<Map<string, string>>(new Map())
@@ -166,6 +168,12 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
                     </Button>
                   )}
                 </div>
+                {/* compare versions (shows when this shot has 2+ completed renders) */}
+                {shot.video_status === 'completed' && (
+                  <div className="mt-2">
+                    <ShotVersions shotId={shot.id} onChosen={onVariantChosen} />
+                  </div>
+                )}
               </div>
             </li>
           )
