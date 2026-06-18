@@ -21,6 +21,7 @@ export const GENRE_LABELS: Record<StoryGenre, string> = {
 // (e.g. revenge "face-slap" payoffs, regression dramatic irony).
 export const DRAMA_SUBGENRES = [
   'revenge', 'ceo_romance', 'contract_marriage', 'rebirth', 'hidden_identity', 'supernatural',
+  'werewolf_fated', 'secret_baby', 'second_chance', 'enemies_to_lovers', 'transmigration', 'thriller',
 ] as const
 export type DramaSubgenre = (typeof DRAMA_SUBGENRES)[number]
 
@@ -28,9 +29,15 @@ export const DRAMA_SUBGENRE_LABELS: Record<DramaSubgenre, string> = {
   revenge: 'Revenge & Redemption',
   ceo_romance: 'CEO / Billionaire Romance',
   contract_marriage: 'Contract / Fake Marriage',
-  rebirth: 'Rebirth / Second Chance',
+  rebirth: 'Rebirth / Regression',
   hidden_identity: 'Hidden Identity',
   supernatural: 'Supernatural / Fated Love',
+  werewolf_fated: 'Werewolf / Fated Mates',
+  secret_baby: 'Secret Baby / Hidden Pregnancy',
+  second_chance: 'Second-Chance Romance',
+  enemies_to_lovers: 'Enemies to Lovers',
+  transmigration: 'Transmigration / System',
+  thriller: 'Thriller / Suspense',
 }
 
 // Visual style — the art-direction LOCK. Applies to ALL genres. Injected into
