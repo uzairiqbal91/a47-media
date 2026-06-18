@@ -279,9 +279,10 @@ function ShotInspector({
             <select value={renderModel} onChange={e => setRenderModel(e.target.value as StoryRenderModel)} className={inputCls}>
               {STORY_RENDER_MODELS.map(m => <option key={m} value={m}>{STORY_RENDER_MODEL_LABELS[m]}</option>)}
             </select>
-            <Button size="sm" className="w-full" variant={shot.video_status === 'completed' ? 'outline' : 'default'} onClick={() => actions.renderShot(shotId, renderModel)}>
+            <Button size="sm" className="w-full" variant={shot.video_status === 'completed' ? 'outline' : 'default'} onClick={() => actions.renderShot(shotId, renderModel)}
+              title={shot.motion_board_url ? undefined : 'Includes +1 credit to auto-generate the motion board first'}>
               <Play className="mr-2 h-3.5 w-3.5" />
-              {shot.video_status === 'completed' ? `Re-render — ${shot.duration_sec} cr` : `Render — ${shot.duration_sec} cr`}
+              {shot.video_status === 'completed' ? `Re-render — ${shot.duration_sec + (shot.motion_board_url ? 0 : 1)} cr` : `Render — ${shot.duration_sec + (shot.motion_board_url ? 0 : 1)} cr`}
             </Button>
           </div>
         )}

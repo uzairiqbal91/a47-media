@@ -45,11 +45,13 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
   const byNarrativeOrder = (a: ShotWithMeta, b: ShotWithMeta) =>
     (sceneOrder.get(a.scene_id) ?? 0) - (sceneOrder.get(b.scene_id) ?? 0) || a.shot_number - b.shot_number
 
+  // render cost = duration + 1 if the shot has no motion board yet (auto-generated at render)
+  const shotCost = (s: ShotWithMeta) => s.duration_sec + (s.motion_board_url ? 0 : 1)
   const renderable = shots.filter(s => s.keyframe_status === 'approved' && !s.stale && ['none', 'failed'].includes(s.video_status))
-  const totalCost = renderable.reduce((s, x) => s + x.duration_sec, 0)
+  const totalCost = renderable.reduce((s, x) => s + shotCost(x), 0)
   // redo = every approved, non-stale shot (incl. completed) — re-render on a new model
   const redoable = shots.filter(s => s.keyframe_status === 'approved' && !s.stale)
-  const redoCost = redoable.reduce((s, x) => s + x.duration_sec, 0)
+  const redoCost = redoable.reduce((s, x) => s + shotCost(x), 0)
   const queued = shots.filter(s => s.video_status === 'queued').length
   const rendering = shots.filter(s => s.video_status === 'rendering').length
   const completed = shots.filter(s => s.video_status === 'completed').length
@@ -177,9 +179,10 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
                 {shot.uiError && <p className="mt-1 text-xs text-destructive">{shot.uiError}</p>}
                 <div className="mt-auto flex gap-2 pt-2">
                   {['none', 'failed', 'completed'].includes(shot.video_status) && (
-                    <Button variant="outline" size="sm" onClick={() => onRenderShot(shot.id, renderModel)}>
+                    <Button variant="outline" size="sm" onClick={() => onRenderShot(shot.id, renderModel)}
+                      title={shot.motion_board_url ? undefined : 'Includes +1 credit to auto-generate the motion board first'}>
                       <RefreshCw className="mr-2 h-3.5 w-3.5" />
-                      {shot.video_status === 'completed' ? `Re-render — ${shot.duration_sec} credits` : `Render — ${shot.duration_sec} credits`}
+                      {shot.video_status === 'completed' ? `Re-render — ${shotCost(shot)} credits` : `Render — ${shotCost(shot)} credits`}
                     </Button>
                   )}
                   {shot.video_status === 'completed' && mediaUrl && (

@@ -5,6 +5,7 @@ import { bridgeImage, BridgeError } from '@/lib/story-studio/bucket-bridge'
 import { routeShot, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import { type ImageRef } from '@/lib/story-studio/seedance-reference-binding'
 import { optimizeRenderPrompt } from '@/lib/story-studio/optimize-render-prompt'
+import { generateShotMotionBoard } from '@/lib/story-studio/generate-shot-motion-board'
 import { STORY_STUDIO_SOURCE } from '@/types/story-studio'
 
 // Single source of truth for submitting ONE story shot to render. Used by the
@@ -43,9 +44,11 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
     .single()
   const proj = Array.isArray(ep?.story_projects) ? ep?.story_projects[0] : ep?.story_projects
   const generateAudio = (proj as { generate_audio?: boolean } | null)?.generate_audio ?? true
-  // optional PER-SHOT motion board: when present it's prepended to this shot's
-  // references to bias its movement. Presence is the opt-in.
-  const motionBoardPath = (shot as { motion_board_path?: string | null }).motion_board_path ?? null
+  // PER-SHOT motion board, prepended to this shot's references to bias its
+  // movement. Board-first: auto-generate it if missing so every render uses one
+  // (it can't be applied retroactively). Best-effort — a board failure (incl.
+  // insufficient credits) must not block the render.
+  let motionBoardPath = (shot as { motion_board_path?: string | null }).motion_board_path ?? null
 
   // explicit override wins; otherwise the shot's persisted choice (so the drain
   // renders on the chosen model even after a closed tab); else auto-route.
@@ -59,6 +62,18 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
   }
   if (!shot.video_prompt) {
     return { status: 400, body: { error: 'Shot has no motion prompt' } }
+  }
+
+  // Board-first: ensure a motion board exists before rendering (auto-generate it
+  // if missing), so the render always includes it. Done OUTSIDE the render lock
+  // (image gen is slow) and best-effort — never block the render on it.
+  if (!motionBoardPath) {
+    try {
+      const board = await generateShotMotionBoard(serviceClient, userId, shotId, Date.now())
+      motionBoardPath = board.storagePath
+    } catch (e) {
+      console.error('[story-studio] auto motion-board failed (rendering without it):', e)
+    }
   }
 
   const lock = await withAdvisoryLock(serviceClient, hashLockKey(`story-render:${userId}`), async (): Promise<SubmitShotResult> => {
