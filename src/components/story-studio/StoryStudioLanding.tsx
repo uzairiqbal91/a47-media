@@ -126,11 +126,11 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
               New story
             </Button>
           </DialogTrigger>
-          <DialogContent className="sm:max-w-lg">
+          <DialogContent className="grid-rows-[auto_1fr_auto] max-h-[90vh] sm:max-w-lg">
             <DialogHeader>
               <DialogTitle>New story project</DialogTitle>
             </DialogHeader>
-            <div className="space-y-4">
+            <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
               <div className="space-y-1.5">
                 <Label htmlFor="story-name">Project name</Label>
                 <Input
