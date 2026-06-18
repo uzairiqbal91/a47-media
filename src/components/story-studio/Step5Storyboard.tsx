@@ -92,10 +92,10 @@ export function Step5Storyboard({
                       </div>
                     </div>
 
-                    <div className="relative mt-2 aspect-[9/16] max-h-80 w-full overflow-hidden rounded-md border border-border bg-muted">
+                    <div className="relative mt-2 flex h-80 w-full items-center justify-center overflow-hidden rounded-md border border-border bg-muted">
                       {shot.keyframe_url && shot.keyframe_status !== 'none' ? (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img src={shot.keyframe_url} alt={`Shot ${shot.shot_number} keyframe`} className="h-full w-full object-cover" />
+                        <img src={shot.keyframe_url} alt={`Shot ${shot.shot_number} keyframe`} className="h-full w-auto object-contain" />
                       ) : (
                         <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
                           {busy ? <Spinner className="h-5 w-5" /> : 'No keyframe yet'}

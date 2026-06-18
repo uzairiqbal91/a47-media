@@ -97,10 +97,10 @@ export function Step4References({
                 <p className="truncate text-sm font-semibold text-foreground">{ref.name}</p>
                 <Badge variant="outline">{KIND_LABELS[ref.kind]}</Badge>
               </div>
-              <div className="relative mt-3 aspect-[9/16] max-h-72 w-full overflow-hidden rounded-md border border-border bg-muted">
+              <div className="relative mt-3 flex h-72 w-full items-center justify-center overflow-hidden rounded-md border border-border bg-muted">
                 {ref.image_url ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={ref.image_url} alt={ref.name} className="h-full w-full object-cover" />
+                  <img src={ref.image_url} alt={ref.name} className="h-full w-auto object-contain" />
                 ) : (
                   <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
                     {generating ? <Spinner className="h-5 w-5" /> : 'Not generated yet'}
