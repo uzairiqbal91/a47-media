@@ -16,7 +16,6 @@ import type { ShotWithMeta } from './StoryWizard'
 interface Step6ShotsProps {
   shots: ShotWithMeta[]
   scenes: Pick<StoryScene, 'id' | 'scene_number'>[]
-  episodeId: string
   starting: boolean
   error: string | null
   onRenderAll: (model?: StoryRenderModel, includeCompleted?: boolean) => void
@@ -32,7 +31,7 @@ const STATUS_LABEL: Record<string, string> = {
   failed: 'Failed',
 }
 
-export function Step6Shots({ shots, scenes, episodeId, starting, error, onRenderAll, onRenderShot, onVariantChosen }: Step6ShotsProps) {
+export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRenderShot, onVariantChosen }: Step6ShotsProps) {
   // pin media URLs per shot id so background URL swaps (reupload cron) never
   // restart playback mid-watch (VideoLightbox lesson)
   const pinnedUrls = useRef<Map<string, string>>(new Map())
@@ -105,8 +104,6 @@ export function Step6Shots({ shots, scenes, episodeId, starting, error, onRender
       <p className="text-xs text-muted-foreground">
         Clips render two at a time (shared with AI Videos). You can close this tab — rendering resumes when you come back.
       </p>
-
-      <MotionBoard episodeId={episodeId} />
 
       <ol className="space-y-3">
         {eligible.map((shot, index) => {
@@ -182,6 +179,8 @@ export function Step6Shots({ shots, scenes, episodeId, starting, error, onRender
                     </Button>
                   )}
                 </div>
+                {/* per-shot motion board — guides this shot's movement at render */}
+                <MotionBoard shotId={shot.id} />
                 {/* compare versions (shows when this shot has 2+ completed renders) */}
                 {shot.video_status === 'completed' && (
                   <div className="mt-2">

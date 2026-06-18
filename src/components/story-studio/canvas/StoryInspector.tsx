@@ -16,6 +16,7 @@ import type { StoryActions } from '@/lib/story-studio/useStoryActions'
 import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, autoModel, isCopyrightError, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import { ShotVersions } from '../ShotVersions'
 import { RefineCopyrightButton } from '../RefineCopyrightButton'
+import { MotionBoard } from '../MotionBoard'
 import type { StoryNode, RefThumb } from '@/lib/story-studio/canvas-types'
 import type { ShotRefLink } from '@/lib/story-studio/build-graph'
 
@@ -136,6 +137,9 @@ function ShotInspector({
 
       {/* render versions (compare models that rendered this shot) */}
       {shot.video_status === 'completed' && <ShotVersions shotId={shotId} onChosen={onVariantChosen} />}
+
+      {/* per-shot motion board — guides this shot's movement at render */}
+      <MotionBoard shotId={shotId} compact />
 
       {/* keyframe prompt (image) */}
       <Field label={`Keyframe prompt${['ready', 'approved'].includes(shot.keyframe_status) ? ' (editing resets approval)' : ''}`}>

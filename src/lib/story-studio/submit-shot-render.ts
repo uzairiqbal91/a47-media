@@ -25,7 +25,7 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
   // guarantee as the route's RLS fetch); stored values re-derived server-side
   const { data: shot } = await serviceClient
     .from('story_shots')
-    .select(`id, episode_id, duration_sec, video_prompt, keyframe_status, keyframe_storage_path, video_status, stale, render_model,
+    .select(`id, episode_id, duration_sec, video_prompt, keyframe_status, keyframe_storage_path, video_status, stale, render_model, motion_board_path,
              story_shot_references(position, story_reference_assets(id, storage_path, status))`)
     .eq('id', shotId)
     .eq('publisher_id', userId)
@@ -36,14 +36,14 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
   // generate_audio flag in routeShot; no-op for DashScope models. Defaults on.
   const { data: ep } = await serviceClient
     .from('story_episodes')
-    .select('motion_board_path, story_projects(generate_audio)')
+    .select('story_projects(generate_audio)')
     .eq('id', shot.episode_id)
     .single()
   const proj = Array.isArray(ep?.story_projects) ? ep?.story_projects[0] : ep?.story_projects
   const generateAudio = (proj as { generate_audio?: boolean } | null)?.generate_audio ?? true
-  // optional motion board (episode-level): when present it's prepended to the
-  // shot's references to bias motion/staging. Presence is the opt-in.
-  const motionBoardPath = (ep as { motion_board_path?: string | null } | null)?.motion_board_path ?? null
+  // optional PER-SHOT motion board: when present it's prepended to this shot's
+  // references to bias its movement. Presence is the opt-in.
+  const motionBoardPath = (shot as { motion_board_path?: string | null }).motion_board_path ?? null
 
   // explicit override wins; otherwise the shot's persisted choice (so the drain
   // renders on the chosen model even after a closed tab); else auto-route.

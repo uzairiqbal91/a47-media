@@ -27,7 +27,7 @@ async function downscaleRef(url: string): Promise<{ base64: string; mimeType: st
 
 export interface GenerateMotionBoardInput {
   userId: string
-  episodeId: string
+  subjectId: string // shot id (or episode id) — used in the storage key
   prompt: string
   referenceUrls: string[] // character + environment reference images (public URLs)
   serviceClient: SupabaseClient
@@ -35,7 +35,7 @@ export interface GenerateMotionBoardInput {
 }
 
 export async function generateMotionBoard(input: GenerateMotionBoardInput): Promise<{ imageUrl: string; storagePath: string }> {
-  const { userId, episodeId, prompt, referenceUrls, serviceClient, timestamp } = input
+  const { userId, subjectId, prompt, referenceUrls, serviceClient, timestamp } = input
 
   const { error: deductError } = await serviceClient.rpc('deduct_credits', {
     p_publisher_id: userId,
@@ -50,7 +50,7 @@ export async function generateMotionBoard(input: GenerateMotionBoardInput): Prom
     const refBase64s = refs.length > 0 ? await Promise.all(refs.map(downscaleRef)) : undefined
     const { buffer, contentType } = await generateGptImage2(prompt, 'high', '16:9', refBase64s)
     const ext = contentType.includes('png') ? 'png' : 'jpg'
-    const storagePath = `${userId}/motion-board-${episodeId}-${timestamp}.${ext}`
+    const storagePath = `${userId}/motion-board-${subjectId}-${timestamp}.${ext}`
     const imageUrl = await uploadImageToStorage(buffer, contentType, storagePath, serviceClient, STORAGE_BUCKET)
     return { imageUrl, storagePath }
   } catch (err) {
