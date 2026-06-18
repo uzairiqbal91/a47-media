@@ -28,7 +28,7 @@ const FIELD_DEBOUNCE_MS = 800
 // (Phase 2 hoists the hook above the toggle for shared mutation state.)
 
 interface Props {
-  project: { id: string; name: string; genre: StoryGenre; idea_text: string }
+  project: { id: string; name: string; genre: StoryGenre; aspect_ratio: string | null; idea_text: string }
   episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null; positions?: CanvasPositions | null }
   initialScenes: StorySceneWithMeta[]
   initialReferences: StoryReferenceAsset[]
@@ -401,6 +401,7 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
           scenes={scenes}
           beats={beatSheet?.beats ?? []}
           projectName={projectMeta.name}
+          aspectRatio={projectMeta.aspect_ratio}
           links={links}
           shotReferences={shotReferences}
           actions={actions}

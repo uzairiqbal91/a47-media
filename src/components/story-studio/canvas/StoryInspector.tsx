@@ -20,6 +20,7 @@ import { RefineCopyrightButton } from '../RefineCopyrightButton'
 import { MotionBoard } from '../MotionBoard'
 import type { StoryNode, RefThumb } from '@/lib/story-studio/canvas-types'
 import type { ShotRefLink } from '@/lib/story-studio/build-graph'
+import { aspectBoxClass } from '@/lib/story-studio/aspect'
 
 // Figma-Weave-style property panel: select a node → its full settings open here.
 // Shot + Reference are fully editable (prompts, duration, attached refs, regen);
@@ -35,6 +36,7 @@ interface Props {
   projectName: string
   links: ShotRefLink[]
   shotReferences: Map<string, RefThumb[]>
+  aspectRatio: string | null
   actions: StoryActions
   linkingReference: { id: string; name: string } | null
   onStartLinking: (referenceId: string, name: string) => void
@@ -82,7 +84,7 @@ export function StoryInspector(props: Props) {
 
 // ── Shot: the powerhouse panel (prompts, duration, references, render) ──
 function ShotInspector({
-  shots, references, shotReferences, actions, onAddLink, onRemoveLink, onDownloadShot, onVariantChosen, scenes,
+  shots, references, shotReferences, actions, onAddLink, onRemoveLink, onDownloadShot, onVariantChosen, scenes, aspectRatio,
   shotId, sceneId, shotNumber, vinRole,
 }: Props & { shotId: string; sceneId: string; shotNumber: number; vinRole: ShotWithMeta['vin_role'] }) {
   const [picking, setPicking] = useState(false)
@@ -112,7 +114,7 @@ function ShotInspector({
       </p>
 
       {/* preview */}
-      <div className="aspect-[9/16] max-h-72 w-full overflow-hidden rounded-md border border-border bg-muted">
+      <div className={`${aspectBoxClass(aspectRatio)} max-h-72 w-full overflow-hidden rounded-md border border-border bg-muted`}>
         {shot.video_status === 'completed' && shot.video_url
           ? <video key={shot.id} src={shot.video_url} poster={shot.keyframe_url ?? undefined} controls playsInline className="h-full w-full object-contain" />
           : shot.keyframe_url
@@ -137,7 +139,7 @@ function ShotInspector({
       )}
 
       {/* render versions (compare models that rendered this shot) */}
-      {shot.video_status === 'completed' && <ShotVersions shotId={shotId} onChosen={onVariantChosen} />}
+      {shot.video_status === 'completed' && <ShotVersions shotId={shotId} onChosen={onVariantChosen} aspectRatio={aspectRatio} />}
 
       {/* per-shot motion board — guides this shot's movement at render */}
       <MotionBoard shotId={shotId} compact onChange={url => actions.setMotionBoard(shotId, url)} />
@@ -298,7 +300,7 @@ function ShotInspector({
 }
 
 // ── Reference: name/kind read-only, description editable, generate + link ──
-function ReferenceInspector({ reference: snapshot, references, actions, links, linkingReference, onStartLinking, onStopLinking }: Props & { reference: StoryReferenceAsset }) {
+function ReferenceInspector({ reference: snapshot, references, actions, links, linkingReference, onStartLinking, onStopLinking, aspectRatio }: Props & { reference: StoryReferenceAsset }) {
   // resolve the LIVE reference from state (the node-data copy is a build snapshot
   // and goes stale after a description edit / regeneration)
   const reference = references.find(r => r.id === snapshot.id) ?? snapshot
@@ -316,7 +318,7 @@ function ReferenceInspector({ reference: snapshot, references, actions, links, l
       <p className="text-[11px] capitalize text-muted-foreground">{reference.kind} · linked to {linkedCount} shot{linkedCount === 1 ? '' : 's'}</p>
 
       {reference.image_url && (
-        <div className="aspect-[9/16] max-h-72 w-full overflow-hidden rounded-md border border-border bg-muted">
+        <div className={`${aspectBoxClass(aspectRatio)} max-h-72 w-full overflow-hidden rounded-md border border-border bg-muted`}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={reference.image_url} alt={reference.name} className="h-full w-full object-contain" />
         </div>

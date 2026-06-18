@@ -11,12 +11,14 @@ import { ShotVersions } from './ShotVersions'
 import { RefineCopyrightButton } from './RefineCopyrightButton'
 import { MotionBoard } from './MotionBoard'
 import { ExpandableText } from './ExpandableText'
+import { aspectBoxClass } from '@/lib/story-studio/aspect'
 import type { StoryScene } from '@/types/story-studio'
 import type { ShotWithMeta } from './StoryWizard'
 
 interface Step6ShotsProps {
   shots: ShotWithMeta[]
   scenes: Pick<StoryScene, 'id' | 'scene_number'>[]
+  aspectRatio: string | null
   starting: boolean
   error: string | null
   onRenderAll: (model?: StoryRenderModel, includeCompleted?: boolean) => void
@@ -32,7 +34,7 @@ const STATUS_LABEL: Record<string, string> = {
   failed: 'Failed',
 }
 
-export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRenderShot, onVariantChosen }: Step6ShotsProps) {
+export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRenderAll, onRenderShot, onVariantChosen }: Step6ShotsProps) {
   // pin media URLs per shot id so background URL swaps (reupload cron) never
   // restart playback mid-watch (VideoLightbox lesson)
   const pinnedUrls = useRef<Map<string, string>>(new Map())
@@ -134,12 +136,12 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
                     controls
                     playsInline
                     preload="metadata"
-                    className="aspect-[9/16] w-full rounded-md border border-border bg-black object-cover"
+                    className={`${aspectBoxClass(aspectRatio)} w-full rounded-md border border-border bg-black object-contain`}
                   />
                 ) : shot.keyframe_url ? (
                   <div className="relative">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={shot.keyframe_url} alt={`Shot ${shot.shot_number}`} className="aspect-[9/16] w-full rounded-md border border-border object-cover" />
+                    <img src={shot.keyframe_url} alt={`Shot ${shot.shot_number}`} className={`${aspectBoxClass(aspectRatio)} w-full rounded-md border border-border object-contain`} />
                     {(shot.video_status === 'rendering' || shot.video_status === 'queued') && (
                       <div className="absolute inset-0 flex items-center justify-center rounded-md bg-black/40">
                         <Spinner className="h-5 w-5 text-white" />
@@ -197,7 +199,7 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
                 {/* compare versions (shows when this shot has 2+ completed renders) */}
                 {shot.video_status === 'completed' && (
                   <div className="mt-2">
-                    <ShotVersions shotId={shot.id} onChosen={onVariantChosen} />
+                    <ShotVersions shotId={shot.id} onChosen={onVariantChosen} aspectRatio={aspectRatio} />
                   </div>
                 )}
               </div>

@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react'
 import { Play } from 'lucide-react'
 import { STORY_RENDER_MODEL_LABELS, type StoryRenderModel } from '@/lib/story-studio/model-routing'
+import { aspectBoxClass } from '@/lib/story-studio/aspect'
 import type { ShotWithMeta } from '@/types/story-studio'
 
 interface Variant { id: string; model: string; video_url: string; created_at: string }
@@ -11,9 +12,10 @@ interface Variant { id: string; model: string; video_url: string; created_at: st
 // same prompt+refs). Preview each inline, "Use" sets it as the shot's keeper.
 // Shared by the canvas inspector and Step 6 (wizard). Self-hides when there's
 // nothing to compare (<2 versions). Fetches lazily per shotId.
-export function ShotVersions({ shotId, onChosen }: {
+export function ShotVersions({ shotId, onChosen, aspectRatio }: {
   shotId: string
   onChosen?: (shot: Partial<ShotWithMeta> & { id: string }) => void
+  aspectRatio?: string | null
 }) {
   const [data, setData] = useState<{ currentGenerationId: string | null; variants: Variant[] } | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
@@ -51,7 +53,7 @@ export function ShotVersions({ shotId, onChosen }: {
     <div className="rounded-md border border-border p-2">
       <p className="mb-1.5 text-[11px] font-medium text-muted-foreground">Versions ({data.variants.length}) — compare models</p>
       {preview && (
-        <video key={preview} src={preview} controls autoPlay playsInline className="mb-2 aspect-[9/16] max-h-72 w-full rounded border border-border bg-muted object-contain" />
+        <video key={preview} src={preview} controls autoPlay playsInline className={`mb-2 ${aspectBoxClass(aspectRatio ?? null)} max-h-72 w-full rounded border border-border bg-muted object-contain`} />
       )}
       <div className="space-y-1">
         {data.variants.map(v => {

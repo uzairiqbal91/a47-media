@@ -7,11 +7,13 @@ import { Switch } from '@/components/ui/switch'
 import { Spinner } from '@/components/ui/spinner'
 import { Check, LayoutGrid, RefreshCw, Trash2 } from 'lucide-react'
 import { STORY_TRANSITIONS, TRANSITION_LABELS, type StoryScene, type ShotTransition } from '@/types/story-studio'
+import { aspectBoxClass } from '@/lib/story-studio/aspect'
 import type { ShotWithMeta } from './StoryWizard'
 
 interface Step5StoryboardProps {
   shots: ShotWithMeta[]
   scenes: Pick<StoryScene, 'id' | 'scene_number' | 'description'>[]
+  aspectRatio: string | null
   proposing: boolean
   error: string | null
   busyShotIds: Set<string>
@@ -27,7 +29,7 @@ interface Step5StoryboardProps {
 }
 
 export function Step5Storyboard({
-  shots, scenes, proposing, error, busyShotIds,
+  shots, scenes, aspectRatio, proposing, error, busyShotIds,
   onPropose, onGenerateKeyframe, onApproveKeyframe, onEditPrompt, onSetContinuityAnchor, onSetTransition, onDeleteShot, onApprove, approving,
 }: Step5StoryboardProps) {
   if (shots.length === 0) {
@@ -93,10 +95,10 @@ export function Step5Storyboard({
                       </div>
                     </div>
 
-                    <div className="relative mt-2 flex h-80 w-full items-center justify-center overflow-hidden rounded-md border border-border bg-muted">
+                    <div className={`relative mt-2 ${aspectBoxClass(aspectRatio)} mx-auto max-h-80 w-full overflow-hidden rounded-md border border-border bg-muted`}>
                       {shot.keyframe_url && shot.keyframe_status !== 'none' ? (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img src={shot.keyframe_url} alt={`Shot ${shot.shot_number} keyframe`} className="h-full w-auto object-contain" />
+                        <img src={shot.keyframe_url} alt={`Shot ${shot.shot_number} keyframe`} className="h-full w-full object-contain" />
                       ) : (
                         <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
                           {busy ? <Spinner className="h-5 w-5" /> : 'No keyframe yet'}

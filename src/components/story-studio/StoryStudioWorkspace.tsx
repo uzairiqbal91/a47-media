@@ -18,7 +18,7 @@ const StoryCanvasContainer = dynamic(
 )
 
 interface Props {
-  project: { id: string; name: string; genre: StoryGenre; visual_style: VisualStyle | null; idea_text: string }
+  project: { id: string; name: string; genre: StoryGenre; visual_style: VisualStyle | null; aspect_ratio: string | null; idea_text: string }
   episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null; positions?: CanvasPositions | null }
   initialScenes: StorySceneWithMeta[]
   initialReferences: StoryReferenceAsset[]

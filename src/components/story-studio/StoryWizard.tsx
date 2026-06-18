@@ -22,7 +22,7 @@ import { fetchEpisodeState } from '@/lib/story-studio/episode-state'
 export type { StorySceneWithMeta, ShotWithMeta } from '@/types/story-studio'
 
 interface StoryWizardProps {
-  project: { id: string; name: string; genre: StoryGenre; visual_style: VisualStyle | null; idea_text: string }
+  project: { id: string; name: string; genre: StoryGenre; visual_style: VisualStyle | null; aspect_ratio: string | null; idea_text: string }
   episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null }
   initialScenes: StorySceneWithMeta[]
   initialReferences: StoryReferenceAsset[]
@@ -609,6 +609,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
         return (
           <Step4References
             references={references}
+            aspectRatio={project.aspect_ratio}
             proposing={proposingRefs}
             error={refsError}
             generatingIds={generatingRefIds}
@@ -628,6 +629,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
           <Step6Shots
             shots={shots}
             scenes={scenes}
+            aspectRatio={project.aspect_ratio}
             starting={startingBatch}
             error={renderError}
             onRenderAll={renderAll}
@@ -640,6 +642,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
           <Step5Storyboard
             shots={shots}
             scenes={scenes}
+            aspectRatio={project.aspect_ratio}
             proposing={proposingBoard}
             error={boardError}
             busyShotIds={busyShotIds}
