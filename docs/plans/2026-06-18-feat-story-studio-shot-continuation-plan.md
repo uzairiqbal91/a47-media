@@ -20,14 +20,13 @@ keyframes** (still images from our Seedream pipeline).
 - The naive approach (chain the previous clip's *rendered* last frame into the next shot's first frame) needs **video frame extraction** — not available on Vercel serverless; only the VPS worker has ffmpeg, and it forces **serial rendering**.
 - Insight: the "last frame" can be a **generated still** (our keyframe pipeline), not a video-extracted frame. Seedance 2.0 ✓ and Wan 2.7 ✓ support **first+last frame** generation (interpolate between two supplied stills). So we generate **boundary keyframes** and pin shots to them — no extraction, renders stay parallel.
 
-## Core mechanism — boundary keyframes
-Treat keyframes as living *at the seams*:
-- A shot renders with `first_frame = opening keyframe` and (when it has one) `last_frame = ending keyframe`. Pinning both endpoints forces the model to **end exactly on the ending still** instead of drifting.
-- **`continuous`**: one **shared** boundary still — shot N's `last_frame` *is* shot N+1's `first_frame`. N ends on it, N+1 starts on it → pixel-identical, seamless. (At render, N+1's `first_frame` = the previous shot's ending keyframe; no copying, just a lookup.)
-- **`match_cut`**: N+1's opening is a **new** still that **echoes** N's ending *composition* (framing/shape/placement) with different content → a deliberate graphic-match cut.
+## Core mechanism — pin to a still at the seam
+A shot renders with `first_frame = its opening keyframe` and, when the seam calls for it, `last_frame = a still`. Pinning the last frame forces the model to **end exactly on that still** instead of drifting.
+- **`continuous`**: the seam still is **the NEXT shot's existing opening keyframe** — no new keyframe generated. Render shot N `first=N.keyframe, last=N+1.keyframe`; N+1 starts on its own keyframe → the boundary frame is identical → seamless. (Driven by the **successor's** transition: when N's next shot is `continuous`, pin N's last frame to it.)
+- **`match_cut`**: N+1's opening is a **new** still that **echoes** N's *ending* composition (framing/shape/placement) with different content → a deliberate graphic-match cut. This is the only mode that needs a generated ending keyframe for N.
 - **`cut`**: unchanged — single opening keyframe, as today.
 
-Renders stay **parallel** (the handoff is a generated still, not an extracted video frame) — no serial dependency.
+Renders stay **parallel** (the handoff is an already-generated still, not an extracted video frame) — no serial dependency.
 
 ## continuous vs match_cut — what differs
 
@@ -44,8 +43,14 @@ Renders stay **parallel** (the handoff is a generated still, not an extracted vi
 
 ## Technical approach
 
-### Data model (migration — hand-run by Ken)
-Add an **ending keyframe** to `story_shots` (mirrors the opening keyframe columns):
+### How the first & last frame prompts are decided (audit-corrected)
+- **First frame** = the shot's existing **`image_prompt`** (the opening keyframe). The storyboard LLM already writes it as a *static* opening-frame description. Nothing new.
+- **`continuous` last frame** = **the NEXT shot's opening keyframe** (its `image_prompt` still), reused. A continuous shot flows into the next shot, which already has a clean opening keyframe — so the shared boundary is that still. **No new prompt, no new keyframe, no new column.** Render shot N with `first=N.keyframe, last=N+1.keyframe`.
+- **`match_cut` last frame** = a **dedicated static `endImagePrompt`** the storyboard LLM emits (alongside `imagePrompt`) — NOT a recycled `video_prompt` motion beat (those describe movement, not a final composition, so they make poor image prompts). Only `match_cut` needs this.
+
+### Data model
+- **Phase 1 (`continuous`): NO migration.** It reuses existing opening keyframes; the only new field already exists (`transition`).
+- **Phase 3 (`match_cut`) migration** — the ending keyframe + its prompt, generated only for shots a `match_cut` follows:
 ```sql
 ALTER TABLE story_shots
   ADD COLUMN IF NOT EXISTS end_image_prompt text,
@@ -54,20 +59,19 @@ ALTER TABLE story_shots
   ADD COLUMN IF NOT EXISTS end_keyframe_status text NOT NULL DEFAULT 'none'
     CHECK (end_keyframe_status IN ('none','generating','ready','approved','failed'));
 ```
-An ending keyframe is only generated where it's needed: a shot **followed by** a `continuous`/`match_cut` shot. `cut`-followed shots and the last shot stay single-keyframe.
+Plus add `endImagePrompt` to `storyboardSceneResponseSchema` so the LLM produces a static ending-frame description.
 
-### Ending-keyframe generation
-- New endpoint `POST /shots/[id]/end-keyframe` (parallels `keyframe`): generates the ending still from `end_image_prompt`, conditioned on the same character/env refs + visual style.
-- `end_image_prompt` auto-derived from the shot's **last timecoded beat** of `video_prompt`. NOTE: `toPanels` is **local to the motion-board route, not exported** — extract it to a shared util (e.g. `src/lib/story-studio/shot-beats.ts`) to reuse here. Editable.
-- For **continuous**, the boundary is shared: N+1's `first_frame` = N's `end_keyframe` (render-time lookup; N+1 needs no separate opening keyframe).
-- For **match_cut**, N+1's **opening keyframe** is generated with N's `end_keyframe` as a **leading composition reference** + directive: "new scene; match the previous frame's framing, dominant shape, and subject placement; change the content."
+### Ending-keyframe generation (match_cut only — Phase 3)
+- `POST /shots/[id]/end-keyframe` (parallels `keyframe`): generates N's ending still from `endImagePrompt`, conditioned on character/env refs + visual style.
+- N+1's **opening keyframe** is then generated with N's `end_keyframe` as a **leading composition reference** + directive: "new scene; match the previous frame's framing, dominant shape, and subject placement; change the content."
 
 ### Render routing (`model-routing.ts` / `submit-shot-render.ts`)
-First+last frame mode when continuation applies:
-- **`submitShotRender` must look up the predecessor shot** (narrative order: scene_number, then shot_number) and its `end_keyframe` — it currently selects only the single shot, so this is a NEW query (load the episode's shot+scene ordering, find the immediately-preceding shot).
-- **`ShotRouteInput` must be extended** with `firstFrameUrl` / `lastFrameUrl` (today it only has `keyframeUrl` + `referenceUrls`), and `routeShot` needs a **continuation branch** that builds first/last mode instead of the R2V reference path.
-- `first_frame` = (`transition==='continuous'` && prev.end_keyframe ready) ? **prev shot's ending keyframe** : this shot's opening keyframe.
-- `last_frame` = this shot's ending keyframe (if ready).
+First+last frame mode when continuation applies. **The pin is driven by the SUCCESSOR, not the predecessor:**
+- When rendering shot N, **look up the NEXT shot** (narrative order: scene_number, then shot_number). `submitShotRender` selects only the single shot today → NEW query (episode shot+scene ordering, find the immediately-following shot).
+- If `next.transition === 'continuous'` and `next.keyframe` is ready → set **N's `last_frame` = next shot's opening keyframe** (the shared boundary). N renders `first=N.keyframe, last=next.keyframe`. Otherwise N renders single-keyframe as today.
+- (Phase 3 `match_cut`: N's `last_frame` = N's own `end_keyframe`.)
+- **`ShotRouteInput` must be extended** with `firstFrameUrl` / `lastFrameUrl` (today: only `keyframeUrl` + `referenceUrls`), and `routeShot` needs a **continuation branch** building first/last mode instead of the R2V reference path.
+- If the next shot's keyframe isn't ready yet, skip the pin and render normally (graceful — never block on the successor).
 - Build provider payload in **first/last mode**:
   - **Seedance 2.0 — ALREADY IMPLEMENTED & PROVEN.** `buildSeedance2Content` handles `first_frame`+`last_frame` roles and `ai-videos/route.ts` already ships `firstFrameUrl`/`lastFrameUrl`. Reuse it. Roles are **mutually exclusive with `reference_image`** — fine: identity is baked into the boundary stills. The `optimizeRenderPrompt`/`@Image N` path adjusts (map first/last instead of refs).
   - **Wan 2.7 / HappyHorse 1.0 (DashScope) — NOT IMPLEMENTED.** First+last is an **I2V-style** input (`media: [{type:'first_frame'},{type:'last_frame'}]`), NOT the R2V path. `buildWanInput`'s I2V branch builds only a *single* `first_frame`; R2V uses `reference_image`. A **new first+last branch in `buildWanInput` is required**, and the **exact DashScope first-last request format MUST be verified** (the `WanI2VInput` type anticipates `last_frame`, but nothing builds or sends it today). NOT a one-line `ALLOWED_R2V_TYPES` change.
@@ -88,13 +92,11 @@ All three are *capable*, but only **Seedance is built today**. Wan/HappyHorse ne
 - Render gating: a continuation shot is renderable when its required boundary keyframe(s) are `approved`.
 
 ## Phases (re-scoped after code audit)
-**Shared foundation (Phase 1):** `end_keyframe_*` columns (migration) · extract `toPanels` → shared util · `end-keyframe` generation endpoint · `submitShotRender` predecessor-shot lookup · `ShotRouteInput` first/last extension + `routeShot` continuation branch · restale end-keyframe on `video_prompt` edit · UI to generate/approve ending keyframes.
+- **Phase 1 — `continuous` on Seedance (NO migration):** `submitShotRender` successor lookup → when next shot is `continuous`, set `last_frame = next.keyframe`; extend `ShotRouteInput` + `routeShot` continuation branch; reuse Seedance's **already-proven** first+last (`buildSeedance2Content`). Reuses existing opening keyframes → no new column, no ending-keyframe generation. Lowest risk; seamless continuation on the default model.
+- **Phase 2 — `continuous` on Wan + HappyHorse:** new first+last branch in `buildWanInput` + **verify the DashScope first-last request format** (official Wan first-last API), then test on HappyHorse. Capability confirmed; implementation + contract-verification is the work.
+- **Phase 3 — `match_cut`:** the only phase that needs the migration (`end_keyframe_*` + `endImagePrompt` in the storyboard schema), the `end-keyframe` endpoint, `toPanels` extraction, and composition-echo opening-keyframe generation. Hardest, most niche.
 
-- **Phase 1 — `continuous` on Seedance:** the foundation above, wired to Seedance's **already-proven** first+last support. Lowest risk; delivers seamless continuation on the default model.
-- **Phase 2 — `continuous` on Wan + HappyHorse:** new first+last branch in `buildWanInput` + **verify the DashScope first-last request format** against the official Wan first-last-frame API, then test on HappyHorse. (Capability confirmed; implementation + contract-verification is the work.)
-- **Phase 3 — `match_cut`:** composition-echo opening-keyframe generation (conditioned on prev.end), reusing the boundary machinery. Hardest, most niche.
-
-`cut` is unchanged throughout. (Earlier this was framed as "all three in Phase 1" — the audit showed only Seedance's first+last is built today, so Wan/HappyHorse move to Phase 2.)
+`cut` is unchanged throughout. Note the big shift from the first draft: `continuous` reuses the next shot's opening keyframe, so the ending-keyframe machinery is **only** needed for `match_cut`.
 
 ## Acceptance criteria
 - [ ] A `continuous` boundary renders shot N ending and shot N+1 beginning on the **same generated still** (visually seamless at the cut).
@@ -107,12 +109,12 @@ All three are *capable*, but only **Seedance is built today**. Wan/HappyHorse ne
 - [ ] (Phase 2) `match_cut` N+1 opening visibly echoes N's ending framing with new content.
 
 ## Risks / open questions
-- **Approval flow:** for `continuous`, N+1's opening *is* the shared boundary — what does the user approve, and does N+1 still generate its own (now-unused) opening keyframe? (Lean: skip N+1's own opening for continuous; approve the boundary once.)
-- **Seedance first/last vs reference_image exclusivity:** confirmed mutually exclusive — continuation shots drop `reference_image` and rely on identity baked into the boundary stills. Verify identity holds without the explicit refs.
-- **match_cut echo fidelity:** GPT Image 2 has no ControlNet/layout-lock; the composition echo is prompt-driven and approximate. May need iteration; acceptable for an artistic cut.
-- **Boundary prompt coherence:** the shared continuous boundary must read as both "N's end" and "N+1's start" — derive from the seam's beats; verify it isn't contradictory.
-- **Cost:** +1 keyframe generation per continuation seam (1 credit). Bounded to seams, not all shots.
-- **Editing churn:** editing a shot's `video_prompt` should restale its ending keyframe (like opening keyframe on image-prompt edit) so the boundary doesn't drift.
+- **Approval flow (continuous): resolved** — N+1's opening keyframe (already approved in the storyboard step) *is* the boundary. Nothing extra to generate or approve; N is simply pinned to end on it.
+- **Motion vs boundary coherence:** shot N's `video_prompt` motion must plausibly end at N+1's opening composition. For a `continuous` seam the storyboard intends this, but verify the interpolation doesn't fight N's described motion. Mitigation: only auto-pin when the storyboard marked it `continuous`; user can override.
+- **Seedance first/last vs reference_image exclusivity:** confirmed mutually exclusive — continuation shots drop `reference_image` and rely on identity baked into the keyframe stills (generated with refs). Verify identity holds without the explicit refs.
+- **Successor readiness:** if the next shot's keyframe isn't approved yet, skip the pin and render normally (no blocking). Re-rendering N after the next keyframe exists applies the pin.
+- **match_cut echo fidelity (Phase 3):** GPT Image 2 has no ControlNet/layout-lock; the composition echo is prompt-driven and approximate. Acceptable for an artistic cut.
+- **Cost:** Phase 1 `continuous` adds **zero** extra keyframes (reuses existing). Only `match_cut` (Phase 3) adds +1 keyframe per match seam.
 
 ## References
 - `src/lib/story-studio/model-routing.ts` (routeShot — add first/last mode)
