@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { RefreshCw } from 'lucide-react'
-import { MAX_EPISODE_SECONDS, VIN_ROLES, type Beat, type VinRole } from '@/types/story-studio'
+import { MAX_EPISODE_SECONDS, SHOT_DURATION_MAX, VIN_ROLES, type Beat, type VinRole } from '@/types/story-studio'
 
 const VIN_LABELS: Record<VinRole, string> = {
   open_loop: 'Hook',
@@ -94,6 +94,14 @@ export function Step2Beats({ beats, generating, error, onGenerate, onBeatsChange
                 />
                 <span className="text-xs text-muted-foreground">s</span>
               </div>
+              {beat.durationSec > SHOT_DURATION_MAX && (
+                <span
+                  className="whitespace-nowrap text-[11px] text-muted-foreground"
+                  title={`Clips render at most ${SHOT_DURATION_MAX}s each, so this beat is split into multiple shots at the storyboard step.`}
+                >
+                  ≈ {Math.ceil(beat.durationSec / SHOT_DURATION_MAX)} shots
+                </span>
+              )}
               <Badge variant="outline">intensity {beat.emotionalIntensity}/10</Badge>
             </div>
             <Textarea

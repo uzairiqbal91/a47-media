@@ -380,6 +380,11 @@ function BeatInspector({ beats, onEditBeat, beatId, fallback }: Props & { beatId
         </Field>
         <Field label={`Duration (${SHOT_DURATION_MIN}–${BEAT_DURATION_MAX}s)`}>
           <input type="number" min={SHOT_DURATION_MIN} max={BEAT_DURATION_MAX} value={beat.durationSec} disabled={!canEdit} className={inputCls} onChange={e => onEditBeat(beatId, { durationSec: clampNum(e.target.value, SHOT_DURATION_MIN, BEAT_DURATION_MAX) })} />
+          {beat.durationSec > SHOT_DURATION_MAX && (
+            <p className="mt-1 text-[10px] text-muted-foreground" title={`Clips render at most ${SHOT_DURATION_MAX}s each.`}>
+              ≈ {Math.ceil(beat.durationSec / SHOT_DURATION_MAX)} shots (split at the storyboard step)
+            </p>
+          )}
         </Field>
       </div>
       {!canEdit && <p className="text-[11px] text-destructive">This beat predates canvas editing — edit it once in the Wizard to enable it here.</p>}
