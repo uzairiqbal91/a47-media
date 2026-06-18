@@ -241,9 +241,15 @@ function ShotNode({ data }: NodeProps<StoryNode & { data: Extract_<'shot'> }>) {
         <span className="rounded-full bg-muted px-1.5 py-0.5 text-[9px] font-semibold text-muted-foreground" title={refs.length > 0 ? 'Reference-to-video (HappyHorse) — uses the keyframe + attached reference photos' : 'Image-to-video (Seedance) — uses the keyframe only'}>{modelLabel}</span>
       </div>
 
-      {/* Attached reference photos (the r2v inputs) — visible at a glance */}
-      {refs.length > 0 && (
+      {/* Attached R2V inputs — motion board (if any) + reference photos */}
+      {(refs.length > 0 || rt?.motionBoardUrl) && (
         <div className="flex flex-wrap gap-1">
+          {rt?.motionBoardUrl && (
+            <div title="Motion board (movement guide)" className="h-8 w-8 overflow-hidden rounded border-2 border-primary bg-muted">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={rt.motionBoardUrl} alt="Motion board" className="h-full w-full object-cover" />
+            </div>
+          )}
           {refs.map(r => (
             <div key={r.id} title={`${r.name} (${r.kind})`} className="h-8 w-8 overflow-hidden rounded border border-border bg-muted">
               {r.imageUrl

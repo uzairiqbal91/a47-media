@@ -139,7 +139,7 @@ function ShotInspector({
       {shot.video_status === 'completed' && <ShotVersions shotId={shotId} onChosen={onVariantChosen} />}
 
       {/* per-shot motion board — guides this shot's movement at render */}
-      <MotionBoard shotId={shotId} compact />
+      <MotionBoard shotId={shotId} compact onChange={url => actions.setMotionBoard(shotId, url)} />
 
       {/* keyframe prompt (image) */}
       <Field label={`Keyframe prompt${['ready', 'approved'].includes(shot.keyframe_status) ? ' (editing resets approval)' : ''}`}>

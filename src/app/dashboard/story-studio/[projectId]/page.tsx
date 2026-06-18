@@ -36,7 +36,7 @@ export default async function StoryProjectPage({ params }: { params: Promise<{ p
       .order('created_at'),
     supabase
       .from('story_shots')
-      .select('id, scene_id, episode_id, shot_number, vin_role, duration_sec, image_prompt, video_prompt, keyframe_url, keyframe_status, video_generation_id, video_status, video_url, stale, error_message, copyright_refined, continuity_anchor, updated_at')
+      .select('id, scene_id, episode_id, shot_number, vin_role, duration_sec, image_prompt, video_prompt, keyframe_url, keyframe_status, video_generation_id, video_status, video_url, stale, error_message, copyright_refined, continuity_anchor, motion_board_url, updated_at')
       .eq('episode_id', episode.id)
       .order('shot_number'),
   ])

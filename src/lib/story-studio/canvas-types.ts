@@ -34,6 +34,7 @@ export interface ShotRuntime {
   imagePrompt: string | null
   videoPrompt: string | null
   durationSec: number
+  motionBoardUrl: string | null
   uiError?: string
 }
 /** Delivered via StoryCanvasContext, keyed by shotId — deep ShotNode reads. */

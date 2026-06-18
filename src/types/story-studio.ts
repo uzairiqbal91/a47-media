@@ -184,6 +184,9 @@ export interface StoryShot {
   // when true (default), this shot's keyframe is generated conditioned on the
   // previous in-scene shot's keyframe (visual continuity). false = fresh look.
   continuity_anchor: boolean
+  // optional per-shot motion board (sketch pose-sheet); when set it's prepended
+  // to this shot's R2V references at render. null = none.
+  motion_board_url: string | null
   updated_at: string
 }
 

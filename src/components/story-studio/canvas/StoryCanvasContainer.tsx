@@ -265,6 +265,7 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
       imagePrompt: s.image_prompt,
       videoPrompt: s.video_prompt,
       durationSec: s.duration_sec,
+      motionBoardUrl: s.motion_board_url,
       uiError: s.uiError,
     }]),
   ), [shots])
