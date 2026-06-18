@@ -3,6 +3,7 @@
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
+import { Switch } from '@/components/ui/switch'
 import { Spinner } from '@/components/ui/spinner'
 import { Check, LayoutGrid, RefreshCw, Trash2 } from 'lucide-react'
 import type { StoryScene } from '@/types/story-studio'
@@ -18,6 +19,7 @@ interface Step5StoryboardProps {
   onGenerateKeyframe: (shotId: string) => void
   onApproveKeyframe: (shotId: string) => void
   onEditPrompt: (shotId: string, field: 'imagePrompt' | 'videoPrompt', value: string) => void
+  onSetContinuityAnchor: (shotId: string, value: boolean) => void
   onDeleteShot: (shotId: string) => void
   onApprove: () => void
   approving: boolean
@@ -25,7 +27,7 @@ interface Step5StoryboardProps {
 
 export function Step5Storyboard({
   shots, scenes, proposing, error, busyShotIds,
-  onPropose, onGenerateKeyframe, onApproveKeyframe, onEditPrompt, onDeleteShot, onApprove, approving,
+  onPropose, onGenerateKeyframe, onApproveKeyframe, onEditPrompt, onSetContinuityAnchor, onDeleteShot, onApprove, approving,
 }: Step5StoryboardProps) {
   if (shots.length === 0) {
     return (
@@ -67,7 +69,7 @@ export function Step5Storyboard({
           <section key={scene.id}>
             <h3 className="text-sm font-semibold text-foreground">Scene {scene.scene_number}</h3>
             <div className="mt-2 grid gap-4 sm:grid-cols-2">
-              {sceneShots.map(shot => {
+              {sceneShots.map((shot, shotIdx) => {
                 const busy = busyShotIds.has(shot.id) || shot.keyframe_status === 'generating'
                 const isApproved = shot.keyframe_status === 'approved'
                 return (
@@ -126,6 +128,16 @@ export function Step5Storyboard({
                       disabled={busy}
                       onChange={e => onEditPrompt(shot.id, 'videoPrompt', e.target.value)}
                     />
+
+                    {shotIdx > 0 && (
+                      <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-border p-2">
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-medium text-foreground">Continue from previous shot</p>
+                          <p className="text-[10px] text-muted-foreground">Matches this scene&apos;s look on the next keyframe. Off = fresh angle / cutaway.</p>
+                        </div>
+                        <Switch checked={shot.continuity_anchor} onCheckedChange={v => onSetContinuityAnchor(shot.id, v)} disabled={busy} />
+                      </div>
+                    )}
 
                     <div className="mt-2 flex gap-2">
                       <Button

@@ -20,7 +20,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: shot } = await supabase
     .from('story_shots')
-    .select('id, image_prompt, keyframe_status, video_status, story_episodes(story_projects(visual_style)), story_shot_references(position, story_reference_assets(id, image_url, status))')
+    .select('id, scene_id, shot_number, continuity_anchor, image_prompt, keyframe_status, video_status, story_episodes(story_projects(visual_style)), story_shot_references(position, story_reference_assets(id, image_url, status))')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -59,8 +59,8 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     .maybeSingle()
   if (!claimed) return NextResponse.json({ error: 'Already generating' }, { status: 409 })
 
-  // condition on the shot's READY reference images, ordered by position (≤4)
-  const refUrls = (shot.story_shot_references ?? [])
+  // condition on the shot's READY reference images, ordered by position
+  const assetRefs = (shot.story_shot_references ?? [])
     .sort((a, b) => a.position - b.position)
     .map(link => {
       const asset = Array.isArray(link.story_reference_assets)
@@ -69,12 +69,32 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       return asset?.status === 'ready' ? asset.image_url : null
     })
     .filter((u): u is string => !!u)
-    .slice(0, 4)
+
+  // continuity anchoring: unless this shot opted out, condition on the previous
+  // shot IN THE SAME SCENE that already has a usable keyframe (greatest
+  // shot_number below this one). First-in-scene shots have no prior → fresh look
+  // (the natural scene-boundary cut). The anchor rides as the FIRST reference.
+  let anchorUrl: string | null = null
+  if (shot.continuity_anchor) {
+    const { data: prior } = await serviceClient
+      .from('story_shots')
+      .select('keyframe_url')
+      .eq('scene_id', shot.scene_id)
+      .lt('shot_number', shot.shot_number)
+      .in('keyframe_status', ['ready', 'approved'])
+      .not('keyframe_url', 'is', null)
+      .order('shot_number', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+    anchorUrl = prior?.keyframe_url ?? null
+  }
+  // anchor first, then asset refs, capped at the 4-ref limit
+  const refUrls = (anchorUrl ? [anchorUrl, ...assetRefs] : assetRefs).slice(0, 4)
 
   try {
     const result = await generateStoryImage({
       userId: user.id,
-      prompt: buildKeyframePrompt(shot.image_prompt, visualStyle),
+      prompt: buildKeyframePrompt(shot.image_prompt, visualStyle, { continuityAnchor: !!anchorUrl }),
       referenceUrls: refUrls,
       description: 'Story Studio keyframe',
       supabase,

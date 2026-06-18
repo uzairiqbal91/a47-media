@@ -265,8 +265,18 @@ export function buildReferenceImagePrompt(kind: string, name: string, descriptio
 
 /** Deterministic keyframe prompt: style directive + the shot's image prompt +
  *  the no-text/consistency safeguard appended server-side (kept ≤1000 chars). */
-export function buildKeyframePrompt(imagePrompt: string, visualStyle?: VisualStyle | null): string {
+export function buildKeyframePrompt(
+  imagePrompt: string,
+  visualStyle?: VisualStyle | null,
+  opts?: { continuityAnchor?: boolean },
+): string {
   const safeguard = ' Strictly no rendered text, captions, subtitles, or watermarks. Maintain the exact appearance AND rendering style of the people and places shown in the reference images.'
+  // when anchoring, the FIRST reference image is the previous in-scene shot's
+  // keyframe — the new frame must read as the same scene, only re-framed.
+  const continuity = opts?.continuityAnchor
+    ? ' The first reference image is the previous shot in this same scene: keep the identical location, set, lighting, and time of day; change only the camera framing and action as described.'
+    : ''
+  const tail = continuity + safeguard
   const head = [styleDirective(visualStyle), imagePrompt].filter(Boolean).join(' ')
-  return head.slice(0, 1000 - safeguard.length) + safeguard
+  return head.slice(0, 1000 - tail.length) + tail
 }

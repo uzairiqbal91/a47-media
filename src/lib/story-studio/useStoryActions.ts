@@ -23,6 +23,7 @@ export interface StoryActions {
   editReferenceDescription: (referenceId: string, description: string) => void
   editShotPrompt: (shotId: string, field: 'imagePrompt' | 'videoPrompt', value: string) => void
   editShotDuration: (shotId: string, durationSec: number) => void
+  setContinuityAnchor: (shotId: string, value: boolean) => void
   generateKeyframe: (shotId: string) => Promise<void>
   approveKeyframe: (shotId: string) => Promise<void>
   renderShot: (shotId: string, model?: StoryRenderModel) => void
@@ -109,6 +110,16 @@ export function useStoryActions({ episodeId, setShots, setReferences, queueShot 
     }, DEBOUNCE_MS))
   }, [setShots])
 
+  // per-shot continuity override — immediate optimistic PATCH. Affects the NEXT
+  // keyframe generation only, so no keyframe reset here.
+  const setContinuityAnchor = useCallback((shotId: string, value: boolean) => {
+    setShots(prev => prev.map(s => (s.id === shotId ? { ...s, continuity_anchor: value } : s)))
+    void fetch(`/api/story-studio/shots/${shotId}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ continuityAnchor: value }),
+    })
+  }, [setShots])
+
   const generateKeyframe = useCallback(async (shotId: string) => {
     setBusy(shotId, true)
     setShots(prev => prev.map(s => (s.id === shotId ? { ...s, uiError: undefined } : s)))
@@ -143,5 +154,5 @@ export function useStoryActions({ episodeId, setShots, setReferences, queueShot 
 
   const renderShot = useCallback((shotId: string, model?: StoryRenderModel) => { queueShot(shotId, model) }, [queueShot])
 
-  return { busyIds, generateReference, editReferenceDescription, editShotPrompt, editShotDuration, generateKeyframe, approveKeyframe, renderShot }
+  return { busyIds, generateReference, editReferenceDescription, editShotPrompt, editShotDuration, setContinuityAnchor, generateKeyframe, approveKeyframe, renderShot }
 }

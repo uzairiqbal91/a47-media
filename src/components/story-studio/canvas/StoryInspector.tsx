@@ -2,6 +2,7 @@
 
 import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
 import { Spinner } from '@/components/ui/spinner'
 import { X, RefreshCw, Check, Play, Link2, Plus, Download, User, Clapperboard, FileText, ListOrdered, Lightbulb } from 'lucide-react'
 import { useState } from 'react'
@@ -93,6 +94,9 @@ function ShotInspector({
   const busy = actions.busyIds.has(shotId) || shot.keyframe_status === 'generating'
   const isRendering = shot.video_status === 'queued' || shot.video_status === 'rendering'
   const modelLabel = refs.length > 0 ? 'R2V · HappyHorse' : 'I2V · Seedance'
+  // continuity toggle only makes sense when a prior shot in this scene exists to
+  // anchor on (the first shot in a scene always establishes a fresh look).
+  const hasPriorInScene = shots.some(s => s.scene_id === sceneId && s.shot_number < shotNumber)
 
   return (
     <>
@@ -224,6 +228,15 @@ function ShotInspector({
 
       {/* actions (mirror the node face + wizard guards) */}
       <div className="space-y-1.5 border-t border-border pt-3">
+        {hasPriorInScene && (
+          <div className="flex items-center justify-between gap-2 rounded-md border border-border p-2">
+            <div className="min-w-0">
+              <p className="text-[11px] font-medium text-foreground">Continue from previous shot</p>
+              <p className="text-[10px] text-muted-foreground">Matches this scene&apos;s look on the next keyframe. Off = fresh angle / cutaway.</p>
+            </div>
+            <Switch checked={shot.continuity_anchor} onCheckedChange={v => actions.setContinuityAnchor(shotId, v)} disabled={isRendering} />
+          </div>
+        )}
         {!isRendering && (
           <Button variant="outline" size="sm" className="w-full" disabled={busy || !shot.image_prompt} onClick={() => actions.generateKeyframe(shotId)}>
             {busy ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <RefreshCw className="mr-2 h-3.5 w-3.5" />}

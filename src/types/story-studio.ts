@@ -181,6 +181,9 @@ export interface StoryShot {
   // true once the copyright refiner has rewritten this shot's motion prompt;
   // a repeat copyright failure then means the image (keyframe/refs) is the cause
   copyright_refined: boolean
+  // when true (default), this shot's keyframe is generated conditioned on the
+  // previous in-scene shot's keyframe (visual continuity). false = fresh look.
+  continuity_anchor: boolean
   updated_at: string
 }
 

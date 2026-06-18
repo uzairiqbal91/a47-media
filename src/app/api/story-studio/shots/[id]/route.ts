@@ -13,6 +13,9 @@ const patchSchema = z.object({
   imagePrompt: z.string().trim().min(1).max(IMAGE_PROMPT_MAX_CHARS).optional(),
   videoPrompt: z.string().trim().min(1).max(VIDEO_PROMPT_MAX_CHARS).optional(),
   durationSec: z.number().int().min(SHOT_DURATION_MIN).max(SHOT_DURATION_MAX).optional(),
+  // per-shot keyframe continuity override (false = fresh look, don't anchor on
+  // the previous in-scene keyframe). Only affects the NEXT keyframe generation.
+  continuityAnchor: z.boolean().optional(),
   // approval is requested via PATCH but executed with the service client
   // (keyframe_status is a trigger-protected column)
   approveKeyframe: z.literal(true).optional(),
@@ -43,7 +46,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: 'This shot is rendering — wait for it to finish' }, { status: 409 })
   }
 
-  const { imagePrompt, videoPrompt, durationSec, approveKeyframe } = parsed.data
+  const { imagePrompt, videoPrompt, durationSec, continuityAnchor, approveKeyframe } = parsed.data
 
   if (approveKeyframe) {
     if (shot.keyframe_status !== 'ready') {
@@ -66,13 +69,14 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (imagePrompt !== undefined) update.image_prompt = imagePrompt
   if (videoPrompt !== undefined) update.video_prompt = videoPrompt
   if (durationSec !== undefined) update.duration_sec = durationSec
+  if (continuityAnchor !== undefined) update.continuity_anchor = continuityAnchor
 
   const { data: updated, error } = await supabase
     .from('story_shots')
     .update(update)
     .eq('id', id)
     .eq('publisher_id', user.id)
-    .select('id, image_prompt, video_prompt, duration_sec, keyframe_status, updated_at')
+    .select('id, image_prompt, video_prompt, duration_sec, keyframe_status, continuity_anchor, updated_at')
     .single()
   if (error || !updated) {
     console.error('[story-studio] shot patch failed:', error)

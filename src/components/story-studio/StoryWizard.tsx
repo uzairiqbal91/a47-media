@@ -505,6 +505,15 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     })
   }
 
+  // per-shot keyframe continuity override — affects the next keyframe gen only
+  function setContinuityAnchor(shotId: string, value: boolean) {
+    setShots(prev => prev.map(s => (s.id === shotId ? { ...s, continuity_anchor: value } : s)))
+    void fetch(`/api/story-studio/shots/${shotId}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ continuityAnchor: value }),
+    })
+  }
+
   async function deleteShot(shotId: string) {
     const prev = shots
     setShots(s => s.filter(x => x.id !== shotId))
@@ -629,6 +638,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             onGenerateKeyframe={generateKeyframe}
             onApproveKeyframe={approveKeyframe}
             onEditPrompt={editShotPrompt}
+            onSetContinuityAnchor={setContinuityAnchor}
             onDeleteShot={deleteShot}
             onApprove={approveStoryboard}
             approving={approving}
