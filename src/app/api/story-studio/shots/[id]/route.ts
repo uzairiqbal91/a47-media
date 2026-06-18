@@ -70,13 +70,17 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (videoPrompt !== undefined) update.video_prompt = videoPrompt
   if (durationSec !== undefined) update.duration_sec = durationSec
   if (continuityAnchor !== undefined) update.continuity_anchor = continuityAnchor
+  // editing the motion prompt invalidates the motion board (it's a visual echo
+  // of the prompt). Clear it so a stale board never conflicts with the new
+  // motion at render — regenerate from the updated prompt to re-enable it.
+  if (videoPrompt !== undefined) { update.motion_board_url = null; update.motion_board_path = null }
 
   const { data: updated, error } = await supabase
     .from('story_shots')
     .update(update)
     .eq('id', id)
     .eq('publisher_id', user.id)
-    .select('id, image_prompt, video_prompt, duration_sec, keyframe_status, continuity_anchor, updated_at')
+    .select('id, image_prompt, video_prompt, duration_sec, keyframe_status, continuity_anchor, motion_board_url, updated_at')
     .single()
   if (error || !updated) {
     console.error('[story-studio] shot patch failed:', error)

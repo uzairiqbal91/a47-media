@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 import { Handle, Position, NodeResizeControl, type NodeProps } from '@xyflow/react'
 import { Lightbulb, ListOrdered, FileText, User, Clapperboard, Film, RefreshCw, Check, Play, Loader2, Link2, X, Plus } from 'lucide-react'
 import { NodeShell, type NodeTone } from './NodeShell'
+import { ExpandableText } from '../ExpandableText'
 import { useStoryCanvas } from './StoryCanvasContext'
 import { GENRE_LABELS } from '@/types/story-studio'
 import type { StoryNode } from '@/lib/story-studio/canvas-types'
@@ -91,24 +92,6 @@ function ZoomableImage({ src, alt, className = '' }: { src: string; alt: string;
 // Clamped text with a Show more/less toggle (nodrag). Only shows the toggle
 // when the text is long enough to be clamped. Node grows when expanded —
 // xyflow v12 re-measures node height automatically.
-function ExpandableText({ text, className = '', clampThreshold = 110 }: { text: string; className?: string; clampThreshold?: number }) {
-  const [expanded, setExpanded] = useState(false)
-  const long = text.length > clampThreshold
-  return (
-    <div>
-      <p className={`${expanded || !long ? '' : 'line-clamp-2'} ${className}`}>{text}</p>
-      {long && (
-        <button
-          type="button"
-          onClick={e => { e.stopPropagation(); setExpanded(v => !v) }}
-          className="nodrag mt-0.5 text-[10px] font-medium text-primary hover:underline"
-        >
-          {expanded ? 'Show less' : 'Show more'}
-        </button>
-      )}
-    </div>
-  )
-}
 
 function ProjectNode({ data }: NodeProps<StoryNode & { data: Extract_<'project'> }>) {
   const { project } = data

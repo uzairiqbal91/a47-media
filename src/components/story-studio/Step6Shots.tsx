@@ -10,6 +10,7 @@ import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, isCopyrightError, type 
 import { ShotVersions } from './ShotVersions'
 import { RefineCopyrightButton } from './RefineCopyrightButton'
 import { MotionBoard } from './MotionBoard'
+import { ExpandableText } from './ExpandableText'
 import type { StoryScene } from '@/types/story-studio'
 import type { ShotWithMeta } from './StoryWizard'
 
@@ -149,7 +150,7 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
                   </Badge>
                   <span className="text-xs text-muted-foreground">{shot.duration_sec}s · {shot.duration_sec} credits</span>
                 </div>
-                <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{shot.video_prompt}</p>
+                {shot.video_prompt && <ExpandableText text={shot.video_prompt} className="mt-1 text-xs text-muted-foreground" clampThreshold={100} />}
                 {shot.video_status === 'failed' && (
                   isCopyrightError(shot.error_message) ? (
                     <div className="mt-1">

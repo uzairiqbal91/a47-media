@@ -9,18 +9,36 @@ export const maxDuration = 300
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-// Split one shot's (often timecoded) motion prompt into ordered panel beats.
+// Split one shot's motion prompt into ordered panel beats. The board is only as
+// good a motion guide as the panels, so we always aim for a few balanced beats:
+//   1) timecoded segments ("0.0–2.0s: …") win when present;
+//   2) else group sentences/clauses into ~4 even panels;
+//   3) else (one long run-on) split by word count into ~4 even panels.
+const TARGET_PANELS = 4
+function chunk<T>(arr: T[], n: number): T[][] {
+  const per = Math.max(1, Math.ceil(arr.length / n))
+  const out: T[][] = []
+  for (let i = 0; i < arr.length; i += per) out.push(arr.slice(i, i + per))
+  return out
+}
 function toPanels(motion: string): string[] {
   const clean = motion.replace(/\s+/g, ' ').trim()
-  // prefer splitting on timecode markers ("0.0-2.0s:", "0.0–2.0s:", "2s -")
+  if (!clean) return []
+  // 1) timecoded beats
   const byTime = clean
     .split(/(?=\b\d+(?:\.\d+)?\s*[–-]\s*\d+(?:\.\d+)?\s*s\b)/i)
     .map(s => s.trim()).filter(Boolean)
-  const parts = (byTime.length >= 2 ? byTime : clean.split(/(?<=[.;])\s+/))
-    .map(s => s.trim()).filter(Boolean)
-    .slice(0, 6)
-    .map(p => p.slice(0, 120))
-  return parts.length ? parts : [clean.slice(0, 120)]
+  if (byTime.length >= 2) return byTime.slice(0, 6).map(p => p.slice(0, 120))
+  // 2) sentence/clause beats → grouped into ~TARGET balanced panels
+  const sentences = clean.split(/(?<=[.;!?])\s+/).map(s => s.trim()).filter(Boolean)
+  if (sentences.length >= 2) {
+    return chunk(sentences, Math.min(TARGET_PANELS, sentences.length))
+      .map(g => g.join(' ').slice(0, 120))
+  }
+  // 3) one run-on sentence → split by words into ~TARGET even panels
+  const words = clean.split(' ')
+  if (words.length <= 8) return [clean.slice(0, 120)]
+  return chunk(words, TARGET_PANELS).map(g => g.join(' ').slice(0, 120))
 }
 
 async function loadShot(supabase: Awaited<ReturnType<typeof createClient>>, id: string, userId: string) {
