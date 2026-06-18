@@ -50,7 +50,12 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     const gen = shot.video_generation_id ? genById.get(shot.video_generation_id) : undefined
     if (gen) {
       const mapped = GENERATION_TO_SHOT_STATUS[gen.status] ?? videoStatus
-      if (mapped !== videoStatus || (mapped === 'completed' && !videoUrl)) {
+      // URL drift: a completed shot is served the provider CDN URL immediately,
+      // then the reupload cron swaps the GENERATION row's URL CDN→permanent
+      // Supabase AFTER completion. The shot's one-time denorm goes stale (and the
+      // provider CDN URL expires → unplayable), so re-sync whenever they differ.
+      const urlDrift = mapped === 'completed' && !!gen.video_url && gen.video_url !== videoUrl
+      if (mapped !== videoStatus || (mapped === 'completed' && !videoUrl) || urlDrift) {
         videoStatus = mapped
         if (mapped === 'completed') videoUrl = gen.video_url
         if (mapped === 'failed') errorMessage = gen.error_message ?? 'Render failed (credits refunded)'

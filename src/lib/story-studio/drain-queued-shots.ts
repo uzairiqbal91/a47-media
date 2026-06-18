@@ -15,11 +15,11 @@ import { submitShotRender } from './submit-shot-render'
 
 const MAX_PER_RUN = 200
 
-export interface DrainResult { reconciled: number; submitted: number; reset: number; skipped: number }
+export interface DrainResult { reconciled: number; submitted: number; reset: number; skipped: number; resynced: number }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promise<DrainResult> {
-  let reconciled = 0, submitted = 0, reset = 0, skipped = 0
+  let reconciled = 0, submitted = 0, reset = 0, skipped = 0, resynced = 0
 
   // ── 1) RECONCILE finished renders (mirrors episodes/[id]/status, server-side) ──
   const { data: rendering } = await serviceClient
@@ -83,5 +83,38 @@ export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promi
     }
   }
 
-  return { reconciled, submitted, reset, skipped }
+  // ── 3) RE-SYNC completed shots stranded on the provider CDN URL ──
+  // The reupload cron swaps the GENERATION row's URL CDN→permanent Supabase
+  // AFTER completion, but the denormalized story_shots copy isn't updated, so
+  // the provider CDN URL on the shot expires (DashScope OSS / BytePlus) →
+  // unplayable. `video_storage_path IS NULL` on a completed shot is the exact
+  // tell-tale of "never re-synced to Supabase"; heal it from the reuploaded gen.
+  const { data: stranded } = await serviceClient
+    .from('story_shots')
+    .select('id, video_generation_id')
+    .eq('video_status', 'completed')
+    .is('video_storage_path', null)
+    .not('video_generation_id', 'is', null)
+    .limit(MAX_PER_RUN)
+  if (stranded?.length) {
+    const { data: gens } = await serviceClient
+      .from('ai_video_generations')
+      .select('id, video_url, storage_path')
+      .in('id', stranded.map(s => s.video_generation_id))
+    const genById = new Map((gens ?? []).map(g => [g.id, g]))
+    for (const shot of stranded) {
+      const gen = genById.get(shot.video_generation_id)
+      if (!gen?.storage_path || !gen.video_url) continue // reupload not finished yet
+      const { data: updated } = await serviceClient
+        .from('story_shots')
+        .update({ video_url: gen.video_url, video_storage_path: gen.storage_path })
+        .eq('id', shot.id)
+        .is('video_storage_path', null) // CAS: don't clobber a concurrent heal
+        .select('id')
+        .maybeSingle()
+      if (updated) resynced++
+    }
+  }
+
+  return { reconciled, submitted, reset, skipped, resynced }
 }

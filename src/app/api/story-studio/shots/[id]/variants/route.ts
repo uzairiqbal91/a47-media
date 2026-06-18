@@ -67,7 +67,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const serviceClient = await createServiceClient()
   const { data: updated, error } = await serviceClient
     .from('story_shots')
-    .update({ video_generation_id: gen.id, video_url: gen.video_url, video_status: 'completed' })
+    // keep video_storage_path aligned with the chosen version (gen.storage_path
+    // is null until the reupload cron runs; the status/drain re-sync fills it in)
+    .update({ video_generation_id: gen.id, video_url: gen.video_url, video_storage_path: gen.storage_path, video_status: 'completed' })
     .eq('id', id).eq('publisher_id', user.id)
     .select('id, video_generation_id, video_url, video_status, updated_at')
     .single()
