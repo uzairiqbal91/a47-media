@@ -4,13 +4,14 @@ import { useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Spinner } from '@/components/ui/spinner'
-import { Clapperboard, Download, RefreshCw } from 'lucide-react'
+import { Clapperboard, Download, PlayCircle, RefreshCw } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, STORY_RENDER_MODEL_GUIDE_URLS, isCopyrightError, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import { ShotVersions } from './ShotVersions'
 import { RefineCopyrightButton } from './RefineCopyrightButton'
 import { MotionBoard } from './MotionBoard'
 import { ExpandableText } from './ExpandableText'
+import { StorySequencePlayer, type SequenceClip } from './StorySequencePlayer'
 import { aspectBoxClass } from '@/lib/story-studio/aspect'
 import type { StoryScene } from '@/types/story-studio'
 import type { ShotWithMeta } from './StoryWizard'
@@ -40,6 +41,8 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
   const pinnedUrls = useRef<Map<string, string>>(new Map())
   // shared render-model selector — applies to the batch render + per-shot re-renders
   const [renderModel, setRenderModel] = useState<StoryRenderModel>('happyhorse-1.0-r2v')
+  // in-sequence preview (watch completed shots back-to-back, narrative order)
+  const [sequenceOpen, setSequenceOpen] = useState(false)
 
   // Narrative order = scene order, then shot order within a scene. shot_number
   // resets per scene, so sorting by shot_number alone would interleave scenes.
@@ -58,6 +61,17 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
   const rendering = shots.filter(s => s.video_status === 'rendering').length
   const completed = shots.filter(s => s.video_status === 'completed').length
   const eligible = shots.filter(s => s.keyframe_status === 'approved' && !s.stale).sort(byNarrativeOrder)
+
+  // completed clips in narrative order — fed to the in-sequence player
+  const sequenceClips: SequenceClip[] = shots
+    .filter(s => s.video_status === 'completed' && (pinnedUrls.current.get(s.id) ?? s.video_url))
+    .sort(byNarrativeOrder)
+    .map(s => ({
+      id: s.id,
+      url: (pinnedUrls.current.get(s.id) ?? s.video_url)!,
+      sceneNumber: sceneOrder.get(s.scene_id) ?? 0,
+      shotNumber: s.shot_number,
+    }))
 
   if (eligible.length === 0) {
     return (
@@ -92,6 +106,12 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
             >
               Prompt guide ↗
             </a>
+          )}
+          {sequenceClips.length >= 2 && (
+            <Button variant="outline" onClick={() => setSequenceOpen(true)} title="Watch the finished shots play back-to-back in story order">
+              <PlayCircle className="mr-2 h-4 w-4" />
+              Play in sequence ({sequenceClips.length})
+            </Button>
           )}
           {renderable.length > 0 && (
             <Button onClick={() => onRenderAll(renderModel)} disabled={starting}>
@@ -209,6 +229,10 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
       </ol>
 
       {error && <p className="text-sm text-destructive">{error}</p>}
+
+      {sequenceOpen && (
+        <StorySequencePlayer clips={sequenceClips} aspectRatio={aspectRatio} onClose={() => setSequenceOpen(false)} />
+      )}
     </div>
   )
 }

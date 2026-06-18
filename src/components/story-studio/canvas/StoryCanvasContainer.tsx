@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Download, FileText, Loader2 } from 'lucide-react'
+import { Download, FileText, Loader2, PlayCircle } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
+import { StorySequencePlayer, type SequenceClip } from '../StorySequencePlayer'
 import {
   downloadAllClips, buildManifestCsv, downloadManifest, clipFilename, isDownloadable, type ExportShot,
 } from '@/lib/story-studio/episode-export'
@@ -303,6 +304,15 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
   }, [shots, scenes, shotReferences])
   const completedCount = exportItems.filter(it => isDownloadable(it.shot)).length
 
+  // completed clips in narrative order → in-sequence preview player
+  const sequenceClips: SequenceClip[] = useMemo(
+    () => exportItems
+      .filter(it => isDownloadable(it.shot) && it.shot.video_url)
+      .map(it => ({ id: it.shot.id, url: it.shot.video_url!, sceneNumber: it.sceneNumber, shotNumber: it.shot.shot_number })),
+    [exportItems],
+  )
+  const [sequenceOpen, setSequenceOpen] = useState(false)
+
   const [downloadingAll, setDownloadingAll] = useState(false)
   const handleDownloadAll = useCallback(async () => {
     setDownloadingAll(true)
@@ -369,6 +379,15 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
             sheet + script). Only shown once at least one clip has rendered. */}
         {completedCount > 0 && (
           <div className="absolute right-3 top-3 z-10 flex gap-2">
+            {sequenceClips.length >= 2 && (
+              <button
+                onClick={() => setSequenceOpen(true)}
+                title="Watch the finished shots play back-to-back in story order"
+                className="flex items-center gap-1.5 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs font-medium text-foreground shadow-sm backdrop-blur hover:bg-muted"
+              >
+                <PlayCircle className="h-3.5 w-3.5" /> Play in sequence ({sequenceClips.length})
+              </button>
+            )}
             <button
               onClick={handleDownloadAll} disabled={downloadingAll}
               title="Download every completed clip in story order (sceneNN-shotNN.mp4)"
@@ -417,6 +436,9 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
           onVariantChosen={shot => setShots(prev => prev.map(s => (s.id === shot.id ? { ...s, ...shot } : s)))}
           onClose={() => setSelectedNodeId(null)}
         />
+      )}
+      {sequenceOpen && (
+        <StorySequencePlayer clips={sequenceClips} aspectRatio={projectMeta.aspect_ratio} onClose={() => setSequenceOpen(false)} />
       )}
     </div>
   )
