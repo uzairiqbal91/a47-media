@@ -117,6 +117,10 @@ First+last frame mode when continuation applies. **The pin is driven by the SUCC
 - **match_cut echo fidelity (Phase 3):** GPT Image 2 has no ControlNet/layout-lock; the composition echo is prompt-driven and approximate. Acceptable for an artistic cut.
 - **Cost:** Phase 1 `continuous` adds **zero** extra keyframes (reuses existing). Only `match_cut` (Phase 3) adds +1 keyframe per match seam.
 
+## UX notes to revisit (flagged 2026-06-18)
+- **Two overlapping "follows previous" controls** on a shot: "Continue from previous shot" (`continuity_anchor` — keyframe-look anchoring) and "Transition from previous shot" (`transition` — render continuation). They can visibly contradict (e.g. Continue=OFF + Transition=Continuous), and the toggle only shows on non-first shots while the dropdown shows on all. Consider **merging/deriving**: e.g. `transition === 'continuous'` could imply/own the keyframe-anchor, or collapse both into one "how this shot follows the previous" control.
+- **Transition is AI-recommended by default** (captured from the storyboard LLM per shot) — confirmed working. No change needed, just documented.
+
 ## References
 - `src/lib/story-studio/model-routing.ts` (routeShot — add first/last mode)
 - `src/lib/story-studio/submit-shot-render.ts` (assemble first/last + prev.end lookup)
