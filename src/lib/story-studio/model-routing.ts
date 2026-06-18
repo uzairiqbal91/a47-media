@@ -39,6 +39,8 @@ export interface ShotRouteInput {
   // first+last frame mode (Seedance) so this shot ENDS on it → seamless handoff.
   // (DashScope first+last is Phase 2; ignored there for now.)
   lastFrameUrl?: string
+  // project orientation; applied to the provider ratio. Defaults 9:16.
+  aspectRatio?: string
 }
 
 // Moderation/copyright rejection detection. Both providers screen the prompt
@@ -74,7 +76,7 @@ export function autoModel(referenceUrls: string[]): StoryRenderModel {
 }
 
 export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderModel | null): ShotRoute {
-  const { durationSec, keyframeUrl, referenceUrls, generateAudio = true, lastFrameUrl } = input
+  const { durationSec, keyframeUrl, referenceUrls, generateAudio = true, lastFrameUrl, aspectRatio = '9:16' } = input
   // A continuous seam needs first+last frame, which only Seedance supports today
   // (Phase 1). When no explicit model is chosen, route the seam to Seedance so it
   // can chain; an explicit DashScope choice is honored but skips the pin (Phase 2).
@@ -101,7 +103,7 @@ export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderMode
       model,
       provider: 'byteplus',
       creditCost: calculateVideoCreditCost('seedance-2-0', durationSec, '720p'),
-      options: { ratio: '9:16', duration: durationSec, resolution: '720p', generate_audio: generateAudio, watermark: false, references },
+      options: { ratio: aspectRatio, duration: durationSec, resolution: '720p', generate_audio: generateAudio, watermark: false, references },
     }
   }
 
@@ -138,6 +140,6 @@ export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderMode
     model,
     provider: 'dashscope',
     creditCost: calculateVideoCreditCost(model, durationSec, '720P'),
-    options: { ratio: '9:16', duration: durationSec, resolution: '720P', media },
+    options: { ratio: aspectRatio, duration: durationSec, resolution: '720P', media },
   }
 }

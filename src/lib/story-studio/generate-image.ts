@@ -2,7 +2,7 @@ import sharp from 'sharp'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { generateGptImage2 } from '@/lib/ai/gpt-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
-import { STORAGE_BUCKET } from '@/lib/ai/ai-image-models'
+import { STORAGE_BUCKET, type GptImage2Size } from '@/lib/ai/ai-image-models'
 import { STORY_STUDIO_SOURCE } from '@/types/story-studio'
 
 // Story Studio image generation: GPT Image 2 only (locked by Spike B —
@@ -54,6 +54,7 @@ export interface GenerateStoryImageInput {
   /** Public URLs in ai-generated-images/{userId}/ — re-validated here */
   referenceUrls?: string[]
   description: string // credit-transaction description
+  aspectRatio?: GptImage2Size // project orientation; defaults 9:16
   supabase: SupabaseClient // RLS client (concurrency check + insert)
   serviceClient: SupabaseClient
 }
@@ -65,7 +66,7 @@ export interface GenerateStoryImageResult {
 }
 
 export async function generateStoryImage(input: GenerateStoryImageInput): Promise<GenerateStoryImageResult> {
-  const { userId, prompt, referenceUrls = [], description, supabase, serviceClient } = input
+  const { userId, prompt, referenceUrls = [], description, aspectRatio = '9:16', supabase, serviceClient } = input
 
   if (prompt.length > 1000) throw new StoryImageError('Image prompt exceeds 1000 characters', 400)
   const refs = referenceUrls.slice(0, MAX_REFS)
@@ -99,7 +100,7 @@ export async function generateStoryImage(input: GenerateStoryImageInput): Promis
     .insert({
       publisher_id: userId,
       prompt,
-      size: '9:16',
+      size: aspectRatio,
       model: 'gpt-image-2',
       quality: 'medium',
       status: 'processing',
@@ -116,7 +117,7 @@ export async function generateStoryImage(input: GenerateStoryImageInput): Promis
 
   try {
     const refBase64s = refs.length > 0 ? await Promise.all(refs.map(downloadAndDownscaleRef)) : undefined
-    const { buffer, contentType } = await generateGptImage2(prompt, 'medium', '9:16', refBase64s)
+    const { buffer, contentType } = await generateGptImage2(prompt, 'medium', aspectRatio, refBase64s)
     const ext = contentType.includes('png') ? 'png' : 'jpg'
     const storagePath = `${userId}/${row.id}.${ext}`
     const imageUrl = await uploadImageToStorage(buffer, contentType, storagePath, serviceClient, STORAGE_BUCKET)

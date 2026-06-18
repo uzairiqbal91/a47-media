@@ -79,6 +79,18 @@ export const TRANSITION_LABELS: Record<ShotTransition, string> = {
   match_cut: 'Match cut — echo previous framing',
 }
 
+// Orientation / aspect ratio — chosen at creation, applied to every render in the
+// project (references, keyframes, video). GPT Image 2 + Seedance/Wan all support
+// these three. Default vertical (9:16); legacy rows = 9:16.
+export const STORY_ASPECT_RATIOS = ['9:16', '16:9', '1:1'] as const
+export type StoryAspectRatio = (typeof STORY_ASPECT_RATIOS)[number]
+export const DEFAULT_ASPECT_RATIO: StoryAspectRatio = '9:16'
+export const ASPECT_RATIO_LABELS: Record<StoryAspectRatio, string> = {
+  '9:16': 'Vertical (9:16)',
+  '16:9': 'Horizontal (16:9)',
+  '1:1': 'Square (1:1)',
+}
+
 export const WIZARD_STEPS = ['idea', 'beats', 'script', 'references', 'storyboard', 'shots', 'done'] as const
 export type WizardStep = (typeof WIZARD_STEPS)[number]
 
@@ -126,6 +138,8 @@ export const createProjectSchema = z.object({
   language: z.enum(STORY_LANGUAGES).optional(),
   // native render audio on/off (all genres); defaults to true at the route
   generateAudio: z.boolean().optional(),
+  // orientation/aspect ratio for all renders (all genres); defaults to 9:16
+  aspectRatio: z.enum(STORY_ASPECT_RATIOS).optional(),
 })
 export type CreateProjectInput = z.infer<typeof createProjectSchema>
 
@@ -146,6 +160,7 @@ export interface StoryProject {
   visual_style: VisualStyle | null
   language: StoryLanguage | null
   generate_audio: boolean | null
+  aspect_ratio: StoryAspectRatio | null
   idea_text: string
   created_at: string
   updated_at: string

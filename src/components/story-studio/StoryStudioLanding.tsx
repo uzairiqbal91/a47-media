@@ -22,7 +22,8 @@ import {
   DRAMA_SUBGENRES, DRAMA_SUBGENRE_LABELS,
   STORY_VISUAL_STYLES, VISUAL_STYLE_LABELS, DEFAULT_VISUAL_STYLE,
   STORY_LANGUAGES, LANGUAGE_LABELS, DEFAULT_LANGUAGE,
-  type DramaSubgenre, type StoryGenre, type StoryLanguage, type VisualStyle, type WizardStep,
+  STORY_ASPECT_RATIOS, ASPECT_RATIO_LABELS, DEFAULT_ASPECT_RATIO,
+  type DramaSubgenre, type StoryGenre, type StoryLanguage, type VisualStyle, type StoryAspectRatio, type WizardStep,
 } from '@/types/story-studio'
 
 interface ProjectListItem {
@@ -55,6 +56,7 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
   const [subGenre, setSubGenre] = useState<DramaSubgenre | ''>('')
   const [visualStyle, setVisualStyle] = useState<VisualStyle>(DEFAULT_VISUAL_STYLE)
   const [language, setLanguage] = useState<StoryLanguage>(DEFAULT_LANGUAGE)
+  const [aspectRatio, setAspectRatio] = useState<StoryAspectRatio>(DEFAULT_ASPECT_RATIO)
   const [generateAudio, setGenerateAudio] = useState(true)
   const [ideaText, setIdeaText] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
@@ -71,7 +73,7 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: name.trim(), genre, ideaText: ideaText.trim(), visualStyle, language, generateAudio,
+          name: name.trim(), genre, ideaText: ideaText.trim(), visualStyle, language, generateAudio, aspectRatio,
           ...(genre === 'fictional_drama' && subGenre ? { subGenre } : {}),
         }),
       })
@@ -186,6 +188,20 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
                   </SelectContent>
                 </Select>
                 <p className="text-xs text-muted-foreground">Locks the art direction across every character, location, and shot. You can change it at the Characters &amp; world step.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Orientation</Label>
+                <Select value={aspectRatio} onValueChange={v => setAspectRatio(v as StoryAspectRatio)}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {STORY_ASPECT_RATIOS.map(r => (
+                      <SelectItem key={r} value={r}>{ASPECT_RATIO_LABELS[r]}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">Applies to every render — references, keyframes, and video. Set it now; it can&apos;t be changed later without regenerating.</p>
               </div>
               <div className="space-y-1.5">
                 <Label>Spoken language</Label>

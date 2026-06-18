@@ -50,13 +50,14 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   // ownership via RLS client; values re-read server-side (never trust the client)
   const { data: asset } = await supabase
     .from('story_reference_assets')
-    .select('id, kind, name, description, status, story_projects(visual_style)')
+    .select('id, kind, name, description, status, story_projects(visual_style, aspect_ratio)')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
   if (!asset) return NextResponse.json({ error: 'Reference not found' }, { status: 404 })
   const proj = Array.isArray(asset.story_projects) ? asset.story_projects[0] : asset.story_projects
   const visualStyle = (proj?.visual_style ?? null) as VisualStyle | null
+  const aspectRatio = ((proj as { aspect_ratio?: string } | null)?.aspect_ratio ?? '9:16') as '9:16' | '16:9' | '1:1'
 
   if (!(await passesLikenessGate(`${asset.name}: ${asset.description}`))) {
     return NextResponse.json(
@@ -85,6 +86,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       userId: user.id,
       prompt,
       description: `Story Studio reference: ${asset.name}`,
+      aspectRatio,
       supabase,
       serviceClient,
     })

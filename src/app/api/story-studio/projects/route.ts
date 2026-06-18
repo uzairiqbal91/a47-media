@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { createProjectSchema, DEFAULT_VISUAL_STYLE, DEFAULT_LANGUAGE } from '@/types/story-studio'
+import { createProjectSchema, DEFAULT_VISUAL_STYLE, DEFAULT_LANGUAGE, DEFAULT_ASPECT_RATIO } from '@/types/story-studio'
 
 export const maxDuration = 30
 
@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const { name, genre, ideaText, subGenre, visualStyle, language, generateAudio } = parsed.data
+  const { name, genre, ideaText, subGenre, visualStyle, language, generateAudio, aspectRatio } = parsed.data
   // sub-genre only applies to drama; ignore it for other genres
   const sub_genre = genre === 'fictional_drama' ? (subGenre ?? null) : null
   const { data: project, error: projectError } = await supabase
@@ -59,6 +59,7 @@ export async function POST(req: NextRequest) {
       visual_style: visualStyle ?? DEFAULT_VISUAL_STYLE,
       language: language ?? DEFAULT_LANGUAGE,
       generate_audio: generateAudio ?? true,
+      aspect_ratio: aspectRatio ?? DEFAULT_ASPECT_RATIO,
       idea_text: ideaText,
     })
     .select()
