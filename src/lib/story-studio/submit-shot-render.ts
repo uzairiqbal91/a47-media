@@ -157,7 +157,10 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       // Model-aware prompt optimization (per the chosen model's prompt guide).
       // Image order MUST mirror routeShot. For a continuous seam on Seedance the
       // render is first+last (no reference_image), so the map is just first/last.
-      const usedFirstLast = route.model === 'seedance-2-0' && !!lastFrameUrl
+      // first+last applied when the route is a chaining mode (Seedance roles, or
+      // the Wan i2v media[first,last] mapping). For Wan, optimizeRenderPrompt has
+      // no guide for 'wan2.7-i2v' → it falls back to the raw prompt (fine).
+      const usedFirstLast = !!lastFrameUrl && (route.model === 'seedance-2-0' || route.model === 'wan2.7-i2v')
       const imageRefs: ImageRef[] = usedFirstLast
         ? [{ label: 'opening keyframe', kind: 'first_frame' }, { label: 'closing frame (continuous)', kind: 'last_frame' }]
         : [{ label: 'keyframe', kind: 'first_frame' }, ...labeledRefs.slice(0, 4)]

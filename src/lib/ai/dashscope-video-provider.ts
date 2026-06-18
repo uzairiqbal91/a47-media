@@ -113,6 +113,16 @@ export function buildWanInput(
   opts?: Record<string, unknown>
 ): WanInput {
   const safeOpts = opts ?? {}
+  // First+last frame (continuous-seam handoff): media carries first_frame +
+  // last_frame. Verified on wan2.7-i2v (DashScope). Short-circuits the normal
+  // I2V/R2V branches; only triggers when a caller supplies a last_frame.
+  if (Array.isArray(safeOpts.media)) {
+    const m = safeOpts.media as Array<{ type: string; url: string; name: string }>
+    if (m.some(x => x.type === 'last_frame')) {
+      const FL = ['first_frame', 'last_frame']
+      return { prompt, negative_prompt: negativePrompt, media: m.filter(x => FL.includes(x.type)) }
+    }
+  }
   const modelConfig = model in AI_VIDEO_MODELS
     ? AI_VIDEO_MODELS[model as keyof typeof AI_VIDEO_MODELS]
     : null

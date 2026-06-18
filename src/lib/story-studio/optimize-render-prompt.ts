@@ -2,7 +2,6 @@ import { callOpenRouter } from '@/lib/ai'
 import { VIDEO_PROMPT_MAX_CHARS } from '@/types/story-studio'
 import { loadRenderGuide } from './render-prompt-guides'
 import { bindSeedanceReferences, type ImageRef } from './seedance-reference-binding'
-import type { StoryRenderModel } from './model-routing'
 
 // Model-aware motion-prompt optimization at render. The storyboard writes prompts
 // model-agnostically; here — where the model + reference order are known — we
@@ -30,7 +29,7 @@ function clamp(out: string): string {
 }
 
 export async function optimizeRenderPrompt(
-  model: StoryRenderModel,
+  model: string, // API model id (StoryRenderModel, or 'wan2.7-i2v' for a continuous Wan seam)
   videoPrompt: string,
   imageRefs: ImageRef[], // ordered: keyframe first, then references (Seedance @Image order)
 ): Promise<string> {

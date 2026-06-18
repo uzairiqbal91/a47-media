@@ -74,17 +74,18 @@ First+last frame mode when continuation applies. **The pin is driven by the SUCC
 - If the next shot's keyframe isn't ready yet, skip the pin and render normally (graceful — never block on the successor).
 - Build provider payload in **first/last mode**:
   - **Seedance 2.0 — ALREADY IMPLEMENTED & PROVEN.** `buildSeedance2Content` handles `first_frame`+`last_frame` roles and `ai-videos/route.ts` already ships `firstFrameUrl`/`lastFrameUrl`. Reuse it. Roles are **mutually exclusive with `reference_image`** — fine: identity is baked into the boundary stills. The `optimizeRenderPrompt`/`@Image N` path adjusts (map first/last instead of refs).
-  - **Wan 2.7 / HappyHorse 1.0 (DashScope) — NOT IMPLEMENTED.** First+last is an **I2V-style** input (`media: [{type:'first_frame'},{type:'last_frame'}]`), NOT the R2V path. `buildWanInput`'s I2V branch builds only a *single* `first_frame`; R2V uses `reference_image`. A **new first+last branch in `buildWanInput` is required**, and the **exact DashScope first-last request format MUST be verified** (the `WanI2VInput` type anticipates `last_frame`, but nothing builds or sends it today). NOT a one-line `ALLOWED_R2V_TYPES` change.
+  - **Wan 2.7 (DashScope) — VERIFIED & IMPLEMENTED (Phase 2).** Not a `flf2v` model (that id returns "Model not exist" on our account). First+last is the **`wan2.7-i2v`** model with `input.media:[{type:'first_frame'},{type:'last_frame'}]` — confirmed by a live call that interpolated to the supplied last frame. `routeShot` maps a continuous Wan seam to `wan2.7-i2v`; `buildWanInput` short-circuits to first+last when media contains a `last_frame`. **No migration** (`wan2.7-i2v` already in the model CHECK).
+  - **HappyHorse 1.0 (DashScope) — NOT POSSIBLE.** `happyhorse-1.0-i2v` media `type` is `Literal['first_frame']` — it rejects `last_frame` ("Input should be 'first_frame'"). DashScope exposes no last-frame for HappyHorse, so a continuous HappyHorse seam renders **without** the chain (or pick Seedance/Wan).
 - `cut` → unchanged path (opening keyframe as first_frame/reference per current routing).
 
-### Model support — capability vs. our implementation
-| Model | first+last capable? | implemented in our code? |
+### Model support — VERIFIED against the live API
+| Model | first+last contract | status |
 |---|---|---|
-| Seedance 2.0 | ✓ | ✓ proven (buildSeedance2Content + ai-videos) |
-| Wan 2.7 R2V | ✓ (DashScope first-last) | ✗ needs new buildWanInput branch + contract verify |
-| HappyHorse 1.0 R2V | ✓ (DashScope first/last anchoring) | ✗ same as Wan |
+| Seedance 2.0 | `content[]` first_frame/last_frame roles | ✅ Phase 1 |
+| Wan 2.7 | `wan2.7-i2v` + `input.media:[{first_frame},{last_frame}]` | ✅ Phase 2 (verified, no migration) |
+| HappyHorse 1.0 | i2v media is `first_frame`-only — rejects `last_frame` | ❌ not supported by DashScope |
 
-All three are *capable*, but only **Seedance is built today**. Wan/HappyHorse need a new DashScope first+last builder + verifying the request format — so they land in a later phase, not Phase 1. (On all three, first/last is an I2V-style mode mutually exclusive with `reference_image`; identity is carried by the boundary stills, generated with character refs.)
+(On Seedance/Wan, first/last is mutually exclusive with `reference_image`; identity is carried by the two keyframe stills, generated with character refs.)
 
 ### UI
 - **Ending keyframe** surfaced where transitions are set (Step 5 + canvas inspector): generate/approve the ending still, same as the opening keyframe; for `continuous` show it as the **shared boundary** with the next shot.
@@ -93,7 +94,7 @@ All three are *capable*, but only **Seedance is built today**. Wan/HappyHorse ne
 
 ## Phases (re-scoped after code audit)
 - **Phase 1 — `continuous` on Seedance (NO migration):** `submitShotRender` successor lookup → when next shot is `continuous`, set `last_frame = next.keyframe`; extend `ShotRouteInput` + `routeShot` continuation branch; reuse Seedance's **already-proven** first+last (`buildSeedance2Content`). Reuses existing opening keyframes → no new column, no ending-keyframe generation. Lowest risk; seamless continuation on the default model.
-- **Phase 2 — `continuous` on Wan + HappyHorse:** new first+last branch in `buildWanInput` + **verify the DashScope first-last request format** (official Wan first-last API), then test on HappyHorse. Capability confirmed; implementation + contract-verification is the work.
+- **Phase 2 — `continuous` on Wan: ✅ DONE.** Verified the DashScope contract live (`wan2.7-i2v` + media[first,last]); a continuous Wan seam maps to it. **HappyHorse: not possible** (DashScope rejects last_frame) — those seams render without the chain or use Seedance/Wan. No migration.
 - **Phase 3 — `match_cut`:** the only phase that needs the migration (`end_keyframe_*` + `endImagePrompt` in the storyboard schema), the `end-keyframe` endpoint, `toPanels` extraction, and composition-echo opening-keyframe generation. Hardest, most niche.
 
 `cut` is unchanged throughout. Note the big shift from the first draft: `continuous` reuses the next shot's opening keyframe, so the ending-keyframe machinery is **only** needed for `match_cut`.

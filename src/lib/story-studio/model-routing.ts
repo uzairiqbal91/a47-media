@@ -60,7 +60,9 @@ export function isCopyrightError(message: string | null | undefined): boolean {
 }
 
 export interface ShotRoute {
-  model: StoryRenderModel
+  // the API model id sent to the provider + stored on the generation row. Usually
+  // a StoryRenderModel, but a continuous Wan seam maps to 'wan2.7-i2v' (first+last).
+  model: string
   provider: 'dashscope' | 'byteplus'
   creditCost: number
   options: Record<string, unknown>
@@ -100,6 +102,27 @@ export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderMode
       provider: 'byteplus',
       creditCost: calculateVideoCreditCost('seedance-2-0', durationSec, '720p'),
       options: { ratio: '9:16', duration: durationSec, resolution: '720p', generate_audio: generateAudio, watermark: false, references },
+    }
+  }
+
+  // Wan continuous seam → first+last frame. DashScope first+last is the I2V
+  // model (`wan2.7-i2v`) with media [first_frame, last_frame] (verified) — NOT a
+  // flf2v model and NOT reference_image (refs dropped; identity from the frames).
+  // HappyHorse can't do first+last on DashScope, so a HappyHorse seam falls
+  // through to normal R2V below (no chain).
+  if (lastFrameUrl && model === 'wan2.7-r2v') {
+    return {
+      model: 'wan2.7-i2v',
+      provider: 'dashscope',
+      creditCost: calculateVideoCreditCost('wan2.7-i2v', durationSec, '720P'),
+      options: {
+        duration: durationSec,
+        resolution: '720P',
+        media: [
+          { type: 'first_frame', url: keyframeUrl, name: 'first.png' },
+          { type: 'last_frame', url: lastFrameUrl, name: 'last.png' },
+        ],
+      },
     }
   }
 

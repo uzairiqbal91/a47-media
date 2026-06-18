@@ -150,7 +150,7 @@ export function Step5Storyboard({
                         {STORY_TRANSITIONS.map(t => <option key={t} value={t}>{TRANSITION_LABELS[t]}</option>)}
                       </select>
                       {shot.transition === 'continuous' && (
-                        <p className="mt-1 text-[10px] text-muted-foreground">Seamless handoff from the previous shot — chains on Seedance 2.0 (first/last frame).</p>
+                        <p className="mt-1 text-[10px] text-muted-foreground">Seamless handoff from the previous shot — chains on Seedance 2.0 or Wan 2.7 (first/last frame). HappyHorse renders without the chain.</p>
                       )}
                     </div>
 
