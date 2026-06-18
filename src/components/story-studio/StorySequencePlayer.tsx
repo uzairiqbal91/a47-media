@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Pause, Play, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Pause, Play, Volume2, VolumeX, X } from 'lucide-react'
 import { aspectBoxClass } from '@/lib/story-studio/aspect'
 
 export interface SequenceClip {
@@ -23,6 +23,10 @@ export function StorySequencePlayer({
 }) {
   const [index, setIndex] = useState(0)
   const [playing, setPlaying] = useState(true)
+  // sound on by default (the player opens from a user click, so unmuted autoplay
+  // is permitted); a toggle lets the user mute or recover if the browser's
+  // autoplay policy force-muted the element.
+  const [muted, setMuted] = useState(false)
   const videoRef = useRef<HTMLVideoElement>(null)
   const current = clips[index]
 
@@ -38,13 +42,21 @@ export function StorySequencePlayer({
     else setPlaying(false)
   }, [index, clips.length, go])
 
-  // reflect play/pause state onto the element when the clip or intent changes
+  // reflect play/pause + mute state onto the element when clip/intent changes.
+  // muted is set imperatively (React's `muted` prop doesn't reliably reflect to
+  // the DOM property). If unmuted autoplay is blocked, retry muted so playback
+  // still starts and the user can unmute via the toggle.
   useEffect(() => {
     const v = videoRef.current
     if (!v) return
-    if (playing) v.play().catch(() => setPlaying(false))
-    else v.pause()
-  }, [playing, index])
+    v.muted = muted
+    if (playing) {
+      v.play().catch(() => {
+        if (!v.muted) { v.muted = true; setMuted(true); v.play().catch(() => setPlaying(false)) }
+        else setPlaying(false)
+      })
+    } else v.pause()
+  }, [playing, index, muted])
 
   // keyboard: Esc closes, Space toggles, ←/→ navigate
   useEffect(() => {
@@ -83,6 +95,7 @@ export function StorySequencePlayer({
             src={current.url}
             autoPlay
             playsInline
+            muted={muted}
             onEnded={handleEnded}
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
@@ -115,6 +128,14 @@ export function StorySequencePlayer({
             aria-label="Next shot"
           >
             <ChevronRight className="h-5 w-5" />
+          </button>
+          <button
+            onClick={() => setMuted(m => !m)}
+            className="rounded-full bg-white/10 p-2 text-white hover:bg-white/20"
+            aria-label={muted ? 'Unmute' : 'Mute'}
+            title={muted ? 'Unmute' : 'Mute'}
+          >
+            {muted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
           </button>
         </div>
 
