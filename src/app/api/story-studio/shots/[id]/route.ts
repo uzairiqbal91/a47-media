@@ -21,6 +21,8 @@ const patchSchema = z.object({
   // approval is requested via PATCH but executed with the service client
   // (keyframe_status is a trigger-protected column)
   approveKeyframe: z.literal(true).optional(),
+  // ending-keyframe approval (match_cut, Phase 3) — same pattern as above
+  approveEndKeyframe: z.literal(true).optional(),
 }).refine(b => Object.keys(b).length > 0, { message: 'Nothing to update' })
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -38,7 +40,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: shot } = await supabase
     .from('story_shots')
-    .select('id, keyframe_status, video_status')
+    .select('id, keyframe_status, end_keyframe_status, video_status')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -48,7 +50,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: 'This shot is rendering — wait for it to finish' }, { status: 409 })
   }
 
-  const { imagePrompt, videoPrompt, durationSec, continuityAnchor, transition, approveKeyframe } = parsed.data
+  const { imagePrompt, videoPrompt, durationSec, continuityAnchor, transition, approveKeyframe, approveEndKeyframe } = parsed.data
 
   if (approveKeyframe) {
     if (shot.keyframe_status !== 'ready') {
@@ -63,6 +65,22 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       .select('id, keyframe_status, updated_at')
       .maybeSingle()
     if (!approved) return NextResponse.json({ error: 'Keyframe changed — refresh and retry' }, { status: 409 })
+    return NextResponse.json({ shot: approved })
+  }
+
+  if (approveEndKeyframe) {
+    if (shot.end_keyframe_status !== 'ready') {
+      return NextResponse.json({ error: 'Generate an ending keyframe before approving it' }, { status: 409 })
+    }
+    const serviceClient = await createServiceClient()
+    const { data: approved } = await serviceClient
+      .from('story_shots')
+      .update({ end_keyframe_status: 'approved' })
+      .eq('id', id)
+      .eq('end_keyframe_status', 'ready')
+      .select('id, end_keyframe_status, updated_at')
+      .maybeSingle()
+    if (!approved) return NextResponse.json({ error: 'Ending keyframe changed — refresh and retry' }, { status: 409 })
     return NextResponse.json({ shot: approved })
   }
 

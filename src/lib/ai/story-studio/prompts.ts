@@ -296,20 +296,45 @@ export function buildReferenceImagePrompt(kind: string, name: string, descriptio
 }
 
 /** Deterministic keyframe prompt: style directive + the shot's image prompt +
- *  the no-text/consistency safeguard appended server-side (kept ≤1000 chars). */
+ *  the no-text/consistency safeguard appended server-side (kept ≤1000 chars).
+ *  `continuityAnchor` (the first ref is the previous in-scene shot) and
+ *  `matchCutEcho` (the first ref is the PREVIOUS shot's ENDING frame, to be
+ *  graphic-matched) are mutually exclusive directives on the leading ref. */
 export function buildKeyframePrompt(
   imagePrompt: string,
   visualStyle?: VisualStyle | null,
-  opts?: { continuityAnchor?: boolean },
+  opts?: { continuityAnchor?: boolean; matchCutEcho?: boolean },
 ): string {
   const safeguard = ' Strictly no rendered text, captions, subtitles, or watermarks. Maintain the exact appearance AND rendering style of the people and places shown in the reference images.'
   // when anchoring, the FIRST reference image is the previous in-scene shot's
   // keyframe — the new frame must read as the same scene, only re-framed.
-  const continuity = opts?.continuityAnchor
-    ? ' The first reference image is the previous shot in this same scene: keep the identical location, set, lighting, and time of day; change only the camera framing and action as described.'
-    : ''
-  const tail = continuity + safeguard
+  // A match-cut echo instead matches only the COMPOSITION of the previous shot's
+  // ending frame while deliberately changing the content (a graphic-match cut).
+  const leadDirective = opts?.matchCutEcho
+    ? ' The first reference image is the PREVIOUS shot\'s final frame. This is a graphic match cut to a NEW scene: echo that frame\'s composition — the framing, the dominant shape, and the placement of the main subject — but change the location, content, and subject as described. Do NOT reproduce its setting.'
+    : opts?.continuityAnchor
+      ? ' The first reference image is the previous shot in this same scene: keep the identical location, set, lighting, and time of day; change only the camera framing and action as described.'
+      : ''
+  const tail = leadDirective + safeguard
   const head = [styleDirective(visualStyle), imagePrompt].filter(Boolean).join(' ')
+  return head.slice(0, 1000 - tail.length) + tail
+}
+
+/** Ending-keyframe prompt (match_cut, Phase 3): the static CLOSING frame of a
+ *  shot, generated from the storyboard's `endImagePrompt`. When the shot's own
+ *  OPENING keyframe rides as the leading reference, instruct it to hold the same
+ *  scene and only move the action/framing to the described ending. */
+export function buildEndKeyframePrompt(
+  endImagePrompt: string,
+  visualStyle?: VisualStyle | null,
+  opts?: { hasOpeningAnchor?: boolean },
+): string {
+  const safeguard = ' Strictly no rendered text, captions, subtitles, or watermarks. Maintain the exact appearance AND rendering style of the people and places shown in the reference images.'
+  const anchor = opts?.hasOpeningAnchor
+    ? ' The first reference image is this same shot\'s opening frame: keep the identical location, set, characters, wardrobe, lighting, and time of day — this is how the SAME shot ENDS, only the action and framing have moved on as described.'
+    : ''
+  const tail = anchor + safeguard
+  const head = [styleDirective(visualStyle), endImagePrompt].filter(Boolean).join(' ')
   return head.slice(0, 1000 - tail.length) + tail
 }
 

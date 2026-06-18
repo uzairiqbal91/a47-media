@@ -485,6 +485,47 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     }
   }
 
+  // ── Ending keyframe (match_cut, Phase 3): the closing still a match_cut seam
+  // needs. Only shown for shots that emitted an `end_image_prompt`. ──
+  async function generateEndKeyframe(shotId: string) {
+    markShotBusy(shotId, true)
+    setShots(prev => prev.map(s => (s.id === shotId ? { ...s, uiError: undefined } : s)))
+    try {
+      const res = await fetch(`/api/story-studio/shots/${shotId}/end-keyframe`, { method: 'POST' })
+      const json = await res.json()
+      if (!res.ok) {
+        setShots(prev => prev.map(s =>
+          s.id === shotId ? { ...s, end_keyframe_status: 'failed', uiError: json.error } : s
+        ))
+        return
+      }
+      setShots(prev => prev.map(s => (s.id === shotId ? { ...s, ...json.shot, uiError: undefined } : s)))
+    } catch {
+      setShots(prev => prev.map(s => (s.id === shotId ? { ...s, uiError: 'Network error — retry' } : s)))
+    } finally {
+      markShotBusy(shotId, false)
+    }
+  }
+
+  async function approveEndKeyframe(shotId: string) {
+    markShotBusy(shotId, true)
+    try {
+      const res = await fetch(`/api/story-studio/shots/${shotId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approveEndKeyframe: true }),
+      })
+      const json = await res.json()
+      if (res.ok) {
+        setShots(prev => prev.map(s => (s.id === shotId ? { ...s, ...json.shot } : s)))
+      } else {
+        setShots(prev => prev.map(s => (s.id === shotId ? { ...s, uiError: json.error } : s)))
+      }
+    } finally {
+      markShotBusy(shotId, false)
+    }
+  }
+
   function editShotPrompt(shotId: string, field: 'imagePrompt' | 'videoPrompt', value: string) {
     const column = field === 'imagePrompt' ? 'image_prompt' : 'video_prompt'
     setShots(prev => prev.map(s => (s.id === shotId ? { ...s, [column]: value } : s)))
@@ -649,6 +690,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             onPropose={proposeStoryboard}
             onGenerateKeyframe={generateKeyframe}
             onApproveKeyframe={approveKeyframe}
+            onGenerateEndKeyframe={generateEndKeyframe}
+            onApproveEndKeyframe={approveEndKeyframe}
             onEditPrompt={editShotPrompt}
             onSetContinuityAnchor={setContinuityAnchor}
             onSetTransition={setTransition}

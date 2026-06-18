@@ -20,6 +20,8 @@ interface Step5StoryboardProps {
   onPropose: () => void
   onGenerateKeyframe: (shotId: string) => void
   onApproveKeyframe: (shotId: string) => void
+  onGenerateEndKeyframe: (shotId: string) => void
+  onApproveEndKeyframe: (shotId: string) => void
   onEditPrompt: (shotId: string, field: 'imagePrompt' | 'videoPrompt', value: string) => void
   onSetContinuityAnchor: (shotId: string, value: boolean) => void
   onSetTransition: (shotId: string, value: ShotTransition) => void
@@ -30,7 +32,7 @@ interface Step5StoryboardProps {
 
 export function Step5Storyboard({
   shots, scenes, aspectRatio, proposing, error, busyShotIds,
-  onPropose, onGenerateKeyframe, onApproveKeyframe, onEditPrompt, onSetContinuityAnchor, onSetTransition, onDeleteShot, onApprove, approving,
+  onPropose, onGenerateKeyframe, onApproveKeyframe, onGenerateEndKeyframe, onApproveEndKeyframe, onEditPrompt, onSetContinuityAnchor, onSetTransition, onDeleteShot, onApprove, approving,
 }: Step5StoryboardProps) {
   if (shots.length === 0) {
     return (
@@ -155,6 +157,48 @@ export function Step5Storyboard({
                         <p className="mt-1 text-[10px] text-muted-foreground">Seamless handoff from the previous shot — chains on Seedance 2.0 or Wan 2.7 (first/last frame). HappyHorse renders without the chain.</p>
                       )}
                     </div>
+
+                    {/* Ending keyframe — only for shots a match_cut follows (the
+                        storyboard emitted an end_image_prompt). This shot is
+                        pinned to END on it; the next shot graphic-matches it. */}
+                    {shot.end_image_prompt && (
+                      <div className="mt-3 rounded-md border border-dashed border-border p-2">
+                        <p className="text-[11px] font-medium text-foreground">Ending keyframe — match cut</p>
+                        <p className="text-[10px] text-muted-foreground">The next shot graphic-matches this closing frame. Generate &amp; approve it so this shot renders ending on it.</p>
+                        <div className={`relative mt-2 ${aspectBoxClass(aspectRatio)} mx-auto max-h-72 w-full overflow-hidden rounded-md border border-border bg-muted`}>
+                          {shot.end_keyframe_url && shot.end_keyframe_status !== 'none' ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img src={shot.end_keyframe_url} alt={`Shot ${shot.shot_number} ending`} className="h-full w-full object-contain" />
+                          ) : (
+                            <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+                              {busy ? <Spinner className="h-5 w-5" /> : 'No ending keyframe yet'}
+                            </div>
+                          )}
+                          {shot.end_keyframe_status === 'approved' && (
+                            <span className="absolute right-2 top-2 rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-white">Approved</span>
+                          )}
+                        </div>
+                        <div className="mt-2 flex gap-2">
+                          <Button
+                            variant="outline" size="sm" className="flex-1"
+                            disabled={busy}
+                            onClick={() => onGenerateEndKeyframe(shot.id)}
+                          >
+                            {busy ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <RefreshCw className="mr-2 h-3.5 w-3.5" />}
+                            {shot.end_keyframe_url ? 'Regenerate — 1 credit' : 'Generate — 1 credit'}
+                          </Button>
+                          {shot.end_keyframe_status === 'ready' && (
+                            <Button size="sm" className="flex-1" disabled={busy} onClick={() => onApproveEndKeyframe(shot.id)}>
+                              <Check className="mr-2 h-3.5 w-3.5" />
+                              Approve
+                            </Button>
+                          )}
+                        </div>
+                        {shot.end_keyframe_status === 'failed' && (
+                          <p className="mt-1 text-xs text-destructive">Ending keyframe failed — credit refunded. Retry.</p>
+                        )}
+                      </div>
+                    )}
 
                     <div className="mt-2 flex gap-2">
                       <Button

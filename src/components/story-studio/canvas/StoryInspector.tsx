@@ -295,6 +295,33 @@ function ShotInspector({
         )}
         {isRendering && <p className="text-center text-[11px] text-muted-foreground">Rendering… settings locked until it finishes.</p>}
       </div>
+
+      {/* Ending keyframe — match_cut seam (the storyboard emitted an
+          end_image_prompt). This shot is pinned to END on it. */}
+      {shot.end_image_prompt && (
+        <Field label="Ending keyframe — match cut">
+          <p className="mb-1.5 text-[10px] text-muted-foreground">The next shot graphic-matches this closing frame. Generate &amp; approve it so this shot renders ending on it.</p>
+          <div className={`${aspectBoxClass(aspectRatio)} max-h-72 w-full overflow-hidden rounded-md border border-border bg-muted`}>
+            {shot.end_keyframe_url && shot.end_keyframe_status !== 'none' ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={shot.end_keyframe_url} alt="Ending keyframe" className="h-full w-full object-contain" />
+            ) : (
+              <div className="flex h-full items-center justify-center text-xs text-muted-foreground">{busy ? <Spinner className="h-5 w-5" /> : 'No ending keyframe yet'}</div>
+            )}
+          </div>
+          {!isRendering && (
+            <Button variant="outline" size="sm" className="mt-1.5 w-full" disabled={busy} onClick={() => actions.generateEndKeyframe(shotId)}>
+              {busy ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <RefreshCw className="mr-2 h-3.5 w-3.5" />}
+              {shot.end_keyframe_url ? 'Regenerate ending — 1 cr' : 'Generate ending — 1 cr'}
+            </Button>
+          )}
+          {shot.end_keyframe_status === 'ready' && !isRendering && (
+            <Button size="sm" className="mt-1.5 w-full" disabled={busy} onClick={() => actions.approveEndKeyframe(shotId)}>
+              <Check className="mr-2 h-3.5 w-3.5" /> Approve ending keyframe
+            </Button>
+          )}
+        </Field>
+      )}
     </>
   )
 }

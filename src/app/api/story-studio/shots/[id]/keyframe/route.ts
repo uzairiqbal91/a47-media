@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate-image'
 import { buildKeyframePrompt } from '@/lib/ai/story-studio/prompts'
 import { passesLikenessGate } from '@/lib/ai/story-studio/likeness-gate'
+import { orderedEpisodeShots, predecessorOf } from '@/lib/story-studio/shot-neighbors'
 import type { VisualStyle } from '@/types/story-studio'
 
 export const maxDuration = 300
@@ -20,7 +21,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: shot } = await supabase
     .from('story_shots')
-    .select('id, scene_id, shot_number, continuity_anchor, image_prompt, keyframe_status, video_status, story_episodes(story_projects(visual_style, aspect_ratio)), story_shot_references(position, story_reference_assets(id, image_url, status))')
+    .select('id, scene_id, episode_id, shot_number, transition, continuity_anchor, image_prompt, keyframe_status, video_status, story_episodes(story_projects(visual_style, aspect_ratio)), story_shot_references(position, story_reference_assets(id, image_url, status))')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -71,12 +72,23 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     })
     .filter((u): u is string => !!u)
 
-  // continuity anchoring: unless this shot opted out, condition on the previous
-  // shot IN THE SAME SCENE that already has a usable keyframe (greatest
-  // shot_number below this one). First-in-scene shots have no prior → fresh look
-  // (the natural scene-boundary cut). The anchor rides as the FIRST reference.
+  // Leading reference resolves to ONE of two continuity directives (mutually
+  // exclusive), else none:
+  //  • match_cut → echo the PREDECESSOR's ENDING frame (narrative order, across
+  //    scenes). A graphic-match to a new scene: same composition, new content.
+  //  • continuity_anchor → match the previous IN-SCENE shot's keyframe (same
+  //    space, re-framed). First-in-scene shots have no prior → fresh look.
   let anchorUrl: string | null = null
-  if (shot.continuity_anchor) {
+  let matchCutEcho = false
+  if (shot.transition === 'match_cut') {
+    const ordered = await orderedEpisodeShots(serviceClient, shot.episode_id)
+    const prev = predecessorOf(ordered, id)
+    if (prev && ['ready', 'approved'].includes(prev.end_keyframe_status) && prev.end_keyframe_url) {
+      anchorUrl = prev.end_keyframe_url
+      matchCutEcho = true
+    }
+  }
+  if (!anchorUrl && shot.continuity_anchor) {
     const { data: prior } = await serviceClient
       .from('story_shots')
       .select('keyframe_url')
@@ -95,7 +107,10 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   try {
     const result = await generateStoryImage({
       userId: user.id,
-      prompt: buildKeyframePrompt(shot.image_prompt, visualStyle, { continuityAnchor: !!anchorUrl }),
+      prompt: buildKeyframePrompt(shot.image_prompt, visualStyle, {
+        continuityAnchor: !!anchorUrl && !matchCutEcho,
+        matchCutEcho,
+      }),
       referenceUrls: refUrls,
       aspectRatio,
       description: 'Story Studio keyframe',

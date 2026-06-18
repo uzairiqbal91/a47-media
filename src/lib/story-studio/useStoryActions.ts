@@ -28,6 +28,8 @@ export interface StoryActions {
   setMotionBoard: (shotId: string, url: string | null) => void
   generateKeyframe: (shotId: string) => Promise<void>
   approveKeyframe: (shotId: string) => Promise<void>
+  generateEndKeyframe: (shotId: string) => Promise<void>
+  approveEndKeyframe: (shotId: string) => Promise<void>
   renderShot: (shotId: string, model?: StoryRenderModel) => void
 }
 
@@ -169,7 +171,40 @@ export function useStoryActions({ episodeId, setShots, setReferences, queueShot 
     }
   }, [setBusy, setShots])
 
+  // ending keyframe (match_cut, Phase 3) — same contract as the opening keyframe
+  const generateEndKeyframe = useCallback(async (shotId: string) => {
+    setBusy(shotId, true)
+    setShots(prev => prev.map(s => (s.id === shotId ? { ...s, uiError: undefined } : s)))
+    try {
+      const res = await fetch(`/api/story-studio/shots/${shotId}/end-keyframe`, { method: 'POST' })
+      const json = await res.json()
+      if (!res.ok) {
+        setShots(prev => prev.map(s => (s.id === shotId ? { ...s, end_keyframe_status: 'failed', uiError: json.error } : s)))
+        return
+      }
+      setShots(prev => prev.map(s => (s.id === shotId ? { ...s, ...json.shot, uiError: undefined } : s)))
+    } catch {
+      setShots(prev => prev.map(s => (s.id === shotId ? { ...s, uiError: 'Network error — retry' } : s)))
+    } finally {
+      setBusy(shotId, false)
+    }
+  }, [setBusy, setShots])
+
+  const approveEndKeyframe = useCallback(async (shotId: string) => {
+    setBusy(shotId, true)
+    try {
+      const res = await fetch(`/api/story-studio/shots/${shotId}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approveEndKeyframe: true }),
+      })
+      const json = await res.json()
+      setShots(prev => prev.map(s => (s.id === shotId ? (res.ok ? { ...s, ...json.shot } : { ...s, uiError: json.error }) : s)))
+    } finally {
+      setBusy(shotId, false)
+    }
+  }, [setBusy, setShots])
+
   const renderShot = useCallback((shotId: string, model?: StoryRenderModel) => { queueShot(shotId, model) }, [queueShot])
 
-  return { busyIds, generateReference, editReferenceDescription, editShotPrompt, editShotDuration, setContinuityAnchor, setTransition, setMotionBoard, generateKeyframe, approveKeyframe, renderShot }
+  return { busyIds, generateReference, editReferenceDescription, editShotPrompt, editShotDuration, setContinuityAnchor, setTransition, setMotionBoard, generateKeyframe, approveKeyframe, generateEndKeyframe, approveEndKeyframe, renderShot }
 }

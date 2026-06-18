@@ -34,9 +34,14 @@ describe('routeShot — character shots (references present)', () => {
     expect((route.options.media as unknown[]).length).toBe(5)
   })
 
-  it('omits ratio for HappyHorse (no ratio param accepted)', () => {
+  it('sets ratio for HappyHorse R2V (required so DashScope renders vertical, not 16:9)', () => {
     const route = routeShot({ durationSec: 8, keyframeUrl: KEYFRAME, referenceUrls: [REF_A] })
-    expect(route.options.ratio).toBeUndefined()
+    expect(route.options.ratio).toBe('9:16')
+  })
+
+  it('threads a non-default project orientation into the DashScope ratio', () => {
+    const route = routeShot({ durationSec: 8, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], aspectRatio: '16:9' })
+    expect(route.options.ratio).toBe('16:9')
   })
 })
 

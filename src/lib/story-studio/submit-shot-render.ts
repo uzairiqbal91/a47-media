@@ -6,6 +6,7 @@ import { routeShot, type StoryRenderModel } from '@/lib/story-studio/model-routi
 import { type ImageRef } from '@/lib/story-studio/seedance-reference-binding'
 import { optimizeRenderPrompt } from '@/lib/story-studio/optimize-render-prompt'
 import { generateShotMotionBoard } from '@/lib/story-studio/generate-shot-motion-board'
+import { orderedEpisodeShots, successorOf } from '@/lib/story-studio/shot-neighbors'
 import { STORY_STUDIO_SOURCE } from '@/types/story-studio'
 
 // Single source of truth for submitting ONE story shot to render. Used by the
@@ -29,6 +30,7 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
   const { data: shot } = await serviceClient
     .from('story_shots')
     .select(`id, episode_id, duration_sec, video_prompt, keyframe_status, keyframe_storage_path, video_status, stale, render_model, motion_board_path,
+             end_keyframe_status, end_keyframe_storage_path,
              story_shot_references(position, story_reference_assets(id, storage_path, status, name, kind))`)
     .eq('id', shotId)
     .eq('publisher_id', userId)
@@ -144,28 +146,26 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
 
       const referenceUrls = labeledRefs.map(r => r.url)
 
-      // Continuous-seam pin: if the NEXT shot (narrative order) is `continuous`
-      // and has an approved keyframe, pin THIS shot to end on it → first+last
-      // frame on Seedance, seamless handoff. Best-effort; never blocks the render.
+      // Seam pin (first+last): driven by the NEXT shot's transition.
+      //  • `continuous` → THIS shot ends on the next shot's OPENING keyframe (the
+      //    shared boundary → seamless handoff).
+      //  • `match_cut`  → THIS shot ends on its OWN ending keyframe (a distinct
+      //    composition the next shot's opening graphic-matches).
+      // Best-effort on Seedance/Wan i2v; never blocks the render.
       let lastFrameUrl: string | undefined
+      let seamKind: 'continuous' | 'match_cut' | undefined
       try {
-        const { data: epShots } = await serviceClient
-          .from('story_shots')
-          .select('id, shot_number, transition, keyframe_status, keyframe_storage_path, story_scenes(scene_number)')
-          .eq('episode_id', shot.episode_id)
-        const ordered = (epShots ?? [])
-          .map(s => {
-            const sc = Array.isArray(s.story_scenes) ? s.story_scenes[0] : s.story_scenes
-            return { ...s, sceneNumber: (sc as { scene_number?: number } | null)?.scene_number ?? 0 }
-          })
-          .sort((a, b) => a.sceneNumber - b.sceneNumber || a.shot_number - b.shot_number)
-        const idx = ordered.findIndex(s => s.id === shotId)
-        const next = idx >= 0 ? ordered[idx + 1] : undefined
+        const ordered = await orderedEpisodeShots(serviceClient, shot.episode_id)
+        const next = successorOf(ordered, shotId)
         if (next && next.transition === 'continuous' && next.keyframe_status === 'approved' && next.keyframe_storage_path) {
           lastFrameUrl = await bridgeImage(serviceClient, userId, next.keyframe_storage_path, `lf-${next.id}.png`, shot.episode_id)
+          seamKind = 'continuous'
+        } else if (next && next.transition === 'match_cut' && shot.end_keyframe_status === 'approved' && shot.end_keyframe_storage_path) {
+          lastFrameUrl = await bridgeImage(serviceClient, userId, shot.end_keyframe_storage_path, `ef-${shot.id}.png`, shot.episode_id)
+          seamKind = 'match_cut'
         }
       } catch (e) {
-        console.error('[story-studio] continuous-seam lookup failed (rendering without pin):', e)
+        console.error('[story-studio] seam-pin lookup failed (rendering without pin):', e)
       }
 
       const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls, generateAudio, lastFrameUrl, aspectRatio }, effectiveModel)
@@ -178,7 +178,7 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       // no guide for 'wan2.7-i2v' → it falls back to the raw prompt (fine).
       const usedFirstLast = !!lastFrameUrl && (route.model === 'seedance-2-0' || route.model === 'wan2.7-i2v')
       const imageRefs: ImageRef[] = usedFirstLast
-        ? [{ label: 'opening keyframe', kind: 'first_frame' }, { label: 'closing frame (continuous)', kind: 'last_frame' }]
+        ? [{ label: 'opening keyframe', kind: 'first_frame' }, { label: `closing frame (${seamKind ?? 'continuous'})`, kind: 'last_frame' }]
         : [{ label: 'keyframe', kind: 'first_frame' }, ...labeledRefs.slice(0, 4)]
       const renderPrompt = await optimizeRenderPrompt(route.model, shot.video_prompt!, imageRefs)
 
