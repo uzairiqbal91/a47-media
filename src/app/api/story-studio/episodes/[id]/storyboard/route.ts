@@ -100,7 +100,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     sceneNumber: number
     ok: boolean
     error?: string
-    shots?: Array<{ shotNumber: number; vinRole: string; durationSec: number; imagePrompt: string; videoPrompt: string; referenceNames: string[]; transition?: string }>
+    shots?: Array<{ shotNumber: number; vinRole: string; durationSec: number; imagePrompt: string; videoPrompt: string; referenceNames: string[]; transition?: string; endImagePrompt?: string }>
   }
 
   // One-line "where we left off" summary fed into the next scene for continuity.
@@ -214,6 +214,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
         image_prompt: s.imagePrompt,
         video_prompt: s.videoPrompt,
         transition: (s.transition === 'continuous' || s.transition === 'match_cut') ? s.transition : 'cut',
+        end_image_prompt: s.endImagePrompt ?? null,
       })))
       .select('id, shot_number')
     if (shotError || !insertedShots) {
@@ -247,7 +248,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: allShots } = await supabase
     .from('story_shots')
-    .select('id, scene_id, shot_number, vin_role, duration_sec, image_prompt, video_prompt, keyframe_url, keyframe_status, video_status, stale, error_message, transition, updated_at, story_shot_references(reference_asset_id, position)')
+    .select('id, scene_id, shot_number, vin_role, duration_sec, image_prompt, video_prompt, keyframe_url, keyframe_status, video_status, stale, error_message, transition, end_image_prompt, end_keyframe_url, end_keyframe_status, updated_at, story_shot_references(reference_asset_id, position)')
     .eq('episode_id', id)
     .order('shot_number')
 

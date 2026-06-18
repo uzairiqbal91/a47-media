@@ -213,7 +213,8 @@ Return JSON:
       "imagePrompt": "STATIC opening-frame description for image generation: composition, framing, subjects, lighting, mood. NO motion, NO camera moves, NO audio. For a montage shot this is the FIRST cut's frame. Under 900 characters.",
       "videoPrompt": "Motion/edit direction across the shot's full duration. For steady shots: what moves, camera behavior, pacing. For fast-cut/montage shots: a TIMECODED internal cut-list. Under 4800 characters.",
       "referenceNames": ["names of reference assets visible in this shot, max 4"],
-      "transition": "continuous" | "cut" | "match_cut"  // how this shot FOLLOWS the previous one
+      "transition": "continuous" | "cut" | "match_cut",  // how this shot FOLLOWS the previous one
+      "endImagePrompt": "STATIC closing-frame description (how THIS shot ENDS): composition, framing, subjects, lighting. NO motion. Only needed when the NEXT shot is a match_cut from this one (so it can echo this ending's framing). Omit otherwise. Under 900 characters."
     }
   ]
 }

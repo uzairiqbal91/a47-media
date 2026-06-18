@@ -200,6 +200,11 @@ export interface StoryShot {
   motion_board_url: string | null
   // how this shot follows the previous one (narrative order)
   transition: ShotTransition
+  // ending keyframe (match_cut only): static closing-frame prompt + generated
+  // still, so the next shot can echo this shot's ending composition.
+  end_image_prompt: string | null
+  end_keyframe_url: string | null
+  end_keyframe_status: KeyframeStatus
   updated_at: string
 }
 
@@ -278,6 +283,8 @@ export const storyboardSceneResponseSchema = z.object({
     referenceNames: z.array(z.string()).max(4),
     // how this shot follows the previous one (continuity-aware storyboard, Stage 1)
     transition: z.enum(['continuous', 'cut', 'match_cut']).optional(),
+    // STATIC closing-frame description (match_cut: the next shot echoes it). Optional.
+    endImagePrompt: z.string().min(1).max(950).optional(),
   })).min(1).max(MAX_SHOTS_PER_SCENE),
 })
 
