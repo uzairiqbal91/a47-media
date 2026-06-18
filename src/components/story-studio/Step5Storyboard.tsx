@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { Spinner } from '@/components/ui/spinner'
 import { Check, LayoutGrid, RefreshCw, Trash2 } from 'lucide-react'
-import type { StoryScene } from '@/types/story-studio'
+import { STORY_TRANSITIONS, TRANSITION_LABELS, type StoryScene, type ShotTransition } from '@/types/story-studio'
 import type { ShotWithMeta } from './StoryWizard'
 
 interface Step5StoryboardProps {
@@ -20,6 +20,7 @@ interface Step5StoryboardProps {
   onApproveKeyframe: (shotId: string) => void
   onEditPrompt: (shotId: string, field: 'imagePrompt' | 'videoPrompt', value: string) => void
   onSetContinuityAnchor: (shotId: string, value: boolean) => void
+  onSetTransition: (shotId: string, value: ShotTransition) => void
   onDeleteShot: (shotId: string) => void
   onApprove: () => void
   approving: boolean
@@ -27,7 +28,7 @@ interface Step5StoryboardProps {
 
 export function Step5Storyboard({
   shots, scenes, proposing, error, busyShotIds,
-  onPropose, onGenerateKeyframe, onApproveKeyframe, onEditPrompt, onSetContinuityAnchor, onDeleteShot, onApprove, approving,
+  onPropose, onGenerateKeyframe, onApproveKeyframe, onEditPrompt, onSetContinuityAnchor, onSetTransition, onDeleteShot, onApprove, approving,
 }: Step5StoryboardProps) {
   if (shots.length === 0) {
     return (
@@ -138,6 +139,17 @@ export function Step5Storyboard({
                         <Switch checked={shot.continuity_anchor} onCheckedChange={v => onSetContinuityAnchor(shot.id, v)} disabled={busy} />
                       </div>
                     )}
+
+                    <div className="mt-2">
+                      <label className="block text-[11px] font-medium text-muted-foreground">Transition from previous shot</label>
+                      <select
+                        value={shot.transition} disabled={busy}
+                        onChange={e => onSetTransition(shot.id, e.target.value as ShotTransition)}
+                        className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground disabled:opacity-50"
+                      >
+                        {STORY_TRANSITIONS.map(t => <option key={t} value={t}>{TRANSITION_LABELS[t]}</option>)}
+                      </select>
+                    </div>
 
                     <div className="mt-2 flex gap-2">
                       <Button

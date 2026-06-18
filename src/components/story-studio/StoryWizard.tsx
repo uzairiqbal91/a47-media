@@ -11,7 +11,7 @@ import { Step5Storyboard } from './Step5Storyboard'
 import { Step6Shots } from './Step6Shots'
 import {
   GENRE_LABELS, DEFAULT_VISUAL_STYLE,
-  type Beat, type BeatSheet, type StoryGenre, type StoryReferenceAsset,
+  type Beat, type BeatSheet, type StoryGenre, type StoryReferenceAsset, type ShotTransition,
   type StorySceneWithMeta, type ShotWithMeta, type VisualStyle, type WizardStep,
 } from '@/types/story-studio'
 import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
@@ -514,6 +514,15 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     })
   }
 
+  // per-shot transition (how it follows the previous shot)
+  function setTransition(shotId: string, value: ShotTransition) {
+    setShots(prev => prev.map(s => (s.id === shotId ? { ...s, transition: value } : s)))
+    void fetch(`/api/story-studio/shots/${shotId}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ transition: value }),
+    })
+  }
+
   async function deleteShot(shotId: string) {
     const prev = shots
     setShots(s => s.filter(x => x.id !== shotId))
@@ -639,6 +648,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             onApproveKeyframe={approveKeyframe}
             onEditPrompt={editShotPrompt}
             onSetContinuityAnchor={setContinuityAnchor}
+            onSetTransition={setTransition}
             onDeleteShot={deleteShot}
             onApprove={approveStoryboard}
             approving={approving}

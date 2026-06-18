@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
-  IMAGE_PROMPT_MAX_CHARS, SHOT_DURATION_MAX, SHOT_DURATION_MIN, VIDEO_PROMPT_MAX_CHARS,
+  IMAGE_PROMPT_MAX_CHARS, SHOT_DURATION_MAX, SHOT_DURATION_MIN, VIDEO_PROMPT_MAX_CHARS, STORY_TRANSITIONS,
 } from '@/types/story-studio'
 import { z } from 'zod'
 
@@ -16,6 +16,8 @@ const patchSchema = z.object({
   // per-shot keyframe continuity override (false = fresh look, don't anchor on
   // the previous in-scene keyframe). Only affects the NEXT keyframe generation.
   continuityAnchor: z.boolean().optional(),
+  // how this shot follows the previous one (continuation behaviour at render)
+  transition: z.enum(STORY_TRANSITIONS).optional(),
   // approval is requested via PATCH but executed with the service client
   // (keyframe_status is a trigger-protected column)
   approveKeyframe: z.literal(true).optional(),
@@ -46,7 +48,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: 'This shot is rendering — wait for it to finish' }, { status: 409 })
   }
 
-  const { imagePrompt, videoPrompt, durationSec, continuityAnchor, approveKeyframe } = parsed.data
+  const { imagePrompt, videoPrompt, durationSec, continuityAnchor, transition, approveKeyframe } = parsed.data
 
   if (approveKeyframe) {
     if (shot.keyframe_status !== 'ready') {
@@ -70,6 +72,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (videoPrompt !== undefined) update.video_prompt = videoPrompt
   if (durationSec !== undefined) update.duration_sec = durationSec
   if (continuityAnchor !== undefined) update.continuity_anchor = continuityAnchor
+  if (transition !== undefined) update.transition = transition
   // editing the motion prompt invalidates the motion board (it's a visual echo
   // of the prompt). Clear it so a stale board never conflicts with the new
   // motion at render — regenerate from the updated prompt to re-enable it.
@@ -80,7 +83,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     .update(update)
     .eq('id', id)
     .eq('publisher_id', user.id)
-    .select('id, image_prompt, video_prompt, duration_sec, keyframe_status, continuity_anchor, motion_board_url, updated_at')
+    .select('id, image_prompt, video_prompt, duration_sec, keyframe_status, continuity_anchor, motion_board_url, transition, updated_at')
     .single()
   if (error || !updated) {
     console.error('[story-studio] shot patch failed:', error)

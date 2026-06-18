@@ -8,7 +8,8 @@ import { X, RefreshCw, Check, Play, Link2, Plus, Download, User, Clapperboard, F
 import { useState } from 'react'
 import {
   GENRE_LABELS, IMAGE_PROMPT_MAX_CHARS, SHOT_DURATION_MIN, SHOT_DURATION_MAX, VIDEO_PROMPT_MAX_CHARS, VIN_ROLES,
-  type Beat, type ShotWithMeta, type StoryProject, type StoryReferenceAsset, type StorySceneWithMeta,
+  STORY_TRANSITIONS, TRANSITION_LABELS,
+  type Beat, type ShotTransition, type ShotWithMeta, type StoryProject, type StoryReferenceAsset, type StorySceneWithMeta,
 } from '@/types/story-studio'
 
 const BEAT_DURATION_MAX = 60 // beatSchema cap (per-beat); shots cap at 15
@@ -170,6 +171,18 @@ function ShotInspector({
           className="w-20 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground disabled:opacity-50"
         />
       </Field>
+
+      {/* how this shot follows the previous one (continuation behaviour) */}
+      {hasPriorInScene && (
+        <Field label="Transition from previous shot">
+          <select
+            value={shot.transition} disabled={isRendering} className={inputCls}
+            onChange={e => actions.setTransition(shotId, e.target.value as ShotTransition)}
+          >
+            {STORY_TRANSITIONS.map(t => <option key={t} value={t}>{TRANSITION_LABELS[t]}</option>)}
+          </select>
+        </Field>
+      )}
 
       {/* attached references (the r2v inputs) — add/remove inline */}
       <Field label={`Reference photos (${refs.length}/${MAX_REFS_PER_SHOT})`}>

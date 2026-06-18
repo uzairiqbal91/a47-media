@@ -213,6 +213,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
         duration_sec: s.durationSec,
         image_prompt: s.imagePrompt,
         video_prompt: s.videoPrompt,
+        transition: (s.transition === 'continuous' || s.transition === 'match_cut') ? s.transition : 'cut',
       })))
       .select('id, shot_number')
     if (shotError || !insertedShots) {
@@ -246,7 +247,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: allShots } = await supabase
     .from('story_shots')
-    .select('id, scene_id, shot_number, vin_role, duration_sec, image_prompt, video_prompt, keyframe_url, keyframe_status, video_status, stale, error_message, updated_at, story_shot_references(reference_asset_id, position)')
+    .select('id, scene_id, shot_number, vin_role, duration_sec, image_prompt, video_prompt, keyframe_url, keyframe_status, video_status, stale, error_message, transition, updated_at, story_shot_references(reference_asset_id, position)')
     .eq('episode_id', id)
     .order('shot_number')
 
