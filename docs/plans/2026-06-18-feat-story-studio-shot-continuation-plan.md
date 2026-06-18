@@ -68,16 +68,17 @@ First+last frame mode when continuation applies:
 - `last_frame` = this shot's ending keyframe (if ready).
 - Build provider payload in **first/last mode**:
   - **Seedance 2.0**: `first_frame` + `last_frame` roles. These are **mutually exclusive with `reference_image`** — acceptable: identity is baked into the boundary stills (generated with character refs). The `@Image N` binding/`optimizeRenderPrompt` path adjusts (refs aren't passed; map first/last instead).
-  - **Wan 2.7**: first-last-frame media.
-  - **HappyHorse**: last-frame support unverified → continuation seams **route to Seedance/Wan**; if HappyHorse is forced, fall back to single-keyframe (no last_frame).
+  - **Wan 2.7 / HappyHorse 1.0 (DashScope)**: first+last frame media. **Code change needed:** `dashscope-video-provider.ts` `ALLOWED_R2V_TYPES` must add `'last_frame'` (the type union already lists it; it's just filtered out today).
 - `cut` → unchanged path (opening keyframe as first_frame/reference per current routing).
 
-### Model support
+### Model support — ALL THREE support first+last frame
 | Model | first+last frame | continuation? |
 |---|---|---|
-| Seedance 2.0 | ✓ | yes |
-| Wan 2.7 R2V | ✓ (first-last API) | yes |
-| HappyHorse 1.0 R2V | unverified | route to Seedance/Wan, else fall back |
+| Seedance 2.0 | ✓ (`first_frame`/`last_frame` roles) | yes |
+| Wan 2.7 R2V | ✓ (DashScope first-last-frame) | yes |
+| HappyHorse 1.0 R2V | ✓ (DashScope first/last-frame anchoring, confirmed) | yes |
+
+No model needs to be routed away — continuation works on whichever model the shot uses. (On all three, first/last-frame is an I2V-style mode mutually exclusive with `reference_image`; identity is carried by the boundary stills, which were generated with the character refs.)
 
 ### UI
 - **Ending keyframe** surfaced where transitions are set (Step 5 + canvas inspector): generate/approve the ending still, same as the opening keyframe; for `continuous` show it as the **shared boundary** with the next shot.
@@ -85,9 +86,10 @@ First+last frame mode when continuation applies:
 - Render gating: a continuation shot is renderable when its required boundary keyframe(s) are `approved`.
 
 ## Phases
-- **Phase 1 — `continuous` (MVP):** ending-keyframe column + generation + render-time first/last pinning with prev.end as first_frame, on Seedance/Wan. `cut` unchanged. This is the high-value, deterministic case.
+- **Phase 1 — `continuous` (MVP):** ending-keyframe column + generation + render-time first/last pinning with prev.end as first_frame. Works on **all three models** (Seedance/Wan/HappyHorse) — DashScope just needs `last_frame` added to `ALLOWED_R2V_TYPES`. `cut` unchanged. The high-value, deterministic case.
 - **Phase 2 — `match_cut`:** composition-echo opening-keyframe generation (conditioned on prev.end), reusing Phase 1's boundary machinery.
-- **Phase 3 (optional) — HappyHorse last-frame** support if/when verified.
+
+(There is no separate HappyHorse phase — first+last frame is confirmed on all three render models.)
 
 ## Acceptance criteria
 - [ ] A `continuous` boundary renders shot N ending and shot N+1 beginning on the **same generated still** (visually seamless at the cut).
@@ -95,7 +97,7 @@ First+last frame mode when continuation applies:
 - [ ] Character identity preserved across the boundary (frames generated with refs; no `reference_image`/`first_frame` conflict error from Seedance).
 - [ ] `cut` shots render exactly as before (no regression).
 - [ ] Ending keyframes only generated where needed (continuous/match_cut seams), not for every shot.
-- [ ] HappyHorse-selected continuation shots route to Seedance/Wan or fall back cleanly (no broken request).
+- [ ] Continuation works on all three models (Seedance/Wan/HappyHorse) — DashScope passes `last_frame` (added to `ALLOWED_R2V_TYPES`).
 - [ ] (Phase 2) `match_cut` N+1 opening visibly echoes N's ending framing with new content.
 
 ## Risks / open questions
