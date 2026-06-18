@@ -3,6 +3,7 @@ import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { bridgeImage, BridgeError } from '@/lib/story-studio/bucket-bridge'
 import { routeShot, type StoryRenderModel } from '@/lib/story-studio/model-routing'
+import { bindSeedanceReferences, type ImageRef } from '@/lib/story-studio/seedance-reference-binding'
 import { STORY_STUDIO_SOURCE } from '@/types/story-studio'
 
 // Single source of truth for submitting ONE story shot to render. Used by the
@@ -26,7 +27,7 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
   const { data: shot } = await serviceClient
     .from('story_shots')
     .select(`id, episode_id, duration_sec, video_prompt, keyframe_status, keyframe_storage_path, video_status, stale, render_model, motion_board_path,
-             story_shot_references(position, story_reference_assets(id, storage_path, status))`)
+             story_shot_references(position, story_reference_assets(id, storage_path, status, name, kind))`)
     .eq('id', shotId)
     .eq('publisher_id', userId)
     .single()
@@ -98,12 +99,16 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       const refLinks = (shot.story_shot_references ?? [])
         .sort((a, b) => a.position - b.position)
         .map(l => (Array.isArray(l.story_reference_assets) ? l.story_reference_assets[0] : l.story_reference_assets))
-        .filter((a): a is { id: string; storage_path: string; status: string } => !!a && a.status === 'ready' && !!a.storage_path)
-      const referenceUrls: string[] = []
+        .filter((a): a is { id: string; storage_path: string; status: string; name: string; kind: string } => !!a && a.status === 'ready' && !!a.storage_path)
+      // labeled refs keep the name+kind aligned to the URL order so we can build
+      // the Seedance @Image map (kind drives the reference-binding line).
+      const labeledRefs: Array<{ url: string; label: string; kind: ImageRef['kind'] }> = []
       for (const asset of refLinks.slice(0, 4)) {
-        referenceUrls.push(
-          await bridgeImage(serviceClient, userId, asset.storage_path, `${asset.id}.png`, shot.episode_id)
-        )
+        labeledRefs.push({
+          url: await bridgeImage(serviceClient, userId, asset.storage_path, `${asset.id}.png`, shot.episode_id),
+          label: asset.name,
+          kind: (asset.kind === 'character' || asset.kind === 'environment' || asset.kind === 'style' ? asset.kind : 'style'),
+        })
       }
 
       // motion board rides as the leading reference (best-effort — a bridge
@@ -111,15 +116,28 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       // shot's board flips it to R2V, which is intended (board guides motion).
       if (motionBoardPath) {
         try {
-          referenceUrls.unshift(
-            await bridgeImage(serviceClient, userId, motionBoardPath, 'motion-board.png', shot.episode_id)
-          )
+          labeledRefs.unshift({
+            url: await bridgeImage(serviceClient, userId, motionBoardPath, 'motion-board.png', shot.episode_id),
+            label: 'motion board', kind: 'motion_board',
+          })
         } catch (e) {
           console.error('[story-studio] motion board bridge failed (rendering without it):', e)
         }
       }
 
+      const referenceUrls = labeledRefs.map(r => r.url)
       const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls, generateAudio }, effectiveModel)
+
+      // Seedance R2V only: bind the reference images to subjects via @Image N
+      // (the model can't map references from names alone — see the 2.0 guide).
+      // Order MUST mirror routeShot: keyframe (@Image 1), then references.
+      let renderPrompt = shot.video_prompt!
+      if (route.model === 'seedance-2-0' && labeledRefs.length > 0) {
+        renderPrompt = bindSeedanceReferences(shot.video_prompt!, [
+          { label: 'keyframe', kind: 'first_frame' },
+          ...labeledRefs.slice(0, 4),
+        ])
+      }
 
       // pending generation row first → charge keyed to the row id, so a future
       // retry (new row) charges correctly while replays of THIS row never double-charge
@@ -127,7 +145,7 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
         .from('ai_video_generations')
         .insert({
           publisher_id: userId,
-          prompt: shot.video_prompt,
+          prompt: renderPrompt,
           model: route.model,
           provider: route.provider,
           options: route.options,
