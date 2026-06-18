@@ -12,7 +12,7 @@
 
 import { VIDEO_PROMPT_MAX_CHARS } from '@/types/story-studio'
 
-export interface ImageRef { label: string; kind: 'first_frame' | 'motion_board' | 'character' | 'environment' | 'style' }
+export interface ImageRef { label: string; kind: 'first_frame' | 'last_frame' | 'motion_board' | 'character' | 'environment' | 'style' }
 
 /** Order MUST match routeShot's reference order: keyframe, then options.references. */
 export function bindSeedanceReferences(videoPrompt: string, imageRefs: ImageRef[]): string {
@@ -20,6 +20,7 @@ export function bindSeedanceReferences(videoPrompt: string, imageRefs: ImageRef[
     const n = i + 1
     switch (r.kind) {
       case 'first_frame': return `@Image ${n} = the opening keyframe — use as the shot's first frame.`
+      case 'last_frame': return `@Image ${n} = the closing frame — the shot must END exactly on this image (it's the next shot's opening, for a continuous cut).`
       case 'motion_board': return `@Image ${n} = motion board (storyboard pose-sheet) — follow its staging and movement; ignore its sketch styling and render in the production's style.`
       case 'character': return `@Image ${n} (${r.label}) = a character — keep this exact person (face, hair, wardrobe, build) identical throughout.`
       case 'environment': return `@Image ${n} (${r.label}) = the environment — keep this location's layout and look consistent.`

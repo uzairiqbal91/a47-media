@@ -149,6 +149,9 @@ export function Step5Storyboard({
                       >
                         {STORY_TRANSITIONS.map(t => <option key={t} value={t}>{TRANSITION_LABELS[t]}</option>)}
                       </select>
+                      {shot.transition === 'continuous' && (
+                        <p className="mt-1 text-[10px] text-muted-foreground">Seamless handoff from the previous shot — chains on Seedance 2.0 (first/last frame).</p>
+                      )}
                     </div>
 
                     <div className="mt-2 flex gap-2">

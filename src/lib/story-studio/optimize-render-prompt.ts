@@ -16,6 +16,7 @@ import type { StoryRenderModel } from './model-routing'
 function describe(r: ImageRef): string {
   switch (r.kind) {
     case 'first_frame': return 'the opening keyframe (first frame of the shot)'
+    case 'last_frame': return "the closing frame — the shot must END exactly on this image (continuous handoff to the next shot)"
     case 'motion_board': return 'the motion board (storyboard pose-sheet; follow its staging/movement, ignore its sketch styling)'
     case 'character': return `${r.label} — a character; keep this exact person (face, hair, wardrobe) identical`
     case 'environment': return `${r.label} — the environment; keep this location consistent`

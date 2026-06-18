@@ -35,6 +35,10 @@ export interface ShotRouteInput {
   // flag; HappyHorse/Wan (DashScope) have no toggle (HappyHorse is natively
   // audio), so this is a no-op there. Defaults on.
   generateAudio?: boolean
+  // continuous-seam pin: the next shot's opening keyframe. When set, render in
+  // first+last frame mode (Seedance) so this shot ENDS on it → seamless handoff.
+  // (DashScope first+last is Phase 2; ignored there for now.)
+  lastFrameUrl?: string
 }
 
 // Moderation/copyright rejection detection. Both providers screen the prompt
@@ -68,19 +72,29 @@ export function autoModel(referenceUrls: string[]): StoryRenderModel {
 }
 
 export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderModel | null): ShotRoute {
-  const { durationSec, keyframeUrl, referenceUrls, generateAudio = true } = input
-  const model = modelOverride ?? autoModel(referenceUrls)
+  const { durationSec, keyframeUrl, referenceUrls, generateAudio = true, lastFrameUrl } = input
+  // A continuous seam needs first+last frame, which only Seedance supports today
+  // (Phase 1). When no explicit model is chosen, route the seam to Seedance so it
+  // can chain; an explicit DashScope choice is honored but skips the pin (Phase 2).
+  const model = modelOverride ?? (lastFrameUrl ? 'seedance-2-0' : autoModel(referenceUrls))
   const refs = referenceUrls.slice(0, 4)
 
   if (model === 'seedance-2-0') {
-    // R2V (reference_image roles, mutually exclusive with first_frame) when refs
-    // exist; otherwise I2V (keyframe as first_frame). BytePlus content[] builder.
-    const references = refs.length > 0
+    // Continuous seam → first+last frame (pin opening + boundary). first/last are
+    // mutually exclusive with reference_image, so refs are dropped here; identity
+    // is carried by the two keyframes (both generated with the character refs).
+    // Otherwise: R2V (reference_image) when refs exist; else I2V (first_frame).
+    const references = lastFrameUrl
       ? [
-          { type: 'image', url: keyframeUrl, role: 'reference_image' },
-          ...refs.map(url => ({ type: 'image', url, role: 'reference_image' })),
+          { type: 'image', url: keyframeUrl, role: 'first_frame' },
+          { type: 'image', url: lastFrameUrl, role: 'last_frame' },
         ]
-      : [{ type: 'image', url: keyframeUrl, role: 'first_frame' }]
+      : refs.length > 0
+        ? [
+            { type: 'image', url: keyframeUrl, role: 'reference_image' },
+            ...refs.map(url => ({ type: 'image', url, role: 'reference_image' })),
+          ]
+        : [{ type: 'image', url: keyframeUrl, role: 'first_frame' }]
     return {
       model,
       provider: 'byteplus',

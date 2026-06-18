@@ -127,13 +127,40 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       }
 
       const referenceUrls = labeledRefs.map(r => r.url)
-      const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls, generateAudio }, effectiveModel)
 
-      // Model-aware prompt optimization (per the chosen model's prompt guide):
-      // Seedance binds references via @Image N here; HappyHorse/Wan get wording
-      // sharpened (refs bind via their media array). Image order MUST mirror
-      // routeShot: keyframe (@Image 1), then references. Always falls back safely.
-      const imageRefs: ImageRef[] = [{ label: 'keyframe', kind: 'first_frame' }, ...labeledRefs.slice(0, 4)]
+      // Continuous-seam pin: if the NEXT shot (narrative order) is `continuous`
+      // and has an approved keyframe, pin THIS shot to end on it → first+last
+      // frame on Seedance, seamless handoff. Best-effort; never blocks the render.
+      let lastFrameUrl: string | undefined
+      try {
+        const { data: epShots } = await serviceClient
+          .from('story_shots')
+          .select('id, shot_number, transition, keyframe_status, keyframe_storage_path, story_scenes(scene_number)')
+          .eq('episode_id', shot.episode_id)
+        const ordered = (epShots ?? [])
+          .map(s => {
+            const sc = Array.isArray(s.story_scenes) ? s.story_scenes[0] : s.story_scenes
+            return { ...s, sceneNumber: (sc as { scene_number?: number } | null)?.scene_number ?? 0 }
+          })
+          .sort((a, b) => a.sceneNumber - b.sceneNumber || a.shot_number - b.shot_number)
+        const idx = ordered.findIndex(s => s.id === shotId)
+        const next = idx >= 0 ? ordered[idx + 1] : undefined
+        if (next && next.transition === 'continuous' && next.keyframe_status === 'approved' && next.keyframe_storage_path) {
+          lastFrameUrl = await bridgeImage(serviceClient, userId, next.keyframe_storage_path, `lf-${next.id}.png`, shot.episode_id)
+        }
+      } catch (e) {
+        console.error('[story-studio] continuous-seam lookup failed (rendering without pin):', e)
+      }
+
+      const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls, generateAudio, lastFrameUrl }, effectiveModel)
+
+      // Model-aware prompt optimization (per the chosen model's prompt guide).
+      // Image order MUST mirror routeShot. For a continuous seam on Seedance the
+      // render is first+last (no reference_image), so the map is just first/last.
+      const usedFirstLast = route.model === 'seedance-2-0' && !!lastFrameUrl
+      const imageRefs: ImageRef[] = usedFirstLast
+        ? [{ label: 'opening keyframe', kind: 'first_frame' }, { label: 'closing frame (continuous)', kind: 'last_frame' }]
+        : [{ label: 'keyframe', kind: 'first_frame' }, ...labeledRefs.slice(0, 4)]
       const renderPrompt = await optimizeRenderPrompt(route.model, shot.video_prompt!, imageRefs)
 
       // pending generation row first → charge keyed to the row id, so a future

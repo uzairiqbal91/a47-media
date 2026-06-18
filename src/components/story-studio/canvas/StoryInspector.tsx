@@ -181,6 +181,9 @@ function ShotInspector({
           >
             {STORY_TRANSITIONS.map(t => <option key={t} value={t}>{TRANSITION_LABELS[t]}</option>)}
           </select>
+          {shot.transition === 'continuous' && (
+            <p className="mt-1 text-[10px] text-muted-foreground">Seamless handoff — chains on Seedance 2.0 (first/last frame).</p>
+          )}
         </Field>
       )}
 
