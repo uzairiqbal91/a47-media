@@ -95,7 +95,7 @@ First+last frame mode when continuation applies. **The pin is driven by the SUCC
 ## Phases (re-scoped after code audit)
 - **Phase 1 — `continuous` on Seedance (NO migration):** `submitShotRender` successor lookup → when next shot is `continuous`, set `last_frame = next.keyframe`; extend `ShotRouteInput` + `routeShot` continuation branch; reuse Seedance's **already-proven** first+last (`buildSeedance2Content`). Reuses existing opening keyframes → no new column, no ending-keyframe generation. Lowest risk; seamless continuation on the default model.
 - **Phase 2 — `continuous` on Wan: ✅ DONE.** Verified the DashScope contract live (`wan2.7-i2v` + media[first,last]); a continuous Wan seam maps to it. **HappyHorse: not possible** (DashScope rejects last_frame) — those seams render without the chain or use Seedance/Wan. No migration.
-- **Phase 3 — `match_cut`:** the only phase that needs the migration (`end_keyframe_*` + `endImagePrompt` in the storyboard schema), the `end-keyframe` endpoint, `toPanels` extraction, and composition-echo opening-keyframe generation. Hardest, most niche.
+- **Phase 3 — `match_cut`: ✅ DONE.** Migration applied (`end_keyframe_*`); `endImagePrompt` in the storyboard schema + stored. Shipped: `POST /shots/[id]/end-keyframe` (ending still from `end_image_prompt`, conditioned on the shot's refs + its opening keyframe) + `approveEndKeyframe`; composition-echo opening keyframe (a `match_cut` shot's opening is conditioned on the PREDECESSOR's ending frame with a graphic-match directive, via the shared `shot-neighbors` narrative-order helper); successor-driven render pin extended so a shot whose successor match-cuts ends on its OWN ending keyframe (Seedance roles / Wan i2v media); UI to generate/approve the ending keyframe in Step 5 + the canvas inspector (shown only when `end_image_prompt` is set).
 
 `cut` is unchanged throughout. Note the big shift from the first draft: `continuous` reuses the next shot's opening keyframe, so the ending-keyframe machinery is **only** needed for `match_cut`.
 
@@ -104,10 +104,10 @@ First+last frame mode when continuation applies. **The pin is driven by the SUCC
 - [ ] Renders remain parallel (no serial dependency introduced).
 - [ ] Character identity preserved across the boundary (frames generated with refs; no `reference_image`/`first_frame` conflict error from Seedance).
 - [ ] `cut` shots render exactly as before (no regression).
-- [ ] Ending keyframes only generated where needed (continuous/match_cut seams), not for every shot.
+- [x] Ending keyframes only generated where needed (match_cut seams — shots with an `end_image_prompt`), not for every shot.
 - [ ] (Phase 1) `continuous` works on Seedance (reusing proven first+last). (Phase 2) Wan + HappyHorse first+last branch built in `buildWanInput` + DashScope request format verified.
 - [ ] `submitShotRender` correctly resolves the predecessor shot in narrative order (incl. across scene boundaries).
-- [ ] (Phase 2) `match_cut` N+1 opening visibly echoes N's ending framing with new content.
+- [x] (Phase 3) `match_cut` N+1 opening visibly echoes N's ending framing with new content.
 
 ## Risks / open questions
 - **Approval flow (continuous): resolved** — N+1's opening keyframe (already approved in the storyboard step) *is* the boundary. Nothing extra to generate or approve; N is simply pinned to end on it.
