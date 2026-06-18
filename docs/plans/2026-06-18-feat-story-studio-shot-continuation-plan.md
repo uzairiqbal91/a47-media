@@ -58,38 +58,43 @@ An ending keyframe is only generated where it's needed: a shot **followed by** a
 
 ### Ending-keyframe generation
 - New endpoint `POST /shots/[id]/end-keyframe` (parallels `keyframe`): generates the ending still from `end_image_prompt`, conditioned on the same character/env refs + visual style.
-- `end_image_prompt` auto-derived from the shot's **last timecoded beat** of `video_prompt` (reuse `toPanels`, take the last), editable.
+- `end_image_prompt` auto-derived from the shot's **last timecoded beat** of `video_prompt`. NOTE: `toPanels` is **local to the motion-board route, not exported** — extract it to a shared util (e.g. `src/lib/story-studio/shot-beats.ts`) to reuse here. Editable.
 - For **continuous**, the boundary is shared: N+1's `first_frame` = N's `end_keyframe` (render-time lookup; N+1 needs no separate opening keyframe).
 - For **match_cut**, N+1's **opening keyframe** is generated with N's `end_keyframe` as a **leading composition reference** + directive: "new scene; match the previous frame's framing, dominant shape, and subject placement; change the content."
 
 ### Render routing (`model-routing.ts` / `submit-shot-render.ts`)
 First+last frame mode when continuation applies:
+- **`submitShotRender` must look up the predecessor shot** (narrative order: scene_number, then shot_number) and its `end_keyframe` — it currently selects only the single shot, so this is a NEW query (load the episode's shot+scene ordering, find the immediately-preceding shot).
+- **`ShotRouteInput` must be extended** with `firstFrameUrl` / `lastFrameUrl` (today it only has `keyframeUrl` + `referenceUrls`), and `routeShot` needs a **continuation branch** that builds first/last mode instead of the R2V reference path.
 - `first_frame` = (`transition==='continuous'` && prev.end_keyframe ready) ? **prev shot's ending keyframe** : this shot's opening keyframe.
 - `last_frame` = this shot's ending keyframe (if ready).
 - Build provider payload in **first/last mode**:
-  - **Seedance 2.0**: `first_frame` + `last_frame` roles. These are **mutually exclusive with `reference_image`** — acceptable: identity is baked into the boundary stills (generated with character refs). The `@Image N` binding/`optimizeRenderPrompt` path adjusts (refs aren't passed; map first/last instead).
-  - **Wan 2.7 / HappyHorse 1.0 (DashScope)**: first+last frame media. **Code change needed:** `dashscope-video-provider.ts` `ALLOWED_R2V_TYPES` must add `'last_frame'` (the type union already lists it; it's just filtered out today).
+  - **Seedance 2.0 — ALREADY IMPLEMENTED & PROVEN.** `buildSeedance2Content` handles `first_frame`+`last_frame` roles and `ai-videos/route.ts` already ships `firstFrameUrl`/`lastFrameUrl`. Reuse it. Roles are **mutually exclusive with `reference_image`** — fine: identity is baked into the boundary stills. The `optimizeRenderPrompt`/`@Image N` path adjusts (map first/last instead of refs).
+  - **Wan 2.7 / HappyHorse 1.0 (DashScope) — NOT IMPLEMENTED.** First+last is an **I2V-style** input (`media: [{type:'first_frame'},{type:'last_frame'}]`), NOT the R2V path. `buildWanInput`'s I2V branch builds only a *single* `first_frame`; R2V uses `reference_image`. A **new first+last branch in `buildWanInput` is required**, and the **exact DashScope first-last request format MUST be verified** (the `WanI2VInput` type anticipates `last_frame`, but nothing builds or sends it today). NOT a one-line `ALLOWED_R2V_TYPES` change.
 - `cut` → unchanged path (opening keyframe as first_frame/reference per current routing).
 
-### Model support — ALL THREE support first+last frame
-| Model | first+last frame | continuation? |
+### Model support — capability vs. our implementation
+| Model | first+last capable? | implemented in our code? |
 |---|---|---|
-| Seedance 2.0 | ✓ (`first_frame`/`last_frame` roles) | yes |
-| Wan 2.7 R2V | ✓ (DashScope first-last-frame) | yes |
-| HappyHorse 1.0 R2V | ✓ (DashScope first/last-frame anchoring, confirmed) | yes |
+| Seedance 2.0 | ✓ | ✓ proven (buildSeedance2Content + ai-videos) |
+| Wan 2.7 R2V | ✓ (DashScope first-last) | ✗ needs new buildWanInput branch + contract verify |
+| HappyHorse 1.0 R2V | ✓ (DashScope first/last anchoring) | ✗ same as Wan |
 
-No model needs to be routed away — continuation works on whichever model the shot uses. (On all three, first/last-frame is an I2V-style mode mutually exclusive with `reference_image`; identity is carried by the boundary stills, which were generated with the character refs.)
+All three are *capable*, but only **Seedance is built today**. Wan/HappyHorse need a new DashScope first+last builder + verifying the request format — so they land in a later phase, not Phase 1. (On all three, first/last is an I2V-style mode mutually exclusive with `reference_image`; identity is carried by the boundary stills, generated with character refs.)
 
 ### UI
 - **Ending keyframe** surfaced where transitions are set (Step 5 + canvas inspector): generate/approve the ending still, same as the opening keyframe; for `continuous` show it as the **shared boundary** with the next shot.
 - Canvas: show the boundary keyframe on the edge/handle between two continuous shots so the shared frame is visible.
 - Render gating: a continuation shot is renderable when its required boundary keyframe(s) are `approved`.
 
-## Phases
-- **Phase 1 — `continuous` (MVP):** ending-keyframe column + generation + render-time first/last pinning with prev.end as first_frame. Works on **all three models** (Seedance/Wan/HappyHorse) — DashScope just needs `last_frame` added to `ALLOWED_R2V_TYPES`. `cut` unchanged. The high-value, deterministic case.
-- **Phase 2 — `match_cut`:** composition-echo opening-keyframe generation (conditioned on prev.end), reusing Phase 1's boundary machinery.
+## Phases (re-scoped after code audit)
+**Shared foundation (Phase 1):** `end_keyframe_*` columns (migration) · extract `toPanels` → shared util · `end-keyframe` generation endpoint · `submitShotRender` predecessor-shot lookup · `ShotRouteInput` first/last extension + `routeShot` continuation branch · restale end-keyframe on `video_prompt` edit · UI to generate/approve ending keyframes.
 
-(There is no separate HappyHorse phase — first+last frame is confirmed on all three render models.)
+- **Phase 1 — `continuous` on Seedance:** the foundation above, wired to Seedance's **already-proven** first+last support. Lowest risk; delivers seamless continuation on the default model.
+- **Phase 2 — `continuous` on Wan + HappyHorse:** new first+last branch in `buildWanInput` + **verify the DashScope first-last request format** against the official Wan first-last-frame API, then test on HappyHorse. (Capability confirmed; implementation + contract-verification is the work.)
+- **Phase 3 — `match_cut`:** composition-echo opening-keyframe generation (conditioned on prev.end), reusing the boundary machinery. Hardest, most niche.
+
+`cut` is unchanged throughout. (Earlier this was framed as "all three in Phase 1" — the audit showed only Seedance's first+last is built today, so Wan/HappyHorse move to Phase 2.)
 
 ## Acceptance criteria
 - [ ] A `continuous` boundary renders shot N ending and shot N+1 beginning on the **same generated still** (visually seamless at the cut).
@@ -97,7 +102,8 @@ No model needs to be routed away — continuation works on whichever model the s
 - [ ] Character identity preserved across the boundary (frames generated with refs; no `reference_image`/`first_frame` conflict error from Seedance).
 - [ ] `cut` shots render exactly as before (no regression).
 - [ ] Ending keyframes only generated where needed (continuous/match_cut seams), not for every shot.
-- [ ] Continuation works on all three models (Seedance/Wan/HappyHorse) — DashScope passes `last_frame` (added to `ALLOWED_R2V_TYPES`).
+- [ ] (Phase 1) `continuous` works on Seedance (reusing proven first+last). (Phase 2) Wan + HappyHorse first+last branch built in `buildWanInput` + DashScope request format verified.
+- [ ] `submitShotRender` correctly resolves the predecessor shot in narrative order (incl. across scene boundaries).
 - [ ] (Phase 2) `match_cut` N+1 opening visibly echoes N's ending framing with new content.
 
 ## Risks / open questions
