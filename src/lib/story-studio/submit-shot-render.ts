@@ -3,7 +3,8 @@ import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { bridgeImage, BridgeError } from '@/lib/story-studio/bucket-bridge'
 import { routeShot, type StoryRenderModel } from '@/lib/story-studio/model-routing'
-import { bindSeedanceReferences, type ImageRef } from '@/lib/story-studio/seedance-reference-binding'
+import { type ImageRef } from '@/lib/story-studio/seedance-reference-binding'
+import { optimizeRenderPrompt } from '@/lib/story-studio/optimize-render-prompt'
 import { STORY_STUDIO_SOURCE } from '@/types/story-studio'
 
 // Single source of truth for submitting ONE story shot to render. Used by the
@@ -128,16 +129,12 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       const referenceUrls = labeledRefs.map(r => r.url)
       const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls, generateAudio }, effectiveModel)
 
-      // Seedance R2V only: bind the reference images to subjects via @Image N
-      // (the model can't map references from names alone — see the 2.0 guide).
-      // Order MUST mirror routeShot: keyframe (@Image 1), then references.
-      let renderPrompt = shot.video_prompt!
-      if (route.model === 'seedance-2-0' && labeledRefs.length > 0) {
-        renderPrompt = bindSeedanceReferences(shot.video_prompt!, [
-          { label: 'keyframe', kind: 'first_frame' },
-          ...labeledRefs.slice(0, 4),
-        ])
-      }
+      // Model-aware prompt optimization (per the chosen model's prompt guide):
+      // Seedance binds references via @Image N here; HappyHorse/Wan get wording
+      // sharpened (refs bind via their media array). Image order MUST mirror
+      // routeShot: keyframe (@Image 1), then references. Always falls back safely.
+      const imageRefs: ImageRef[] = [{ label: 'keyframe', kind: 'first_frame' }, ...labeledRefs.slice(0, 4)]
+      const renderPrompt = await optimizeRenderPrompt(route.model, shot.video_prompt!, imageRefs)
 
       // pending generation row first → charge keyed to the row id, so a future
       // retry (new row) charges correctly while replays of THIS row never double-charge

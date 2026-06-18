@@ -13,7 +13,7 @@ import {
 
 const BEAT_DURATION_MAX = 60 // beatSchema cap (per-beat); shots cap at 15
 import type { StoryActions } from '@/lib/story-studio/useStoryActions'
-import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, autoModel, isCopyrightError, type StoryRenderModel } from '@/lib/story-studio/model-routing'
+import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, STORY_RENDER_MODEL_GUIDE_URLS, autoModel, isCopyrightError, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import { ShotVersions } from '../ShotVersions'
 import { RefineCopyrightButton } from '../RefineCopyrightButton'
 import { MotionBoard } from '../MotionBoard'
@@ -254,7 +254,12 @@ function ShotInspector({
         )}
         {shot.keyframe_status === 'approved' && !shot.stale && ['none', 'failed', 'completed'].includes(shot.video_status) && (
           <div className="space-y-1.5">
-            <label className="block text-[11px] font-medium text-muted-foreground">Render model</label>
+            <div className="flex items-center justify-between">
+              <label className="block text-[11px] font-medium text-muted-foreground">Render model</label>
+              {STORY_RENDER_MODEL_GUIDE_URLS[renderModel] && (
+                <a href={STORY_RENDER_MODEL_GUIDE_URLS[renderModel]} target="_blank" rel="noopener noreferrer" className="text-[10px] font-medium text-primary hover:underline">Prompt guide ↗</a>
+              )}
+            </div>
             <select value={renderModel} onChange={e => setRenderModel(e.target.value as StoryRenderModel)} className={inputCls}>
               {STORY_RENDER_MODELS.map(m => <option key={m} value={m}>{STORY_RENDER_MODEL_LABELS[m]}</option>)}
             </select>

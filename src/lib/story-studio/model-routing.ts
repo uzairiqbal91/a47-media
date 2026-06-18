@@ -19,6 +19,14 @@ export function isStoryRenderModel(v: unknown): v is StoryRenderModel {
   return typeof v === 'string' && (STORY_RENDER_MODELS as readonly string[]).includes(v)
 }
 
+// Official / best-available prompt guide per render model — surfaced as a help
+// link next to the model selector so users can craft better motion prompts.
+export const STORY_RENDER_MODEL_GUIDE_URLS: Record<StoryRenderModel, string> = {
+  'seedance-2-0': 'https://docs.byteplus.com/en/docs/ModelArk/2222480',
+  'wan2.7-r2v': 'https://www.alibabacloud.com/help/en/model-studio/text-to-video-prompt',
+  'happyhorse-1.0-r2v': 'https://www.imagine.art/blogs/happy-horse-1-0-prompt-guide',
+}
+
 export interface ShotRouteInput {
   durationSec: number
   keyframeUrl: string // bridged ai_videos/{uid}/uploads/story/... URL

@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Spinner } from '@/components/ui/spinner'
 import { Clapperboard, Download, RefreshCw } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
-import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, isCopyrightError, type StoryRenderModel } from '@/lib/story-studio/model-routing'
+import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, STORY_RENDER_MODEL_GUIDE_URLS, isCopyrightError, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import { ShotVersions } from './ShotVersions'
 import { RefineCopyrightButton } from './RefineCopyrightButton'
 import { MotionBoard } from './MotionBoard'
@@ -80,6 +80,15 @@ export function Step6Shots({ shots, scenes, starting, error, onRenderAll, onRend
           >
             {STORY_RENDER_MODELS.map(m => <option key={m} value={m}>{STORY_RENDER_MODEL_LABELS[m]}</option>)}
           </select>
+          {STORY_RENDER_MODEL_GUIDE_URLS[renderModel] && (
+            <a
+              href={STORY_RENDER_MODEL_GUIDE_URLS[renderModel]} target="_blank" rel="noopener noreferrer"
+              className="text-xs font-medium text-primary hover:underline"
+              title={`Prompt guide for ${STORY_RENDER_MODEL_LABELS[renderModel]}`}
+            >
+              Prompt guide ↗
+            </a>
+          )}
           {renderable.length > 0 && (
             <Button onClick={() => onRenderAll(renderModel)} disabled={starting}>
               {starting ? <Spinner className="mr-2 h-4 w-4" /> : <Clapperboard className="mr-2 h-4 w-4" />}
