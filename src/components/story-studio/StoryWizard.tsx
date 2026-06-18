@@ -619,6 +619,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
           <Step6Shots
             shots={shots}
             scenes={scenes}
+            episodeId={episode.id}
             starting={startingBatch}
             error={renderError}
             onRenderAll={renderAll}

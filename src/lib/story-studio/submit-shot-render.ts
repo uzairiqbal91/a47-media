@@ -36,11 +36,14 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
   // generate_audio flag in routeShot; no-op for DashScope models. Defaults on.
   const { data: ep } = await serviceClient
     .from('story_episodes')
-    .select('story_projects(generate_audio)')
+    .select('motion_board_path, story_projects(generate_audio)')
     .eq('id', shot.episode_id)
     .single()
   const proj = Array.isArray(ep?.story_projects) ? ep?.story_projects[0] : ep?.story_projects
   const generateAudio = (proj as { generate_audio?: boolean } | null)?.generate_audio ?? true
+  // optional motion board (episode-level): when present it's prepended to the
+  // shot's references to bias motion/staging. Presence is the opt-in.
+  const motionBoardPath = (ep as { motion_board_path?: string | null } | null)?.motion_board_path ?? null
 
   // explicit override wins; otherwise the shot's persisted choice (so the drain
   // renders on the chosen model even after a closed tab); else auto-route.
@@ -101,6 +104,19 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
         referenceUrls.push(
           await bridgeImage(serviceClient, userId, asset.storage_path, `${asset.id}.png`, shot.episode_id)
         )
+      }
+
+      // motion board rides as the leading reference (best-effort — a bridge
+      // failure must not strand the render). Prepending an otherwise-refless
+      // shot's board flips it to R2V, which is intended (board guides motion).
+      if (motionBoardPath) {
+        try {
+          referenceUrls.unshift(
+            await bridgeImage(serviceClient, userId, motionBoardPath, 'motion-board.png', shot.episode_id)
+          )
+        } catch (e) {
+          console.error('[story-studio] motion board bridge failed (rendering without it):', e)
+        }
       }
 
       const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls, generateAudio }, effectiveModel)

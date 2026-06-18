@@ -280,3 +280,38 @@ export function buildKeyframePrompt(
   const head = [styleDirective(visualStyle), imagePrompt].filter(Boolean).join(' ')
   return head.slice(0, 1000 - tail.length) + tail
 }
+
+// Motion board — a single multi-panel rough-sketch storyboard sheet generated
+// from the episode's shots (the FLOW-STATE technique). Fed to R2V as an extra
+// reference to bias motion/staging while the character + environment reference
+// IMAGES (passed to the image model alongside this prompt) hold consistency.
+// Generated via a dedicated 16:9 high-quality GPT Image 2 call — NOT the 1000-
+// char-capped keyframe helper — so it can carry the full board structure.
+export function buildMotionBoardPrompt(opts: {
+  title: string
+  premise: string
+  visualStyle?: VisualStyle | null
+  characters: Array<{ name: string; description: string }>
+  environments: Array<{ name: string; description: string }>
+  beats: string[] // ordered short action lines, one per shot
+}): string {
+  const { title, premise, visualStyle, characters, environments, beats } = opts
+  const panels = beats.slice(0, 16)
+  const charLock = characters.length
+    ? `The SAME single character appears in EVERY panel — match the person in the provided reference image(s) exactly: face, hair, build, wardrobe, and silhouette. ${characters.map(c => `${c.name}: ${c.description}`).join(' ')} Do not redesign, age-shift, beautify, duplicate, or add a second person unless a beat names one.`
+    : 'Keep the single main character identical across every panel.'
+  const envLock = environments.length
+    ? `Every wide panel shows the SAME location — match the provided environment reference and keep the fixed background anchors identical across panels. ${environments.map(e => `${e.name}: ${e.description}`).join(' ')}`
+    : 'Keep the location identical across every wide panel.'
+  const style = visualStyle ? ` Underlying art direction to echo: ${visualStyle}.` : ''
+  return [
+    `Create a 16:9 storyboard sheet: ${panels.length} sequential panels laid out in a clean cinematic grid, read left-to-right, top-to-bottom.`,
+    `STYLE: clean monochrome rough-sketch storyboard panels on off-white paper, light-gray pencil/gesture lines, simplified shapes, crisp cinematic hierarchy, no color, no rendered lighting.${style}`,
+    `TITLE: ${title}`,
+    `PREMISE: ${premise}`,
+    `CHARACTER CONSISTENCY: ${charLock}`,
+    `ENVIRONMENT CONSISTENCY: ${envLock}`,
+    `PANELS (in order — each panel is one beat; vary only pose, action, and camera distance, never the character or set): ${panels.map((b, i) => `P${i + 1}: ${b}`).join('  ->  ')}.`,
+    `PURITY: panel artwork only. No text, labels, panel numbers, arrows, captions, subtitles, logos, watermarks, timing marks, or UI inside the panels (a thin separating gutter between panels is fine). Keep character, wardrobe, and setting identical across all panels.`,
+  ].join('\n\n')
+}
