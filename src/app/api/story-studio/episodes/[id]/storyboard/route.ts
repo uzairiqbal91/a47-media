@@ -1,0 +1,259 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
+import { buildStoryboardScenePrompts } from '@/lib/ai/story-studio/prompts'
+import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
+import {
+  beatSheetSchema, storyboardSceneResponseSchema, MAX_SHOTS_PER_EPISODE,
+  MAX_SHOTS_PER_SCENE, MAX_EPISODE_SECONDS, SHOT_DURATION_MIN, SHOT_DURATION_MAX,
+  type Beat, type DramaSubgenre, type StoryGenre, type VisualStyle,
+} from '@/types/story-studio'
+
+export const maxDuration = 300
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const MAX_SHOT_REFS = 4
+
+// Consistency hardening: don't rely solely on the LLM's `referenceNames` — a
+// reference it forgets to list leaves that shot unconditioned and the character
+// drifts. Union the explicit names with any reference whose name actually
+// appears in the shot's own prompts (word-boundary, case-insensitive). Returns
+// ordered reference ids (explicit first, then auto-detected), capped at 4.
+function referencesForShot(
+  spec: { imagePrompt: string; videoPrompt: string; referenceNames: string[] },
+  refList: Array<{ id: string; name: string }>,
+  refByName: Map<string, string>,
+): string[] {
+  const ids: string[] = []
+  const add = (id: string | undefined) => { if (id && !ids.includes(id)) ids.push(id) }
+  for (const name of spec.referenceNames) add(refByName.get(name.toLowerCase()))
+  const text = `${spec.imagePrompt} ${spec.videoPrompt}`
+  for (const r of refList) {
+    const n = r.name.trim()
+    if (n.length < 3) continue
+    let hit = false
+    try { hit = new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text) }
+    catch { hit = text.toLowerCase().includes(n.toLowerCase()) }
+    if (hit) add(r.id)
+  }
+  return ids.slice(0, MAX_SHOT_REFS)
+}
+
+/** Propose shots for every scene that has none yet (LLM, free). */
+export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const rate = checkStoryLlmRateLimit(user.id)
+  if (!rate.allowed) {
+    return NextResponse.json({ error: `Generation limit reached (${rate.limit}/hour).` }, { status: 429 })
+  }
+
+  const { data: episode } = await supabase
+    .from('story_episodes')
+    .select('id, beat_sheet, current_step, story_projects(id, genre, sub_genre, visual_style)')
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+    .single()
+  if (!episode) return NextResponse.json({ error: 'Episode not found' }, { status: 404 })
+
+  const project = Array.isArray(episode.story_projects) ? episode.story_projects[0] : episode.story_projects
+  const beatSheet = beatSheetSchema.safeParse(episode.beat_sheet)
+  if (!project || !beatSheet.success || !beatSheet.data.digest) {
+    return NextResponse.json({ error: 'Approve the script first' }, { status: 409 })
+  }
+
+  const [{ data: allScenes }, { data: references }, { data: existingShots }] = await Promise.all([
+    supabase.from('story_scenes')
+      .select('id, scene_number, description, script_text')
+      .eq('episode_id', id).order('scene_number'),
+    supabase.from('story_reference_assets')
+      .select('id, name, kind, status')
+      .eq('project_id', project.id),
+    supabase.from('story_shots')
+      .select('id, scene_id, shot_number, duration_sec, image_prompt, video_prompt')
+      .eq('episode_id', id),
+  ])
+  if (!allScenes?.length) return NextResponse.json({ error: 'Approve the script first' }, { status: 409 })
+
+  // only storyboard scenes that have no shots yet — so a partially failed run
+  // (or a scene added later) is retryable without disturbing existing shots
+  const scenesWithShots = new Set((existingShots ?? []).map(s => s.scene_id))
+  const scenes = allScenes.filter(s => !scenesWithShots.has(s.id))
+  if (scenes.length === 0) {
+    return NextResponse.json({ error: 'All scenes already have storyboards' }, { status: 409 })
+  }
+
+  const refList = (references ?? []).map(r => ({ id: r.id, name: r.name, kind: r.kind }))
+  const refByName = new Map(refList.map(r => [r.name.toLowerCase(), r.id]))
+  const genre = project.genre as StoryGenre
+  const subGenre = project.sub_genre as DramaSubgenre | null
+  const visualStyle = project.visual_style as VisualStyle | null
+  const { digest, beats } = beatSheet.data
+
+  interface SceneShots {
+    sceneId: string
+    sceneNumber: number
+    ok: boolean
+    error?: string
+    shots?: Array<{ shotNumber: number; vinRole: string; durationSec: number; imagePrompt: string; videoPrompt: string; referenceNames: string[]; transition?: string; endImagePrompt?: string }>
+  }
+
+  // One-line "where we left off" summary fed into the next scene for continuity.
+  const tailContext = (sceneNumber: number, shots: SceneShots['shots']): string | null => {
+    const last = shots?.[shots.length - 1]
+    if (!last) return null
+    return `Scene ${sceneNumber} ended on — opening frame: "${last.imagePrompt.slice(0, 220)}"; motion: "${last.videoPrompt.slice(0, 160)}".`
+  }
+
+  async function generateForScene(scene: NonNullable<typeof scenes>[number], priorContext: string | null): Promise<SceneShots> {
+    const beat: Beat | undefined = beats.find(b => b.beatNumber === scene.scene_number)
+    if (!beat) return { sceneId: scene.id, sceneNumber: scene.scene_number, ok: false, error: 'No matching beat' }
+    try {
+      const { system, user: userPrompt } = buildStoryboardScenePrompts(
+        genre, digest!,
+        { sceneNumber: scene.scene_number, description: scene.description ?? '', scriptText: scene.script_text ?? '' },
+        beat, refList, subGenre, visualStyle, priorContext,
+      )
+      const raw = await callOpenRouter(system, userPrompt, {
+        temperature: 0.7, maxTokens: 4096, timeout: 120_000, responseFormat: { type: 'json_object' },
+      })
+      const parsed = parseAIResponse(raw) as { shots?: Array<Record<string, unknown>> } | null
+      // clamp small LLM overshoots instead of failing the scene (provider-valid
+      // range is 4–15s; a slightly long prompt is truncated, not rejected)
+      if (parsed?.shots && Array.isArray(parsed.shots)) {
+        for (const shot of parsed.shots) {
+          if (typeof shot.durationSec === 'number') {
+            shot.durationSec = Math.round(Math.min(SHOT_DURATION_MAX, Math.max(SHOT_DURATION_MIN, shot.durationSec)))
+          }
+          if (typeof shot.imagePrompt === 'string') shot.imagePrompt = shot.imagePrompt.slice(0, 950)
+          if (typeof shot.videoPrompt === 'string') shot.videoPrompt = shot.videoPrompt.slice(0, 4900)
+          if (Array.isArray(shot.referenceNames)) shot.referenceNames = shot.referenceNames.slice(0, 4)
+        }
+        parsed.shots = parsed.shots.slice(0, MAX_SHOTS_PER_SCENE)
+      }
+      const validated = storyboardSceneResponseSchema.safeParse(parsed)
+      if (!validated.success) {
+        console.error(
+          `[story-studio] storyboard scene ${scene.scene_number} validation failed:`,
+          JSON.stringify(validated.error.issues.slice(0, 3)),
+          'raw head:', raw.slice(0, 300)
+        )
+        return { sceneId: scene.id, sceneNumber: scene.scene_number, ok: false, error: 'Invalid structure — retry' }
+      }
+      return { sceneId: scene.id, sceneNumber: scene.scene_number, ok: true, shots: validated.data.shots }
+    } catch (error) {
+      console.error(`[story-studio] storyboard scene ${scene.scene_number} failed:`, error)
+      return { sceneId: scene.id, sceneNumber: scene.scene_number, ok: false, error: 'Generation failed — retry' }
+    }
+  }
+
+  // Sequential pass over ALL scenes in order so each carries continuity context
+  // from the previous one (Stage 1). Already-storyboarded scenes aren't
+  // regenerated — their stored tail still seeds the next scene's context.
+  const toGenerate = new Set(scenes.map(s => s.id))
+  const existingByScene = new Map<string, Array<{ shot_number: number; image_prompt: string | null; video_prompt: string | null }>>()
+  for (const s of existingShots ?? []) {
+    const arr = existingByScene.get(s.scene_id) ?? []
+    arr.push({ shot_number: s.shot_number, image_prompt: s.image_prompt, video_prompt: s.video_prompt })
+    existingByScene.set(s.scene_id, arr)
+  }
+
+  const sceneResults: SceneShots[] = []
+  let priorContext: string | null = null
+  for (const scene of allScenes) {
+    if (toGenerate.has(scene.id)) {
+      const result = await generateForScene(scene, priorContext)
+      sceneResults.push(result)
+      if (result.ok && result.shots?.length) priorContext = tailContext(scene.scene_number, result.shots)
+    } else {
+      // already storyboarded — seed context from its stored last shot
+      const prior = (existingByScene.get(scene.id) ?? []).sort((a, b) => a.shot_number - b.shot_number)
+      const last = prior[prior.length - 1]
+      if (last) priorContext = `Scene ${scene.scene_number} ended on — opening frame: "${(last.image_prompt ?? '').slice(0, 220)}"; motion: "${(last.video_prompt ?? '').slice(0, 160)}".`
+    }
+  }
+
+  // Insert shots scene by scene, enforcing BOTH caps (counting existing shots):
+  // shot count (≤20) and cumulative duration (≤MAX_EPISODE_SECONDS). The
+  // duration cap binds the rendered output to the budget the user was shown at
+  // the beat stage — beats are scaled to the budget, shots must respect it too.
+  let totalShots = existingShots?.length ?? 0
+  let totalSeconds = (existingShots ?? []).reduce((s, x) => s + (x.duration_sec ?? 0), 0)
+  for (const result of sceneResults) {
+    if (!result.ok || !result.shots) continue
+    const shots: typeof result.shots = []
+    for (const shot of result.shots) {
+      if (totalShots >= MAX_SHOTS_PER_EPISODE) {
+        result.error = `Episode shot cap (${MAX_SHOTS_PER_EPISODE}) reached — some shots dropped`
+        break
+      }
+      if (totalSeconds + shot.durationSec > MAX_EPISODE_SECONDS) {
+        result.error = `Episode duration budget (${MAX_EPISODE_SECONDS}s) reached — some shots dropped`
+        break
+      }
+      shots.push(shot)
+      totalShots += 1
+      totalSeconds += shot.durationSec
+    }
+    if (shots.length === 0) continue
+
+    const { data: insertedShots, error: shotError } = await supabase
+      .from('story_shots')
+      .insert(shots.map(s => ({
+        scene_id: result.sceneId,
+        episode_id: id,
+        publisher_id: user.id,
+        shot_number: s.shotNumber,
+        vin_role: s.vinRole,
+        duration_sec: s.durationSec,
+        image_prompt: s.imagePrompt,
+        video_prompt: s.videoPrompt,
+        transition: (s.transition === 'continuous' || s.transition === 'match_cut') ? s.transition : 'cut',
+        end_image_prompt: s.endImagePrompt ?? null,
+      })))
+      .select('id, shot_number')
+    if (shotError || !insertedShots) {
+      console.error('[story-studio] shot insert failed:', shotError)
+      result.ok = false
+      result.error = 'Failed to save shots'
+      continue
+    }
+
+    // shot → reference links (RLS WITH CHECK verifies ownership + same project).
+    // Auto-attaches references the LLM named OR that appear in the shot prompts.
+    const links = []
+    for (const shot of insertedShots) {
+      const spec = shots.find(s => s.shotNumber === shot.shot_number)
+      if (!spec) continue
+      let position = 1
+      for (const refId of referencesForShot(spec, refList, refByName)) {
+        links.push({ shot_id: shot.id, reference_asset_id: refId, position: position++ })
+      }
+    }
+    if (links.length > 0) {
+      const { error: linkError } = await supabase.from('story_shot_references').insert(links)
+      if (linkError) console.error('[story-studio] shot reference links failed:', linkError)
+    }
+  }
+
+  if (totalShots > 0 && episode.current_step === 'references') {
+    await supabase.from('story_episodes').update({ current_step: 'storyboard' })
+      .eq('id', id).eq('publisher_id', user.id)
+  }
+
+  const { data: allShots } = await supabase
+    .from('story_shots')
+    .select('id, scene_id, shot_number, vin_role, duration_sec, image_prompt, video_prompt, keyframe_url, keyframe_status, video_status, stale, error_message, transition, continuity_anchor, motion_board_url, copyright_refined, end_image_prompt, end_keyframe_url, end_keyframe_status, updated_at, story_shot_references(reference_asset_id, position)')
+    .eq('episode_id', id)
+    .order('shot_number')
+
+  return NextResponse.json({
+    results: sceneResults.map(r => ({ sceneNumber: r.sceneNumber, ok: r.ok, error: r.error })),
+    shots: allShots ?? [],
+  })
+}

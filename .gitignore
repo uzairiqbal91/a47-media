@@ -84,3 +84,6 @@ review-materials/
 
 # Internal reports — contain user PII (emails, web-research dossiers). Never commit.
 reports/
+
+# Local one-off scripts and render output (may contain secrets/media)
+output/

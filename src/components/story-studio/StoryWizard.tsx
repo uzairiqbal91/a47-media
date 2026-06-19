@@ -1,0 +1,736 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { WizardAccordion, type WizardStep as AccordionStep } from '@/components/ui/wizard-accordion'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Step2Beats } from './Step2Beats'
+import { Step3Script } from './Step3Script'
+import { Step4References } from './Step4References'
+import { Step5Storyboard } from './Step5Storyboard'
+import { Step6Shots } from './Step6Shots'
+import {
+  GENRE_LABELS, DEFAULT_VISUAL_STYLE,
+  type Beat, type BeatSheet, type StoryGenre, type StoryReferenceAsset, type ShotTransition,
+  type StorySceneWithMeta, type ShotWithMeta, type VisualStyle, type WizardStep,
+} from '@/types/story-studio'
+import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
+import { fetchEpisodeState } from '@/lib/story-studio/episode-state'
+
+// Re-exported from the canonical location so existing imports
+// (Step3Script/Step5Storyboard/Step6Shots) keep working unchanged.
+export type { StorySceneWithMeta, ShotWithMeta } from '@/types/story-studio'
+
+interface StoryWizardProps {
+  project: { id: string; name: string; genre: StoryGenre; visual_style: VisualStyle | null; aspect_ratio: string | null; idea_text: string }
+  episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null }
+  initialScenes: StorySceneWithMeta[]
+  initialReferences: StoryReferenceAsset[]
+  initialShots: ShotWithMeta[]
+}
+
+const STEPS: AccordionStep[] = [
+  { id: 'idea', title: 'Idea', description: 'Your story input and genre' },
+  { id: 'beats', title: 'Beat sheet', description: 'Story structure with narrative roles' },
+  { id: 'script', title: 'Script', description: 'Per-scene descriptions and spoken lines' },
+  { id: 'references', title: 'Characters & world', description: 'Reference images that keep characters consistent' },
+  { id: 'storyboard', title: 'Storyboard', description: 'Approve keyframes before any video credits are spent' },
+  { id: 'shots', title: 'Shots', description: 'Rendered 9:16 clips, individually downloadable' },
+]
+
+const STEP_INDEX: Record<WizardStep, number> = {
+  idea: 0, beats: 1, script: 2, references: 3, storyboard: 4, shots: 5, done: 5,
+}
+
+const AUTOSAVE_DEBOUNCE_MS = 800
+
+interface SceneSaveState {
+  timer: ReturnType<typeof setTimeout> | null
+  inFlight: Promise<void> | null
+  dirty: Partial<Record<'script_text' | 'description', string>>
+}
+
+export function StoryWizard({ project, episode, initialScenes, initialReferences, initialShots }: StoryWizardProps) {
+  const persistedIndex = STEP_INDEX[episode.current_step]
+  // Unlock steps from the furthest-progressed DATA too (not just current_step),
+  // so progress made on the Canvas doesn't leave wizard steps locked on re-entry.
+  const dataIndex = initialShots.length ? 5 : initialReferences.length ? 3 : initialScenes.length ? 2 : episode.beat_sheet ? 1 : 0
+  const [currentStepIndex, setCurrentStepIndex] = useState(persistedIndex)
+  const [maxStepReached, setMaxStepReached] = useState(Math.max(persistedIndex, dataIndex))
+  const [beatSheet, setBeatSheet] = useState<BeatSheet | null>(episode.beat_sheet)
+  const [scenes, setScenes] = useState<StorySceneWithMeta[]>(initialScenes)
+  const [references, setReferences] = useState<StoryReferenceAsset[]>(initialReferences)
+  // Visual style (the look-lock) — set at creation, adjustable here at the
+  // References step; persisted to the project, applied to ref + keyframe images.
+  const [visualStyle, setVisualStyle] = useState<VisualStyle>(project.visual_style ?? DEFAULT_VISUAL_STYLE)
+  const [styleDirty, setStyleDirty] = useState(false) // existing assets are off-style after a change
+  // Render-status engine (poll + single submitter + render triggers) — shared,
+  // owns the shots array; surfaces still do optimistic shot edits via setShots.
+  const {
+    shots, setShots, renderError, startingBatch, renderAll, queueShot,
+  } = useEpisodeStatus(episode.id, initialShots)
+
+  // Re-hydrate from DB truth on mount — the initial* props are a page-load
+  // snapshot, so a remount (Wizard⇄Canvas toggle) or a cached RSC payload would
+  // otherwise show stale/empty state and lose in-session generations.
+  useEffect(() => {
+    let cancelled = false
+    void fetchEpisodeState(episode.id).then(state => {
+      if (cancelled || !state) return
+      setBeatSheet(state.beatSheet)
+      setScenes(state.scenes)
+      setReferences(state.references)
+      setShots(state.shots)
+      const di = state.shots.length ? 5 : state.references.length ? 3 : state.scenes.length ? 2 : state.beatSheet ? 1 : 0
+      setMaxStepReached(m => Math.max(m, di))
+    })
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [episode.id])
+
+  const changeVisualStyle = useCallback((style: VisualStyle) => {
+    setVisualStyle(prev => {
+      if (style !== prev) {
+        // existing keyframes were generated in the old style → mark them stale
+        // (server does the same); references are flagged via the UI warning
+        setShots(s => s.map(sh => (sh.keyframe_status !== 'none' ? { ...sh, stale: true } : sh)))
+        setStyleDirty(true)
+      }
+      return style
+    })
+    void fetch(`/api/story-studio/projects/${project.id}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ visualStyle: style }),
+    })
+  }, [project.id, setShots])
+  const [generatingBeats, setGeneratingBeats] = useState(false)
+  const [generatingScript, setGeneratingScript] = useState(false)
+  const [proposingRefs, setProposingRefs] = useState(false)
+  const [proposingBoard, setProposingBoard] = useState(false)
+  const [generatingRefIds, setGeneratingRefIds] = useState<Set<string>>(new Set())
+  const [busyShotIds, setBusyShotIds] = useState<Set<string>>(new Set())
+  const [approving, setApproving] = useState(false)
+  const [beatsError, setBeatsError] = useState<string | null>(null)
+  const [scriptError, setScriptError] = useState<string | null>(null)
+  const [refsError, setRefsError] = useState<string | null>(null)
+  const [boardError, setBoardError] = useState<string | null>(null)
+
+  const saveStates = useRef<Map<string, SceneSaveState>>(new Map())
+  const fieldSaveTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  const scenesRef = useRef(scenes)
+  scenesRef.current = scenes
+
+  const isAnyGenerating = generatingBeats || generatingScript || proposingRefs || proposingBoard || approving
+
+  // ---------- step persistence ----------
+
+  async function persistStep(step: WizardStep) {
+    await fetch(`/api/story-studio/episodes/${episode.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentStep: step }),
+    })
+  }
+
+  // ---------- step 1 → 2 ----------
+
+  function continueToBeats() {
+    setMaxStepReached(m => Math.max(m, 1))
+    setCurrentStepIndex(1)
+  }
+
+  // ---------- beats ----------
+
+  async function generateBeats() {
+    setGeneratingBeats(true)
+    setBeatsError(null)
+    try {
+      const res = await fetch(`/api/story-studio/episodes/${episode.id}/beats`, { method: 'POST' })
+      const json = await res.json()
+      if (!res.ok) {
+        setBeatsError(json.error ?? 'Generation failed — please retry')
+        return
+      }
+      setBeatSheet(json.beatSheet)
+      setMaxStepReached(m => Math.max(m, 1))
+      setCurrentStepIndex(1)
+    } catch {
+      setBeatsError('Network error — please retry')
+    } finally {
+      setGeneratingBeats(false)
+    }
+  }
+
+  async function approveBeats() {
+    if (!beatSheet) return
+    setApproving(true)
+    setBeatsError(null)
+    try {
+      const res = await fetch(`/api/story-studio/episodes/${episode.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ beatSheet, currentStep: 'script' }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setBeatsError(json.error ?? 'Failed to save beats')
+        return
+      }
+      setMaxStepReached(m => Math.max(m, 2))
+      setCurrentStepIndex(2)
+    } finally {
+      setApproving(false)
+    }
+  }
+
+  // ---------- script: generation ----------
+
+  async function generateScript(sceneNumbers?: number[]) {
+    setGeneratingScript(true)
+    setScriptError(null)
+    try {
+      const res = await fetch(`/api/story-studio/episodes/${episode.id}/script`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sceneNumbers ? { sceneNumbers } : {}),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setScriptError(json.error ?? 'Generation failed — please retry')
+        return
+      }
+      const failures = new Map<number, string>(
+        (json.results as Array<{ sceneNumber: number; ok: boolean; error?: string }>)
+          .filter(r => !r.ok)
+          .map(r => [r.sceneNumber, r.error ?? 'Failed'])
+      )
+      setScenes((json.scenes as StorySceneWithMeta[]).map(s => ({
+        ...s,
+        generationError: failures.get(s.scene_number),
+      })))
+    } catch {
+      setScriptError('Network error — please retry')
+    } finally {
+      setGeneratingScript(false)
+    }
+  }
+
+  // ---------- script: autosave (one in-flight save per scene, trailing edge) ----------
+
+  const saveScene = useCallback(async (sceneId: string): Promise<void> => {
+    const state = saveStates.current.get(sceneId)
+    if (!state || Object.keys(state.dirty).length === 0) return
+    if (state.inFlight) return state.inFlight.then(() => saveScene(sceneId))
+
+    const payload = { ...state.dirty }
+    state.dirty = {}
+    const scene = scenesRef.current.find(s => s.id === sceneId)
+    if (!scene) return
+
+    setScenes(prev => prev.map(s => (s.id === sceneId ? { ...s, saving: true } : s)))
+    state.inFlight = (async () => {
+      try {
+        const res = await fetch(`/api/story-studio/scenes/${sceneId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...(payload.script_text !== undefined && { scriptText: payload.script_text }),
+            ...(payload.description !== undefined && { description: payload.description }),
+            expectedUpdatedAt: scene.updated_at,
+          }),
+        })
+        const json = await res.json()
+        if (res.status === 409) {
+          setScenes(prev => prev.map(s => (s.id === sceneId ? { ...s, saving: false, conflict: true } : s)))
+          return
+        }
+        if (res.ok && json.scene) {
+          setScenes(prev => prev.map(s =>
+            s.id === sceneId ? { ...s, saving: false, conflict: false, updated_at: json.scene.updated_at } : s
+          ))
+        } else {
+          setScenes(prev => prev.map(s => (s.id === sceneId ? { ...s, saving: false } : s)))
+        }
+      } catch {
+        // restore dirty so the next edit or flush retries this payload
+        state.dirty = { ...payload, ...state.dirty }
+        setScenes(prev => prev.map(s => (s.id === sceneId ? { ...s, saving: false } : s)))
+      } finally {
+        state.inFlight = null
+      }
+    })()
+    await state.inFlight
+    // trailing edge: new edits arrived while saving
+    if (Object.keys(state.dirty).length > 0) await saveScene(sceneId)
+  }, [])
+
+  function editScene(sceneId: string, field: 'script_text' | 'description', value: string) {
+    setScenes(prev => prev.map(s => (s.id === sceneId ? { ...s, [field]: value } : s)))
+    let state = saveStates.current.get(sceneId)
+    if (!state) {
+      state = { timer: null, inFlight: null, dirty: {} }
+      saveStates.current.set(sceneId, state)
+    }
+    state.dirty[field] = value
+    if (state.timer) clearTimeout(state.timer)
+    state.timer = setTimeout(() => void saveScene(sceneId), AUTOSAVE_DEBOUNCE_MS)
+  }
+
+  const flushAllSaves = useCallback(async () => {
+    const pending: Promise<void>[] = []
+    for (const [sceneId, state] of saveStates.current) {
+      if (state.timer) {
+        clearTimeout(state.timer)
+        state.timer = null
+      }
+      pending.push(saveScene(sceneId))
+    }
+    await Promise.allSettled(pending)
+  }, [saveScene])
+
+  // pagehide: fire-and-forget keepalive saves so closing the tab mid-debounce loses nothing
+  useEffect(() => {
+    function onPageHide() {
+      for (const [sceneId, state] of saveStates.current) {
+        if (Object.keys(state.dirty).length === 0) continue
+        const scene = scenesRef.current.find(s => s.id === sceneId)
+        if (!scene) continue
+        void fetch(`/api/story-studio/scenes/${sceneId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          keepalive: true,
+          body: JSON.stringify({
+            ...(state.dirty.script_text !== undefined && { scriptText: state.dirty.script_text }),
+            ...(state.dirty.description !== undefined && { description: state.dirty.description }),
+            expectedUpdatedAt: scene.updated_at,
+          }),
+        })
+      }
+    }
+    window.addEventListener('pagehide', onPageHide)
+    const saveStateMap = saveStates.current
+    const fieldTimerMap = fieldSaveTimers.current
+    return () => {
+      window.removeEventListener('pagehide', onPageHide)
+      // unmount (Wizard⇄Canvas toggle doesn't fire pagehide): clear pending
+      // debounce timers so a trailing save doesn't fetch/setState on a dead tree.
+      for (const state of saveStateMap.values()) if (state.timer) clearTimeout(state.timer)
+      for (const t of fieldTimerMap.values()) clearTimeout(t)
+    }
+  }, [])
+
+  async function approveScript() {
+    setApproving(true)
+    setScriptError(null)
+    try {
+      await flushAllSaves()
+      if (scenesRef.current.some(s => s.conflict)) {
+        setScriptError('A scene was modified in another tab — reload the page to sync before approving.')
+        return
+      }
+      await persistStep('references')
+      setMaxStepReached(m => Math.max(m, 3))
+      setCurrentStepIndex(3)
+    } finally {
+      setApproving(false)
+    }
+  }
+
+  // ---------- references (Step 4) ----------
+
+  async function proposeReferences() {
+    setProposingRefs(true)
+    setRefsError(null)
+    try {
+      const res = await fetch(`/api/story-studio/projects/${project.id}/references`, { method: 'POST' })
+      const json = await res.json()
+      if (!res.ok) {
+        // they already exist but our state was stale → hydrate + show them
+        if (res.status === 409 && /already exist/i.test(json.error ?? '')) {
+          const state = await fetchEpisodeState(episode.id)
+          if (state?.references.length) { setReferences(state.references); return }
+        }
+        setRefsError(json.error ?? 'Proposal failed — please retry')
+        return
+      }
+      setReferences(json.references)
+    } catch {
+      setRefsError('Network error — please retry')
+    } finally {
+      setProposingRefs(false)
+    }
+  }
+
+  function debouncedFieldSave(key: string, save: () => void) {
+    const existing = fieldSaveTimers.current.get(key)
+    if (existing) clearTimeout(existing)
+    fieldSaveTimers.current.set(key, setTimeout(save, AUTOSAVE_DEBOUNCE_MS))
+  }
+
+  function editReferenceDescription(id: string, description: string) {
+    setReferences(prev => prev.map(r => (r.id === id ? { ...r, description } : r)))
+    debouncedFieldSave(`ref:${id}`, () => {
+      void fetch(`/api/story-studio/references/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ description }),
+      })
+    })
+  }
+
+  async function generateReference(id: string) {
+    setGeneratingRefIds(prev => new Set(prev).add(id))
+    setRefsError(null)
+    try {
+      const res = await fetch(`/api/story-studio/references/${id}`, { method: 'POST' })
+      const json = await res.json()
+      if (!res.ok) {
+        setReferences(prev => prev.map(r => (r.id === id ? { ...r, status: 'failed' } : r)))
+        setRefsError(json.error ?? 'Generation failed')
+        return
+      }
+      setReferences(prev => prev.map(r => (r.id === id ? json.reference : r)))
+    } catch {
+      setRefsError('Network error — please retry')
+    } finally {
+      setGeneratingRefIds(prev => {
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
+    }
+  }
+
+  // Re-style: regenerate every reference in the new style (sequential → stays
+  // under the per-user image concurrency cap). Keyframes are already stale and
+  // regenerate per-shot in the storyboard step.
+  async function regenerateAllReferences() {
+    setStyleDirty(false)
+    for (const ref of references) {
+      if (ref.status === 'generating') continue
+      await generateReference(ref.id)
+    }
+  }
+
+  async function approveReferences() {
+    setApproving(true)
+    try {
+      await persistStep('storyboard')
+      setMaxStepReached(m => Math.max(m, 4))
+      setCurrentStepIndex(4)
+    } finally {
+      setApproving(false)
+    }
+  }
+
+  // ---------- storyboard (Step 5) ----------
+
+  async function proposeStoryboard() {
+    setProposingBoard(true)
+    setBoardError(null)
+    try {
+      const res = await fetch(`/api/story-studio/episodes/${episode.id}/storyboard`, { method: 'POST' })
+      const json = await res.json()
+      if (!res.ok) {
+        setBoardError(json.error ?? 'Storyboard failed — please retry')
+        return
+      }
+      setShots(json.shots)
+      const failed = (json.results as Array<{ ok: boolean }>).filter(r => !r.ok)
+      if (failed.length > 0) setBoardError(`${failed.length} scene(s) failed to storyboard — regenerate from the script step if needed.`)
+    } catch {
+      setBoardError('Network error — please retry')
+    } finally {
+      setProposingBoard(false)
+    }
+  }
+
+  function markShotBusy(id: string, busy: boolean) {
+    setBusyShotIds(prev => {
+      const next = new Set(prev)
+      if (busy) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  async function generateKeyframe(shotId: string) {
+    markShotBusy(shotId, true)
+    setShots(prev => prev.map(s => (s.id === shotId ? { ...s, uiError: undefined } : s)))
+    try {
+      const res = await fetch(`/api/story-studio/shots/${shotId}/keyframe`, { method: 'POST' })
+      const json = await res.json()
+      if (!res.ok) {
+        setShots(prev => prev.map(s =>
+          s.id === shotId ? { ...s, keyframe_status: 'failed', uiError: json.error } : s
+        ))
+        return
+      }
+      setShots(prev => prev.map(s => (s.id === shotId ? { ...s, ...json.shot, uiError: undefined } : s)))
+    } catch {
+      setShots(prev => prev.map(s => (s.id === shotId ? { ...s, uiError: 'Network error — retry' } : s)))
+    } finally {
+      markShotBusy(shotId, false)
+    }
+  }
+
+  async function approveKeyframe(shotId: string) {
+    markShotBusy(shotId, true)
+    try {
+      const res = await fetch(`/api/story-studio/shots/${shotId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approveKeyframe: true }),
+      })
+      const json = await res.json()
+      if (res.ok) {
+        setShots(prev => prev.map(s => (s.id === shotId ? { ...s, ...json.shot } : s)))
+      } else {
+        setShots(prev => prev.map(s => (s.id === shotId ? { ...s, uiError: json.error } : s)))
+      }
+    } finally {
+      markShotBusy(shotId, false)
+    }
+  }
+
+  // ── Ending keyframe (match_cut, Phase 3): the closing still a match_cut seam
+  // needs. Only shown for shots that emitted an `end_image_prompt`. ──
+  async function generateEndKeyframe(shotId: string) {
+    markShotBusy(shotId, true)
+    setShots(prev => prev.map(s => (s.id === shotId ? { ...s, uiError: undefined } : s)))
+    try {
+      const res = await fetch(`/api/story-studio/shots/${shotId}/end-keyframe`, { method: 'POST' })
+      const json = await res.json()
+      if (!res.ok) {
+        setShots(prev => prev.map(s =>
+          s.id === shotId ? { ...s, end_keyframe_status: 'failed', uiError: json.error } : s
+        ))
+        return
+      }
+      setShots(prev => prev.map(s => (s.id === shotId ? { ...s, ...json.shot, uiError: undefined } : s)))
+    } catch {
+      setShots(prev => prev.map(s => (s.id === shotId ? { ...s, uiError: 'Network error — retry' } : s)))
+    } finally {
+      markShotBusy(shotId, false)
+    }
+  }
+
+  async function approveEndKeyframe(shotId: string) {
+    markShotBusy(shotId, true)
+    try {
+      const res = await fetch(`/api/story-studio/shots/${shotId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approveEndKeyframe: true }),
+      })
+      const json = await res.json()
+      if (res.ok) {
+        setShots(prev => prev.map(s => (s.id === shotId ? { ...s, ...json.shot } : s)))
+      } else {
+        setShots(prev => prev.map(s => (s.id === shotId ? { ...s, uiError: json.error } : s)))
+      }
+    } finally {
+      markShotBusy(shotId, false)
+    }
+  }
+
+  function editShotPrompt(shotId: string, field: 'imagePrompt' | 'videoPrompt', value: string) {
+    const column = field === 'imagePrompt' ? 'image_prompt' : 'video_prompt'
+    setShots(prev => prev.map(s => (s.id === shotId ? { ...s, [column]: value } : s)))
+    debouncedFieldSave(`shot:${shotId}:${field}`, () => {
+      void fetch(`/api/story-studio/shots/${shotId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ [field]: value }),
+      }).then(async res => {
+        const json = await res.json()
+        if (res.ok && json.shot) {
+          // image-prompt edits reset keyframe approval server-side — reflect it
+          setShots(prev => prev.map(s =>
+            s.id === shotId ? { ...s, keyframe_status: json.shot.keyframe_status } : s
+          ))
+        }
+      })
+    })
+  }
+
+  // per-shot keyframe continuity override — affects the next keyframe gen only
+  function setContinuityAnchor(shotId: string, value: boolean) {
+    setShots(prev => prev.map(s => (s.id === shotId ? { ...s, continuity_anchor: value } : s)))
+    void fetch(`/api/story-studio/shots/${shotId}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ continuityAnchor: value }),
+    })
+  }
+
+  // per-shot transition (how it follows the previous shot)
+  function setTransition(shotId: string, value: ShotTransition) {
+    setShots(prev => prev.map(s => (s.id === shotId ? { ...s, transition: value } : s)))
+    void fetch(`/api/story-studio/shots/${shotId}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ transition: value }),
+    })
+  }
+
+  async function deleteShot(shotId: string) {
+    const prev = shots
+    setShots(s => s.filter(x => x.id !== shotId))
+    const res = await fetch(`/api/story-studio/shots/${shotId}`, { method: 'DELETE' })
+    if (!res.ok) setShots(prev)
+  }
+
+  async function approveStoryboard() {
+    setApproving(true)
+    try {
+      await persistStep('shots')
+      setMaxStepReached(m => Math.max(m, 5))
+      setCurrentStepIndex(5)
+    } finally {
+      setApproving(false)
+    }
+  }
+
+  // ---------- summaries ----------
+
+  const selectionSummaries = useMemo(() => {
+    const summaries: Record<string, string> = {
+      idea: `${GENRE_LABELS[project.genre]} · ${project.idea_text.slice(0, 80)}${project.idea_text.length > 80 ? '…' : ''}`,
+    }
+    if (beatSheet) {
+      const total = beatSheet.beats.reduce((s, b) => s + b.durationSec, 0)
+      summaries.beats = `${beatSheet.beats.length} beats · ${total}s`
+    }
+    if (scenes.length > 0) summaries.script = `${scenes.length} scenes`
+    if (references.length > 0) {
+      summaries.references = `${references.filter(r => r.status === 'ready').length}/${references.length} generated`
+    }
+    if (shots.length > 0) {
+      summaries.storyboard = `${shots.filter(s => s.keyframe_status === 'approved').length}/${shots.length} keyframes approved`
+      const done = shots.filter(s => s.video_status === 'completed').length
+      if (done > 0) summaries.shots = `${done} clip${done === 1 ? '' : 's'} rendered`
+    }
+    return summaries
+  }, [project, beatSheet, scenes.length, references, shots])
+
+  function renderContent(stepId: string) {
+    switch (stepId) {
+      case 'idea':
+        return (
+          <div className="space-y-3 px-5 py-5">
+            <Badge variant="secondary">{GENRE_LABELS[project.genre]}</Badge>
+            <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">{project.idea_text}</p>
+            <p className="text-xs text-muted-foreground">
+              The idea is locked at creation in this version — start a new project to change it.
+            </p>
+            <div className="flex justify-end">
+              <Button onClick={continueToBeats} disabled={isAnyGenerating}>
+                Continue — generate the beat sheet
+              </Button>
+            </div>
+          </div>
+        )
+      case 'beats':
+        return (
+          <Step2Beats
+            beats={beatSheet?.beats ?? null}
+            generating={generatingBeats}
+            error={beatsError}
+            onGenerate={generateBeats}
+            onBeatsChange={(beats: Beat[]) => setBeatSheet(prev => ({ digest: prev?.digest, beats }))}
+            onApprove={approveBeats}
+            approving={approving}
+          />
+        )
+      case 'script':
+        return (
+          <Step3Script
+            scenes={scenes}
+            expectedSceneCount={beatSheet?.beats.length ?? 0}
+            generating={generatingScript}
+            error={scriptError}
+            onGenerate={generateScript}
+            onEditScene={editScene}
+            onApprove={approveScript}
+            approving={approving}
+          />
+        )
+      case 'references':
+        return (
+          <Step4References
+            references={references}
+            aspectRatio={project.aspect_ratio}
+            proposing={proposingRefs}
+            error={refsError}
+            generatingIds={generatingRefIds}
+            onPropose={proposeReferences}
+            onEditDescription={editReferenceDescription}
+            onGenerate={generateReference}
+            onApprove={approveReferences}
+            approving={approving}
+            visualStyle={visualStyle}
+            onChangeVisualStyle={changeVisualStyle}
+            styleChanged={styleDirty}
+            onRegenerateAll={regenerateAllReferences}
+          />
+        )
+      case 'shots':
+        return (
+          <Step6Shots
+            shots={shots}
+            scenes={scenes}
+            aspectRatio={project.aspect_ratio}
+            starting={startingBatch}
+            error={renderError}
+            onRenderAll={renderAll}
+            onRenderShot={queueShot}
+            onVariantChosen={shot => setShots(prev => prev.map(s => (s.id === shot.id ? { ...s, ...shot } : s)))}
+          />
+        )
+      case 'storyboard':
+        return (
+          <Step5Storyboard
+            shots={shots}
+            scenes={scenes}
+            aspectRatio={project.aspect_ratio}
+            proposing={proposingBoard}
+            error={boardError}
+            busyShotIds={busyShotIds}
+            onPropose={proposeStoryboard}
+            onGenerateKeyframe={generateKeyframe}
+            onApproveKeyframe={approveKeyframe}
+            onGenerateEndKeyframe={generateEndKeyframe}
+            onApproveEndKeyframe={approveEndKeyframe}
+            onEditPrompt={editShotPrompt}
+            onSetContinuityAnchor={setContinuityAnchor}
+            onSetTransition={setTransition}
+            onDeleteShot={deleteShot}
+            onApprove={approveStoryboard}
+            approving={approving}
+          />
+        )
+      default:
+        return (
+          <div className="px-5 py-8 text-center text-sm text-muted-foreground">
+            This step arrives in the next build phase.
+          </div>
+        )
+    }
+  }
+
+  return (
+    <div className="mx-auto w-full max-w-3xl py-4">
+      <div className="px-4 pb-2">
+        <h1 className="font-serif text-2xl text-foreground">{project.name}</h1>
+      </div>
+      <WizardAccordion
+        steps={STEPS}
+        currentStepIndex={currentStepIndex}
+        maxStepReached={maxStepReached}
+        selectionSummaries={selectionSummaries}
+        onStepClick={i => { if (!isAnyGenerating) setCurrentStepIndex(i) }}
+        renderContent={renderContent}
+        isAnyGenerating={isAnyGenerating}
+      />
+    </div>
+  )
+}

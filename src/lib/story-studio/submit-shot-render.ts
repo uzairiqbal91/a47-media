@@ -1,0 +1,288 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
+import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { bridgeImage, BridgeError } from '@/lib/story-studio/bucket-bridge'
+import { routeShot, type StoryRenderModel } from '@/lib/story-studio/model-routing'
+import { type ImageRef } from '@/lib/story-studio/seedance-reference-binding'
+import { optimizeRenderPrompt } from '@/lib/story-studio/optimize-render-prompt'
+import { generateShotMotionBoard } from '@/lib/story-studio/generate-shot-motion-board'
+import { orderedEpisodeShots, successorOf } from '@/lib/story-studio/shot-neighbors'
+import { STORY_STUDIO_SOURCE } from '@/types/story-studio'
+
+// Single source of truth for submitting ONE story shot to render. Used by the
+// per-shot render route (interactive) AND the queue-drain cron (server-side
+// fallback so a closed tab never strands queued shots). Charges duration × 1
+// credit upfront (idempotency keyed to the generation row), inserts a pending
+// ai_video_generations row, and hands it to the existing drain machinery.
+// Serialized per user via advisory lock (slot-budget TOCTOU guard).
+
+const MAX_USER_CONCURRENT = () => parseInt(process.env.MAX_USER_CONCURRENT_JOBS ?? '2', 10) || 2
+
+export interface SubmitShotResult {
+  status: 202 | 400 | 402 | 409 | 429 | 500 | 502
+  body: Record<string, unknown>
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function submitShotRender(serviceClient: SupabaseClient<any>, userId: string, shotId: string, modelOverride?: StoryRenderModel | null): Promise<SubmitShotResult> {
+  // ownership + current state (service client + explicit publisher_id = same
+  // guarantee as the route's RLS fetch); stored values re-derived server-side
+  const { data: shot } = await serviceClient
+    .from('story_shots')
+    .select(`id, episode_id, duration_sec, video_prompt, keyframe_status, keyframe_storage_path, video_status, stale, render_model, motion_board_path,
+             end_keyframe_status, end_keyframe_storage_path,
+             story_shot_references(position, story_reference_assets(id, storage_path, status, name, kind))`)
+    .eq('id', shotId)
+    .eq('publisher_id', userId)
+    .single()
+  if (!shot) return { status: 400, body: { error: 'Shot not found' } }
+
+  // project-level "generate audio" choice (set at creation). Drives Seedance's
+  // generate_audio flag in routeShot; no-op for DashScope models. Defaults on.
+  const { data: ep } = await serviceClient
+    .from('story_episodes')
+    .select('story_projects(generate_audio, aspect_ratio)')
+    .eq('id', shot.episode_id)
+    .single()
+  const proj = Array.isArray(ep?.story_projects) ? ep?.story_projects[0] : ep?.story_projects
+  const generateAudio = (proj as { generate_audio?: boolean } | null)?.generate_audio ?? true
+  const aspectRatio = (proj as { aspect_ratio?: string } | null)?.aspect_ratio ?? '9:16'
+  // PER-SHOT motion board, prepended to this shot's references to bias its
+  // movement. Board-first: auto-generate it if missing so every render uses one
+  // (it can't be applied retroactively). Best-effort — a board failure (incl.
+  // insufficient credits) must not block the render.
+  let motionBoardPath = (shot as { motion_board_path?: string | null }).motion_board_path ?? null
+
+  // explicit override wins; otherwise the shot's persisted choice (so the drain
+  // renders on the chosen model even after a closed tab); else auto-route.
+  const effectiveModel = (modelOverride ?? (shot.render_model as StoryRenderModel | null)) ?? null
+
+  if (shot.keyframe_status !== 'approved' || !shot.keyframe_storage_path) {
+    return { status: 409, body: { error: 'Approve a keyframe before rendering' } }
+  }
+  if (shot.stale) {
+    return { status: 409, body: { error: 'This shot is outdated — regenerate its keyframe first' } }
+  }
+  if (!shot.video_prompt) {
+    return { status: 400, body: { error: 'Shot has no motion prompt' } }
+  }
+
+  const lock = await withAdvisoryLock(serviceClient, hashLockKey(`story-render:${userId}`), async (): Promise<SubmitShotResult> => {
+    // user slot budget (shared with /dashboard/ai-videos by design)
+    const { count: active } = await serviceClient
+      .from('ai_video_generations')
+      .select('*', { count: 'exact', head: true })
+      .eq('publisher_id', userId)
+      .in('status', ['pending', 'processing', 'downloading'])
+    if ((active ?? 0) >= MAX_USER_CONCURRENT()) {
+      return { status: 429, body: { error: 'Render slots full — retrying shortly', retryable: true } }
+    }
+
+    // CAS claim (double-click / two tabs / cron race → exactly one submission).
+    // Every fresh attempt clears copyright_refined; the refine route re-sets it
+    // AFTER this submit so a repeat copyright failure escalates to the image.
+    const { data: claimed } = await serviceClient
+      .from('story_shots')
+      .update({ video_status: 'rendering', error_message: null, copyright_refined: false })
+      .eq('id', shotId)
+      .in('video_status', ['queued', 'none', 'failed', 'completed'])
+      .select('id')
+      .maybeSingle()
+    if (!claimed) {
+      return { status: 409, body: { error: 'Shot is already rendering' } }
+    }
+
+    // persist an explicit override so a drain retry uses the same model
+    if (modelOverride && modelOverride !== shot.render_model) {
+      await serviceClient.from('story_shots').update({ render_model: modelOverride }).eq('id', shotId)
+    }
+
+    // Board-first: ensure a motion board exists before rendering (auto-generate
+    // it if missing), so the render always includes it. Generated INSIDE the
+    // per-user lock and re-checked against the freshly-persisted path so two
+    // concurrent submits for the same shot can't each generate + charge for a
+    // board. Best-effort — a board failure (incl. insufficient credits) must
+    // never block the render.
+    if (!motionBoardPath) {
+      const { data: fresh } = await serviceClient
+        .from('story_shots').select('motion_board_path').eq('id', shotId).maybeSingle()
+      motionBoardPath = (fresh as { motion_board_path?: string | null } | null)?.motion_board_path ?? null
+      if (!motionBoardPath) {
+        try {
+          const board = await generateShotMotionBoard(serviceClient, userId, shotId, Date.now())
+          motionBoardPath = board.storagePath
+        } catch (e) {
+          console.error('[story-studio] auto motion-board failed (rendering without it):', e)
+        }
+      }
+    }
+
+    let generationRowId: string | null = null
+    let creditCost = 0
+    let charged = false
+    try {
+      // bucket bridge: keyframe per shot; shared refs deduped per episode
+      const keyframeUrl = await bridgeImage(
+        serviceClient, userId, shot.keyframe_storage_path!, `kf-${shot.id}.png`, shot.episode_id
+      )
+      const refLinks = (shot.story_shot_references ?? [])
+        .sort((a, b) => a.position - b.position)
+        .map(l => (Array.isArray(l.story_reference_assets) ? l.story_reference_assets[0] : l.story_reference_assets))
+        .filter((a): a is { id: string; storage_path: string; status: string; name: string; kind: string } => !!a && a.status === 'ready' && !!a.storage_path)
+      // labeled refs keep the name+kind aligned to the URL order so we can build
+      // the Seedance @Image map (kind drives the reference-binding line).
+      const labeledRefs: Array<{ url: string; label: string; kind: ImageRef['kind'] }> = []
+      for (const asset of refLinks.slice(0, 4)) {
+        labeledRefs.push({
+          url: await bridgeImage(serviceClient, userId, asset.storage_path, `${asset.id}.png`, shot.episode_id),
+          label: asset.name,
+          kind: (asset.kind === 'character' || asset.kind === 'environment' || asset.kind === 'style' ? asset.kind : 'style'),
+        })
+      }
+
+      // motion board rides as the leading reference (best-effort — a bridge
+      // failure must not strand the render). Prepending an otherwise-refless
+      // shot's board flips it to R2V, which is intended (board guides motion).
+      if (motionBoardPath) {
+        try {
+          labeledRefs.unshift({
+            url: await bridgeImage(serviceClient, userId, motionBoardPath, 'motion-board.png', shot.episode_id),
+            label: 'motion board', kind: 'motion_board',
+          })
+        } catch (e) {
+          console.error('[story-studio] motion board bridge failed (rendering without it):', e)
+        }
+      }
+
+      const referenceUrls = labeledRefs.map(r => r.url)
+
+      // Seam pin (first+last): driven by the NEXT shot's transition.
+      //  • `continuous` → THIS shot ends on the next shot's OPENING keyframe (the
+      //    shared boundary → seamless handoff).
+      //  • `match_cut`  → THIS shot ends on its OWN ending keyframe (a distinct
+      //    composition the next shot's opening graphic-matches).
+      // Best-effort on Seedance/Wan i2v; never blocks the render.
+      let lastFrameUrl: string | undefined
+      let seamKind: 'continuous' | 'match_cut' | undefined
+      try {
+        const ordered = await orderedEpisodeShots(serviceClient, shot.episode_id)
+        const next = successorOf(ordered, shotId)
+        if (next && next.transition === 'continuous' && next.keyframe_status === 'approved' && next.keyframe_storage_path) {
+          lastFrameUrl = await bridgeImage(serviceClient, userId, next.keyframe_storage_path, `lf-${next.id}.png`, shot.episode_id)
+          seamKind = 'continuous'
+        } else if (next && next.transition === 'match_cut' && shot.end_keyframe_status === 'approved' && shot.end_keyframe_storage_path) {
+          lastFrameUrl = await bridgeImage(serviceClient, userId, shot.end_keyframe_storage_path, `ef-${shot.id}.png`, shot.episode_id)
+          seamKind = 'match_cut'
+        }
+      } catch (e) {
+        console.error('[story-studio] seam-pin lookup failed (rendering without pin):', e)
+      }
+
+      const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls, generateAudio, lastFrameUrl, aspectRatio }, effectiveModel)
+
+      // Model-aware prompt optimization (per the chosen model's prompt guide).
+      // Image order MUST mirror routeShot. For a continuous seam on Seedance the
+      // render is first+last (no reference_image), so the map is just first/last.
+      // first+last applied when the route is a chaining mode (Seedance roles, or
+      // the Wan i2v media[first,last] mapping). For Wan, optimizeRenderPrompt has
+      // no guide for 'wan2.7-i2v' → it falls back to the raw prompt (fine).
+      const usedFirstLast = !!lastFrameUrl && (route.model === 'seedance-2-0' || route.model === 'wan2.7-i2v')
+      const imageRefs: ImageRef[] = usedFirstLast
+        ? [{ label: 'opening keyframe', kind: 'first_frame' }, { label: `closing frame (${seamKind ?? 'continuous'})`, kind: 'last_frame' }]
+        : [{ label: 'keyframe', kind: 'first_frame' }, ...labeledRefs.slice(0, 4)]
+      const renderPrompt = await optimizeRenderPrompt(route.model, shot.video_prompt!, imageRefs)
+
+      // pending generation row first → charge keyed to the row id, so a future
+      // retry (new row) charges correctly while replays of THIS row never double-charge
+      const { data: genRow, error: insertError } = await serviceClient
+        .from('ai_video_generations')
+        .insert({
+          publisher_id: userId,
+          prompt: renderPrompt,
+          model: route.model,
+          provider: route.provider,
+          options: route.options,
+          status: 'pending',
+          credit_cost: route.creditCost,
+          source: STORY_STUDIO_SOURCE,
+          story_shot_id: shotId, // per-shot render history (model comparison)
+        })
+        .select('id')
+        .single()
+      if (insertError || !genRow) throw new Error(`Failed to create render job: ${insertError?.message}`)
+      generationRowId = genRow.id
+      creditCost = route.creditCost
+
+      // Link the shot to its gen row BEFORE charging. A process kill in the
+      // charge/drain window then leaves a shot the drain RECONCILE pass can heal
+      // (it filters on a non-null video_generation_id); without this, a crash
+      // strands the shot in `rendering` forever with credits taken.
+      await serviceClient.from('story_shots').update({ video_generation_id: genRow.id }).eq('id', shotId)
+
+      // NOTE: p_dedupe_id intentionally NOT passed — related_run_id FKs runs(id),
+      // so a generation-row id violates it. Charge-once is guaranteed by the CAS
+      // claim + the per-user advisory lock.
+      const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+        p_publisher_id: userId,
+        p_amount: route.creditCost,
+        p_description: `Story Studio shot render (${shot.duration_sec}s)`,
+        p_related_id: null,
+      })
+      if (deductError) {
+        const insufficient = deductError.message?.includes('Insufficient credits')
+        console.error('[story-studio] deduct_credits failed:', deductError)
+        await serviceClient.from('ai_video_generations')
+          .update({ status: 'cancelled', error_message: deductError.message?.slice(0, 200) ?? 'charge failed' })
+          .eq('id', genRow.id)
+        // terminal charge failure must NOT stay queued/rendering or the loop
+        // retries forever; clear the link so the cancelled row isn't reconciled
+        await serviceClient.from('story_shots').update({ video_status: 'none', video_generation_id: null }).eq('id', shotId)
+        return insufficient
+          ? { status: 402, body: { error: `Insufficient credits — this shot needs ${route.creditCost}` } }
+          : { status: 500, body: { error: 'Charging failed — shot was not submitted, no credits taken' } }
+      }
+      charged = true
+
+      // hand to the existing queue machinery (global capacity, account pick,
+      // provider submit, refund-on-failure keyed to the row)
+      await drainPendingJobs(serviceClient)
+
+      return { status: 202, body: { shotId, generationId: genRow.id, creditCost: route.creditCost } }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Submission failed'
+      console.error(`[story-studio] shot render failed (${shotId}):`, message)
+      // If the charge already landed (e.g. drainPendingJobs threw post-deduct),
+      // refund it — idempotent via p_video_gen_id, so it never double-refunds a
+      // refund the queue machinery may also issue.
+      if (charged && generationRowId) {
+        await refundVideoCredits(serviceClient, generationRowId, userId, creditCost, 'story shot submit failed')
+      }
+      // compensation: never strand `rendering`
+      await serviceClient.from('story_shots')
+        .update({
+          video_status: 'failed',
+          error_message: err instanceof BridgeError ? message : 'Submission failed — retry',
+        })
+        .eq('id', shotId)
+      if (generationRowId) {
+        await serviceClient.from('ai_video_generations')
+          .update({ status: 'cancelled', error_message: message.slice(0, 200) })
+          .eq('id', generationRowId).eq('status', 'pending')
+      }
+      return {
+        status: 502,
+        body: {
+          error: charged
+            ? 'Submission failed after charging — your credits were refunded, retry the shot'
+            : 'Submission failed — no credits were kept, retry the shot',
+        },
+      }
+    }
+  })
+
+  if (!lock.acquired) {
+    return { status: 409, body: { error: 'Another render is being submitted — retrying shortly', retryable: true } }
+  }
+  return lock.result
+}

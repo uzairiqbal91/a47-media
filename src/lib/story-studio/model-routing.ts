@@ -1,0 +1,145 @@
+import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
+
+// Model routing for story shots.
+// - Auto: shots with reference assets → happyhorse-1.0-r2v (DashScope); shots
+//   without → seedance-2-0 (BytePlus) I2V (keyframe as first_frame).
+// - Override: the user can re-render a shot (or a whole batch) on a different
+//   R2V model. All three consume the keyframe + reference assets; the submit
+//   layer dispatches by provider (DashScope buildWanInput reads options.media;
+//   BytePlus submitSeedance2Job reads options.references).
+
+export const STORY_RENDER_MODELS = ['happyhorse-1.0-r2v', 'wan2.7-r2v', 'seedance-2-0'] as const
+export type StoryRenderModel = (typeof STORY_RENDER_MODELS)[number]
+export const STORY_RENDER_MODEL_LABELS: Record<StoryRenderModel, string> = {
+  'happyhorse-1.0-r2v': 'HappyHorse R2V',
+  'wan2.7-r2v': 'Wan 2.7 R2V',
+  'seedance-2-0': 'Seedance 2.0 R2V',
+}
+export function isStoryRenderModel(v: unknown): v is StoryRenderModel {
+  return typeof v === 'string' && (STORY_RENDER_MODELS as readonly string[]).includes(v)
+}
+
+// Official / best-available prompt guide per render model — surfaced as a help
+// link next to the model selector so users can craft better motion prompts.
+export const STORY_RENDER_MODEL_GUIDE_URLS: Record<StoryRenderModel, string> = {
+  'seedance-2-0': 'https://docs.byteplus.com/en/docs/ModelArk/2222480',
+  'wan2.7-r2v': 'https://www.alibabacloud.com/help/en/model-studio/text-to-video-prompt',
+  'happyhorse-1.0-r2v': 'https://www.imagine.art/blogs/happy-horse-1-0-prompt-guide',
+}
+
+export interface ShotRouteInput {
+  durationSec: number
+  keyframeUrl: string // bridged ai_videos/{uid}/uploads/story/... URL
+  referenceUrls: string[] // bridged, ordered by position
+  // project-level "generate audio" choice. Maps to Seedance's `generate_audio`
+  // flag; HappyHorse/Wan (DashScope) have no toggle (HappyHorse is natively
+  // audio), so this is a no-op there. Defaults on.
+  generateAudio?: boolean
+  // continuous-seam pin: the next shot's opening keyframe. When set, render in
+  // first+last frame mode (Seedance) so this shot ENDS on it → seamless handoff.
+  // (DashScope first+last is Phase 2; ignored there for now.)
+  lastFrameUrl?: string
+  // project orientation; applied to the provider ratio. Defaults 9:16.
+  aspectRatio?: string
+}
+
+// Moderation/copyright rejection detection. Both providers screen the prompt
+// text pre-generation and reject recognizable IP: BytePlus/Seedance returns
+// "...output video may be related to copyright restrictions"; DashScope maps
+// IPInfringementSuspect to a "copyrighted characters or brands" message and
+// DataInspectionFailed to a moderation message. Used to surface a copyright-
+// specific error + the "Refine prompt & retry" affordance.
+export function isCopyrightError(message: string | null | undefined): boolean {
+  if (!message) return false
+  const m = message.toLowerCase()
+  return (
+    m.includes('copyright') ||
+    m.includes('copyrighted characters') ||
+    m.includes('intellectual property') ||
+    m.includes('ip infringement') ||
+    m.includes('infringement')
+  )
+}
+
+export interface ShotRoute {
+  // the API model id sent to the provider + stored on the generation row. Usually
+  // a StoryRenderModel, but a continuous Wan seam maps to 'wan2.7-i2v' (first+last).
+  model: string
+  provider: 'dashscope' | 'byteplus'
+  creditCost: number
+  options: Record<string, unknown>
+}
+
+/** Default model when the user hasn't overridden: r2v if refs exist, else i2v. */
+export function autoModel(referenceUrls: string[]): StoryRenderModel {
+  return referenceUrls.length > 0 ? 'happyhorse-1.0-r2v' : 'seedance-2-0'
+}
+
+export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderModel | null): ShotRoute {
+  const { durationSec, keyframeUrl, referenceUrls, generateAudio = true, lastFrameUrl, aspectRatio = '9:16' } = input
+  // A continuous seam needs first+last frame, which only Seedance supports today
+  // (Phase 1). When no explicit model is chosen, route the seam to Seedance so it
+  // can chain; an explicit DashScope choice is honored but skips the pin (Phase 2).
+  const model = modelOverride ?? (lastFrameUrl ? 'seedance-2-0' : autoModel(referenceUrls))
+  const refs = referenceUrls.slice(0, 4)
+
+  if (model === 'seedance-2-0') {
+    // Continuous seam → first+last frame (pin opening + boundary). first/last are
+    // mutually exclusive with reference_image, so refs are dropped here; identity
+    // is carried by the two keyframes (both generated with the character refs).
+    // Otherwise: R2V (reference_image) when refs exist; else I2V (first_frame).
+    const references = lastFrameUrl
+      ? [
+          { type: 'image', url: keyframeUrl, role: 'first_frame' },
+          { type: 'image', url: lastFrameUrl, role: 'last_frame' },
+        ]
+      : refs.length > 0
+        ? [
+            { type: 'image', url: keyframeUrl, role: 'reference_image' },
+            ...refs.map(url => ({ type: 'image', url, role: 'reference_image' })),
+          ]
+        : [{ type: 'image', url: keyframeUrl, role: 'first_frame' }]
+    return {
+      model,
+      provider: 'byteplus',
+      creditCost: calculateVideoCreditCost('seedance-2-0', durationSec, '720p'),
+      options: { ratio: aspectRatio, duration: durationSec, resolution: '720p', generate_audio: generateAudio, watermark: false, references },
+    }
+  }
+
+  // Wan continuous seam → first+last frame. DashScope first+last is the I2V
+  // model (`wan2.7-i2v`) with media [first_frame, last_frame] (verified) — NOT a
+  // flf2v model and NOT reference_image (refs dropped; identity from the frames).
+  // HappyHorse can't do first+last on DashScope, so a HappyHorse seam falls
+  // through to normal R2V below (no chain).
+  if (lastFrameUrl && model === 'wan2.7-r2v') {
+    return {
+      model: 'wan2.7-i2v',
+      provider: 'dashscope',
+      creditCost: calculateVideoCreditCost('wan2.7-i2v', durationSec, '720P'),
+      options: {
+        duration: durationSec,
+        resolution: '720P',
+        media: [
+          { type: 'first_frame', url: keyframeUrl, name: 'first.png' },
+          { type: 'last_frame', url: lastFrameUrl, name: 'last.png' },
+        ],
+      },
+    }
+  }
+
+  // DashScope r2v (happyhorse-1.0-r2v | wan2.7-r2v) — both consume options.media
+  // via buildWanInput. The approved keyframe rides as the FIRST reference_image.
+  // ratio '9:16' is REQUIRED: DashScope R2V defaults to 16:9 landscape without
+  // it (the keyframe/refs don't drive orientation), which broke vertical output.
+  const media = [
+    { type: 'reference_image', url: keyframeUrl, name: 'keyframe.png' },
+    ...refs.map((url, i) => ({ type: 'reference_image', url, name: `ref${i + 1}.png` })),
+  ].slice(0, 5)
+  return {
+    model,
+    provider: 'dashscope',
+    creditCost: calculateVideoCreditCost(model, durationSec, '720P'),
+    options: { ratio: aspectRatio, duration: durationSec, resolution: '720P', media },
+  }
+}

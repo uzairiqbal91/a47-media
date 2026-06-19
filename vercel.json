@@ -17,6 +17,14 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/poll-byteplus",
+      "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/story-shot-queue",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/poll-postforme-posts",
       "schedule": "* * * * *"
     },

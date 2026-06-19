@@ -106,6 +106,19 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         ? row.options as Record<string, unknown>
         : {}
 
+      // Ensure a webhook callback. AI Videos stores callbackUrl in options;
+      // Story Studio's routeShot doesn't — without it BytePlus is never told to
+      // call /api/webhook/byteplus-video and the job can never complete on its
+      // own (the poll-byteplus cron is the secondary safety net).
+      if (!opts.callbackUrl) {
+        const webhookSecret = process.env.BYTEPLUS_WEBHOOK_SECRET
+        const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
+          || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+        if (webhookSecret && siteUrl) {
+          opts.callbackUrl = `${siteUrl}/api/webhook/byteplus-video?token=${webhookSecret}`
+        }
+      }
+
       try {
         let taskId: string
         if (isSeedance2(row.model)) {

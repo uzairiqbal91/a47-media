@@ -1,0 +1,141 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
+import { buildSceneScriptPrompts } from '@/lib/ai/story-studio/prompts'
+import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
+import {
+  beatSheetSchema, sceneScriptResponseSchema,
+  type Beat, type DramaSubgenre, type StoryGenre, type StoryLanguage,
+} from '@/types/story-studio'
+import { z } from 'zod'
+
+export const maxDuration = 300
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const SCENE_CONCURRENCY = 3
+
+const bodySchema = z.object({
+  // omit to generate all scenes; pass to (re)generate a subset (per-item retry)
+  sceneNumbers: z.array(z.number().int().positive()).max(12).optional(),
+})
+
+interface SceneResult {
+  sceneNumber: number
+  ok: boolean
+  error?: string
+}
+
+export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const rate = checkStoryLlmRateLimit(user.id)
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: `Generation limit reached (${rate.limit}/hour). Try again later.` },
+      { status: 429 }
+    )
+  }
+
+  const rawBody = await req.json().catch(() => ({}))
+  const parsedBody = bodySchema.safeParse(rawBody ?? {})
+  if (!parsedBody.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+
+  const { data: episode } = await supabase
+    .from('story_episodes')
+    .select('id, beat_sheet, current_step, story_projects(genre, sub_genre, language)')
+    .eq('id', id)
+    .eq('publisher_id', user.id)
+    .single()
+  if (!episode) return NextResponse.json({ error: 'Episode not found' }, { status: 404 })
+
+  const project = Array.isArray(episode.story_projects) ? episode.story_projects[0] : episode.story_projects
+  const beatSheet = beatSheetSchema.safeParse(episode.beat_sheet)
+  if (!project || !beatSheet.success || !beatSheet.data.digest) {
+    return NextResponse.json({ error: 'Approve a beat sheet before generating the script' }, { status: 409 })
+  }
+
+  const { beats, digest } = beatSheet.data
+  const genre = project.genre as StoryGenre
+  const subGenre = project.sub_genre as DramaSubgenre | null
+  const language = project.language as StoryLanguage | null
+  const wanted = parsedBody.data.sceneNumbers
+  const targetBeats = wanted ? beats.filter(b => wanted.includes(b.beatNumber)) : beats
+  if (targetBeats.length === 0) {
+    return NextResponse.json({ error: 'No matching beats' }, { status: 400 })
+  }
+
+  async function generateScene(beat: Beat): Promise<SceneResult> {
+    try {
+      const { system, user: userPrompt } = buildSceneScriptPrompts(genre, digest!, beat, beats.length, subGenre, language)
+      const raw = await callOpenRouter(system, userPrompt, {
+        temperature: 0.7,
+        maxTokens: 2048,
+        timeout: 120_000,
+        responseFormat: { type: 'json_object' },
+      })
+      const validated = sceneScriptResponseSchema.safeParse(parseAIResponse(raw))
+      if (!validated.success) {
+        return { sceneNumber: beat.beatNumber, ok: false, error: 'Invalid structure returned — retry this scene' }
+      }
+      const { description, scriptText } = validated.data
+      // upsert on (episode_id, scene_number): beat → scene mapping is 1:1
+      const { error } = await supabase
+        .from('story_scenes')
+        .upsert(
+          {
+            episode_id: id,
+            publisher_id: user!.id,
+            scene_number: beat.beatNumber,
+            description,
+            script_text: scriptText,
+          },
+          { onConflict: 'episode_id,scene_number' }
+        )
+      if (error) {
+        console.error('[story-studio] scene save failed:', error)
+        return { sceneNumber: beat.beatNumber, ok: false, error: 'Failed to save scene' }
+      }
+      // regenerating a scene's script is how a stale scene recovers (stale is
+      // a server-owned column — service client)
+      const serviceClient = await createServiceClient()
+      await serviceClient.from('story_scenes')
+        .update({ stale: false })
+        .eq('episode_id', id).eq('scene_number', beat.beatNumber).eq('stale', true)
+      return { sceneNumber: beat.beatNumber, ok: true }
+    } catch (error) {
+      console.error(`[story-studio] scene ${beat.beatNumber} generation failed:`, error)
+      return { sceneNumber: beat.beatNumber, ok: false, error: 'Generation failed — retry this scene' }
+    }
+  }
+
+  // bounded concurrency: per-scene calls in chunks of SCENE_CONCURRENCY
+  const results: SceneResult[] = []
+  for (let i = 0; i < targetBeats.length; i += SCENE_CONCURRENCY) {
+    const chunk = targetBeats.slice(i, i + SCENE_CONCURRENCY)
+    const settled = await Promise.allSettled(chunk.map(generateScene))
+    for (const s of settled) {
+      results.push(s.status === 'fulfilled' ? s.value : { sceneNumber: -1, ok: false, error: 'Unexpected failure' })
+    }
+  }
+
+  if (results.some(r => r.ok) && episode.current_step === 'beats') {
+    await supabase
+      .from('story_episodes')
+      .update({ current_step: 'script' })
+      .eq('id', id)
+      .eq('publisher_id', user.id)
+  }
+
+  const { data: scenes } = await supabase
+    .from('story_scenes')
+    .select('id, scene_number, description, script_text, stale')
+    .eq('episode_id', id)
+    .order('scene_number')
+
+  return NextResponse.json({ results, scenes: scenes ?? [] })
+}

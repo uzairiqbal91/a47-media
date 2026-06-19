@@ -19,6 +19,7 @@ export default async function AiVideosPage() {
       .from('ai_video_generations')
       .select('*', { count: 'exact' })
       .eq('publisher_id', user.id)
+      .is('source', null) // Story Studio clips live in their own project view
       .order('created_at', { ascending: false })
       .limit(PAGE_SIZE),
     supabase
