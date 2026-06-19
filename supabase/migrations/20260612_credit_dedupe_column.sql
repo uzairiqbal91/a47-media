@@ -4,11 +4,19 @@
 -- nullable dedupe column and repoints deduct_credits' idempotency at it.
 -- Code currently works WITHOUT this migration (CAS + advisory lock already
 -- guarantee charge-once); running it re-enables the belt-and-braces guard.
+--
+-- This is now the SOLE canonical definition of the 5-arg deduct_credits (the
+-- conflicting body in 20260612_story_source_and_credit_dedupe.sql was removed
+-- during review). It is order-independent: it drops BOTH the original 4-arg
+-- function and any 5-arg variant before recreating, so it lands the correct
+-- body no matter which 20260612 migration runs first and never leaves an
+-- ambiguous 4-arg/5-arg overload for PostgREST rpc calls.
 
 ALTER TABLE credit_transactions ADD COLUMN IF NOT EXISTS dedupe_id UUID;
 CREATE INDEX IF NOT EXISTS idx_credit_transactions_dedupe
   ON credit_transactions (dedupe_id) WHERE dedupe_id IS NOT NULL;
 
+DROP FUNCTION IF EXISTS public.deduct_credits(uuid, integer, text, uuid);
 DROP FUNCTION IF EXISTS public.deduct_credits(uuid, integer, text, uuid, uuid);
 
 CREATE FUNCTION public.deduct_credits(

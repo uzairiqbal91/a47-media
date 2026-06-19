@@ -87,7 +87,10 @@ export async function GET(request: NextRequest) {
       .from('ai_video_generations')
       .select('*', { count: 'exact' })
       .eq('publisher_id', user.id)
-      .is('source', null) // Story Studio clips live in their own project view
+      // Exclude Story Studio clips (they live in their own project view). Keep
+      // NULL legacy rows AND any future non-story-studio source — i.e. source
+      // IS DISTINCT FROM 'story-studio', not NULL-only.
+      .or('source.is.null,source.neq.story-studio')
       .order('created_at', { ascending: false })
       .range(offset, offset + PAGE_SIZE - 1),
     supabase

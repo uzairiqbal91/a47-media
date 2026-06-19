@@ -12,6 +12,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
+import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { drainStoryShots } from '@/lib/story-studio/drain-queued-shots'
 
 export const maxDuration = 120
@@ -24,8 +25,19 @@ export async function GET(request: NextRequest) {
   }
 
   const client = await createServiceClient()
-  const result = await drainStoryShots(client)
-  console.log('[story-shot-queue] Cron drain complete:', result)
+  // Run-level lease: the 60s schedule can fire again before a slow drain
+  // (maxDuration 120s) finishes. A second overlapping run would re-scan the same
+  // queued/rendering rows; short-circuit it so only one drain runs at a time.
+  const lock = await withAdvisoryLock(
+    client,
+    hashLockKey('story-shot-queue-drain'),
+    () => drainStoryShots(client),
+  )
+  if (!lock.acquired) {
+    console.log('[story-shot-queue] Drain already running — skipped this tick')
+    return NextResponse.json({ success: true, skippedConcurrent: true })
+  }
+  console.log('[story-shot-queue] Cron drain complete:', lock.result)
 
-  return NextResponse.json({ success: true, ...result })
+  return NextResponse.json({ success: true, ...lock.result })
 }

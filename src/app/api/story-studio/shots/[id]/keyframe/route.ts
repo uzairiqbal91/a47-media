@@ -131,14 +131,38 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       // locked even though the shot is renderable.
       .select('id, keyframe_url, keyframe_status, stale, updated_at')
       .single()
-    if (updateError || !updated) throw new StoryImageError('Failed to save keyframe', 500)
+    if (updateError || !updated) {
+      // The image generated + charged, but attaching it to the shot failed.
+      // generateStoryImage only self-refunds on ITS OWN failure, so refund here
+      // explicitly — otherwise the user loses a credit while the message claims
+      // it was refunded. p_video_gen_id MUST be null: the idempotency guard keys
+      // on ai_video_generations.credits_refunded, and result.rowId is an
+      // ai_image_generations id that would never match → RPC returns -1 and
+      // refunds nothing. This is an image charge; refund unconditionally (this
+      // branch runs at most once per save-failure), mirroring generateStoryImage.
+      const { error: refundError } = await serviceClient.rpc('refund_credits', {
+        p_publisher_id: user.id,
+        p_amount: 1,
+        p_description: 'Story Studio refund: keyframe save failed',
+        p_related_id: null,
+        p_video_gen_id: null,
+      })
+      if (refundError) console.error('[story-studio] keyframe save-fail refund error:', refundError)
+      await serviceClient.from('story_shots').update({ keyframe_status: 'failed' }).eq('id', id)
+      return NextResponse.json(
+        { error: 'Generated the image but failed to attach it — credit refunded, please retry' },
+        { status: 500 }
+      )
+    }
     return NextResponse.json({ shot: updated })
   } catch (err) {
     await serviceClient.from('story_shots').update({ keyframe_status: 'failed' }).eq('id', id)
     if (err instanceof StoryImageError) {
+      // generateStoryImage already refunds on its own failures; surface its
+      // (accurate) message verbatim rather than re-claiming a refund.
       return NextResponse.json({ error: err.message }, { status: err.status })
     }
     console.error('[story-studio] keyframe generation failed:', err)
-    return NextResponse.json({ error: 'Generation failed — credit refunded, please retry' }, { status: 502 })
+    return NextResponse.json({ error: 'Keyframe generation failed — please retry' }, { status: 502 })
   }
 }

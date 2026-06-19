@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { ShotWithMeta, StoryReferenceAsset, ShotTransition } from '@/types/story-studio'
 import type { StoryRenderModel } from './model-routing'
 
@@ -38,6 +38,13 @@ const DEBOUNCE_MS = 800
 export function useStoryActions({ episodeId, setShots, setReferences, queueShot }: Deps): StoryActions {
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set())
   const fieldTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+
+  // Clear pending field-debounce timers on unmount so a trailing PATCH doesn't
+  // fire after the surface is gone (Wizard⇄Canvas toggle remounts this hook).
+  useEffect(() => {
+    const timers = fieldTimers.current
+    return () => { for (const t of timers.values()) clearTimeout(t) }
+  }, [])
 
   const setBusy = useCallback((id: string, busy: boolean) => {
     setBusyIds(prev => {

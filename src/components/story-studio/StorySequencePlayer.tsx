@@ -36,6 +36,13 @@ export function StorySequencePlayer({
     setPlaying(true)
   }, [clips.length])
 
+  // `clips` is the live polled array — it can shrink while the player is open
+  // (e.g. a shot transiently leaves the completed set). Keep `index` in range so
+  // playback never drops to an undefined clip.
+  useEffect(() => {
+    if (index > clips.length - 1) setIndex(Math.max(0, clips.length - 1))
+  }, [clips.length, index])
+
   // auto-advance: when a clip ends, roll to the next; stop (pause) after the last
   const handleEnded = useCallback(() => {
     if (index + 1 < clips.length) go(index + 1)

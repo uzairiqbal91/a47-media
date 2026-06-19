@@ -312,7 +312,9 @@ export async function GET() {
       .select('*')
       .eq('publisher_id', user.id)
       .is('deleted_at', null)
-      .is('source', null) // Story Studio keyframes/references live in their own project view
+      // Exclude Story Studio keyframes/references (own project view). Keep NULL
+      // legacy rows AND any future non-story-studio source — IS DISTINCT FROM.
+      .or('source.is.null,source.neq.story-studio')
       .order('created_at', { ascending: false })
       .limit(50)
 

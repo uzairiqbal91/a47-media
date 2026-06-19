@@ -58,6 +58,9 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
   // refs for stale-free reads inside debounced/async savers
   const scenesRef = useRef(scenes); scenesRef.current = scenes
   const beatSheetRef = useRef(beatSheet); beatSheetRef.current = beatSheet
+  // live handle on actions so async callbacks read the CURRENT busyIds, not the
+  // set captured when an effect was created.
+  const actionsRef = useRef(actions); actionsRef.current = actions
 
   // Force one poll on mount so rendering shots show live status immediately.
   useEffect(() => { forcePoll() }, [forcePoll])
@@ -69,6 +72,10 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     let cancelled = false
     void fetchEpisodeState(episode.id).then(state => {
       if (cancelled || !state) return
+      // Don't clobber an optimistic edit the user kicked off inside the
+      // mount→fetch window: if an action is mid-flight, local state is newer
+      // than this snapshot. The next poll/fetch reconciles either way.
+      if (actionsRef.current.busyIds.size > 0) return
       setReferences(state.references)
       setScenes(state.scenes)
       setBeatSheet(state.beatSheet)
@@ -243,6 +250,20 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
       })
     }, 600)
   }, [episode.id])
+
+  // Clear every pending debounce timer on unmount (the Wizard⇄Canvas toggle
+  // unmounts this surface). Without this a trailing setTimeout fires after the
+  // component is gone — a fetch + setState on a dead tree, racing the remount.
+  useEffect(() => {
+    const sceneSaverMap = sceneSavers.current
+    const beatTimerMap = beatTimers.current
+    return () => {
+      for (const st of sceneSaverMap.values()) if (st.timer) clearTimeout(st.timer)
+      for (const t of beatTimerMap.values()) clearTimeout(t)
+      if (projectTimer.current) clearTimeout(projectTimer.current)
+      if (saveTimer.current) clearTimeout(saveTimer.current)
+    }
+  }, [])
 
   // STRUCTURE derivation — recompute when the node SET changes (signature) or a
   // committed content edit bumps contentVersion (faces refresh). Not per poll.

@@ -83,8 +83,9 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
 
   // Row cascade removes episodes/scenes/shots/shot_references. Reference-asset
   // rows cascade via project FK. Storage objects are left for the M2 GC cron
-  // (documented M1 limitation). Linked ai_video_generations rows survive by
-  // design (clips remain in AI Videos history).
+  // (documented M1 limitation). Linked ai_video_generations rows survive in the
+  // DB but are NOT surfaced in AI Videos history (the source='story-studio'
+  // filter excludes them) — they were only ever shown inside this project view.
   const { error, count } = await supabase
     .from('story_projects')
     .delete({ count: 'exact' })

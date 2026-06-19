@@ -83,8 +83,10 @@ export function useEpisodeStatus(episodeId: string, initialShots: ShotWithMeta[]
                 method: 'POST',
                 ...(model ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }) } : {}),
               })
-              if (res.status === 402 || res.status === 500) {
-                // terminal for this shot — stop retrying, surface the reason
+              if (res.status === 402 || res.status === 500 || res.status === 502) {
+                // terminal for this shot — stop retrying, surface the reason.
+                // 502 = submit/bridge failure (submitShotRender); without it the
+                // reason never reaches the user and the row looks stuck.
                 const json = await res.json()
                 setRenderError(json.error)
                 setShots(prev => prev.map(s => (s.id === next.id ? { ...s, video_status: 'none', uiError: json.error } : s)))

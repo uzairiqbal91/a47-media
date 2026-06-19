@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { bridgeImage, BridgeError } from '@/lib/story-studio/bucket-bridge'
 import { routeShot, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import { type ImageRef } from '@/lib/story-studio/seedance-reference-binding'
@@ -67,18 +68,6 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
     return { status: 400, body: { error: 'Shot has no motion prompt' } }
   }
 
-  // Board-first: ensure a motion board exists before rendering (auto-generate it
-  // if missing), so the render always includes it. Done OUTSIDE the render lock
-  // (image gen is slow) and best-effort — never block the render on it.
-  if (!motionBoardPath) {
-    try {
-      const board = await generateShotMotionBoard(serviceClient, userId, shotId, Date.now())
-      motionBoardPath = board.storagePath
-    } catch (e) {
-      console.error('[story-studio] auto motion-board failed (rendering without it):', e)
-    }
-  }
-
   const lock = await withAdvisoryLock(serviceClient, hashLockKey(`story-render:${userId}`), async (): Promise<SubmitShotResult> => {
     // user slot budget (shared with /dashboard/ai-videos by design)
     const { count: active } = await serviceClient
@@ -109,7 +98,29 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       await serviceClient.from('story_shots').update({ render_model: modelOverride }).eq('id', shotId)
     }
 
+    // Board-first: ensure a motion board exists before rendering (auto-generate
+    // it if missing), so the render always includes it. Generated INSIDE the
+    // per-user lock and re-checked against the freshly-persisted path so two
+    // concurrent submits for the same shot can't each generate + charge for a
+    // board. Best-effort — a board failure (incl. insufficient credits) must
+    // never block the render.
+    if (!motionBoardPath) {
+      const { data: fresh } = await serviceClient
+        .from('story_shots').select('motion_board_path').eq('id', shotId).maybeSingle()
+      motionBoardPath = (fresh as { motion_board_path?: string | null } | null)?.motion_board_path ?? null
+      if (!motionBoardPath) {
+        try {
+          const board = await generateShotMotionBoard(serviceClient, userId, shotId, Date.now())
+          motionBoardPath = board.storagePath
+        } catch (e) {
+          console.error('[story-studio] auto motion-board failed (rendering without it):', e)
+        }
+      }
+    }
+
     let generationRowId: string | null = null
+    let creditCost = 0
+    let charged = false
     try {
       // bucket bridge: keyframe per shot; shared refs deduped per episode
       const keyframeUrl = await bridgeImage(
@@ -201,6 +212,13 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
         .single()
       if (insertError || !genRow) throw new Error(`Failed to create render job: ${insertError?.message}`)
       generationRowId = genRow.id
+      creditCost = route.creditCost
+
+      // Link the shot to its gen row BEFORE charging. A process kill in the
+      // charge/drain window then leaves a shot the drain RECONCILE pass can heal
+      // (it filters on a non-null video_generation_id); without this, a crash
+      // strands the shot in `rendering` forever with credits taken.
+      await serviceClient.from('story_shots').update({ video_generation_id: genRow.id }).eq('id', shotId)
 
       // NOTE: p_dedupe_id intentionally NOT passed — related_run_id FKs runs(id),
       // so a generation-row id violates it. Charge-once is guaranteed by the CAS
@@ -217,14 +235,14 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
         await serviceClient.from('ai_video_generations')
           .update({ status: 'cancelled', error_message: deductError.message?.slice(0, 200) ?? 'charge failed' })
           .eq('id', genRow.id)
-        // terminal charge failure must NOT stay queued/rendering or the loop retries forever
-        await serviceClient.from('story_shots').update({ video_status: 'none' }).eq('id', shotId)
+        // terminal charge failure must NOT stay queued/rendering or the loop
+        // retries forever; clear the link so the cancelled row isn't reconciled
+        await serviceClient.from('story_shots').update({ video_status: 'none', video_generation_id: null }).eq('id', shotId)
         return insufficient
           ? { status: 402, body: { error: `Insufficient credits — this shot needs ${route.creditCost}` } }
           : { status: 500, body: { error: 'Charging failed — shot was not submitted, no credits taken' } }
       }
-
-      await serviceClient.from('story_shots').update({ video_generation_id: genRow.id }).eq('id', shotId)
+      charged = true
 
       // hand to the existing queue machinery (global capacity, account pick,
       // provider submit, refund-on-failure keyed to the row)
@@ -234,6 +252,12 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Submission failed'
       console.error(`[story-studio] shot render failed (${shotId}):`, message)
+      // If the charge already landed (e.g. drainPendingJobs threw post-deduct),
+      // refund it — idempotent via p_video_gen_id, so it never double-refunds a
+      // refund the queue machinery may also issue.
+      if (charged && generationRowId) {
+        await refundVideoCredits(serviceClient, generationRowId, userId, creditCost, 'story shot submit failed')
+      }
       // compensation: never strand `rendering`
       await serviceClient.from('story_shots')
         .update({
@@ -246,7 +270,14 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
           .update({ status: 'cancelled', error_message: message.slice(0, 200) })
           .eq('id', generationRowId).eq('status', 'pending')
       }
-      return { status: 502, body: { error: 'Submission failed — no credits were kept, retry the shot' } }
+      return {
+        status: 502,
+        body: {
+          error: charged
+            ? 'Submission failed after charging — your credits were refunded, retry the shot'
+            : 'Submission failed — no credits were kept, retry the shot',
+        },
+      }
     }
   })
 

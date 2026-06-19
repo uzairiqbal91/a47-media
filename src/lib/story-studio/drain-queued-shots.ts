@@ -14,12 +14,40 @@ import { submitShotRender } from './submit-shot-render'
 //      respecting the per-user 2-cap; reset ineligible ones to `none`.
 
 const MAX_PER_RUN = 200
+// PostgREST encodes `.in()` into the URL; >~50 ids risks the URL-length limit
+// and a silent truncation/failure. Batch all gen-id lookups under this.
+const IN_CHUNK = 50
+// A shot stranded `rendering` with no gen link is only a genuine orphan once the
+// submit that should have linked it has had time to finish; younger ones may be
+// an in-flight submit between its CAS claim and the link write.
+const ORPHAN_AGE_MS = 5 * 60 * 1000
 
-export interface DrainResult { reconciled: number; submitted: number; reset: number; skipped: number; resynced: number }
+// Chunked `.in('id', …)` fetch so a large reconcile/resync batch never blows the
+// PostgREST URL-length limit (CLAUDE.md: batch 50). Returns the merged rows.
+async function fetchGensByIds(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  serviceClient: SupabaseClient<any>,
+  columns: string,
+  ids: string[],
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+): Promise<any[]> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const out: any[] = []
+  for (let i = 0; i < ids.length; i += IN_CHUNK) {
+    const { data } = await serviceClient
+      .from('ai_video_generations')
+      .select(columns)
+      .in('id', ids.slice(i, i + IN_CHUNK))
+    if (data?.length) out.push(...data)
+  }
+  return out
+}
+
+export interface DrainResult { reconciled: number; submitted: number; reset: number; skipped: number; resynced: number; healed: number }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promise<DrainResult> {
-  let reconciled = 0, submitted = 0, reset = 0, skipped = 0, resynced = 0
+  let reconciled = 0, submitted = 0, reset = 0, skipped = 0, resynced = 0, healed = 0
 
   // ── 1) RECONCILE finished renders (mirrors episodes/[id]/status, server-side) ──
   const { data: rendering } = await serviceClient
@@ -29,11 +57,8 @@ export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promi
     .not('video_generation_id', 'is', null)
     .limit(MAX_PER_RUN)
   if (rendering?.length) {
-    const { data: gens } = await serviceClient
-      .from('ai_video_generations')
-      .select('id, status, video_url, storage_path')
-      .in('id', rendering.map(s => s.video_generation_id))
-    const genById = new Map((gens ?? []).map(g => [g.id, g]))
+    const gens = await fetchGensByIds(serviceClient, 'id, status, video_url, storage_path', rendering.map(s => s.video_generation_id))
+    const genById = new Map(gens.map(g => [g.id, g]))
     for (const shot of rendering) {
       const gen = genById.get(shot.video_generation_id)
       if (!gen) continue
@@ -97,11 +122,8 @@ export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promi
     .not('video_generation_id', 'is', null)
     .limit(MAX_PER_RUN)
   if (stranded?.length) {
-    const { data: gens } = await serviceClient
-      .from('ai_video_generations')
-      .select('id, video_url, storage_path')
-      .in('id', stranded.map(s => s.video_generation_id))
-    const genById = new Map((gens ?? []).map(g => [g.id, g]))
+    const gens = await fetchGensByIds(serviceClient, 'id, video_url, storage_path', stranded.map(s => s.video_generation_id))
+    const genById = new Map(gens.map(g => [g.id, g]))
     for (const shot of stranded) {
       const gen = genById.get(shot.video_generation_id)
       if (!gen?.storage_path || !gen.video_url) continue // reupload not finished yet
@@ -116,5 +138,57 @@ export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promi
     }
   }
 
-  return { reconciled, submitted, reset, skipped, resynced }
+  // ── 4) HEAL orphaned renders: shots stuck `rendering` with NO gen link ──
+  // If a submit is killed between its CAS claim and the video_generation_id
+  // write, the shot sits `rendering` with a NULL link — invisible to pass (1),
+  // which filters on a non-null link. Recover the charged gen row by
+  // story_shot_id (it's stamped on the row at insert); if none exists nothing
+  // was submitted, so reset to `failed` so the user can retry without losing
+  // credits. Age-gated so an in-flight submit isn't stomped mid-write.
+  const cutoff = new Date(Date.now() - ORPHAN_AGE_MS).toISOString()
+  const { data: orphaned } = await serviceClient
+    .from('story_shots')
+    .select('id')
+    .eq('video_status', 'rendering')
+    .is('video_generation_id', null)
+    .lt('updated_at', cutoff)
+    .limit(MAX_PER_RUN)
+  for (const shot of orphaned ?? []) {
+    const { data: gen } = await serviceClient
+      .from('ai_video_generations')
+      .select('id, status, video_url, storage_path')
+      .eq('story_shot_id', shot.id)
+      .neq('status', 'cancelled')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+    if (gen) {
+      const mapped = GENERATION_TO_SHOT_STATUS[gen.status] ?? 'rendering'
+      const { data: linked } = await serviceClient
+        .from('story_shots')
+        .update({
+          video_generation_id: gen.id,
+          ...(mapped === 'completed' && { video_status: 'completed', video_url: gen.video_url, video_storage_path: gen.storage_path }),
+          ...(mapped === 'failed' && { video_status: 'failed' }),
+        })
+        .eq('id', shot.id)
+        .eq('video_status', 'rendering')
+        .is('video_generation_id', null) // CAS: lose to a concurrent submit linking it
+        .select('id')
+        .maybeSingle()
+      if (linked) healed++
+    } else {
+      const { data: clearedOrphan } = await serviceClient
+        .from('story_shots')
+        .update({ video_status: 'failed', error_message: 'Render was interrupted before it started — retry the shot' })
+        .eq('id', shot.id)
+        .eq('video_status', 'rendering')
+        .is('video_generation_id', null)
+        .select('id')
+        .maybeSingle()
+      if (clearedOrphan) healed++
+    }
+  }
+
+  return { reconciled, submitted, reset, skipped, resynced, healed }
 }

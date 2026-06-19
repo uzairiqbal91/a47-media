@@ -59,7 +59,9 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
         videoStatus = mapped
         if (mapped === 'completed') videoUrl = gen.video_url
         if (mapped === 'failed') errorMessage = gen.error_message ?? 'Render failed (credits refunded)'
-        // column-scoped cache update — never touches stale/keyframe columns
+        // column-scoped cache update — never touches stale/keyframe columns.
+        // CAS on the status we read so a concurrent drain reconcile (server-side
+        // cron) or another poll doesn't get clobbered back.
         await serviceClient
           .from('story_shots')
           .update({
@@ -68,15 +70,23 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
             ...(mapped === 'failed' && { error_message: errorMessage }),
           })
           .eq('id', shot.id)
+          .eq('video_status', shot.video_status)
       }
     } else if (
       shot.video_status === 'rendering' &&
       !shot.video_generation_id &&
       now - new Date(shot.updated_at).getTime() > STRANDED_RENDERING_MS
     ) {
-      // submission died between CAS and row link — recover to queued
+      // submission died between CAS and row link — recover to queued. CAS on
+      // (rendering, NULL gen id) so we lose to a concurrent submit that is just
+      // now linking its gen row, rather than stomping it back to queued.
       videoStatus = 'queued'
-      await serviceClient.from('story_shots').update({ video_status: 'queued' }).eq('id', shot.id)
+      await serviceClient
+        .from('story_shots')
+        .update({ video_status: 'queued' })
+        .eq('id', shot.id)
+        .eq('video_status', 'rendering')
+        .is('video_generation_id', null)
     }
 
     return { ...shot, video_status: videoStatus, video_url: videoUrl, error_message: errorMessage }

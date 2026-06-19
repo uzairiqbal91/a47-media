@@ -308,7 +308,15 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
       }
     }
     window.addEventListener('pagehide', onPageHide)
-    return () => window.removeEventListener('pagehide', onPageHide)
+    const saveStateMap = saveStates.current
+    const fieldTimerMap = fieldSaveTimers.current
+    return () => {
+      window.removeEventListener('pagehide', onPageHide)
+      // unmount (Wizard⇄Canvas toggle doesn't fire pagehide): clear pending
+      // debounce timers so a trailing save doesn't fetch/setState on a dead tree.
+      for (const state of saveStateMap.values()) if (state.timer) clearTimeout(state.timer)
+      for (const t of fieldTimerMap.values()) clearTimeout(t)
+    }
   }, [])
 
   async function approveScript() {
