@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Download, FileText, Loader2, Mic, PlayCircle } from 'lucide-react'
+import { Download, FileText, Loader2, Mic, PlayCircle, X } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { StorySequencePlayer, type SequenceClip } from '../StorySequencePlayer'
 import { NarrationPanel } from '../NarrationPanel'
@@ -455,7 +455,15 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
         {hasScripts && (
           <div className="absolute bottom-3 left-3 z-20">
             {narrationOpen && (
-              <div className="mb-2 max-h-[65vh] w-[380px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-lg bg-card shadow-lg">
+              <div className="relative mb-2 max-h-[65vh] w-[380px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-lg bg-card shadow-lg">
+                <button
+                  type="button"
+                  onClick={() => setNarrationOpen(false)}
+                  aria-label="Close voiceover panel"
+                  className="absolute right-2 top-2 z-10 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <X className="h-4 w-4" />
+                </button>
                 <NarrationPanel
                   episodeId={episode.id}
                   projectId={projectMeta.id}

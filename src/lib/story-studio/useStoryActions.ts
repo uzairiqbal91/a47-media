@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import { toast } from 'sonner'
+import { toastReferenceStale } from './toast-reference-stale'
 import type { ShotWithMeta, StoryReferenceAsset, ShotTransition } from '@/types/story-studio'
 import type { StoryRenderModel } from './model-routing'
 
@@ -67,12 +67,7 @@ export function useStoryActions({ episodeId, setShots, setReferences, queueShot 
       }
       setReferences(prev => prev.map(r => (r.id === referenceId ? json.reference : r)))
       if (json.affectedShots > 0) {
-        const n = json.affectedShots
-        toast.warning(
-          `${n} shot${n === 1 ? '' : 's'} use this reference — now marked "outdated". Regenerate their keyframes to apply the new image.`,
-          // Persistent until dismissed (regen is slow → easy to miss). Deduped per reference.
-          { duration: Infinity, closeButton: true, id: `ref-stale-${referenceId}` },
-        )
+        toastReferenceStale(referenceId, json.affectedShots)
       }
     } catch {
       setReferences(prev => prev.map(r => (r.id === referenceId ? { ...r, status: 'failed' } : r)))

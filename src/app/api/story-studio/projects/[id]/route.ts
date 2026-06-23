@@ -16,7 +16,10 @@ const patchProjectSchema = z.object({
   narrationVoice: z.object({ type: z.literal('stock'), voiceId: z.enum(NARRATION_VOICE_IDS) }).optional(),
 }).refine(b => b.name !== undefined || b.visualStyle !== undefined || b.narrationVoice !== undefined, { message: 'Nothing to update' })
 
-export const maxDuration = 30
+// 60s: project DELETE fans out a few reads + a (now parallelized) best-effort
+// storage archive after the row delete. The archive is non-blocking for
+// correctness, but the headroom avoids a 504 mid-archive on large projects.
+export const maxDuration = 60
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -94,7 +97,13 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
   // shots/shot_references; reference-asset rows cascade via project FK. Linked
   // ai_video_generations rows survive in the DB but are NOT surfaced in AI Videos
   // history (the source='story-studio' filter excludes them).
-  const storageItems = await collectProjectStorageItems(supabase, id)
+  //
+  // Use the service client (not the RLS client) so a future RLS tightening can't
+  // silently truncate the path list and strand storage. Best-effort: a read
+  // failure must NOT block the delete — archive is recoverable, the row delete is
+  // the user's actual intent.
+  const serviceClient = await createServiceClient()
+  const storageItems = await collectProjectStorageItems(serviceClient, id).catch(() => [])
 
   const { error, count } = await supabase
     .from('story_projects')
@@ -109,7 +118,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
 
   // Soft-delete the media: move it under archive/ (recoverable) rather than
   // leaving it orphaned. Best-effort — never fail the delete on a storage hiccup.
-  const serviceClient = await createServiceClient()
-  await archiveStoryStorage(serviceClient, storageItems).catch(() => {})
+  await archiveStoryStorage(serviceClient, storageItems).catch(err =>
+    console.error('[story-studio] archive project storage failed', err))
   return NextResponse.json({ ok: true })
 }

@@ -16,8 +16,10 @@
 -- ⚠ MANUAL MIGRATION — run by hand in the Supabase SQL Editor.
 -- ============================================================
 
+-- IF EXISTS so a fresh-DB / CI replay (where the constraint may carry a
+-- differently auto-generated name, or not yet exist) doesn't hard-fail.
 ALTER TABLE public.story_shot_references
-  DROP CONSTRAINT story_shot_references_reference_asset_id_fkey;
+  DROP CONSTRAINT IF EXISTS story_shot_references_reference_asset_id_fkey;
 
 ALTER TABLE public.story_shot_references
   ADD CONSTRAINT story_shot_references_reference_asset_id_fkey

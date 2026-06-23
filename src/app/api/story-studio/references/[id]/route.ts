@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate-image'
+import { applyReferenceRegenCascade } from '@/lib/story-studio/reference-regen-cascade'
 import { buildReferenceImagePrompt } from '@/lib/ai/story-studio/prompts'
 import type { VisualStyle } from '@/types/story-studio'
 import { z } from 'zod'
@@ -90,32 +91,10 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       .single()
     if (updateError || !updated) throw new StoryImageError('Failed to save reference image', 500)
 
-    // Shots that already CONSUMED this reference (have a keyframe/render) are now
-    // inconsistent with the new image. Flag them stale + dequeue any queued render
-    // so the user is prompted to regenerate; not-yet-keyframed shots will naturally
-    // pick up the new reference when they're generated, so they're left alone.
-    const { data: linked } = await serviceClient
-      .from('story_shot_references')
-      .select('shot_id')
-      .eq('reference_asset_id', id)
-    const shotIds = Array.from(new Set((linked ?? []).map(r => r.shot_id as string)))
-    let affectedShots = 0
-    if (shotIds.length > 0) {
-      const { data: staled } = await serviceClient
-        .from('story_shots')
-        .update({ stale: true })
-        .in('id', shotIds)
-        .neq('keyframe_status', 'none')
-        .select('id')
-      affectedShots = staled?.length ?? 0
-      if (affectedShots > 0) {
-        await serviceClient
-          .from('story_shots')
-          .update({ video_status: 'none' })
-          .in('id', shotIds)
-          .eq('video_status', 'queued')
-      }
-    }
+    // Shots that already CONSUMED this reference are now inconsistent with the
+    // new image — flag them stale + dequeue queued renders so the user is
+    // prompted to regenerate (no silent auto-spend). See helper for details.
+    const affectedShots = await applyReferenceRegenCascade(serviceClient, id)
 
     return NextResponse.json({ reference: updated, affectedShots })
   } catch (err) {

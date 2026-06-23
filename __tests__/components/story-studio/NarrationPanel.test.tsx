@@ -10,11 +10,15 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { NarrationPanel } from '@/components/story-studio/NarrationPanel'
 import type { StorySceneWithMeta } from '@/types/story-studio'
 
-const scenes = [
-  { id: 's1', scene_number: 1, script_text: 'Our hero arrives at dawn.', narration_status: 'none' },
-  { id: 's2', scene_number: 2, script_text: 'The storm finally breaks.', narration_status: 'ready' },
-  { id: 's3', scene_number: 3, script_text: '   ', narration_status: 'none' }, // no real script → excluded
-] as unknown as StorySceneWithMeta[]
+const base = {
+  episode_id: 'e1', description: null, stale: false,
+  narration_audio_url: null, updated_at: '2026-01-01',
+}
+const scenes: StorySceneWithMeta[] = [
+  { ...base, id: 's1', scene_number: 1, script_text: 'Our hero arrives at dawn.', narration_status: 'none' },
+  { ...base, id: 's2', scene_number: 2, script_text: 'The storm finally breaks.', narration_status: 'ready' },
+  { ...base, id: 's3', scene_number: 3, script_text: '   ', narration_status: 'none' }, // no real script → excluded
+]
 
 function renderPanel() {
   return render(

@@ -196,7 +196,10 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
 }
 
 function NarrationStatusPill({ status }: { status: NarrationStatus }) {
-  const map: Record<string, { label: string; cls: string }> = {
+  // Partial: 'none' is intentionally absent (falls through to the 'not voiced'
+  // default). The annotation encodes that intent and makes a NEW NarrationStatus
+  // value surface as a compile gap instead of silently hitting the default.
+  const map: Partial<Record<NarrationStatus, { label: string; cls: string }>> = {
     ready: { label: 'voiced', cls: 'bg-primary/15 text-primary' },
     generating: { label: 'voicing…', cls: 'bg-muted text-muted-foreground' },
     failed: { label: 'failed', cls: 'bg-destructive/15 text-destructive' },

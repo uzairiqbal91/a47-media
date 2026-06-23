@@ -142,8 +142,11 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
   const { error } = await supabase.from('story_shots').delete().eq('id', id).eq('publisher_id', user.id)
   if (error) return NextResponse.json({ error: 'Failed to delete shot' }, { status: 500 })
 
-  // Archive (not delete) this shot's media so it's recoverable. Best-effort.
+  // Archive (not delete) this shot's media so it's recoverable. Best-effort —
+  // archiveStoryStorage never throws internally, but createServiceClient() can
+  // (missing env), so log rather than swallow the outer catch silently.
   const serviceClient = await createServiceClient()
-  await archiveStoryStorage(serviceClient, collectShotStorageItems(shot)).catch(() => {})
+  await archiveStoryStorage(serviceClient, collectShotStorageItems(shot)).catch(err =>
+    console.error('[story-studio] archive shot storage failed', err))
   return NextResponse.json({ ok: true })
 }

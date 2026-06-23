@@ -13,19 +13,28 @@ const VIDEO_BUCKET = 'ai_videos'    // shot clips + narration WAVs
 
 export interface StorageItem { bucket: string; path: string | null | undefined }
 
-/** Move each object to archive/<path>. Returns how many moved. Never throws. */
+/**
+ * Move each object to archive/<path>. Returns how many moved. Never throws.
+ *
+ * Moves run concurrently (Promise.allSettled): each move is an independent
+ * Supabase Storage round-trip, so a serial loop made the DELETE response scale
+ * O(assets) — a large project (dozens of shots × 4 paths + narration WAVs) could
+ * approach the route's maxDuration. Concurrency keeps wall-time ~one round-trip.
+ */
 export async function archiveStoryStorage(serviceClient: SupabaseClient, items: StorageItem[]): Promise<number> {
   let moved = 0
-  for (const { bucket, path } of items) {
-    if (!path || path.startsWith(ARCHIVE_PREFIX)) continue
-    try {
-      const { error } = await serviceClient.storage.from(bucket).move(path, `${ARCHIVE_PREFIX}${path}`)
-      if (error) console.error('[story-studio] archive move failed', { bucket, path, error: error.message })
-      else moved++
-    } catch (err) {
-      console.error('[story-studio] archive move threw', { bucket, path, err })
-    }
-  }
+  await Promise.allSettled(
+    items.map(async ({ bucket, path }) => {
+      if (!path || path.startsWith(ARCHIVE_PREFIX)) return
+      try {
+        const { error } = await serviceClient.storage.from(bucket).move(path, `${ARCHIVE_PREFIX}${path}`)
+        if (error) console.error('[story-studio] archive move failed', { bucket, path, error: error.message })
+        else moved++
+      } catch (err) {
+        console.error('[story-studio] archive move threw', { bucket, path, err })
+      }
+    }),
+  )
   return moved
 }
 

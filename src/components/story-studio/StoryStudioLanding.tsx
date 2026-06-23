@@ -109,7 +109,7 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
   }
 
   async function handleDelete(id: string) {
-    if (!window.confirm('Delete this project? The project, script, storyboard, and shots are removed permanently. This cannot be undone.')) return
+    if (!window.confirm('Delete this project? The project, script, storyboard, and shots are removed and the media is moved to an archive folder. This cannot be undone from the app.')) return
     const prev = projects
     setProjects(p => p.filter(x => x.id !== id))
     const res = await fetch(`/api/story-studio/projects/${id}`, { method: 'DELETE' })

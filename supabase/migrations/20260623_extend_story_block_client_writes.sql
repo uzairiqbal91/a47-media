@@ -24,6 +24,10 @@ CREATE OR REPLACE FUNCTION public.story_studio_block_client_writes()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
+-- Pin search_path on every SECURITY DEFINER function (project hardening
+-- convention — see 20260512_harden_helper_functions_search_path.sql). The
+-- original 20260612 definition omitted it; carry the fix forward here.
+SET search_path = public
 AS $function$
 BEGIN
   IF auth.role() IS DISTINCT FROM 'service_role' AND auth.role() IS NOT NULL THEN
@@ -66,3 +70,11 @@ BEGIN
   RETURN NEW;
 END;
 $function$;
+
+-- Trigger functions are invoked internally by Postgres and never need an
+-- EXECUTE grant for non-service-role principals. On this Supabase project
+-- `REVOKE … FROM PUBLIC` alone is insufficient — `ALTER DEFAULT PRIVILEGES`
+-- re-grants anon/authenticated at CREATE time — so revoke them explicitly.
+-- (See docs/solutions security-issues: supabase-default-privileges-revoke-public-insufficient.)
+REVOKE EXECUTE ON FUNCTION public.story_studio_block_client_writes() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.story_studio_block_client_writes() TO service_role;
