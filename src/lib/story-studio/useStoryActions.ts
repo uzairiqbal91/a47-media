@@ -67,8 +67,11 @@ export function useStoryActions({ episodeId, setShots, setReferences, queueShot 
       }
       setReferences(prev => prev.map(r => (r.id === referenceId ? json.reference : r)))
       if (json.affectedShots > 0) {
+        const n = json.affectedShots
         toast.warning(
-          `${json.affectedShots} shot${json.affectedShots === 1 ? '' : 's'} use this reference — regenerate their keyframes to apply the new image.`,
+          `${n} shot${n === 1 ? '' : 's'} use this reference — now marked "outdated". Regenerate their keyframes to apply the new image.`,
+          // Persistent until dismissed (regen is slow → easy to miss). Deduped per reference.
+          { duration: Infinity, closeButton: true, id: `ref-stale-${referenceId}` },
         )
       }
     } catch {

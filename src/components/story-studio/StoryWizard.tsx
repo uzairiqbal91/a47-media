@@ -393,8 +393,12 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
       }
       setReferences(prev => prev.map(r => (r.id === id ? json.reference : r)))
       if (json.affectedShots > 0) {
+        const n = json.affectedShots
         toast.warning(
-          `${json.affectedShots} shot${json.affectedShots === 1 ? '' : 's'} use this reference — regenerate their keyframes to apply the new image.`,
+          `${n} shot${n === 1 ? '' : 's'} use this reference — now marked "outdated". Regenerate their keyframes in the Storyboard step to apply the new image.`,
+          // Persistent (stays until dismissed) — regen can take a while, so an
+          // auto-dismissing toast is easy to miss. Deduped per reference.
+          { duration: Infinity, closeButton: true, id: `ref-stale-${id}` },
         )
       }
     } catch {
