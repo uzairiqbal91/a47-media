@@ -9,6 +9,8 @@ const GUIDE_FILES: Record<string, string> = {
   'seedance-2-0': 'seedance-2.0-prompt-guide.md',
   'wan2.7-r2v': 'wan-2.7-prompt-guide.md',
   'wan2.7-i2v': 'wan-2.7-prompt-guide.md',
+  // 1.1 reuses the 1.0 guide — identical request shape, no separate 1.1 guide.
+  'happyhorse-1.1-r2v': 'happyhorse-1.0-prompt-guide.md',
   'happyhorse-1.0-r2v': 'happyhorse-1.0-prompt-guide.md',
 }
 

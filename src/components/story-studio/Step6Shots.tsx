@@ -41,7 +41,7 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
   // restart playback mid-watch (VideoLightbox lesson)
   const pinnedUrls = useRef<Map<string, string>>(new Map())
   // shared render-model selector — applies to the batch render + per-shot re-renders
-  const [renderModel, setRenderModel] = useState<StoryRenderModel>('happyhorse-1.0-r2v')
+  const [renderModel, setRenderModel] = useState<StoryRenderModel>('happyhorse-1.1-r2v')
   // in-sequence preview (watch completed shots back-to-back, narrative order)
   const [sequenceOpen, setSequenceOpen] = useState(false)
 

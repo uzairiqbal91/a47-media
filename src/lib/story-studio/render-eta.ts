@@ -10,6 +10,7 @@ import type { StoryRenderModel } from './model-routing'
 const RENDER_SECONDS_BY_MODEL: Partial<Record<StoryRenderModel, number>> = {
   'seedance-2-0': 90,
   'wan2.7-r2v': 150,
+  'happyhorse-1.1-r2v': 180,
   'happyhorse-1.0-r2v': 180,
 }
 // Blended fallback when the per-shot model isn't known yet (auto-route).
