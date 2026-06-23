@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { toast } from 'sonner'
 import type { ShotWithMeta, StoryReferenceAsset, ShotTransition } from '@/types/story-studio'
 import type { StoryRenderModel } from './model-routing'
 
@@ -65,6 +66,11 @@ export function useStoryActions({ episodeId, setShots, setReferences, queueShot 
         return
       }
       setReferences(prev => prev.map(r => (r.id === referenceId ? json.reference : r)))
+      if (json.affectedShots > 0) {
+        toast.warning(
+          `${json.affectedShots} shot${json.affectedShots === 1 ? '' : 's'} use this reference — regenerate their keyframes to apply the new image.`,
+        )
+      }
     } catch {
       setReferences(prev => prev.map(r => (r.id === referenceId ? { ...r, status: 'failed' } : r)))
     } finally {

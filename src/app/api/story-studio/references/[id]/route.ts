@@ -89,7 +89,35 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       .select('id, kind, name, description, image_url, status')
       .single()
     if (updateError || !updated) throw new StoryImageError('Failed to save reference image', 500)
-    return NextResponse.json({ reference: updated })
+
+    // Shots that already CONSUMED this reference (have a keyframe/render) are now
+    // inconsistent with the new image. Flag them stale + dequeue any queued render
+    // so the user is prompted to regenerate; not-yet-keyframed shots will naturally
+    // pick up the new reference when they're generated, so they're left alone.
+    const { data: linked } = await serviceClient
+      .from('story_shot_references')
+      .select('shot_id')
+      .eq('reference_asset_id', id)
+    const shotIds = Array.from(new Set((linked ?? []).map(r => r.shot_id as string)))
+    let affectedShots = 0
+    if (shotIds.length > 0) {
+      const { data: staled } = await serviceClient
+        .from('story_shots')
+        .update({ stale: true })
+        .in('id', shotIds)
+        .neq('keyframe_status', 'none')
+        .select('id')
+      affectedShots = staled?.length ?? 0
+      if (affectedShots > 0) {
+        await serviceClient
+          .from('story_shots')
+          .update({ video_status: 'none' })
+          .in('id', shotIds)
+          .eq('video_status', 'queued')
+      }
+    }
+
+    return NextResponse.json({ reference: updated, affectedShots })
   } catch (err) {
     await serviceClient.from('story_reference_assets').update({ status: 'failed' }).eq('id', id)
     if (err instanceof StoryImageError) {
