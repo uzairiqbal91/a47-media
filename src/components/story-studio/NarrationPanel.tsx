@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
-import { Mic, FileText, Copy, Check } from 'lucide-react'
+import { Mic, FileText, Copy, Check, ChevronRight, ChevronDown } from 'lucide-react'
 import {
   STORY_NARRATION_VOICES, DEFAULT_NARRATION_VOICE,
   type StorySceneWithMeta, type NarrationVoice, type NarrationStatus,
@@ -27,6 +27,7 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
   const [promptText, setPromptText] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [showScripts, setShowScripts] = useState(false)
 
   const withScript = scenes.filter(s => s.script_text?.trim())
   const voiced = withScript.filter(s => s.narration_status === 'ready').length
@@ -139,6 +140,33 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
         Stitch the final film on your own computer: the assembly prompt includes a package preflight + every clip and voice link, for a coding agent to run locally. No server render.
       </p>
 
+      {/* Review the spoken narration before spending the TTS call. */}
+      {withScript.length > 0 && (
+        <div className="mt-3 border-t border-border pt-3">
+          <button
+            type="button"
+            onClick={() => setShowScripts(v => !v)}
+            className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:text-primary"
+          >
+            {showScripts ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            Review narration script ({withScript.length} scene{withScript.length === 1 ? '' : 's'})
+          </button>
+          {showScripts && (
+            <ul className="mt-2 space-y-2">
+              {withScript.map(s => (
+                <li key={s.id} className="rounded-md border border-border bg-muted/30 p-2">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-muted-foreground">Scene {s.scene_number}</span>
+                    <NarrationStatusPill status={s.narration_status} />
+                  </div>
+                  <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">{s.script_text}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="flex max-h-[85vh] max-w-2xl flex-col">
           <DialogHeader>
@@ -165,6 +193,16 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
       </Dialog>
     </div>
   )
+}
+
+function NarrationStatusPill({ status }: { status: NarrationStatus }) {
+  const map: Record<string, { label: string; cls: string }> = {
+    ready: { label: 'voiced', cls: 'bg-primary/15 text-primary' },
+    generating: { label: 'voicing…', cls: 'bg-muted text-muted-foreground' },
+    failed: { label: 'failed', cls: 'bg-destructive/15 text-destructive' },
+  }
+  const s = map[status] ?? { label: 'not voiced', cls: 'bg-muted text-muted-foreground' }
+  return <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${s.cls}`}>{s.label}</span>
 }
 
 // Brand marks (monochrome, inherit currentColor) for the agent-compatibility row.
