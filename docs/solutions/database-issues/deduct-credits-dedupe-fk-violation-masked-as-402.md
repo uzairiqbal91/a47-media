@@ -1,6 +1,7 @@
 ---
 title: deduct_credits dedupe id violated related_run_id FK — every charge masked as 402 + infinite client retry
 date: 2026-06-12
+last_updated: 2026-06-19
 category: database-issues
 tags:
   - credit-billing
@@ -121,8 +122,47 @@ submitted to DashScope; forced-failure path refunds and stops retrying.
   — billing-adjacent errors being swallowed or mislabeled. Loud, specific
   errors around money paths are non-negotiable.
 
+## Update (2026-06-19): the two-same-date-migration determinism trap
+
+PR #259 review surfaced a second-order version of this bug. **Two migrations on
+the same date both `DROP FUNCTION` + `CREATE` the same `deduct_credits`
+signature**: `20260612_credit_dedupe_column.sql` (the correct body, keyed on a
+dedicated `dedupe_id` column) and `20260612_story_source_and_credit_dedupe.sql`
+(the buggy body above, keyed on `related_run_id`). Supabase applies migrations
+in **lexical order**, and `credit_dedupe_column` < `story_source…`, so on a
+fresh apply the **fix runs first and the buggy body overwrites it** — the
+FK-violating definition wins and stays live. (Confirmed in prod: the project had
+the buggy `related_run_id`-keyed body live and was missing `dedupe_id` entirely,
+because the additive migrations were hand-run during E2E but the canonical fix
+never was.)
+
+**Fixes:**
+- **Make a redefinition migration order-independent.** The canonical migration
+  must drop *every* prior signature before `CREATE`, so it lands correctly no
+  matter what ran before and never leaves an ambiguous overload:
+  ```sql
+  DROP FUNCTION IF EXISTS public.deduct_credits(uuid, integer, text, uuid);          -- old 4-arg
+  DROP FUNCTION IF EXISTS public.deduct_credits(uuid, integer, text, uuid, uuid);    -- any 5-arg
+  CREATE FUNCTION public.deduct_credits(... canonical body ...);
+  ```
+  And strip the function redefinition out of the *other* same-date migration so
+  exactly one file owns it.
+- **For a LIVE prod function, prefer `CREATE OR REPLACE` over `DROP`+`CREATE`.**
+  When prod already has the target signature, `CREATE OR REPLACE FUNCTION` swaps
+  the body **atomically with no window where the shared function is missing** —
+  important because `deduct_credits` is also on the AI Videos billing path. A
+  `DROP`+`CREATE` opens a brief gap where a concurrent billing call errors.
+
+**Prevention:** two migrations must never `DROP`+`CREATE` the same DB object —
+lexical/date order is not a contract you should rely on. One file owns each
+object; make it drop all prior signatures; never assume apply order.
+
 ## Related
 
+- The *refund* side of this same RPC family has its own silent-no-op trap:
+  [[refund-credits-video-gen-id-table-scoped-guard-silent-noop]] (passing a
+  non-`ai_video_generations` id as `p_video_gen_id` → `RETURN -1`, refunds
+  nothing).
 - Sibling E2E findings fixed in the same session (commit `9584da18`):
   Step 1 had no continue CTA (Step 2 unreachable); storyboard route refused
   partial-failure retries (now fills only scenes without shots) and rejected
