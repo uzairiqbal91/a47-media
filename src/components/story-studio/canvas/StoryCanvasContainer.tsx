@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Download, FileText, Loader2, PlayCircle } from 'lucide-react'
+import { Download, FileText, Loader2, Mic, PlayCircle, X } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { StorySequencePlayer, type SequenceClip } from '../StorySequencePlayer'
+import { NarrationPanel } from '../NarrationPanel'
 import {
   downloadAllClips, buildManifestCsv, downloadManifest, clipFilename, isDownloadable, type ExportShot,
 } from '@/lib/story-studio/episode-export'
@@ -18,7 +19,7 @@ import { buildGraph, graphStructureSignature, type ShotRefLink } from '@/lib/sto
 import { estimateRenderSeconds, formatRenderEta, perShotRenderSeconds } from '@/lib/story-studio/render-eta'
 import type { CanvasPositions, StoryStatusMap, ShotReferenceMap } from '@/lib/story-studio/canvas-types'
 import type {
-  Beat, BeatSheet, StoryGenre, StoryReferenceAsset, StorySceneWithMeta, ShotWithMeta, WizardStep,
+  Beat, BeatSheet, NarrationVoice, StoryGenre, StoryReferenceAsset, StorySceneWithMeta, ShotWithMeta, WizardStep,
 } from '@/types/story-studio'
 
 const FIELD_DEBOUNCE_MS = 800
@@ -30,7 +31,7 @@ const FIELD_DEBOUNCE_MS = 800
 // (Phase 2 hoists the hook above the toggle for shared mutation state.)
 
 interface Props {
-  project: { id: string; name: string; genre: StoryGenre; aspect_ratio: string | null; idea_text: string }
+  project: { id: string; name: string; genre: StoryGenre; aspect_ratio: string | null; narration_voice: NarrationVoice | null; idea_text: string }
   episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null; positions?: CanvasPositions | null }
   initialScenes: StorySceneWithMeta[]
   initialReferences: StoryReferenceAsset[]
@@ -339,6 +340,8 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
     [exportItems],
   )
   const [sequenceOpen, setSequenceOpen] = useState(false)
+  const [narrationOpen, setNarrationOpen] = useState(false)
+  const hasScripts = scenes.some(s => s.script_text?.trim())
 
   const [downloadingAll, setDownloadingAll] = useState(false)
   const handleDownloadAll = useCallback(async () => {
@@ -446,6 +449,38 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
           onPositionsChange={persistPositions}
           onSelectNode={n => setSelectedNodeId(n?.id ?? null)}
         />
+        {/* Finalize from the canvas too — voice the scenes (review the script
+            first) + open the agent-handover assembly prompt. Parity with the
+            Wizard's Step 6 NarrationPanel. */}
+        {hasScripts && (
+          <div className="absolute bottom-3 left-3 z-20">
+            {narrationOpen && (
+              <div className="relative mb-2 max-h-[65vh] w-[380px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-lg bg-card shadow-lg">
+                <button
+                  type="button"
+                  onClick={() => setNarrationOpen(false)}
+                  aria-label="Close voiceover panel"
+                  className="absolute right-2 top-2 z-10 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+                <NarrationPanel
+                  episodeId={episode.id}
+                  projectId={projectMeta.id}
+                  scenes={scenes}
+                  setScenes={setScenes}
+                  initialVoice={project.narration_voice}
+                />
+              </div>
+            )}
+            <button
+              onClick={() => setNarrationOpen(v => !v)}
+              className="flex items-center gap-1.5 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs font-medium text-foreground shadow-sm backdrop-blur hover:bg-muted"
+            >
+              <Mic className="h-3.5 w-3.5" /> Voiceover &amp; assembly
+            </button>
+          </div>
+        )}
       </div>
       {selectedNode && (
         <StoryInspector

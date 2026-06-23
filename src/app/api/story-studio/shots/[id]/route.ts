@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   IMAGE_PROMPT_MAX_CHARS, SHOT_DURATION_MAX, SHOT_DURATION_MIN, VIDEO_PROMPT_MAX_CHARS, STORY_TRANSITIONS,
 } from '@/types/story-studio'
+import { archiveStoryStorage, collectShotStorageItems } from '@/lib/story-studio/archive-storage'
 import { z } from 'zod'
 
 export const maxDuration = 30
@@ -129,7 +130,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
 
   const { data: shot } = await supabase
     .from('story_shots')
-    .select('id, video_status')
+    .select('id, video_status, keyframe_storage_path, end_keyframe_storage_path, motion_board_path, video_storage_path')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -140,5 +141,12 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
 
   const { error } = await supabase.from('story_shots').delete().eq('id', id).eq('publisher_id', user.id)
   if (error) return NextResponse.json({ error: 'Failed to delete shot' }, { status: 500 })
+
+  // Archive (not delete) this shot's media so it's recoverable. Best-effort —
+  // archiveStoryStorage never throws internally, but createServiceClient() can
+  // (missing env), so log rather than swallow the outer catch silently.
+  const serviceClient = await createServiceClient()
+  await archiveStoryStorage(serviceClient, collectShotStorageItems(shot)).catch(err =>
+    console.error('[story-studio] archive shot storage failed', err))
   return NextResponse.json({ ok: true })
 }

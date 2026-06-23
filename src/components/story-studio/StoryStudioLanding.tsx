@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -101,15 +102,24 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: newName }),
     })
-    if (!res.ok) setProjects(prev)
+    if (!res.ok) {
+      setProjects(prev)
+      toast.error('Could not rename the project — reverted.')
+    }
   }
 
   async function handleDelete(id: string) {
-    if (!window.confirm('Delete this project? The project, script, storyboard, and shots are removed permanently. This cannot be undone.')) return
+    if (!window.confirm('Delete this project? The project, script, storyboard, and shots are removed and the media is moved to an archive folder. This cannot be undone from the app.')) return
     const prev = projects
     setProjects(p => p.filter(x => x.id !== id))
     const res = await fetch(`/api/story-studio/projects/${id}`, { method: 'DELETE' })
-    if (!res.ok) setProjects(prev)
+    if (!res.ok) {
+      // The optimistic removal is reverted; tell the user it did NOT delete
+      // (otherwise it silently reappears and looks like a glitch).
+      setProjects(prev)
+      const msg = await res.json().then(j => j.error).catch(() => null)
+      toast.error(msg ?? 'Could not delete the project — it’s still here.')
+    }
   }
 
   return (

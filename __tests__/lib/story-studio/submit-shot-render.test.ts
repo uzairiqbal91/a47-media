@@ -146,5 +146,13 @@ describe('submitShotRender — credit safety', () => {
     expect(linkIdx).toBeGreaterThan(-1)
     expect(claimIdx).toBeGreaterThan(-1)
     // the gen-id link is written (the charge happens between the CAS claim and drain)
+
+    // Headline fix: the CAS claim must DETACH the old generation
+    // (video_generation_id = null). Re-rendering a COMPLETED shot otherwise
+    // leaves the prior gen linked, so the status reconciler reads it and flips
+    // the shot straight back to completed before the new render lands (silent
+    // charge + invisible clip). The detach happens in the same claim update.
+    expect(shotUpdates[claimIdx].video_generation_id).toBeNull()
+    expect(linkIdx).toBeGreaterThan(claimIdx) // re-link to the NEW gen comes after the detach
   })
 })

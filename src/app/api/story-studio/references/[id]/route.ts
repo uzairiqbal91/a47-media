@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate-image'
+import { applyReferenceRegenCascade } from '@/lib/story-studio/reference-regen-cascade'
 import { buildReferenceImagePrompt } from '@/lib/ai/story-studio/prompts'
 import type { VisualStyle } from '@/types/story-studio'
 import { z } from 'zod'
@@ -89,7 +90,13 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       .select('id, kind, name, description, image_url, status')
       .single()
     if (updateError || !updated) throw new StoryImageError('Failed to save reference image', 500)
-    return NextResponse.json({ reference: updated })
+
+    // Shots that already CONSUMED this reference are now inconsistent with the
+    // new image — flag them stale + dequeue queued renders so the user is
+    // prompted to regenerate (no silent auto-spend). See helper for details.
+    const affectedShots = await applyReferenceRegenCascade(serviceClient, id)
+
+    return NextResponse.json({ reference: updated, affectedShots })
   } catch (err) {
     await serviceClient.from('story_reference_assets').update({ status: 'failed' }).eq('id', id)
     if (err instanceof StoryImageError) {

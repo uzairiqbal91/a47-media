@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { toastReferenceStale } from './toast-reference-stale'
 import type { ShotWithMeta, StoryReferenceAsset, ShotTransition } from '@/types/story-studio'
 import type { StoryRenderModel } from './model-routing'
 
@@ -65,6 +66,9 @@ export function useStoryActions({ episodeId, setShots, setReferences, queueShot 
         return
       }
       setReferences(prev => prev.map(r => (r.id === referenceId ? json.reference : r)))
+      if (json.affectedShots > 0) {
+        toastReferenceStale(referenceId, json.affectedShots)
+      }
     } catch {
       setReferences(prev => prev.map(r => (r.id === referenceId ? { ...r, status: 'failed' } : r)))
     } finally {

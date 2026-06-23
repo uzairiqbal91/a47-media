@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { toastReferenceStale } from '@/lib/story-studio/toast-reference-stale'
 import { WizardAccordion, type WizardStep as AccordionStep } from '@/components/ui/wizard-accordion'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -391,6 +392,9 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
         return
       }
       setReferences(prev => prev.map(r => (r.id === id ? json.reference : r)))
+      if (json.affectedShots > 0) {
+        toastReferenceStale(id, json.affectedShots, { inStoryboardStep: true })
+      }
     } catch {
       setRefsError('Network error — please retry')
     } finally {
