@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { renameProjectSchema, STORY_VISUAL_STYLES, STORY_NARRATION_VOICES } from '@/types/story-studio'
+import { archiveStoryStorage, collectProjectStorageItems } from '@/lib/story-studio/archive-storage'
 import { z } from 'zod'
 
 const NARRATION_VOICE_IDS = STORY_NARRATION_VOICES.map(v => v.id) as [string, ...string[]]
@@ -88,11 +89,13 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  // Row cascade removes episodes/scenes/shots/shot_references. Reference-asset
-  // rows cascade via project FK. Storage objects are left for the M2 GC cron
-  // (documented M1 limitation). Linked ai_video_generations rows survive in the
-  // DB but are NOT surfaced in AI Videos history (the source='story-studio'
-  // filter excludes them) — they were only ever shown inside this project view.
+  // Gather every storage object owned by the project BEFORE the row cascade
+  // removes the rows we read the paths from. Row cascade removes episodes/scenes/
+  // shots/shot_references; reference-asset rows cascade via project FK. Linked
+  // ai_video_generations rows survive in the DB but are NOT surfaced in AI Videos
+  // history (the source='story-studio' filter excludes them).
+  const storageItems = await collectProjectStorageItems(supabase, id)
+
   const { error, count } = await supabase
     .from('story_projects')
     .delete({ count: 'exact' })
@@ -103,5 +106,10 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
     return NextResponse.json({ error: 'Failed to delete project' }, { status: 500 })
   }
   if (!count) return NextResponse.json({ error: 'Project not found' }, { status: 404 })
+
+  // Soft-delete the media: move it under archive/ (recoverable) rather than
+  // leaving it orphaned. Best-effort — never fail the delete on a storage hiccup.
+  const serviceClient = await createServiceClient()
+  await archiveStoryStorage(serviceClient, storageItems).catch(() => {})
   return NextResponse.json({ ok: true })
 }
