@@ -14,7 +14,7 @@ export default async function StoryProjectPage({ params }: { params: Promise<{ p
 
   const { data: project } = await supabase
     .from('story_projects')
-    .select('id, name, genre, sub_genre, visual_style, aspect_ratio, idea_text, story_episodes(id, episode_number, current_step, beat_sheet, positions)')
+    .select('id, name, genre, sub_genre, visual_style, aspect_ratio, narration_voice, idea_text, story_episodes(id, episode_number, current_step, beat_sheet, positions)')
     .eq('id', projectId)
     .eq('publisher_id', user.id)
     .single()
@@ -26,7 +26,7 @@ export default async function StoryProjectPage({ params }: { params: Promise<{ p
   const [{ data: scenes }, { data: references }, { data: shots }] = await Promise.all([
     supabase
       .from('story_scenes')
-      .select('id, episode_id, scene_number, description, script_text, stale, updated_at')
+      .select('id, episode_id, scene_number, description, script_text, stale, narration_audio_url, narration_status, updated_at')
       .eq('episode_id', episode.id)
       .order('scene_number'),
     supabase
@@ -49,7 +49,7 @@ export default async function StoryProjectPage({ params }: { params: Promise<{ p
 
   return (
     <StoryStudioWorkspace
-      project={{ id: project.id, name: project.name, genre: project.genre, visual_style: project.visual_style, aspect_ratio: project.aspect_ratio, idea_text: project.idea_text }}
+      project={{ id: project.id, name: project.name, genre: project.genre, visual_style: project.visual_style, aspect_ratio: project.aspect_ratio, narration_voice: project.narration_voice, idea_text: project.idea_text }}
       episode={episode}
       initialScenes={scenes ?? []}
       initialReferences={references ?? []}

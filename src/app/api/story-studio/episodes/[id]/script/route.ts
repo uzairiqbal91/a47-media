@@ -133,7 +133,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const { data: scenes } = await supabase
     .from('story_scenes')
-    .select('id, scene_number, description, script_text, stale')
+    .select('id, scene_number, description, script_text, stale, narration_audio_url, narration_status')
     .eq('episode_id', id)
     .order('scene_number')
 

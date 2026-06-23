@@ -38,7 +38,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     .eq('id', id)
     .eq('publisher_id', user.id)
     .eq('updated_at', parsed.data.expectedUpdatedAt)
-    .select('id, episode_id, scene_number, description, script_text, stale, updated_at')
+    .select('id, episode_id, scene_number, description, script_text, stale, narration_audio_url, narration_status, updated_at')
     .maybeSingle()
   if (error) {
     console.error('[story-studio] scene patch failed:', error)
@@ -48,7 +48,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     // row exists but updated_at moved (another tab), or not owned/missing
     const { data: current } = await supabase
       .from('story_scenes')
-      .select('id, episode_id, scene_number, description, script_text, stale, updated_at')
+      .select('id, episode_id, scene_number, description, script_text, stale, narration_audio_url, narration_status, updated_at')
       .eq('id', id)
       .eq('publisher_id', user.id)
       .maybeSingle()

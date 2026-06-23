@@ -23,8 +23,8 @@ const beatSheet = {
 }
 
 const scenes: StoryScene[] = [
-  { id: 'sc1', episode_id: 'e1', scene_number: 1, description: 'kitchen', script_text: 'hi', stale: false },
-  { id: 'sc2', episode_id: 'e1', scene_number: 2, description: 'bowl', script_text: 'yum', stale: false },
+  { id: 'sc1', episode_id: 'e1', scene_number: 1, description: 'kitchen', script_text: 'hi', stale: false, narration_audio_url: null, narration_status: 'none' },
+  { id: 'sc2', episode_id: 'e1', scene_number: 2, description: 'bowl', script_text: 'yum', stale: false, narration_audio_url: null, narration_status: 'none' },
 ]
 
 const references: StoryReferenceAsset[] = [

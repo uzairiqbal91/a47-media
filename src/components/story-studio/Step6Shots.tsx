@@ -7,6 +7,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Clapperboard, Download, PlayCircle, RefreshCw } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, STORY_RENDER_MODEL_GUIDE_URLS, isCopyrightError, type StoryRenderModel } from '@/lib/story-studio/model-routing'
+import { estimateRenderSeconds, formatRenderEta, perShotRenderSeconds } from '@/lib/story-studio/render-eta'
 import { ShotVersions } from './ShotVersions'
 import { RefineCopyrightButton } from './RefineCopyrightButton'
 import { MotionBoard } from './MotionBoard'
@@ -61,6 +62,8 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
   const rendering = shots.filter(s => s.video_status === 'rendering').length
   const completed = shots.filter(s => s.video_status === 'completed').length
   const eligible = shots.filter(s => s.keyframe_status === 'approved' && !s.stale).sort(byNarrativeOrder)
+  // Rough "time left" for the pending renders, using the selected model's speed.
+  const etaLabel = formatRenderEta(estimateRenderSeconds(queued, rendering, perShotRenderSeconds(renderModel)))
 
   // completed clips in narrative order — fed to the in-sequence player
   const sequenceClips: SequenceClip[] = shots
@@ -86,7 +89,7 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">
           {queued + rendering > 0
-            ? `Rendering ${completed}/${eligible.length} done · ${rendering} active · ${queued} queued`
+            ? `Rendering ${completed}/${eligible.length} done · ${rendering} active · ${queued} queued${etaLabel ? ` · ${etaLabel} left` : ''}`
             : `${completed} of ${eligible.length} shots rendered`}
         </p>
         <div className="flex flex-wrap items-center gap-2">

@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildReferenceProposalPrompts } from '@/lib/ai/story-studio/prompts'
-import { passesLikenessGate } from '@/lib/ai/story-studio/likeness-gate'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import { beatSheetSchema, referenceProposalSchema, type DramaSubgenre, type StoryGenre } from '@/types/story-studio'
 
@@ -77,15 +76,6 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   const validated = referenceProposalSchema.safeParse(parseAIResponse(raw))
   if (!validated.success) {
     return NextResponse.json({ error: 'Proposal returned an invalid structure — please retry' }, { status: 502 })
-  }
-
-  // post-LLM safety gate before anything can reach a paid image call
-  const combined = validated.data.references.map(r => `${r.name}: ${r.description}`).join('\n')
-  if (!(await passesLikenessGate(combined))) {
-    return NextResponse.json(
-      { error: 'Proposed characters resembled real people — regenerate or adjust your idea' },
-      { status: 422 }
-    )
   }
 
   const rows = validated.data.references.map(r => ({

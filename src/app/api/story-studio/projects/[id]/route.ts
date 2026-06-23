@@ -1,13 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { renameProjectSchema, STORY_VISUAL_STYLES } from '@/types/story-studio'
+import { renameProjectSchema, STORY_VISUAL_STYLES, STORY_NARRATION_VOICES } from '@/types/story-studio'
 import { z } from 'zod'
 
-// rename and/or change the visual style (the References-stage look-lock)
+const NARRATION_VOICE_IDS = STORY_NARRATION_VOICES.map(v => v.id) as [string, ...string[]]
+
+// rename, change the visual style (References-stage look-lock), or set the
+// narration voice (finalize-stage voiceover)
 const patchProjectSchema = z.object({
   name: renameProjectSchema.shape.name.optional(),
   visualStyle: z.enum(STORY_VISUAL_STYLES).optional(),
-}).refine(b => b.name !== undefined || b.visualStyle !== undefined, { message: 'Nothing to update' })
+  // voiceId must be a curated narrator — an arbitrary id would silently degrade
+  // to DashScope's default model and fail synthesis for every scene.
+  narrationVoice: z.object({ type: z.literal('stock'), voiceId: z.enum(NARRATION_VOICE_IDS) }).optional(),
+}).refine(b => b.name !== undefined || b.visualStyle !== undefined || b.narrationVoice !== undefined, { message: 'Nothing to update' })
 
 export const maxDuration = 30
 
@@ -40,6 +46,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const update: Record<string, unknown> = {}
   if (parsed.data.name !== undefined) update.name = parsed.data.name
   if (parsed.data.visualStyle !== undefined) update.visual_style = parsed.data.visualStyle
+  if (parsed.data.narrationVoice !== undefined) update.narration_voice = parsed.data.narrationVoice
 
   const { data, error } = await supabase
     .from('story_projects')

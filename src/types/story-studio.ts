@@ -158,6 +158,24 @@ export const renameProjectSchema = z.object({
 // Row shapes (subset of DB columns the client consumes)
 // ============================================================
 
+// Voiceover narration — the scene script is TTS'd (Qwen3-TTS instruct) and the
+// audio bridges the shots in the final cut. Project-level voice choice; a small
+// curated set of dramatic stock narrators (full list in QWEN_TTS_VOICES).
+export interface NarrationVoice {
+  type: 'stock'
+  voiceId: string
+}
+export const STORY_NARRATION_VOICES = [
+  { id: 'Vincent', label: 'Vincent — raspy, grand narratives' },
+  { id: 'Arthur', label: 'Arthur — earthy storyteller' },
+  { id: 'Eldric Sage', label: 'Eldric Sage — calm, wise elder' },
+  { id: 'Neil', label: 'Neil — professional anchor' },
+  { id: 'Chelsie', label: 'Chelsie — female, broad range' },
+  { id: 'Cherry', label: 'Cherry — female, warm' },
+] as const
+export const DEFAULT_NARRATION_VOICE: NarrationVoice = { type: 'stock', voiceId: 'Vincent' }
+export type NarrationStatus = 'none' | 'generating' | 'ready' | 'failed'
+
 export interface StoryProject {
   id: string
   publisher_id: string
@@ -168,6 +186,7 @@ export interface StoryProject {
   language: StoryLanguage | null
   generate_audio: boolean | null
   aspect_ratio: StoryAspectRatio | null
+  narration_voice: NarrationVoice | null
   idea_text: string
   created_at: string
   updated_at: string
@@ -190,6 +209,8 @@ export interface StoryScene {
   description: string | null
   script_text: string | null
   stale: boolean
+  narration_audio_url: string | null
+  narration_status: NarrationStatus
 }
 
 export type KeyframeStatus = 'none' | 'generating' | 'ready' | 'approved' | 'failed'

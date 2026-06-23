@@ -31,7 +31,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 
   const [{ data: scenes }, { data: references }, { data: shots }] = await Promise.all([
     supabase.from('story_scenes')
-      .select('id, episode_id, scene_number, description, script_text, stale, updated_at')
+      .select('id, episode_id, scene_number, description, script_text, stale, narration_audio_url, narration_status, updated_at')
       .eq('episode_id', id).order('scene_number'),
     supabase.from('story_reference_assets')
       .select('id, project_id, kind, name, description, image_url, status')

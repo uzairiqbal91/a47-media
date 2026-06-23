@@ -15,6 +15,7 @@ import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
 import { useStoryActions } from '@/lib/story-studio/useStoryActions'
 import { fetchEpisodeState } from '@/lib/story-studio/episode-state'
 import { buildGraph, graphStructureSignature, type ShotRefLink } from '@/lib/story-studio/build-graph'
+import { estimateRenderSeconds, formatRenderEta, perShotRenderSeconds } from '@/lib/story-studio/render-eta'
 import type { CanvasPositions, StoryStatusMap, ShotReferenceMap } from '@/lib/story-studio/canvas-types'
 import type {
   Beat, BeatSheet, StoryGenre, StoryReferenceAsset, StorySceneWithMeta, ShotWithMeta, WizardStep,
@@ -325,6 +326,11 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
   }, [shots, scenes, shotReferences])
   const completedCount = exportItems.filter(it => isDownloadable(it.shot)).length
 
+  // Live render wait estimate (canvas auto-routes per shot → blended per-shot speed).
+  const renderingCount = shots.filter(s => s.video_status === 'rendering').length
+  const queuedCount = shots.filter(s => s.video_status === 'queued').length
+  const renderEta = formatRenderEta(estimateRenderSeconds(queuedCount, renderingCount, perShotRenderSeconds()))
+
   // completed clips in narrative order → in-sequence preview player
   const sequenceClips: SequenceClip[] = useMemo(
     () => exportItems
@@ -396,6 +402,14 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
   return (
     <div className="relative flex h-full w-full">
       <div className="relative min-w-0 flex-1">
+        {/* Live render status — shown whenever shots are queued/in-flight, so the
+            user has a wait estimate even before the first clip lands. */}
+        {queuedCount + renderingCount > 0 && (
+          <div className="absolute left-3 top-3 z-10 flex items-center gap-1.5 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs font-medium text-foreground shadow-sm backdrop-blur">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+            {renderingCount} rendering · {queuedCount} queued{renderEta ? ` · ${renderEta} left` : ''}
+          </div>
+        )}
         {/* Offline export toolbar — clips for post-editing + a manifest (edit
             sheet + script). Only shown once at least one clip has rendered. */}
         {completedCount > 0 && (

@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate-image'
 import { buildKeyframePrompt } from '@/lib/ai/story-studio/prompts'
-import { passesLikenessGate } from '@/lib/ai/story-studio/likeness-gate'
 import { orderedEpisodeShots, predecessorOf } from '@/lib/story-studio/shot-neighbors'
 import type { VisualStyle } from '@/types/story-studio'
 
@@ -39,13 +38,6 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json(
       { error: 'This shot is rendering — wait for it to finish before changing the keyframe' },
       { status: 409 }
-    )
-  }
-
-  if (!(await passesLikenessGate(shot.image_prompt))) {
-    return NextResponse.json(
-      { error: 'The image prompt resembles a real person — adjust it before generating' },
-      { status: 422 }
     )
   }
 

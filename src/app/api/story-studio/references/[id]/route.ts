@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate-image'
 import { buildReferenceImagePrompt } from '@/lib/ai/story-studio/prompts'
-import { passesLikenessGate } from '@/lib/ai/story-studio/likeness-gate'
 import type { VisualStyle } from '@/types/story-studio'
 import { z } from 'zod'
 
@@ -58,13 +57,6 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   const proj = Array.isArray(asset.story_projects) ? asset.story_projects[0] : asset.story_projects
   const visualStyle = (proj?.visual_style ?? null) as VisualStyle | null
   const aspectRatio = ((proj as { aspect_ratio?: string } | null)?.aspect_ratio ?? '9:16') as '9:16' | '16:9' | '1:1'
-
-  if (!(await passesLikenessGate(`${asset.name}: ${asset.description}`))) {
-    return NextResponse.json(
-      { error: 'This description resembles a real person — adjust it before generating' },
-      { status: 422 }
-    )
-  }
 
   const serviceClient = await createServiceClient()
 

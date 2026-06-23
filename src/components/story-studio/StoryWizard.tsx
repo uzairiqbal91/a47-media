@@ -12,8 +12,9 @@ import { Step6Shots } from './Step6Shots'
 import {
   GENRE_LABELS, DEFAULT_VISUAL_STYLE,
   type Beat, type BeatSheet, type StoryGenre, type StoryReferenceAsset, type ShotTransition,
-  type StorySceneWithMeta, type ShotWithMeta, type VisualStyle, type WizardStep,
+  type StorySceneWithMeta, type ShotWithMeta, type VisualStyle, type WizardStep, type NarrationVoice,
 } from '@/types/story-studio'
+import { NarrationPanel } from './NarrationPanel'
 import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
 import { fetchEpisodeState } from '@/lib/story-studio/episode-state'
 
@@ -22,7 +23,7 @@ import { fetchEpisodeState } from '@/lib/story-studio/episode-state'
 export type { StorySceneWithMeta, ShotWithMeta } from '@/types/story-studio'
 
 interface StoryWizardProps {
-  project: { id: string; name: string; genre: StoryGenre; visual_style: VisualStyle | null; aspect_ratio: string | null; idea_text: string }
+  project: { id: string; name: string; genre: StoryGenre; visual_style: VisualStyle | null; aspect_ratio: string | null; narration_voice: NarrationVoice | null; idea_text: string }
   episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null }
   initialScenes: StorySceneWithMeta[]
   initialReferences: StoryReferenceAsset[]
@@ -675,16 +676,27 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
         )
       case 'shots':
         return (
-          <Step6Shots
-            shots={shots}
-            scenes={scenes}
-            aspectRatio={project.aspect_ratio}
-            starting={startingBatch}
-            error={renderError}
-            onRenderAll={renderAll}
-            onRenderShot={queueShot}
-            onVariantChosen={shot => setShots(prev => prev.map(s => (s.id === shot.id ? { ...s, ...shot } : s)))}
-          />
+          <>
+            <div className="px-5 pt-5">
+              <NarrationPanel
+                episodeId={episode.id}
+                projectId={project.id}
+                scenes={scenes}
+                setScenes={setScenes}
+                initialVoice={project.narration_voice}
+              />
+            </div>
+            <Step6Shots
+              shots={shots}
+              scenes={scenes}
+              aspectRatio={project.aspect_ratio}
+              starting={startingBatch}
+              error={renderError}
+              onRenderAll={renderAll}
+              onRenderShot={queueShot}
+              onVariantChosen={shot => setShots(prev => prev.map(s => (s.id === shot.id ? { ...s, ...shot } : s)))}
+            />
+          </>
         )
       case 'storyboard':
         return (
