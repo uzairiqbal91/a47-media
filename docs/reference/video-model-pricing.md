@@ -109,6 +109,23 @@ Applies to: `happyhorse-1.0-t2v`, `happyhorse-1.0-i2v`, `happyhorse-1.0-r2v`, `h
 
 ---
 
+### HappyHorse 1.1 (DashScope — Alibaba Cloud)
+
+Applies to: `happyhorse-1.1-t2v`, `happyhorse-1.1-i2v`, `happyhorse-1.1-r2v`
+
+| Resolution | List price/second |
+|-----------|------------|
+| 720P | **$0.14** |
+| 1080P | **$0.18** |
+
+- Identical request shape + same `DASHSCOPE_API_KEY` + same `dashscope-intl` host as 1.0
+  (verified by live probe 2026-06-24) — soft-replaces 1.0 (1.0 hidden from UI).
+- 1080P list price drops vs 1.0 ($0.18 vs $0.24) → better margin at 1080p.
+- **Credit rate to users is unchanged** — billing is resolution-only (1 cr/s 720p,
+  2 cr/s 1080p), model-agnostic. No user-facing price change.
+
+---
+
 ## Cost Comparison (5-second video)
 
 | Model | 720P | 1080P |
@@ -116,12 +133,14 @@ Applies to: `happyhorse-1.0-t2v`, `happyhorse-1.0-i2v`, `happyhorse-1.0-r2v`, `h
 | Seedance 1.5 | 5 cr | 10 cr |
 | Wan 2.7 | 5 cr | 10 cr |
 | HappyHorse 1.0 | 5 cr | 10 cr |
+| HappyHorse 1.1 | 5 cr | 10 cr |
 
 ---
 
 ## Notes
 
 - Seedance 1.5 is **hidden from UI** since Apr 2026 (Wan 2.7 preferred)
+- HappyHorse 1.0 is **hidden from UI** since Jun 2026 (HappyHorse 1.1 preferred); configs + DB CHECK kept so historical 1.0 videos still resolve
 - Seedance max duration: 12 seconds
 - Wan T2V/I2V max duration: 15 seconds
 - Wan R2V max duration: 10 seconds
