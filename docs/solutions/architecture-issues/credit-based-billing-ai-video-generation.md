@@ -2,6 +2,7 @@
 title: "Credit-Based Billing for AI Video Generation"
 category: architecture-issues
 date: 2026-03-12
+last_updated: 2026-06-19
 tags: [credits, billing, postgres, rls, idempotency, refunds, ai-video, supabase]
 module: AI Videos, Credits
 symptom: "Rate limiting (10/hr) was too blunt; needed usage-based billing with credit deduction and failure refunds"
@@ -23,6 +24,8 @@ The credit system (`credits` table, `credit_transactions`) existed but had no in
 ### 1. Postgres Functions (SECURITY DEFINER)
 
 Created `deduct_credits()` and `refund_credits()` as `SECURITY DEFINER` functions with `SET search_path = public` (CVE-2018-1058 prevention). Both use `REVOKE EXECUTE FROM PUBLIC` + `GRANT TO service_role`.
+
+> ⚠️ **Update (2026-06-19):** `REVOKE EXECUTE FROM PUBLIC` alone is **insufficient** on Supabase — `ALTER DEFAULT PRIVILEGES` auto-grants `anon`+`authenticated` EXECUTE on every new function, which a `FROM PUBLIC` revoke never removes. The durable rule is `REVOKE EXECUTE ... FROM PUBLIC, anon, authenticated; GRANT TO service_role`. A blanket probe confirmed `deduct_credit`/`refund_credit` are currently **`anon`+`authenticated`-executable on prod** and should be revoked. See [`../security-issues/supabase-default-privileges-revoke-public-insufficient.md`](../security-issues/supabase-default-privileges-revoke-public-insufficient.md).
 
 - **Deduction**: Atomic `UPDATE ... WHERE balance >= p_amount RETURNING` — fails with RAISE EXCEPTION if insufficient.
 - **Refund**: Idempotent via `p_video_gen_id` parameter — checks `credits_refunded` flag + updates balance in single transaction. Prevents double-refund on concurrent calls.

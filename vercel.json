@@ -35,6 +35,22 @@
     {
       "path": "/api/cron/ai-videos-cleanup-uploads",
       "schedule": "0 6 * * *"
+    },
+    {
+      "path": "/api/cron/compliance-audit-anchor",
+      "schedule": "0 * * * *"
+    },
+    {
+      "path": "/api/cron/feed-ingest",
+      "schedule": "0 5 * * *"
+    },
+    {
+      "path": "/api/cron/feed-embed",
+      "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/cron/feed-cluster",
+      "schedule": "*/20 * * * *"
     }
   ]
 }

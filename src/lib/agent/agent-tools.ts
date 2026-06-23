@@ -11,6 +11,23 @@ import { selectArticle } from '@/lib/automation/article-selector'
 import { prepareRun, routeByFormat } from '@/lib/automation/orchestrator'
 import { scoreContent, determineReviewStatus } from './confidence-scorer'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
+import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
+import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
+
+/**
+ * Is this a REGULATED client workspace (a configured compliance jurisdiction)? The agent must not
+ * shadow-approve or shadow-publish regulated content outside the compliance gate — for regulated
+ * workspaces the binding human flow (submit → independent approval → gated publish) is the only
+ * legitimate path. Non-regulated workspaces keep the existing agent behavior unchanged.
+ */
+async function isRegulatedWorkspace(serviceClient: SupabaseClient, workspaceId: string): Promise<boolean> {
+  const { data } = await serviceClient
+    .from('compliance_workspace_config')
+    .select('jurisdiction')
+    .eq('client_workspace_id', workspaceId)
+    .maybeSingle()
+  return Boolean((data as { jurisdiction?: string } | null)?.jurisdiction)
+}
 
 // ─── Tool Definitions (OpenAI-compatible for OpenRouter) ───
 
@@ -213,13 +230,13 @@ export async function executeAgentTool(
         return await executeGetWorkspaceStatus(scoped)
 
       case 'review_content':
-        return await executeReviewContent(args, userId, scoped)
+        return await executeReviewContent(args, userId, scoped, serviceClient)
 
       case 'list_content_feed':
         return await executeListContentFeed(args, scoped)
 
       case 'publish_content':
-        return await executePublishContent(args, userId, scoped)
+        return await executePublishContent(args, userId, scoped, serviceClient)
 
       case 'get_video_assembly':
         return await executeGetVideoAssembly(args, scoped)
@@ -379,6 +396,18 @@ async function executeGenerateFullPipeline(
     .eq('run_id', prepResult.runId)
     .eq('is_current', true)
 
+  // Enter the compliance gate — the SAME intake the HTTP content route runs (R1/KTD7). Without this
+  // an agent-generated regulated piece would never get a compliance_pieces row, so it would be
+  // invisible to the approval queue and unpublishable. Strict no-op for non-regulated workspaces.
+  // Best-effort: an intake failure must not fail the (already successful) generation.
+  let gatedForApproval = false
+  try {
+    const intake = await bindRunIntoComplianceGate(serviceClient, prepResult.runId, userId)
+    gatedForApproval = intake.created
+  } catch (e) {
+    console.error(`[agent] compliance intake failed for run ${prepResult.runId}:`, (e as Error).message)
+  }
+
   return {
     success: true,
     data: {
@@ -387,6 +416,8 @@ async function executeGenerateFullPipeline(
       reviewStatus,
       confidenceScore: scoring.score,
       article: prepResult.article.title,
+      // Surface gating to the agent so it knows regulated content awaits a human approval.
+      gatedForApproval,
     },
   }
 }
@@ -435,7 +466,8 @@ async function executeGetWorkspaceStatus(
 async function executeReviewContent(
   args: Record<string, unknown>,
   userId: string,
-  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>
+  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>,
+  serviceClient: SupabaseClient
 ): Promise<ToolExecutionResult> {
   const contentOutputId = String(args.content_output_id)
   const action = String(args.action)
@@ -443,6 +475,16 @@ async function executeReviewContent(
 
   if (!['approve', 'reject'].includes(action)) {
     return { success: false, error: 'action must be "approve" or "reject"' }
+  }
+
+  // Regulated content must NOT be approved/rejected via this legacy review_status path — that would
+  // be a shadow approval with no separation-of-duties, no audit chain, and on a different column
+  // than the gate reads. The binding decision is a human approver through the compliance gate.
+  if (await isRegulatedWorkspace(serviceClient, scoped.workspaceId)) {
+    return {
+      success: false,
+      error: 'This is a regulated workspace — content must be approved or rejected by an independent human approver through the compliance gate (the agent cannot record a binding approval). Submit it for approval instead.',
+    }
   }
 
   if (action === 'reject' && !reason) {
@@ -548,7 +590,8 @@ async function executeListContentFeed(
 async function executePublishContent(
   args: Record<string, unknown>,
   userId: string,
-  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>
+  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>,
+  serviceClient: SupabaseClient
 ): Promise<ToolExecutionResult> {
   const contentOutputId = String(args.content_output_id)
   const platforms = args.platforms as string[] | undefined
@@ -573,6 +616,19 @@ async function executePublishContent(
 
   if (!contentOutput) {
     return { success: false, error: 'Content output not found in this workspace' }
+  }
+
+  // Route regulated content through the SAME publish chokepoint as the HTTP routes (U6/KTD7): a
+  // valid independent approval, an unchanged approved artifact, and a fresh ruleset are required.
+  // This stops the agent flipping review_status='published' on regulated content that never passed
+  // the gate (the legacy review_status check below is NOT sufficient for regulated workspaces).
+  if (await isRegulatedWorkspace(serviceClient, scoped.workspaceId)) {
+    try {
+      await assertPublishAllowed(serviceClient, contentOutputId, userId)
+    } catch (e) {
+      const mapped = publishBlockedToHttp(e)
+      return { success: false, error: mapped ? `Compliance gate blocked publish: ${mapped.body.error}` : (e as Error).message }
+    }
   }
 
   if (contentOutput.review_status !== 'approved' && contentOutput.review_status !== 'published') {

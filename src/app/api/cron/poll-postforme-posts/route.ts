@@ -17,6 +17,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
+import { rollupFromPosts } from '@/lib/compliance/publish-state'
 import {
   markPostCompleted,
   markPostFailed,
@@ -175,6 +176,29 @@ export async function GET(request: NextRequest) {
       errors++
       console.error(`[poll-postforme] Error polling ${postId}:`, err instanceof Error ? err.message : err)
     }
+  }
+
+  // Settle the piece-level compliance rollup (U6/R9) for any regulated piece now in `publishing`
+  // — covers both PostForMe and the LinkedIn/X direct routes, whose posts settle here too.
+  // rollupFromPosts no-ops while any channel is still uploading. System actor (null).
+  let rolledUp = 0
+  try {
+    const { data: publishingPieces } = await serviceClient
+      .from('compliance_pieces')
+      .select('content_output_id')
+      .eq('status', 'publishing')
+      .not('content_output_id', 'is', null)
+      .limit(100)
+    for (const p of publishingPieces ?? []) {
+      try {
+        const r = await rollupFromPosts(serviceClient, p.content_output_id as string, null)
+        if (r.applied) rolledUp++
+      } catch (e) {
+        console.error('[poll-postforme] compliance rollup error:', (e as Error).message)
+      }
+    }
+  } catch (e) {
+    console.error('[poll-postforme] compliance rollup scan error:', (e as Error).message)
   }
 
   const elapsedMs = Date.now() - startedAt

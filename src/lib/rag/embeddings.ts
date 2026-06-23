@@ -27,6 +27,9 @@ export async function generateEmbedding(text: string): Promise<number[]> {
 export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
   if (texts.length === 0) return []
 
+  // Bound the call so a slow (not down) endpoint can't burn the whole cron budget — matches the
+  // timeout discipline elsewhere (ai-video-providers, poll-postforme, feed-ingest). AbortSignal
+  // rejects the fetch, which the feed-embed cron now treats as a transient, retryable failure.
   const response = await fetch(OPENROUTER_EMBEDDINGS_URL, {
     method: 'POST',
     headers: {
@@ -39,6 +42,7 @@ export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
       model: EMBEDDING_MODEL,
       input: texts,
     }),
+    signal: AbortSignal.timeout(60_000),
   })
 
   if (!response.ok) {

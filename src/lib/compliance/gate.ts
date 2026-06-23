@@ -1,0 +1,511 @@
+/**
+ * Compliance gate state machine + approval orchestration (U4 / R1–R5, R7, R14).
+ *
+ * The legal-transition matrix (the HTD spine) lives here; every transition is applied through
+ * the atomic append_compliance_audit_and_transition RPC (audit-store.ts), so the status flip
+ * and the hash-chained audit row are written together. Security invariants (separation of
+ * duties, approver authority, never-'Unknown' approver name, CAS) are enforced INSIDE the RPC;
+ * this layer adds the legal-transition guard, submit preconditions, ruleset snapshotting, and
+ * the approved-artifact hash.
+ */
+
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { canonicalize, sha256Hex } from './audit-chain';
+import { type AppendResult, appendAuditAndTransition } from './audit-store';
+import { runAdvisoryCheck, collectScannableText } from './check';
+import {
+  COMPLIANCE_DISCLAIMER_KEY,
+  buildDisclaimerBlock,
+  injectDisclaimerBlock,
+  requiredDisclaimers,
+  validateDisclaimerContentEquality,
+} from './disclaimers';
+import { createRulesetSnapshot, loadResolvedRuleset } from './ruleset-store';
+
+type DbClient = SupabaseClient<any, any, any>;
+
+export type PieceStatus =
+  | 'draft'
+  | 'disclaimer_injected'
+  | 'advisory_checked'
+  | 'in_approval_queue'
+  | 'approved'
+  | 'rejected'
+  | 'publishing'
+  | 'published'
+  | 'partially_published'
+  | 'publish_failed'
+  | 'retracted'
+  | 'not_regulated'
+  | 'legacy_exempt';
+
+/** Legal transitions of the gate spine (shared by U4 here + U6 publish flow). */
+export const LEGAL_TRANSITIONS: Record<PieceStatus, PieceStatus[]> = {
+  draft: ['in_approval_queue'],
+  disclaimer_injected: ['advisory_checked', 'in_approval_queue', 'draft'],
+  advisory_checked: ['in_approval_queue', 'draft'],
+  in_approval_queue: ['approved', 'rejected', 'draft'],
+  rejected: ['draft', 'in_approval_queue'],
+  // approved → in_approval_queue is the publish-guard's stale-ruleset re-queue (KTD4).
+  approved: ['draft', 'publishing', 'in_approval_queue'],
+  publishing: ['published', 'partially_published', 'publish_failed', 'in_approval_queue'],
+  // published → publishing re-entry lets an ADDITIONAL approved channel publish without re-approval
+  // (R9). Re-entry is hash-guarded at the chokepoint (same pinned artifact) and only adds the new
+  // channel's post row; already-completed channels are never re-posted by the per-platform routes.
+  published: ['retracted', 'publishing'],
+  partially_published: ['publishing', 'retracted'],
+  publish_failed: ['publishing', 'retracted'],
+  retracted: [],
+  not_regulated: [],
+  legacy_exempt: [],
+};
+
+export class GateError extends Error {
+  code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'GateError';
+    this.code = code;
+  }
+}
+
+const STATUS_BY_CODE: Record<string, number> = {
+  not_found: 404,
+  content_missing: 409,
+  preconditions: 409,
+  illegal_transition: 409,
+  not_approver: 403,
+  separation_of_duties: 403,
+  unresolved_approver: 409,
+  disclaimer_invalid: 409,
+  disclaimer_inject_failed: 500,
+  reason_required: 400,
+};
+
+/** Map a gate/RPC error to an HTTP status + body. Framework-agnostic (no Next import here). */
+export function gateErrorToHttp(e: unknown): { status: number; body: { error: string; code?: string } } {
+  if (e instanceof GateError) {
+    return { status: STATUS_BY_CODE[e.code] ?? 400, body: { error: e.message, code: e.code } };
+  }
+  const msg = e instanceof Error ? e.message : 'internal error';
+  if (/stale compliance piece/i.test(msg)) return { status: 409, body: { error: msg, code: 'stale' } };
+  if (/separation of duties/i.test(msg)) return { status: 403, body: { error: msg, code: 'separation_of_duties' } };
+  if (/not a configured approver/i.test(msg)) return { status: 403, body: { error: msg, code: 'not_approver' } };
+  if (/chain verification failed/i.test(msg)) return { status: 409, body: { error: msg, code: 'audit_chain_broken' } };
+  return { status: 500, body: { error: msg } };
+}
+
+export function assertTransition(from: PieceStatus, to: PieceStatus): void {
+  if (!LEGAL_TRANSITIONS[from]?.includes(to)) {
+    throw new GateError('illegal_transition', `illegal gate transition ${from} → ${to}`);
+  }
+}
+
+export interface CompliancePiece {
+  id: string;
+  client_workspace_id: string;
+  content_output_id: string | null;
+  created_by: string;
+  last_editor_id: string | null;
+  status: PieceStatus;
+  language: string;
+  version: number;
+  current_approval_id: string | null;
+}
+
+export async function loadPiece(client: DbClient, pieceId: string): Promise<CompliancePiece> {
+  const { data, error } = await client
+    .from('compliance_pieces')
+    .select('id, client_workspace_id, content_output_id, created_by, last_editor_id, status, language, version, current_approval_id')
+    .eq('id', pieceId)
+    .single();
+  if (error || !data) throw new GateError('not_found', `compliance piece ${pieceId} not found`);
+  return data as CompliancePiece;
+}
+
+/**
+ * Format-aware artifact view. Carousels (the v1.0 hero) keep their editorial spec in the
+ * carousel_copy / carousel_structure columns with content='CAROUSEL_FORMAT', so the gate must
+ * scan + inject-the-disclaimer-into + hash THOSE, not content_outputs.content. Other formats use
+ * the content jsonb. `scanContent` is where the disclaimer block lives and what the checker scans;
+ * `hashInput` is the full spec the approved-artifact hash covers.
+ */
+export interface PieceArtifact {
+  scanContent: Record<string, unknown>;
+  hashInput: unknown;
+  language: string;
+  /** Coarse content format for the ruleset dimension (jurisdiction × FORMAT × category). Derived
+   * from which artifact columns are populated; `content_outputs` carries no single format column. */
+  format: string;
+  persistScanContent: (updated: Record<string, unknown>) => Promise<void>;
+}
+
+export async function loadPieceArtifact(client: DbClient, contentOutputId: string): Promise<PieceArtifact> {
+  const { data, error } = await client
+    .from('content_outputs')
+    .select('id, content, carousel_copy, carousel_structure, language, generated_image_urls, hero_image, infographic_image, video_url, audio_file')
+    .eq('id', contentOutputId)
+    .single();
+  if (error || !data) throw new GateError('content_missing', `content_output ${contentOutputId} not found`);
+
+  const language = (data.language as string) ?? 'en';
+  const isCarousel = data.content === 'CAROUSEL_FORMAT' || data.carousel_copy != null;
+  // Derive the ruleset-dimension format so disclaimer/rule selection is format-aware. Was hardcoded
+  // 'carousel' at every call site — a video/text/audio piece would then miss its format-specific
+  // disclaimers AND wrongly match carousel-only rules. v1.0 formats: carousel (hero), video, audio, text.
+  const format = isCarousel ? 'carousel' : data.video_url ? 'video' : data.audio_file ? 'audio' : 'text';
+
+  // The hash MUST cover the published MEDIA, not just the copy spec — for a compliance product the
+  // rendered image IS the regulated artifact, so a post-approval image swap (same copy, new image)
+  // must produce a hash_mismatch at the chokepoint (R3/AE7). Image URLs are stable Supabase paths.
+  // video_url is INTENTIONALLY EXCLUDED: it legitimately swaps (provider-CDN → permanent Supabase
+  // reupload cron) for the SAME video, which would otherwise dead-end a regulated-video approval.
+  // Video identity rests on the content_output (a re-gen forks a new output/piece); an in-place
+  // video_url edit would be caught by onContentEdited instead.
+  const media = {
+    generated_image_urls: data.generated_image_urls ?? null,
+    hero_image: data.hero_image ?? null,
+    infographic_image: data.infographic_image ?? null,
+  };
+
+  if (isCarousel) {
+    return {
+      scanContent: (data.carousel_copy ?? {}) as Record<string, unknown>,
+      hashInput: { carousel_copy: data.carousel_copy ?? null, carousel_structure: data.carousel_structure ?? null, language, media },
+      language,
+      format,
+      persistScanContent: async (updated) => {
+        const { error: e } = await client.from('content_outputs').update({ carousel_copy: updated }).eq('id', contentOutputId);
+        if (e) throw new GateError('disclaimer_inject_failed', e.message);
+      },
+    };
+  }
+
+  const scan = data.content && typeof data.content === 'object' ? (data.content as Record<string, unknown>) : {};
+  return {
+    scanContent: scan,
+    hashInput: { content: data.content ?? null, language, media },
+    language,
+    format,
+    persistScanContent: async (updated) => {
+      const { error: e } = await client.from('content_outputs').update({ content: updated }).eq('id', contentOutputId);
+      if (e) throw new GateError('disclaimer_inject_failed', e.message);
+    },
+  };
+}
+
+async function workspaceJurisdiction(client: DbClient, workspaceId: string): Promise<string | null> {
+  const { data } = await client
+    .from('compliance_workspace_config')
+    .select('jurisdiction, brand_pack_ready')
+    .eq('client_workspace_id', workspaceId)
+    .maybeSingle();
+  return (data?.jurisdiction as string) ?? null;
+}
+
+/** The approved-artifact hash (R3). v1.0 hashes the content SPEC (slides + copy + disclaimer
+ * block) — it catches editorial edits while tolerating benign image-URL swaps (CDN→Supabase
+ * reupload). Hashing rendered bytes is the stronger form once the RTL/3rd render engine (Phase D)
+ * can produce divergent bytes from the same spec. */
+export function computeArtifactHash(content: unknown): string {
+  return sha256Hex(canonicalize(content));
+}
+
+export interface ActorContext {
+  isStaff: boolean;
+  isApprover: boolean;
+  isCreator: boolean;
+  displayName: string | null;
+}
+
+export async function resolveActorContext(client: DbClient, piece: CompliancePiece, userId: string): Promise<ActorContext> {
+  const [{ data: pub }, { data: appr }] = await Promise.all([
+    client.from('publishers').select('display_name, name, is_staff').eq('id', userId).maybeSingle(),
+    client
+      .from('compliance_workspace_approvers')
+      .select('id')
+      .eq('client_workspace_id', piece.client_workspace_id)
+      .eq('approver_id', userId)
+      .is('revoked_at', null)
+      .maybeSingle(),
+  ]);
+  return {
+    isStaff: Boolean(pub?.is_staff),
+    isApprover: Boolean(appr),
+    isCreator: piece.created_by === userId,
+    displayName: (pub?.display_name as string) || (pub?.name as string) || null,
+  };
+}
+
+export interface SubmitPreconditions {
+  ok: boolean;
+  missing: string[];
+}
+
+export async function checkSubmitPreconditions(client: DbClient, workspaceId: string): Promise<SubmitPreconditions> {
+  const missing: string[] = [];
+  const { data: cfg } = await client
+    .from('compliance_workspace_config')
+    .select('jurisdiction, brand_pack_ready')
+    .eq('client_workspace_id', workspaceId)
+    .maybeSingle();
+  if (!cfg?.jurisdiction) missing.push('jurisdiction');
+  if (!cfg?.brand_pack_ready) missing.push('brand_pack_ready');
+
+  const { count } = await client
+    .from('compliance_workspace_approvers')
+    .select('id', { count: 'exact', head: true })
+    .eq('client_workspace_id', workspaceId)
+    .is('revoked_at', null);
+  if (!count || count < 1) missing.push('approver');
+
+  return { ok: missing.length === 0, missing };
+}
+
+/**
+ * Submit a draft into the approval queue (R1): inject the mandatory disclaimer (if missing),
+ * run the advisory check, and transition draft → in_approval_queue. Blocked unless the
+ * workspace has a jurisdiction, a ready brand pack, and ≥1 approver (R14, AE9).
+ */
+export async function submitForApproval(
+  client: DbClient,
+  args: { pieceId: string; userId: string },
+): Promise<AppendResult> {
+  const piece = await loadPiece(client, args.pieceId);
+  assertTransition(piece.status, 'in_approval_queue');
+  if (!piece.content_output_id) throw new GateError('content_missing', 'piece has no content to submit');
+
+  const pre = await checkSubmitPreconditions(client, piece.client_workspace_id);
+  if (!pre.ok) throw new GateError('preconditions', `cannot submit: missing ${pre.missing.join(', ')}`);
+
+  const jurisdiction = await workspaceJurisdiction(client, piece.client_workspace_id);
+  if (!jurisdiction) throw new GateError('preconditions', 'workspace has no jurisdiction');
+
+  const resolved = await loadResolvedRuleset(client, piece.client_workspace_id, jurisdiction);
+
+  // Ensure the mandatory disclaimer block is present + correct (inject if missing). Structurally
+  // protected under the reserved key, carrying its source snapshot for publish-time re-validation.
+  const art = await loadPieceArtifact(client, piece.content_output_id);
+  const dimension = { jurisdiction, format: art.format as string | null, category: null as string | null };
+  let scan = art.scanContent;
+  const required = requiredDisclaimers(resolved, dimension);
+  if (required.length > 0 && !validateDisclaimerContentEquality(scan, required).ok) {
+    const snapshot = await createRulesetSnapshot(client, piece.client_workspace_id, resolved);
+    scan = injectDisclaimerBlock(scan, buildDisclaimerBlock(required, snapshot.id));
+    await art.persistScanContent(scan);
+  }
+
+  // Advisory check over the editorial copy (skip the injected disclaimer block).
+  const report = runAdvisoryCheck(
+    collectScannableText(scan, new Set([COMPLIANCE_DISCLAIMER_KEY])),
+    resolved,
+    dimension,
+  );
+
+  return appendAuditAndTransition(client, {
+    clientWorkspaceId: piece.client_workspace_id,
+    compliancePieceId: piece.id,
+    expectedVersion: piece.version,
+    newStatus: 'in_approval_queue',
+    action: 'submit',
+    actorId: args.userId,
+    detail: { advisoryReport: report, disclaimerEnforced: required.length > 0 },
+  });
+}
+
+/**
+ * Approve a queued piece (R3, R4). Resolves + snapshots the in-force ruleset, pins the approved
+ * artifact hash, and transitions via the RPC — which enforces separation of duties + approver
+ * authority + a resolved approver name in the same transaction.
+ */
+export async function approvePiece(
+  client: DbClient,
+  args: { pieceId: string; userId: string; expectedVersion?: number },
+): Promise<AppendResult> {
+  const piece = await loadPiece(client, args.pieceId);
+  // Idempotent re-approve is allowed even though approved→approved isn't in the matrix.
+  if (piece.status !== 'approved') assertTransition(piece.status, 'approved');
+  if (!piece.content_output_id) throw new GateError('content_missing', 'piece has no content to approve');
+
+  const actor = await resolveActorContext(client, piece, args.userId);
+  // Fail fast (the RPC re-checks authoritatively) to avoid orphan snapshots on an unauthorized try.
+  if (!actor.isApprover) throw new GateError('not_approver', 'actor is not a configured approver');
+  if (actor.isCreator || piece.last_editor_id === args.userId) {
+    throw new GateError('separation_of_duties', 'approver may not be the creator or last editor');
+  }
+  if (!actor.displayName) throw new GateError('unresolved_approver', 'cannot resolve approver name (never "Unknown")');
+
+  const jurisdiction = await workspaceJurisdiction(client, piece.client_workspace_id);
+  if (!jurisdiction) throw new GateError('preconditions', 'workspace has no jurisdiction');
+
+  const art = await loadPieceArtifact(client, piece.content_output_id);
+  const resolved = await loadResolvedRuleset(client, piece.client_workspace_id, jurisdiction);
+
+  // Disclaimer must be present + content-equal at approval, not just at publish.
+  const required = requiredDisclaimers(resolved, { jurisdiction, format: art.format, category: null });
+  if (required.length > 0) {
+    const v = validateDisclaimerContentEquality(art.scanContent, required);
+    if (!v.ok) throw new GateError('disclaimer_invalid', `disclaimer ${v.reason} at approval`);
+  }
+
+  const snapshot = await createRulesetSnapshot(client, piece.client_workspace_id, resolved);
+  const artifactHash = computeArtifactHash(art.hashInput);
+
+  return appendAuditAndTransition(client, {
+    clientWorkspaceId: piece.client_workspace_id,
+    compliancePieceId: piece.id,
+    expectedVersion: args.expectedVersion ?? piece.version,
+    newStatus: 'approved',
+    action: 'approve',
+    actorId: args.userId,
+    rulesetSnapshotId: snapshot.id,
+    renderedOutputHash: artifactHash,
+    approval: { approverName: actor.displayName, approvedArtifactHash: artifactHash },
+    detail: { rulesetContentHash: snapshot.contentHash },
+  });
+}
+
+/** Reject a queued piece with a reason (R7). Only a workspace approver may reject. */
+export async function rejectPiece(
+  client: DbClient,
+  args: { pieceId: string; userId: string; reason: string; expectedVersion?: number },
+): Promise<AppendResult> {
+  const piece = await loadPiece(client, args.pieceId);
+  assertTransition(piece.status, 'rejected');
+  const reason = (args.reason ?? '').trim();
+  if (!reason) throw new GateError('reason_required', 'a rejection reason is required');
+
+  const actor = await resolveActorContext(client, piece, args.userId);
+  if (!actor.isApprover) throw new GateError('not_approver', 'only a configured approver may reject');
+
+  return appendAuditAndTransition(client, {
+    clientWorkspaceId: piece.client_workspace_id,
+    compliancePieceId: piece.id,
+    expectedVersion: args.expectedVersion ?? piece.version,
+    newStatus: 'rejected',
+    action: 'reject',
+    decision: reason,
+    actorId: args.userId,
+    detail: { reason },
+  });
+}
+
+/**
+ * Void the approval/queue state on an edit and return to draft (R5). Called by the in-canvas /
+ * wizard edit cascade whenever a queued or approved piece's content changes. The RPC supersedes
+ * the live approval and clears the pinned hash.
+ */
+export async function voidApprovalForEdit(
+  client: DbClient,
+  args: { pieceId: string; userId: string | null; reason?: string; expectedVersion?: number },
+): Promise<AppendResult | null> {
+  const piece = await loadPiece(client, args.pieceId);
+  // No-op if already a draft (nothing to void).
+  if (piece.status === 'draft') return null;
+  assertTransition(piece.status, 'draft');
+
+  return appendAuditAndTransition(client, {
+    clientWorkspaceId: piece.client_workspace_id,
+    compliancePieceId: piece.id,
+    expectedVersion: args.expectedVersion ?? piece.version,
+    newStatus: 'draft',
+    action: 'edit_void',
+    decision: args.reason ?? 'edit',
+    actorId: args.userId,
+    detail: { reason: args.reason ?? 'edit' },
+  });
+}
+
+/** States in which a content edit must VOID the approval/queue and return the piece to draft (R5). */
+const EDIT_VOIDABLE_STATES = new Set<PieceStatus>([
+  'in_approval_queue',
+  'approved',
+  'rejected',
+  'disclaimer_injected',
+  'advisory_checked',
+]);
+
+export interface ContentEditResult {
+  voided: boolean;
+  reason: 'no_piece' | 'voided' | 'draft_tracked' | 'post_publish_edit_audited' | 'terminal_or_unregulated';
+}
+
+/** Published/terminal states whose signed artifact must not be mutated in place (R5). An edit here
+ * is recorded as an integrity event (re-publish is separately hash-blocked at the chokepoint). */
+const POST_PUBLISH_STATES = new Set<PieceStatus>([
+  'publishing',
+  'published',
+  'partially_published',
+  'publish_failed',
+  'retracted',
+]);
+
+/**
+ * Hook for content-edit routes (R5, KTD5 last-editor prong). Call after a successful content
+ * mutation with the SERVICE client + the authenticated editor's uid:
+ *   - bound piece in a gated state → voidApprovalForEdit (edit_void → draft, supersede approval);
+ *   - bound piece still in draft  → record last_editor_id so the SoD last-editor check is accurate
+ *     at approval even for pre-submission edits;
+ *   - no piece / terminal / non-regulated → no-op (the publish-guard hash check backstops the
+ *     post-publish case; post-publish edit→fork is a deeper follow-up).
+ * Best-effort by contract: callers must not let a thrown error break the underlying edit.
+ */
+export async function onContentEdited(
+  client: DbClient,
+  contentOutputId: string,
+  userId: string | null,
+): Promise<ContentEditResult> {
+  const { data } = await client
+    .from('compliance_pieces')
+    .select('id, client_workspace_id, content_output_id, created_by, last_editor_id, status, language, version, current_approval_id')
+    .eq('content_output_id', contentOutputId)
+    .maybeSingle();
+  if (!data) return { voided: false, reason: 'no_piece' };
+  const piece = data as CompliancePiece;
+
+  if (EDIT_VOIDABLE_STATES.has(piece.status)) {
+    // A genuine edit voids the approval/queue (system/internal edits attribute to 'system').
+    await voidApprovalForEdit(client, {
+      pieceId: piece.id,
+      userId,
+      reason: 'content edited',
+      expectedVersion: piece.version,
+    });
+    return { voided: true, reason: 'voided' };
+  }
+
+  if (piece.status === 'draft') {
+    // Track the editor for the SoD last-editor prong. Skip for system/internal edits (userId null)
+    // so we never CLEAR a real last_editor_id with a null.
+    if (userId) {
+      await client
+        .from('compliance_pieces')
+        .update({ last_editor_id: userId, updated_at: new Date().toISOString() })
+        .eq('id', piece.id);
+    }
+    return { voided: false, reason: 'draft_tracked' };
+  }
+
+  if (POST_PUBLISH_STATES.has(piece.status)) {
+    // R5: the signed/published artifact must not be mutated in place. The edit already persisted
+    // (this hook is post-mutation) and re-publish is hash-blocked at the chokepoint, but we MUST
+    // record the out-of-band edit in the audit trail (R6) — never silently swallow it. Audit-only
+    // append (no transition, no CAS).
+    await appendAuditAndTransition(client, {
+      clientWorkspaceId: piece.client_workspace_id,
+      compliancePieceId: piece.id,
+      expectedVersion: null,
+      newStatus: null,
+      action: 'post_publish_edit',
+      actorId: userId,
+      detail: {
+        warning: 'signed/published artifact was edited out-of-band; re-publish is hash-blocked (R5/R6)',
+        status: piece.status,
+      },
+    });
+    return { voided: false, reason: 'post_publish_edit_audited' };
+  }
+
+  // not_regulated / legacy_exempt → truly non-regulated, no-op.
+  return { voided: false, reason: 'terminal_or_unregulated' };
+}

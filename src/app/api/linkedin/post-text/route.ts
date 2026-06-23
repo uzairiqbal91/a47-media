@@ -3,6 +3,8 @@ import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
+import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/publish-guard"
+import { beginPublishing } from "@/lib/compliance/publish-state"
 import {
   getErrorMessage,
   tryClaimPostUpload,
@@ -115,6 +117,16 @@ export async function POST(req: NextRequest) {
     const serviceClient = await createServiceClient()
     const owned = await verifyContentOutputOwnership(serviceClient, String(content_output_id), user.id)
     if (!owned) return NextResponse.json({ error: "Content output not found" }, { status: 404 })
+
+    // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
+    try {
+      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, String(text ?? ''))
+      if (clearance.regulated) await beginPublishing(serviceClient, String(content_output_id), user.id)
+    } catch (e) {
+      const mapped = publishBlockedToHttp(e)
+      if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
+      throw e
+    }
 
     const claimed = await tryClaimPostUpload(serviceClient, {
       publisherId: user.id,

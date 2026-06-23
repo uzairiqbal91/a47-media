@@ -19,6 +19,7 @@ tags:
   - content-outputs
   - runs
 date_resolved: 2026-03-10
+last_updated: 2026-06-23
 pr: "#98"
 ---
 
@@ -205,10 +206,11 @@ Run this 5-platform x 5-scenario matrix (25 requests) on every PR.
 1. **Missing `maxDuration`**: Facebook, TikTok, Instagram use `after()` but don't export `maxDuration = 300`
 2. **No duplicate upload guard**: No check for an existing `content_output_posts` row with `status === 'uploading'` (per `{ content_output_id, platform }`) before starting a new upload
 3. **Missing error details persistence**: Ensure failures persist a human-safe `error_message` in `content_output_posts` (and surface it in the UI), not ad-hoc `{platform}_upload_error` columns on `content_outputs`
-4. **TikTok server-side caption validation**: Client enforces 2200 char limit but server doesn't validate
+4. **Server-side caption validation** (partially closed): for **regulated** finance workspaces the social caption is now validated server-side at the compliance publish chokepoint — screened against the workspace ruleset and blocked on a fail-severity prohibited phrase (see the compliance-gate caption writeup in Cross-References). Still open for **non-regulated** content: generic caption validation such as the TikTok 2200-char limit is enforced client-side only, and length is not part of the compliance screen.
 
 ## Cross-References
 
+- [compliance-gate-ungated-social-caption-bypass.md](./compliance-gate-ungated-social-caption-bypass.md) — same "untrusted publish-time input must be validated server-side" class as this IDOR fix; adds server-side caption screening at the compliance publish chokepoint (partially addresses Gap #4)
 - [docs/ARCHITECTURE.md](../ARCHITECTURE.md) — Database conventions, RLS bypass patterns
 - [docs/solutions/integration-issues/youtube-posting-route-architecture.md](../integration-issues/youtube-posting-route-architecture.md) — YouTube route design
 - [docs/solutions/integration-issues/tiktok-posting-route-architecture.md](../integration-issues/tiktok-posting-route-architecture.md) — TikTok route design

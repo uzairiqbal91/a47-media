@@ -1,4 +1,4 @@
-# A47 Media Workbench
+# A47 Media
 
 *Last Updated: May 24, 2026*
 
@@ -9,6 +9,8 @@ The **agentic newsroom for digital publishers**. A47 runs a publisher's content 
 > **Reference docs**: [Design System](DESIGN.md) | [Architecture & File Paths](docs/ARCHITECTURE.md) | [Workspace Model](docs/WORKSPACE-MODEL.md) | [Agent Architecture](docs/AGENT-ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel Rendering](docs/CAROUSEL.md) | [AI Videos](docs/AI-VIDEOS.md) | [Social Posting](docs/SOCIAL-POSTING.md) | [History](docs/HISTORY.md)
 
 > **Solutions:** [`docs/solutions/`](docs/solutions/) — past problem writeups by category (build, runtime, integration, security, ui, perf, best-practices, etc.) with YAML frontmatter (`tags`, `components`, `related_features`). Relevant when implementing or debugging in documented areas — grep by component path or tag to find prior fixes.
+
+> **Vocabulary**: [`CONCEPTS.md`](CONCEPTS.md) — shared domain glossary (entities, named processes, status concepts). Relevant when orienting to the codebase or discussing domain concepts.
 
 > **Coding posture**: Follow [karpathy-guidelines](https://github.com/forrestchang/andrej-karpathy-skills) — think before coding, simplicity first, surgical changes, goal-driven execution.
 

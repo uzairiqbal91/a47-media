@@ -1,6 +1,7 @@
 ---
 title: SECURITY DEFINER RPC granted to authenticated bypasses staff gate and forges audit
 date: 2026-05-12
+last_updated: 2026-06-19
 category: security-issues
 module: lens-promotion
 problem_type: security_issue
@@ -64,6 +65,8 @@ That's the entire fix. The legitimate path — route verifies staff via `createS
 
 The `p_user_id` parameter stays in the signature. It's still needed: when the route calls the function via the service-role client, `auth.uid()` returns NULL inside the function (service_role contexts have no JWT subject), so the route must pass the end-user's identity explicitly for audit attribution. The fix is at the GRANT layer, not the signature.
 
+> ⚠️ **Update (2026-06-19):** the durable rule revokes `anon` too — `REVOKE EXECUTE ... FROM PUBLIC, anon, authenticated`. On Supabase, `ALTER DEFAULT PRIVILEGES` auto-grants `anon`+`authenticated` on every `CREATE FUNCTION`, so `REVOKE FROM PUBLIC` (or even `FROM PUBLIC, authenticated`) is insufficient, and a later `CREATE OR REPLACE` re-applies those default grants — re-apply the revoke after any re-create. A 2026-06-19 blanket probe found `promote_master_to_definitive` is `authenticated`+`anon`-executable **again** on prod. See [`./supabase-default-privileges-revoke-public-insufficient.md`](./supabase-default-privileges-revoke-public-insufficient.md).
+
 ## Why This Works
 
 The trust model post-fix is: *the only Postgres role that can invoke this function is `service_role`, and the only code path that holds a service-role client is server-side code that has already gone through `createStaffWorkspaceSession`*. The route-layer staff check becomes load-bearing — it's now the **only** way to reach the function, not one of two.
@@ -83,7 +86,7 @@ The trap is the three-way combination, named explicitly:
 **Rule 1 — Default REVOKE for `SECURITY DEFINER` functions that take caller identity as a parameter.** If the signature contains `p_user_id uuid` (or similar) and the body writes it into audit columns or state changes, the function is only safe behind trusted server code:
 
 ```sql
-REVOKE ALL ON FUNCTION public.your_fn(...) FROM PUBLIC, authenticated;
+REVOKE ALL ON FUNCTION public.your_fn(...) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.your_fn(...) TO service_role;
 ```
 

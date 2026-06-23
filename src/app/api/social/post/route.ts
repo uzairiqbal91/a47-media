@@ -10,6 +10,8 @@ import {
 } from '@/lib/social/post-helpers'
 import { createPost, isTokenExpiredError, type PlatformConfigurations } from '@/lib/social/postforme-client'
 import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
+import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
+import { beginPublishing, rollupFromPosts } from '@/lib/compliance/publish-state'
 
 export const maxDuration = 120
 
@@ -59,6 +61,22 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
     }
 
+    // Compliance chokepoint (U6/KTD7): a regulated piece cannot publish without a valid
+    // independent approval, an unchanged artifact, and a fresh ruleset. The caption that will
+    // actually ship is pre-screened for prohibited phrases here (it is NOT covered by the approved
+    // artifact hash). No-op for non-regulated. LinkedIn/X re-run the chokepoint with their own
+    // caption inside the delegated routes below.
+    const captionToPublish = extractCaption(output, payload)
+    let clearance
+    try {
+      clearance = await assertPublishAllowed(serviceClient, contentOutputId, user.id, captionToPublish)
+      if (clearance.regulated) await beginPublishing(serviceClient, contentOutputId, user.id)
+    } catch (e) {
+      const mapped = publishBlockedToHttp(e)
+      if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
+      throw e
+    }
+
     // LinkedIn: fall back to direct integration (Post for Me's LinkedIn OAuth is broken)
     if (platform === 'linkedin') {
       const linkedinEndpoint = postType === 'single_image_li'
@@ -72,6 +90,8 @@ export async function POST(req: NextRequest) {
         body: JSON.stringify({ content_output_id: contentOutputId, text: payload?.text || payload?.commentary }),
       })
       const data = await res.json()
+      // LinkedIn/X settle content_output_posts synchronously → roll up the piece now.
+      if (clearance.regulated) await rollupFromPosts(serviceClient, contentOutputId, user.id)
       return NextResponse.json(data, { status: res.status })
     }
 
@@ -88,6 +108,8 @@ export async function POST(req: NextRequest) {
         }),
       })
       const data = await res.json()
+      // LinkedIn/X settle content_output_posts synchronously → roll up the piece now.
+      if (clearance.regulated) await rollupFromPosts(serviceClient, contentOutputId, user.id)
       return NextResponse.json(data, { status: res.status })
     }
 

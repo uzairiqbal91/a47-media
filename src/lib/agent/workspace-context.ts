@@ -46,6 +46,30 @@ export async function buildAgentSystemPrompt(
 
   const sections: string[] = []
 
+  // Is this a regulated workspace? If so the agent's approve/publish claims must be qualified —
+  // approval is a human-only gated action and publishing is blocked until a piece is gate-approved.
+  const { data: complianceCfg } = await client
+    .from('compliance_workspace_config')
+    .select('jurisdiction')
+    .eq('client_workspace_id', workspaceId)
+    .maybeSingle()
+  const jurisdiction = (complianceCfg as { jurisdiction?: string } | null)?.jurisdiction ?? null
+  const isRegulated = Boolean(jurisdiction)
+
+  const reviewPublishCapabilities = isRegulated
+    ? `- Generate content into the compliance gate for an independent human approval (you CANNOT approve regulated content yourself)
+- Once a piece is approved by a human compliance approver, publishing is gated and re-validated server-side`
+    : `- Approve or reject content (with reasons for rejection)
+- Publish approved content to social platforms (YouTube, TikTok, Facebook, Instagram, LinkedIn, X)`
+
+  const complianceRules = isRegulated
+    ? `
+## Compliance rules (THIS IS A REGULATED ${jurisdiction} WORKSPACE):
+- You may NOT approve content. Approval requires an independent human compliance approver who is not the creator/editor (separation of duties), enforced in the database.
+- Generated regulated content enters a compliance approval queue automatically; tell the operator a human must approve it before it can publish.
+- Publishing is blocked until a piece is gate-approved, its approved artifact is unchanged, and the ruleset is current. Do not claim you have published regulated content unless the gate allowed it.`
+    : ''
+
   // 1. Identity
   sections.push(`# You are the AI Agent for "${workspace.name}"
 
@@ -55,11 +79,11 @@ You are a content production assistant for the client "${workspace.name}". You h
 - Search for trending articles relevant to this client
 - Generate content (carousels, videos, text, audio, infographic) from articles
 - List content feed items with filters (status, format)
-- Approve or reject content (with reasons for rejection)
-- Publish approved content to social platforms (YouTube, TikTok, Facebook, Instagram, LinkedIn, X)
+${reviewPublishCapabilities}
 - View video scene breakdowns, reorder scenes, and trigger re-renders
 - Check production status across the workspace
 - Provide recommendations based on the client's brand voice
+${complianceRules}
 
 ## Important rules:
 - Always use the client's brand voice when generating content

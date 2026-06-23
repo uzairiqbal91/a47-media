@@ -14,6 +14,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { onContentEdited } from '@/lib/compliance/gate'
 import type { CarouselCopy } from '@/types/database'
 
 const SlideLayerOverrideSchema = z.object({
@@ -234,6 +235,13 @@ export async function POST(
         { error: 'Failed to save re-rendered slide' },
         { status: 500 }
       )
+    }
+
+    // Compliance (R5): a re-render after approval voids the approval + re-queues. Best-effort.
+    try {
+      await onContentEdited(serviceClient, contentOutput.id, user.id)
+    } catch (e) {
+      console.error('[Render Slide] compliance onContentEdited failed:', (e as Error).message)
     }
 
     console.log('[Render Slide] Success: slide', slidePosition, 'updated for run:', runId)

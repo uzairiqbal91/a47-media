@@ -3,6 +3,8 @@ import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { OAUTH_TOKENS_BUCKET, downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
+import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/publish-guard"
+import { beginPublishing } from "@/lib/compliance/publish-state"
 import { isTweetThreadOutput, TweetThreadOutput } from "@/types/text-content"
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
@@ -118,6 +120,16 @@ export async function POST(req: NextRequest) {
 
     if (!owned) {
       return NextResponse.json({ error: "Content output not found" }, { status: 404 })
+    }
+
+    // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
+    try {
+      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, String(tweet_text ?? ''))
+      if (clearance.regulated) await beginPublishing(serviceClient, String(content_output_id), user.id)
+    } catch (e) {
+      const mapped = publishBlockedToHttp(e)
+      if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
+      throw e
     }
 
     const video_url = owned.video_url ?? null

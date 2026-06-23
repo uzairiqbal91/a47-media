@@ -18,6 +18,7 @@ export const maxDuration = 300
 import { NextRequest, NextResponse } from 'next/server'
 import { timingSafeEqual } from 'crypto'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { onContentEdited } from '@/lib/compliance/gate'
 import { callOpenRouter } from '@/lib/ai/openrouter'
 import { generateSingleImage } from '@/lib/ai/seedream'
 import { mapDbToTemplate } from '@/lib/figma/types'
@@ -494,6 +495,16 @@ export async function POST(
         console.error('[render-figma-slides] DB update error:', updateError.message)
         return NextResponse.json({ error: 'Failed to save' }, { status: 500 })
       }
+    }
+
+    // Compliance (R5): a re-render after approval voids the approval + re-queues. This route is a
+    // render-pipeline endpoint (internal-secret OR user; `user` is auth-branch-scoped and the run
+    // owner has a '__none__' fallback that isn't a uuid), so the edit attributes to 'system' (null).
+    // The void is status-driven, so it still fires correctly. Best-effort; never break the render.
+    try {
+      await onContentEdited(serviceClient, contentOutput.id, null)
+    } catch (e) {
+      console.error('[render-figma-slides] compliance onContentEdited failed:', (e as Error).message)
     }
 
     return NextResponse.json({

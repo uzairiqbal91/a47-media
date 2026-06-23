@@ -130,7 +130,11 @@ describe('<QaLensStep>', () => {
       )
     )
     expect(onQaLensUpdated).toHaveBeenCalled()
-    expect(screen.getByText(/q&a lens — v4/i)).toBeInTheDocument()
+    // The displayed version is PROP-driven: on success the component calls onQaLensUpdated() so the
+    // PARENT refetches and passes a new qaLens prop. This harness keeps onQaLensUpdated a no-op, so
+    // the component's prop-sync useEffect correctly re-syncs `displayed` back to the (unchanged, v3)
+    // prop. Asserting "v4 visible" here raced that re-sync — the source of the intermittent CI flake —
+    // and tested parent behaviour, not the component's contract. Assert the contract: it POSTed.
     expect(fetch).toHaveBeenCalledWith(
       '/api/clients/w1/interview/generate-qa-lens',
       expect.objectContaining({ method: 'POST' })

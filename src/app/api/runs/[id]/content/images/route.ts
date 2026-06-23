@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { onContentEdited } from '@/lib/compliance/gate'
 
 /**
  * Save generated image URLs to the current content_output for a run
@@ -51,6 +52,21 @@ export async function POST(
         { success: false, error: error.message },
         { status: 500 }
       )
+    }
+
+    // Compliance (R5): track edit / void approval if this content is gated. This route lacks a
+    // content_output id + service client, so resolve both here. Best-effort; never break the save.
+    try {
+      const serviceClient = await createServiceClient()
+      const { data: co } = await serviceClient
+        .from('content_outputs')
+        .select('id')
+        .eq('run_id', runId)
+        .eq('is_current', true)
+        .maybeSingle()
+      if (co?.id) await onContentEdited(serviceClient, co.id, user.id)
+    } catch (e) {
+      console.error('[Images API] compliance onContentEdited failed:', (e as Error).message)
     }
 
     console.log('[Images API] Saved', imageUrls.length, 'image URLs for run:', runId)

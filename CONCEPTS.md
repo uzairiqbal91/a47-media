@@ -1,0 +1,44 @@
+# Concepts
+
+Shared domain vocabulary for this project — entities, named processes, and status concepts with project-specific meaning. Seeded with core domain vocabulary, then accretes as ce-compound and ce-compound-refresh process learnings; direct edits are fine. Glossary only, not a spec or catch-all.
+
+## Compliance gate
+
+### Compliance gate
+The fail-closed control a regulated content piece must pass before it can publish: mandatory disclaimer injection, an advisory rule-check, and a forced independent human approval, with the approved version pinned and re-checked at publish time.
+
+### Compliance piece
+A unit of regulated content tracked through the gate, carrying its own status and version and bound to a workspace and an underlying content output. A piece exists only for regulated workspaces; non-regulated content never enters the gate.
+
+### Regulated workspace
+A client workspace whose compliance jurisdiction is configured. Regulated-ness derives from the workspace jurisdiction (and from a piece already existing), never from request input; clearing the jurisdiction after a piece exists does not un-regulate that piece.
+
+### Approved artifact
+The exact editorial content a human approver signed off, pinned by a content fingerprint at approval and re-validated at publish so divergent bytes are refused.
+
+The fingerprint covers the editorial copy and the rendered media. Fields supplied at publish time — most notably the social caption — fall outside it and must be gated separately at the publish chokepoint, or they ship unreviewed.
+
+### Publish chokepoint
+The single server-side check every publish path must call first. It refuses to publish a regulated piece without a live independent approval, an unchanged approved artifact, a fresh ruleset, and a caption clear of prohibited phrases; for non-regulated content it is a strict no-op.
+
+### Advisory check
+The automated prohibited-phrase scan over content. It flags (warn or fail) but never auto-approves or auto-blocks the binding decision — the binding control is the human approval. The one place a fail result hard-blocks is the caption pre-screen at the publish chokepoint.
+
+### Ruleset
+The effective set of compliance rules keyed by jurisdiction, format, and category — an A47 baseline that per-workspace overrides may tighten but never relax. A ruleset is pinned by snapshot to each approval and re-resolved at publish to detect drift; both disclaimers and prohibited phrases are ruleset entries.
+
+### Disclaimer
+Mandatory regulatory text keyed by jurisdiction and format, injected into the artifact and re-validated for content-equality at publish.
+
+### Separation of duties
+The rule that the binding approver must differ from the content's creator and last editor, enforced inside the database transition and never satisfied by staff status alone.
+
+### Audit chain
+The hash-chained, tamper-evident, append-only log of every gate transition — capturing prompts, edits, approver, decision, output hash, and ruleset version — written atomically with the transition. A chain-verification failure fails publishing closed.
+
+## Relationships
+
+- A **Compliance piece** belongs to one **Regulated workspace** and has at most one live **Approved artifact**.
+- The **Ruleset** supplies both the **Disclaimer** set and the prohibited phrases the **Advisory check** scans for.
+- The **Publish chokepoint** enforces the **Approved artifact**, the current **Ruleset**, **Separation of duties** (transitively, via the approval it requires), and a clean caption.
+- The **Audit chain** is per workspace and records every transition of every **Compliance piece** in that workspace.

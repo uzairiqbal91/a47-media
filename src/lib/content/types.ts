@@ -30,6 +30,8 @@ export interface ContentGenContext {
   brandContext: string
   /** Optional aspect ratio override (infographic only) */
   aspectRatio?: string
+  /** Content language (BCP-47-ish). Threaded like aspectRatio; v1.0 emits 'en'. */
+  language?: string
   /** Refunds the already-deducted credits on any failure path */
   refundCredits: (reason: string) => Promise<void>
 }

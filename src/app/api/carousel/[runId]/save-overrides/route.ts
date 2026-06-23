@@ -9,6 +9,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { onContentEdited } from '@/lib/compliance/gate'
 import type { CarouselCopy } from '@/types/database'
 
 export const maxDuration = 60
@@ -155,6 +156,13 @@ export async function PATCH(
     if (updateError) {
       console.error('[Save Overrides] DB update error:', updateError.message)
       return NextResponse.json({ error: 'Failed to save' }, { status: 500 })
+    }
+
+    // Compliance (R5): an edit after approval voids the approval + re-queues. Best-effort.
+    try {
+      await onContentEdited(serviceClient, contentOutput.id, user.id)
+    } catch (e) {
+      console.error('[Save Overrides] compliance onContentEdited failed:', (e as Error).message)
     }
 
     return NextResponse.json({ ok: true, generated_image_urls: updatedImageUrls })

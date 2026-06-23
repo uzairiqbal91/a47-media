@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { onContentEdited } from '@/lib/compliance/gate'
 import { callOpenRouterImageGen, buildHeroImagePrompt } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 
@@ -97,6 +98,14 @@ export async function POST(
 
     // Return immediately, generate in background
     const contentOutputId = currentOutput.id
+
+    // Compliance (R5): regenerating the hero image voids an existing approval (hero_image is in the
+    // approved-artifact hash). The new image lands async, but the intent to change is now. Best-effort.
+    try {
+      await onContentEdited(serviceClient, contentOutputId, user.id)
+    } catch (e) {
+      console.error('[Hero Image Regen] compliance onContentEdited failed:', (e as Error).message)
+    }
 
     regenerateHeroImageBackground(contentOutputId, runId, heroPrompt)
       .catch(err => console.error('[Hero Image Regen] Background generation failed:', err))

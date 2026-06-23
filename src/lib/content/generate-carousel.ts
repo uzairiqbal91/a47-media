@@ -12,7 +12,14 @@ import type { ContentGenContext } from './types'
  * (2) standard path where the AI selects A47 templates then writes copy.
  */
 export async function generateCarousel(ctx: ContentGenContext): Promise<NextResponse> {
-  const { runId, supabase, serviceClient, user, news, format, storyboard, storyboardArtifact, lensMarkdown, brandContext, refundCredits } = ctx
+  const { runId, supabase, serviceClient, user, news, format, storyboard, storyboardArtifact, lensMarkdown, brandContext, language = 'en', refundCredits } = ctx
+
+  // Language directive (U5 / KTD8). No-op for the default 'en'; instructs non-English copy for
+  // later locales. Scoped to the spoken/visible copy — image prompts stay English by design.
+  const languageDirective =
+    language && language !== 'en'
+      ? `\nIMPORTANT: Write all slide copy in ${language} (BCP-47). Keep numbers and percentages in Latin digits.\n`
+      : ''
 
   // Check if this run has Figma template assignments (user-selected templates)
   const { data: runMeta } = await supabase.from('runs').select('metadata').eq('id', runId).single()
@@ -138,7 +145,7 @@ ${JSON.stringify(figmaTemplateLimits, null, 2)}
 
 ## CREATOR LENS
 ${lensMarkdown}
-${brandContext ? `\n${brandContext}\n` : ''}
+${brandContext ? `\n${brandContext}\n` : ''}${languageDirective}
 ## INSTRUCTIONS
 1. For each slide, write copy for ALL text fields defined in the template
 2. Use the field names EXACTLY as shown (e.g., "headline", "subtitle", "body")
@@ -331,7 +338,7 @@ ${JSON.stringify(storyboard, null, 2)}
 
 ## CREATOR LENS
 ${lensMarkdown}
-${brandContext ? `\n${brandContext}\n` : ''}
+${brandContext ? `\n${brandContext}\n` : ''}${languageDirective}
 ## INSTRUCTIONS
 1. Analyze the article content, tone, and category
 2. Identify content signals (quotes, timeline, explainer content, etc.)
@@ -392,7 +399,7 @@ ${JSON.stringify(templateLimitsLookup, null, 2)}
 
 ## CREATOR LENS
 ${lensMarkdown}
-${brandContext ? `\n${brandContext}\n` : ''}
+${brandContext ? `\n${brandContext}\n` : ''}${languageDirective}
 ## INSTRUCTIONS
 1. Read the article carefully
 2. Follow the storyboard's narrative strategy and slide direction

@@ -1,0 +1,187 @@
+/**
+ * Single publish chokepoint (U6 / R1, R3, R9, KTD7) — the one helper EVERY publish route calls
+ * FIRST. It is the structural defense against the single-owner→multi-party gate bypass: a
+ * regulated piece may not publish via ANY route without a valid independent approval, an
+ * unchanged artifact, and a fresh ruleset.
+ *
+ * Regulated-ness DERIVES from the workspace jurisdiction (resolved server-side from the
+ * content_output's run), never from the request. For non-regulated content this is a strict
+ * no-op so the existing publish flow is unchanged.
+ */
+
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { assertChainHealthyForPublish } from './audit-store';
+import { runAdvisoryCheck } from './check';
+import {
+  type CompliancePiece,
+  computeArtifactHash,
+  loadPiece,
+  loadPieceArtifact,
+} from './gate';
+import { appendAuditAndTransition } from './audit-store';
+import type { ResolvedRuleset } from './ruleset';
+import { hashResolvedRules, loadResolvedRuleset } from './ruleset-store';
+
+type DbClient = SupabaseClient<any, any, any>;
+
+// 'published' is publishable too: an additional approved channel may publish after a prior channel
+// already rolled the piece up to 'published' (sequential multi-channel). Re-entry is hash-guarded.
+const PUBLISHABLE_STATES = new Set(['approved', 'publishing', 'partially_published', 'publish_failed', 'published']);
+
+export class PublishBlockedError extends Error {
+  code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'PublishBlockedError';
+    this.code = code;
+  }
+}
+
+export interface PublishClearance {
+  regulated: boolean;
+  piece?: CompliancePiece;
+  workspaceId?: string;
+  jurisdiction?: string;
+}
+
+async function resolveWorkspace(client: DbClient, contentOutputId: string): Promise<{ workspaceId: string | null; jurisdiction: string | null }> {
+  const { data: output } = await client.from('content_outputs').select('run_id').eq('id', contentOutputId).maybeSingle();
+  if (!output?.run_id) return { workspaceId: null, jurisdiction: null };
+  const { data: run } = await client.from('runs').select('client_workspace_id').eq('id', output.run_id).maybeSingle();
+  const workspaceId = (run?.client_workspace_id as string) ?? null;
+  if (!workspaceId) return { workspaceId: null, jurisdiction: null };
+  const { data: cfg } = await client
+    .from('compliance_workspace_config')
+    .select('jurisdiction')
+    .eq('client_workspace_id', workspaceId)
+    .maybeSingle();
+  return { workspaceId, jurisdiction: (cfg?.jurisdiction as string) ?? null };
+}
+
+/**
+ * Gate a publish of `contentOutputId`. Returns {regulated:false} (proceed normally) for
+ * non-regulated content; for regulated content it throws PublishBlockedError unless the piece is
+ * approved (or retryable), the artifact hash matches the approval, and the ruleset is fresh. A
+ * stale ruleset re-queues the piece for re-approval (and still refuses this publish).
+ */
+export async function assertPublishAllowed(
+  client: DbClient,
+  contentOutputId: string,
+  actorId: string,
+  captionText?: string | null,
+): Promise<PublishClearance> {
+  const { workspaceId, jurisdiction } = await resolveWorkspace(client, contentOutputId);
+
+  // Look up the piece FIRST. Regulated-ness = (a compliance piece exists) OR (the workspace has a
+  // jurisdiction). Clearing the workspace jurisdiction AFTER a piece exists must NOT fail the gate
+  // open — once content was regulated, its piece keeps enforcing regardless of later config drift.
+  const { data: pieceRow } = await client
+    .from('compliance_pieces')
+    .select('id, client_workspace_id, content_output_id, created_by, last_editor_id, status, language, version, current_approval_id')
+    .eq('content_output_id', contentOutputId)
+    .maybeSingle();
+
+  if (!pieceRow && !jurisdiction) return { regulated: false }; // truly non-regulated — strict no-op
+
+  const piece = pieceRow as CompliancePiece | null;
+  const effWorkspaceId = piece?.client_workspace_id ?? workspaceId;
+  if (!effWorkspaceId) {
+    throw new PublishBlockedError('no_compliance_piece', 'regulated content has no resolvable workspace binding');
+  }
+
+  // Fail-closed: a broken audit chain blocks publishes for the workspace (P0). Throws.
+  await assertChainHealthyForPublish(client, effWorkspaceId);
+
+  if (!piece) {
+    // jurisdiction configured but no piece → fail-closed (laundering / intake gap).
+    throw new PublishBlockedError('no_compliance_piece', 'regulated content has no compliance piece — cannot publish');
+  }
+
+  if (!PUBLISHABLE_STATES.has(piece.status)) {
+    throw new PublishBlockedError('not_approved', `piece is ${piece.status}; an independent approval is required before publishing`);
+  }
+  if (!piece.current_approval_id) {
+    throw new PublishBlockedError('no_approval', 'no live approval record');
+  }
+
+  const { data: approval } = await client
+    .from('compliance_approvals')
+    .select('approved_artifact_hash, ruleset_snapshot_id, superseded_at')
+    .eq('id', piece.current_approval_id)
+    .maybeSingle();
+  if (!approval || approval.superseded_at) {
+    throw new PublishBlockedError('no_approval', 'the approval has been superseded (edited after approval)');
+  }
+
+  const art = await loadPieceArtifact(client, contentOutputId);
+
+  // R3 / AE7: a re-render or edit since approval (different bytes) must refuse, not ship.
+  const currentHash = computeArtifactHash(art.hashInput);
+  if (currentHash !== approval.approved_artifact_hash) {
+    throw new PublishBlockedError('hash_mismatch', 'artifact changed since approval — refuse to ship divergent bytes');
+  }
+
+  // Resolve the in-force ruleset once (config not cleared) for the caption pre-screen + stale check.
+  let resolved: ResolvedRuleset | null = null;
+  if (jurisdiction) resolved = await loadResolvedRuleset(client, effWorkspaceId, jurisdiction);
+
+  // R2/R3: pre-screen the to-be-published social caption/commentary. The caption is supplied at
+  // publish time (request body) and is NOT part of the approved-artifact hash — for a carousel the
+  // disclaimer rides in the rendered slides, not the caption — so without this a regulated piece
+  // could ship a non-compliant caption ("guaranteed returns") alongside approved-clean slides.
+  // Block on a 'fail'-severity prohibited phrase. ('warn' still ships — the advisory-only model.)
+  if (captionText && captionText.trim() && jurisdiction && resolved) {
+    const report = runAdvisoryCheck(captionText, resolved, { jurisdiction, format: art.format, category: null });
+    if (report.status === 'fail') {
+      const phrases = Array.from(new Set(report.flags.filter((f) => f.severity === 'fail').map((f) => f.match)));
+      throw new PublishBlockedError(
+        'caption_prohibited',
+        `the social caption contains a prohibited phrase (${phrases.join(', ')}) — cannot publish a regulated piece with non-compliant caption text`,
+      );
+    }
+  }
+
+  // R3 / KTD4: ANY ruleset change since approval re-queues for re-approval (don't ship stale).
+  // We compare the pinned snapshot's content hash against the currently-resolved ruleset — this
+  // catches a newly-added prohibited-phrase rule or a tightened rule, not just a disclaimer-text
+  // drift (a disclaimer-only check would let a fresh prohibited-phrase rule ship unenforced).
+  // Only runs when the workspace still has a resolvable jurisdiction (config not cleared).
+  if (piece.status === 'approved' && jurisdiction && resolved) {
+    const currentRulesetHash = hashResolvedRules(resolved);
+    const { data: snap } = await client
+      .from('compliance_ruleset_snapshots')
+      .select('content_hash')
+      .eq('id', approval.ruleset_snapshot_id)
+      .maybeSingle();
+    const pinnedRulesetHash = (snap?.content_hash as string) ?? null;
+    if (pinnedRulesetHash && pinnedRulesetHash !== currentRulesetHash) {
+      await appendAuditAndTransition(client, {
+        clientWorkspaceId: effWorkspaceId,
+        compliancePieceId: piece.id,
+        expectedVersion: piece.version,
+        newStatus: 'in_approval_queue',
+        action: 'requeue_stale_ruleset',
+        actorId,
+        detail: { reason: 'ruleset changed since approval' },
+      });
+      throw new PublishBlockedError('ruleset_stale', 'ruleset changed since approval — re-queued for re-approval');
+    }
+  }
+
+  return { regulated: true, piece, workspaceId: effWorkspaceId, jurisdiction: jurisdiction ?? undefined };
+}
+
+/** Map a publish-guard error to an HTTP response shape (framework-agnostic). */
+export function publishBlockedToHttp(e: unknown): { status: number; body: { error: string; code?: string } } | null {
+  if (e instanceof PublishBlockedError) {
+    const conflictCodes = new Set(['hash_mismatch', 'ruleset_stale', 'not_approved', 'caption_prohibited']);
+    const status = conflictCodes.has(e.code) ? 409 : 403;
+    return { status, body: { error: e.message, code: e.code } };
+  }
+  if (e instanceof Error && /chain verification failed/i.test(e.message)) {
+    return { status: 409, body: { error: e.message, code: 'audit_chain_broken' } };
+  }
+  return null;
+}
+
+export { loadPiece };

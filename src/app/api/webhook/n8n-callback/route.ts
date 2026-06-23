@@ -16,6 +16,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
+import { onContentEdited } from '@/lib/compliance/gate'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -82,7 +83,7 @@ export async function POST(request: NextRequest) {
     //    not always send sourceImageUrls even for Figma mode runs.
     const { data: contentOutput, error: fetchErr } = await supabase
       .from('content_outputs')
-      .select('carousel_copy')
+      .select('id, carousel_copy')
       .eq('run_id', runId)
       .eq('is_current', true)
       .single()
@@ -111,6 +112,14 @@ export async function POST(request: NextRequest) {
         { success: false, error: 'Failed to update content_outputs' },
         { status: 500 }
       )
+    }
+
+    // Compliance (R5): n8n re-delivering images to a bound piece voids an approval (generated_image_urls
+    // is in the hash). Webhook → system actor (null). Best-effort; never break the callback.
+    try {
+      if (contentOutput?.id) await onContentEdited(supabase, contentOutput.id, null)
+    } catch (e) {
+      console.error('[n8n Callback] compliance onContentEdited failed:', (e as Error).message)
     }
 
     console.log('[n8n Callback] Successfully persisted image URLs for run:', runId)

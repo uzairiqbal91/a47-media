@@ -10,6 +10,7 @@ import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import type { ContentGenContext } from '@/lib/content/types'
 import { generateInfographic } from '@/lib/content/generate-infographic'
 import { generateCarousel } from '@/lib/content/generate-carousel'
+import { intakeAfterGeneration } from '@/lib/compliance/gate-intake'
 import { generateVideo } from '@/lib/content/generate-video'
 import { generateTextOrAudio } from '@/lib/content/generate-text-audio'
 
@@ -32,6 +33,8 @@ export async function POST(
     const { id: runId } = await params
     const body = await request.json().catch(() => ({}))
     const aspectRatio: string | undefined = body.aspect_ratio
+    // Content language axis (U5/KTD8). Threaded like aspectRatio; v1.0 emits 'en'.
+    const language: string = typeof body.language === 'string' && body.language.trim() ? body.language.trim() : 'en'
     const supabase = await createClient()
 
     // Fetch run with all related data including news article
@@ -230,6 +233,7 @@ export async function POST(
           lensMarkdown,
           brandContext,
           aspectRatio,
+          language,
           refundCredits,
         }
 
@@ -238,13 +242,17 @@ export async function POST(
         const isCarouselFormat = CAROUSEL_FORMATS.includes(format.spec_name)
 
         if (isInfographicFormat) {
-          return await generateInfographic(ctx)
+          // Regulated workspaces: route the generated piece into the compliance gate (no-op otherwise).
+          return await intakeAfterGeneration(ctx, await generateInfographic(ctx))
         } else if (isCarouselFormat) {
-          return await generateCarousel(ctx)
+          return await intakeAfterGeneration(ctx, await generateCarousel(ctx))
         } else if (formatCategory === 'video') {
-          return await generateVideo(ctx)
+          // Regulated workspaces gate ALL formats (not just carousel/infographic). The video
+          // content_output row exists (is_current) when generateVideo returns, so intake binds
+          // a draft piece now; the video_url fills in async and is pinned at approval time.
+          return await intakeAfterGeneration(ctx, await generateVideo(ctx))
         } else {
-          return await generateTextOrAudio(ctx)
+          return await intakeAfterGeneration(ctx, await generateTextOrAudio(ctx))
         }
       }
     )

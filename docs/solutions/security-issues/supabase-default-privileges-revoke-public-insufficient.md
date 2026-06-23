@@ -1,0 +1,121 @@
+---
+title: "REVOKE ... FROM PUBLIC is insufficient on Supabase: ALTER DEFAULT PRIVILEGES auto-grants EXECUTE to anon + authenticated"
+date: 2026-06-19
+category: security-issues
+module: database-migrations
+problem_type: security_issue
+component: database
+symptoms:
+  - "A SECURITY DEFINER function stays EXECUTE-able by `anon` and `authenticated` even after its migration runs `REVOKE EXECUTE ... FROM PUBLIC`"
+  - "The blanket REVOKE probe reports the function with reason `explicit EXECUTE grant to authenticated/PUBLIC`; its `proacl` shows `anon=X/owner, authenticated=X/owner`"
+  - "Pre-existing functions (`deduct_credit`, `refund_credit`, `promote_master_to_definitive`, `replace_current_editorial_guideline_version`) are still callable by `authenticated` despite their migrations revoking only from PUBLIC"
+root_cause: config_error
+resolution_type: config_change
+severity: critical
+related_components:
+  - authentication
+  - database
+tags:
+  - security-definer
+  - postgres-grants
+  - supabase
+  - default-privileges
+  - revoke
+---
+
+# REVOKE ... FROM PUBLIC is insufficient on Supabase
+
+## Problem
+
+On a Supabase project, `REVOKE EXECUTE ON FUNCTION fn() FROM PUBLIC` does **not** lock down a `SECURITY DEFINER` function. The function remains directly callable over PostgREST (`/rest/v1/rpc/fn`) by the `anon` and `authenticated` roles, because Supabase auto-grants those roles `EXECUTE` on every newly-created function via `ALTER DEFAULT PRIVILEGES` — and a `FROM PUBLIC` revoke does not touch those explicit role grants. For a `SECURITY DEFINER` routine that takes a caller-supplied identity (`p_user_id`, `p_publisher_id`) or performs a privilege-escalated write, that is a privilege-escalation primitive (the `sec-new-01` class).
+
+## Symptoms
+
+- A migration ran `REVOKE EXECUTE ... FROM PUBLIC; GRANT ... TO service_role;`, yet the function is still `authenticated`-executable.
+- `scripts/compliance/revoke-probe.sql` flags it with reason `explicit EXECUTE grant to authenticated/PUBLIC`, and a direct ACL read shows:
+  ```
+  proname                | execute_grantees
+  -----------------------+--------------------------------------------
+  enforce_regulated_..   | postgres,anon,authenticated,service_role   ← anon + authenticated still present
+  ```
+- `get_advisors(security)` raises `anon_security_definer_function_executable` / `authenticated_security_definer_function_executable` for the function.
+
+## What Didn't Work
+
+- **`REVOKE EXECUTE ... FROM PUBLIC` alone** (the form most Postgres docs and several of this repo's older migrations use). It only removes the `PUBLIC` pseudo-role grant. Supabase's `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role` had already attached *explicit* `anon`/`authenticated` grants at `CREATE FUNCTION` time, and those survive a PUBLIC-only revoke.
+- The earlier `sec-new-01` rule (2026-05-12) already said "REVOKE … FROM authenticated, PUBLIC" — but it **named** `authenticated` while real migrations only *wrote* `FROM PUBLIC`, and it omitted `anon` entirely. So even code that "followed the rule" by name was still exposed. (session history)
+- A first cut of the probe only checked `pg_roles` for a `public` rolname and missed two cases: `proacl IS NULL` (Postgres default = `PUBLIC` has EXECUTE) and an explicit `GRANT ... TO PUBLIC` (which `aclexplode` emits as grantee oid `0`, with no `pg_roles` row).
+
+## Solution
+
+Revoke from **all three** — `PUBLIC`, `anon`, and `authenticated` — and grant only to `service_role`:
+
+```sql
+REVOKE EXECUTE ON FUNCTION my_fn(uuid, jsonb) FROM PUBLIC, anon, authenticated;
+GRANT  EXECUTE ON FUNCTION my_fn(uuid, jsonb) TO service_role;
+```
+
+- Use the **full identity signature** `(arg_types)` so you lock the exact overload.
+- For `SECURITY DEFINER` **trigger** functions (return type `trigger`), the revoke is safe: Postgres does **not** check `EXECUTE` when a trigger fires, so the trigger still runs — the revoke only blocks direct `.rpc()` calls.
+- Read-only **RLS predicate helpers** (e.g. `is_staff`, `is_workspace_approver`) are the one exception that legitimately keeps `authenticated` EXECUTE — they take no caller identity and perform no writes, and are called *inside* RLS policy expressions.
+
+The corrective migration that established this on the live DB: `supabase/migrations/20260619_005_revoke_compliance_definer_grants.sql`.
+
+### Detection: the corrected blanket probe
+
+`scripts/compliance/revoke-probe.sql` is the CI/audit gate. It must treat `proacl IS NULL` as a failure and detect the PUBLIC pseudo-role (grantee `0`):
+
+```sql
+WITH secdef AS (
+  SELECT p.oid, p.proname, pg_get_function_identity_arguments(p.oid) AS args, p.proacl
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'public' AND p.prosecdef = true
+)
+SELECT proname AS function_name, args,
+  CASE WHEN proacl IS NULL THEN 'DEFAULT acl => PUBLIC has EXECUTE (missing REVOKE)'
+       ELSE 'explicit EXECUTE grant to authenticated/PUBLIC' END AS reason
+FROM secdef
+WHERE proname NOT IN ('is_staff', 'is_workspace_approver')   -- read-only RLS predicate helpers
+  AND (
+    proacl IS NULL                                            -- Postgres default => PUBLIC executable
+    OR EXISTS (
+      SELECT 1 FROM aclexplode(proacl) acl
+      LEFT JOIN pg_roles r ON r.oid = acl.grantee             -- LEFT JOIN: grantee 0 (PUBLIC) has no pg_roles row
+      WHERE acl.privilege_type = 'EXECUTE'
+        AND (acl.grantee = 0 OR r.rolname IN ('anon', 'authenticated', 'public'))  -- include anon: unauthenticated EXECUTE of a SECURITY DEFINER fn is also wrong
+    )
+  )
+ORDER BY function_name;
+```
+
+An empty result is a pass. Run it after migrations in CI (the fresh-replay workflow) and ad-hoc against prod.
+
+## Why This Works
+
+`REVOKE ... FROM PUBLIC` removes exactly one grantee: the `PUBLIC` pseudo-role. Supabase's default privileges add **separate, explicit** grants to the named roles `anon` and `authenticated` whenever a function is created, so those grants are a different channel that a PUBLIC revoke never reaches. Revoking from all three closes both channels; granting only to `service_role` leaves the function callable solely by the app's privileged service client (which is how legitimate paths already call it). The probe's `proacl IS NULL` check covers the orthogonal case where a function was never revoked at all — Postgres's built-in default there is `EXECUTE` to `PUBLIC`, and `aclexplode(NULL)` returns no rows, so a naïve probe would silently pass it.
+
+## Prevention
+
+- **Standard migration footer** for every `SECURITY DEFINER` function: `REVOKE EXECUTE ON FUNCTION name(args) FROM PUBLIC, anon, authenticated; GRANT EXECUTE ... TO service_role;` — never `FROM PUBLIC` alone.
+- **Code review check:** the REVOKE must list `PUBLIC, anon, authenticated` (all three), the GRANT only `service_role`. A function taking `p_user_id`/`p_publisher_id` is a red flag — caller identity must be re-asserted in the function body (or the function kept service-role-only and the app passing the server-resolved `auth.getUser()` uid), never trusted from the parameter alone.
+- **Keep the probe in CI** (`scripts/compliance/revoke-probe.sql`) so a forgotten/incomplete revoke is caught on every migration PR; it handles all three vectors (`proacl IS NULL`, PUBLIC pseudo-role, explicit anon/authenticated).
+- **Trigger functions:** add a comment that the REVOKE is safe (triggers don't check EXECUTE) so a future editor doesn't "fix" it back.
+- **`get_advisors(security)`** independently flags `*_security_definer_function_executable` — cross-check after DDL.
+
+### Pre-existing offenders surfaced (flagged for a separate sweep — NOT yet fixed)
+
+These followed the incomplete `FROM PUBLIC`-only pattern and remain `authenticated`-executable on prod:
+
+- `deduct_credit`, `refund_credit` — take `p_publisher_id` → credit-forgery risk if called directly.
+- `promote_master_to_definitive` — takes `p_user_id` → audit-attribution-forgery risk.
+- `replace_current_editorial_guideline_version` — privilege-escalated write.
+
+All are invoked by the app via the service-role client, so legitimate paths are unaffected; the open `authenticated` grant should be revoked after confirming no authenticated caller depends on it.
+
+## Related Issues
+
+- [`security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md`](./security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md) — the specific `sec-new-01` exploit that motivated the general rule. Its Rule 1 revokes `FROM PUBLIC, authenticated` but **omits `anon`** and, more importantly, real migrations only wrote `FROM PUBLIC` — this doc is the corrected, general mechanism.
+- [`../architecture-issues/credit-based-billing-ai-video-generation.md`](../architecture-issues/credit-based-billing-ai-video-generation.md) — documents `REVOKE EXECUTE FROM PUBLIC` + `GRANT TO service_role` as the *correct* pattern; that is now **insufficient** (`anon`/`authenticated` retain their default-privilege grant). The `deduct_credit`/`refund_credit` functions are the likely prod offenders above — verify with the probe.
+- [`../architecture-decisions/atomic-credit-system-with-postgres-functions.md`](../architecture-decisions/atomic-credit-system-with-postgres-functions.md) — the foundational credit-function convention; same correction applies.
+- [`../integration-issues/supabase-advisory-lock-leak-postgrest-pgbouncer-row-lease-2026-05-12.md`](../integration-issues/supabase-advisory-lock-leak-postgrest-pgbouncer-row-lease-2026-05-12.md) — already revokes `FROM PUBLIC, authenticated` but still omits `anon` (lower priority — service-role-only lease fns).
+- First clean use of the corrected pattern: `supabase/migrations/20260619_001_create_compliance_workspace_foundation.sql`; corrective sweep: `supabase/migrations/20260619_005_revoke_compliance_definer_grants.sql`.
