@@ -36,6 +36,11 @@ The rule that the binding approver must differ from the content's creator and la
 ### Audit chain
 The hash-chained, tamper-evident, append-only log of every gate transition — capturing prompts, edits, approver, decision, output hash, and ruleset version — written atomically with the transition. A chain-verification failure fails publishing closed.
 
+### Checkpoint
+The last audit-chain position an independent witness re-verified clean and pinned, so the publish chokepoint can re-verify only the entries after it instead of re-walking the whole chain from genesis each time.
+
+A checkpoint advances only after a clean verify, and is invalidated the moment any verification detects a break — which forces the publish path back to a full from-genesis verify that re-detects and blocks. So a tamper at or below the checkpoint is never trusted just because it sits inside the already-verified region; and with no checkpoint at all, the publish path verifies the entire chain (fail-closed: more work, never less).
+
 ## Credits
 
 ### Credit
@@ -53,3 +58,4 @@ The reversal of a deduction when a generation fails or is cancelled. It is **ide
 - The **Ruleset** supplies both the **Disclaimer** set and the prohibited phrases the **Advisory check** scans for.
 - The **Publish chokepoint** enforces the **Approved artifact**, the current **Ruleset**, **Separation of duties** (transitively, via the approval it requires), and a clean caption.
 - The **Audit chain** is per workspace and records every transition of every **Compliance piece** in that workspace.
+- The **Checkpoint** is the per-workspace trusted resume point into that workspace's **Audit chain**; the **Publish chokepoint** verifies only the chain past it, and a detected break revokes it.
