@@ -1,6 +1,7 @@
 ---
-title: PR #216 credit billing rewrite rejected — supabase-js try/catch trap + refund idempotency hole
+title: "PR #216 credit billing rewrite rejected — supabase-js try/catch trap + refund idempotency hole"
 date: 2026-04-30
+last_updated: 2026-06-24
 pr: 216
 category: code-review
 tags:
@@ -12,9 +13,13 @@ tags:
   - architecture-anti-pattern
   - review-rejection
   - ai-videos
+  - ai-avatars
+  - recurrence
 problem_type: code-review
 components:
   - src/app/api/ai-videos/route.ts
+  - src/app/api/ai-avatars/route.ts
+  - src/app/api/ai-avatars/generate-portrait/route.ts
   - src/lib/ai/drain-pending-jobs.ts
   - src/lib/credits/refund-video-credits.ts
   - supabase/migrations/20260312_ai_video_credits.sql
@@ -58,6 +63,17 @@ Working callers in the codebase use the destructure pattern:
 - `src/app/api/runs/[id]/content/route.ts:241`
 
 Audit any code that wraps a Supabase `.rpc()` in `try/catch` — it's almost certainly a bug.
+
+## Recurrence — 2026-06-23 (PR #263 → #272, AI Avatar Studio)
+
+**The antipattern came back ~2 months after this doc, in net-new code — and the live `ai-videos` deduct still had it.** During the code review of the AI Avatar Studio PR, three independent reviewers (correctness, security, adversarial) plus library-level verification (`node_modules/@supabase/postgrest-js` resolves `RAISE EXCEPTION` as `{ error }`, never throws without `.throwOnError()`) confirmed the same P0 free-render trap in **two new routes**:
+
+- `src/app/api/ai-avatars/route.ts` — `try { await serviceClient.rpc('deduct_credits', …) } catch`. With `AVATAR_MIN_CREDIT_FLOOR=2` and cost `ceil(sec)×2`, a user with balance ≥ 2 but < the render cost passed the advisory pre-flight, the atomic deduct raised `Insufficient credits`, the catch never fired, `credits_charged` was stamped, and the HeyGen render proceeded **free** (provider charged, user not billed). Deterministic, not just a race.
+- `src/app/api/ai-avatars/generate-portrait/route.ts` — same shape on the GPT Image 2 portrait deduct.
+
+**Most important finding: `src/app/api/ai-videos/route.ts:399` — this doc's own subject file — still had the live `try/catch` deduct in production.** PR #216 (the rejected rewrite) was closed, but the pre-existing `ai-videos` deduct was never converted to the destructure pattern, so the latent free-render path shipped the whole time. Fixed in #272 as a separate commit (`3436b8d5`); the avatar routes fixed in `aeead921`.
+
+**Compounding lesson (reinforced):** prose documentation alone did NOT prevent recurrence. The grep heuristic already in the Prevention section below should be wired into CI / the review checklist as an enforced gate, not left as a manual suggestion — a net-new feature re-introduced the exact bug this doc warned about, and the originally-flagged file was never actually remediated.
 
 ## The second P1 — refund idempotency must gate on "was deducted", not "was refunded"
 
@@ -158,3 +174,4 @@ If a future redesign genuinely needs charge-after-submission semantics, the mini
 - **Prior credit-refund hardening**: [byteplus-webhook-p1-fixes-credit-refund-idempotency-size-guard.md](./byteplus-webhook-p1-fixes-credit-refund-idempotency-size-guard.md) — context for the existing `credits_refunded` idempotency design.
 - **PR #216 review comment**: https://github.com/andreteow/a47-newsroom-platform-andre/pull/216#issuecomment-4347858281 — full P1/P2/P3 breakdown.
 - **PR #217 (carve-out)**: https://github.com/andreteow/a47-newsroom-platform-andre/pull/217 — the one safe one-line change from #216.
+- **Recurrence + remediation (2026-06-23)**: PR #272 (AI Avatar Studio, supersedes #263) — fixed the same trap in the two avatar routes and finally remediated the live `ai-videos/route.ts` deduct. Commits `aeead921` (avatars) and `3436b8d5` (ai-videos).

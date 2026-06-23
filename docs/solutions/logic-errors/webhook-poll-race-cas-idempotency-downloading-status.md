@@ -2,9 +2,10 @@
 title: "Webhook/Poll Race Condition — CAS Idempotency with downloading Status"
 category: logic-errors
 date: 2026-03-13
-tags: [ai-videos, webhook, polling, race-condition, idempotency, cas, credits, byteplus]
-modules: [ai-video-generations, webhook/byteplus-video, ai-videos/[id]]
-related_prs: [111, 109]
+last_updated: 2026-06-24
+tags: [ai-videos, ai-avatars, webhook, polling, race-condition, idempotency, cas, credits, byteplus]
+modules: [ai-video-generations, webhook/byteplus-video, ai-videos/[id], ai-avatars/[id]]
+related_prs: [111, 109, 272]
 related_docs:
   - docs/solutions/security-issues/byteplus-webhook-p1-fixes-credit-refund-idempotency-size-guard.md
 ---
@@ -61,3 +62,22 @@ pending → processing → downloading → completed
                 ↓            ↓
               failed       failed (or reset to processing on transient error)
 ```
+
+## Recurrence — 2026-06-24 (PR #272, AI Avatar Studio)
+
+The same class reappeared in `ai_avatar_generations` — this time on the **terminal/refund** transitions, not the completion download. Two paths updated status with **no CAS guard** and then unconditionally refunded:
+
+- **DELETE cancel** set `status = 'cancelled'` filtered only by `id` (no `.eq('status', observedStatus)`). A poll/cron completing the render between the SELECT and the UPDATE could be clobbered to `cancelled`, and the user **refunded for a render they actually received** (credit minting). The refund RPC's `credits_refunded` guard prevents a *double* refund of one row, but does nothing against cancel-wins-over-completion.
+- **Render-timeout** (both the poll route and the cron) flipped `processing → failed` and refunded even when the CAS update matched no row.
+
+Fix is the identical shape this doc already prescribes — claim, then act only on a win:
+
+```ts
+const { data: claimed } = await sc.from('ai_avatar_generations')
+  .update({ status: 'cancelled' })
+  .eq('id', row.id).eq('status', row.status)   // CAS on the observed status
+  .select('id').maybeSingle()
+if (claimed) { await refundAvatarCredits(...) } else { /* re-read + return current state */ }
+```
+
+**Reinforced lesson:** the "DELETE handler gap" prevention bullet below generalizes — *every* terminal transition that triggers a side effect (refund, file delete, cancel) needs a CAS claim, not just the completion download. A side effect gated on a non-CAS status read will fire on the losing side of a race.

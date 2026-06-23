@@ -1,0 +1,37 @@
+# Static source guards — cheap, dependency-light checks that block known
+# antipattern classes from re-entering the codebase.
+#
+# Currently enforces: no Supabase `.rpc()` wrapped in try/catch (the catch is
+# dead code — .rpc() resolves { error }, it does not throw — so an
+# insufficient-credits/RPC failure is silently swallowed and the code proceeds,
+# e.g. a free paid render). Documented + recurred twice:
+#   docs/solutions/code-review/pr216-credit-billing-anti-pattern-rejected.md
+#
+# The guard is baseline-gated: 17 pre-existing sites are grandfathered in
+# scripts/lint/rpc-trycatch-baseline.json (pending separate triage); only NEW
+# occurrences fail the build. Intentional exceptions use an inline
+# `rpc-trycatch-ok` comment, not a baseline edit.
+name: static-guards
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "scripts/lint/**"
+      - ".github/workflows/static-guards.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "scripts/lint/**"
+
+jobs:
+  rpc-trycatch-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: No Supabase .rpc() inside try/catch (new occurrences)
+        run: npm run lint:rpc-guard

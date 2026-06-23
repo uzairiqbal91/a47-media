@@ -36,6 +36,17 @@ The rule that the binding approver must differ from the content's creator and la
 ### Audit chain
 The hash-chained, tamper-evident, append-only log of every gate transition — capturing prompts, edits, approver, decision, output hash, and ruleset version — written atomically with the transition. A chain-verification failure fails publishing closed.
 
+## Credits
+
+### Credit
+The prepaid usage unit a publisher spends to produce AI output; each generation (video, image, avatar, etc.) costs a number of credits priced to preserve margin over the underlying provider cost.
+
+### Credit deduction
+The act of charging a publisher's balance for a generation. It is **atomic and upfront** — committed by a Postgres function before the paid external call is made, never a read-balance-then-update in application code — so a timeout or concurrent request can neither overspend nor yield free output. An insufficient balance fails the operation (the caller surfaces it as a payment-required refusal) rather than letting the work proceed.
+
+### Credit refund
+The reversal of a deduction when a generation fails or is cancelled. It is **idempotent** — guarded so a given generation is refunded at most once — and must gate on whether the charge actually committed, not merely on whether a refund has happened yet, so a never-charged row can never mint credits. The refund amount is the stored charged amount, never recomputed from a rate that may have drifted.
+
 ## Relationships
 
 - A **Compliance piece** belongs to one **Regulated workspace** and has at most one live **Approved artifact**.
