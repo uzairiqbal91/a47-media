@@ -1,22 +1,4 @@
 {
-  "note": "Pre-existing try/catch-around-.rpc() sites grandfathered when the guard was introduced. These still need triage (some are the dangerous deduct/refund antipattern, some are benign best-effort refunds). Do NOT add new entries by hand — fix the code or add an inline `rpc-trycatch-ok` comment instead. Regenerate only after an intentional, reviewed cleanup.",
-  "keys": [
-    "src/app/api/ai-images/route.ts#436b48c02fc9",
-    "src/app/api/ai-images/route.ts#593667df548f",
-    "src/app/api/ai-images/route.ts#b3097fcaf7c7",
-    "src/app/api/ai-videos/route.ts#6a306a8f0993",
-    "src/app/api/ai-videos/route.ts#709ff2834151",
-    "src/app/api/runs/[id]/content/refine/route.ts#0eec7b9eaf8b",
-    "src/app/api/runs/[id]/content/refine/route.ts#95020ea1a43c",
-    "src/app/api/runs/[id]/content/route.ts#1fb15a76080e",
-    "src/app/api/runs/[id]/content/route.ts#43a877598409",
-    "src/app/api/runs/[id]/content/route.ts#82ed7fcd2269",
-    "src/app/api/story-studio/shots/[id]/keyframe/route.ts#def3d460e23e",
-    "src/app/api/webhook/stripe/route.ts#c0b9d4a4e738",
-    "src/lib/credits/refund-avatar-credits.ts#d379b99a55d2",
-    "src/lib/credits/refund-video-credits.ts#0ae89c5d726d",
-    "src/lib/story-studio/generate-image.ts#79125300a8ac",
-    "src/lib/story-studio/generate-motion-board.ts#3ebb8f5ca839",
-    "src/lib/story-studio/submit-shot-render.ts#16671afdee96"
-  ]
+  "note": "Zero-tolerance: all pre-existing try/catch-around-.rpc() sites were triaged (fixed, or annotated with an inline `rpc-trycatch-ok` reason). The baseline is intentionally empty — any new occurrence must be fixed or annotated inline, never added here.",
+  "keys": []
 }

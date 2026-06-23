@@ -121,7 +121,7 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
     let generationRowId: string | null = null
     let creditCost = 0
     let charged = false
-    try {
+    try { // rpc-trycatch-ok: error boundary; the deduct_credits inside checks { error }
       // bucket bridge: keyframe per shot; shared refs deduped per episode
       const keyframeUrl = await bridgeImage(
         serviceClient, userId, shot.keyframe_storage_path!, `kf-${shot.id}.png`, shot.episode_id

@@ -38,7 +38,10 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  try {
+  // Hoisted so the catch can refund the exact amount charged (was a broken ad-hoc refund).
+  let refundAmount = 0
+  let refundPublisherId = ''
+  try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
     const { id: runId } = await params
     const body = await request.json()
     const { instruction, aspect_ratio: aspectRatio } = body
@@ -134,6 +137,9 @@ export async function POST(
         { status: 402 }
       )
     }
+    // Charge committed — record what to refund if anything below throws.
+    refundAmount = creditCost
+    refundPublisherId = run.publisher_id
 
     // Check if this is an infographic refinement
     if (currentContent.infographic_image) {
@@ -349,22 +355,23 @@ Apply this refinement to the content. Return the complete refined content in the
   } catch (error) {
     console.error('Content refinement error:', error)
 
-    // Refund the credit since refinement failed
-    try {
-      const { id: runId } = await params
-      const supabaseForRefund = await createClient()
-      const { data: { user: refundUser } } = await supabaseForRefund.auth.getUser()
-      if (refundUser) {
+    // Refund the credit since refinement failed. Was calling a non-existent RPC
+    // (`refund_credit` singular, with a `p_run_id` param that doesn't exist) and
+    // discarding the result, so refinement-failure refunds silently never happened.
+    // Use the real refund_credits(p_publisher_id, p_amount, …) and check { error }.
+    if (refundAmount > 0 && refundPublisherId) {
+      try { // rpc-trycatch-ok: best-effort refund in the failure path — { error } logged below; try guards a network throw
         const refundClient = await createServiceClient()
-        await refundClient.rpc('refund_credit', {
-          p_publisher_id: refundUser.id,
-          p_run_id: runId,
-          p_description: 'Refinement failed - refund'
+        const { error: refundRpcError } = await refundClient.rpc('refund_credits', {
+          p_publisher_id: refundPublisherId,
+          p_amount: refundAmount,
+          p_description: 'Content refinement failed — refund',
         })
-        console.log('[Refine Route] Credit refunded after refinement failure')
+        if (refundRpcError) console.error('[Refine Route] Failed to refund credits:', refundRpcError)
+        else console.log(`[Refine Route] ${refundAmount} credit(s) refunded after refinement failure`)
+      } catch (refundError) {
+        console.error('[Refine Route] Failed to refund credits (threw):', refundError)
       }
-    } catch (refundError) {
-      console.error('[Refine Route] Failed to refund credit:', refundError)
     }
 
     return NextResponse.json(

@@ -34,7 +34,7 @@ export async function POST(req: Request) {
   }
 
   // Handle events
-  try {
+  try { // rpc-trycatch-ok: handler-wide error boundary; the add_credits rpc inside checks { error }
     switch (event.type) {
       case 'checkout.session.completed': {
         const session = event.data.object as Stripe.Checkout.Session

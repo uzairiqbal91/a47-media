@@ -147,7 +147,8 @@ export async function generateStoryImage(input: GenerateStoryImageInput): Promis
 }
 
 async function refundQuietly(serviceClient: SupabaseClient, userId: string, description: string) {
-  try {
+  // best-effort refund — { error } already checked below; try guards a network throw
+  try { // rpc-trycatch-ok
     const { error } = await serviceClient.rpc('refund_credits', {
       p_publisher_id: userId,
       p_amount: 1,

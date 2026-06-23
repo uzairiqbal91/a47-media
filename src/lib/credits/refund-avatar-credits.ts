@@ -23,19 +23,25 @@ export async function refundAvatarCredits(
 ): Promise<boolean> {
   if (creditsCharged <= 0) return false
 
-  try {
-    const { data: newBalance } = await serviceClient.rpc('refund_avatar_credits', {
+  try { // rpc-trycatch-ok: best-effort refund — { error } checked below; try guards a network throw
+    const { data: newBalance, error } = await serviceClient.rpc('refund_avatar_credits', {
       p_publisher_id: publisherId,
       p_amount: creditsCharged,
       p_description: `AI Avatar refund — ${reason} — ${creditsCharged} credits — gen ${genId}`,
       p_avatar_gen_id: genId,
     })
 
+    if (error) {
+      // .rpc() resolves { error } on a PG failure (it does not throw) — surface it
+      // instead of silently returning success.
+      console.error(`[refundAvatarCredits] refund_avatar_credits error for gen ${genId}:`, error)
+      return false
+    }
     // -1 sentinel = already refunded (idempotent, not an error)
     if (newBalance === -1) return false
     return true
   } catch (error) {
-    console.error(`[refundAvatarCredits] Failed to refund ${creditsCharged} for gen ${genId}:`, error)
+    console.error(`[refundAvatarCredits] Failed to refund ${creditsCharged} for gen ${genId} (threw):`, error)
     return false
   }
 }

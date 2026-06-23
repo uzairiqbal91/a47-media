@@ -29,7 +29,7 @@ export async function POST(
 ) {
   let creditCost = 0
   let publisherId = ''
-  try {
+  try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
     const { id: runId } = await params
     const body = await request.json().catch(() => ({}))
     const aspectRatio: string | undefined = body.aspect_ratio
@@ -196,17 +196,19 @@ export async function POST(
 
         // Helper: refund credits on any failure path after deduction
         const refundCredits = async (reason: string) => {
-          try {
-            await serviceClient.rpc('refund_credits', {
+          // best-effort refund — { error } checked + logged; try only guards a network throw
+          try { // rpc-trycatch-ok
+            const { error: refundError } = await serviceClient.rpc('refund_credits', {
               p_publisher_id: run.publisher_id,
               p_amount: creditCost,
               p_description: `Content generation failed: ${reason} (${creditCost} credits refunded)`,
               p_related_id: runId,
               p_video_gen_id: null,
             })
-            console.log(`[Content Route] ${creditCost} credit(s) refunded: ${reason}`)
+            if (refundError) console.error('[Content Route] Failed to refund credits:', refundError)
+            else console.log(`[Content Route] ${creditCost} credit(s) refunded: ${reason}`)
           } catch (refundErr) {
-            console.error('[Content Route] Failed to refund credits:', refundErr)
+            console.error('[Content Route] Failed to refund credits (threw):', refundErr)
           }
         }
 
@@ -269,18 +271,19 @@ export async function POST(
 
     // Refund credits since generation failed (uses hoisted creditCost & publisherId)
     if (creditCost > 0 && publisherId) {
-      try {
+      try { // rpc-trycatch-ok: best-effort refund in the failure path — { error } logged below; try guards a network throw
         const refundClient = await createServiceClient()
-        await refundClient.rpc('refund_credits', {
+        const { error: refundRpcError } = await refundClient.rpc('refund_credits', {
           p_publisher_id: publisherId,
           p_amount: creditCost,
           p_description: `Content generation failed: generation exception (${creditCost} credits refunded)`,
           p_related_id: null,
           p_video_gen_id: null,
         })
-        console.log(`[Content Route] ${creditCost} credit(s) refunded after generation exception`)
+        if (refundRpcError) console.error('[Content Route] Failed to refund credits:', refundRpcError)
+        else console.log(`[Content Route] ${creditCost} credit(s) refunded after generation exception`)
       } catch (refundError) {
-        console.error('[Content Route] Failed to refund credits:', refundError)
+        console.error('[Content Route] Failed to refund credits (threw):', refundError)
       }
     }
 

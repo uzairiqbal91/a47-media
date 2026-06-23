@@ -54,13 +54,14 @@ export async function generateMotionBoard(input: GenerateMotionBoardInput): Prom
     const imageUrl = await uploadImageToStorage(buffer, contentType, storagePath, serviceClient, STORAGE_BUCKET)
     return { imageUrl, storagePath }
   } catch (err) {
-    try {
-      await serviceClient.rpc('refund_credits', {
+    try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
+      const { error: refundError } = await serviceClient.rpc('refund_credits', {
         p_publisher_id: userId, p_amount: 1,
         p_description: 'Story Studio refund: motion board failed',
         p_related_id: null, p_video_gen_id: null,
       })
-    } catch (e) { console.error('[story-studio] motion-board REFUND FAILED:', e) }
+      if (refundError) console.error('[story-studio] motion-board REFUND FAILED:', refundError)
+    } catch (e) { console.error('[story-studio] motion-board REFUND threw:', e) }
     if (err instanceof StoryImageError) throw err
     const message = err instanceof Error ? err.message : 'Generation failed'
     const isFilter = /safety|content|policy|filter/i.test(message)

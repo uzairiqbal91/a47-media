@@ -46,7 +46,7 @@ function isAllowedReferenceUrl(url: string, userId: string): boolean {
 }
 
 export async function POST(request: NextRequest) {
-  try {
+  try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
     const supabase = await createClient()
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) {
@@ -183,16 +183,17 @@ export async function POST(request: NextRequest) {
     if (insertError || !insertedRows) {
       console.error('[AI Images] Insert error:', insertError)
       // Refund credits since we couldn't create the records
-      try {
-        await serviceClient.rpc('refund_credits', {
+      try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
+        const { error: refundError } = await serviceClient.rpc('refund_credits', {
           p_publisher_id: user.id,
           p_amount: creditCost,
           p_description: `AI Image refund: failed to create records`,
           p_related_id: null,
           p_video_gen_id: null,
         })
+        if (refundError) console.error('[AI Images] Refund after insert failure failed:', refundError)
       } catch (err) {
-        console.error('[AI Images] Refund after insert failure failed:', err)
+        console.error('[AI Images] Refund after insert failure threw:', err)
       }
       return NextResponse.json({ error: 'Failed to create image records' }, { status: 500 })
     }
@@ -277,16 +278,17 @@ export async function POST(request: NextRequest) {
 
     // Refund credits for failed images
     if (failedCount > 0) {
-      try {
-        await serviceClient.rpc('refund_credits', {
+      try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
+        const { error: refundError } = await serviceClient.rpc('refund_credits', {
           p_publisher_id: user.id,
           p_amount: failedCount,
           p_description: `AI Image refund: ${failedCount} image(s) failed`,
           p_related_id: null,
           p_video_gen_id: null,
         })
+        if (refundError) console.error('[AI Images] Refund for failed images failed:', refundError)
       } catch (err) {
-        console.error('[AI Images] Refund for failed images failed:', err)
+        console.error('[AI Images] Refund for failed images threw:', err)
       }
     }
 

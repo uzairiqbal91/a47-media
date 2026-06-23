@@ -96,7 +96,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   // anchor first, then asset refs, capped at the 4-ref limit
   const refUrls = (anchorUrl ? [anchorUrl, ...assetRefs] : assetRefs).slice(0, 4)
 
-  try {
+  try { // rpc-trycatch-ok: error boundary; the refund_credits in the failure path below checks { error }
     const result = await generateStoryImage({
       userId: user.id,
       prompt: buildKeyframePrompt(shot.image_prompt, visualStyle, {

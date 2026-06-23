@@ -116,7 +116,7 @@ export async function GET(request: NextRequest) {
 
 // POST /api/ai-videos — submit a new generation job
 export async function POST(req: NextRequest) {
-  try {
+  try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -515,14 +515,15 @@ export async function POST(req: NextRequest) {
     .select('id')
 
   if (insertError || !insertedRows) {
-    try {
-      await serviceClient.rpc('refund_credits', {
+    try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
+      const { error: refundErrResult } = await serviceClient.rpc('refund_credits', {
         p_publisher_id: user.id,
         p_amount: totalCost,
         p_description: `AI Video refund — batch insert failed — ${totalCost} credits`,
       })
+      if (refundErrResult) console.error('[ai-videos] batch refund failed:', refundErrResult)
     } catch (refundErr) {
-      console.error('[ai-videos] batch refund failed:', refundErr)
+      console.error('[ai-videos] batch refund threw:', refundErr)
     }
     return NextResponse.json({ error: 'Failed to create job' }, { status: 500 })
   }

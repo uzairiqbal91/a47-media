@@ -16,8 +16,8 @@ export async function refundVideoCredits(
 ): Promise<boolean> {
   if (creditCost <= 0) return false
 
-  try {
-    const { data: newBalance } = await serviceClient.rpc('refund_credits', {
+  try { // rpc-trycatch-ok: best-effort refund — { error } checked below; try guards a network throw
+    const { data: newBalance, error } = await serviceClient.rpc('refund_credits', {
       p_publisher_id: publisherId,
       p_amount: creditCost,
       p_description: `AI Video refund — ${reason} — ${creditCost} credits`,
@@ -25,13 +25,19 @@ export async function refundVideoCredits(
       p_video_gen_id: jobId,
     })
 
+    if (error) {
+      // .rpc() resolves { error } on a PG failure (it does not throw) — surface it
+      // instead of silently returning success.
+      console.error(`[refundVideoCredits] refund_credits error for job ${jobId}:`, error)
+      return false
+    }
     if (newBalance === -1) {
       // Already refunded — idempotent, not an error
       return false
     }
     return true
   } catch (error) {
-    console.error(`[refundVideoCredits] Failed to refund ${creditCost} credits for job ${jobId}:`, error)
+    console.error(`[refundVideoCredits] Failed to refund ${creditCost} credits for job ${jobId} (threw):`, error)
     return false
   }
 }
