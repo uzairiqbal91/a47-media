@@ -19,6 +19,7 @@ import {
   Clapperboard,
   Settings,
   UsersRound,
+  UserSquare,
 } from 'lucide-react'
 import { ALLOWED_ROUTES_FOR_GATED_USERS } from '@/lib/constants/feature-gating'
 
@@ -31,6 +32,7 @@ export const navItems = [
   { label: 'Templates', href: '/dashboard/templates', icon: LayoutTemplate },
   { label: 'Automations', href: '/dashboard/automations', icon: Wand2 },
   { label: 'AI Videos', href: '/dashboard/ai-videos', icon: Sparkles },
+  { label: 'AI Avatars', href: '/dashboard/ai-avatars', icon: UserSquare },
   { label: 'AI Images', href: '/dashboard/ai-images', icon: ImageIcon },
   { label: 'Story Studio', href: '/dashboard/story-studio', icon: Clapperboard },
   { label: 'Settings', href: '/dashboard/settings', icon: Settings },

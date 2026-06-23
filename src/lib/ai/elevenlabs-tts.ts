@@ -18,6 +18,19 @@ const MAX_RETRIES = 3
 const RETRY_BASE_DELAY_MS = 1000
 const FETCH_TIMEOUT_MS = 30_000
 
+/** Byte length of the WAV header written by wrapPcmInWav (RIFF + fmt + data). */
+export const WAV_HEADER_BYTES = 44
+
+/**
+ * Whole audio seconds in a PCM WAV produced by this provider (24kHz / 16-bit / mono),
+ * rounded up, minimum 1. This is the billing unit for avatar renders, so it lives next
+ * to the format constants it depends on rather than being re-derived at the call site.
+ */
+export function wavDurationSeconds(wav: ArrayBuffer): number {
+  const bytesPerSecond = SAMPLE_RATE * NUM_CHANNELS * (BITS_PER_SAMPLE / 8)
+  return Math.max(1, Math.ceil((wav.byteLength - WAV_HEADER_BYTES) / bytesPerSecond))
+}
+
 // ============================================
 // PROVIDER IMPLEMENTATION
 // ============================================
@@ -35,7 +48,9 @@ export class ElevenLabsProvider implements TTSProvider {
 
     for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
       try {
-        const response = await fetch(`${API_BASE}/text-to-speech/${voiceId}`, {
+        // output_format MUST be a query param — ElevenLabs ignores it in the body
+        // and falls back to MP3, which then gets mis-wrapped in a PCM/WAV header.
+        const response = await fetch(`${API_BASE}/text-to-speech/${voiceId}?output_format=${OUTPUT_FORMAT}`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -53,7 +68,9 @@ export class ElevenLabsProvider implements TTSProvider {
         if (!response.ok) {
           const errorBody = await response.text().catch(() => '')
 
-          console.error(`[ElevenLabs TTS] API error ${response.status}: ${errorBody}`)
+          // Truncate the upstream body — ElevenLabs 401/402 payloads can carry account
+          // identifiers, quota, and voice metadata; never log it verbatim.
+          console.error(`[ElevenLabs TTS] API error ${response.status}: ${errorBody.slice(0, 120)}`)
 
           // Non-retryable 4xx errors (all except 429 Too Many Requests)
           if (response.status === 401) {

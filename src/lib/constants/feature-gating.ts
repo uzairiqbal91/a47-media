@@ -4,6 +4,7 @@
  */
 export const ALLOWED_ROUTES_FOR_GATED_USERS = [
   '/dashboard/ai-videos',
+  '/dashboard/ai-avatars',
   '/dashboard/ai-images',
   '/dashboard/story-studio',
   '/dashboard/brand-rag',

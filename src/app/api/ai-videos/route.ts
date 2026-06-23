@@ -395,21 +395,22 @@ export async function POST(req: NextRequest) {
   // Upfront credit deduction
   const modelLabel = AI_VIDEO_MODELS[model].label
   const description = `${modelLabel} video — ${quantity > 1 ? `${quantity}× ` : ''}${duration}s @ ${resolution} — ${totalCost} credits`
-  try {
-    await serviceClient.rpc('deduct_credits', {
-      p_publisher_id: user.id,
-      p_amount: totalCost,
-      p_description: description,
-    })
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err)
-    if (message.includes(INSUFFICIENT_CREDITS_ERROR)) {
+  // supabase-js .rpc() resolves with { error } on a Postgres RAISE EXCEPTION — it does NOT
+  // throw — so a try/catch here would be dead code and let an insufficient-credits deduct
+  // fall through to a free render. Inspect { error } explicitly.
+  const { error: deductErr } = await serviceClient.rpc('deduct_credits', {
+    p_publisher_id: user.id,
+    p_amount: totalCost,
+    p_description: description,
+  })
+  if (deductErr) {
+    if (deductErr.message?.includes(INSUFFICIENT_CREDITS_ERROR)) {
       return NextResponse.json(
         { error: 'Insufficient credits', required: totalCost },
         { status: 402 }
       )
     }
-    console.error('[ai-videos] credit deduction failed:', err)
+    console.error('[ai-videos] credit deduction failed:', deductErr.message)
     return NextResponse.json({ error: 'Credit deduction failed' }, { status: 500 })
   }
 

@@ -22,6 +22,9 @@ const ALLOWED_VIDEO_HOSTS = [
   // DashScope (Wan 2.7) — subdomain varies per task (dashscope-463f, dashscope-a717, etc.)
   'oss-accelerate.aliyuncs.com',
   'oss-cn-shanghai.aliyuncs.com',
+  // HeyGen (AI Avatars) — rendered video + asset hosts (server-side reupload)
+  'files2.heygen.ai',
+  'resource2.heygen.ai',
 ]
 
 export function isAllowedVideoUrl(url: string): boolean {

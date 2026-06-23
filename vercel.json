@@ -13,6 +13,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/ai-avatar-reupload",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/poll-dashscope",
       "schedule": "* * * * *"
     },
