@@ -80,6 +80,10 @@ const STATUS_BY_CODE: Record<string, number> = {
   disclaimer_invalid: 409,
   disclaimer_inject_failed: 500,
   reason_required: 400,
+  // A regulated video piece is refused until content-addressed identity lands (#264). It is a
+  // state conflict (the piece carries unhashable video), so 409 — and the publish-guard backstop
+  // maps the same code to 409 too, so submit/approve/publish agree on the status.
+  regulated_video_unsupported: 409,
 };
 
 /** Map a gate/RPC error to an HTTP status + body. Framework-agnostic (no Next import here). */
@@ -137,6 +141,11 @@ export interface PieceArtifact {
   /** Coarse content format for the ruleset dimension (jurisdiction × FORMAT × category). Derived
    * from which artifact columns are populated; `content_outputs` carries no single format column. */
   format: string;
+  /** True iff the output carries a `video_url` — the fail-closed video guard (#264) keys off THIS,
+   * not `format`. A dual-populated output (e.g. carousel_copy AND video_url) resolves to
+   * format='carousel' yet still ships unhashed video bytes; gating on format alone would let it
+   * past the guard. video_url is excluded from the approval hash, so any video presence must block. */
+  hasVideo: boolean;
   persistScanContent: (updated: Record<string, unknown>) => Promise<void>;
 }
 
@@ -150,6 +159,10 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
 
   const language = (data.language as string) ?? 'en';
   const isCarousel = data.content === 'CAROUSEL_FORMAT' || data.carousel_copy != null;
+  // Guard signal — independent of the format precedence below. ANY populated video_url means the
+  // output ships video bytes that the approval hash does not bind (#264), even on a piece that also
+  // carries carousel/text fields (which would otherwise win the format derivation).
+  const hasVideo = data.video_url != null;
   // Derive the ruleset-dimension format so disclaimer/rule selection is format-aware. Was hardcoded
   // 'carousel' at every call site — a video/text/audio piece would then miss its format-specific
   // disclaimers AND wrongly match carousel-only rules. v1.0 formats: carousel (hero), video, audio, text.
@@ -174,6 +187,7 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
       hashInput: { carousel_copy: data.carousel_copy ?? null, carousel_structure: data.carousel_structure ?? null, language, media },
       language,
       format,
+      hasVideo,
       persistScanContent: async (updated) => {
         const { error: e } = await client.from('content_outputs').update({ carousel_copy: updated }).eq('id', contentOutputId);
         if (e) throw new GateError('disclaimer_inject_failed', e.message);
@@ -187,6 +201,7 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
     hashInput: { content: data.content ?? null, language, media },
     language,
     format,
+    hasVideo,
     persistScanContent: async (updated) => {
       const { error: e } = await client.from('content_outputs').update({ content: updated }).eq('id', contentOutputId);
       if (e) throw new GateError('disclaimer_inject_failed', e.message);
@@ -210,6 +225,23 @@ async function workspaceJurisdiction(client: DbClient, workspaceId: string): Pro
 export function computeArtifactHash(content: unknown): string {
   return sha256Hex(canonicalize(content));
 }
+
+/**
+ * Fail-closed video guard (#264). `video_url` is intentionally excluded from the approved-artifact
+ * hash (it legitimately swaps on the provider-CDN → permanent-Supabase reupload), so the hash
+ * cannot bind the *served video bytes*: an in-place swap to DIFFERENT bytes would not trip
+ * `hash_mismatch`. Until content-addressed video identity lands (a storage etag / byte checksum
+ * folded into the hash), a regulated VIDEO piece must not be approvable or publishable. Carousels,
+ * images, text and audio are unaffected — their regulated artifact is already hash-bound.
+ *
+ * `format` is derived by `loadPieceArtifact` from which `content_outputs` columns are populated.
+ */
+export function isRegulatedVideoUnsupported(format: string): boolean {
+  return format === 'video';
+}
+
+export const REGULATED_VIDEO_BLOCK_MESSAGE =
+  'regulated video is not yet supported — content-addressed video identity (#264) must land before a video piece can be approved or published';
 
 export interface ActorContext {
   isStaff: boolean;
@@ -286,6 +318,10 @@ export async function submitForApproval(
   // Ensure the mandatory disclaimer block is present + correct (inject if missing). Structurally
   // protected under the reserved key, carrying its source snapshot for publish-time re-validation.
   const art = await loadPieceArtifact(client, piece.content_output_id);
+  // Fail-closed: a regulated video piece cannot enter the approval queue until #264 lands. Gate on
+  // hasVideo (video_url present) too — a dual-populated output (carousel_copy + video_url) derives
+  // format='carousel' but still carries unhashable video, so format alone would let it through.
+  if (isRegulatedVideoUnsupported(art.format) || art.hasVideo) throw new GateError('regulated_video_unsupported', REGULATED_VIDEO_BLOCK_MESSAGE);
   const dimension = { jurisdiction, format: art.format as string | null, category: null as string | null };
   let scan = art.scanContent;
   const required = requiredDisclaimers(resolved, dimension);
@@ -339,6 +375,10 @@ export async function approvePiece(
   if (!jurisdiction) throw new GateError('preconditions', 'workspace has no jurisdiction');
 
   const art = await loadPieceArtifact(client, piece.content_output_id);
+  // Fail-closed: a regulated video piece cannot be approved until #264 lands (its bytes are
+  // not bound by the artifact hash, so a post-approval swap would be undetectable at publish).
+  // hasVideo catches a dual-populated output that derives a non-'video' format yet ships video.
+  if (isRegulatedVideoUnsupported(art.format) || art.hasVideo) throw new GateError('regulated_video_unsupported', REGULATED_VIDEO_BLOCK_MESSAGE);
   const resolved = await loadResolvedRuleset(client, piece.client_workspace_id, jurisdiction);
 
   // Disclaimer must be present + content-equal at approval, not just at publish.

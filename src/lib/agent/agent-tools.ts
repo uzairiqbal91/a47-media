@@ -13,6 +13,9 @@ import { scoreContent, determineReviewStatus } from './confidence-scorer'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
+import { submitAvatarGeneration, AvatarSubmitError } from '@/lib/ai/avatar-submit'
+import { getPresetById } from '@/lib/ai/ai-avatar-models'
+import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
 
 /**
  * Is this a REGULATED client workspace (a configured compliance jurisdiction)? The agent must not
@@ -174,6 +177,65 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function' as const,
     function: {
+      name: 'generate_avatar',
+      description: 'Generate a 9:16 talking-avatar video from a short script, voiced by a chosen video voice. Use a curated preset avatar (avatarSource="preset", pass preset_id) or a previously AI-generated portrait owned by this user (avatarSource="generated", pass portrait_url). Returns immediately with {id, status:"processing"} — poll with get_avatar_status. NOTE: uploading a real person\'s photo is NOT available to the agent (it requires human consent attestation).',
+      parameters: {
+        type: 'object',
+        properties: {
+          avatar_source: { type: 'string', enum: ['preset', 'generated'], description: 'Avatar face source. "preset" = a curated stock avatar (pass preset_id). "generated" = an AI portrait this user already generated (pass portrait_url). "upload" is NOT allowed.' },
+          preset_id: { type: 'string', description: 'Required when avatar_source="preset" — the id of a curated preset avatar.' },
+          portrait_url: { type: 'string', description: 'Required when avatar_source="generated" — the public URL of a portrait this user generated.' },
+          script: { type: 'string', description: 'The spoken script (≤900 characters). Avatar length follows the narration length.' },
+          voice_slug: { type: 'string', description: 'The slug of an active video voice to narrate the script.' },
+        },
+        required: ['avatar_source', 'script', 'voice_slug'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'get_avatar_status',
+      description: 'Poll the status of an avatar generation by id. Returns the current state (pending/processing/downloading/completed/failed/cancelled), the video URL when completed, and any error.',
+      parameters: {
+        type: 'object',
+        properties: {
+          avatar_id: { type: 'string', description: 'The avatar generation id returned by generate_avatar' },
+        },
+        required: ['avatar_id'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'list_avatars',
+      description: 'List recent avatar generations for this client, newest first.',
+      parameters: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number', description: 'Max items to return (1-20). Default 10.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'delete_avatar',
+      description: 'Delete (or cancel, if still in progress) an avatar generation by id. Cancelling an in-progress render refunds its credits.',
+      parameters: {
+        type: 'object',
+        properties: {
+          avatar_id: { type: 'string', description: 'The avatar generation id to delete or cancel' },
+        },
+        required: ['avatar_id'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
       name: 'complete_task',
       description: 'Signal that the current task is complete. Call this when you have finished all requested work and provided a summary.',
       parameters: {
@@ -197,6 +259,10 @@ export type AgentToolName =
   | 'get_video_assembly'
   | 'reorder_video_scenes'
   | 'render_video'
+  | 'generate_avatar'
+  | 'get_avatar_status'
+  | 'list_avatars'
+  | 'delete_avatar'
   | 'complete_task'
 
 // ─── Tool Executor ───
@@ -246,6 +312,18 @@ export async function executeAgentTool(
 
       case 'render_video':
         return await executeRenderVideo(args, scoped, serviceClient)
+
+      case 'generate_avatar':
+        return await executeGenerateAvatar(args, userId, serviceClient)
+
+      case 'get_avatar_status':
+        return await executeGetAvatarStatus(args, userId, serviceClient)
+
+      case 'list_avatars':
+        return await executeListAvatars(args, userId, serviceClient)
+
+      case 'delete_avatar':
+        return await executeDeleteAvatar(args, userId, serviceClient)
 
       case 'complete_task':
         return { success: true, completed: true, data: { summary: args.summary } }
@@ -843,4 +921,202 @@ async function executeRenderVideo(
     success: true,
     data: { contentOutputId, status: 'rendering' },
   }
+}
+
+// ─── AI Avatar Tool Executors (talking-avatar video) ───
+//
+// Avatars are user-scoped (publisher_id), NOT workspace-scoped: they live in
+// ai_avatar_generations keyed on publisher_id and have SELECT-only RLS for
+// clients (all writes go through the service-role client). So these executors
+// pass the service client + the resolved userId and always filter by
+// publisher_id = userId — the same isolation the avatar REST routes enforce.
+
+async function executeGenerateAvatar(
+  args: Record<string, unknown>,
+  userId: string,
+  serviceClient: SupabaseClient
+): Promise<ToolExecutionResult> {
+  // Restrict to preset/generated. `upload` is consent-gated (real faces) and human-only
+  // per CLAUDE.md — the agent must never be able to reach the upload path, so reject any
+  // value that isn't an allowlisted source before it touches the submit pipeline.
+  const rawSource = String(args.avatar_source || '')
+  if (rawSource !== 'preset' && rawSource !== 'generated') {
+    return {
+      success: false,
+      error: 'avatar_source must be "preset" or "generated". Uploading a real person\'s photo is not available to the agent (it requires human consent).',
+    }
+  }
+  const avatarSource = rawSource as 'preset' | 'generated'
+
+  const script = args.script != null ? String(args.script) : ''
+  const voiceSlug = args.voice_slug != null ? String(args.voice_slug).trim() : ''
+  const presetId = args.preset_id != null ? String(args.preset_id).trim() : undefined
+  const portraitUrl = args.portrait_url != null ? String(args.portrait_url).trim() : undefined
+
+  // Validate preset id against the closed allowlist BEFORE any paid work (clearer error
+  // for the agent than the generic "Unknown avatar" the submit pipeline would throw).
+  if (avatarSource === 'preset') {
+    if (!presetId || !getPresetById(presetId)) {
+      return { success: false, error: `Unknown preset id "${presetId ?? ''}". Use one of the available preset ids.` }
+    }
+  } else {
+    if (!portraitUrl) {
+      return { success: false, error: 'portrait_url is required when avatar_source="generated".' }
+    }
+  }
+
+  // Validate voice slug against active video_voices the user may use (system or own).
+  if (!voiceSlug) {
+    return { success: false, error: 'voice_slug is required.' }
+  }
+  const { data: voiceRow } = await serviceClient
+    .from('video_voices')
+    .select('slug')
+    .eq('slug', voiceSlug)
+    .eq('status', 'active')
+    .or(`created_by.is.null,created_by.eq.${userId}`)
+    .maybeSingle()
+  if (!voiceRow) {
+    return { success: false, error: `Voice "${voiceSlug}" is not an active, available voice.` }
+  }
+
+  try {
+    const result = await submitAvatarGeneration(serviceClient, userId, {
+      avatarSource,
+      presetId,
+      portraitUrl,
+      script,
+      voiceSlug,
+      // consent intentionally omitted — upload is unreachable from this surface.
+    })
+    return { success: true, data: { id: result.id, status: result.status } }
+  } catch (err) {
+    if (err instanceof AvatarSubmitError) {
+      return { success: false, error: err.message }
+    }
+    return { success: false, error: err instanceof Error ? err.message : 'Avatar generation failed' }
+  }
+}
+
+async function executeGetAvatarStatus(
+  args: Record<string, unknown>,
+  userId: string,
+  serviceClient: SupabaseClient
+): Promise<ToolExecutionResult> {
+  const avatarId = String(args.avatar_id || '')
+  if (!avatarId) return { success: false, error: 'avatar_id is required' }
+
+  const { data: row, error } = await serviceClient
+    .from('ai_avatar_generations')
+    .select('id, status, avatar_source, preset_id, voice_slug, video_url, thumbnail_url, final_duration_sec, error_code, error_message, created_at, completed_at')
+    .eq('id', avatarId)
+    .eq('publisher_id', userId)
+    .maybeSingle()
+
+  if (error || !row) {
+    return { success: false, error: 'Avatar generation not found' }
+  }
+
+  return {
+    success: true,
+    data: {
+      id: row.id,
+      status: row.status,
+      avatarSource: row.avatar_source,
+      presetId: row.preset_id,
+      voiceSlug: row.voice_slug,
+      videoUrl: row.video_url,
+      thumbnailUrl: row.thumbnail_url,
+      durationSec: row.final_duration_sec,
+      errorCode: row.error_code,
+      errorMessage: row.error_message,
+      createdAt: row.created_at,
+      completedAt: row.completed_at,
+    },
+  }
+}
+
+async function executeListAvatars(
+  args: Record<string, unknown>,
+  userId: string,
+  serviceClient: SupabaseClient
+): Promise<ToolExecutionResult> {
+  const limit = Math.min(Math.max(Number(args.limit) || 10, 1), 20)
+
+  const { data, error } = await serviceClient
+    .from('ai_avatar_generations')
+    .select('id, status, avatar_source, preset_id, voice_slug, video_url, thumbnail_url, created_at')
+    .eq('publisher_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(limit)
+
+  if (error) {
+    return { success: false, error: 'Failed to list avatars' }
+  }
+
+  return {
+    success: true,
+    data: {
+      avatars: (data ?? []).map((r) => ({
+        id: r.id,
+        status: r.status,
+        avatarSource: r.avatar_source,
+        presetId: r.preset_id,
+        voiceSlug: r.voice_slug,
+        videoUrl: r.video_url,
+        thumbnailUrl: r.thumbnail_url,
+        createdAt: r.created_at,
+      })),
+      count: data?.length ?? 0,
+    },
+  }
+}
+
+async function executeDeleteAvatar(
+  args: Record<string, unknown>,
+  userId: string,
+  serviceClient: SupabaseClient
+): Promise<ToolExecutionResult> {
+  const avatarId = String(args.avatar_id || '')
+  if (!avatarId) return { success: false, error: 'avatar_id is required' }
+
+  const { data: row } = await serviceClient
+    .from('ai_avatar_generations')
+    .select('id, status, credits_charged')
+    .eq('id', avatarId)
+    .eq('publisher_id', userId)
+    .maybeSingle()
+
+  if (!row) return { success: false, error: 'Avatar generation not found' }
+
+  // In-progress → CAS-cancel + refund (mirrors DELETE /api/ai-avatars/[id]); terminal → delete row.
+  if (['pending', 'processing', 'downloading'].includes(row.status)) {
+    const { data: cancelled } = await serviceClient
+      .from('ai_avatar_generations')
+      .update({ status: 'cancelled' })
+      .eq('id', row.id)
+      .eq('status', row.status)
+      .select('id')
+      .maybeSingle()
+    if (cancelled) {
+      await refundAvatarCredits(serviceClient, row.id, userId, row.credits_charged, 'cancelled by agent')
+      return { success: true, data: { id: row.id, status: 'cancelled' } }
+    }
+    // Lost the race — report the freshest status.
+    const { data: fresh } = await serviceClient
+      .from('ai_avatar_generations')
+      .select('status')
+      .eq('id', row.id)
+      .maybeSingle()
+    return { success: true, data: { id: row.id, status: fresh?.status ?? row.status } }
+  }
+
+  const { error: delErr } = await serviceClient
+    .from('ai_avatar_generations')
+    .delete()
+    .eq('id', row.id)
+    .eq('publisher_id', userId)
+
+  if (delErr) return { success: false, error: 'Failed to delete avatar' }
+  return { success: true, data: { id: row.id, deleted: true } }
 }

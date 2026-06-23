@@ -14,6 +14,7 @@ import {
   type LensWithVersions,
   type BrandKitRow,
 } from '@/lib/supabase/utils'
+import { PRESET_AVATARS, isAvatarStudioEnabled } from '@/lib/ai/ai-avatar-models'
 
 export async function buildAgentSystemPrompt(
   workspaceId: string,
@@ -81,6 +82,7 @@ You are a content production assistant for the client "${workspace.name}". You h
 - List content feed items with filters (status, format)
 ${reviewPublishCapabilities}
 - View video scene breakdowns, reorder scenes, and trigger re-renders
+- Generate 9:16 talking-avatar videos from a short script (generate_avatar / get_avatar_status)
 - Check production status across the workspace
 - Provide recommendations based on the client's brand voice
 ${complianceRules}
@@ -90,6 +92,39 @@ ${complianceRules}
 - Never make up facts — use verified articles
 - When unsure, ask the operator for clarification before proceeding
 - Call complete_task when you've finished all requested work`)
+
+  // 1b. Avatar Studio capability — tell the agent which preset avatars + voices it can
+  // pick. The `upload` source (real-person photo) is deliberately NOT mentioned because
+  // it is consent-gated/human-only; the agent tool only allows preset + generated.
+  if (isAvatarStudioEnabled()) {
+    const { data: voices } = await client
+      .from('video_voices')
+      .select('slug, display_name')
+      .eq('status', 'active')
+      .or(`created_by.is.null,created_by.eq.${userId}`)
+      .order('slug', { ascending: true })
+      .limit(40)
+
+    const presetLines = PRESET_AVATARS.map((p) => `- ${p.id} (${p.name}, ${p.angle})`).join('\n')
+    const voiceList = (voices ?? []) as Array<{ slug: string; display_name?: string }>
+    const voiceLines = voiceList.length
+      ? voiceList.map((v) => `- ${v.slug}${v.display_name ? ` (${v.display_name})` : ''}`).join('\n')
+      : '(no voices available — ask the operator to configure a video voice)'
+
+    sections.push(`## Avatar Studio (talking-avatar videos)
+You can produce a 9:16 talking-avatar video from a short script (≤900 chars). Pick a face source and a voice, then call generate_avatar; poll get_avatar_status until it is "completed".
+
+Face source — choose ONE of:
+- avatar_source="preset" + preset_id (a curated stock avatar)
+- avatar_source="generated" + portrait_url (an AI portrait this user already generated)
+(Uploading a real person's photo is NOT available to you — it requires human consent.)
+
+Available preset_id values:
+${presetLines}
+
+Available voice_slug values:
+${voiceLines}`)
+  }
 
   // 2. House Lens (brand voice)
   const lens = firstOrSelf(workspace.lenses as LensWithVersions | LensWithVersions[] | null)

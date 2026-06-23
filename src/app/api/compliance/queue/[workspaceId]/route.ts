@@ -6,6 +6,7 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, createServiceClient } from '@/lib/supabase/server';
+import { queryInChunks } from '@/lib/db/query-in-chunks';
 
 type Params = { params: Promise<{ workspaceId: string }> };
 
@@ -52,22 +53,43 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const outputIds = Array.from(new Set(list.map((p) => p.content_output_id).filter(Boolean)));
   const pieceIds = list.map((p) => p.id);
 
-  const [{ data: creators }, { data: outputs }, { data: auditRows }] = await Promise.all([
-    creatorIds.length
-      ? service.from('publishers').select('id, display_name, name').in('id', creatorIds)
-      : Promise.resolve({ data: [] as any[] }),
-    outputIds.length
-      ? service.from('content_outputs').select('id, content').in('id', outputIds)
-      : Promise.resolve({ data: [] as any[] }),
-    pieceIds.length
-      ? service
+  // ID sets can exceed the PostgREST `.in()` URL limit, so batch each in chunks of 50.
+  let creators: any[];
+  let outputs: any[];
+  let auditRows: any[];
+  try {
+    [creators, outputs, auditRows] = await Promise.all([
+      queryInChunks(creatorIds, async (chunk) => {
+        const { data, error } = await service
+          .from('publishers')
+          .select('id, display_name, name')
+          .in('id', chunk);
+        if (error) throw new Error(error.message);
+        return data ?? [];
+      }),
+      queryInChunks(outputIds, async (chunk) => {
+        const { data, error } = await service.from('content_outputs').select('id, content').in('id', chunk);
+        if (error) throw new Error(error.message);
+        return data ?? [];
+      }),
+      queryInChunks(pieceIds, async (chunk) => {
+        const { data, error } = await service
           .from('compliance_audit_log')
           .select('compliance_piece_id, action, content, created_at')
-          .in('compliance_piece_id', pieceIds)
+          .in('compliance_piece_id', chunk)
           .eq('action', 'submit')
-          .order('created_at', { ascending: false })
-      : Promise.resolve({ data: [] as any[] }),
-  ]);
+          .order('created_at', { ascending: false });
+        if (error) throw new Error(error.message);
+        return data ?? [];
+      }),
+    ]);
+  } catch (e) {
+    return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });
+  }
+
+  // Chunks are each sorted created_at desc, but the merged set is not — re-sort so the first
+  // audit row per piece is the latest submit across all chunks.
+  auditRows.sort((a: any, b: any) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
 
   const nameById = new Map((creators ?? []).map((c: any) => [c.id, c.display_name || c.name || 'Unknown']));
   const contentById = new Map((outputs ?? []).map((o: any) => [o.id, o.content]));

@@ -11,6 +11,7 @@ import {
   loadAuditKeys,
   sha256Hex,
   verifyChain,
+  verifyChainFrom,
   verifyPayloadHmac,
 } from '@/lib/compliance/audit-chain';
 
@@ -151,6 +152,47 @@ describe('verifyChain', () => {
     const res = verifyChain(rows, sha256Hex('not-the-real-genesis'));
     expect(res.ok).toBe(false);
     expect(res.brokenAtSeq).toBe(1);
+  });
+});
+
+describe('verifyChainFrom — tail verify from a trusted checkpoint (U4)', () => {
+  it('accepts an intact tail past checkpoint k linking to its entry_hash', () => {
+    const { rows } = buildChain(6);
+    const k = 3;
+    const tail = rows.slice(k); // seq 4,5,6
+    expect(verifyChainFrom(tail, k, rows[k - 1].entryHash)).toMatchObject({ ok: true, rowsChecked: 3 });
+  });
+
+  it('an empty tail is a cheap ok', () => {
+    const { rows } = buildChain(4);
+    expect(verifyChainFrom([], 4, rows[3].entryHash)).toMatchObject({ ok: true, rowsChecked: 0 });
+  });
+
+  it('rejects a tail whose first row does not link to the trusted hash', () => {
+    const { rows } = buildChain(6);
+    const tail = rows.slice(3);
+    const res = verifyChainFrom(tail, 3, sha256Hex('wrong-checkpoint'));
+    expect(res.ok).toBe(false);
+    expect(res.brokenAtSeq).toBe(4);
+    expect(res.reason).toMatch(/trusted checkpoint|fork/);
+  });
+
+  it('detects content tampering inside the tail', () => {
+    const { rows } = buildChain(6);
+    const tail = rows.slice(3).map((r) => ({ ...r }));
+    tail[1] = { ...tail[1], canonical: canonicalize({ ...tail[1].content, decision: 'rejected' }) }; // seq 5
+    const res = verifyChainFrom(tail, 3, rows[2].entryHash);
+    expect(res.ok).toBe(false);
+    expect(res.brokenAtSeq).toBe(5);
+    expect(res.reason).toMatch(/payload HMAC mismatch/);
+  });
+
+  it('detects a seq gap (dropped row) inside the tail', () => {
+    const { rows } = buildChain(6);
+    const tail = [rows[3], rows[5]]; // seq 4 then 6 (drop 5)
+    const res = verifyChainFrom(tail, 3, rows[2].entryHash);
+    expect(res.ok).toBe(false);
+    expect(res.reason).toMatch(/seq gap/);
   });
 });
 

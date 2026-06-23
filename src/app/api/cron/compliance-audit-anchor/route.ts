@@ -16,11 +16,23 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { createServiceClient } from '@/lib/supabase/server';
-import { verifyWorkspaceChain } from '@/lib/compliance/audit-store';
+import {
+  advanceWorkspaceCheckpoint,
+  invalidateWorkspaceCheckpoint,
+  loadWorkspaceCheckpoint,
+  verifyWorkspaceChain,
+  verifyWorkspaceChainFrom,
+} from '@/lib/compliance/audit-store';
 
 export const maxDuration = 120;
 
 const BATCH_LIMIT = 50;
+
+// How often the anchor cron MUST re-walk genesis→head (the witness path that catches tampering
+// AT/BELOW the publish checkpoint). Between full re-verifies it advances the checkpoint
+// incrementally (cheap, #266). 6h ⇒ at most a 6h window before a sub-checkpoint tamper is caught,
+// while a tampered TAIL is caught immediately at publish time AND on the next incremental run.
+const FULL_REVERIFY_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 function isWormConfigured(): boolean {
   return Boolean(
@@ -68,26 +80,62 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
+  const now = Date.now();
   let verified = 0;
   let anchored = 0;
+  let advanced = 0;
+  let fullVerifies = 0;
   const failures: Array<{ workspaceId: string; reason?: string }> = [];
 
   for (const head of heads ?? []) {
     const workspaceId = head.client_workspace_id as string;
+    const lastSeq = Number(head.last_seq);
+    const lastEntryHash = (head.last_entry_hash as string | null) ?? null;
     try {
-      const result = await verifyWorkspaceChain(client, workspaceId);
+      // Decide cheap-incremental vs witness-grade full verify. Force a FULL genesis→head re-walk
+      // when there is no checkpoint yet OR the last full verify is stale — that full path is the
+      // ONLY thing that catches tampering at/below the publish checkpoint (#266 fail-closed).
+      const checkpoint = await loadWorkspaceCheckpoint(client, workspaceId);
+      const fullVerifiedMs = checkpoint.fullVerifiedAt ? Date.parse(checkpoint.fullVerifiedAt) : 0;
+      const mustFullVerify =
+        checkpoint.seq <= 0 ||
+        !checkpoint.entryHash ||
+        !Number.isFinite(fullVerifiedMs) ||
+        now - fullVerifiedMs >= FULL_REVERIFY_INTERVAL_MS;
+
+      const result = mustFullVerify
+        ? await verifyWorkspaceChain(client, workspaceId)
+        : await verifyWorkspaceChainFrom(client, workspaceId, checkpoint.seq, checkpoint.entryHash ?? '');
+
+      if (mustFullVerify) fullVerifies += 1;
+
       if (!result.ok) {
-        // P0: a detected break. Publishes for this workspace are already fail-closed at publish time.
+        // P0: a detected break. Invalidate the trusted checkpoint so the publish hot path can no
+        // longer skip the tampered region by verifying only the tail past a now-untrustworthy
+        // checkpoint — it must degrade to a FULL genesis verify, re-detect the break, and block.
+        // A full re-walk that breaks at/below the old checkpoint would otherwise be logged but NOT
+        // block publishes; resetting the checkpoint closes that detection-without-blocking gap.
         console.error(
-          `[P0][compliance-audit] anchor run found a BROKEN chain for workspace ${workspaceId}: ` +
-            `${result.reason} (brokenAtSeq=${result.brokenAtSeq ?? 'n/a'})`,
+          `[P0][compliance-audit] anchor run found a BROKEN chain for workspace ${workspaceId} ` +
+            `(${mustFullVerify ? 'full' : 'incremental'} verify): ${result.reason} (brokenAtSeq=${result.brokenAtSeq ?? 'n/a'}) — invalidating checkpoint to force fail-closed full verify`,
         );
+        await invalidateWorkspaceCheckpoint(client, workspaceId);
         failures.push({ workspaceId, reason: result.reason });
         continue;
       }
       verified += 1;
-      if (wormConfigured && head.last_entry_hash) {
-        await anchorHead(workspaceId, Number(head.last_seq), head.last_entry_hash as string);
+
+      // Clean verify → advance the trusted checkpoint to the current head so the next publish/run
+      // verifies only the tail past it. Stamp full_verified_at ONLY when this was a full re-walk.
+      if (lastEntryHash && lastSeq > 0) {
+        const ok = await advanceWorkspaceCheckpoint(client, workspaceId, lastSeq, lastEntryHash, {
+          didFullVerify: mustFullVerify,
+        });
+        if (ok) advanced += 1;
+      }
+
+      if (wormConfigured && lastEntryHash) {
+        await anchorHead(workspaceId, lastSeq, lastEntryHash);
         anchored += 1;
       }
     } catch (e) {
@@ -101,6 +149,8 @@ export async function GET(request: NextRequest) {
     wormConfigured,
     verified,
     anchored,
+    advanced,
+    fullVerifies,
     failures,
   });
 }

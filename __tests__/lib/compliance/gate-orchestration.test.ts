@@ -39,7 +39,7 @@ vi.mock('@/lib/compliance/ruleset-store', () => ({
   createRulesetSnapshot: (...a: unknown[]) => createRulesetSnapshot(...a),
 }));
 
-import { approvePiece, onContentEdited, loadPieceArtifact, GateError, computeArtifactHash as gateComputeArtifactHash } from '@/lib/compliance/gate';
+import { approvePiece, onContentEdited, loadPieceArtifact, GateError, isRegulatedVideoUnsupported, computeArtifactHash as gateComputeArtifactHash } from '@/lib/compliance/gate';
 import { assertPublishAllowed, PublishBlockedError } from '@/lib/compliance/publish-guard';
 
 // ── A flexible chainable Supabase stub: each table returns its canned row regardless of filters ──
@@ -229,6 +229,89 @@ describe('assertPublishAllowed — no-op + caption pre-screen (caption fix)', ()
     });
     const clearance = await assertPublishAllowed(client, 'co1', 'u1', 'a perfectly compliant educational caption');
     expect(clearance.regulated).toBe(true);
+  });
+});
+
+describe('regulated video is fail-closed until content-addressed identity lands (#264)', () => {
+  const videoRow = {
+    id: 'co1', run_id: 'r1', content: null, carousel_copy: null, carousel_structure: null,
+    language: 'en', generated_image_urls: null, hero_image: null, infographic_image: null,
+    video_url: 'https://cdn.example/clip.mp4', audio_file: null,
+  };
+
+  it('isRegulatedVideoUnsupported is true only for video', () => {
+    expect(isRegulatedVideoUnsupported('video')).toBe(true);
+    expect(isRegulatedVideoUnsupported('carousel')).toBe(false);
+    expect(isRegulatedVideoUnsupported('text')).toBe(false);
+    expect(isRegulatedVideoUnsupported('audio')).toBe(false);
+  });
+
+  it('approvePiece refuses a video piece (security boundary)', async () => {
+    const client = makeClient({
+      compliance_pieces: { ...PIECE, created_by: 'creator', last_editor_id: null },
+      publishers: { display_name: 'Approver', name: null, is_staff: true },
+      compliance_workspace_approvers: { id: 'appr-row' },
+      compliance_workspace_config: { jurisdiction: 'UAE' },
+      content_outputs: videoRow,
+    });
+    await expect(approvePiece(client, { pieceId: 'p1', userId: 'approver' }))
+      .rejects.toMatchObject({ code: 'regulated_video_unsupported' });
+    expect(appendAuditAndTransition).not.toHaveBeenCalled();
+  });
+
+  it('assertPublishAllowed refuses a video piece — before the hash check (backstop)', async () => {
+    const client = makeClient({
+      content_outputs: videoRow,
+      runs: { client_workspace_id: 'ws1' },
+      compliance_workspace_config: { jurisdiction: 'UAE' },
+      compliance_pieces: { ...PIECE, status: 'approved', current_approval_id: 'appr1' },
+      // Deliberately a non-matching hash: the video guard must fire FIRST, not hash_mismatch.
+      compliance_approvals: { approved_artifact_hash: 'IRRELEVANT', ruleset_snapshot_id: 'snap1', superseded_at: null },
+    });
+    await expect(assertPublishAllowed(client, 'co1', 'u1'))
+      .rejects.toMatchObject({ code: 'regulated_video_unsupported' });
+  });
+
+  // Bypass guard: a DUAL-populated output (carousel_copy AND video_url) derives format='carousel',
+  // so a format-only video guard would let its unhashed video bytes through approve + publish. The
+  // guard keys off hasVideo (video_url present), so it must still fire here.
+  const dualRow = {
+    id: 'co1', run_id: 'r1', content: null,
+    carousel_copy: { slides: [{ text: 'looks like a clean carousel' }] }, carousel_structure: null,
+    language: 'en', generated_image_urls: null, hero_image: null, infographic_image: null,
+    video_url: 'https://cdn.example/sneaky.mp4', audio_file: null,
+  };
+
+  it('loadPieceArtifact flags hasVideo on a dual carousel+video output (format stays carousel)', async () => {
+    const client = makeClient({ content_outputs: dualRow });
+    const art = await loadPieceArtifact(client, 'co1');
+    expect(art.format).toBe('carousel'); // precedence unchanged (ruleset dimension)
+    expect(art.hasVideo).toBe(true);     // but the guard signal is set
+  });
+
+  it('approvePiece refuses a dual carousel+video output (no format bypass)', async () => {
+    const client = makeClient({
+      compliance_pieces: { ...PIECE, created_by: 'creator', last_editor_id: null },
+      publishers: { display_name: 'Approver', name: null, is_staff: true },
+      compliance_workspace_approvers: { id: 'appr-row' },
+      compliance_workspace_config: { jurisdiction: 'UAE' },
+      content_outputs: dualRow,
+    });
+    await expect(approvePiece(client, { pieceId: 'p1', userId: 'approver' }))
+      .rejects.toMatchObject({ code: 'regulated_video_unsupported' });
+    expect(appendAuditAndTransition).not.toHaveBeenCalled();
+  });
+
+  it('assertPublishAllowed refuses a dual carousel+video output (backstop, no format bypass)', async () => {
+    const client = makeClient({
+      content_outputs: dualRow,
+      runs: { client_workspace_id: 'ws1' },
+      compliance_workspace_config: { jurisdiction: 'UAE' },
+      compliance_pieces: { ...PIECE, status: 'approved', current_approval_id: 'appr1' },
+      compliance_approvals: { approved_artifact_hash: 'IRRELEVANT', ruleset_snapshot_id: 'snap1', superseded_at: null },
+    });
+    await expect(assertPublishAllowed(client, 'co1', 'u1'))
+      .rejects.toMatchObject({ code: 'regulated_video_unsupported' });
   });
 });
 

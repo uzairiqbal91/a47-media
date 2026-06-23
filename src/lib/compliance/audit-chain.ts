@@ -260,6 +260,67 @@ export function verifyChain(
   return { ok: true, rowsChecked: rows.length };
 }
 
+/**
+ * Verify a CONTIGUOUS TAIL of a per-workspace chain (U4 / #265, #266) — rows in ascending seq
+ * order, ALL with `seq > trustedSeq`, linking back to a trusted checkpoint `{trustedSeq, trustedHash}`.
+ *
+ * Same per-row checks as verifyChain (HMAC, entry_hash linkage, prev_hash linkage, +1 monotonic seq)
+ * but seeded at the checkpoint instead of genesis: the first row must be seq `trustedSeq+1` and its
+ * prev_hash must equal `trustedHash`. Use this for the hot path (publish) + the anchor's incremental
+ * advance; it does O(N − trustedSeq) work, not O(N).
+ *
+ * IMPORTANT (fail-closed): this trusts everything at or below `trustedSeq`. A tamper BELOW the
+ * checkpoint is invisible here — only the full-genesis verifyChain (run by the anchor cron / cold
+ * audit path) catches it. The checkpoint MUST only ever be advanced after a clean FULL verify.
+ */
+export function verifyChainFrom(
+  rows: AuditChainRow[],
+  trustedSeq: number,
+  trustedHash: string,
+): ChainVerifyResult {
+  let expectedPrev = trustedHash;
+  let expectedSeq = trustedSeq + 1;
+
+  for (const row of rows) {
+    if (row.seq !== expectedSeq) {
+      return {
+        ok: false,
+        rowsChecked: expectedSeq - (trustedSeq + 1),
+        brokenAtSeq: row.seq,
+        reason: `seq gap: expected ${expectedSeq}, got ${row.seq} (possible dropped/duplicated row past checkpoint ${trustedSeq})`,
+      };
+    }
+    if (typeof row.content.hmacSchemaVersion !== 'number') {
+      return { ok: false, rowsChecked: row.seq - (trustedSeq + 1), brokenAtSeq: row.seq, reason: 'missing hmac_schema_version' };
+    }
+    if (typeof row.canonical !== 'string' || row.canonical.length === 0) {
+      return { ok: false, rowsChecked: row.seq - (trustedSeq + 1), brokenAtSeq: row.seq, reason: 'missing canonical signed content' };
+    }
+    if (!verifyPayloadHmac(row.canonical, row.payloadHmac, row.hmacKeyVersion)) {
+      return { ok: false, rowsChecked: row.seq - (trustedSeq + 1), brokenAtSeq: row.seq, reason: 'payload HMAC mismatch (content tampered)' };
+    }
+    const expectedEntryHash = computeEntryHash(row.prevHash, row.seq, row.payloadHmac);
+    if (!timingSafeHexEqual(expectedEntryHash, row.entryHash)) {
+      return { ok: false, rowsChecked: row.seq - (trustedSeq + 1), brokenAtSeq: row.seq, reason: 'entry_hash mismatch (linkage tampered)' };
+    }
+    if (!timingSafeHexEqual(row.prevHash, expectedPrev)) {
+      return {
+        ok: false,
+        rowsChecked: row.seq - (trustedSeq + 1),
+        brokenAtSeq: row.seq,
+        reason:
+          row.seq === trustedSeq + 1
+            ? 'prev_hash does not link to the trusted checkpoint (tail fork/break)'
+            : 'prev_hash does not link to prior entry (chain fork/break)',
+      };
+    }
+    expectedPrev = row.entryHash;
+    expectedSeq += 1;
+  }
+
+  return { ok: true, rowsChecked: rows.length };
+}
+
 function timingSafeHexEqual(a: string, b: string): boolean {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
   try {
