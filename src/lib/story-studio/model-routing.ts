@@ -118,6 +118,10 @@ export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderMode
       provider: 'dashscope',
       creditCost: calculateVideoCreditCost('wan2.7-i2v', durationSec, '720P'),
       options: {
+        // ratio is REQUIRED on DashScope or it defaults to 16:9 landscape — every
+        // other branch passes it; the seam branch was the one omission. (If first+
+        // last frames end up driving orientation, this is harmless.)
+        ratio: aspectRatio,
         duration: durationSec,
         resolution: '720P',
         media: [
