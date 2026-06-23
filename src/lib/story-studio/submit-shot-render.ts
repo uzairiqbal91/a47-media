@@ -82,9 +82,15 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
     // CAS claim (double-click / two tabs / cron race → exactly one submission).
     // Every fresh attempt clears copyright_refined; the refine route re-sets it
     // AFTER this submit so a repeat copyright failure escalates to the image.
+    // Detach the old generation (video_generation_id = null): re-rendering a
+    // COMPLETED shot otherwise leaves the prior gen linked, so the status
+    // reconciler reads it and flips the shot straight back to completed before
+    // the new render lands (silent charge + invisible clip). The old gen stays a
+    // stamped variant via story_shot_id; video_url is kept so the previous clip
+    // still shows until the new render replaces it. (Mirrors the batch route.)
     const { data: claimed } = await serviceClient
       .from('story_shots')
-      .update({ video_status: 'rendering', error_message: null, copyright_refined: false })
+      .update({ video_status: 'rendering', error_message: null, copyright_refined: false, video_generation_id: null })
       .eq('id', shotId)
       .in('video_status', ['queued', 'none', 'failed', 'completed'])
       .select('id')
