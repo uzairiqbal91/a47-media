@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
-import { Mic, FileText, Copy, Check } from 'lucide-react'
+import { Mic, FileText, Copy, Check, Play, Square } from 'lucide-react'
 import {
   STORY_NARRATION_VOICES, DEFAULT_NARRATION_VOICE,
   type StorySceneWithMeta, type NarrationVoice, type NarrationStatus,
@@ -27,9 +27,26 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
   const [promptText, setPromptText] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  // play-all sequencer: index into voicedScenes, or null when not playing.
+  const [playAllIndex, setPlayAllIndex] = useState<number | null>(null)
 
   const withScript = scenes.filter(s => s.script_text?.trim())
   const voiced = withScript.filter(s => s.narration_status === 'ready').length
+  // ready scenes with audio, in narrative order — drives the preview players.
+  const voicedScenes = scenes
+    .filter(s => s.narration_status === 'ready' && !!s.narration_audio_url)
+    .sort((a, b) => a.scene_number - b.scene_number)
+
+  function togglePlayAll() {
+    setPlayAllIndex(i => (i === null ? 0 : null))
+  }
+  function onPlayAllEnded() {
+    setPlayAllIndex(i => {
+      if (i === null) return null
+      const next = i + 1
+      return next < voicedScenes.length ? next : null
+    })
+  }
 
   async function changeVoice(v: string) {
     const prev = voiceId
@@ -51,6 +68,7 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
 
   async function generate() {
     setGenerating(true)
+    setPlayAllIndex(null) // stop any preview; the audio is about to change
     setScenes(prev => prev.map(s => (s.script_text?.trim() ? { ...s, narration_status: 'generating' } : s)))
     try {
       const res = await fetch(`/api/story-studio/episodes/${episodeId}/narration`, { method: 'POST' })
@@ -138,6 +156,42 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
       <p className="mt-2 text-[11px] text-muted-foreground">
         Stitch the final film on your own computer: the assembly prompt includes a package preflight + every clip and voice link, for a coding agent to run locally. No server render.
       </p>
+
+      {/* Preview the generated voiceover before stitching — play all back-to-back
+          (narrative order) or scrub each scene individually. */}
+      {voicedScenes.length > 0 && (
+        <div className="mt-3 space-y-2 border-t border-border pt-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-foreground">Preview voiceover</p>
+            <Button variant="ghost" size="sm" onClick={togglePlayAll} disabled={generating}>
+              {playAllIndex !== null ? <Square className="mr-2 h-3.5 w-3.5" /> : <Play className="mr-2 h-3.5 w-3.5" />}
+              {playAllIndex !== null && voicedScenes[playAllIndex]
+                ? `Playing Scene ${voicedScenes[playAllIndex].scene_number}…`
+                : `Play all (${voicedScenes.length})`}
+            </Button>
+          </div>
+          {playAllIndex !== null && voicedScenes[playAllIndex] && (
+            // keyed by index so changing src remounts and autoplays the next scene
+            <audio
+              key={playAllIndex}
+              src={voicedScenes[playAllIndex].narration_audio_url!}
+              autoPlay
+              controls
+              onEnded={onPlayAllEnded}
+              className="h-9 w-full"
+            />
+          )}
+          <ul className="space-y-1.5">
+            {voicedScenes.map(s => (
+              <li key={s.id} className="flex items-center gap-2">
+                <span className="w-16 shrink-0 text-[11px] text-muted-foreground">Scene {s.scene_number}</span>
+                {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+                <audio controls preload="metadata" src={s.narration_audio_url!} className="h-8 min-w-0 flex-1" />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="flex max-h-[85vh] max-w-2xl flex-col">
