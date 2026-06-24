@@ -507,7 +507,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   // render — that was the orphan cause). Same bounded pool as keyframes.
   async function generateAllMotionBoards() {
     const targets = shots
-      .filter(s => s.keyframe_status === 'approved' && !s.stale && (s.motion_board_status === 'none' || s.motion_board_status === 'failed'))
+      .filter(s => s.keyframe_status === 'approved' && !s.stale && !!s.video_prompt && (s.motion_board_status === 'none' || s.motion_board_status === 'failed'))
       .map(s => s.id)
     if (targets.length === 0) return
     setGeneratingAllBoards(true)

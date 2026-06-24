@@ -58,7 +58,7 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
   // (Generate motion boards button / per-shot Generate), NOT auto-charged at render.
   const shotCost = (s: ShotWithMeta) => s.duration_sec
   // approved shots that still need a board (board pre-gen is independent of render)
-  const boardPending = shots.filter(s => s.keyframe_status === 'approved' && !s.stale && (s.motion_board_status === 'none' || s.motion_board_status === 'failed')).length
+  const boardPending = shots.filter(s => s.keyframe_status === 'approved' && !s.stale && !!s.video_prompt && (s.motion_board_status === 'none' || s.motion_board_status === 'failed')).length
   const renderable = shots.filter(s => s.keyframe_status === 'approved' && !s.stale && ['none', 'failed'].includes(s.video_status))
   const totalCost = renderable.reduce((s, x) => s + shotCost(x), 0)
   // redo = every approved, non-stale shot (incl. completed) — re-render on a new model

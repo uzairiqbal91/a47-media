@@ -91,17 +91,23 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (durationSec !== undefined) update.duration_sec = durationSec
   if (continuityAnchor !== undefined) update.continuity_anchor = continuityAnchor
   if (transition !== undefined) update.transition = transition
-  // editing the motion prompt invalidates the motion board (it's a visual echo
-  // of the prompt). Clear it so a stale board never conflicts with the new
-  // motion at render — regenerate from the updated prompt to re-enable it.
-  if (videoPrompt !== undefined) { update.motion_board_url = null; update.motion_board_path = null }
+  // The motion board is conditioned on this shot's motion prompt AND its keyframe
+  // (the image prompt drives the keyframe). Editing either invalidates the board —
+  // reset it fully (incl. motion_board_status, else the UI's refreshKey/board-pending
+  // filter, both keyed on status, never see the change) so it offers a fresh
+  // Generate and the render never rides a stale pose guide.
+  if (videoPrompt !== undefined || imagePrompt !== undefined) {
+    update.motion_board_url = null
+    update.motion_board_path = null
+    update.motion_board_status = 'none'
+  }
 
   const { data: updated, error } = await supabase
     .from('story_shots')
     .update(update)
     .eq('id', id)
     .eq('publisher_id', user.id)
-    .select('id, image_prompt, video_prompt, duration_sec, keyframe_status, continuity_anchor, motion_board_url, transition, updated_at')
+    .select('id, image_prompt, video_prompt, duration_sec, keyframe_status, continuity_anchor, motion_board_url, motion_board_status, transition, updated_at')
     .single()
   if (error || !updated) {
     console.error('[story-studio] shot patch failed:', error)

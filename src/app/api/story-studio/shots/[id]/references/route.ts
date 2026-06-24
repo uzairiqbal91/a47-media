@@ -85,8 +85,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       console.error('[story-studio] edge add failed:', insertError)
       return { status: 500 as const, body: { error: 'Failed to attach reference' } }
     }
-    // staleness: a keyframe was conditioned on the old reference set
+    // staleness: a keyframe AND its motion board were conditioned on the old ref set
     await staleKeyframeIfMaterialized(serviceClient, shotId)
+    await clearMotionBoardIfMaterialized(serviceClient, shotId)
     return { status: 201 as const, body: { ok: true, position } }
   })
 
@@ -128,6 +129,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
   }
   const serviceClient = await createServiceClient()
   await staleKeyframeIfMaterialized(serviceClient, shotId)
+  await clearMotionBoardIfMaterialized(serviceClient, shotId)
   return NextResponse.json({ ok: true })
 }
 
@@ -138,4 +140,15 @@ async function staleKeyframeIfMaterialized(serviceClient: Awaited<ReturnType<typ
     .update({ stale: true })
     .eq('id', shotId)
     .in('keyframe_status', ['ready', 'approved'])
+}
+
+/** The motion board is conditioned on the same reference set + keyframe; reset it
+ *  (to 'none', nulling the asset) so a stale board isn't reused at render and the UI
+ *  offers a fresh Generate. No-op when there's no board. */
+async function clearMotionBoardIfMaterialized(serviceClient: Awaited<ReturnType<typeof createServiceClient>>, shotId: string) {
+  await serviceClient
+    .from('story_shots')
+    .update({ motion_board_url: null, motion_board_path: null, motion_board_status: 'none' })
+    .eq('id', shotId)
+    .neq('motion_board_status', 'none')
 }

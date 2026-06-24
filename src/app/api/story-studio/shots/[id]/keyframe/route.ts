@@ -116,12 +116,17 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
         keyframe_url: result.imageUrl,
         keyframe_storage_path: result.storagePath,
         stale: false, // regenerating the keyframe is how a stale shot recovers
+        // the motion board was conditioned on the OLD keyframe — invalidate it so
+        // it isn't reused (misaligned pose guide) and the UI offers a fresh one.
+        motion_board_url: null,
+        motion_board_path: null,
+        motion_board_status: 'none',
       })
       .eq('id', id)
-      // MUST return `stale` — it was just cleared; without it the client's
-      // optimistic merge keeps stale=true and Step 6 (approved && !stale) stays
-      // locked even though the shot is renderable.
-      .select('id, keyframe_url, keyframe_status, stale, updated_at')
+      // MUST return `stale` + motion_board_status — both were just changed; without
+      // them the client's optimistic merge keeps the old values and Step 6
+      // (approved && !stale) / the board card stay out of sync.
+      .select('id, keyframe_url, keyframe_status, stale, motion_board_url, motion_board_status, updated_at')
       .single()
     if (updateError || !updated) {
       // The image generated + charged, but attaching it to the shot failed.
