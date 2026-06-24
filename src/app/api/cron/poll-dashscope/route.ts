@@ -14,6 +14,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { reconcileGenerationFailure } from '@/lib/ai/reconcile-generation-failure'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 
 export const maxDuration = 120
@@ -34,7 +35,7 @@ export async function GET(request: NextRequest) {
   // Fetch active DashScope tasks
   const { data: activeRows, error } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, prompt, model, external_task_id, status, credit_cost, created_at')
+    .select('id, publisher_id, prompt, model, external_task_id, status, credit_cost, created_at, gen_retry_count')
     .eq('provider', 'dashscope')
     .in('status', ['processing'])
     .not('external_task_id', 'is', null)
@@ -96,14 +97,11 @@ export async function GET(request: NextRequest) {
               ? getDashScopeUserMessage(result.errorCode)
               : (result.errorMessage || 'Generation failed')
 
-            await client
-              .from('ai_video_generations')
-              .update({ status: 'failed', error_message: errMsg })
-              .eq('id', row.id)
-              .eq('status', 'processing') // CAS guard
-
-            await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, errMsg)
-            failed++
+            // Re-queue transient failures (e.g. InvalidParameter from a flaky
+            // reference download) for a fresh submit; finalize + refund otherwise.
+            const outcome = await reconcileGenerationFailure(client, row, row.publisher_id, result.errorCode, errMsg)
+            if (outcome === 'retried') stillRunning++
+            else failed++
           } else {
             stillRunning++
           }

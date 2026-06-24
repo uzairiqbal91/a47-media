@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import sharp from 'sharp'
 
 // Bucket bridge (plan B8): story images live in ai-generated-images/{uid}/,
 // but the video pipeline's URL allowlists only accept
@@ -6,9 +7,18 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 // are copied server-side before submission. Idempotent (upsert) so
 // credit-free retries never die on the copy step; shared refs are deduped
 // per episode (copied once, reused by every shot).
+//
+// The copy ALSO downscales + JPEG-compresses. Source keyframes/refs are 2.5K
+// PNGs (4–7MB each) and one R2V render ships up to 5 of them (~20MB). DashScope
+// (cross-region) intermittently FAILED to download that payload mid-generation
+// → "Field required: input.media" (InvalidParameter). For 720p output a 1280px
+// JPEG carries the full conditioning signal at ~5–15× smaller size, making the
+// provider-side download fast and reliable.
 
 const SOURCE_BUCKET = 'ai-generated-images'
 const DEST_BUCKET = 'ai_videos'
+const BRIDGE_MAX_DIM = 1280
+const BRIDGE_JPEG_QUALITY = 82
 
 export class BridgeError extends Error {}
 
@@ -35,10 +45,26 @@ export async function bridgeImage(
     throw new BridgeError(`Failed to read source image: ${downloadError?.message ?? 'not found'}`)
   }
 
+  // Downscale + JPEG-compress for a small, download-reliable reference. Fall back
+  // to the original bytes if sharp can't process it, so the render never breaks
+  // on the resize step.
+  const original = Buffer.from(await file.arrayBuffer())
+  let body: Buffer = original
+  let contentType = file.type || 'image/png'
+  try {
+    body = await sharp(original)
+      .resize(BRIDGE_MAX_DIM, BRIDGE_MAX_DIM, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: BRIDGE_JPEG_QUALITY })
+      .toBuffer()
+    contentType = 'image/jpeg'
+  } catch (e) {
+    console.error('[story-studio] bridge downscale failed, copying original:', e)
+  }
+
   const destPath = `${userId}/uploads/story/${episodeId}/${destName}`
   const { error: uploadError } = await serviceClient.storage
     .from(DEST_BUCKET)
-    .upload(destPath, file, { upsert: true, contentType: file.type || 'image/png' })
+    .upload(destPath, body, { upsert: true, contentType })
   if (uploadError) {
     throw new BridgeError(`Failed to copy image: ${uploadError.message}`)
   }
