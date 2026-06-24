@@ -49,21 +49,27 @@ export interface DrainResult { reconciled: number; submitted: number; reset: num
 export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promise<DrainResult> {
   let reconciled = 0, submitted = 0, reset = 0, skipped = 0, resynced = 0, healed = 0
 
-  // ── 1) RECONCILE finished renders (mirrors episodes/[id]/status, server-side) ──
-  const { data: rendering } = await serviceClient
+  // ── 1) RECONCILE renders from their gen (mirrors episodes/[id]/status, server-side) ──
+  // `failed` is included alongside `rendering` to heal a re-render race: a 409
+  // double-submit can leave a shot stuck `failed` while it's actually linked to a
+  // newer gen that went on to COMPLETE. An open tab self-heals via the status route;
+  // a CLOSED tab only had the cron, which used to ignore `failed` shots. A genuinely
+  // failed shot (gen also failed) maps failed→failed and is skipped (no-op).
+  const { data: toReconcile } = await serviceClient
     .from('story_shots')
-    .select('id, video_generation_id')
-    .eq('video_status', 'rendering')
+    .select('id, video_status, video_generation_id')
+    .in('video_status', ['rendering', 'failed'])
     .not('video_generation_id', 'is', null)
     .limit(MAX_PER_RUN)
-  if (rendering?.length) {
-    const gens = await fetchGensByIds(serviceClient, 'id, status, video_url, storage_path', rendering.map(s => s.video_generation_id))
+  if (toReconcile?.length) {
+    const gens = await fetchGensByIds(serviceClient, 'id, status, video_url, storage_path', toReconcile.map(s => s.video_generation_id))
     const genById = new Map(gens.map(g => [g.id, g]))
-    for (const shot of rendering) {
+    for (const shot of toReconcile) {
       const gen = genById.get(shot.video_generation_id)
       if (!gen) continue
       const mapped = GENERATION_TO_SHOT_STATUS[gen.status] // pending/processing/downloading→rendering
       if (mapped !== 'completed' && mapped !== 'failed') continue // still in flight
+      if (mapped === shot.video_status) continue // no change (e.g. failed shot + failed gen)
       const { data: updated } = await serviceClient
         .from('story_shots')
         .update({
@@ -71,7 +77,7 @@ export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promi
           ...(mapped === 'completed' && { video_url: gen.video_url, video_storage_path: gen.storage_path }),
         })
         .eq('id', shot.id)
-        .eq('video_status', 'rendering') // CAS: don't clobber a concurrent client reconcile
+        .eq('video_status', shot.video_status) // CAS on the status we read; lose to a concurrent reconcile
         .select('id')
         .maybeSingle()
       if (updated) reconciled++
