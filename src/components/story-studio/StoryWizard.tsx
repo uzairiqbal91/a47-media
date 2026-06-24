@@ -111,6 +111,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   const [generatingRefIds, setGeneratingRefIds] = useState<Set<string>>(new Set())
   const [busyShotIds, setBusyShotIds] = useState<Set<string>>(new Set())
   const [generatingAllKeyframes, setGeneratingAllKeyframes] = useState(false)
+  const [generatingAllBoards, setGeneratingAllBoards] = useState(false)
   const [approving, setApproving] = useState(false)
   const [beatsError, setBeatsError] = useState<string | null>(null)
   const [scriptError, setScriptError] = useState<string | null>(null)
@@ -501,6 +502,46 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     }
   }
 
+  // Pre-generate motion boards for approved shots that don't have one yet, so the
+  // render submit only CONSUMES a ready board (board gen no longer runs inline at
+  // render — that was the orphan cause). Same bounded pool as keyframes.
+  async function generateAllMotionBoards() {
+    const targets = shots
+      .filter(s => s.keyframe_status === 'approved' && !s.stale && (s.motion_board_status === 'none' || s.motion_board_status === 'failed'))
+      .map(s => s.id)
+    if (targets.length === 0) return
+    setGeneratingAllBoards(true)
+    setShots(prev => prev.map(s => targets.includes(s.id) ? { ...s, motion_board_status: 'generating', uiError: undefined } : s))
+    try {
+      const POOL = 3
+      let next = 0
+      const worker = async () => {
+        while (next < targets.length) {
+          const id = targets[next++]
+          try {
+            const res = await fetch(`/api/story-studio/shots/${id}/motion-board`, { method: 'POST' })
+            const json = await res.json().catch(() => ({}))
+            setShots(prev => prev.map(s => s.id === id
+              ? (res.ok
+                  ? { ...s, motion_board_url: json.motionBoardUrl ?? s.motion_board_url, motion_board_status: 'ready', uiError: undefined }
+                  : { ...s, motion_board_status: 'failed', uiError: json.error })
+              : s))
+          } catch {
+            setShots(prev => prev.map(s => s.id === id ? { ...s, motion_board_status: 'failed', uiError: 'Network error — retry' } : s))
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(POOL, targets.length) }, worker))
+    } finally {
+      setGeneratingAllBoards(false)
+    }
+  }
+
+  // sync a single shot's board into wizard state (per-shot MotionBoard Generate/Regen/Delete)
+  function updateShotBoard(shotId: string, url: string | null) {
+    setShots(prev => prev.map(s => s.id === shotId ? { ...s, motion_board_url: url, motion_board_status: url ? 'ready' : 'none' } : s))
+  }
+
   async function approveKeyframe(shotId: string) {
     markShotBusy(shotId, true)
     try {
@@ -720,6 +761,9 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
               error={renderError}
               onRenderAll={renderAll}
               onRenderShot={queueShot}
+              onGenerateAllBoards={generateAllMotionBoards}
+              generatingAllBoards={generatingAllBoards}
+              onMotionBoardChange={updateShotBoard}
               onVariantChosen={shot => setShots(prev => prev.map(s => (s.id === shot.id ? { ...s, ...shot } : s)))}
             />
           </>

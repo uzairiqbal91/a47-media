@@ -48,6 +48,6 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { data: shot } = await supabase.from('story_shots').select('id').eq('id', id).eq('publisher_id', user.id).single()
   if (!shot) return NextResponse.json({ error: 'Shot not found' }, { status: 404 })
-  await supabase.from('story_shots').update({ motion_board_url: null, motion_board_path: null }).eq('id', id).eq('publisher_id', user.id)
+  await supabase.from('story_shots').update({ motion_board_url: null, motion_board_path: null, motion_board_status: 'none' }).eq('id', id).eq('publisher_id', user.id)
   return NextResponse.json({ ok: true })
 }

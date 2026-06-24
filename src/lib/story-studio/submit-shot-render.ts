@@ -6,7 +6,6 @@ import { bridgeImage, BridgeError } from '@/lib/story-studio/bucket-bridge'
 import { routeShot, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import { type ImageRef } from '@/lib/story-studio/seedance-reference-binding'
 import { optimizeRenderPrompt } from '@/lib/story-studio/optimize-render-prompt'
-import { generateShotMotionBoard } from '@/lib/story-studio/generate-shot-motion-board'
 import { orderedEpisodeShots, successorOf } from '@/lib/story-studio/shot-neighbors'
 import { STORY_STUDIO_SOURCE } from '@/types/story-studio'
 
@@ -98,25 +97,13 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       await serviceClient.from('story_shots').update({ render_model: modelOverride }).eq('id', shotId)
     }
 
-    // Board-first: ensure a motion board exists before rendering (auto-generate
-    // it if missing), so the render always includes it. Generated INSIDE the
-    // per-user lock and re-checked against the freshly-persisted path so two
-    // concurrent submits for the same shot can't each generate + charge for a
-    // board. Best-effort — a board failure (incl. insufficient credits) must
-    // never block the render.
-    if (!motionBoardPath) {
-      const { data: fresh } = await serviceClient
-        .from('story_shots').select('motion_board_path').eq('id', shotId).maybeSingle()
-      motionBoardPath = (fresh as { motion_board_path?: string | null } | null)?.motion_board_path ?? null
-      if (!motionBoardPath) {
-        try {
-          const board = await generateShotMotionBoard(serviceClient, userId, shotId, Date.now())
-          motionBoardPath = board.storagePath
-        } catch (e) {
-          console.error('[story-studio] auto motion-board failed (rendering without it):', e)
-        }
-      }
-    }
+    // Motion boards are pre-generated (Step 6 "Generate motion boards" button /
+    // per-shot Generate), NOT inline here: generating a board is a ~2-3 min
+    // GPT Image 2 call that previously ran AFTER this CAS claim but BEFORE the gen
+    // row existed — the unrecoverable orphan window — so a timeout stranded the
+    // shot in `rendering`. Render now just CONSUMES an existing board (best-effort,
+    // prepended below); a shot with no board simply renders without one.
+    // `motionBoardPath` was read from the shot above.
 
     let generationRowId: string | null = null
     let creditCost = 0

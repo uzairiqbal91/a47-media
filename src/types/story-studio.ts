@@ -215,6 +215,7 @@ export interface StoryScene {
 
 export type KeyframeStatus = 'none' | 'generating' | 'ready' | 'approved' | 'failed'
 export type ShotVideoStatus = 'none' | 'queued' | 'rendering' | 'completed' | 'failed'
+export type MotionBoardStatus = 'none' | 'generating' | 'ready' | 'failed'
 
 export interface StoryShot {
   id: string
@@ -241,6 +242,9 @@ export interface StoryShot {
   // optional per-shot motion board (sketch pose-sheet); when set it's prepended
   // to this shot's R2V references at render. null = none.
   motion_board_url: string | null
+  // pre-generation lifecycle for the motion board so it can be generated BEFORE
+  // render (decoupled from the render submit). 'none' = not generated yet.
+  motion_board_status: MotionBoardStatus
   // how this shot follows the previous one (narrative order)
   transition: ShotTransition
   // ending keyframe (match_cut only): static closing-frame prompt + generated

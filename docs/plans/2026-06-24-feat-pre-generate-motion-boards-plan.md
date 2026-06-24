@@ -1,7 +1,24 @@
 ---
 title: Pre-generate Motion Boards (decouple board gen from render submit)
 date: 2026-06-24
-status: scoping
+status: built (2026-06-24) — button-only pre-gen + render-proceeds-without-board
+
+## Implementation status (2026-06-24)
+BUILT with the approved decisions (button-only pre-gen; render proceeds if a board
+isn't ready):
+- `motion_board_status` column (`none/generating/ready/failed`) + backfill migration
+  (Ken runs `20260624_add_story_motion_board_status.sql`).
+- `generateShotMotionBoard` stamps generating→ready/failed; state route + SSR page
+  SELECT the status; DELETE resets it.
+- **"Generate motion boards (N)" button** in Step 6 (client pool of 3, mirrors
+  Generate-all-keyframes), per-shot `MotionBoard` re-fetches via `refreshKey`.
+- **`submitShotRender` no longer generates the board inline** — it consumes an
+  existing board or renders without one. This removes the slow GPT Image 2 call from
+  the render critical path / orphan window. Render cost UI dropped the +1.
+
+DEFERRED (not needed given the two decisions): auto-gen on keyframe approval, and a
+server-side board-drain cron pass (render proceeds without a board, so there's no
+hard dependency that needs a closed-tab safety net for boards).
 tags: [story-studio, motion-board, render, performance, reliability]
 components:
   - src/lib/story-studio/submit-shot-render.ts

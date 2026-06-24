@@ -10,7 +10,9 @@ import { Spinner } from '@/components/ui/spinner'
 // present it's prepended to this shot's R2V render as a movement guide.
 // Presence is the opt-in: no board → render unchanged. Self-contained (own
 // fetch) so it drops into a shot row / inspector without prop-threading.
-export function MotionBoard({ shotId, compact = false, onChange }: { shotId: string; compact?: boolean; onChange?: (url: string | null) => void }) {
+// `refreshKey` lets a parent force a re-fetch (e.g. after a "Generate all motion
+// boards" run updates this shot's board out-of-band) without prop-threading the URL.
+export function MotionBoard({ shotId, compact = false, onChange, refreshKey }: { shotId: string; compact?: boolean; onChange?: (url: string | null) => void; refreshKey?: string | number }) {
   const [url, setUrl] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -24,7 +26,7 @@ export function MotionBoard({ shotId, compact = false, onChange }: { shotId: str
       .then(d => { if (!cancelled) { setUrl(d?.motionBoardUrl ?? null); setLoaded(true) } })
       .catch(() => { if (!cancelled) setLoaded(true) })
     return () => { cancelled = true }
-  }, [shotId])
+  }, [shotId, refreshKey])
 
   async function generate() {
     setBusy(true); setError(null)

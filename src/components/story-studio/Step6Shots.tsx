@@ -4,7 +4,7 @@ import { useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Spinner } from '@/components/ui/spinner'
-import { Clapperboard, Download, PlayCircle, RefreshCw } from 'lucide-react'
+import { Clapperboard, Download, LayoutGrid, PlayCircle, RefreshCw } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, STORY_RENDER_MODEL_GUIDE_URLS, isCopyrightError, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import { estimateRenderSeconds, formatRenderEta, perShotRenderSeconds } from '@/lib/story-studio/render-eta'
@@ -25,6 +25,9 @@ interface Step6ShotsProps {
   error: string | null
   onRenderAll: (model?: StoryRenderModel, includeCompleted?: boolean) => void
   onRenderShot: (shotId: string, model?: StoryRenderModel) => void
+  onGenerateAllBoards: () => void
+  generatingAllBoards: boolean
+  onMotionBoardChange: (shotId: string, url: string | null) => void
   onVariantChosen: (shot: Partial<ShotWithMeta> & { id: string }) => void
 }
 
@@ -36,7 +39,7 @@ const STATUS_LABEL: Record<string, string> = {
   failed: 'Failed',
 }
 
-export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRenderAll, onRenderShot, onVariantChosen }: Step6ShotsProps) {
+export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRenderAll, onRenderShot, onGenerateAllBoards, generatingAllBoards, onMotionBoardChange, onVariantChosen }: Step6ShotsProps) {
   // pin media URLs per shot id so background URL swaps (reupload cron) never
   // restart playback mid-watch (VideoLightbox lesson)
   const pinnedUrls = useRef<Map<string, string>>(new Map())
@@ -51,8 +54,11 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
   const byNarrativeOrder = (a: ShotWithMeta, b: ShotWithMeta) =>
     (sceneOrder.get(a.scene_id) ?? 0) - (sceneOrder.get(b.scene_id) ?? 0) || a.shot_number - b.shot_number
 
-  // render cost = duration + 1 if the shot has no motion board yet (auto-generated at render)
-  const shotCost = (s: ShotWithMeta) => s.duration_sec + (s.motion_board_url ? 0 : 1)
+  // render cost = duration only. Motion boards are pre-generated separately now
+  // (Generate motion boards button / per-shot Generate), NOT auto-charged at render.
+  const shotCost = (s: ShotWithMeta) => s.duration_sec
+  // approved shots that still need a board (board pre-gen is independent of render)
+  const boardPending = shots.filter(s => s.keyframe_status === 'approved' && !s.stale && (s.motion_board_status === 'none' || s.motion_board_status === 'failed')).length
   const renderable = shots.filter(s => s.keyframe_status === 'approved' && !s.stale && ['none', 'failed'].includes(s.video_status))
   const totalCost = renderable.reduce((s, x) => s + shotCost(x), 0)
   // redo = every approved, non-stale shot (incl. completed) — re-render on a new model
@@ -114,6 +120,15 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
             <Button variant="outline" onClick={() => setSequenceOpen(true)} title="Watch the finished shots play back-to-back in story order">
               <PlayCircle className="mr-2 h-4 w-4" />
               Play in sequence ({sequenceClips.length})
+            </Button>
+          )}
+          {boardPending > 0 && (
+            <Button
+              variant="outline" onClick={onGenerateAllBoards} disabled={generatingAllBoards}
+              title="Generate the motion-board movement guides for every approved shot that doesn't have one yet. Boards are used at render — generate them first for the best motion."
+            >
+              {generatingAllBoards ? <Spinner className="mr-2 h-4 w-4" /> : <LayoutGrid className="mr-2 h-4 w-4" />}
+              {generatingAllBoards ? 'Generating boards…' : `Generate motion boards (${boardPending}) — ${boardPending} cr`}
             </Button>
           )}
           {renderable.length > 0 && (
@@ -205,7 +220,7 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
                 <div className="mt-auto flex gap-2 pt-2">
                   {['none', 'failed', 'completed'].includes(shot.video_status) && (
                     <Button variant="outline" size="sm" onClick={() => onRenderShot(shot.id, renderModel)}
-                      title={shot.motion_board_url ? undefined : 'Includes +1 credit to auto-generate the motion board first'}>
+                      title={shot.motion_board_url ? 'Renders with this shot’s motion board' : 'No motion board yet — generate one below first for better motion (optional)'}>
                       <RefreshCw className="mr-2 h-3.5 w-3.5" />
                       {shot.video_status === 'completed' ? `Re-render — ${shotCost(shot)} credits` : `Render — ${shotCost(shot)} credits`}
                     </Button>
@@ -217,8 +232,9 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
                     </Button>
                   )}
                 </div>
-                {/* per-shot motion board — guides this shot's movement at render */}
-                <MotionBoard shotId={shot.id} />
+                {/* per-shot motion board — guides this shot's movement at render.
+                    refreshKey re-fetches after a "Generate motion boards" run. */}
+                <MotionBoard shotId={shot.id} refreshKey={shot.motion_board_status} onChange={url => onMotionBoardChange(shot.id, url)} />
                 {/* compare versions (shows when this shot has 2+ completed renders) */}
                 {shot.video_status === 'completed' && (
                   <div className="mt-2">
