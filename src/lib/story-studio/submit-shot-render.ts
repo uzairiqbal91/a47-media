@@ -134,7 +134,11 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       if (motionBoardPath) {
         try {
           labeledRefs.unshift({
-            url: await bridgeImage(serviceClient, userId, motionBoardPath, 'motion-board.png', shot.episode_id),
+            // MUST be unique per shot: bridgeImage upserts into a per-EPISODE folder,
+            // so a fixed 'motion-board.png' made every shot overwrite one shared file.
+            // Under render concurrency the file got clobbered while a sibling shot's
+            // DashScope task downloaded it mid-generation → InvalidParameter failures.
+            url: await bridgeImage(serviceClient, userId, motionBoardPath, `motion-board-${shot.id}.png`, shot.episode_id),
             label: 'motion board', kind: 'motion_board',
           })
         } catch (e) {
