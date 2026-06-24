@@ -15,7 +15,12 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { drainStoryShots } from '@/lib/story-studio/drain-queued-shots'
 
-export const maxDuration = 120
+// 300s (platform max): the drain submits queued shots via submitShotRender, which
+// auto-generates each shot's motion board (GPT Image 2, ~2–3 min) before handing
+// off. At 120s the drain timed out mid-board, orphaning the in-flight shot in
+// `rendering` and never clearing the queue. The run-level lease below prevents the
+// 60s schedule from overlapping a long run.
+export const maxDuration = 300
 
 export async function GET(request: NextRequest) {
   const cronSecret = process.env.CRON_SECRET
