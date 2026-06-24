@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { synthesizeSpeech, type QwenTTSVoice } from '@/lib/ai/dashscope-tts'
+import { chunkTextForTTS, concatenateWavBuffers } from '@/lib/ai/audio-utils'
 import {
   LANGUAGE_LABELS, DEFAULT_NARRATION_VOICE,
   type DramaSubgenre, type StoryGenre, type StoryLanguage, type NarrationVoice,
@@ -12,6 +13,9 @@ import {
 // (no VPS) — only cheap TTS + a storage upload.
 
 const BUCKET = 'ai_videos' // public; same bucket the shot clips live in
+// Qwen3-TTS rejects very long text in a single request — scenes over ~500 chars
+// were failing. Split on sentence boundaries and concatenate the WAV chunks.
+const TTS_CHUNK_SIZE = 500
 
 /** Per-genre tone instruction for the instruct TTS model. */
 export function narrationTone(genre: StoryGenre | undefined, subGenre: DramaSubgenre | null): string {
@@ -76,7 +80,15 @@ export async function generateEpisodeNarration(serviceClient: SupabaseClient<any
     if (!scene.script_text?.trim()) continue
     await serviceClient.from('story_scenes').update({ narration_status: 'generating' }).eq('id', scene.id)
     try {
-      const { audioBuffer } = await synthesizeSpeech({ text: scene.script_text, voice, language, instructions })
+      // chunk long scripts so TTS never rejects an over-length request, then
+      // concatenate the per-chunk WAVs into one continuous scene narration.
+      const chunks = chunkTextForTTS(scene.script_text, TTS_CHUNK_SIZE)
+      const parts: ArrayBuffer[] = []
+      for (const chunk of chunks) {
+        const { audioBuffer } = await synthesizeSpeech({ text: chunk, voice, language, instructions })
+        parts.push(audioBuffer)
+      }
+      const audioBuffer = parts.length > 1 ? concatenateWavBuffers(parts) : parts[0]
       const storagePath = `${userId}/story-narration/${scene.id}.wav`
       const { error: upErr } = await serviceClient.storage
         .from(BUCKET)
