@@ -12,7 +12,10 @@ import { Spinner } from '@/components/ui/spinner'
 // fetch) so it drops into a shot row / inspector without prop-threading.
 // `refreshKey` lets a parent force a re-fetch (e.g. after a "Generate all motion
 // boards" run updates this shot's board out-of-band) without prop-threading the URL.
-export function MotionBoard({ shotId, compact = false, onChange, refreshKey }: { shotId: string; compact?: boolean; onChange?: (url: string | null) => void; refreshKey?: string | number }) {
+// `busyExternal` disables + spins this card's buttons while a parent bulk run
+// ("Generate motion boards") is generating boards, so the same shot can't be
+// double-generated from both places.
+export function MotionBoard({ shotId, compact = false, onChange, refreshKey, busyExternal = false }: { shotId: string; compact?: boolean; onChange?: (url: string | null) => void; refreshKey?: string | number; busyExternal?: boolean }) {
   const [url, setUrl] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -58,12 +61,12 @@ export function MotionBoard({ shotId, compact = false, onChange, refreshKey }: {
           {!compact && <span className="text-[9px] font-normal uppercase tracking-wide text-muted-foreground">experimental</span>}
         </p>
         <div className="flex shrink-0 items-center gap-1">
-          <button onClick={generate} disabled={busy} className="flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[11px] hover:bg-muted disabled:opacity-40">
-            {busy ? <Spinner className="h-3 w-3" /> : <RefreshCw className="h-3 w-3" />}
-            {url ? 'Regen' : 'Generate'}
+          <button onClick={generate} disabled={busy || busyExternal} className="flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[11px] hover:bg-muted disabled:opacity-40">
+            {busy || busyExternal ? <Spinner className="h-3 w-3" /> : <RefreshCw className="h-3 w-3" />}
+            {busyExternal && !url ? 'Generating…' : url ? 'Regen' : 'Generate'}
           </button>
           {url && (
-            <button onClick={remove} disabled={busy} aria-label="Remove motion board" className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-destructive disabled:opacity-40">
+            <button onClick={remove} disabled={busy || busyExternal} aria-label="Remove motion board" className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-destructive disabled:opacity-40">
               <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}

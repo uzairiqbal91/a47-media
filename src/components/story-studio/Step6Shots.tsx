@@ -234,7 +234,12 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
                 </div>
                 {/* per-shot motion board — guides this shot's movement at render.
                     refreshKey re-fetches after a "Generate motion boards" run. */}
-                <MotionBoard shotId={shot.id} refreshKey={shot.motion_board_status} onChange={url => onMotionBoardChange(shot.id, url)} />
+                <MotionBoard
+                  shotId={shot.id}
+                  refreshKey={shot.motion_board_status}
+                  busyExternal={shot.motion_board_status === 'generating'}
+                  onChange={url => onMotionBoardChange(shot.id, url)}
+                />
                 {/* compare versions (shows when this shot has 2+ completed renders) */}
                 {shot.video_status === 'completed' && (
                   <div className="mt-2">
