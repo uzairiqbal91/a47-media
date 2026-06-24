@@ -110,6 +110,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   const [proposingBoard, setProposingBoard] = useState(false)
   const [generatingRefIds, setGeneratingRefIds] = useState<Set<string>>(new Set())
   const [busyShotIds, setBusyShotIds] = useState<Set<string>>(new Set())
+  const [generatingAllKeyframes, setGeneratingAllKeyframes] = useState(false)
   const [approving, setApproving] = useState(false)
   const [beatsError, setBeatsError] = useState<string | null>(null)
   const [scriptError, setScriptError] = useState<string | null>(null)
@@ -475,6 +476,31 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     }
   }
 
+  // Generate keyframes for every shot that still needs one (no keyframe yet or
+  // a prior failure) and has an image prompt. Runs through the existing per-shot
+  // path with a small concurrency pool — the keyframe route has no server-side
+  // concurrency guard and GPT Image 2 is slow, so we avoid firing all at once.
+  async function generateAllKeyframes() {
+    const targets = shots
+      .filter(s => (s.keyframe_status === 'none' || s.keyframe_status === 'failed') && !!s.image_prompt && !busyShotIds.has(s.id))
+      .map(s => s.id)
+    if (targets.length === 0) return
+    setGeneratingAllKeyframes(true)
+    try {
+      const POOL = 3
+      let next = 0
+      const worker = async () => {
+        while (next < targets.length) {
+          const id = targets[next++]
+          await generateKeyframe(id)
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(POOL, targets.length) }, worker))
+    } finally {
+      setGeneratingAllKeyframes(false)
+    }
+  }
+
   async function approveKeyframe(shotId: string) {
     markShotBusy(shotId, true)
     try {
@@ -709,6 +735,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             busyShotIds={busyShotIds}
             onPropose={proposeStoryboard}
             onGenerateKeyframe={generateKeyframe}
+            onGenerateAll={generateAllKeyframes}
+            generatingAll={generatingAllKeyframes}
             onApproveKeyframe={approveKeyframe}
             onGenerateEndKeyframe={generateEndKeyframe}
             onApproveEndKeyframe={approveEndKeyframe}

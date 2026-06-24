@@ -5,7 +5,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { Spinner } from '@/components/ui/spinner'
-import { Check, LayoutGrid, RefreshCw, Trash2 } from 'lucide-react'
+import { Check, Images, LayoutGrid, RefreshCw, Trash2 } from 'lucide-react'
 import { STORY_TRANSITIONS, TRANSITION_LABELS, type StoryScene, type ShotTransition } from '@/types/story-studio'
 import { aspectBoxClass } from '@/lib/story-studio/aspect'
 import type { ShotWithMeta } from './StoryWizard'
@@ -19,6 +19,8 @@ interface Step5StoryboardProps {
   busyShotIds: Set<string>
   onPropose: () => void
   onGenerateKeyframe: (shotId: string) => void
+  onGenerateAll: () => void
+  generatingAll: boolean
   onApproveKeyframe: (shotId: string) => void
   onGenerateEndKeyframe: (shotId: string) => void
   onApproveEndKeyframe: (shotId: string) => void
@@ -32,7 +34,7 @@ interface Step5StoryboardProps {
 
 export function Step5Storyboard({
   shots, scenes, aspectRatio, proposing, error, busyShotIds,
-  onPropose, onGenerateKeyframe, onApproveKeyframe, onGenerateEndKeyframe, onApproveEndKeyframe, onEditPrompt, onSetContinuityAnchor, onSetTransition, onDeleteShot, onApprove, approving,
+  onPropose, onGenerateKeyframe, onGenerateAll, generatingAll, onApproveKeyframe, onGenerateEndKeyframe, onApproveEndKeyframe, onEditPrompt, onSetContinuityAnchor, onSetTransition, onDeleteShot, onApprove, approving,
 }: Step5StoryboardProps) {
   if (shots.length === 0) {
     return (
@@ -52,6 +54,8 @@ export function Step5Storyboard({
   const approvedCount = shots.filter(s => s.keyframe_status === 'approved').length
   const scenesWithShots = new Set(shots.map(s => s.scene_id))
   const missingScenes = scenes.filter(s => !scenesWithShots.has(s.id))
+  // Shots that still need a keyframe (none yet or a prior failure) and can generate.
+  const pendingCount = shots.filter(s => (s.keyframe_status === 'none' || s.keyframe_status === 'failed') && !!s.image_prompt).length
 
   return (
     <div className="space-y-6 px-5 py-5">
@@ -59,12 +63,20 @@ export function Step5Storyboard({
         <p className="text-sm text-muted-foreground">
           {approvedCount} of {shots.length} keyframes approved · only approved shots render in the next step
         </p>
-        {missingScenes.length > 0 && (
-          <Button variant="outline" size="sm" onClick={onPropose} disabled={proposing}>
-            {proposing ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <LayoutGrid className="mr-2 h-3.5 w-3.5" />}
-            Storyboard remaining {missingScenes.length} scene{missingScenes.length === 1 ? '' : 's'}
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {missingScenes.length > 0 && (
+            <Button variant="outline" size="sm" onClick={onPropose} disabled={proposing || generatingAll}>
+              {proposing ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <LayoutGrid className="mr-2 h-3.5 w-3.5" />}
+              Storyboard remaining {missingScenes.length} scene{missingScenes.length === 1 ? '' : 's'}
+            </Button>
+          )}
+          {pendingCount > 0 && (
+            <Button size="sm" onClick={onGenerateAll} disabled={generatingAll || proposing}>
+              {generatingAll ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <Images className="mr-2 h-3.5 w-3.5" />}
+              {generatingAll ? 'Generating keyframes…' : `Generate all keyframes (${pendingCount}) · ${pendingCount} credit${pendingCount === 1 ? '' : 's'}`}
+            </Button>
+          )}
+        </div>
       </div>
 
       {scenes.map(scene => {
@@ -203,7 +215,7 @@ export function Step5Storyboard({
                     <div className="mt-2 flex gap-2">
                       <Button
                         variant="outline" size="sm" className="flex-1"
-                        disabled={busy || !shot.image_prompt}
+                        disabled={busy || generatingAll || !shot.image_prompt}
                         onClick={() => onGenerateKeyframe(shot.id)}
                       >
                         {busy ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <RefreshCw className="mr-2 h-3.5 w-3.5" />}
