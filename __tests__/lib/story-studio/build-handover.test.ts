@@ -28,8 +28,9 @@ describe('buildHandoverPrompt', () => {
       scenes: [narr(1, 'u1'), narr(2, 'u2'), narr(3, 'u3')],
     })
     expect(out).toContain('with a continuous voiceover narration')
-    expect(out).toContain('the FIRST scene (Scene 1) target = its narration + 0.7s (lead-in)')
-    expect(out).toContain('the LAST scene (Scene 3) target = its narration + 2s (tail) by holding the last frame')
+    expect(out).toContain('Never change playback speed') // no time-stretch — script is sized to fit
+    expect(out).toContain('Scene 1, whose WAV starts 0.7s into its segment') // lead-in
+    expect(out).toContain("after Scene 3's narration ends, hold its last frame") // appended freeze, not slowdown
     expect(out).toContain('tpad')
   })
 
@@ -41,9 +42,9 @@ describe('buildHandoverPrompt', () => {
       scenes: [narr(1, 'u1'), narr(2, 'u2'), narr(3, null)],
     })
     // first scene still gets its lead-in
-    expect(out).toContain('the FIRST scene (Scene 1) target = its narration + 0.7s (lead-in)')
+    expect(out).toContain('Scene 1, whose WAV starts 0.7s into its segment')
     // last scene: no narration → natural length + appended hold (still breathes)
-    expect(out).toContain('the LAST scene (Scene 3) has no narration')
+    expect(out).toContain('Scene 3 has no narration')
     expect(out).toContain('append a 2s hold of its last frame')
   })
 
@@ -54,10 +55,10 @@ describe('buildHandoverPrompt', () => {
       shots: baseShots,
       scenes: [narr(1, null), narr(2, 'u2'), narr(3, 'u3')],
     })
-    expect(out).toContain('the FIRST scene (Scene 1) has no narration')
-    expect(out).toContain('narration starts at the first narrated scene')
-    // last narrated → real tail
-    expect(out).toContain('the LAST scene (Scene 3) target = its narration + 2s (tail)')
+    // first scene un-narrated → no lead-in clause
+    expect(out).not.toContain('whose WAV starts 0.7s')
+    // last narrated → held-frame tail (no speed change)
+    expect(out).toContain("after Scene 3's narration ends, hold its last frame")
   })
 
   it('(d) zero narration: video-only fallback, no narration phrasing or audio-buffer line', () => {
@@ -82,7 +83,7 @@ describe('buildHandoverPrompt', () => {
       shots: baseShots, // scenes 1,2,3 only
       scenes: [narr(1, 'u1'), narr(2, 'u2'), narr(3, 'u3'), narr(4, 'u4')],
     })
-    expect(out).toContain('the LAST scene (Scene 3)')
+    expect(out).toContain("after Scene 3's narration ends")
     expect(out).not.toContain('Scene 4')
   })
 
@@ -93,8 +94,8 @@ describe('buildHandoverPrompt', () => {
       shots: [shot(1, 1)],
       scenes: [narr(1, 'u1')],
     })
-    expect(out).toContain('the FIRST scene (Scene 1) target = its narration + 0.7s (lead-in)')
-    expect(out).toContain('the LAST scene (Scene 1) target = its narration + 2s (tail)')
+    expect(out).toContain('Scene 1, whose WAV starts 0.7s into its segment')
+    expect(out).toContain("after Scene 1's narration ends, hold its last frame")
     expect(out).toContain('720×720')
   })
 })
