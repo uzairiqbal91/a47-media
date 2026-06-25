@@ -84,7 +84,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       }
       const { description, scriptText } = validated.data
       // upsert on (episode_id, scene_number): beat → scene mapping is 1:1
-      const { error } = await supabase
+      const { data: saved, error } = await supabase
         .from('story_scenes')
         .upsert(
           {
@@ -96,16 +96,23 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           },
           { onConflict: 'episode_id,scene_number' }
         )
-      if (error) {
+        .select('id')
+        .single()
+      if (error || !saved) {
         console.error('[story-studio] scene save failed:', error)
         return { sceneNumber: beat.beatNumber, ok: false, error: 'Failed to save scene' }
       }
-      // regenerating a scene's script is how a stale scene recovers (stale is
-      // a server-owned column — service client)
+      // Symmetric cascade (issue #4): this regenerate rewrites BOTH fields, so
+      // invalidate BOTH chains — reset THIS scene's narration (the script
+      // changed) and clear its own stale flag (it was just regenerated). The
+      // VISUAL restale is done once, episode-wide, after the loop — matching the
+      // edit route (PATCH /scenes) and staying safe for cross-scene continuity.
+      // On first-ever generation these are no-ops (no shots/narration yet).
       const serviceClient = await createServiceClient()
-      await serviceClient.from('story_scenes')
-        .update({ stale: false })
-        .eq('episode_id', id).eq('scene_number', beat.beatNumber).eq('stale', true)
+      await Promise.all([
+        serviceClient.from('story_scenes').update({ stale: false }).eq('id', saved.id).eq('stale', true),
+        serviceClient.from('story_scenes').update({ narration_status: 'none' }).eq('id', saved.id).neq('narration_status', 'none'),
+      ])
       return { sceneNumber: beat.beatNumber, ok: true }
     } catch (error) {
       console.error(`[story-studio] scene ${beat.beatNumber} generation failed:`, error)
@@ -121,6 +128,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     for (const s of settled) {
       results.push(s.status === 'fulfilled' ? s.value : { sceneNumber: -1, ok: false, error: 'Unexpected failure' })
     }
+  }
+
+  // Visual restale (issue #4, episode-wide to match PATCH /scenes): a regenerated
+  // description can shift downstream scenes via the storyboard's continuity
+  // threading, so restale every shot + dequeue queued renders when anything was
+  // regenerated. No-op on first-ever generation (no shots yet).
+  if (results.some(r => r.ok)) {
+    const serviceClient = await createServiceClient()
+    await Promise.all([
+      serviceClient.from('story_shots').update({ stale: true }).eq('episode_id', id).eq('stale', false),
+      serviceClient.from('story_shots').update({ video_status: 'none' }).eq('episode_id', id).eq('video_status', 'queued'),
+    ])
   }
 
   if (results.some(r => r.ok) && episode.current_step === 'beats') {
