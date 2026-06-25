@@ -68,6 +68,22 @@ export function emotionWordsPerSec(mood?: string | null, intensity?: number | nu
 }
 
 /**
+ * Phase 4 — shot-tempo guidance for the storyboard, by emotional intensity
+ * (arousal). Respects the 4s shot floor: high arousal means SHORT shots plus fast
+ * internal cut-rhythm (timecoded cut-lists inside the videoPrompt), not sub-4s
+ * clips. Returns a prose line for the storyboard prompt (empty when no signal).
+ */
+export function shotTempoGuidance(mood?: string | null, intensity?: number | null): string {
+  if (intensity == null && !mood) return ''
+  const level = intensity ?? 5
+  const moodNote = mood ? ` (mood: ${mood})` : ''
+  if (level <= 3) return `EMOTIONAL TEMPO${moodNote}: low arousal — favor LONG, lingering shots (10–15s), slow or static camera, held reaction moments; very few cuts. Let it breathe.`
+  if (level <= 6) return `EMOTIONAL TEMPO${moodNote}: moderate — shots ~5–8s, natural camera movement and cut rhythm.`
+  if (level <= 9) return `EMOTIONAL TEMPO${moodNote}: high arousal — SHORT shots (4–5s) and a fast internal cut-rhythm (timecoded cut-lists inside videoPrompt); urgent, mobile camera, hard cuts.`
+  return `EMOTIONAL TEMPO${moodNote}: peak — shortest shots (4s) with relentless rapid-montage cut-rhythm inside the videoPrompt; maximum urgency.`
+}
+
+/**
  * Phase 3 — how much voiceover a beat carries (the silence lever). `factor` scales
  * the word budget; `instruction` goes into the script prompt. `silent` → no VO at
  * all (the script is emitted empty and the scene plays under the image).

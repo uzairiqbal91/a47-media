@@ -1,6 +1,6 @@
 import type { Beat, DramaSubgenre, StoryGenre, StoryLanguage, VisualStyle } from '@/types/story-studio'
 import { LANGUAGE_LABELS, MAX_EPISODE_SECONDS, MAX_SHOTS_PER_SCENE } from '@/types/story-studio'
-import { emotionWordsPerSec, densityGuidance } from '@/lib/story-studio/emotion'
+import { emotionWordsPerSec, densityGuidance, shotTempoGuidance } from '@/lib/story-studio/emotion'
 
 // Visual art-direction lock. Injected into EVERY reference-image + keyframe
 // prompt so the whole episode shares one rendering style (the enforcement for
@@ -298,6 +298,8 @@ export function buildStoryboardScenePrompts(
   const styleLock = visualStyle
     ? `\nVISUAL STYLE LOCK: the whole production is rendered in ${VISUAL_STYLE_GUIDANCE[visualStyle]}. Each imagePrompt must describe content that suits this style; never request a different art medium or rendering style (e.g. don't say "photorealistic" unless that IS the style).`
     : ''
+  // Phase 4 — emotional intensity drives shot tempo (durations + cut rhythm).
+  const tempo = shotTempoGuidance(beat.mood, beat.emotionalIntensity)
   const system = `You are a storyboard artist breaking one scene of a vertical (9:16) video into shots.
 
 ${guidanceBlock(genre, subGenre)}${styleLock}
@@ -307,6 +309,7 @@ Each shot is ONE continuous AI-video generation of 4–15 seconds, rendered and 
 Fine, fast cut-rhythm does NOT mean many tiny shots — sub-4s clips are impossible. Instead, when the direction calls for rapid moments or a montage feel, put that pacing INSIDE one shot's videoPrompt as a TIMECODED shot-list, e.g.:
 "0.0–0.6s: close-up of hands on a desk; 0.6–1.1s: cut to people around a table; 1.1–1.6s: macro of a hand drawing a line…"
 The video model renders those internal cuts. One generation can contain many on-screen cuts.
+${tempo ? `\n${tempo}` : ''}
 
 Return JSON:
 {
