@@ -104,6 +104,16 @@ export type WizardStep = (typeof WIZARD_STEPS)[number]
 export const VIN_ROLES = ['open_loop', 'credibility', 'escalation', 'payoff'] as const
 export type VinRole = (typeof VIN_ROLES)[number]
 
+// Emotion layer (per beat) — valence × arousal(intensity), plus the narration
+// density (the silence lever). These drive per-scene delivery/density/tempo
+// downstream. All OPTIONAL on the beat so existing beat_sheet rows still parse.
+export const STORY_VALENCES = ['positive', 'negative', 'neutral'] as const
+export type StoryValence = (typeof STORY_VALENCES)[number]
+// dense = fills the time (setup) · sparse = leaves gaps · minimal = one line then
+// space · silent = NO voiceover (the image carries it; script_text emitted empty)
+export const NARRATION_DENSITIES = ['dense', 'sparse', 'minimal', 'silent'] as const
+export type NarrationDensity = (typeof NARRATION_DENSITIES)[number]
+
 // Per-shot duration: 4–15s. Floor 4 = Seedance 2.0's minimum (safe for both
 // providers regardless of routing). Ceiling 15 = empirically verified
 // 2026-06-13 that HappyHorse R2V and Seedance both honor 15s exactly.
@@ -280,6 +290,11 @@ export const beatSchema = z.object({
   vinRole: z.enum(VIN_ROLES),
   emotionalIntensity: z.number().int().min(1).max(10),
   durationSec: z.number().int().min(SHOT_DURATION_MIN).max(60),
+  // Emotion layer (optional — old rows + non-emotion-aware output omit them;
+  // consumers default to today's behavior). emotionalIntensity above = arousal.
+  valence: z.enum(STORY_VALENCES).optional(),
+  mood: z.string().max(40).optional(),
+  narrationDensity: z.enum(NARRATION_DENSITIES).optional(),
 })
 export type Beat = z.infer<typeof beatSchema>
 

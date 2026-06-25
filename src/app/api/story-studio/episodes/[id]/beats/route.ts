@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildBeatSheetPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
+import { emotionalCurveWarnings } from '@/lib/story-studio/emotion'
 import { beatsResponseSchema, ensureBeatIds, MAX_EPISODE_SECONDS, type DramaSubgenre, type StoryGenre } from '@/types/story-studio'
 
 export const maxDuration = 300
@@ -59,6 +60,12 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   }
 
   const { digest, beats } = validated.data
+
+  // Soft observability check (never blocks): flag if the emotional curve drifts
+  // from the contrast rules the prompt asks for, so we can see model drift.
+  const curveWarnings = emotionalCurveWarnings(beats)
+  if (curveWarnings.length) console.warn('[story-studio] emotional-curve drift:', curveWarnings.join(' · '))
+
   const totalSec = beats.reduce((s, b) => s + b.durationSec, 0)
   if (totalSec > MAX_EPISODE_SECONDS) {
     // soft-normalize: scale durations down proportionally rather than failing
