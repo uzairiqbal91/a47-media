@@ -1,4 +1,4 @@
-import type { Beat, StoryValence } from '@/types/story-studio'
+import type { Beat, StoryValence, NarrationDensity } from '@/types/story-studio'
 
 // Emotion-layer helpers. Phase 1: a SOFT validator of the emotional curve — the
 // research-backed contrast rules (see docs/plans/2026-06-25-feat-story-studio-
@@ -47,6 +47,44 @@ export function deliveryInstruction(mood?: string | null, intensity?: number | n
   }
   if (hi) return 'Driven and energetic; quicker pace; bright and fully engaged.'
   return 'Natural, measured delivery with clear emotional presence.'
+}
+
+/**
+ * Phase 3 — the TARGET writing rate (words/sec) for a scene's script, by mood +
+ * intensity. These are deliberately UNDER the spoken rate (neutral baseline 1.7,
+ * matching the prior hard-coded value) so the narration fits with headroom. Slow
+ * emotions (grief/tender) get fewer words; fast ones (panic/tension) more.
+ */
+export function emotionWordsPerSec(mood?: string | null, intensity?: number | null): number {
+  const m = (mood ?? '').toLowerCase()
+  const level = intensity ?? 5
+  const has = (list: string[]) => list.some(k => m.includes(k))
+  if (has(FAST_MOODS)) return level >= 8 ? 2.4 : 2.0      // tension → panic: more words, faster
+  if (has(WEIGHTY_MOODS)) return 1.5                       // measured, weighty
+  if (has(SLOW_MOODS)) return level >= 7 ? 1.1 : 1.3       // heavy grief vs gentle/tender
+  if (level >= 8) return 2.1
+  if (level <= 3) return 1.4
+  return 1.7                                               // neutral baseline (unchanged)
+}
+
+/**
+ * Phase 3 — how much voiceover a beat carries (the silence lever). `factor` scales
+ * the word budget; `instruction` goes into the script prompt. `silent` → no VO at
+ * all (the script is emitted empty and the scene plays under the image).
+ */
+export function densityGuidance(density?: NarrationDensity | null): { factor: number; instruction: string } {
+  switch (density) {
+    case 'silent':
+      return { factor: 0, instruction: 'This beat is SILENT — return "scriptText" as an empty string (""). No voiceover at all; the image carries the moment.' }
+    case 'minimal':
+      return { factor: 0.3, instruction: 'MINIMAL narration — at most ONE short line that reorients the moment, then let it breathe. Far fewer words than the time allows; silence is the point.' }
+    case 'sparse':
+      return { factor: 0.6, instruction: 'SPARSE narration — short lines with gaps; imply more than you say; leave room for the image to do the work.' }
+    case 'dense':
+      return { factor: 1.0, instruction: 'Fuller narration is appropriate here — orient the viewer; this is a setup/context beat.' }
+    default:
+      return { factor: 1.0, instruction: '' } // unset → today's behavior
+  }
 }
 
 /**

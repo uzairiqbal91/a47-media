@@ -319,10 +319,11 @@ export const beatsResponseSchema = z.object({
   beats: z.array(beatSchema).min(3).max(8),
 })
 
-/** LLM response shape for a single scene's script */
+/** LLM response shape for a single scene's script. scriptText may be empty: a
+ *  beat with narrationDensity 'silent' carries no voiceover (the image carries it). */
 export const sceneScriptResponseSchema = z.object({
   description: z.string().min(1).max(2000),
-  scriptText: z.string().min(1).max(10000),
+  scriptText: z.string().max(10000),
 })
 
 /** LLM response shape for reference-asset proposals (Step 4) */
