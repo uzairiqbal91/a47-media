@@ -39,7 +39,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       .not('video_url', 'is', null),
     supabase
       .from('story_scenes')
-      .select('scene_number, narration_audio_url')
+      .select('scene_number, narration_audio_url, narration_status')
       .eq('episode_id', id)
       .order('scene_number'),
   ])
@@ -83,9 +83,13 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: 'No completed shots yet — render shots before exporting the assembly prompt' }, { status: 400 })
   }
 
+  // Only ship narration that is currently 'ready'. A scene whose status was
+  // reset (e.g. a shot-duration/storyboard change invalidated the fit) may still
+  // carry a stale narration_audio_url — that WAV no longer matches the video, so
+  // treat the scene as un-voiced (silent) until it's re-voiced.
   const handoverScenes: HandoverScene[] = (scenes ?? []).map(s => ({
     sceneNumber: s.scene_number,
-    narrationUrl: s.narration_audio_url ?? null,
+    narrationUrl: s.narration_status === 'ready' ? (s.narration_audio_url ?? null) : null,
   }))
 
   const prompt = buildHandoverPrompt({

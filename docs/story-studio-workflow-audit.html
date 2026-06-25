@@ -366,6 +366,18 @@ stateDiagram-v2
     </tbody>
   </table>
 
+  <h3>Narration-fit hardening (closes the fit-enforcement gap)</h3>
+  <p class="sub">Narration must fit each scene's video length (sum of shot durations) — but the fit could only be enforced once shots exist, and even a good fit silently rotted when the video length later changed. Three fixes make the fit guarantee hold for the whole lifecycle.</p>
+  <table>
+    <thead><tr><th>#</th><th>Gap</th><th>Fix</th><th>Where</th></tr></thead>
+    <tbody>
+      <tr><td>F7</td><td><b>Voicing before shots = no fit check.</b> A scene with a script but no shots had no known video length, so the fit-loop was skipped and the narration was sized to a guess and stamped <code>ready</code> anyway.</td><td><b>Hard gate:</b> "Generate voiceover" is disabled until every scripted scene is storyboarded; the panel names the scenes still missing shots. Narration is never created without a verifiable fit.</td><td><span class="pill">NarrationPanel.tsx · StoryWizard.tsx</span></td></tr>
+      <tr><td>F8</td><td><b>Fit silently rots.</b> Editing a shot's duration, deleting a shot, or re-storyboarding changes the scene's video length — the already-voiced WAV no longer fits, with no signal (issue #3, video-length axis).</td><td><b>Re-voice cascade:</b> those three mutations reset the scene's <code>narration_status → none</code> (reusing the enum — no DDL), so the UI prompts a re-voice and the count drops.</td><td><span class="pill">shots/[id]/route.ts (PATCH+DELETE) · storyboard/route.ts</span></td></tr>
+      <tr><td>F9</td><td><b>Stale WAV could still ship.</b> The handover emitted <code>narration_audio_url</code> whenever it was non-null — ignoring <code>narration_status</code> — so a reset (or <code>failed</code>) scene with a leftover URL would still be assembled into the film.</td><td>Handover now only emits narration when <code>narration_status === 'ready'</code>; a reset scene is treated as silent (natural length), which the recipe already handles.</td><td><span class="pill">handover/route.ts</span></td></tr>
+    </tbody>
+  </table>
+  <p style="font-size:12.5px;color:var(--muted)">Together these close <b>gap 2</b> (no enforcement before shots) and the video-length half of <b>issue #3</b> (auto-invalidate on change). Still open: the <em>script-text</em> half of #3 — editing/regenerating <code>script_text</code> should also reset narration — which is bundled with the #1 description/script decouple work.</p>
+
   <h3>Keyframe — <code>keyframe_status</code></h3>
   <table>
     <thead><tr><th>State</th><th>Legal actions</th><th>Wizard (Step5)</th><th>Canvas (node · inspector)</th><th>Verdict</th></tr></thead>
@@ -412,7 +424,7 @@ stateDiagram-v2
   <table>
     <thead><tr><th>State</th><th>Legal actions</th><th>Wizard (NarrationPanel)</th><th>Canvas</th><th>Verdict</th></tr></thead>
     <tbody>
-      <tr><td>any (none/generating/ready/failed)</td><td>Generate voiceover (episode-wide) · preview · pick voice</td><td>full panel ✓ (episode-scoped, all-or-nothing)</td><td><b>nothing — no narration surface at all</b></td><td><span class="badge b-bad">D</span> voiceover + assembly-prompt are Wizard-only</td></tr>
+      <tr><td>any (none/generating/ready/failed)</td><td>Generate voiceover <b>only once all scripted scenes are storyboarded</b> (fit needs the shot timing) · preview · pick voice</td><td>full panel ✓ — now <b>gated on storyboard</b> (F7) + auto-resets on a length change (F8)</td><td><b>nothing — no narration surface at all</b></td><td><span class="badge b-bad">D</span> voiceover + assembly-prompt are Wizard-only (parity gap)</td></tr>
     </tbody>
   </table>
 
@@ -437,7 +449,7 @@ stateDiagram-v2
   <div class="grid">
     <div class="card"><span class="tag">stuck spinner · class D · the real one</span><h4>Keyframe / end-keyframe / motion-board stuck <code>generating</code></h4><p>The route CAS-writes <code>generating</code> to the DB and a <code>catch</code> writes <code>failed</code> — but a hard Vercel kill (the call can run ~2–3 min against a 300s cap, esp. the board) skips the <code>catch</code>, leaving the row <code>generating</code> forever. <b>Confirmed no sweep resets these three statuses anywhere</b> (unlike render, which the drain cron heals). The card spins with no recovery — this is the "stale spinner" we hit, and motion-board issue #5. <b>Fix:</b> add a drain-cron pass that resets <code>generating</code>→<code>failed</code> when <code>updated_at</code> &gt; ~5 min (mirror the render orphan heal).</p><span class="loc">keyframe/end-keyframe route CAS · generate-shot-motion-board:82 · NO sweep in drain-queued-shots.ts</span></div>
     <div class="card"><span class="tag">silent seam · issues #9/#10</span><h4>Seam preconditions drop silently</h4><p>continuous needs the next keyframe approved; match_cut needs an approved end_keyframe; HappyHorse can't chain at all. Unmet → renders un-chained with no UI signal. Surfacing this in Step 6 / the inspector is the fix (issues #9, #10).</p><span class="loc">submit-shot-render:162,165 · routeShot</span></div>
-    <div class="card"><span class="tag">cascade · issues #1–#4,#8</span><h4>The script/description coupling + refund-message lie</h4><p>Confirmed still real: script edit restales all visuals (#2), no narration auto-stale (#3), regenerate under-invalidates (#4), no script-only regen (#1), and the end-keyframe 502 says "credit refunded" without an explicit refund (#8). These are the §7 issues — server/cascade logic, tracked separately (the decouple work is the one Ken approved).</p><span class="loc">scenes/[id]:64 · script/route · end-keyframe route</span></div>
+    <div class="card"><span class="tag">cascade · issues #1–#4,#8</span><h4>The script/description coupling + refund-message lie</h4><p>Confirmed still real: script edit restales all visuals (#2), regenerate under-invalidates (#4), no script-only regen (#1), and the end-keyframe 502 says "credit refunded" without an explicit refund (#8). <b>#3 partially closed</b> — narration now auto-resets when the video length changes (F8); the remaining half is resetting it on a <em>script-text</em> change, bundled with the #1 decouple. These are the §7 issues — server/cascade logic, tracked separately (the decouple work is the one Ken approved).</p><span class="loc">scenes/[id]:64 · script/route · end-keyframe route</span></div>
   </div>
 
   <h3>Verified handled — flagged in the first sweep, then ruled out</h3>

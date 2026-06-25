@@ -14,12 +14,16 @@ import {
 // Finalize-step panel: voice the scene scripts (continuous narration that bridges
 // the shots) and download the agent-handover assembly prompt. The full stitch runs
 // on the user's own laptop via that prompt — no server/VPS render.
-export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initialVoice }: {
+export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initialVoice, sceneIdsWithShots }: {
   episodeId: string
   projectId: string
   scenes: StorySceneWithMeta[]
   setScenes: Dispatch<SetStateAction<StorySceneWithMeta[]>>
   initialVoice: NarrationVoice | null
+  // scenes that have ≥1 shot — only these have a locked video length to fit the
+  // narration to. Voicing a scene before it's storyboarded would size the audio
+  // to a guess, so the button is gated until every scripted scene is covered.
+  sceneIdsWithShots: Set<string>
 }) {
   const [voiceId, setVoiceId] = useState(initialVoice?.voiceId ?? DEFAULT_NARRATION_VOICE.voiceId)
   const [generating, setGenerating] = useState(false)
@@ -32,6 +36,10 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
 
   const withScript = scenes.filter(s => s.script_text?.trim())
   const voiced = withScript.filter(s => s.narration_status === 'ready').length
+  // scripted scenes that aren't storyboarded yet → their video length isn't
+  // locked, so narration can't be fit-checked. Gate voicing until none remain.
+  const unstoryboarded = withScript.filter(s => !sceneIdsWithShots.has(s.id))
+  const blockedByStoryboard = unstoryboarded.length > 0
   // ready scenes with audio, in narrative order — drives the preview players.
   const voicedScenes = scenes
     .filter(s => s.narration_status === 'ready' && !!s.narration_audio_url)
@@ -143,7 +151,11 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
           >
             {STORY_NARRATION_VOICES.map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
           </select>
-          <Button variant="outline" onClick={generate} disabled={generating || withScript.length === 0}>
+          <Button
+            variant="outline" onClick={generate}
+            disabled={generating || withScript.length === 0 || blockedByStoryboard}
+            title={blockedByStoryboard ? 'Storyboard every scene first — narration is sized to the shot timing' : undefined}
+          >
             {generating ? <Spinner className="mr-2 h-4 w-4" /> : <Mic className="mr-2 h-4 w-4" />}
             {voiced > 0 ? 'Re-generate voiceover' : 'Generate voiceover'}
           </Button>
@@ -153,9 +165,15 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
           </Button>
         </div>
       </div>
-      <p className="mt-2 text-[11px] text-muted-foreground">
-        Stitch the final film on your own computer: the assembly prompt includes a package preflight + every clip and voice link, for a coding agent to run locally. No server render.
-      </p>
+      {blockedByStoryboard ? (
+        <p className="mt-2 text-[11px] text-amber-700 dark:text-amber-500">
+          Storyboard {unstoryboarded.length === 1 ? 'scene' : 'scenes'} {unstoryboarded.map(s => s.scene_number).join(', ')} before voicing — narration is sized to each scene&apos;s shot timing, which isn&apos;t locked until it has shots.
+        </p>
+      ) : (
+        <p className="mt-2 text-[11px] text-muted-foreground">
+          Stitch the final film on your own computer: the assembly prompt includes a package preflight + every clip and voice link, for a coding agent to run locally. No server render.
+        </p>
+      )}
 
       {/* Preview the generated voiceover before stitching — play all back-to-back
           (narrative order) or scrub each scene individually. */}

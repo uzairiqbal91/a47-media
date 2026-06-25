@@ -40,7 +40,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: shot } = await supabase
     .from('story_shots')
-    .select('id, keyframe_status, end_keyframe_status, video_status')
+    .select('id, scene_id, duration_sec, keyframe_status, end_keyframe_status, video_status')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -114,6 +114,18 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: 'Failed to save shot' }, { status: 500 })
   }
 
+  // changing a shot's duration changes its scene's video length, so any voiced
+  // narration (sized to the OLD length) no longer fits. Reset the scene's
+  // narration so the UI prompts a re-voice — never ship audio sized to a stale
+  // budget. (narration_status has no trigger; the owner's client may write it.)
+  if (durationSec !== undefined && durationSec !== shot.duration_sec) {
+    await supabase.from('story_scenes')
+      .update({ narration_status: 'none' })
+      .eq('id', shot.scene_id)
+      .eq('publisher_id', user.id)
+      .neq('narration_status', 'none')
+  }
+
   // editing the image prompt invalidates the current keyframe (S7: triggers
   // regen + approval reset) — server-owned column, service client
   if (imagePrompt !== undefined && ['ready', 'approved'].includes(shot.keyframe_status)) {
@@ -135,7 +147,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
 
   const { data: shot } = await supabase
     .from('story_shots')
-    .select('id, video_status')
+    .select('id, scene_id, video_status')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -146,5 +158,15 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
 
   const { error } = await supabase.from('story_shots').delete().eq('id', id).eq('publisher_id', user.id)
   if (error) return NextResponse.json({ error: 'Failed to delete shot' }, { status: 500 })
+
+  // deleting a shot shortens the scene's video length → voiced narration no
+  // longer fits; reset it so the UI prompts a re-voice (same fit-rot as a
+  // duration edit).
+  await supabase.from('story_scenes')
+    .update({ narration_status: 'none' })
+    .eq('id', shot.scene_id)
+    .eq('publisher_id', user.id)
+    .neq('narration_status', 'none')
+
   return NextResponse.json({ ok: true })
 }

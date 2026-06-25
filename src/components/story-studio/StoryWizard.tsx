@@ -751,6 +751,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
                 scenes={scenes}
                 setScenes={setScenes}
                 initialVoice={project.narration_voice}
+                sceneIdsWithShots={new Set(shots.map(s => s.scene_id))}
               />
             </div>
             <Step6Shots

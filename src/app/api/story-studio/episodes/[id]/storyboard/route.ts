@@ -246,6 +246,19 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       .eq('id', id).eq('publisher_id', user.id)
   }
 
+  // Newly-storyboarded scenes now have a defined video length (sum of shot
+  // durations). Any narration voiced before this — sized to the beat estimate,
+  // not real shots — no longer has a verified fit, so reset it to prompt a
+  // re-voice against the real timing.
+  const storyboardedSceneIds = sceneResults.filter(r => r.ok).map(r => r.sceneId)
+  if (storyboardedSceneIds.length > 0) {
+    await supabase.from('story_scenes')
+      .update({ narration_status: 'none' })
+      .in('id', storyboardedSceneIds)
+      .eq('publisher_id', user.id)
+      .neq('narration_status', 'none')
+  }
+
   const { data: allShots } = await supabase
     .from('story_shots')
     .select('id, scene_id, shot_number, vin_role, duration_sec, image_prompt, video_prompt, keyframe_url, keyframe_status, video_status, stale, error_message, transition, continuity_anchor, motion_board_url, copyright_refined, end_image_prompt, end_keyframe_url, end_keyframe_status, updated_at, story_shot_references(reference_asset_id, position)')
