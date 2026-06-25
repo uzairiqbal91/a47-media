@@ -2,8 +2,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { synthesizeSpeech, type QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { chunkTextForTTS, concatenateWavBuffers } from '@/lib/ai/audio-utils'
 import { callOpenRouter, HAIKU_MODEL } from '@/lib/ai/openrouter'
+import { deliveryInstruction } from '@/lib/story-studio/emotion'
 import {
-  LANGUAGE_LABELS, DEFAULT_NARRATION_VOICE,
+  LANGUAGE_LABELS, DEFAULT_NARRATION_VOICE, beatSheetSchema,
   type DramaSubgenre, type StoryGenre, type StoryLanguage, type NarrationVoice,
 } from '@/types/story-studio'
 
@@ -63,8 +64,23 @@ async function shortenNarration(script: string, targetSec: number, currentSec: n
   }
 }
 
-/** Per-genre tone instruction for the instruct TTS model. */
-export function narrationTone(genre: StoryGenre | undefined, subGenre: DramaSubgenre | null): string {
+/**
+ * Tone instruction for the instruct TTS model. The genre/sub-genre set the base
+ * register; an optional per-scene `emotion` (mood + intensity, from the beat)
+ * appends an explicit delivery instruction so a grief scene is voiced slow and
+ * heavy while a panic scene is fast and clipped (Phase 2).
+ */
+export function narrationTone(
+  genre: StoryGenre | undefined,
+  subGenre: DramaSubgenre | null,
+  emotion?: { mood?: string | null; intensity?: number | null },
+): string {
+  const base = baseTone(genre, subGenre)
+  const delivery = deliveryInstruction(emotion?.mood, emotion?.intensity)
+  return delivery ? `${base} Delivery for THIS scene: ${delivery}` : base
+}
+
+function baseTone(genre: StoryGenre | undefined, subGenre: DramaSubgenre | null): string {
   if (genre === 'fictional_drama') {
     const map: Partial<Record<DramaSubgenre, string>> = {
       revenge: 'tense, gritty, simmering — building to triumph',
@@ -98,17 +114,25 @@ export interface NarrationResult { sceneId: string; status: 'ready' | 'failed'; 
 export async function generateEpisodeNarration(serviceClient: SupabaseClient<any>, userId: string, episodeId: string, sceneIds?: string[]): Promise<NarrationResult[]> {
   const { data: ep } = await serviceClient
     .from('story_episodes')
-    .select('id, story_projects(narration_voice, language, genre, sub_genre)')
+    .select('id, beat_sheet, story_projects(narration_voice, language, genre, sub_genre)')
     .eq('id', episodeId)
     .single()
   const proj = Array.isArray(ep?.story_projects) ? ep?.story_projects[0] : ep?.story_projects
+  const genre = proj?.genre as StoryGenre | undefined
+  const subGenre = (proj?.sub_genre as DramaSubgenre | null) ?? null
+  // Per-scene emotion (mood + intensity) from the beat sheet — scene_number maps
+  // 1:1 to beatNumber. Lets the TTS delivery match each scene's feeling.
+  const parsedSheet = beatSheetSchema.safeParse(ep?.beat_sheet)
+  const beatByNumber = new Map<number, { mood?: string | null; intensity?: number | null }>()
+  if (parsedSheet.success) {
+    for (const b of parsedSheet.data.beats) beatByNumber.set(b.beatNumber, { mood: b.mood ?? null, intensity: b.emotionalIntensity })
+  }
   // narration_voice is unconstrained jsonb (service-role / direct writes bypass
   // the PATCH zod schema), so guard the voiceId rather than blindly trusting it —
   // a missing/empty id falls back to the default narrator.
   const rawVoiceId = (proj?.narration_voice as NarrationVoice | null)?.voiceId
   const voice = ((typeof rawVoiceId === 'string' && rawVoiceId.trim()) ? rawVoiceId : DEFAULT_NARRATION_VOICE.voiceId) as QwenTTSVoice
   const language = LANGUAGE_LABELS[(proj?.language as StoryLanguage) ?? 'en'] ?? 'English'
-  const instructions = narrationTone(proj?.genre as StoryGenre | undefined, (proj?.sub_genre as DramaSubgenre | null) ?? null)
 
   // Recover from a prior run killed mid-loop (Vercel maxDuration): scenes left
   // in 'generating' would otherwise show in-progress forever. Reset them so this
@@ -121,7 +145,7 @@ export async function generateEpisodeNarration(serviceClient: SupabaseClient<any
 
   let scenesQuery = serviceClient
     .from('story_scenes')
-    .select('id, script_text')
+    .select('id, scene_number, script_text')
     .eq('episode_id', episodeId)
   if (sceneIds && sceneIds.length > 0) scenesQuery = scenesQuery.in('id', sceneIds)
   const { data: scenes } = await scenesQuery.order('scene_number')
@@ -144,6 +168,8 @@ export async function generateEpisodeNarration(serviceClient: SupabaseClient<any
     await serviceClient.from('story_scenes').update({ narration_status: 'generating' }).eq('id', scene.id)
     try {
       const budget = sceneBudgetSec.get(scene.id) ?? null
+      // per-scene delivery from this scene's beat emotion (Phase 2)
+      const instructions = narrationTone(genre, subGenre, beatByNumber.get(scene.scene_number))
       let script = scene.script_text
       let audioBuffer = await synthesizeScene(script, voice, language, instructions)
 

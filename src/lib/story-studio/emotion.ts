@@ -11,6 +11,44 @@ function isFlip(a: StoryValence | undefined, b: StoryValence | undefined): boole
   return (a === 'positive' && b === 'negative') || (a === 'negative' && b === 'positive')
 }
 
+// Mood families → delivery shape. Matched as substrings against the beat's free-text
+// `mood`, so "simmering dread", "heartbroken", "panic" all resolve. Order matters:
+// fast/tense is checked before slow so "tense grief" leans tense.
+const FAST_MOODS = ['fear', 'panic', 'terror', 'tense', 'tension', 'urgent', 'anger', 'angry', 'rage', 'frantic', 'anxious', 'desperate', 'alarm', 'chaos', 'adrenaline', 'thrill']
+const WEIGHTY_MOODS = ['triumph', 'resolve', 'revelation', 'reveal', 'gravitas', 'defiant', 'vindicat', 'epiphany', 'reckoning', 'awe', 'powerful']
+const SLOW_MOODS = ['grief', 'sad', 'sorrow', 'tender', 'melanchol', 'intimate', 'calm', 'wistful', 'somber', 'quiet', 'reflective', 'longing', 'heartbreak', 'heartbroken', 'lonely', 'gentle', 'nostalg', 'dread', 'mourn']
+
+/**
+ * Phase 2 — an explicit prosodic delivery instruction for an instruct-TTS model
+ * (Qwen3-TTS), derived from a beat's mood + intensity. Research: explicit
+ * descriptors ("slow, long pauses") beat vague labels ("sad"). Returns null when
+ * there's nothing to specialize on (caller keeps the genre-wide tone).
+ */
+export function deliveryInstruction(mood?: string | null, intensity?: number | null): string | null {
+  if (!mood && (intensity == null)) return null
+  const m = (mood ?? '').toLowerCase()
+  const level = intensity ?? 5
+  const hi = level >= 7
+  const lo = level <= 3
+  const has = (list: string[]) => list.some(k => m.includes(k))
+
+  if (has(FAST_MOODS)) {
+    return hi
+      ? 'Fast, urgent, breathless; voice higher and tense; short, clipped sentences; barely contained.'
+      : 'Slightly faster and tightened; clipped phrases; a current of unease underneath.'
+  }
+  if (has(WEIGHTY_MOODS)) {
+    return 'Measured, deliberate, and weighty; full resonance; a brief, powerful pause before key words; building.'
+  }
+  if (has(SLOW_MOODS) || lo) {
+    return hi
+      ? 'Slow and heavy with long pauses; voice quiet and restrained, holding the emotion back; each line lands with weight.'
+      : 'Soft, slow, and gentle; warm and a little breathy; unhurried pauses; intimate and understated.'
+  }
+  if (hi) return 'Driven and energetic; quicker pace; bright and fully engaged.'
+  return 'Natural, measured delivery with clear emotional presence.'
+}
+
 /**
  * Returns human-readable warnings where the beat sheet's emotional curve violates
  * the contrast rules. Empty array = looks good. Checks that need the emotion fields
