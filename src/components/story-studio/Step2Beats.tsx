@@ -16,6 +16,21 @@ const VIN_LABELS: Record<VinRole, string> = {
   payoff: 'Payoff',
 }
 
+// Emotion layer display (valence colour-codes the arc; density = the silence lever).
+const VALENCE_CHIP: Record<string, string> = {
+  positive: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400',
+  negative: 'bg-rose-500/15 text-rose-700 dark:text-rose-400',
+  neutral: 'bg-muted text-muted-foreground',
+}
+const VALENCE_BAR: Record<string, string> = {
+  positive: 'bg-emerald-500/70',
+  negative: 'bg-rose-500/70',
+  neutral: 'bg-muted-foreground/40',
+}
+const DENSITY_LABEL: Record<string, string> = {
+  dense: 'full VO', sparse: 'sparse VO', minimal: 'minimal VO', silent: 'silent',
+}
+
 interface Step2BeatsProps {
   beats: Beat[] | null
   generating: boolean
@@ -62,6 +77,24 @@ export function Step2Beats({ beats, generating, error, onGenerate, onBeatsChange
         </Button>
       </div>
 
+      {/* Emotional arc — intensity height, valence colour. The shape should rise &
+          fall (contrast), not be flat; the climax is the tallest bar. */}
+      {beats.some(b => b.valence || b.mood) && (
+        <div className="rounded-lg border border-border bg-muted/30 px-4 py-3">
+          <p className="mb-2 text-[11px] font-medium text-muted-foreground">Emotional arc — bar height = intensity, colour = valence (<span className="text-emerald-600">positive</span> · <span className="text-rose-600">negative</span> · neutral)</p>
+          <div className="flex items-end gap-1.5" style={{ height: 40 }}>
+            {beats.map(b => (
+              <div
+                key={b.beatNumber}
+                title={`Beat ${b.beatNumber}: ${b.title}\nintensity ${b.emotionalIntensity}/10 · ${b.valence ?? '—'}${b.mood ? ` · ${b.mood}` : ''}`}
+                className={`flex-1 rounded-t ${VALENCE_BAR[b.valence ?? 'neutral']}`}
+                style={{ height: `${10 + (b.emotionalIntensity / 10) * 30}px` }}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
       <ol className="space-y-3">
         {beats.map((beat, i) => (
           <li key={beat.beatNumber} className="rounded-lg border border-border p-4">
@@ -104,6 +137,19 @@ export function Step2Beats({ beats, generating, error, onGenerate, onBeatsChange
               )}
               <Badge variant="outline">intensity {beat.emotionalIntensity}/10</Badge>
             </div>
+            {(beat.valence || beat.mood || beat.narrationDensity) && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {beat.valence && (
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium capitalize ${VALENCE_CHIP[beat.valence]}`}>{beat.valence}</span>
+                )}
+                {beat.narrationDensity && (
+                  <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground" title="How much voiceover this beat carries (the silence lever)">
+                    {DENSITY_LABEL[beat.narrationDensity] ?? beat.narrationDensity}
+                  </span>
+                )}
+                {beat.mood && <span className="text-[11px] italic text-muted-foreground">“{beat.mood}”</span>}
+              </div>
+            )}
             <Textarea
               value={beat.summary}
               rows={2}
