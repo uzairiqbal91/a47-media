@@ -270,6 +270,11 @@ function ShotInspector({
             <Check className="mr-2 h-3.5 w-3.5" /> Approve keyframe
           </Button>
         )}
+        {shot.stale && (
+          <p className="text-[11px] text-amber-700 dark:text-amber-500">
+            This shot is outdated — an upstream edit changed it. Regenerate its keyframe to re-enable rendering.
+          </p>
+        )}
         {shot.keyframe_status === 'approved' && !shot.stale && ['none', 'failed', 'completed'].includes(shot.video_status) && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
@@ -281,10 +286,11 @@ function ShotInspector({
             <select value={renderModel} onChange={e => setRenderModel(e.target.value as StoryRenderModel)} className={inputCls}>
               {STORY_RENDER_MODELS.map(m => <option key={m} value={m}>{STORY_RENDER_MODEL_LABELS[m]}</option>)}
             </select>
-            <Button size="sm" className="w-full" variant={shot.video_status === 'completed' ? 'outline' : 'default'} onClick={() => actions.renderShot(shotId, renderModel)}
-              title={shot.motion_board_url ? undefined : 'Includes +1 credit to auto-generate the motion board first'}>
+            {/* render cost is duration-only — motion boards are pre-generated
+                separately now (not auto-charged at render), so no +1 here. */}
+            <Button size="sm" className="w-full" variant={shot.video_status === 'completed' ? 'outline' : 'default'} onClick={() => actions.renderShot(shotId, renderModel)}>
               <Play className="mr-2 h-3.5 w-3.5" />
-              {shot.video_status === 'completed' ? `Re-render — ${shot.duration_sec + (shot.motion_board_url ? 0 : 1)} cr` : `Render — ${shot.duration_sec + (shot.motion_board_url ? 0 : 1)} cr`}
+              {shot.video_status === 'completed' ? `Re-render — ${shot.duration_sec} cr` : `Render — ${shot.duration_sec} cr`}
             </Button>
           </div>
         )}
@@ -319,6 +325,9 @@ function ShotInspector({
             <Button size="sm" className="mt-1.5 w-full" disabled={busy} onClick={() => actions.approveEndKeyframe(shotId)}>
               <Check className="mr-2 h-3.5 w-3.5" /> Approve ending keyframe
             </Button>
+          )}
+          {shot.end_keyframe_status === 'failed' && (
+            <p className="mt-1.5 text-[11px] text-destructive">Ending keyframe failed — credit refunded. Retry.</p>
           )}
         </Field>
       )}

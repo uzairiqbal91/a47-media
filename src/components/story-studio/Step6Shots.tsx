@@ -61,8 +61,11 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
   const boardPending = shots.filter(s => s.keyframe_status === 'approved' && !s.stale && !!s.video_prompt && (s.motion_board_status === 'none' || s.motion_board_status === 'failed')).length
   const renderable = shots.filter(s => s.keyframe_status === 'approved' && !s.stale && ['none', 'failed'].includes(s.video_status))
   const totalCost = renderable.reduce((s, x) => s + shotCost(x), 0)
-  // redo = every approved, non-stale shot (incl. completed) — re-render on a new model
-  const redoable = shots.filter(s => s.keyframe_status === 'approved' && !s.stale)
+  // redo = every approved, non-stale shot the server will actually re-queue.
+  // The render route's includeCompleted filter is video_status in
+  // (none|failed|completed) — shots already queued/rendering are untouched, so
+  // counting them here overstated the re-render count + credit cost.
+  const redoable = shots.filter(s => s.keyframe_status === 'approved' && !s.stale && ['none', 'failed', 'completed'].includes(s.video_status))
   const redoCost = redoable.reduce((s, x) => s + shotCost(x), 0)
   const queued = shots.filter(s => s.video_status === 'queued').length
   const rendering = shots.filter(s => s.video_status === 'rendering').length

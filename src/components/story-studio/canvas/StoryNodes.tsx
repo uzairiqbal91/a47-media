@@ -177,7 +177,10 @@ function ShotNode({ data }: NodeProps<StoryNode & { data: Extract_<'shot'> }>) {
   const modelLabel = refs.length > 0 ? 'R2V' : 'I2V'
   const videoStatus = rt?.videoStatus ?? 'none'
   const keyframeStatus = rt?.keyframeStatus ?? 'none'
-  const busy = busyIds?.has(data.shotId) ?? false
+  // OR in the server-side `generating` status (like the inspector does): busyIds
+  // is local optimistic state that resets on a Wizard⇄Canvas remount, so without
+  // this the Generate button re-enables while a keyframe is still in flight.
+  const busy = (busyIds?.has(data.shotId) ?? false) || keyframeStatus === 'generating'
   const isRendering = videoStatus === 'queued' || videoStatus === 'rendering'
   const tone: NodeTone =
     rt?.stale ? 'stale'

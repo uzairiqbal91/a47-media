@@ -87,7 +87,12 @@ export function Step5Storyboard({
             <h3 className="text-sm font-semibold text-foreground">Scene {scene.scene_number}</h3>
             <div className="mt-2 grid gap-4 sm:grid-cols-2">
               {sceneShots.map((shot, shotIdx) => {
-                const busy = busyShotIds.has(shot.id) || shot.keyframe_status === 'generating'
+                // mirror the server preconditions: PATCH /shots, /keyframe,
+                // /end-keyframe and DELETE all 409 when the shot is queued or
+                // rendering. Disabling here turns those surprise errors into a
+                // clearly-locked card instead of a silent failed PATCH.
+                const isRendering = shot.video_status === 'queued' || shot.video_status === 'rendering'
+                const busy = busyShotIds.has(shot.id) || shot.keyframe_status === 'generating' || isRendering
                 const isApproved = shot.keyframe_status === 'approved'
                 return (
                   <div key={shot.id} className={`rounded-lg border p-4 ${isApproved ? 'border-primary/40' : 'border-border'}`}>

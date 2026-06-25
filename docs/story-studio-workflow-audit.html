@@ -56,7 +56,7 @@
 <body>
 <header>
   <h1>Story Studio — Workflow, State Machines &amp; Backflow Audit</h1>
-  <p>idea → beats → scenes → references → storyboard → keyframe → motion board → render → narration → handover &nbsp;·&nbsp; generated 2026-06-24</p>
+  <p>idea → beats → scenes → references → storyboard → keyframe → motion board → render → narration → handover &nbsp;·&nbsp; generated 2026-06-24 · state×UI audit added 2026-06-25</p>
 </header>
 <nav>
   <a href="#overview">Overview</a>
@@ -67,6 +67,7 @@
   <a href="#edges">5 · Edge cases</a>
   <a href="#rules">6 · Rules we set</a>
   <a href="#issues">7 · Issues to fix</a>
+  <a href="#stateui">8 · State × UI action</a>
 </nav>
 <main>
 
@@ -344,6 +345,101 @@ stateDiagram-v2
       <tr><td>10</td><td><b>Seam preconditions fail silently.</b> Continuous needs the next keyframe approved; match_cut needs an approved end_keyframe — unmet → renders un-chained with no signal.</td><td>Block/flag a seam render whose precondition isn't met (e.g. "approve the next keyframe to chain this shot"), instead of silently dropping the pin.</td><td><span class="badge b-warn">med</span></td></tr>
     </tbody>
   </table>
+</section>
+
+<section id="stateui">
+  <h2><span class="n">8</span> · State × allowed UI action (per surface)</h2>
+  <p class="sub">For every entity state, what the UI <em>should</em> permit vs. what each surface actually exposes — and whether that matches the server's preconditions. Two surfaces: <b>Wizard</b> (Step2–6 / NarrationPanel) and <b>Canvas</b> (node face + inspector). Bug classes: <span class="badge b-bad">A</span> permits an illegal action · <span class="badge b-warn">B</span> hides a legal one · <span class="badge b-warn">C</span> stale/contradictory label · <span class="badge b-bad">D</span> parity gap.</p>
+
+  <div class="callout"><b>Method:</b> three parallel passes mapped (1) every route handler's precondition + HTTP status, (2) every Wizard control's enable/disable/hide logic, (3) every Canvas control's. The UI is "correct" for a state when its enabled affordances are exactly the actions the server would accept (no surprise 4xx, no hidden-but-legal action, no label that contradicts the real status).</p></div>
+
+  <h3>Fixes shipped this pass (6 — all UI, mirror the server contract)</h3>
+  <table>
+    <thead><tr><th>#</th><th>Bug (state → wrong affordance)</th><th>Fix</th><th>Where</th><th>Class</th></tr></thead>
+    <tbody>
+      <tr><td>F1</td><td>Wizard Step 5 let you edit prompts / transition / continuity, regenerate the keyframe or end-keyframe, and <b>delete</b> a shot while it was <code>queued</code>/<code>rendering</code> — every one 409s server-side (PATCH/keyframe/end-keyframe/DELETE all block render states). Textarea edits failed <em>silently</em>.</td><td><code>busy</code> now ORs in <code>video_status ∈ {queued,rendering}</code>, so the whole card locks during a render (matching the server).</td><td><span class="pill">Step5Storyboard.tsx:90</span></td><td><span class="badge b-bad">A</span></td></tr>
+      <tr><td>F2</td><td>Canvas <b>node face</b> "Generate keyframe" re-enabled while <code>keyframe_status='generating'</code> after a Wizard⇄Canvas toggle (busyIds is local optimistic state, resets on remount; server status was ignored). Inspector already guarded this.</td><td>Node-face <code>busy</code> now ORs in <code>keyframeStatus==='generating'</code> (parity with the inspector).</td><td><span class="pill">StoryNodes.tsx:180</span></td><td><span class="badge b-bad">A</span></td></tr>
+      <tr><td>F3</td><td>Step 6 "Re-render all" count + credit cost included <code>queued</code>/<code>rendering</code> shots the server's <code>includeCompleted</code> filter (<code>none|failed|completed</code>) never touches — the confirm dialog overstated both.</td><td><code>redoable</code> now filters to <code>video_status ∈ {none,failed,completed}</code>.</td><td><span class="pill">Step6Shots.tsx:65</span></td><td><span class="badge b-warn">C</span></td></tr>
+      <tr><td>F4</td><td>Canvas inspector render button charged <code>duration + 1</code> "to auto-generate the motion board" — a leftover from the old inline-board era. Render now <b>consumes</b> a pre-generated board and never auto-charges (rule 3). The inspector's own header already showed <code>{duration} cr</code> → it contradicted itself.</td><td>Render label is duration-only; misleading title removed.</td><td><span class="pill">StoryInspector.tsx:287</span></td><td><span class="badge b-warn">C</span></td></tr>
+      <tr><td>F5</td><td>Canvas inspector showed no <code>end_keyframe_status='failed'</code> message (Wizard Step 5 does) — a failed match-cut ending looked indistinguishable from "not generated yet".</td><td>Added the "Ending keyframe failed — credit refunded. Retry." line (parity with Wizard).</td><td><span class="pill">StoryInspector.tsx</span></td><td><span class="badge b-bad">D</span></td></tr>
+      <tr><td>F6</td><td>Canvas inspector <b>silently hid</b> the render block when a shot was <code>stale</code> — no explanation, so the user couldn't tell why the only render path vanished.</td><td>Added an amber "outdated — regenerate its keyframe to re-enable rendering" notice (parity with the node-face badge + Wizard).</td><td><span class="pill">StoryInspector.tsx</span></td><td><span class="badge b-warn">B</span></td></tr>
+    </tbody>
+  </table>
+
+  <h3>Keyframe — <code>keyframe_status</code></h3>
+  <table>
+    <thead><tr><th>State</th><th>Legal actions</th><th>Wizard (Step5)</th><th>Canvas (node · inspector)</th><th>Verdict</th></tr></thead>
+    <tbody>
+      <tr><td><code>none</code></td><td>Generate keyframe</td><td>Generate ✓</td><td>Generate ✓ · ✓</td><td><span class="badge b-ok">correct</span></td></tr>
+      <tr><td><code>generating</code></td><td>nothing (wait)</td><td>all locked via <code>busy</code> ✓</td><td>node now locked (F2) ✓ · inspector locked ✓</td><td><span class="badge b-ok">fixed</span> <span style="font-size:11px;color:var(--muted)">+ stuck-spinner residual if the server is killed mid-gen — see below</span></td></tr>
+      <tr><td><code>ready</code></td><td>Approve · Regenerate · edit prompt (→none)</td><td>Approve (shown only at ready) ✓ · Regenerate ✓</td><td>Approve ✓ · Regenerate ✓</td><td><span class="badge b-ok">correct</span></td></tr>
+      <tr><td><code>approved</code></td><td>Render (if !stale) · Regenerate (resets approval) · edit prompt (→none)</td><td>Regenerate ✓; render is Step 6, gated approved&amp;&amp;!stale ✓</td><td>Render gated approved&amp;&amp;!stale ✓ both · Regenerate ✓</td><td><span class="badge b-ok">correct</span></td></tr>
+      <tr><td><code>failed</code></td><td>Retry (regenerate)</td><td>failed msg + Generate ✓</td><td>Generate ✓; node face shows no failed text</td><td><span class="badge b-warn">minor</span> node face omits the failure reason</td></tr>
+    </tbody>
+  </table>
+
+  <h3>End keyframe — <code>end_keyframe_status</code> (match_cut shots only)</h3>
+  <table>
+    <thead><tr><th>State</th><th>Legal actions</th><th>Wizard (Step5)</th><th>Canvas (node · inspector)</th><th>Verdict</th></tr></thead>
+    <tbody>
+      <tr><td><code>none/ready/approved</code></td><td>Generate · Approve (at ready) · Render-pin when approved</td><td>full block shown when <code>end_image_prompt</code> set ✓</td><td><b>node face: none</b> · inspector full ✓</td><td><span class="badge b-bad">D</span> a match_cut shot is indistinguishable from a <code>cut</code> shot on the node face</td></tr>
+      <tr><td><code>failed</code></td><td>Retry</td><td>failed msg ✓</td><td>node: none · inspector now shows failed (F5) ✓</td><td><span class="badge b-ok">fixed</span> (inspector)</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Motion board — <code>motion_board_status</code></h3>
+  <table>
+    <thead><tr><th>State</th><th>Legal actions</th><th>Wizard (Step6)</th><th>Canvas</th><th>Verdict</th></tr></thead>
+    <tbody>
+      <tr><td><code>none</code></td><td>Generate (per-shot + bulk)</td><td>per-shot Generate + "Generate motion boards (N)" bulk ✓</td><td>inspector per-shot ✓ · <b>node face read-only thumbnail</b> · no bulk</td><td><span class="badge b-warn">D</span> no bulk board gen in Canvas</td></tr>
+      <tr><td><code>generating</code></td><td>nothing</td><td>locked via <code>busyExternal</code> ✓</td><td>inspector <code>&lt;MotionBoard&gt;</code> has no <code>busyExternal</code>/<code>refreshKey</code> → not locked by a parallel bulk run</td><td><span class="badge b-warn">minor</span></td></tr>
+      <tr><td><code>ready/failed</code></td><td>Regenerate · Delete (ready) / Retry (failed)</td><td>✓</td><td>inspector ✓</td><td><span class="badge b-ok">correct</span></td></tr>
+    </tbody>
+  </table>
+  <p style="font-size:12.5px;color:var(--muted)">Confirmed: the route <em>does</em> persist <code>motion_board_status='generating'</code> (<span class="pill">generate-shot-motion-board.ts:82</span>) → a hard Vercel timeout that skips the <code>catch</code> strands it (this is real issue #5, still open). Generate/Delete are also not blocked while the shot renders (server has no guard either — board is read once at submit, so it's low-risk but inconsistent).</p>
+
+  <h3>Render — <code>video_status</code> (shot)</h3>
+  <table>
+    <thead><tr><th>State</th><th>Legal actions</th><th>Wizard (Step6)</th><th>Canvas</th><th>Verdict</th></tr></thead>
+    <tbody>
+      <tr><td><code>none/failed</code></td><td>Render (approved &amp; !stale)</td><td>per-shot + batch, filtered approved&amp;&amp;!stale ✓</td><td>node + inspector, same gate ✓</td><td><span class="badge b-ok">correct</span></td></tr>
+      <tr><td><code>queued/rendering</code></td><td>nothing (or pick a completed variant) — <b>no upstream edits</b></td><td>render button hidden (spinner); but Step 5 edits were reachable → <b>fixed F1</b></td><td>inspector locks edits via <code>isRendering</code> ✓; node face hides actions ✓</td><td><span class="badge b-ok">fixed</span></td></tr>
+      <tr><td><code>completed</code></td><td>Re-render · Download · pick variant</td><td>Re-render + Download + ShotVersions ✓ (Re-render-all cost <b>fixed F3</b>)</td><td>Re-render + Download + ShotVersions ✓</td><td><span class="badge b-ok">correct</span></td></tr>
+    </tbody>
+  </table>
+
+  <h3>Narration — <code>narration_status</code> (scene)</h3>
+  <table>
+    <thead><tr><th>State</th><th>Legal actions</th><th>Wizard (NarrationPanel)</th><th>Canvas</th><th>Verdict</th></tr></thead>
+    <tbody>
+      <tr><td>any (none/generating/ready/failed)</td><td>Generate voiceover (episode-wide) · preview · pick voice</td><td>full panel ✓ (episode-scoped, all-or-nothing)</td><td><b>nothing — no narration surface at all</b></td><td><span class="badge b-bad">D</span> voiceover + assembly-prompt are Wizard-only</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Wizard ⇄ Canvas parity gaps (agent-native: an action one surface has, the other lacks)</h3>
+  <p class="sub">All actions reach the same routes, so these are reachability gaps, not contract violations. Listed so the canvas can reach parity later (a build, not a one-line fix — left for a follow-up).</p>
+  <table>
+    <thead><tr><th>Action</th><th>Wizard</th><th>Canvas</th></tr></thead>
+    <tbody>
+      <tr><td>Generate/approve beats, write script, propose references, build storyboard (the generative steps)</td><td>Steps 2–5 ✓</td><td>edit-only (inspector edits text; no generate)</td></tr>
+      <tr><td>Batch: Generate all keyframes · Generate all motion boards · Render all · Re-render all</td><td>✓</td><td>per-shot only</td></tr>
+      <tr><td>Delete shot</td><td>Step 5 trash ✓</td><td>—</td></tr>
+      <tr><td>Visual-style picker + "regenerate all in new style"</td><td>Step 4 ✓</td><td>—</td></tr>
+      <tr><td>Narration / voiceover / assembly-prompt</td><td>Step 6 panel ✓</td><td>—</td></tr>
+      <tr><td>Edit shot <b>duration</b> · edit <b>project name</b></td><td>read-only</td><td>inspector ✓ (Canvas-exclusive)</td></tr>
+      <tr><td>Per-shot render-model override</td><td>one global selector</td><td>per-shot in inspector (more granular)</td></tr>
+      <tr><td>End-keyframe status / narration status on the node face</td><td>n/a</td><td>not in <code>ShotRuntime</code> → invisible on node face</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Residual / confirmed-open (NOT fixed this pass — server-side or feature work)</h3>
+  <div class="grid">
+    <div class="card"><span class="tag">stale spinner · class D</span><h4>Keyframe / end-keyframe / render stuck <code>generating</code>·<code>rendering</code></h4><p>The CAS writes <code>generating</code>/<code>rendering</code> to the DB; a hard Vercel kill skips the <code>catch</code> that writes <code>failed</code>, so the card spins forever with no client recovery. Needs a server-side stale-status sweep (mirror the render orphan sweep), not a UI change. Covers motion board issue #5 too.</p><span class="loc">keyframe route CAS · generate-shot-motion-board:82</span></div>
+    <div class="card"><span class="tag">render loop · class D</span><h4>Persistent 409 keeps a shot <code>queued</code> forever</h4><p>The submit loop treats 409 as transient (resolves via poll). If the cause is persistent (e.g. a non-approved keyframe that got queued), the shot re-submits every poll with no user-visible error.</p><span class="loc">useEpisodeStatus render loop</span></div>
+    <div class="card"><span class="tag">silent seam · issues #9/#10</span><h4>Seam preconditions drop silently</h4><p>continuous needs the next keyframe approved; match_cut needs an approved end_keyframe; HappyHorse can't chain at all. Unmet → renders un-chained with no UI signal. Surfacing this in Step 6 / the inspector is the fix (issues #9, #10).</p><span class="loc">submit-shot-render:162,165 · routeShot</span></div>
+    <div class="card"><span class="tag">cascade · issues #1–#4,#8</span><h4>The script/description coupling + refund-message lie</h4><p>Confirmed still real: script edit restales all visuals (#2), no narration auto-stale (#3), regenerate under-invalidates (#4), no script-only regen (#1), and the end-keyframe 502 says "credit refunded" without an explicit refund (#8). These are the §7 issues — server/cascade logic, tracked separately (the decouple work is the one Ken approved).</p><span class="loc">scenes/[id]:64 · script/route · end-keyframe route</span></div>
+  </div>
+  <div class="callout"><b>Cross-check of the §7 issues (10):</b> all ten reproduce against current code and remain open — none were addressed by this pass, which targeted a <em>different</em> bug surface (UI affordances that don't mirror a route's state guard). The §7 items are cascade/seam <em>logic</em> in the routes; the F1–F6 fixes here are UI <em>state mirrors</em>. Complementary, not overlapping.</div>
 </section>
 
 <div class="footer">Story Studio workflow audit · grounded in code (file:line throughout) · A47</div>
