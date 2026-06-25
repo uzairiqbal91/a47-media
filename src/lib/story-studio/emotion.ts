@@ -7,46 +7,65 @@ import type { Beat, StoryValence, NarrationDensity } from '@/types/story-studio'
 // from contrast-shaping. Phases 2-3 will add the consumption helpers
 // (emotionWordsPerSec / density bands) here.
 
-function isFlip(a: StoryValence | undefined, b: StoryValence | undefined): boolean {
-  return (a === 'positive' && b === 'negative') || (a === 'negative' && b === 'positive')
-}
+// Mood FAMILIES — only the tonally-distinct ones that valence×arousal alone can't
+// disambiguate (e.g. tender vs triumph are both "positive" but sound nothing alike).
+// Matched as substrings against the beat's free-text `mood`. Everything that DOESN'T
+// match a family falls through to the valence×arousal backbone, which is always
+// tonally safe — so an unfamiliar mood is never mapped to the wrong feeling.
+const PANIC_MOODS = ['panic', 'terror', 'frantic', 'hysteri', 'breathless']
+const GRIEF_MOODS = ['grief', 'sorrow', 'mourn', 'heartbreak', 'heartbroken', 'devastat', 'despair', 'anguish']
+const TENDER_MOODS = ['tender', 'warm', 'intimate', 'gentle', 'lovin', 'romanc', 'affection', 'wistful', 'nostalg']
+const TRIUMPH_MOODS = ['triumph', 'vindicat', 'victor', 'awe', 'revelation', 'reckoning', 'defiant', 'righteous', 'powerful', 'epiphany', 'gravitas']
+const TENSE_MOODS = ['tense', 'tension', 'suspense', 'coiled', 'restraint', 'dread', 'ominous', 'foreboding', 'unease', 'uneasy', 'wary', 'menac']
+const PLAYFUL_MOODS = ['playful', 'comic', 'comedic', 'witty', 'mischiev', 'whimsical', 'lighthearted', 'light-hearted', 'cheeky']
 
-// Mood families → delivery shape. Matched as substrings against the beat's free-text
-// `mood`, so "simmering dread", "heartbroken", "panic" all resolve. Order matters:
-// fast/tense is checked before slow so "tense grief" leans tense.
-const FAST_MOODS = ['fear', 'panic', 'terror', 'tense', 'tension', 'urgent', 'anger', 'angry', 'rage', 'frantic', 'anxious', 'desperate', 'alarm', 'chaos', 'adrenaline', 'thrill']
-const WEIGHTY_MOODS = ['triumph', 'resolve', 'revelation', 'reveal', 'gravitas', 'defiant', 'vindicat', 'epiphany', 'reckoning', 'awe', 'powerful']
-const SLOW_MOODS = ['grief', 'sad', 'sorrow', 'tender', 'melanchol', 'intimate', 'calm', 'wistful', 'somber', 'quiet', 'reflective', 'longing', 'heartbreak', 'heartbroken', 'lonely', 'gentle', 'nostalg', 'dread', 'mourn']
+type Arousal = 'hi' | 'mid' | 'lo'
+function arousalOf(level: number): Arousal { return level >= 7 ? 'hi' : level <= 3 ? 'lo' : 'mid' }
+// Resolve the mood to a delivery family, GATED by valence so an ambiguous keyword
+// can't pick the wrong sign (e.g. "devastating satisfaction" on a positive beat
+// must not become grief). Negative families are skipped on positive beats and
+// vice-versa; anything contradictory falls through to the valence×arousal backbone.
+function moodFamily(m: string, valence?: StoryValence | null): 'panic' | 'grief' | 'tender' | 'triumph' | 'tense' | 'playful' | null {
+  const has = (list: string[]) => list.some(k => m.includes(k))
+  const negOK = valence !== 'positive' // negative-toned families
+  const posOK = valence !== 'negative' // positive-toned families
+  if (negOK && has(PANIC_MOODS)) return 'panic'
+  if (negOK && has(GRIEF_MOODS)) return 'grief'
+  if (posOK && has(TENDER_MOODS)) return 'tender'
+  if (posOK && has(TRIUMPH_MOODS)) return 'triumph'
+  if (negOK && has(TENSE_MOODS)) return 'tense'
+  if (has(PLAYFUL_MOODS)) return 'playful'
+  return null
+}
 
 /**
  * Phase 2 — an explicit prosodic delivery instruction for an instruct-TTS model
- * (Qwen3-TTS), derived from a beat's mood + intensity. Research: explicit
- * descriptors ("slow, long pauses") beat vague labels ("sad"). Returns null when
- * there's nothing to specialize on (caller keeps the genre-wide tone).
+ * (Qwen3-TTS). Backbone = valence × arousal (always tonally safe); a few distinct
+ * mood families override it. Research: explicit descriptors beat vague labels.
+ * Returns null when there's nothing to specialize on (caller keeps the genre tone).
  */
-export function deliveryInstruction(mood?: string | null, intensity?: number | null): string | null {
-  if (!mood && (intensity == null)) return null
-  const m = (mood ?? '').toLowerCase()
-  const level = intensity ?? 5
-  const hi = level >= 7
-  const lo = level <= 3
-  const has = (list: string[]) => list.some(k => m.includes(k))
+export function deliveryInstruction(mood?: string | null, intensity?: number | null, valence?: StoryValence | null): string | null {
+  if (!mood && intensity == null && !valence) return null
+  const fam = moodFamily((mood ?? '').toLowerCase(), valence)
+  if (fam === 'panic') return 'Fast, breathless, and panicked; voice high and tight; short, fractured phrases.'
+  if (fam === 'grief') return 'Slow and heavy; voice quiet and breaking, holding it together; long aching pauses.'
+  if (fam === 'tender') return 'Soft, warm, and gentle; a little breathy; unhurried, intimate pauses.'
+  if (fam === 'triumph') return 'Measured, deliberate, and weighty; full resonance; a powerful pause before key words; building.'
+  if (fam === 'tense') return 'Hushed and restrained; controlled and slightly clipped; a coiled tension underneath; slow but taut.'
+  if (fam === 'playful') return 'Light, playful, and rhythmic; a wink in the voice; a beat before the turn.'
 
-  if (has(FAST_MOODS)) {
-    return hi
-      ? 'Fast, urgent, breathless; voice higher and tense; short, clipped sentences; barely contained.'
-      : 'Slightly faster and tightened; clipped phrases; a current of unease underneath.'
-  }
-  if (has(WEIGHTY_MOODS)) {
-    return 'Measured, deliberate, and weighty; full resonance; a brief, powerful pause before key words; building.'
-  }
-  if (has(SLOW_MOODS) || lo) {
-    return hi
-      ? 'Slow and heavy with long pauses; voice quiet and restrained, holding the emotion back; each line lands with weight.'
-      : 'Soft, slow, and gentle; warm and a little breathy; unhurried pauses; intimate and understated.'
-  }
-  if (hi) return 'Driven and energetic; quicker pace; bright and fully engaged.'
-  return 'Natural, measured delivery with clear emotional presence.'
+  // valence × arousal backbone
+  const a = arousalOf(intensity ?? 5)
+  const v = valence ?? 'neutral'
+  if (v === 'negative') return a === 'hi' ? 'Tense and urgent; voice tight and pressing; short, clipped sentences.'
+    : a === 'lo' ? 'Slow, low, and subdued; weighted pauses; a quiet heaviness.'
+    : 'Controlled and restrained; measured, with unease underneath.'
+  if (v === 'positive') return a === 'hi' ? 'Bright, lifted, and energetic; warm and quick; buoyant.'
+    : a === 'lo' ? 'Soft, warm, and content; relaxed and unhurried.'
+    : 'Warm and engaged; gently upbeat; easy pace.'
+  return a === 'hi' ? 'Driven and focused; quicker pace; fully engaged.'
+    : a === 'lo' ? 'Calm, soft, and unhurried; gentle pauses.'
+    : 'Natural, measured delivery with clear emotional presence.'
 }
 
 /**
@@ -55,16 +74,21 @@ export function deliveryInstruction(mood?: string | null, intensity?: number | n
  * matching the prior hard-coded value) so the narration fits with headroom. Slow
  * emotions (grief/tender) get fewer words; fast ones (panic/tension) more.
  */
-export function emotionWordsPerSec(mood?: string | null, intensity?: number | null): number {
-  const m = (mood ?? '').toLowerCase()
-  const level = intensity ?? 5
-  const has = (list: string[]) => list.some(k => m.includes(k))
-  if (has(FAST_MOODS)) return level >= 8 ? 2.4 : 2.0      // tension → panic: more words, faster
-  if (has(WEIGHTY_MOODS)) return 1.5                       // measured, weighty
-  if (has(SLOW_MOODS)) return level >= 7 ? 1.1 : 1.3       // heavy grief vs gentle/tender
-  if (level >= 8) return 2.1
-  if (level <= 3) return 1.4
-  return 1.7                                               // neutral baseline (unchanged)
+export function emotionWordsPerSec(mood?: string | null, intensity?: number | null, valence?: StoryValence | null): number {
+  const fam = moodFamily((mood ?? '').toLowerCase(), valence)
+  if (fam === 'panic') return 2.6           // fast, more words
+  if (fam === 'grief') return 1.1           // slowest — long aching pauses
+  if (fam === 'tender') return 1.4          // gentle, spacious
+  if (fam === 'triumph') return 1.5         // measured, weighty
+  if (fam === 'tense') return 1.6           // taut, let it breathe
+  if (fam === 'playful') return 2.1
+
+  // valence × arousal backbone (neutral-mid keeps the prior 1.7 baseline)
+  const a = arousalOf(intensity ?? 5)
+  const v = valence ?? 'neutral'
+  if (v === 'negative') return a === 'hi' ? 2.2 : a === 'lo' ? 1.2 : 1.7
+  if (v === 'positive') return a === 'hi' ? 2.0 : a === 'lo' ? 1.5 : 1.8
+  return a === 'hi' ? 2.0 : a === 'lo' ? 1.4 : 1.7
 }
 
 /**
@@ -122,10 +146,14 @@ export function emotionalCurveWarnings(beats: Beat[]): string[] {
   const nonIncreasing = intensity.every((v, i) => i === 0 || v <= intensity[i - 1])
   if (nonDecreasing || nonIncreasing) w.push('intensity curve is monotonic/flat (no contrast)')
 
-  // consecutive extremes (no breath / sag)
+  // a high PLATEAU (3+ in a row ≥8) goes numb — but escalating INTO the climax
+  // (8→9→10) is fine, and the climax-release check below guards the real case.
+  for (let i = 2; i < intensity.length; i++) {
+    if (intensity[i] >= 8 && intensity[i - 1] >= 8 && intensity[i - 2] >= 8) { w.push(`beats ${i - 1}-${i + 1} plateau ≥8 (goes numb)`); break }
+  }
+  // a low sag (2+ in a row ≤3) drains momentum
   for (let i = 1; i < intensity.length; i++) {
-    if (intensity[i] >= 8 && intensity[i - 1] >= 8) w.push(`beats ${i}-${i + 1} both ≥8 (no breath)`)
-    if (intensity[i] <= 3 && intensity[i - 1] <= 3) w.push(`beats ${i}-${i + 1} both ≤3 (sags)`)
+    if (intensity[i] <= 3 && intensity[i - 1] <= 3) { w.push(`beats ${i}-${i + 1} both ≤3 (sags)`); break }
   }
 
   // the climax needs a release beat beside it (a neighbor ≥3 points lower)
@@ -135,10 +163,12 @@ export function emotionalCurveWarnings(beats: Beat[]): string[] {
     (ci > 0 && peak - intensity[ci - 1] >= 3) || (ci < intensity.length - 1 && peak - intensity[ci + 1] >= 3)
   if (!hasReleaseNeighbor) w.push(`climax (beat ${ci + 1}, intensity ${peak}) has no release beat beside it`)
 
-  // valence flip — only when every beat carries a valence
+  // valence flip — the episode's emotional sign should change somewhere (it can
+  // pass through neutral, so check for overall polarity variation, not adjacency)
   if (beats.every(b => b.valence)) {
-    const flipped = beats.some((b, i) => i > 0 && isFlip(beats[i - 1].valence, b.valence))
-    if (!flipped) w.push('no valence flip across the episode')
+    const hasPos = beats.some(b => b.valence === 'positive')
+    const hasNeg = beats.some(b => b.valence === 'negative')
+    if (!(hasPos && hasNeg)) w.push('no valence flip (episode stays one emotional sign)')
   }
 
   // narration density variation — only when every beat carries a density

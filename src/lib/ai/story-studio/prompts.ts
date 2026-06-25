@@ -147,7 +147,7 @@ export function buildSceneScriptPrompts(
   // writing rate is emotion-aware (Phase 3): grief/tender slow → fewer words,
   // panic/tension fast → more (neutral baseline 1.7 w/s). Density scales it
   // further (sparse/minimal/silent), so an emotional peak isn't over-narrated.
-  const targetRate = emotionWordsPerSec(beat.mood, beat.emotionalIntensity)
+  const targetRate = emotionWordsPerSec(beat.mood, beat.emotionalIntensity, beat.valence)
   const density = densityGuidance(beat.narrationDensity)
   const targetWords = density.factor === 0 ? 0 : Math.max(5, Math.round(beat.durationSec * targetRate * density.factor))
   const maxWords = density.factor === 0 ? 0 : Math.round(targetWords * 1.18)
@@ -207,7 +207,7 @@ export function buildSceneScriptRewritePrompt(
 ): { system: string; user: string } {
   // Emotion-aware sizing (Phase 3). A rewrite is a deliberate "give me spoken
   // words" action, so a 'silent' beat is treated as 'minimal' here (never empty).
-  const targetRate = emotionWordsPerSec(beat.mood, beat.emotionalIntensity)
+  const targetRate = emotionWordsPerSec(beat.mood, beat.emotionalIntensity, beat.valence)
   const density = densityGuidance(beat.narrationDensity === 'silent' ? 'minimal' : beat.narrationDensity)
   const targetWords = Math.max(5, Math.round(budgetSec * targetRate * density.factor))
   const maxWords = Math.round(targetWords * 1.18)

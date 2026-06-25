@@ -5,7 +5,7 @@ import { callOpenRouter, HAIKU_MODEL } from '@/lib/ai/openrouter'
 import { deliveryInstruction } from '@/lib/story-studio/emotion'
 import {
   LANGUAGE_LABELS, DEFAULT_NARRATION_VOICE, beatSheetSchema,
-  type DramaSubgenre, type StoryGenre, type StoryLanguage, type NarrationVoice,
+  type DramaSubgenre, type StoryGenre, type StoryLanguage, type NarrationVoice, type StoryValence,
 } from '@/types/story-studio'
 
 // Voiceover narration: TTS each scene's spoken script (Qwen3-TTS instruct via
@@ -73,10 +73,10 @@ async function shortenNarration(script: string, targetSec: number, currentSec: n
 export function narrationTone(
   genre: StoryGenre | undefined,
   subGenre: DramaSubgenre | null,
-  emotion?: { mood?: string | null; intensity?: number | null },
+  emotion?: { mood?: string | null; intensity?: number | null; valence?: StoryValence | null },
 ): string {
   const base = baseTone(genre, subGenre)
-  const delivery = deliveryInstruction(emotion?.mood, emotion?.intensity)
+  const delivery = deliveryInstruction(emotion?.mood, emotion?.intensity, emotion?.valence)
   return delivery ? `${base} Delivery for THIS scene: ${delivery}` : base
 }
 
@@ -123,9 +123,9 @@ export async function generateEpisodeNarration(serviceClient: SupabaseClient<any
   // Per-scene emotion (mood + intensity) from the beat sheet — scene_number maps
   // 1:1 to beatNumber. Lets the TTS delivery match each scene's feeling.
   const parsedSheet = beatSheetSchema.safeParse(ep?.beat_sheet)
-  const beatByNumber = new Map<number, { mood?: string | null; intensity?: number | null }>()
+  const beatByNumber = new Map<number, { mood?: string | null; intensity?: number | null; valence?: StoryValence | null }>()
   if (parsedSheet.success) {
-    for (const b of parsedSheet.data.beats) beatByNumber.set(b.beatNumber, { mood: b.mood ?? null, intensity: b.emotionalIntensity })
+    for (const b of parsedSheet.data.beats) beatByNumber.set(b.beatNumber, { mood: b.mood ?? null, intensity: b.emotionalIntensity, valence: b.valence ?? null })
   }
   // narration_voice is unconstrained jsonb (service-role / direct writes bypass
   // the PATCH zod schema), so guard the voiceId rather than blindly trusting it —

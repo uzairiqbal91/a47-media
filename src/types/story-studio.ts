@@ -293,7 +293,7 @@ export const beatSchema = z.object({
   // Emotion layer (optional — old rows + non-emotion-aware output omit them;
   // consumers default to today's behavior). emotionalIntensity above = arousal.
   valence: z.enum(STORY_VALENCES).optional(),
-  mood: z.string().max(40).optional(),
+  mood: z.string().max(80).optional(),
   narrationDensity: z.enum(NARRATION_DENSITIES).optional(),
 })
 export type Beat = z.infer<typeof beatSchema>
