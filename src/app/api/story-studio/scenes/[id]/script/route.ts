@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter } from '@/lib/ai/openrouter'
 import { buildSceneScriptRewritePrompt } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
@@ -78,7 +78,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   // Write the script ONLY. Reset narration (the words changed → re-voice). The
   // description and all shots are left exactly as they are — this is the decouple.
-  const { data: updated, error } = await supabase
+  // narration_status is a server-managed column (protect trigger), so this MUST
+  // go through the service client; ownership was already verified above.
+  const serviceClient = await createServiceClient()
+  const { data: updated, error } = await serviceClient
     .from('story_scenes')
     .update({ script_text: scriptText, narration_status: 'none' })
     .eq('id', id)

@@ -93,14 +93,11 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (transition !== undefined) update.transition = transition
   // The motion board is conditioned on this shot's motion prompt AND its keyframe
   // (the image prompt drives the keyframe). Editing either invalidates the board —
-  // reset it fully (incl. motion_board_status, else the UI's refreshKey/board-pending
-  // filter, both keyed on status, never see the change) so it offers a fresh
-  // Generate and the render never rides a stale pose guide.
-  if (videoPrompt !== undefined || imagePrompt !== undefined) {
-    update.motion_board_url = null
-    update.motion_board_path = null
-    update.motion_board_status = 'none'
-  }
+  // reset it fully so it offers a fresh Generate and the render never rides a
+  // stale pose guide. motion_board_status is client-writable, but the url/path
+  // are server-managed (protect trigger) → nulled via the service client below.
+  const boardReset = videoPrompt !== undefined || imagePrompt !== undefined
+  if (boardReset) update.motion_board_status = 'none'
 
   const { data: updated, error } = await supabase
     .from('story_shots')
@@ -114,12 +111,22 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: 'Failed to save shot' }, { status: 500 })
   }
 
+  // null the (server-managed) board url/path when a prompt edit invalidated it
+  if (boardReset) {
+    const serviceClient = await createServiceClient()
+    await serviceClient.from('story_shots')
+      .update({ motion_board_url: null, motion_board_path: null })
+      .eq('id', id)
+  }
+  const boardPatch = boardReset ? { motion_board_url: null } : {}
+
   // changing a shot's duration changes its scene's video length, so any voiced
   // narration (sized to the OLD length) no longer fits. Reset the scene's
   // narration so the UI prompts a re-voice — never ship audio sized to a stale
-  // budget. (narration_status has no trigger; the owner's client may write it.)
+  // budget. narration_status is server-managed (protect trigger) → service client.
   if (durationSec !== undefined && durationSec !== shot.duration_sec) {
-    await supabase.from('story_scenes')
+    const serviceClient = await createServiceClient()
+    await serviceClient.from('story_scenes')
       .update({ narration_status: 'none' })
       .eq('id', shot.scene_id)
       .eq('publisher_id', user.id)
@@ -131,10 +138,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (imagePrompt !== undefined && ['ready', 'approved'].includes(shot.keyframe_status)) {
     const serviceClient = await createServiceClient()
     await serviceClient.from('story_shots').update({ keyframe_status: 'none' }).eq('id', id)
-    return NextResponse.json({ shot: { ...updated, keyframe_status: 'none' } })
+    return NextResponse.json({ shot: { ...updated, ...boardPatch, keyframe_status: 'none' } })
   }
 
-  return NextResponse.json({ shot: updated })
+  return NextResponse.json({ shot: { ...updated, ...boardPatch } })
 }
 
 export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -161,8 +168,9 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
 
   // deleting a shot shortens the scene's video length → voiced narration no
   // longer fits; reset it so the UI prompts a re-voice (same fit-rot as a
-  // duration edit).
-  await supabase.from('story_scenes')
+  // duration edit). narration_status is server-managed → service client.
+  const serviceClient = await createServiceClient()
+  await serviceClient.from('story_scenes')
     .update({ narration_status: 'none' })
     .eq('id', shot.scene_id)
     .eq('publisher_id', user.id)

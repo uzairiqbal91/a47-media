@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildStoryboardScenePrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
@@ -252,7 +252,9 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   // re-voice against the real timing.
   const storyboardedSceneIds = sceneResults.filter(r => r.ok).map(r => r.sceneId)
   if (storyboardedSceneIds.length > 0) {
-    await supabase.from('story_scenes')
+    // narration_status is server-managed (protect trigger) → service client
+    const serviceClient = await createServiceClient()
+    await serviceClient.from('story_scenes')
       .update({ narration_status: 'none' })
       .in('id', storyboardedSceneIds)
       .eq('publisher_id', user.id)

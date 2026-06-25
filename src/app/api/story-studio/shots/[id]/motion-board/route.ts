@@ -48,6 +48,9 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { data: shot } = await supabase.from('story_shots').select('id').eq('id', id).eq('publisher_id', user.id).single()
   if (!shot) return NextResponse.json({ error: 'Shot not found' }, { status: 404 })
-  await supabase.from('story_shots').update({ motion_board_url: null, motion_board_path: null, motion_board_status: 'none' }).eq('id', id).eq('publisher_id', user.id)
+  // motion_board_url/path are server-managed (protect trigger) → service client,
+  // else this silently no-ops and the board never actually clears.
+  const serviceClient = await createServiceClient()
+  await serviceClient.from('story_shots').update({ motion_board_url: null, motion_board_path: null, motion_board_status: 'none' }).eq('id', id).eq('publisher_id', user.id)
   return NextResponse.json({ ok: true })
 }
