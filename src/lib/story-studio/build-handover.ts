@@ -126,6 +126,6 @@ ${withNarration ? `4. **Continuous narration with buffers:** for each scene that
 
 ### Notes
 - All links are public; no API keys or accounts needed — everything runs locally.
-- **Do not change video speed anywhere.** Clips always play at their natural recorded speed; the voiceover is written to fit, so it lays over the video without time-stretching.
+- **Do not change speed anywhere — video OR audio.** Clips play at their natural recorded speed and the narration plays at its natural recorded speed (no \`setpts\`, no \`atempo\`). The script is written to fit each scene's length, so the voiceover lays over the video without stretching either.
 ${withNarration ? '- If a scene\'s narration is a little shorter than its clips, the scene just plays out its last moments in silence — that\'s fine, leave it.\n' : ''}`
 }
