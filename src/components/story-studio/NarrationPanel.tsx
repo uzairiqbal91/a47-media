@@ -36,9 +36,14 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
   const [playAllIndex, setPlayAllIndex] = useState<number | null>(null)
   // scene id whose spoken script is being regenerated (the decouple), or null.
   const [rewritingId, setRewritingId] = useState<string | null>(null)
+  // scene ids currently being voiced (per-scene or batch), for button spinners.
+  const [voicingIds, setVoicingIds] = useState<Set<string>>(new Set())
 
   const withScript = scenes.filter(s => s.script_text?.trim())
   const voiced = withScript.filter(s => s.narration_status === 'ready').length
+  // scenes that still need voicing (never voiced, or re-scripted → reset). The
+  // primary button targets only these so good takes aren't needlessly re-TTS'd.
+  const unvoicedIds = withScript.filter(s => s.narration_status !== 'ready').map(s => s.id)
   // scripted scenes that aren't storyboarded yet → their video length isn't
   // locked, so narration can't be fit-checked. Gate voicing until none remain.
   const unstoryboarded = withScript.filter(s => !sceneIdsWithShots.has(s.id))
@@ -77,16 +82,26 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
     }
   }
 
-  async function generate() {
+  // Voice a set of scenes. `targetIds` omitted → voice every scripted scene
+  // (a full re-voice); otherwise only the named scenes (e.g. the un-voiced ones
+  // or a single re-scripted scene), so good takes aren't re-TTS'd.
+  async function generate(targetIds?: string[]) {
+    const ids = targetIds ?? withScript.map(s => s.id)
+    if (ids.length === 0) return
+    const idSet = new Set(ids)
     setGenerating(true)
+    setVoicingIds(idSet)
     setPlayAllIndex(null) // stop any preview; the audio is about to change
-    setScenes(prev => prev.map(s => (s.script_text?.trim() ? { ...s, narration_status: 'generating' } : s)))
+    setScenes(prev => prev.map(s => (idSet.has(s.id) ? { ...s, narration_status: 'generating' } : s)))
     try {
-      const res = await fetch(`/api/story-studio/episodes/${episodeId}/narration`, { method: 'POST' })
+      const res = await fetch(`/api/story-studio/episodes/${episodeId}/narration`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sceneIds: ids }),
+      })
       const json = await res.json()
       if (!res.ok) {
         toast.error(json.error ?? 'Voiceover failed')
-        setScenes(prev => prev.map(s => (s.narration_status === 'generating' ? { ...s, narration_status: 'none' } : s)))
+        setScenes(prev => prev.map(s => (idSet.has(s.id) && s.narration_status === 'generating' ? { ...s, narration_status: 'none' } : s)))
         return
       }
       const results = json.results as { sceneId: string; status: NarrationStatus; audioUrl?: string }[]
@@ -96,13 +111,14 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
         return r ? { ...s, narration_status: r.status, narration_audio_url: r.audioUrl ?? s.narration_audio_url } : s
       }))
       const ok = results.filter(r => r.status === 'ready').length
-      if (ok === 0) toast.error('Voiceover failed for every scene — please retry')
+      if (ok === 0) toast.error('Voiceover failed — please retry')
       else toast.success(`Voiced ${ok} scene${ok === 1 ? '' : 's'}`)
     } catch {
       toast.error('Network error — please retry')
-      setScenes(prev => prev.map(s => (s.narration_status === 'generating' ? { ...s, narration_status: 'none' } : s)))
+      setScenes(prev => prev.map(s => (idSet.has(s.id) && s.narration_status === 'generating' ? { ...s, narration_status: 'none' } : s)))
     } finally {
       setGenerating(false)
+      setVoicingIds(new Set())
     }
   }
 
@@ -174,14 +190,35 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
           >
             {STORY_NARRATION_VOICES.map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
           </select>
-          <Button
-            variant="outline" onClick={generate}
-            disabled={generating || withScript.length === 0 || blockedByStoryboard}
-            title={blockedByStoryboard ? 'Storyboard every scene first — narration is sized to the shot timing' : undefined}
-          >
-            {generating ? <Spinner className="mr-2 h-4 w-4" /> : <Mic className="mr-2 h-4 w-4" />}
-            {voiced > 0 ? 'Re-generate voiceover' : 'Generate voiceover'}
-          </Button>
+          {/* Primary: voice only the scenes that need it (un-voiced / re-scripted).
+              When everything's already voiced it becomes a full re-voice. */}
+          {unvoicedIds.length > 0 ? (
+            <Button
+              variant="outline" onClick={() => generate(unvoicedIds)}
+              disabled={generating || blockedByStoryboard}
+              title={blockedByStoryboard ? 'Storyboard every scene first — narration is sized to the shot timing' : 'Voice the scenes that aren’t voiced yet'}
+            >
+              {generating ? <Spinner className="mr-2 h-4 w-4" /> : <Mic className="mr-2 h-4 w-4" />}
+              {voiced > 0 ? `Voice ${unvoicedIds.length} remaining` : 'Generate voiceover'}
+            </Button>
+          ) : (
+            <Button
+              variant="outline" onClick={() => generate()}
+              disabled={generating || withScript.length === 0 || blockedByStoryboard}
+            >
+              {generating ? <Spinner className="mr-2 h-4 w-4" /> : <Mic className="mr-2 h-4 w-4" />}
+              Re-voice all
+            </Button>
+          )}
+          {voiced > 0 && unvoicedIds.length > 0 && (
+            <Button
+              variant="ghost" onClick={() => generate()}
+              disabled={generating || blockedByStoryboard}
+              title="Re-voice every scene, including ones already voiced"
+            >
+              Re-voice all
+            </Button>
+          )}
           <Button variant="outline" onClick={openPrompt} disabled={loadingPrompt}>
             {loadingPrompt ? <Spinner className="mr-2 h-4 w-4" /> : <FileText className="mr-2 h-4 w-4" />}
             Preview &amp; copy prompt
@@ -243,6 +280,17 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
                         ) : (
                           <span className="text-[10px] text-amber-700 dark:text-amber-500">not voiced</span>
                         )}
+                        <Button
+                          variant="ghost" size="sm" className="h-7"
+                          disabled={generating || rewriting || !sceneIdsWithShots.has(s.id)}
+                          onClick={() => generate([s.id])}
+                          title={!sceneIdsWithShots.has(s.id)
+                            ? 'Storyboard this scene first — narration is sized to its shot timing'
+                            : s.narration_status === 'ready' ? 'Re-voice just this scene' : 'Voice just this scene'}
+                        >
+                          {voicingIds.has(s.id) ? <Spinner className="mr-1.5 h-3.5 w-3.5" /> : <Mic className="mr-1.5 h-3.5 w-3.5" />}
+                          {s.narration_status === 'ready' ? 'Re-voice' : 'Voice'}
+                        </Button>
                         <Button
                           variant="ghost" size="sm" className="h-7"
                           disabled={rewriting || generating}

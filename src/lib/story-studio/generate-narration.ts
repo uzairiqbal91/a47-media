@@ -89,9 +89,13 @@ export function narrationTone(genre: StoryGenre | undefined, subGenre: DramaSubg
 
 export interface NarrationResult { sceneId: string; status: 'ready' | 'failed'; audioUrl?: string }
 
-/** Generate (or regenerate) voiceover for every scene in an episode that has a script. */
+/**
+ * Generate (or regenerate) voiceover for an episode's scripted scenes. Pass
+ * `sceneIds` to voice only a subset (e.g. only the un-voiced scenes, or one
+ * re-scripted scene); omit to voice them all.
+ */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function generateEpisodeNarration(serviceClient: SupabaseClient<any>, userId: string, episodeId: string): Promise<NarrationResult[]> {
+export async function generateEpisodeNarration(serviceClient: SupabaseClient<any>, userId: string, episodeId: string, sceneIds?: string[]): Promise<NarrationResult[]> {
   const { data: ep } = await serviceClient
     .from('story_episodes')
     .select('id, story_projects(narration_voice, language, genre, sub_genre)')
@@ -115,11 +119,12 @@ export async function generateEpisodeNarration(serviceClient: SupabaseClient<any
     .eq('episode_id', episodeId)
     .eq('narration_status', 'generating')
 
-  const { data: scenes } = await serviceClient
+  let scenesQuery = serviceClient
     .from('story_scenes')
     .select('id, script_text')
     .eq('episode_id', episodeId)
-    .order('scene_number')
+  if (sceneIds && sceneIds.length > 0) scenesQuery = scenesQuery.in('id', sceneIds)
+  const { data: scenes } = await scenesQuery.order('scene_number')
 
   // Per-scene video budget = sum of that scene's shot durations. Narration must
   // fit within it (we never time-stretch audio). Null when a scene has no shots
