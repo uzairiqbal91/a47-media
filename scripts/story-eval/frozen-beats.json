@@ -1,0 +1,82 @@
+{
+  "digest": "LOGLINE: A young pastry chef returns to a televised cooking final to face the celebrity mentor who stole her signature dessert and destroyed her career, armed with the truth and her late mother's pot.\n\nDRAMATIC QUESTION: Will Lena expose Marcus and reclaim what he stole, or will he bury her again?\n\nTHEME: Legacy cannot be stolen; it must be earned.\n\nTONE: Simmering, precise, escalating tension with bursts of cold satisfaction. Controlled rage meets quiet grace. Pacing: taut, rhythmic like a ticking clock, punctuated by three judging beats that build like hammer strikes.\n\nCHARACTES:\n- LENA VOSS (28, pastry chef) · WANTS: public vindication and to prove Marcus is a fraud · FLAW/WOUND: suppressed fury that makes her doubt she deserves to be seen · VOICE: clipped, deliberate, economical — she wastes nothing. Sample: \"I don't need your approval. I never did.\"\n- MARCUS HALE (45, celebrity chef/TV personality) · WANTS: to protect his empire and reputation at all costs · FLAW/WOUND: hollow success built on theft; secretly knows he's a fake · VOICE: smooth, performative charm that cracks under pressure, slipping into defensive bite. Sample: \"Darling, nostalgia is not a flavor profile.\"\n- THE JUDGES (unseen voices, Greek chorus) · represent public validation Lena was denied.\n\nMOTIFS:\n- The chipped cobalt-blue enamel pot (Lena's mother's) — Marcus mocked it as \"an amateur's pot\"; it reappears in her final presentation.\n- Marcus touching his inner jacket pocket (nervous tic) — hides Lena's original handwritten recipe card.\n- The steel pass between their stations — a visual border, a gauntlet, the space where power shifts.\n- \"250,000 dollars\" — stated coldly, transactionally, as the stakes.\n- Lena's hands plating with surgical precision vs. Marcus's showy, hurried gestures.\n\nARC: Lena enters the final round against Marcus, the man who stole her dessert → ROUND ONE judging: Lena's dish is praised, Marcus falters and touches his pocket → ROUND TWO: Marcus tries to rattle her with a callback to \"the old days,\" she doesn't flinch, tension spikes → ROUND THREE (climax): Lena presents her mother's pot and the truth; Marcus is exposed, she wins → closing beat: Lena walks away with the prize and her name restored, Marcus left hollow.",
+  "beats": [
+    {
+      "beatNumber": 1,
+      "title": "Cold Open: The Gauntlet",
+      "summary": "CLOSE on Lena's hands, steady, plating a dessert with surgical precision. PULL BACK: she stands at a gleaming steel station under hot studio lights. ACROSS THE STEEL PASS, Marcus Hale, in chef whites, glances at her — a flicker of recognition, then a practiced smile. HOST (V.O.): \"Final round. Two chefs. 250,000 dollars.\" Lena meets his eyes. Her face: cold fire.",
+      "vinRole": "open_loop",
+      "emotionalIntensity": 7,
+      "durationSec": 18,
+      "valence": "negative",
+      "mood": "simmering tension, coiled",
+      "narrationDensity": "sparse"
+    },
+    {
+      "beatNumber": 2,
+      "title": "Setup: The Stolen Past",
+      "summary": "FLASHBACK FLICKER (3 seconds, grainy, handheld): young Lena presents a dessert to Marcus in a small kitchen; he tastes, nods, pockets a recipe card. SMASH CUT back to NOW. Lena narrates over her hands working: \"Five years ago, Marcus Hale stole my dessert. Got me fired. Claimed it as his signature.\" She lifts a chipped cobalt-blue enamel pot into frame. \"This was my mother's. He called it an amateur's pot.\" She sets it aside. \"Today, he answers for it.\"",
+      "vinRole": "credibility",
+      "emotionalIntensity": 6,
+      "durationSec": 28,
+      "valence": "negative",
+      "mood": "bitter, determined",
+      "narrationDensity": "dense"
+    },
+    {
+      "beatNumber": 3,
+      "title": "Round One: First Blood",
+      "summary": "The JUDGES taste in silence. JUDGE 1: \"This is... extraordinary. Technique, soul, memory on a plate.\" Lena exhales, barely. CAMERA CUTS to Marcus's dish. JUDGE 2 (hesitant): \"Competent. But... safe. Expected.\" Marcus's jaw tightens. He touches his inner jacket pocket — a quick, unconscious gesture. Lena notices. Her eyes narrow. The HOST: \"Round one to Lena Voss.\" Marcus forces a smile. Lena does not.",
+      "vinRole": "escalation",
+      "emotionalIntensity": 8,
+      "durationSec": 32,
+      "valence": "positive",
+      "mood": "sharp satisfaction, rising stakes",
+      "narrationDensity": "minimal"
+    },
+    {
+      "beatNumber": 4,
+      "title": "Round Two: The Crack",
+      "summary": "Marcus leans across the steel pass, voice low, performative charm slipping. \"Lena. Let's not make this personal. We both know how the industry works.\" Lena doesn't look up from her work. \"I know exactly how it works, Marcus.\" CLOSE on his hand — he touches the pocket again, longer this time. Sweat on his temple. JUDGES taste. JUDGE 3: \"Both dishes are strong. But Lena's... it tells a story Marcus's doesn't.\" Marcus's face: a hairline fracture. Lena: ice.",
+      "vinRole": "escalation",
+      "emotionalIntensity": 9,
+      "durationSec": 35,
+      "valence": "negative",
+      "mood": "pressure-cooker dread, power shifting",
+      "narrationDensity": "sparse"
+    },
+    {
+      "beatNumber": 5,
+      "title": "The Breath Before the Storm",
+      "summary": "SLOW PUSH IN on Lena's face. She closes her eyes. A breath. SOFT FOCUS MEMORY: her mother's hands, the blue pot, steam rising. Lena opens her eyes. Resolve. She reaches for the pot. ACROSS THE PASS: Marcus watches, frozen. He knows what's coming. SILENT BEAT. The studio is utterly still.",
+      "vinRole": "escalation",
+      "emotionalIntensity": 5,
+      "durationSec": 22,
+      "valence": "neutral",
+      "mood": "quiet, gathering storm",
+      "narrationDensity": "silent"
+    },
+    {
+      "beatNumber": 6,
+      "title": "Round Three: The Reckoning",
+      "summary": "Lena places her final dish in front of the judges. The chipped blue pot sits beside it, filled with her dessert. \"This pot belonged to my mother. Marcus once called it amateur. But this dessert — the one he stole and built his career on — was made in this pot first. Five years ago. I have the proof.\" She pulls a folded photocopy from her apron: the original recipe card, her handwriting. CAMERA WHIPS to Marcus. His hand flies to his jacket pocket — empty. Panic floods his face. JUDGE 1 (cold): \"Marcus?\" Silence. He has nothing. JUDGE 2: \"The winner: Lena Voss.\"",
+      "vinRole": "payoff",
+      "emotionalIntensity": 10,
+      "durationSec": 48,
+      "valence": "positive",
+      "mood": "triumph, vindication, cathartic",
+      "narrationDensity": "minimal"
+    },
+    {
+      "beatNumber": 7,
+      "title": "The Walk Away",
+      "summary": "Lena lifts the blue pot. The HOST hands her an oversized check: \"250,000 dollars.\" She takes it without ceremony. WIDE SHOT: she walks toward camera, past Marcus, who stands alone at his station, hollowed out. She doesn't look back. CLOSE on her face as she exits frame: no smile, just quiet, earned peace. FADE on the empty steel pass between them.",
+      "vinRole": "payoff",
+      "emotionalIntensity": 6,
+      "durationSec": 25,
+      "valence": "positive",
+      "mood": "quiet closure, earned grace",
+      "narrationDensity": "minimal"
+    }
+  ]
+}

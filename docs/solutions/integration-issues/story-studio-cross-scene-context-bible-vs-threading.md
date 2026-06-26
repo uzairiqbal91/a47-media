@@ -85,6 +85,47 @@ two-pass showed no clear gain; the loudest "crack" was correct behavior. Park Tr
 only if real episodes actually drift on longer/twistier material — and decide it with a
 **rate-based multi-run evaluation**, not a single A/B.
 
+## Rate-based evaluation (the decisive run, 2026-06-26)
+
+We then *did* the rate-based run the decision above asked for. Harness:
+`scripts/story-eval/run-eval.ts` (kept, reproducible) — generates one real beat sheet from a
+deliberately hard revenge story (planted motif = a chipped cobalt-blue enamel pot that must pay
+off visually; seeded twist = Marcus hides the original recipe card / touches his pocket; hard
+fact = $250,000; **a 3-round same-location repetition trap**), **freezes** it, then generates the
+scripts **5× per condition** through the **real** `buildSceneScriptPrompts` + `parseAIResponse`:
+
+- **A = bible-only** (production: parallel, each scene sees only the bible + its beat).
+- **B = two-pass** (Track A's recommended shape: one global outline pass plans per-scene
+  continue-from / setup-or-payoff / escalate / don't-repeat, then parallel expand with that directive).
+
+Graded **blind to condition** by a strict rubric. Motif payoff is judged in the **visual chain
+(descriptions)**, not the voiceover (avoiding the prior category error).
+
+| metric | A bible-only | B two-pass |
+|---|---|---|
+| payoff landed (motif, visual) | **100%** | **100%** |
+| twist seeded | **100%** | **100%** |
+| fact consistent | **100%** | **100%** |
+| repetition penalty (0-5, lower better) | 3.00 | 2.20 |
+| escalation (1-5) | 4.00 | 4.40 |
+| voice consistency (1-5) | 5.00 | 5.00 |
+| continuity (1-5) | 4.80 | 4.80 |
+
+**Conclusion — confirmed, do NOT build Track A.** The high-value flow properties Track A was meant
+to fix — callback/payoff landing, twist seeding, fact consistency, voice, continuity — are at
+**100% / ceiling for BOTH conditions**. The bible delivers them reliably; threading adds nothing
+there. Two-pass's *only* reproducible gain is a mild repetition reduction (3.0→2.2) plus a marginal
+escalation edge (4.0→4.4) — and every grader note (both conditions) attributes the repetition to
+the **engineered same-location trap** (three judging rounds at the same steel pass with the same
+pocket-tic). That is **visual-framing** repetition → the **storyboard/shot layer's** job (which
+already threads a one-line prior-scene visual tail), not the script's. A new global LLM call per
+episode + added latency + a fragile directive layer (the prior single run showed the directive
+gets overridden by the prompt's length/density rules) is not worth ~0.8/5 on one engineered trap.
+If repeated-location repetition ever becomes a real complaint, the cheaper lever is at the visual
+layer (vary framing across repeated beats in the storyboard), not a script two-pass.
+
+**Next storytelling lever instead:** the guided-creation **brief gate** (`docs/plans/2026-06-25-feat-story-studio-guided-creation-plan.md`) — it fixes "thin idea → generic story" at the input, which the bible can't compensate for.
+
 ## Reusable lessons (the compounding bit)
 
 1. **Validate-before-build via falsification.** To decide whether a feature is needed, engineer
