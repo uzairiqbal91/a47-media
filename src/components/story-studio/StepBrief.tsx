@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Spinner } from '@/components/ui/spinner'
@@ -14,7 +14,9 @@ interface StepBriefProps {
   brief: Brief | null
   generating: boolean
   error: string | null
-  onGenerate: (options: { length: BriefLength; ending: BriefEnding; tone: BriefTone }) => void
+  // true when the idea is a pasted story/script → auto-draft the brief + infer tone/ending
+  richInput: boolean
+  onGenerate: (options: { length: BriefLength; ending?: BriefEnding; tone?: BriefTone }) => void
   onChange: (brief: Brief) => void
   onConfirm: (brief: Brief) => void
 }
@@ -49,8 +51,8 @@ function Pills<T extends string>({ label, options, value, labelFor, onSelect, di
   )
 }
 
-export function StepBrief({ brief, generating, error, onGenerate, onChange, onConfirm }: StepBriefProps) {
-  const [length, setLength] = useState<BriefLength>(brief?.length ?? 'standard')
+export function StepBrief({ brief, generating, error, richInput, onGenerate, onChange, onConfirm }: StepBriefProps) {
+  const [length, setLength] = useState<BriefLength>(brief?.length ?? (richInput ? 'extended' : 'standard'))
   const [ending, setEnding] = useState<BriefEnding>(brief?.ending ?? 'resolved')
   const [tone, setTone] = useState<BriefTone>(brief?.tone ?? 'serious')
 
@@ -58,6 +60,17 @@ export function StepBrief({ brief, generating, error, onGenerate, onChange, onCo
   useEffect(() => {
     if (brief) { setLength(brief.length); setEnding(brief.ending); setTone(brief.tone) }
   }, [brief])
+
+  // Fast path: a pasted story auto-drafts the brief on entry (default Extended,
+  // tone+ending inferred from the source) so the user just confirms. Fires once;
+  // an error drops to the manual picker below.
+  const autoTried = useRef(false)
+  useEffect(() => {
+    if (richInput && !brief && !generating && !error && !autoTried.current) {
+      autoTried.current = true
+      onGenerate({ length: 'extended' })
+    }
+  }, [richInput, brief, generating, error, onGenerate])
 
   // a pill change updates local state and, once a brief exists, the brief itself
   // (persisted on confirm; the options feed the beat prompt directly).
@@ -76,7 +89,19 @@ export function StepBrief({ brief, generating, error, onGenerate, onChange, onCo
     </div>
   )
 
-  // ── No brief yet: pick direction → generate ──
+  // ── Rich input: auto-drafting on entry → show progress (unless it errored) ──
+  if (!brief && richInput && !error) {
+    return (
+      <div className="flex flex-col items-center gap-3 px-5 py-10 text-center">
+        <Spinner className="h-6 w-6" />
+        <p className="max-w-md text-sm text-muted-foreground">
+          Reading your story and drafting a brief you can confirm — one moment…
+        </p>
+      </div>
+    )
+  }
+
+  // ── No brief yet: pick direction → generate (thin idea, or rich after an error) ──
   if (!brief) {
     return (
       <div className="space-y-4 px-5 py-5">

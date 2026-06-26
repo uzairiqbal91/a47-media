@@ -4,8 +4,8 @@ import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildBriefPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import {
-  briefSchema, briefGenerationSchema, BRIEF_LENGTHS, BRIEF_ENDINGS, BRIEF_TONES,
-  type Brief, type DramaSubgenre, type StoryGenre,
+  briefSchema, briefGenerationSchema, briefInferSchema, BRIEF_LENGTHS, BRIEF_ENDINGS, BRIEF_TONES,
+  type Brief, type BriefEnding, type BriefTone, type DramaSubgenre, type StoryGenre,
 } from '@/types/story-studio'
 import { z } from 'zod'
 
@@ -13,11 +13,12 @@ export const maxDuration = 120
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-// POST body = the Layer-1 direction options; the model fills the creative fields.
+// POST body = the Layer-1 direction options. length is required; ending/tone are
+// optional — omit them (rich pasted story) to INFER tone+ending from the source.
 const generateSchema = z.object({
   length: z.enum(BRIEF_LENGTHS),
-  ending: z.enum(BRIEF_ENDINGS),
-  tone: z.enum(BRIEF_TONES),
+  ending: z.enum(BRIEF_ENDINGS).optional(),
+  tone: z.enum(BRIEF_TONES).optional(),
 })
 
 async function loadEpisodeProject(supabase: Awaited<ReturnType<typeof createClient>>, id: string, userId: string) {
@@ -47,8 +48,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   const parsedBody = generateSchema.safeParse(await req.json().catch(() => null))
-  if (!parsedBody.success) return NextResponse.json({ error: 'Pick a length, ending, and tone' }, { status: 400 })
+  if (!parsedBody.success) return NextResponse.json({ error: 'Pick a length for the story' }, { status: 400 })
   const { length, ending, tone } = parsedBody.data
+  const infer = !ending || !tone // rich pasted story → read tone+ending from the source
 
   const loaded = await loadEpisodeProject(supabase, id, user.id)
   if (!loaded) return NextResponse.json({ error: 'Episode not found' }, { status: 404 })
@@ -61,7 +63,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   let generated
   try {
     const raw = await callOpenRouter(system, userPrompt, { temperature: 0.7, maxTokens: 1200, timeout: 90_000, responseFormat: { type: 'json_object' } })
-    generated = briefGenerationSchema.safeParse(parseAIResponse(raw))
+    generated = (infer ? briefInferSchema : briefGenerationSchema).safeParse(parseAIResponse(raw))
   } catch (err) {
     console.error('[story-studio] brief generation failed:', err)
     return NextResponse.json({ error: 'Brief generation failed — please retry' }, { status: 502 })
@@ -70,8 +72,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: 'Brief came back malformed — please retry' }, { status: 502 })
   }
 
-  // Layer-1 options + generated creative fields → an UNCONFIRMED brief to edit.
-  const brief: Brief = { length, ending, tone, ...generated.data, confirmed: false }
+  // Provided options win; in infer mode tone+ending come from the model (it read
+  // them off the source). The creative fields always come from the model.
+  const g = generated.data as { logline: string; lead: Brief['lead']; setting: string; ending?: BriefEnding; tone?: BriefTone }
+  const brief: Brief = {
+    length,
+    ending: ending ?? g.ending!,
+    tone: tone ?? g.tone!,
+    logline: g.logline, lead: g.lead, setting: g.setting,
+    confirmed: false,
+  }
   const { error: saveError } = await supabase
     .from('story_episodes')
     .update({ brief, current_step: episode.current_step === 'idea' ? 'brief' : episode.current_step })

@@ -155,6 +155,18 @@ export const briefGenerationSchema = z.object({
   setting: z.string().min(1).max(500),
 })
 
+// A pasted story/script (vs a thin one-liner) gets the FAST PATH: the brief
+// auto-generates on entry and infers tone+ending from the source (not imposed
+// pills), so the user one-tap confirms. Tunable boundary between "thin" and "rich".
+export const RICH_IDEA_CHARS = 600
+
+// Infer mode (rich input): the model ALSO returns the ending + tone it read from
+// the source story, so they reflect the story instead of a default.
+export const briefInferSchema = briefGenerationSchema.extend({
+  ending: z.enum(BRIEF_ENDINGS),
+  tone: z.enum(BRIEF_TONES),
+})
+
 export const VIN_ROLES = ['open_loop', 'credibility', 'escalation', 'payoff'] as const
 export type VinRole = (typeof VIN_ROLES)[number]
 

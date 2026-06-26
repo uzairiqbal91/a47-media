@@ -10,7 +10,7 @@ import { Step4References } from './Step4References'
 import { Step5Storyboard } from './Step5Storyboard'
 import { Step6Shots } from './Step6Shots'
 import {
-  GENRE_LABELS, DEFAULT_VISUAL_STYLE,
+  GENRE_LABELS, DEFAULT_VISUAL_STYLE, RICH_IDEA_CHARS,
   type Beat, type BeatSheet, type StoryGenre, type StoryReferenceAsset, type ShotTransition,
   type StorySceneWithMeta, type ShotWithMeta, type VisualStyle, type WizardStep, type NarrationVoice,
   type Brief, type BriefLength, type BriefEnding, type BriefTone,
@@ -151,8 +151,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     setCurrentStepIndex(STEP_INDEX.brief)
   }
 
-  // Generate the editable brief from the idea + chosen Layer-1 options.
-  async function generateBrief(options: { length: BriefLength; ending: BriefEnding; tone: BriefTone }) {
+  // Generate the editable brief. ending/tone omitted (rich paste) → inferred server-side.
+  async function generateBrief(options: { length: BriefLength; ending?: BriefEnding; tone?: BriefTone }) {
     setGeneratingBrief(true)
     setBriefError(null)
     try {
@@ -781,6 +781,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             brief={brief}
             generating={generatingBrief}
             error={briefError}
+            richInput={project.idea_text.length >= RICH_IDEA_CHARS}
             onGenerate={generateBrief}
             onChange={setBrief}
             onConfirm={confirmBriefAndBuildBeats}

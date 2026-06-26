@@ -40,7 +40,7 @@ const SPECIFICS = ['Eli Vale (named lead)', "the brass cracked-face pocket-watch
 
 async function brief(idea: string, ending: string, tone: string) {
   const { system, user } = buildBriefPrompts('fictional_drama', idea, { ending, tone }, 'thriller')
-  return callJson<typeof briefGenerationSchema._type>(system, user, 1200)
+  return callJson<{ logline: string; lead: Brief['lead']; setting: string }>(system, user, 1200)
 }
 
 async function beats(idea: string, b: Brief | null) {

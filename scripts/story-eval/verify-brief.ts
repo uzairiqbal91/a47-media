@@ -9,7 +9,7 @@ config({ path: '.env.local' })
 
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildBriefPrompts, buildBeatSheetPrompts } from '@/lib/ai/story-studio/prompts'
-import { briefGenerationSchema, type Brief } from '@/types/story-studio'
+import { briefGenerationSchema, briefInferSchema, type Brief } from '@/types/story-studio'
 
 async function main() {
   const idea = 'A night-shift nurse notices the same stranger visiting a comatose patient nobody can identify.'
@@ -28,5 +28,15 @@ async function main() {
   const hasSpine = beatUser.includes('CONFIRMED BRIEF') && beatUser.includes(parsed.data.logline)
   console.log(`\n✅ beat prompt carries the brief spine: ${hasSpine}`)
   console.log(`✅ length soft-target present (3–4 beats / ~30s): ${buildBeatSheetPrompts('fictional_drama', idea, 'thriller', brief).system.includes('3 to 4 beats')}`)
+
+  // INFER mode (rich-paste fast path): omit ending/tone → the model reports them.
+  console.log('\n── INFER mode (rich paste, no pills) ──')
+  const richIdea = 'Inspector Vale boards the 11:47 to Crane\'s Hollow; Lord Ashby is found dead with no wound and a full glass of port. Three nights later the witness walks in beside her own twin — the alibi was a swap, the poison was foxglove, and Ashby was the magistrate who buried Vale\'s father\'s death as an accident.'
+  const { system: iSys, user: iUser } = buildBriefPrompts('fictional_drama', richIdea, {}, 'thriller') // no ending/tone → infer
+  const iRaw = await callOpenRouter(iSys, iUser, { temperature: 0.7, maxTokens: 1200, timeout: 90_000, responseFormat: { type: 'json_object' } })
+  const iParsed = briefInferSchema.safeParse(parseAIResponse(iRaw))
+  if (!iParsed.success) { console.error('❌ infer brief failed schema:', JSON.stringify(iParsed.error.issues.slice(0, 3))); process.exit(1) }
+  console.log(`✅ inferred tone=${iParsed.data.tone}, ending=${iParsed.data.ending} (read from the story, not imposed)`)
+  console.log(`   logline: ${iParsed.data.logline}`)
 }
 main().catch(e => { console.error(e); process.exit(1) })
