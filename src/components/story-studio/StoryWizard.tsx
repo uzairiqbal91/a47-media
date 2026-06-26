@@ -108,6 +108,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   const [generatingScript, setGeneratingScript] = useState(false)
   const [proposingRefs, setProposingRefs] = useState(false)
   const [proposingBoard, setProposingBoard] = useState(false)
+  // scene_number currently being re-storyboarded (#6), null = none
+  const [restoryboardingScene, setRestoryboardingScene] = useState<number | null>(null)
   const [generatingRefIds, setGeneratingRefIds] = useState<Set<string>>(new Set())
   const [busyShotIds, setBusyShotIds] = useState<Set<string>>(new Set())
   const [generatingAllKeyframes, setGeneratingAllKeyframes] = useState(false)
@@ -448,6 +450,32 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     }
   }
 
+  // Re-storyboard ONE scene (#6): clears its shots server-side and regenerates
+  // just that scene (continuity still seeds from neighbours' stored shots).
+  async function restoryboardScene(sceneNumber: number) {
+    setRestoryboardingScene(sceneNumber)
+    setBoardError(null)
+    try {
+      const res = await fetch(`/api/story-studio/episodes/${episode.id}/storyboard`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sceneNumbers: [sceneNumber] }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setBoardError(json.error ?? 'Re-storyboard failed — please retry')
+        return
+      }
+      setShots(json.shots)
+      const failed = (json.results as Array<{ ok: boolean }>).filter(r => !r.ok)
+      if (failed.length > 0) setBoardError(`Scene ${sceneNumber} failed to re-storyboard — please retry.`)
+    } catch {
+      setBoardError('Network error — please retry')
+    } finally {
+      setRestoryboardingScene(null)
+    }
+  }
+
   function markShotBusy(id: string, busy: boolean) {
     setBusyShotIds(prev => {
       const next = new Set(prev)
@@ -779,6 +807,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             error={boardError}
             busyShotIds={busyShotIds}
             onPropose={proposeStoryboard}
+            onRestoryboardScene={restoryboardScene}
+            restoryboardingScene={restoryboardingScene}
             onGenerateKeyframe={generateKeyframe}
             onGenerateAll={generateAllKeyframes}
             generatingAll={generatingAllKeyframes}

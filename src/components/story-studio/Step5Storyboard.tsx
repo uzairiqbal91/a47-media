@@ -18,6 +18,8 @@ interface Step5StoryboardProps {
   error: string | null
   busyShotIds: Set<string>
   onPropose: () => void
+  onRestoryboardScene: (sceneNumber: number) => void
+  restoryboardingScene: number | null
   onGenerateKeyframe: (shotId: string) => void
   onGenerateAll: () => void
   generatingAll: boolean
@@ -34,7 +36,7 @@ interface Step5StoryboardProps {
 
 export function Step5Storyboard({
   shots, scenes, aspectRatio, proposing, error, busyShotIds,
-  onPropose, onGenerateKeyframe, onGenerateAll, generatingAll, onApproveKeyframe, onGenerateEndKeyframe, onApproveEndKeyframe, onEditPrompt, onSetContinuityAnchor, onSetTransition, onDeleteShot, onApprove, approving,
+  onPropose, onRestoryboardScene, restoryboardingScene, onGenerateKeyframe, onGenerateAll, generatingAll, onApproveKeyframe, onGenerateEndKeyframe, onApproveEndKeyframe, onEditPrompt, onSetContinuityAnchor, onSetTransition, onDeleteShot, onApprove, approving,
 }: Step5StoryboardProps) {
   if (shots.length === 0) {
     return (
@@ -82,9 +84,29 @@ export function Step5Storyboard({
       {scenes.map(scene => {
         const sceneShots = shots.filter(s => s.scene_id === scene.id)
         if (sceneShots.length === 0) return null
+        // mirror the server guard: re-storyboard 409s if any shot is in flight.
+        const sceneRendering = sceneShots.some(s => s.video_status === 'queued' || s.video_status === 'rendering')
+        const sceneBusy = restoryboardingScene === scene.scene_number
         return (
           <section key={scene.id}>
-            <h3 className="text-sm font-semibold text-foreground">Scene {scene.scene_number}</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-foreground">Scene {scene.scene_number}</h3>
+              <Button
+                variant="ghost" size="sm" className="text-muted-foreground"
+                disabled={sceneBusy || sceneRendering || generatingAll || proposing || restoryboardingScene !== null}
+                title={sceneRendering
+                  ? 'A shot in this scene is rendering — wait for it to finish'
+                  : 'Discard this scene’s shots and keyframes and regenerate them from the scene description'}
+                onClick={() => {
+                  if (window.confirm(`Re-storyboard Scene ${scene.scene_number}? This deletes its current shots and keyframes (including approvals and any renders for this scene) and regenerates them from the scene description.`)) {
+                    onRestoryboardScene(scene.scene_number)
+                  }
+                }}
+              >
+                {sceneBusy ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <RefreshCw className="mr-2 h-3.5 w-3.5" />}
+                {sceneBusy ? 'Re-storyboarding…' : 'Re-storyboard'}
+              </Button>
+            </div>
             <div className="mt-2 grid gap-4 sm:grid-cols-2">
               {sceneShots.map((shot, shotIdx) => {
                 // mirror the server preconditions: PATCH /shots, /keyframe,
