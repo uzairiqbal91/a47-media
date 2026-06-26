@@ -6,7 +6,8 @@ import { Badge } from '@/components/ui/badge'
 import { Spinner } from '@/components/ui/spinner'
 import { Clapperboard, Download, LayoutGrid, PlayCircle, RefreshCw } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
-import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, STORY_RENDER_MODEL_GUIDE_URLS, isCopyrightError, type StoryRenderModel } from '@/lib/story-studio/model-routing'
+import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, STORY_RENDER_MODEL_GUIDE_URLS, isCopyrightError, SEAM_CAPABLE_MODEL_LABELS, type StoryRenderModel } from '@/lib/story-studio/model-routing'
+import { analyzeSeams } from '@/lib/story-studio/seam-analysis'
 import { estimateRenderSeconds, formatRenderEta, perShotRenderSeconds } from '@/lib/story-studio/render-eta'
 import { ShotVersions } from './ShotVersions'
 import { RefineCopyrightButton } from './RefineCopyrightButton'
@@ -71,6 +72,22 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
   const rendering = shots.filter(s => s.video_status === 'rendering').length
   const completed = shots.filter(s => s.video_status === 'completed').length
   const eligible = shots.filter(s => s.keyframe_status === 'approved' && !s.stale).sort(byNarrativeOrder)
+
+  // Seam readiness (#9+#10) — a declared continuous/match_cut join renders as a
+  // silent hard cut when the model can't chain (HappyHorse, the DEFAULT here) or the
+  // pinned keyframe isn't approved. analyzeSeams works over narrative order (matches
+  // the server's successor lookup); the banner + per-shot notes surface it.
+  const { declaredSeams, modelCantChain, frameNotReady } = analyzeSeams(
+    shots.map(s => ({
+      id: s.id,
+      sceneNumber: sceneOrder.get(s.scene_id) ?? 0,
+      shot_number: s.shot_number,
+      transition: s.transition,
+      keyframe_status: s.keyframe_status,
+      end_keyframe_status: s.end_keyframe_status,
+    })),
+    renderModel,
+  )
   // Rough "time left" for the pending renders, using the selected model's speed.
   const etaLabel = formatRenderEta(estimateRenderSeconds(queued, rendering, perShotRenderSeconds(renderModel)))
 
@@ -160,6 +177,14 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
         Clips render two at a time (shared with AI Videos). You can close this tab — rendering resumes when you come back.
       </p>
 
+      {modelCantChain && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          You set up {declaredSeams} seamless join{declaredSeams === 1 ? '' : 's'} (continuous / match-cut) in the storyboard, but{' '}
+          <span className="font-semibold">{STORY_RENDER_MODEL_LABELS[renderModel]}</span> can&rsquo;t chain shots — they&rsquo;ll render as hard cuts.
+          Pick <span className="font-semibold">{SEAM_CAPABLE_MODEL_LABELS.join(' or ')}</span> in the model selector above to render the joins.
+        </div>
+      )}
+
       <ol className="space-y-3">
         {eligible.map((shot, index) => {
           const scene = scenes.find(s => s.id === shot.scene_id)
@@ -220,6 +245,9 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
                   )
                 )}
                 {shot.uiError && <p className="mt-1 text-xs text-destructive">{shot.uiError}</p>}
+                {frameNotReady.has(shot.id) && (
+                  <p className="mt-1 text-xs text-amber-700">{frameNotReady.get(shot.id)}</p>
+                )}
                 <div className="mt-auto flex gap-2 pt-2">
                   {['none', 'failed', 'completed'].includes(shot.video_status) && (
                     <Button variant="outline" size="sm" onClick={() => onRenderShot(shot.id, renderModel)}

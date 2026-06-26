@@ -22,6 +22,17 @@ export function isStoryRenderModel(v: unknown): v is StoryRenderModel {
   return typeof v === 'string' && (STORY_RENDER_MODELS as readonly string[]).includes(v)
 }
 
+// Which models can render a first+last-frame SEAM (continuous / match_cut chaining).
+// Seedance uses first/last roles; Wan r2v maps to wan2.7-i2v with [first_frame,
+// last_frame] media (see routeShot). HappyHorse CANNOT — DashScope i2v media is
+// first_frame-only — so a HappyHorse-rendered seam silently drops the chain.
+// Used by Step 6 to warn before a declared seam renders as a hard cut.
+export function isSeamCapableModel(model: StoryRenderModel): boolean {
+  return model === 'seedance-2-0' || model === 'wan2.7-r2v'
+}
+// The seam-capable models, for "switch to …" suggestions.
+export const SEAM_CAPABLE_MODEL_LABELS = ['Seedance 2.0 R2V', 'Wan 2.7 R2V'] as const
+
 // Official / best-available prompt guide per render model — surfaced as a help
 // link next to the model selector so users can craft better motion prompts.
 export const STORY_RENDER_MODEL_GUIDE_URLS: Record<StoryRenderModel, string> = {
