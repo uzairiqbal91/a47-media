@@ -19,6 +19,8 @@ const generateSchema = z.object({
   length: z.enum(BRIEF_LENGTHS),
   ending: z.enum(BRIEF_ENDINGS).optional(),
   tone: z.enum(BRIEF_TONES).optional(),
+  // Phase 2 clarify answers — fed into generation + stored on the brief.
+  answers: z.array(z.object({ q: z.string().max(300), a: z.string().max(600) })).max(5).optional(),
 })
 
 async function loadEpisodeProject(supabase: Awaited<ReturnType<typeof createClient>>, id: string, userId: string) {
@@ -49,7 +51,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const parsedBody = generateSchema.safeParse(await req.json().catch(() => null))
   if (!parsedBody.success) return NextResponse.json({ error: 'Pick a length for the story' }, { status: 400 })
-  const { length, ending, tone } = parsedBody.data
+  const { length, ending, tone, answers } = parsedBody.data
   const infer = !ending || !tone // rich pasted story → read tone+ending from the source
 
   const loaded = await loadEpisodeProject(supabase, id, user.id)
@@ -57,7 +59,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const { episode, project } = loaded
 
   const { system, user: userPrompt } = buildBriefPrompts(
-    project.genre as StoryGenre, project.idea_text, { ending, tone }, project.sub_genre as DramaSubgenre | null,
+    project.genre as StoryGenre, project.idea_text, { ending, tone, answers }, project.sub_genre as DramaSubgenre | null,
   )
 
   let generated
@@ -80,6 +82,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     ending: ending ?? g.ending!,
     tone: tone ?? g.tone!,
     logline: g.logline, lead: g.lead, setting: g.setting,
+    ...(answers?.length ? { answers } : {}),
     confirmed: false,
   }
   const { error: saveError } = await supabase

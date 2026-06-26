@@ -167,6 +167,17 @@ export const briefInferSchema = briefGenerationSchema.extend({
   tone: z.enum(BRIEF_TONES),
 })
 
+// Phase 2 — the conflict-aware "clarify" layer. The model emits up to 3 short
+// questions (each with quick-reply chips) when the idea is thin or clashes with
+// the picked sub-type; an empty array means "clear + aligned, no questions".
+export const clarifyResponseSchema = z.object({
+  questions: z.array(z.object({
+    question: z.string().min(1).max(300),
+    options: z.array(z.string().min(1).max(120)).min(2).max(4),
+  })).max(3),
+})
+export type ClarifyQuestion = z.infer<typeof clarifyResponseSchema>['questions'][number]
+
 export const VIN_ROLES = ['open_loop', 'credibility', 'escalation', 'payoff'] as const
 export type VinRole = (typeof VIN_ROLES)[number]
 

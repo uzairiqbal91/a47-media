@@ -152,7 +152,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   }
 
   // Generate the editable brief. ending/tone omitted (rich paste) → inferred server-side.
-  async function generateBrief(options: { length: BriefLength; ending?: BriefEnding; tone?: BriefTone }) {
+  // answers = Phase 2 clarify replies, fed into generation.
+  async function generateBrief(options: { length: BriefLength; ending?: BriefEnding; tone?: BriefTone; answers?: Array<{ q: string; a: string }> }) {
     setGeneratingBrief(true)
     setBriefError(null)
     try {
@@ -782,6 +783,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             generating={generatingBrief}
             error={briefError}
             richInput={project.idea_text.length >= RICH_IDEA_CHARS}
+            episodeId={episode.id}
             onGenerate={generateBrief}
             onChange={setBrief}
             onConfirm={confirmBriefAndBuildBeats}

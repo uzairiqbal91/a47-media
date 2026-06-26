@@ -7,7 +7,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Sparkles, RefreshCw, Check } from 'lucide-react'
 import {
   BRIEF_LENGTHS, BRIEF_ENDINGS, BRIEF_TONES, BRIEF_LENGTH_SPEC, BRIEF_ENDING_LABELS, BRIEF_TONE_LABELS,
-  type Brief, type BriefLength, type BriefEnding, type BriefTone,
+  type Brief, type BriefLength, type BriefEnding, type BriefTone, type ClarifyQuestion,
 } from '@/types/story-studio'
 
 interface StepBriefProps {
@@ -16,7 +16,8 @@ interface StepBriefProps {
   error: string | null
   // true when the idea is a pasted story/script → auto-draft the brief + infer tone/ending
   richInput: boolean
-  onGenerate: (options: { length: BriefLength; ending?: BriefEnding; tone?: BriefTone }) => void
+  episodeId: string
+  onGenerate: (options: { length: BriefLength; ending?: BriefEnding; tone?: BriefTone; answers?: Array<{ q: string; a: string }> }) => void
   onChange: (brief: Brief) => void
   onConfirm: (brief: Brief) => void
 }
@@ -51,10 +52,31 @@ function Pills<T extends string>({ label, options, value, labelFor, onSelect, di
   )
 }
 
-export function StepBrief({ brief, generating, error, richInput, onGenerate, onChange, onConfirm }: StepBriefProps) {
+export function StepBrief({ brief, generating, error, richInput, episodeId, onGenerate, onChange, onConfirm }: StepBriefProps) {
   const [length, setLength] = useState<BriefLength>(brief?.length ?? (richInput ? 'extended' : 'standard'))
   const [ending, setEnding] = useState<BriefEnding>(brief?.ending ?? 'resolved')
   const [tone, setTone] = useState<BriefTone>(brief?.tone ?? 'serious')
+
+  // Phase 2 clarify: triage the idea on entry (non-rich, no brief). Questions
+  // surface a sub-genre conflict or thin-idea gaps; answers feed generation.
+  const [clarifyState, setClarifyState] = useState<'idle' | 'loading' | 'done'>('idle')
+  const [questions, setQuestions] = useState<ClarifyQuestion[]>([])
+  const [answers, setAnswers] = useState<Record<number, string>>({})
+  const clarifyTried = useRef(false)
+  useEffect(() => {
+    if (richInput || brief || clarifyTried.current) return
+    clarifyTried.current = true
+    setClarifyState('loading')
+    fetch(`/api/story-studio/episodes/${episodeId}/clarify`, { method: 'POST' })
+      .then(r => r.json())
+      .then(j => setQuestions(Array.isArray(j.questions) ? j.questions : []))
+      .catch(() => setQuestions([]))
+      .finally(() => setClarifyState('done'))
+  }, [richInput, brief, episodeId])
+
+  const answeredList = () => questions
+    .map((q, i) => (answers[i]?.trim() ? { q: q.question, a: answers[i].trim() } : null))
+    .filter((x): x is { q: string; a: string } => !!x)
 
   // keep the pills in sync when a brief arrives or is regenerated
   useEffect(() => {
@@ -101,17 +123,60 @@ export function StepBrief({ brief, generating, error, richInput, onGenerate, onC
     )
   }
 
-  // ── No brief yet: pick direction → generate (thin idea, or rich after an error) ──
+  // ── Clarify triage in flight (non-rich) ──
+  if (!brief && clarifyState === 'loading' && !error) {
+    return (
+      <div className="flex flex-col items-center gap-3 px-5 py-10 text-center">
+        <Spinner className="h-6 w-6" />
+        <p className="max-w-md text-sm text-muted-foreground">Reviewing your idea…</p>
+      </div>
+    )
+  }
+
+  // ── No brief yet: clarify questions (if any) + pick direction → generate ──
   if (!brief) {
     return (
       <div className="space-y-4 px-5 py-5">
         <p className="text-sm text-muted-foreground">
-          Shape the story before it&rsquo;s built: pick a direction, then generate a one-screen brief you confirm. The confirmed brief becomes the spine the whole episode is written from.
+          Shape the story before it&rsquo;s built: {questions.length > 0 ? 'answer what fits, then ' : ''}pick a direction and generate a one-screen brief you confirm.
         </p>
+
+        {questions.length > 0 && (
+          <div className="space-y-3">
+            {questions.map((q, i) => (
+              <div key={i} className="rounded-lg border border-border bg-muted/30 p-3">
+                <p className="text-sm font-medium text-foreground">{q.question}</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {q.options.map(opt => (
+                    <button
+                      key={opt} type="button" disabled={generating}
+                      onClick={() => setAnswers(a => ({ ...a, [i]: opt }))}
+                      className={`rounded-full border px-3 py-1 text-xs transition-colors disabled:opacity-50 ${
+                        answers[i] === opt ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-border text-muted-foreground hover:border-foreground/40'
+                      }`}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  value={answers[i] && !q.options.includes(answers[i]) ? answers[i] : ''}
+                  placeholder="or type your own…" disabled={generating} maxLength={600}
+                  onChange={e => setAnswers(a => ({ ...a, [i]: e.target.value }))}
+                  className="mt-2 w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs disabled:opacity-50"
+                />
+              </div>
+            ))}
+          </div>
+        )}
+
         {optionPills}
         {error && <p className="text-sm text-destructive">{error}</p>}
         <div className="flex justify-end">
-          <Button onClick={() => onGenerate({ length, ending, tone })} disabled={generating}>
+          <Button
+            onClick={() => onGenerate({ length, ending, tone, answers: answeredList().length ? answeredList() : undefined })}
+            disabled={generating}
+          >
             {generating ? <Spinner className="mr-2 h-4 w-4" /> : <Sparkles className="mr-2 h-4 w-4" />}
             {generating ? 'Writing the brief…' : 'Generate brief'}
           </Button>
