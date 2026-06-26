@@ -468,6 +468,16 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     }
   }
 
+  // Generate every reference that isn't already done — fills in the whole cast +
+  // locations in one click. Sequential to stay under the per-user image cap; skips
+  // ready/in-flight ones so it never re-charges an image you already have.
+  async function generateAllReferences() {
+    for (const ref of references) {
+      if (ref.status === 'ready' || ref.status === 'generating' || generatingRefIds.has(ref.id)) continue
+      await generateReference(ref.id)
+    }
+  }
+
   async function approveReferences() {
     setApproving(true)
     try {
@@ -831,6 +841,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             onChangeVisualStyle={changeVisualStyle}
             styleChanged={styleDirty}
             onRegenerateAll={regenerateAllReferences}
+            onGenerateAll={generateAllReferences}
           />
         )
       case 'shots':
