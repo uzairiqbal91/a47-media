@@ -91,7 +91,59 @@ So B is NOT a prompt tweak; quality hinges on the rendering approach, which we m
 
 ---
 
+---
+
+## Scoped fix for the audit gap (Feature B Phase 1, data-grounded)
+
+### What the audit + the data show
+`story_scenes` has ONE spoken field, `script_text`, and it currently conflates THREE kinds of content (the
+Scene-1 example: *"You want us to work together? Jordan freezes. Maya's smile is pure venom. Over my dead career."*):
+- **narration** (voiceover prose), **dialogue** (character speech), and **action** (stage directions).
+Today ALL of it is TTS'd as one narrator (so the narrator literally voices *"Jordan freezes"*), and NONE of it
+reaches the video as spoken dialogue (the storyboard reads `script_text` only as *framing context* — audit). So the
+data can't be routed because it isn't typed.
+
+### The fix: a per-scene `audio_mode` that ROUTES the spoken content
+Each scene declares how its speech is used; every downstream stage reads that flag. The data then makes sense:
+
+| `audio_mode` | `script_text` holds | → Storyboard (video) | → Narration (TTS) | → Assembly audio |
+|---|---|---|---|---|
+| **narrated** (default) | voiceover narration | **context only** (today) | **yes** → WAV | voiceover + ambient bed (Feature A) |
+| **dialogue** | attributed lines `MAYA: "…"` | **carried into `videoPrompt` as spoken lines** | **skipped** | clip's **native audio full** (the on-screen speech) |
+
+Back-compat: every existing scene is `narrated` → unchanged.
+
+### Data model (manual DDL)
+- `story_scenes.audio_mode TEXT NOT NULL DEFAULT 'narrated' CHECK (audio_mode IN ('narrated','dialogue'))`.
+- **Reuse `script_text`** for the spoken content (Phase 1): dialogue scenes store attributed lines; a stricter script
+  prompt emits `CHARACTER: "line"`. *No new content column.*
+- _Cleaner future (Phase 2, optional):_ a typed `script_lines jsonb` (`{type:'dialogue'|'narration'|'action',
+  character?, text}`) — this ALSO fixes the action-lines-getting-spoken bug (action → storyboard context only, never
+  voiced). Bigger: touches script gen + UI + narration + storyboard. Defer unless the action-spoken issue bites.
+
+### Pipeline touch-points (Phase 1, reuse `script_text`)
+1. **Migration** — `audio_mode`.
+2. **Script step (Step 4 UI)** — a per-scene **Narrated ⇄ Dialogue** toggle (the review surface, before render);
+   PATCH `/scenes/[id]` accepts `audioMode`. Dialogue mode → the script (re)generates as attributed lines.
+3. **Storyboard builder** — accept `audioMode`; for `dialogue`, instruct the `videoPrompt` to render the lines as
+   on-screen character dialogue (timed to the action); `narrated` keeps today's context-only behavior.
+4. **Narration generation** — **skip** `dialogue` scenes (no WAV; their audio is the in-video speech).
+5. **Assembly (handover)** — `dialogue` scenes keep native audio full-volume; `narrated` scenes get voiceover +
+   ambient (reuses Feature A's mix plumbing).
+6. **Render** — unchanged; the `videoPrompt` already carries the dialogue once (3) writes it there.
+
+### Gating & decisions
+- **Rendering quality (B1) is gated on the Phase-0 spike** — the data model/routing above is valid for B1/B2/B3
+  alike; only HOW the dialogue audio is produced changes.
+- **Decision:** reuse `script_text` (Phase 1, recommended) vs typed `script_lines` (Phase 2, also fixes action-spoken).
+- **Decision:** per-character voices (Phase 2) — Phase 1 leans on the model's native voices.
+
+### Effort: MEDIUM (migration + storyboard prompt + narration skip + assembly + a Step-4 toggle + a dialogue script
+prompt). Reuses Feature A's assembly plumbing. Quality gated on the spike.
+
+---
+
 ## Recommendation
 - **Build Feature A now** — small, high-value, no migration, and it lays the assembly-audio plumbing B reuses.
-- **Feature B: run the Phase-0 capability spike first**, then decide B1/B2/B3 before committing. The spike is cheap
-  and prevents building a lip-sync pipeline we may not need (or shipping B1 if it looks bad).
+- **Feature B: run the Phase-0 capability spike first**, then build the **Scoped fix (Phase 1)** above if B1 passes.
+  The spike is cheap and prevents building a lip-sync pipeline we may not need (or shipping B1 if it looks bad).
