@@ -74,7 +74,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   const openingAnchor = shot.keyframe_url ?? null
   const refUrls = (openingAnchor ? [openingAnchor, ...assetRefs] : assetRefs).slice(0, 4)
 
-  try {
+  try { // rpc-trycatch-ok: error boundary; the refund_credits in the save-failure path below checks { error }
     const result = await generateStoryImage({
       userId: user.id,
       prompt: buildEndKeyframePrompt(shot.end_image_prompt, visualStyle, { hasOpeningAnchor: !!openingAnchor }),
@@ -94,14 +94,38 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       .eq('id', id)
       .select('id, end_keyframe_url, end_keyframe_status, updated_at')
       .single()
-    if (updateError || !updated) throw new StoryImageError('Failed to save ending keyframe', 500)
+    if (updateError || !updated) {
+      // The image generated + charged, but attaching it to the shot failed.
+      // generateStoryImage only self-refunds on ITS OWN failure, so refund here
+      // explicitly — otherwise the user loses a credit while the old message
+      // claimed nothing (or, in the catch, falsely claimed a refund). p_video_gen_id
+      // MUST be null: this is an image charge, not an ai_video_generations row, so
+      // the refund_credits idempotency guard must not key on a non-matching gen id.
+      // This branch runs at most once per save-failure → refund unconditionally,
+      // mirroring the keyframe route.
+      const { error: refundError } = await serviceClient.rpc('refund_credits', {
+        p_publisher_id: user.id,
+        p_amount: 1,
+        p_description: 'Story Studio refund: ending keyframe save failed',
+        p_related_id: null,
+        p_video_gen_id: null,
+      })
+      if (refundError) console.error('[story-studio] end-keyframe save-fail refund error:', refundError)
+      await serviceClient.from('story_shots').update({ end_keyframe_status: 'failed' }).eq('id', id)
+      return NextResponse.json(
+        { error: 'Generated the image but failed to attach it — credit refunded, please retry' },
+        { status: 500 }
+      )
+    }
     return NextResponse.json({ shot: updated })
   } catch (err) {
     await serviceClient.from('story_shots').update({ end_keyframe_status: 'failed' }).eq('id', id)
     if (err instanceof StoryImageError) {
+      // generateStoryImage already refunds on its own failures; surface its
+      // (accurate) message verbatim rather than re-claiming a refund.
       return NextResponse.json({ error: err.message }, { status: err.status })
     }
     console.error('[story-studio] ending keyframe generation failed:', err)
-    return NextResponse.json({ error: 'Generation failed — credit refunded, please retry' }, { status: 502 })
+    return NextResponse.json({ error: 'Ending keyframe generation failed — please retry' }, { status: 502 })
   }
 }
