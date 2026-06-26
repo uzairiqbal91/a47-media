@@ -43,11 +43,16 @@ async function fetchGensByIds(
   return out
 }
 
-export interface DrainResult { reconciled: number; submitted: number; reset: number; skipped: number; resynced: number; healed: number }
+export interface DrainResult { reconciled: number; submitted: number; reset: number; skipped: number; resynced: number; healed: number; staleImages: number }
+
+// The three image-generation statuses on story_shots that each follow a
+// CAS→'generating' → 'ready'/'failed' lifecycle. A hard Vercel kill between the
+// claim and the terminal write strands the status at 'generating' forever.
+const STUCK_IMAGE_STATUS_COLS = ['keyframe_status', 'end_keyframe_status', 'motion_board_status'] as const
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promise<DrainResult> {
-  let reconciled = 0, submitted = 0, reset = 0, skipped = 0, resynced = 0, healed = 0
+  let reconciled = 0, submitted = 0, reset = 0, skipped = 0, resynced = 0, healed = 0, staleImages = 0
 
   // ── 1) RECONCILE renders from their gen (mirrors episodes/[id]/status, server-side) ──
   // `failed` is included alongside `rendering` to heal a re-render race: a 409
@@ -196,5 +201,37 @@ export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promi
     }
   }
 
-  return { reconciled, submitted, reset, skipped, resynced, healed }
+  // ── 5) RESET stuck image-gen statuses (keyframe / end_keyframe / motion_board) ──
+  // Each of these follows a CAS→'generating' → 'ready'/'failed' lifecycle in its
+  // route. A hard Vercel kill between the claim and the terminal write leaves the
+  // status stuck at 'generating' — and because each route's retry CAS only allows
+  // none/ready/approved/failed→generating, a stuck shot can NEVER be retried by
+  // the user (unlike render, this had no sweep). Reset to 'failed' (the same
+  // terminal the route writes on a caught error) so the UI unblocks + retry is
+  // allowed. updated_at is trigger-maintained, so a row still 'generating' past
+  // the orphan age hasn't been touched since the claim → genuinely stranded.
+  // NOTE: the matching ai_image_generations row may also be stranded `processing`
+  // (holding 1 credit + a concurrency slot); there's no shot→gen link to heal it
+  // from here, so that leak is tracked separately, not fixed in this pass.
+  const staleImageCutoff = new Date(Date.now() - ORPHAN_AGE_MS).toISOString()
+  for (const col of STUCK_IMAGE_STATUS_COLS) {
+    const { data: stuck } = await serviceClient
+      .from('story_shots')
+      .select('id')
+      .eq(col, 'generating')
+      .lt('updated_at', staleImageCutoff)
+      .limit(MAX_PER_RUN)
+    for (const shot of stuck ?? []) {
+      const { data: cleared } = await serviceClient
+        .from('story_shots')
+        .update({ [col]: 'failed' })
+        .eq('id', shot.id)
+        .eq(col, 'generating') // CAS: lose to a real completion landing right now
+        .select('id')
+        .maybeSingle()
+      if (cleared) staleImages++
+    }
+  }
+
+  return { reconciled, submitted, reset, skipped, resynced, healed, staleImages }
 }
