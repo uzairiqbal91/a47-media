@@ -36,7 +36,20 @@ muting it — so scenes don't feel flat. No new model capability needed; the aud
 
 ---
 
-## Feature B — On-screen character dialogue ("dialogue scene" mode) (the real fork)
+## ⚠️ Decision (2026-06-26): the action-spoken fix is promoted; dialogue-MODE is PARKED
+
+After scoping the per-scene `audio_mode` toggle (below), we judged it would **add more confusion than it removes**:
+it forces a per-scene "narrated vs dialogue" decision, overloads the "Spoken script" field with two meanings,
+produces inconsistent narrator↔dialogue output across scenes, and its payoff is quality-uncertain (lip-sync). A
+creation tool wants a **consistent, predictable** model. So:
+- **BUILD: Feature A** (diegetic SFX/ambience under narration) — consistent, no new knobs.
+- **BUILD: the narration-quality fix** — `script_text` must be ONLY words a voice actually speaks (no stage
+  directions like *"Jordan freezes"*). This is the *real* issue the screenshot showed — a script-quality bug, not a
+  missing feature. One prompt change, no concept, no migration.
+- **PARK: Feature B (dialogue mode + `audio_mode` routing)** — kept documented below, revisit only if there is real
+  demand for on-screen dialogue AND the Phase-0 spike proves the lip-sync is worth the consistency cost.
+
+## Feature B — On-screen character dialogue ("dialogue scene" mode) [PARKED — see decision above]
 
 ### Goal
 Characters actually **speak their lines on screen** (in the video), for designated dialogue scenes — and the
@@ -143,7 +156,14 @@ prompt). Reuses Feature A's assembly plumbing. Quality gated on the spike.
 
 ---
 
-## Recommendation
-- **Build Feature A now** — small, high-value, no migration, and it lays the assembly-audio plumbing B reuses.
-- **Feature B: run the Phase-0 capability spike first**, then build the **Scoped fix (Phase 1)** above if B1 passes.
-  The spike is cheap and prevents building a lip-sync pipeline we may not need (or shipping B1 if it looks bad).
+## Feature A2 — Narration-quality fix (promoted, part of this build)
+The screenshot's Scene-1 script voices stage directions (*"Jordan freezes. Maya's smile is pure venom."*) as if a
+narrator says them. `script_text` is meant to be ONLY spoken audio. Fix in `buildSceneScriptPrompts` +
+`buildSceneScriptRewritePrompt`: a hard rule that the script is ONLY words a voice actually speaks aloud — no stage
+directions, no action description, no character-name labels; anything visual belongs in `description`. One prompt
+change per builder, no migration, no new concept. Makes the existing narration cleaner immediately.
+
+## Recommendation (decided)
+- **Build now: Feature A (SFX/ambience mix) + Feature A2 (narration-quality fix).** Both reduce confusion, need no
+  migration, no toggle, no spike.
+- **Parked: Feature B (dialogue mode).** Documented above; revisit only on real demand + a passing spike.

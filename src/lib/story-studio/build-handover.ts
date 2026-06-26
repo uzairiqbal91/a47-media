@@ -19,6 +19,10 @@ export interface HandoverInput {
   aspectRatio: string | null
   shots: HandoverShot[]   // narrative order
   scenes: HandoverScene[] // narrative order
+  // generate_audio on → keep each clip's native audio (ambience + SFX) UNDER the
+  // voiceover instead of dropping it (Feature A). off → narration-only (legacy).
+  // Optional (defaults on) so callers that don't set it get the richer default.
+  keepAmbient?: boolean
 }
 
 const DIMS: Record<string, string> = { '9:16': '720×1280', '16:9': '1280×720', '1:1': '720×720' }
@@ -26,7 +30,12 @@ const DIMS: Record<string, string> = { '9:16': '720×1280', '16:9': '1280×720',
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'film'
 
 export function buildHandoverPrompt(input: HandoverInput): string {
-  const { projectName, aspectRatio, shots, scenes } = input
+  const { projectName, aspectRatio, shots, scenes, keepAmbient = true } = input
+  // Feature A: with native audio on, mix the clip's own ambience/SFX in under the
+  // voiceover instead of muting it; otherwise narration-only (the old behavior).
+  const ambientInstr = keepAmbient
+    ? "keep each clip's own audio UNDER the voiceover — `amix` the narration at full volume with the clip audio ducked to ~0.25 gain, so ambience + SFX stay audible beneath the narration"
+    : "drop the clips' own ambient audio"
   const dims = DIMS[aspectRatio ?? '9:16'] ?? '720×1280'
   const fps = 24
   const dip = 0.25     // optional dip-to-black between scenes (NOT a cross-dissolve)
@@ -121,7 +130,7 @@ ${narrationBlock}
 1. **Download** all ${shots.length} clips → \`clip01.mp4 …\`${withNarration ? ', and the narration WAVs → `scene1.wav …`' : ''}. Verify each file is non-empty.
 2. **One segment per scene:** group clips by Scene; concat each scene's clips at their **NATURAL length** (normalize \`scale=${dims.replace('×', ':')},setsar=1,fps=${fps},format=yuv420p\`). **Never change playback speed** — do NOT \`setpts\`/time-stretch the video. The scripts are written to fit each scene's clip length, so the voiceover lays over the natural-speed video.${withNarration ? ` **Ending breath (by clip order):** ${lastBuffer}.` : ''} Save \`seg{scene}.mp4\`.
 3. **Join with HARD CUTS** — \`concat\` the scene segments back-to-back (no overlap, no \`xfade\`). Cross-dissolving different shots makes them ghost/intertwine, so avoid it. (Optional polish: a ${dip}s dip-to-black at each scene boundary — fade the seg's last ${dip}s to black + the next seg's first ${dip}s from black; still NOT a cross-dissolve.)
-${withNarration ? `4. **Continuous narration with buffers:** for each scene that has a WAV, place it on the timeline at that scene's segment start${firstNarrated ? ` — except Scene ${firstScene}, whose WAV starts ${leadIn}s into its segment (the lead-in)` : ''}; \`amix\` them into one track; apply \`afade\` ${aFade}s in/out; drop the clips' own ambient audio. Un-narrated scenes simply play with no voice over them.${lastNarrated ? ` The ${tail}s tail at the end means the final shot holds *after* the last line — the ending breathes.` : ''}
+${withNarration ? `4. **Continuous narration with buffers:** for each scene that has a WAV, place it on the timeline at that scene's segment start${firstNarrated ? ` — except Scene ${firstScene}, whose WAV starts ${leadIn}s into its segment (the lead-in)` : ''}; \`amix\` them into one track; apply \`afade\` ${aFade}s in/out; ${ambientInstr}. Un-narrated scenes simply play with ${keepAmbient ? "their own clip audio (no voice over them)" : "no voice over them"}.${lastNarrated ? ` The ${tail}s tail at the end means the final shot holds *after* the last line — the ending breathes.` : ''}
 5. ` : `4. `}**Export** \`${out}\` (H.264 \`yuv420p\`${withNarration ? ' + AAC' : ''}), then \`ffprobe\` it, report the duration${withNarration ? ' + that it has one video and one audio stream' : ''}, and open it for the user.
 
 ### Notes

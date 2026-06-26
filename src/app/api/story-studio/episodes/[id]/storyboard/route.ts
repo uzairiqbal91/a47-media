@@ -69,7 +69,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const { data: episode } = await supabase
     .from('story_episodes')
-    .select('id, beat_sheet, current_step, story_projects(id, genre, sub_genre, visual_style)')
+    .select('id, beat_sheet, current_step, story_projects(id, genre, sub_genre, visual_style, generate_audio)')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -134,6 +134,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const genre = project.genre as StoryGenre
   const subGenre = project.sub_genre as DramaSubgenre | null
   const visualStyle = project.visual_style as VisualStyle | null
+  // generate_audio (default true) → direct the videoPrompt to author diegetic sound
+  const generateAudio = (project as { generate_audio?: boolean }).generate_audio ?? true
   const { digest, beats } = beatSheet.data
 
   interface SceneShots {
@@ -158,7 +160,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       const { system, user: userPrompt } = buildStoryboardScenePrompts(
         genre, digest!,
         { sceneNumber: scene.scene_number, description: scene.description ?? '', scriptText: scene.script_text ?? '' },
-        beat, refList, subGenre, visualStyle, priorContext,
+        beat, refList, subGenre, visualStyle, priorContext, generateAudio,
       )
       const raw = await callOpenRouter(system, userPrompt, {
         temperature: 0.7, maxTokens: 4096, timeout: 120_000, responseFormat: { type: 'json_object' },

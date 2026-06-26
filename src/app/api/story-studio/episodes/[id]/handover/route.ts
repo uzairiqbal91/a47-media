@@ -19,11 +19,11 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   // episode → project (ownership + name/aspect for the prompt)
   const { data: ep } = await supabase
     .from('story_episodes')
-    .select('id, story_projects!inner(publisher_id, name, aspect_ratio)')
+    .select('id, story_projects!inner(publisher_id, name, aspect_ratio, generate_audio)')
     .eq('id', id)
     .single()
   const proj = ep && (Array.isArray(ep.story_projects) ? ep.story_projects[0] : ep.story_projects) as
-    { publisher_id?: string; name?: string; aspect_ratio?: string | null } | undefined
+    { publisher_id?: string; name?: string; aspect_ratio?: string | null; generate_audio?: boolean } | undefined
   if (!proj || proj.publisher_id !== user.id) {
     return NextResponse.json({ error: 'Episode not found' }, { status: 404 })
   }
@@ -97,6 +97,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     aspectRatio: proj.aspect_ratio ?? null,
     shots: orderedShots,
     scenes: handoverScenes,
+    keepAmbient: proj.generate_audio ?? true,
   })
 
   // returned as plain text for the client to preview + copy to clipboard

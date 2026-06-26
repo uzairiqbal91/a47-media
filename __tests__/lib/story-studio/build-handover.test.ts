@@ -34,6 +34,16 @@ describe('buildHandoverPrompt', () => {
     expect(out).toContain('tpad')
   })
 
+  it('(A) keepAmbient mixes clip audio under the voiceover; off → drops it', () => {
+    const scenes = [narr(1, 'u1'), narr(2, 'u2'), narr(3, 'u3')]
+    const on = buildHandoverPrompt({ projectName: 'p', aspectRatio: '9:16', shots: baseShots, scenes, keepAmbient: true })
+    expect(on).toContain('0.25 gain')
+    expect(on).not.toContain("drop the clips' own ambient audio")
+    const off = buildHandoverPrompt({ projectName: 'p', aspectRatio: '9:16', shots: baseShots, scenes, keepAmbient: false })
+    expect(off).toContain("drop the clips' own ambient audio")
+    expect(off).not.toContain('0.25 gain')
+  })
+
   it('(b) only the last scene un-narrated: tail is appended (not stretched), lead-in still on the real first scene', () => {
     const out = buildHandoverPrompt({
       projectName: 'Demo',
