@@ -24,8 +24,9 @@ const VALENCE_BAR: Record<string, string> = {
   negative: 'bg-rose-500/70',
   neutral: 'bg-muted-foreground/40',
 }
+// How much spoken narration (voiceover) a beat carries — from fully narrated to none.
 const DENSITY_LABEL: Record<string, string> = {
-  dense: 'full VO', sparse: 'sparse VO', minimal: 'minimal VO', silent: 'silent',
+  dense: 'Full narration', sparse: 'Light narration', minimal: 'Minimal narration', silent: 'Silent (no voiceover)',
 }
 
 interface Step2BeatsProps {
@@ -151,7 +152,7 @@ export function Step2Beats({ beats, generating, error, onGenerate, onBeatsChange
                 </SelectContent>
               </Select>
               <Select value={beat.narrationDensity ?? undefined} onValueChange={v => updateBeat(i, { narrationDensity: v as NarrationDensity })}>
-                <SelectTrigger className="h-7 w-[8rem] text-xs" title="How much voiceover this beat carries (the silence lever)"><SelectValue placeholder="narration" /></SelectTrigger>
+                <SelectTrigger className="h-7 w-44 text-xs" title="How much spoken narration (voiceover) this beat carries — the silence lever"><SelectValue placeholder="narration" /></SelectTrigger>
                 <SelectContent>
                   {NARRATION_DENSITIES.map(d => <SelectItem key={d} value={d}>{DENSITY_LABEL[d]}</SelectItem>)}
                 </SelectContent>
