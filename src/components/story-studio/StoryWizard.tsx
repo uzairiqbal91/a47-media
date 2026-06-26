@@ -13,7 +13,9 @@ import {
   GENRE_LABELS, DEFAULT_VISUAL_STYLE,
   type Beat, type BeatSheet, type StoryGenre, type StoryReferenceAsset, type ShotTransition,
   type StorySceneWithMeta, type ShotWithMeta, type VisualStyle, type WizardStep, type NarrationVoice,
+  type Brief, type BriefLength, type BriefEnding, type BriefTone,
 } from '@/types/story-studio'
+import { StepBrief } from './StepBrief'
 import { NarrationPanel } from './NarrationPanel'
 import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
 import { fetchEpisodeState } from '@/lib/story-studio/episode-state'
@@ -24,7 +26,7 @@ export type { StorySceneWithMeta, ShotWithMeta } from '@/types/story-studio'
 
 interface StoryWizardProps {
   project: { id: string; name: string; genre: StoryGenre; visual_style: VisualStyle | null; aspect_ratio: string | null; narration_voice: NarrationVoice | null; idea_text: string }
-  episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null }
+  episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null; brief: Brief | null }
   initialScenes: StorySceneWithMeta[]
   initialReferences: StoryReferenceAsset[]
   initialShots: ShotWithMeta[]
@@ -32,6 +34,7 @@ interface StoryWizardProps {
 
 const STEPS: AccordionStep[] = [
   { id: 'idea', title: 'Idea', description: 'Your story input and genre' },
+  { id: 'brief', title: 'Brief', description: 'Shape and confirm the story before beats' },
   { id: 'beats', title: 'Beat sheet', description: 'Story structure with narrative roles' },
   { id: 'script', title: 'Script', description: 'Per-scene descriptions and spoken lines' },
   { id: 'references', title: 'Characters & world', description: 'Reference images that keep characters consistent' },
@@ -40,7 +43,7 @@ const STEPS: AccordionStep[] = [
 ]
 
 const STEP_INDEX: Record<WizardStep, number> = {
-  idea: 0, beats: 1, script: 2, references: 3, storyboard: 4, shots: 5, done: 5,
+  idea: 0, brief: 1, beats: 2, script: 3, references: 4, storyboard: 5, shots: 6, done: 6,
 }
 
 const AUTOSAVE_DEBOUNCE_MS = 800
@@ -55,7 +58,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   const persistedIndex = STEP_INDEX[episode.current_step]
   // Unlock steps from the furthest-progressed DATA too (not just current_step),
   // so progress made on the Canvas doesn't leave wizard steps locked on re-entry.
-  const dataIndex = initialShots.length ? 5 : initialReferences.length ? 3 : initialScenes.length ? 2 : episode.beat_sheet ? 1 : 0
+  const dataIndex = initialShots.length ? STEP_INDEX.shots : initialReferences.length ? STEP_INDEX.references : initialScenes.length ? STEP_INDEX.script : episode.beat_sheet ? STEP_INDEX.beats : episode.brief ? STEP_INDEX.brief : 0
   const [currentStepIndex, setCurrentStepIndex] = useState(persistedIndex)
   const [maxStepReached, setMaxStepReached] = useState(Math.max(persistedIndex, dataIndex))
   const [beatSheet, setBeatSheet] = useState<BeatSheet | null>(episode.beat_sheet)
@@ -82,7 +85,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
       setScenes(state.scenes)
       setReferences(state.references)
       setShots(state.shots)
-      const di = state.shots.length ? 5 : state.references.length ? 3 : state.scenes.length ? 2 : state.beatSheet ? 1 : 0
+      const di = state.shots.length ? STEP_INDEX.shots : state.references.length ? STEP_INDEX.references : state.scenes.length ? STEP_INDEX.script : state.beatSheet ? STEP_INDEX.beats : 0
       setMaxStepReached(m => Math.max(m, di))
     })
     return () => { cancelled = true }
@@ -104,6 +107,9 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
       body: JSON.stringify({ visualStyle: style }),
     })
   }, [project.id, setShots])
+  const [brief, setBrief] = useState<Brief | null>(episode.brief)
+  const [generatingBrief, setGeneratingBrief] = useState(false)
+  const [briefError, setBriefError] = useState<string | null>(null)
   const [generatingBeats, setGeneratingBeats] = useState(false)
   const [generatingScript, setGeneratingScript] = useState(false)
   const [proposingRefs, setProposingRefs] = useState(false)
@@ -125,7 +131,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   const scenesRef = useRef(scenes)
   scenesRef.current = scenes
 
-  const isAnyGenerating = generatingBeats || generatingScript || proposingRefs || proposingBoard || approving
+  const isAnyGenerating = generatingBrief || generatingBeats || generatingScript || proposingRefs || proposingBoard || approving
 
   // ---------- step persistence ----------
 
@@ -137,11 +143,55 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     })
   }
 
-  // ---------- step 1 → 2 ----------
+  // ---------- idea → brief (guided creation) ----------
 
-  function continueToBeats() {
-    setMaxStepReached(m => Math.max(m, 1))
-    setCurrentStepIndex(1)
+  function continueToBrief() {
+    void persistStep('brief')
+    setMaxStepReached(m => Math.max(m, STEP_INDEX.brief))
+    setCurrentStepIndex(STEP_INDEX.brief)
+  }
+
+  // Generate the editable brief from the idea + chosen Layer-1 options.
+  async function generateBrief(options: { length: BriefLength; ending: BriefEnding; tone: BriefTone }) {
+    setGeneratingBrief(true)
+    setBriefError(null)
+    try {
+      const res = await fetch(`/api/story-studio/episodes/${episode.id}/brief`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(options),
+      })
+      const json = await res.json()
+      if (!res.ok) { setBriefError(json.error ?? 'Brief generation failed — please retry'); return }
+      setBrief(json.brief)
+    } catch {
+      setBriefError('Network error — please retry')
+    } finally {
+      setGeneratingBrief(false)
+    }
+  }
+
+  // Confirm the brief (hard gate) → persist confirmed + generate the beat sheet.
+  async function confirmBriefAndBuildBeats(edited: Brief) {
+    setGeneratingBrief(true)
+    setBriefError(null)
+    try {
+      const confirmed = { ...edited, confirmed: true }
+      const res = await fetch(`/api/story-studio/episodes/${episode.id}/brief`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(confirmed),
+      })
+      const json = await res.json()
+      if (!res.ok) { setBriefError(json.error ?? 'Failed to save the brief'); return }
+      setBrief(confirmed)
+    } catch {
+      setBriefError('Network error — please retry')
+      return
+    } finally {
+      setGeneratingBrief(false)
+    }
+    await generateBeats()
   }
 
   // ---------- beats ----------
@@ -157,8 +207,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
         return
       }
       setBeatSheet(json.beatSheet)
-      setMaxStepReached(m => Math.max(m, 1))
-      setCurrentStepIndex(1)
+      setMaxStepReached(m => Math.max(m, STEP_INDEX.beats))
+      setCurrentStepIndex(STEP_INDEX.beats)
     } catch {
       setBeatsError('Network error — please retry')
     } finally {
@@ -181,8 +231,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
         setBeatsError(json.error ?? 'Failed to save beats')
         return
       }
-      setMaxStepReached(m => Math.max(m, 2))
-      setCurrentStepIndex(2)
+      setMaxStepReached(m => Math.max(m, STEP_INDEX.script))
+      setCurrentStepIndex(STEP_INDEX.script)
     } finally {
       setApproving(false)
     }
@@ -334,8 +384,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
         return
       }
       await persistStep('references')
-      setMaxStepReached(m => Math.max(m, 3))
-      setCurrentStepIndex(3)
+      setMaxStepReached(m => Math.max(m, STEP_INDEX.references))
+      setCurrentStepIndex(STEP_INDEX.references)
     } finally {
       setApproving(false)
     }
@@ -421,8 +471,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     setApproving(true)
     try {
       await persistStep('storyboard')
-      setMaxStepReached(m => Math.max(m, 4))
-      setCurrentStepIndex(4)
+      setMaxStepReached(m => Math.max(m, STEP_INDEX.storyboard))
+      setCurrentStepIndex(STEP_INDEX.storyboard)
     } finally {
       setApproving(false)
     }
@@ -679,8 +729,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     setApproving(true)
     try {
       await persistStep('shots')
-      setMaxStepReached(m => Math.max(m, 5))
-      setCurrentStepIndex(5)
+      setMaxStepReached(m => Math.max(m, STEP_INDEX.shots))
+      setCurrentStepIndex(STEP_INDEX.shots)
     } finally {
       setApproving(false)
     }
@@ -719,11 +769,22 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
               The idea is locked at creation in this version — start a new project to change it.
             </p>
             <div className="flex justify-end">
-              <Button onClick={continueToBeats} disabled={isAnyGenerating}>
-                Continue — generate the beat sheet
+              <Button onClick={continueToBrief} disabled={isAnyGenerating}>
+                Continue — shape the brief
               </Button>
             </div>
           </div>
+        )
+      case 'brief':
+        return (
+          <StepBrief
+            brief={brief}
+            generating={generatingBrief}
+            error={briefError}
+            onGenerate={generateBrief}
+            onChange={setBrief}
+            onConfirm={confirmBriefAndBuildBeats}
+          />
         )
       case 'beats':
         return (

@@ -5,7 +5,7 @@ import dynamic from 'next/dynamic'
 import { LayoutPanelLeft, Workflow } from 'lucide-react'
 import { StoryWizard } from './StoryWizard'
 import type {
-  BeatSheet, NarrationVoice, StoryGenre, StoryReferenceAsset, StorySceneWithMeta, ShotWithMeta, VisualStyle, WizardStep,
+  BeatSheet, Brief, NarrationVoice, StoryGenre, StoryReferenceAsset, StorySceneWithMeta, ShotWithMeta, VisualStyle, WizardStep,
 } from '@/types/story-studio'
 import type { ShotRefLink } from '@/lib/story-studio/build-graph'
 import type { CanvasPositions } from '@/lib/story-studio/canvas-types'
@@ -19,7 +19,7 @@ const StoryCanvasContainer = dynamic(
 
 interface Props {
   project: { id: string; name: string; genre: StoryGenre; visual_style: VisualStyle | null; aspect_ratio: string | null; narration_voice: NarrationVoice | null; idea_text: string }
-  episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null; positions?: CanvasPositions | null }
+  episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null; brief: Brief | null; positions?: CanvasPositions | null }
   initialScenes: StorySceneWithMeta[]
   initialReferences: StoryReferenceAsset[]
   initialShots: ShotWithMeta[]

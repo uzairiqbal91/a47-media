@@ -1,0 +1,162 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
+import { Spinner } from '@/components/ui/spinner'
+import { Sparkles, RefreshCw, Check } from 'lucide-react'
+import {
+  BRIEF_LENGTHS, BRIEF_ENDINGS, BRIEF_TONES, BRIEF_LENGTH_SPEC, BRIEF_ENDING_LABELS, BRIEF_TONE_LABELS,
+  type Brief, type BriefLength, type BriefEnding, type BriefTone,
+} from '@/types/story-studio'
+
+interface StepBriefProps {
+  brief: Brief | null
+  generating: boolean
+  error: string | null
+  onGenerate: (options: { length: BriefLength; ending: BriefEnding; tone: BriefTone }) => void
+  onChange: (brief: Brief) => void
+  onConfirm: (brief: Brief) => void
+}
+
+function Pills<T extends string>({ label, options, value, labelFor, onSelect, disabled }: {
+  label: string
+  options: readonly T[]
+  value: T
+  labelFor: (v: T) => string
+  onSelect: (v: T) => void
+  disabled: boolean
+}) {
+  return (
+    <div>
+      <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+      <div className="flex flex-wrap gap-2">
+        {options.map(o => (
+          <button
+            key={o}
+            type="button"
+            disabled={disabled}
+            onClick={() => onSelect(o)}
+            className={`rounded-full border px-3 py-1 text-xs transition-colors disabled:opacity-50 ${
+              o === value ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-border text-muted-foreground hover:border-foreground/40'
+            }`}
+          >
+            {labelFor(o)}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export function StepBrief({ brief, generating, error, onGenerate, onChange, onConfirm }: StepBriefProps) {
+  const [length, setLength] = useState<BriefLength>(brief?.length ?? 'standard')
+  const [ending, setEnding] = useState<BriefEnding>(brief?.ending ?? 'resolved')
+  const [tone, setTone] = useState<BriefTone>(brief?.tone ?? 'serious')
+
+  // keep the pills in sync when a brief arrives or is regenerated
+  useEffect(() => {
+    if (brief) { setLength(brief.length); setEnding(brief.ending); setTone(brief.tone) }
+  }, [brief])
+
+  // a pill change updates local state and, once a brief exists, the brief itself
+  // (persisted on confirm; the options feed the beat prompt directly).
+  const chooseLength = (v: BriefLength) => { setLength(v); if (brief) onChange({ ...brief, length: v, confirmed: false }) }
+  const chooseEnding = (v: BriefEnding) => { setEnding(v); if (brief) onChange({ ...brief, ending: v, confirmed: false }) }
+  const chooseTone = (v: BriefTone) => { setTone(v); if (brief) onChange({ ...brief, tone: v, confirmed: false }) }
+
+  const optionPills = (
+    <div className="space-y-3">
+      <Pills label="Length" options={BRIEF_LENGTHS} value={length} labelFor={v => BRIEF_LENGTH_SPEC[v].label}
+        onSelect={chooseLength} disabled={generating} />
+      <Pills label="Ending" options={BRIEF_ENDINGS} value={ending} labelFor={v => BRIEF_ENDING_LABELS[v]}
+        onSelect={chooseEnding} disabled={generating} />
+      <Pills label="Tone" options={BRIEF_TONES} value={tone} labelFor={v => BRIEF_TONE_LABELS[v]}
+        onSelect={chooseTone} disabled={generating} />
+    </div>
+  )
+
+  // ── No brief yet: pick direction → generate ──
+  if (!brief) {
+    return (
+      <div className="space-y-4 px-5 py-5">
+        <p className="text-sm text-muted-foreground">
+          Shape the story before it&rsquo;s built: pick a direction, then generate a one-screen brief you confirm. The confirmed brief becomes the spine the whole episode is written from.
+        </p>
+        {optionPills}
+        {error && <p className="text-sm text-destructive">{error}</p>}
+        <div className="flex justify-end">
+          <Button onClick={() => onGenerate({ length, ending, tone })} disabled={generating}>
+            {generating ? <Spinner className="mr-2 h-4 w-4" /> : <Sparkles className="mr-2 h-4 w-4" />}
+            {generating ? 'Writing the brief…' : 'Generate brief'}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  // ── Brief exists: edit → confirm (hard gate to beats) ──
+  const update = (patch: Partial<Brief>) => onChange({ ...brief, ...patch, confirmed: false })
+  const updateLead = (patch: Partial<Brief['lead']>) => onChange({ ...brief, lead: { ...brief.lead, ...patch }, confirmed: false })
+
+  return (
+    <div className="space-y-4 px-5 py-5">
+      {optionPills}
+
+      <div className="space-y-3 rounded-lg border border-border p-4">
+        <div>
+          <label className="block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Logline</label>
+          <Textarea value={brief.logline} rows={2} maxLength={400} disabled={generating} className="mt-1 text-sm"
+            onChange={e => update({ logline: e.target.value })} />
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Lead — name (optional)</label>
+            <input value={brief.lead.name ?? ''} maxLength={80} disabled={generating}
+              className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm disabled:opacity-50"
+              onChange={e => updateLead({ name: e.target.value || undefined })} />
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Lead — role</label>
+            <input value={brief.lead.role} maxLength={160} disabled={generating}
+              className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm disabled:opacity-50"
+              onChange={e => updateLead({ role: e.target.value })} />
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Wants</label>
+            <Textarea value={brief.lead.wants} rows={2} maxLength={300} disabled={generating} className="mt-1 text-sm"
+              onChange={e => updateLead({ wants: e.target.value })} />
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Flaw / wound</label>
+            <Textarea value={brief.lead.flaw} rows={2} maxLength={300} disabled={generating} className="mt-1 text-sm"
+              onChange={e => updateLead({ flaw: e.target.value })} />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Setting</label>
+          <Textarea value={brief.setting} rows={2} maxLength={500} disabled={generating} className="mt-1 text-sm"
+            onChange={e => update({ setting: e.target.value })} />
+        </div>
+      </div>
+
+      {error && <p className="text-sm text-destructive">{error}</p>}
+
+      <div className="flex items-center justify-between gap-2">
+        <Button variant="outline" disabled={generating} onClick={() => onGenerate({ length, ending, tone })}>
+          {generating ? <Spinner className="mr-2 h-4 w-4" /> : <RefreshCw className="mr-2 h-4 w-4" />}
+          Regenerate
+        </Button>
+        <Button disabled={generating || !brief.logline.trim() || !brief.lead.role.trim() || !brief.setting.trim()} onClick={() => onConfirm(brief)}>
+          {generating ? <Spinner className="mr-2 h-4 w-4" /> : <Check className="mr-2 h-4 w-4" />}
+          Confirm &amp; build beats
+        </Button>
+      </div>
+    </div>
+  )
+}

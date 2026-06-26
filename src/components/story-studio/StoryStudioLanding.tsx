@@ -37,6 +37,7 @@ interface ProjectListItem {
 
 const STEP_LABELS: Record<WizardStep, string> = {
   idea: 'Idea',
+  brief: 'Brief',
   beats: 'Beat sheet',
   script: 'Script',
   references: 'Characters & world',
