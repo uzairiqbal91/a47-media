@@ -130,16 +130,22 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
   }
 
-  // Visual restale (issue #4, episode-wide to match PATCH /scenes): a regenerated
-  // description can shift downstream scenes via the storyboard's continuity
-  // threading, so restale every shot + dequeue queued renders when anything was
-  // regenerated. No-op on first-ever generation (no shots yet).
+  // Visual restale (issue #4): a regenerated description can shift downstream
+  // scenes via the storyboard's continuity threading, which runs FORWARD only — so
+  // restale from the EARLIEST regenerated scene forward, not the whole episode (#7).
+  // Scenes before it are unaffected. No-op on first-ever generation (no shots yet).
   if (results.some(r => r.ok)) {
+    const minAffected = Math.min(...results.filter(r => r.ok).map(r => r.sceneNumber))
     const serviceClient = await createServiceClient()
-    await Promise.all([
-      serviceClient.from('story_shots').update({ stale: true }).eq('episode_id', id).eq('stale', false),
-      serviceClient.from('story_shots').update({ video_status: 'none' }).eq('episode_id', id).eq('video_status', 'queued'),
-    ])
+    const { data: downstream } = await serviceClient
+      .from('story_scenes').select('id').eq('episode_id', id).gte('scene_number', minAffected)
+    const downstreamIds = (downstream ?? []).map(s => s.id)
+    if (downstreamIds.length > 0) {
+      await Promise.all([
+        serviceClient.from('story_shots').update({ stale: true }).in('scene_id', downstreamIds).eq('stale', false),
+        serviceClient.from('story_shots').update({ video_status: 'none' }).in('scene_id', downstreamIds).eq('video_status', 'queued'),
+      ])
+    }
   }
 
   if (results.some(r => r.ok) && episode.current_step === 'beats') {

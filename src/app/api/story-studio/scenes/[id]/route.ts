@@ -82,16 +82,28 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const serviceClient = await createServiceClient()
   const tasks: PromiseLike<unknown>[] = []
   if (descriptionChanged) {
-    tasks.push(
-      serviceClient.from('story_shots')
-        .update({ stale: true })
-        .eq('episode_id', data.episode_id ?? '')
-        .eq('stale', false),
-      serviceClient.from('story_shots')
-        .update({ video_status: 'none' })
-        .eq('episode_id', data.episode_id ?? '')
-        .eq('video_status', 'queued'),
-    )
+    // Surgical restale (#7): continuity threads FORWARD (the storyboard seeds each
+    // scene from the previous one's tail), so a description change affects THIS
+    // scene and the ones AFTER it — never the ones before. Restale just those,
+    // instead of the whole episode (which needlessly invalidated upstream shots).
+    const { data: downstream } = await serviceClient
+      .from('story_scenes')
+      .select('id')
+      .eq('episode_id', data.episode_id ?? '')
+      .gte('scene_number', data.scene_number)
+    const downstreamIds = (downstream ?? []).map(s => s.id)
+    if (downstreamIds.length > 0) {
+      tasks.push(
+        serviceClient.from('story_shots')
+          .update({ stale: true })
+          .in('scene_id', downstreamIds)
+          .eq('stale', false),
+        serviceClient.from('story_shots')
+          .update({ video_status: 'none' })
+          .in('scene_id', downstreamIds)
+          .eq('video_status', 'queued'),
+      )
+    }
   }
   if (scriptChanged) {
     tasks.push(
