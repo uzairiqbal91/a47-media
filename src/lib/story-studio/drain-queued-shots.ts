@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { GENERATION_TO_SHOT_STATUS } from '@/types/story-studio'
+import { GENERATION_TO_SHOT_STATUS, STORY_STUDIO_SOURCE } from '@/types/story-studio'
 import { submitShotRender } from './submit-shot-render'
 
 // Server-side fallback for Story Studio render state. Both halves of the render
@@ -43,7 +43,11 @@ async function fetchGensByIds(
   return out
 }
 
-export interface DrainResult { reconciled: number; submitted: number; reset: number; skipped: number; resynced: number; healed: number; staleImages: number }
+export interface DrainResult { reconciled: number; submitted: number; reset: number; skipped: number; resynced: number; healed: number; staleImages: number; staleImageGens: number }
+
+// GPT Image 2 finishes in ~3 min; an image-gen row still 'processing'/'pending'
+// past this is a hard-kill orphan that leaks a concurrency slot + a credit.
+const IMG_GEN_STUCK_MS = 15 * 60 * 1000
 
 // The three image-generation statuses on story_shots that each follow a
 // CAS→'generating' → 'ready'/'failed' lifecycle. A hard Vercel kill between the
@@ -52,7 +56,7 @@ const STUCK_IMAGE_STATUS_COLS = ['keyframe_status', 'end_keyframe_status', 'moti
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promise<DrainResult> {
-  let reconciled = 0, submitted = 0, reset = 0, skipped = 0, resynced = 0, healed = 0, staleImages = 0
+  let reconciled = 0, submitted = 0, reset = 0, skipped = 0, resynced = 0, healed = 0, staleImages = 0, staleImageGens = 0
 
   // ── 1) RECONCILE renders from their gen (mirrors episodes/[id]/status, server-side) ──
   // `failed` is included alongside `rendering` to heal a re-render race: a 409
@@ -233,5 +237,42 @@ export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promi
     }
   }
 
-  return { reconciled, submitted, reset, skipped, resynced, healed, staleImages }
+  // ── 6) HEAL leaked image-gen slots: story-studio image gens stuck processing ──
+  // A hard Vercel kill mid-generateStoryImage (keyframe / reference / motion board)
+  // leaves the ai_image_generations row 'processing' forever — there's no
+  // story_shot_id link to heal it precisely, so it permanently eats the per-user
+  // image concurrency cap (4) AND the deducted credit. Enough of these silently
+  // break "Generate all keyframes" (it 429s once free slots run out). Fail + refund
+  // any older than 15 min (GPT Image 2 finishes in ~3) so slots + credits come back.
+  const imgCutoff = new Date(Date.now() - IMG_GEN_STUCK_MS).toISOString()
+  const { data: stuckGens } = await serviceClient
+    .from('ai_image_generations')
+    .select('id, publisher_id')
+    .eq('source', STORY_STUDIO_SOURCE)
+    .in('status', ['pending', 'processing'])
+    .lt('created_at', imgCutoff)
+    .limit(MAX_PER_RUN)
+  for (const gen of stuckGens ?? []) {
+    // CAS: only sweep a row still stuck (don't race a late completion), so the
+    // refund runs at most once per orphan.
+    const { data: claimed } = await serviceClient
+      .from('ai_image_generations')
+      .update({ status: 'failed', error_message: 'Timed out — auto-failed by sweep' })
+      .eq('id', gen.id)
+      .in('status', ['pending', 'processing'])
+      .select('id')
+      .maybeSingle()
+    if (!claimed) continue
+    const { error: refundErr } = await serviceClient.rpc('refund_credits', {
+      p_publisher_id: gen.publisher_id,
+      p_amount: 1,
+      p_description: 'Story Studio refund: image generation timed out',
+      p_related_id: null,
+      p_video_gen_id: null,
+    })
+    if (refundErr) console.error('[story-studio] stale image-gen refund error:', refundErr)
+    staleImageGens++
+  }
+
+  return { reconciled, submitted, reset, skipped, resynced, healed, staleImages, staleImageGens }
 }
