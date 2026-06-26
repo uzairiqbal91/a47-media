@@ -4,7 +4,7 @@ import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildBeatSheetPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import { emotionalCurveWarnings } from '@/lib/story-studio/emotion'
-import { beatsResponseSchema, ensureBeatIds, MAX_EPISODE_SECONDS, type DramaSubgenre, type StoryGenre } from '@/types/story-studio'
+import { beatsResponseSchema, briefSchema, ensureBeatIds, MAX_EPISODE_SECONDS, type DramaSubgenre, type StoryGenre } from '@/types/story-studio'
 
 export const maxDuration = 300
 
@@ -28,7 +28,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: episode } = await supabase
     .from('story_episodes')
-    .select('id, current_step, story_projects(genre, sub_genre, idea_text)')
+    .select('id, current_step, brief, story_projects(genre, sub_genre, idea_text)')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -37,7 +37,16 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   const project = Array.isArray(episode.story_projects) ? episode.story_projects[0] : episode.story_projects
   if (!project) return NextResponse.json({ error: 'Project not found' }, { status: 404 })
 
-  const { system, user: userPrompt } = buildBeatSheetPrompts(project.genre as StoryGenre, project.idea_text, project.sub_genre as DramaSubgenre | null)
+  // Guided creation gate: when a brief exists it must be CONFIRMED before beats —
+  // the brief is the approved spine the beats are built from. Episodes with no
+  // brief (created before this feature, or a skipped flow) fall back to idea-only.
+  const briefParsed = episode.brief ? briefSchema.safeParse(episode.brief) : null
+  const brief = briefParsed?.success ? briefParsed.data : null
+  if (episode.brief && !brief?.confirmed) {
+    return NextResponse.json({ error: 'Confirm the brief before generating beats' }, { status: 409 })
+  }
+
+  const { system, user: userPrompt } = buildBeatSheetPrompts(project.genre as StoryGenre, project.idea_text, project.sub_genre as DramaSubgenre | null, brief)
 
   let raw: string
   try {
@@ -76,7 +85,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   const beatSheet = ensureBeatIds({ digest, beats })
   const { error: saveError } = await supabase
     .from('story_episodes')
-    .update({ beat_sheet: beatSheet, current_step: episode.current_step === 'idea' ? 'beats' : episode.current_step })
+    .update({ beat_sheet: beatSheet, current_step: (episode.current_step === 'idea' || episode.current_step === 'brief') ? 'beats' : episode.current_step })
     .eq('id', id)
     .eq('publisher_id', user.id)
   if (saveError) {

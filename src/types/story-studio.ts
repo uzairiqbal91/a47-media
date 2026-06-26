@@ -98,8 +98,62 @@ export const ASPECT_RATIO_LABELS: Record<StoryAspectRatio, string> = {
   '1:1': 'Square (1:1)',
 }
 
-export const WIZARD_STEPS = ['idea', 'beats', 'script', 'references', 'storyboard', 'shots', 'done'] as const
+export const WIZARD_STEPS = ['idea', 'brief', 'beats', 'script', 'references', 'storyboard', 'shots', 'done'] as const
 export type WizardStep = (typeof WIZARD_STEPS)[number]
+
+// ── Guided creation: the BRIEF (per-episode treatment confirmed before beats) ──
+// Layer-1 direction options the user picks, then an LLM fills logline/lead/setting.
+export const BRIEF_LENGTHS = ['quick', 'standard', 'extended'] as const
+export type BriefLength = (typeof BRIEF_LENGTHS)[number]
+export const BRIEF_ENDINGS = ['resolved', 'cliffhanger', 'twist', 'bittersweet', 'open'] as const
+export type BriefEnding = (typeof BRIEF_ENDINGS)[number]
+export const BRIEF_TONES = ['serious', 'heartfelt', 'tense', 'comedic', 'inspirational'] as const
+export type BriefTone = (typeof BRIEF_TONES)[number]
+
+// length → a SOFT seconds target + a target beat-count band fed to the beat prompt
+// (still clamped by the hard MAX_EPISODE_SECONDS ceiling + the 3-8 beat range).
+export const BRIEF_LENGTH_SPEC: Record<BriefLength, { label: string; targetSeconds: number; beats: [number, number] }> = {
+  quick: { label: 'Quick · ≤30s', targetSeconds: 30, beats: [3, 4] },
+  standard: { label: 'Standard · 30–60s', targetSeconds: 50, beats: [3, 5] },
+  extended: { label: 'Extended · 60–120s', targetSeconds: 100, beats: [5, 8] },
+}
+export const BRIEF_ENDING_LABELS: Record<BriefEnding, string> = {
+  resolved: 'Resolved', cliffhanger: 'Cliffhanger', twist: 'Twist', bittersweet: 'Bittersweet', open: 'Open',
+}
+export const BRIEF_TONE_LABELS: Record<BriefTone, string> = {
+  serious: 'Serious', heartfelt: 'Heartfelt', tense: 'Tense / dark', comedic: 'Light / comedic', inspirational: 'Inspirational',
+}
+
+export const briefSchema = z.object({
+  length: z.enum(BRIEF_LENGTHS),
+  ending: z.enum(BRIEF_ENDINGS),
+  tone: z.enum(BRIEF_TONES),
+  logline: z.string().min(1).max(400),
+  lead: z.object({
+    name: z.string().max(80).optional(),
+    role: z.string().min(1).max(160),
+    wants: z.string().min(1).max(300),
+    flaw: z.string().min(1).max(300),
+  }),
+  setting: z.string().min(1).max(500),
+  // Layer-2 clarifying Q&A (Phase 2) — optional, carried into the brief input.
+  answers: z.array(z.object({ q: z.string().max(300), a: z.string().max(600) })).max(5).optional(),
+  confirmed: z.boolean(),
+})
+export type Brief = z.infer<typeof briefSchema>
+
+/** LLM response for brief generation — the model fills the creative fields; the
+ *  Layer-1 options (length/ending/tone) + confirmed are merged in server-side. */
+export const briefGenerationSchema = z.object({
+  logline: z.string().min(1).max(400),
+  lead: z.object({
+    name: z.string().max(80).optional(),
+    role: z.string().min(1).max(160),
+    wants: z.string().min(1).max(300),
+    flaw: z.string().min(1).max(300),
+  }),
+  setting: z.string().min(1).max(500),
+})
 
 export const VIN_ROLES = ['open_loop', 'credibility', 'escalation', 'payoff'] as const
 export type VinRole = (typeof VIN_ROLES)[number]
@@ -208,6 +262,8 @@ export interface StoryEpisode {
   episode_number: number
   current_step: WizardStep
   beat_sheet: BeatSheet | null
+  // guided-creation brief (null = old episode / not yet generated → idea-only beats)
+  brief: Brief | null
   created_at: string
   updated_at: string
 }
