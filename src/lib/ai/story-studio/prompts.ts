@@ -300,15 +300,24 @@ export function buildStoryboardScenePrompts(
     : ''
   // Phase 4 — emotional intensity drives shot tempo (durations + cut rhythm).
   const tempo = shotTempoGuidance(beat.mood, beat.emotionalIntensity)
+  // Low-arousal beats must BREATHE: the universal "put a timecoded cut-list inside a
+  // shot" encouragement below otherwise leaks montage into quiet beats (verified —
+  // intensity ≤3 still produced cut-lists and ~7.8s shots, never the intended 10-15s
+  // held takes). Gate it off + bias to few long held shots when arousal is low; the
+  // moderate/high/peak bands keep the montage-positive guidance (they need it).
+  const lowArousal = (beat.emotionalIntensity ?? 5) <= 3
+  const cutRhythmRule = lowArousal
+    ? `This is a LOW-AROUSAL, slow-tempo scene — it must BREATHE. Do NOT use internal timecoded cut-lists or a montage feel here. Hold on long, still takes (10–15s) with a slow or static camera and let single moments play out; minimal cutting.`
+    : `Fine, fast cut-rhythm does NOT mean many tiny shots — sub-4s clips are impossible. Instead, when the direction calls for rapid moments or a montage feel, put that pacing INSIDE one shot's videoPrompt as a TIMECODED shot-list, e.g.:
+"0.0–0.6s: close-up of hands on a desk; 0.6–1.1s: cut to people around a table; 1.1–1.6s: macro of a hand drawing a line…"
+The video model renders those internal cuts. One generation can contain many on-screen cuts.`
   const system = `You are a storyboard artist breaking one scene of a vertical (9:16) video into shots.
 
 ${guidanceBlock(genre, subGenre)}${styleLock}
 
 CRITICAL — how a "shot" maps to generation:
 Each shot is ONE continuous AI-video generation of 4–15 seconds, rendered and shown in FULL (it is never trimmed). It must NOT be shorter than 4s.
-Fine, fast cut-rhythm does NOT mean many tiny shots — sub-4s clips are impossible. Instead, when the direction calls for rapid moments or a montage feel, put that pacing INSIDE one shot's videoPrompt as a TIMECODED shot-list, e.g.:
-"0.0–0.6s: close-up of hands on a desk; 0.6–1.1s: cut to people around a table; 1.1–1.6s: macro of a hand drawing a line…"
-The video model renders those internal cuts. One generation can contain many on-screen cuts.
+${cutRhythmRule}
 ${tempo ? `\n${tempo}` : ''}
 
 Return JSON:
@@ -328,7 +337,9 @@ Return JSON:
 }
 
 Hard rules:
-- 1 to ${MAX_SHOTS_PER_SCENE} shots. Aim for the FEWEST shots that tell the scene well — prefer one rich timecoded shot over several thin ones.
+- ${lowArousal
+    ? 'Prefer 1–2 LONG held shots (up to 15s each); never split this into many short ones, and use NO internal cut-lists — let each shot play out.'
+    : `1 to ${MAX_SHOTS_PER_SCENE} shots. Aim for the FEWEST shots that tell the scene well — prefer one rich timecoded shot over several thin ones.`}
 - Per-shot durationSec is 4–15 (integer). The shots' durations should sum to about this scene's budget of ${budget}s. A short beat (≤15s) is ideally ONE shot of ${Math.min(15, Math.max(4, budget))}s carrying the whole moment.
 - imagePrompt is a single still photograph (the shot's opening frame). Never include rendered text, captions, subtitles, watermarks, logos, or fake UI text.
 - referenceNames must come from the provided list only.

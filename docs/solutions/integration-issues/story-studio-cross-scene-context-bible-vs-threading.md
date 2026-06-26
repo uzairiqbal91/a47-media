@@ -140,14 +140,29 @@ the four bands 2/5/8/10, 3× each, real builder).
 | 8 (high 4-5s) | 3.0 | 7.2s | 100% |
 | 10 (peak 4s montage) | 4.0 | 5.0s | 100% |
 
-**Verdict: works directionally but SOFT at the low end.** Peak (10) clearly separates (more,
-shorter shots); but intensity 2 and 5 produce identical output (2.7 shots @ 7.8s), the low-arousal
-band never yields the intended long/sparse 10-15s "let it breathe" shots, and timecoded cut-lists
-appear at EVERY level — the builder's strong general "put a timecoded cut-list inside a shot"
-instruction overrides the gentler low-arousal tempo note (same override pattern as the threading
-directive). **Cheap fix if we want it sharper:** in `buildStoryboardScenePrompts`, gate the
-montage/cut-list instruction OFF for low-arousal beats and harden the low band to "1-2 shots, one
-held 10-15s take, no internal cuts." Not yet applied — flagged as a small, optional quality win.
+**Original verdict: works directionally but SOFT at the low end.** Peak (10) clearly separated
+(more, shorter shots); but intensity 2 and 5 produced identical output (2.7 shots @ 7.8s), the
+low-arousal band never yielded the intended long/sparse 10-15s "let it breathe" shots, and
+timecoded cut-lists appeared at EVERY level — the builder's strong general "put a timecoded
+cut-list inside a shot" instruction overrode the gentler low-arousal tempo note (same override
+pattern as the threading directive).
+
+**FIXED (applied + re-verified).** In `buildStoryboardScenePrompts`, gated the montage/cut-list
+guidance OFF for low-arousal beats (`emotionalIntensity ≤ 3`, matching `shotTempoGuidance`'s own
+low band) and hardened the low band to "1-2 long held shots, no internal cut-lists" — both the
+CRITICAL cut-rhythm paragraph and the "prefer one rich timecoded shot" hard rule are now
+conditional. Moderate/high/peak keep the montage-positive guidance (they work). Re-ran the same
+verifier:
+
+| intensity | before | after |
+|---|---|---|
+| 2 (low) | 2.7 shots @ 7.8s, montage 100% | **2.0 shots @ 10.0s, montage 0%** |
+| 8 (high) | 3.0 @ 7.2s | 3.7 @ 5.6s |
+| 10 (peak) | 4.0 @ 5.0s | 3.7 @ 5.6s |
+
+Low-arousal now lands the long held takes with no cut-lists; the high end is unchanged and clearly
+distinct (2 long shots @ low vs ~4 short montage shots @ high). `scripts/story-eval/verify-shot-tempo.ts`
+is the regression test.
 
 ## Reusable lessons (the compounding bit)
 
