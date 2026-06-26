@@ -3,11 +3,13 @@
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
-import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { RefreshCw } from 'lucide-react'
-import { MAX_EPISODE_SECONDS, SHOT_DURATION_MAX, VIN_ROLES, type Beat, type VinRole } from '@/types/story-studio'
+import {
+  MAX_EPISODE_SECONDS, SHOT_DURATION_MAX, VIN_ROLES, STORY_VALENCES, NARRATION_DENSITIES,
+  type Beat, type VinRole, type StoryValence, type NarrationDensity,
+} from '@/types/story-studio'
 
 const VIN_LABELS: Record<VinRole, string> = {
   open_loop: 'Hook',
@@ -16,12 +18,7 @@ const VIN_LABELS: Record<VinRole, string> = {
   payoff: 'Payoff',
 }
 
-// Emotion layer display (valence colour-codes the arc; density = the silence lever).
-const VALENCE_CHIP: Record<string, string> = {
-  positive: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400',
-  negative: 'bg-rose-500/15 text-rose-700 dark:text-rose-400',
-  neutral: 'bg-muted text-muted-foreground',
-}
+// Emotion layer (valence colour-codes the arc; density = the silence lever).
 const VALENCE_BAR: Record<string, string> = {
   positive: 'bg-emerald-500/70',
   negative: 'bg-rose-500/70',
@@ -135,21 +132,36 @@ export function Step2Beats({ beats, generating, error, onGenerate, onBeatsChange
                   ≈ {Math.ceil(beat.durationSec / SHOT_DURATION_MAX)} shots
                 </span>
               )}
-              <Badge variant="outline">intensity {beat.emotionalIntensity}/10</Badge>
             </div>
-            {(beat.valence || beat.mood || beat.narrationDensity) && (
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                {beat.valence && (
-                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium capitalize ${VALENCE_CHIP[beat.valence]}`}>{beat.valence}</span>
-                )}
-                {beat.narrationDensity && (
-                  <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground" title="How much voiceover this beat carries (the silence lever)">
-                    {DENSITY_LABEL[beat.narrationDensity] ?? beat.narrationDensity}
-                  </span>
-                )}
-                {beat.mood && <span className="text-[11px] italic text-muted-foreground">“{beat.mood}”</span>}
+            {/* Emotion layer — editable. Drives downstream narration density/
+                silence, TTS delivery, and shot tempo. */}
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1" title="Emotional intensity (arousal). Shape an up-and-down curve — flat goes numb.">
+                <span className="text-[11px] text-muted-foreground">intensity</span>
+                <Input
+                  type="number" min={1} max={10} value={beat.emotionalIntensity}
+                  className="h-7 w-14 text-xs"
+                  onChange={e => updateBeat(i, { emotionalIntensity: Math.max(1, Math.min(10, Number(e.target.value) || 1)) })}
+                />
               </div>
-            )}
+              <Select value={beat.valence ?? undefined} onValueChange={v => updateBeat(i, { valence: v as StoryValence })}>
+                <SelectTrigger className="h-7 w-[7.5rem] text-xs"><SelectValue placeholder="valence" /></SelectTrigger>
+                <SelectContent>
+                  {STORY_VALENCES.map(v => <SelectItem key={v} value={v} className="capitalize">{v}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Select value={beat.narrationDensity ?? undefined} onValueChange={v => updateBeat(i, { narrationDensity: v as NarrationDensity })}>
+                <SelectTrigger className="h-7 w-[8rem] text-xs" title="How much voiceover this beat carries (the silence lever)"><SelectValue placeholder="narration" /></SelectTrigger>
+                <SelectContent>
+                  {NARRATION_DENSITIES.map(d => <SelectItem key={d} value={d}>{DENSITY_LABEL[d]}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Input
+                value={beat.mood ?? ''} maxLength={80} placeholder="mood (e.g. simmering dread)"
+                className="h-7 min-w-36 flex-1 text-xs italic"
+                onChange={e => updateBeat(i, { mood: e.target.value })}
+              />
+            </div>
             <Textarea
               value={beat.summary}
               rows={2}
