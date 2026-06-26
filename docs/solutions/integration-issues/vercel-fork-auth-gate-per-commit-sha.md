@@ -14,6 +14,7 @@ affected_components:
   - External contributor PR workflow
 severity: medium
 root_cause_type: platform-safety-gate
+last_updated: 2026-06-26
 ---
 
 # Vercel Fork-Auth Gate is Per-Commit SHA, Not Per-PR
@@ -70,6 +71,10 @@ Because `--admin` requires the caller to have admin rights on the repo, this pre
 
 If a contributor is going to push frequently, add them to the Vercel team so their pushes stop triggering the gate. One-time setup, long-term payoff. Scope: team-level decision, not something to do without discussion.
 
+### 4. Land via a local `--no-ff` merge to main (avoids the gate entirely)
+
+When you're merging the PR anyway and can land it locally (fork read-only, base branch unprotected), check out the PR, commit any review fixes, then merge the PR branch into `main` with `git merge --no-ff` and `git push origin main`. The deploy then fires from a **merge commit authored on origin**, not on the fork, so the per-SHA fork-auth gate never applies and no `--admin` override is needed. See [`../workflow-issues/fork-pr-read-only-no-ff-merge-landing.md`](../workflow-issues/fork-pr-read-only-no-ff-merge-landing.md). (Trade-off: this bypasses the PR's CI, so verify locally first — that doc covers the guardrails.)
+
 ## How to Tell It's Just the Fork-Auth Gate (vs. a Real Failure)
 
 ```bash
@@ -94,3 +99,4 @@ Vercel's preview-deploy authorization is a per-SHA trust attestation, not a per-
 
 - `docs/solutions/integration-issues/fork-based-pr-merge-workflow-and-conflict-resolution.md` — general fork PR workflow patterns
 - `docs/solutions/integration-issues/openrouter-gpt-image-2-timeout-and-db-migration.md` — PR #208 where this gotcha surfaced during review
+- [`../workflow-issues/fork-pr-read-only-no-ff-merge-landing.md`](../workflow-issues/fork-pr-read-only-no-ff-merge-landing.md) — landing a read-only fork PR via local `--no-ff` merge, which sidesteps this gate (option 4 above)

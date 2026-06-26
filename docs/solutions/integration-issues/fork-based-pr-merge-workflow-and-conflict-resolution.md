@@ -14,6 +14,7 @@ modules:
   - src/components/wizard/Step7GenerateContent.tsx
 severity: medium
 status: resolved
+last_updated: 2026-06-26
 ---
 
 # Fork-Based PR Merge with Conflict Resolution
@@ -132,6 +133,8 @@ Before typing `git push`, ask: "Is this a fork PR or a branch PR?" For fork PRs,
 git push <contributor-remote> HEAD:<headRefName>
 ```
 
+> **Caveat — this strategy needs WRITE access to the fork remote.** `git push <fork-remote>` fails (403) when the fork is read-only on your side, even if GitHub reports `maintainerCanModify: true` (that flag authorises GitHub-UI/API operations, not a raw `git push`). The `kenooimh` fork is read-only for us (see the project memory note `git-push-setup`), so the push-to-fork step here does **not** apply to it. This doc and [`../workflow-issues/fork-pr-read-only-no-ff-merge-landing.md`](../workflow-issues/fork-pr-read-only-no-ff-merge-landing.md) are two sibling strategies for the same problem class: use **this** doc when the fork is writable; use the read-only-fork doc (checkout PR → commit fixes locally → `git merge --no-ff` into main → push origin/main) when it is not.
+
 ### Quick-reference commands
 
 ```bash
@@ -159,3 +162,4 @@ gh pr list --json number,title,headRepositoryOwner \
 - PR #23, #21: Other fork-based PRs from `S-W-Leong` with upstream merge patterns
 - `docs/solutions/security-issues/video-studio-monolith-security-refactor.md` — Related video pipeline work
 - `docs/solutions/integration-issues/wizard-backend-schema-mismatch-and-execution-flow.md` — Backend integration patterns
+- [`../workflow-issues/fork-pr-read-only-no-ff-merge-landing.md`](../workflow-issues/fork-pr-read-only-no-ff-merge-landing.md) — sibling strategy for when the fork is **read-only** (land via local `--no-ff` merge to main instead of pushing to the fork)
