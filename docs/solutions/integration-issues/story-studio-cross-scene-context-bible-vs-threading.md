@@ -126,6 +126,29 @@ layer (vary framing across repeated beats in the storyboard), not a script two-p
 
 **Next storytelling lever instead:** the guided-creation **brief gate** (`docs/plans/2026-06-25-feat-story-studio-guided-creation-plan.md`) — it fixes "thin idea → generic story" at the input, which the bible can't compensate for.
 
+## Emotion-VISUALS verification (shot tempo, 2026-06-26)
+
+Separately verified the emotion layer's VISUAL half — does `emotionalIntensity` actually move
+shot tempo via `shotTempoGuidance` → `buildStoryboardScenePrompts`? Harness:
+`scripts/story-eval/verify-shot-tempo.ts` (fixed scene + 20s budget, varying ONLY intensity over
+the four bands 2/5/8/10, 3× each, real builder).
+
+| intensity (intended band) | avg #shots | avg shot dur | montage rate |
+|---|---|---|---|
+| 2 (long 10-15s, few cuts) | 2.7 | 7.8s | 100% |
+| 5 (moderate 5-8s) | 2.7 | 7.8s | 100% |
+| 8 (high 4-5s) | 3.0 | 7.2s | 100% |
+| 10 (peak 4s montage) | 4.0 | 5.0s | 100% |
+
+**Verdict: works directionally but SOFT at the low end.** Peak (10) clearly separates (more,
+shorter shots); but intensity 2 and 5 produce identical output (2.7 shots @ 7.8s), the low-arousal
+band never yields the intended long/sparse 10-15s "let it breathe" shots, and timecoded cut-lists
+appear at EVERY level — the builder's strong general "put a timecoded cut-list inside a shot"
+instruction overrides the gentler low-arousal tempo note (same override pattern as the threading
+directive). **Cheap fix if we want it sharper:** in `buildStoryboardScenePrompts`, gate the
+montage/cut-list instruction OFF for low-arousal beats and harden the low band to "1-2 shots, one
+held 10-15s take, no internal cuts." Not yet applied — flagged as a small, optional quality win.
+
 ## Reusable lessons (the compounding bit)
 
 1. **Validate-before-build via falsification.** To decide whether a feature is needed, engineer
