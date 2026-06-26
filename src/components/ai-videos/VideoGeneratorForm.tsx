@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, forwardRef, useImperativeHandle } from 'react'
 import { toast } from 'sonner'
-import { Sparkles, Zap, X as XIcon, Volume2, Music, ChevronDown, Upload, Loader2 } from 'lucide-react'
+import { Sparkles, Zap, X as XIcon, Volume2, Music, ChevronDown, Upload, Loader2, Undo2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
@@ -40,6 +40,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const [negativePrompt, setNegativePrompt] = useState('')
   const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions('seedance-2-0'))
   const [isEnhancing, setIsEnhancing] = useState(false)
+  // Enhance undo + anti-compounding: snapshot the prompt BEFORE the first enhance,
+  // and remember the last enhance output. Re-enhancing an UNEDITED enhanced prompt
+  // re-rolls from the original (never enhances the enhanced → no compounding), and
+  // "Undo" reverts to the original. Cleared on edit-chain reset / prefill / reset.
+  const [originalPrompt, setOriginalPrompt] = useState<string | null>(null)
+  const [lastEnhanced, setLastEnhanced] = useState<string | null>(null)
 
   // Seedance-specific frame uploads
   const [firstFrameUrl, setFirstFrameUrl] = useState<string | null>(null)
@@ -104,7 +110,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   // Apply prefill data when "Try Again" is clicked
   useEffect(() => {
     if (prefillData) {
-      if (prefillData.prompt !== undefined) setPrompt(prefillData.prompt)
+      if (prefillData.prompt !== undefined) {
+        setPrompt(prefillData.prompt)
+        setOriginalPrompt(null) // fresh base from Try Again → drop any enhance-undo state
+        setLastEnhanced(null)
+      }
       if (prefillData.negativePrompt !== undefined) setNegativePrompt(prefillData.negativePrompt ?? '')
       if (prefillData.options) setOptions(prefillData.options)
       if (prefillData.model && prefillData.model in AI_VIDEO_MODELS) {
@@ -199,13 +209,19 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
   async function handleEnhancePrompt() {
     if (isEnhancing || prompt.trim().length === 0) return
+    // Enhance from the ORIGINAL base, not the enhanced text, so re-clicking re-rolls
+    // a fresh enhancement instead of compounding (and stays under the input cap). If
+    // the user edited since the last enhance, that edited text becomes the new base.
+    const editedSinceEnhance = lastEnhanced !== null && prompt !== lastEnhanced
+    const base = !editedSinceEnhance && originalPrompt !== null ? originalPrompt : prompt
+    if (editedSinceEnhance || originalPrompt === null) setOriginalPrompt(base)
     setIsEnhancing(true)
     try {
       const res = await fetch('/api/ai-videos/enhance-prompt', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          prompt: prompt.trim(),
+          prompt: base.trim(),
           model: selectedModelId,
           generateAudio: Boolean(options.generateAudio),
           duration: options.duration || 5,
@@ -223,12 +239,23 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         return
       }
       const { enhancedPrompt } = await res.json()
-      if (enhancedPrompt) setPrompt(enhancedPrompt)
+      if (enhancedPrompt) {
+        setPrompt(enhancedPrompt)
+        setLastEnhanced(enhancedPrompt)
+      }
     } catch {
       toast.error('Failed to enhance prompt. Please try again.')
     } finally {
       setIsEnhancing(false)
     }
+  }
+
+  // Revert to the pre-enhance original (shown only after an enhance changed the text).
+  function handleUndoEnhance() {
+    if (originalPrompt === null) return
+    setPrompt(originalPrompt)
+    setOriginalPrompt(null)
+    setLastEnhanced(null)
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -289,6 +316,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     })
 
     setPrompt('')
+    setOriginalPrompt(null)
+    setLastEnhanced(null)
     setNegativePrompt('')
     setOptions(getDefaultOptions(selectedModelId))
     setFirstFrameUrl(null)
@@ -412,6 +441,18 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           const hasVideoOrAudioRefs = s2References.some(r => r.type === 'video' || r.type === 'audio')
           return (
             <div className="flex items-center justify-end gap-2 mt-2">
+              {originalPrompt !== null && prompt !== originalPrompt && (
+                <Button
+                  type="button" variant="ghost" size="sm"
+                  onClick={handleUndoEnhance}
+                  disabled={isEnhancing || isSubmitting}
+                  className="gap-1 text-[10px] h-6 px-1.5 text-muted-foreground hover:text-foreground"
+                  title="Revert to your prompt before enhancing"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  Undo
+                </Button>
+              )}
               {hasVideoOrAudioRefs && (
                 <span className="text-[10px] text-muted-foreground/60">
                   Use [Video 1], [Audio 1] in your prompt
