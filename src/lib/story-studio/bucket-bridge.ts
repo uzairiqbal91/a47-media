@@ -19,6 +19,10 @@ const SOURCE_BUCKET = 'ai-generated-images'
 const DEST_BUCKET = 'ai_videos'
 const BRIDGE_MAX_DIM = 1280
 const BRIDGE_JPEG_QUALITY = 82
+// Only fall back to shipping the RAW source when it's already provider-safe-small.
+// A 4MB+ raw PNG reference makes DashScope reject the whole render with a cryptic
+// InvalidParameter — the exact failure this bridge exists to prevent.
+const MAX_RAW_FALLBACK_BYTES = 1_500_000
 
 export class BridgeError extends Error {}
 
@@ -45,20 +49,32 @@ export async function bridgeImage(
     throw new BridgeError(`Failed to read source image: ${downloadError?.message ?? 'not found'}`)
   }
 
-  // Downscale + JPEG-compress for a small, download-reliable reference. Fall back
-  // to the original bytes if sharp can't process it, so the render never breaks
-  // on the resize step.
+  // Downscale + JPEG-compress for a small, download-reliable reference. sharp can
+  // throw TRANSIENTLY under concurrent-render memory pressure on large (4MB+) source
+  // PNGs (it processes them fine in isolation), so RETRY before giving up. A
+  // reference must NEVER ship as a large raw image — DashScope rejects oversized
+  // references with a cryptic InvalidParameter — so only fall back to the original
+  // bytes when they're already small; otherwise fail clearly so a retry can succeed.
   const original = Buffer.from(await file.arrayBuffer())
-  let body: Buffer = original
-  let contentType = file.type || 'image/png'
-  try {
-    body = await sharp(original)
-      .resize(BRIDGE_MAX_DIM, BRIDGE_MAX_DIM, { fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality: BRIDGE_JPEG_QUALITY })
-      .toBuffer()
-    contentType = 'image/jpeg'
-  } catch (e) {
-    console.error('[story-studio] bridge downscale failed, copying original:', e)
+  let body: Buffer | null = null
+  for (let attempt = 0; attempt < 3 && !body; attempt++) {
+    try {
+      body = await sharp(original, { failOn: 'none', limitInputPixels: false })
+        .resize(BRIDGE_MAX_DIM, BRIDGE_MAX_DIM, { fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: BRIDGE_JPEG_QUALITY })
+        .toBuffer()
+    } catch (e) {
+      console.error(`[story-studio] bridge downscale attempt ${attempt + 1}/3 failed:`, e)
+    }
+  }
+  let contentType = 'image/jpeg'
+  if (!body) {
+    if (original.length <= MAX_RAW_FALLBACK_BYTES) {
+      body = original // small enough to ship as-is
+      contentType = file.type || 'image/png'
+    } else {
+      throw new BridgeError('Could not prepare a reference image for rendering — please retry')
+    }
   }
 
   const destPath = `${userId}/uploads/story/${episodeId}/${destName}`
