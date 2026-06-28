@@ -55,19 +55,22 @@ export default async function MissionControlPage() {
 
   const definitiveLensIds = new Set<string>()
   if (lensIds.length > 0) {
-    // Defensive `archived_at IS NULL` (C-006): the `is_definitive=true`
-    // predicate alone is unlikely to match an archived row in practice
-    // (archived versions shouldn't be Definitive), but stating the soft-delete
-    // filter explicitly makes intent unambiguous and matches the convention
-    // in `loadMasterLens` / `listClientWorkspaces`.
-    const { data: versions } = await service
+    // NOTE: `lens_versions` is NOT soft-deleted — it has no `archived_at`
+    // column (only `lenses` and `client_workspaces` do). Filtering on it here
+    // 400s the query (`column lens_versions.archived_at does not exist`),
+    // which silently emptied this set and made the Definitive gate pass
+    // nobody. Mirror `listClientWorkspaces` (client-crud.ts), which has no
+    // such filter.
+    const { error, data: versions } = await service
       .from('lens_versions')
       .select('lens_id')
       .in('lens_id', lensIds)
       .eq('lens_type', 'master')
       .eq('is_definitive', true)
       .eq('is_current', true)
-      .is('archived_at', null)
+    if (error) {
+      console.error('[mission-control] lens_versions query failed:', error)
+    }
     for (const v of versions ?? []) {
       const row = v as { lens_id: string | null }
       if (row.lens_id) definitiveLensIds.add(row.lens_id)
