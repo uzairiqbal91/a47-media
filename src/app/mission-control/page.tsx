@@ -1,6 +1,7 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { MissionControlDashboard } from '@/components/mission-control/MissionControlDashboard'
+import { getDefinitiveLensIds } from '@/lib/clients/staff-client-list'
 
 /**
  * Mission Control (U2): list is gated by Master-Lens Definitive state.
@@ -53,29 +54,9 @@ export default async function MissionControlPage() {
     .map((w) => w.lens_id as string | null)
     .filter((id): id is string => !!id)
 
-  const definitiveLensIds = new Set<string>()
-  if (lensIds.length > 0) {
-    // NOTE: `lens_versions` is NOT soft-deleted — it has no `archived_at`
-    // column (only `lenses` and `client_workspaces` do). Filtering on it here
-    // 400s the query (`column lens_versions.archived_at does not exist`),
-    // which silently emptied this set and made the Definitive gate pass
-    // nobody. Mirror `listClientWorkspaces` (client-crud.ts), which has no
-    // such filter.
-    const { error, data: versions } = await service
-      .from('lens_versions')
-      .select('lens_id')
-      .in('lens_id', lensIds)
-      .eq('lens_type', 'master')
-      .eq('is_definitive', true)
-      .eq('is_current', true)
-    if (error) {
-      console.error('[mission-control] lens_versions query failed:', error)
-    }
-    for (const v of versions ?? []) {
-      const row = v as { lens_id: string | null }
-      if (row.lens_id) definitiveLensIds.add(row.lens_id)
-    }
-  }
+  // Shared Definitive-lens gate (single source of truth — also drives the
+  // cross-staff sidebar list in `listStaffClientWorkspaces`).
+  const definitiveLensIds = await getDefinitiveLensIds(service, lensIds)
 
   const filtered = workspaces.filter(
     (w) => w.lens_id && definitiveLensIds.has(w.lens_id as string)
