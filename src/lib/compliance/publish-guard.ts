@@ -15,8 +15,10 @@ import { runAdvisoryCheck } from './check';
 import {
   type CompliancePiece,
   computeArtifactHash,
+  isRegulatedVideoUnsupported,
   loadPiece,
   loadPieceArtifact,
+  REGULATED_VIDEO_BLOCK_MESSAGE,
 } from './gate';
 import { appendAuditAndTransition } from './audit-store';
 import type { ResolvedRuleset } from './ruleset';
@@ -115,6 +117,15 @@ export async function assertPublishAllowed(
 
   const art = await loadPieceArtifact(client, contentOutputId);
 
+  // Fail-closed backstop (#264): a regulated video piece must never publish until content-addressed
+  // video identity lands — video_url is excluded from the hash, so the check below cannot bind the
+  // served bytes. Catches any piece approved before the submit/approve guards existed. Gate on
+  // hasVideo too: a dual-populated output (carousel_copy + video_url) derives format='carousel' but
+  // still ships unhashed video, so format alone would let it slip past this backstop.
+  if (isRegulatedVideoUnsupported(art.format) || art.hasVideo) {
+    throw new PublishBlockedError('regulated_video_unsupported', REGULATED_VIDEO_BLOCK_MESSAGE);
+  }
+
   // R3 / AE7: a re-render or edit since approval (different bytes) must refuse, not ship.
   const currentHash = computeArtifactHash(art.hashInput);
   if (currentHash !== approval.approved_artifact_hash) {
@@ -174,7 +185,7 @@ export async function assertPublishAllowed(
 /** Map a publish-guard error to an HTTP response shape (framework-agnostic). */
 export function publishBlockedToHttp(e: unknown): { status: number; body: { error: string; code?: string } } | null {
   if (e instanceof PublishBlockedError) {
-    const conflictCodes = new Set(['hash_mismatch', 'ruleset_stale', 'not_approved', 'caption_prohibited']);
+    const conflictCodes = new Set(['hash_mismatch', 'ruleset_stale', 'not_approved', 'caption_prohibited', 'regulated_video_unsupported']);
     const status = conflictCodes.has(e.code) ? 409 : 403;
     return { status, body: { error: e.message, code: e.code } };
   }

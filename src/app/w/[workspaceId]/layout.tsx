@@ -1,4 +1,4 @@
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
 import { Toaster } from 'sonner'
 import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
@@ -9,6 +9,19 @@ import { ChatPanelWrapper } from '@/components/workspace/ChatPanelWrapper'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
+import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
+
+const WORKSPACE_DETAIL_SELECT = `
+  *,
+  lenses!client_workspaces_lens_id_fkey (id, name),
+  brand_kits!client_workspaces_brand_kit_id_fkey (id, colors, guidelines),
+  workspace_content_stats (
+    draft_count,
+    pending_review_count,
+    approved_count,
+    published_count
+  )
+`
 
 export default async function WorkspaceLayout({
   children,
@@ -27,40 +40,48 @@ export default async function WorkspaceLayout({
     redirect('/auth/login')
   }
 
-  // Fetch workspace detail, all workspaces for sidebar, and credits in parallel
-  const [workspaceResult, workspacesResult, creditsResult] = await Promise.all([
+  // Fetch the workspace detail (owner fast-path), the cross-staff sidebar list,
+  // and credits in parallel. The detail query is owner-bound by RLS; a staff
+  // user opening a colleague's workspace gets 0 rows here and falls through to
+  // the staff service-client lookup below (cross-staff visibility).
+  const [workspaceResult, sidebarRows, creditsResult] = await Promise.all([
     supabase
       .from('client_workspaces')
-      .select(`
-        *,
-        lenses!client_workspaces_lens_id_fkey (id, name),
-        brand_kits!client_workspaces_brand_kit_id_fkey (id, colors, guidelines),
-        workspace_content_stats (
-          draft_count,
-          pending_review_count,
-          approved_count,
-          published_count
-        )
-      `)
+      .select(WORKSPACE_DETAIL_SELECT)
       .eq('id', workspaceId)
       .is('archived_at', null)
-      .single(),
-    supabase
-      .from('client_workspaces')
-      .select('id, name, slug')
-      .is('archived_at', null)
-      .order('created_at', { ascending: false }),
+      .maybeSingle(),
+    listStaffClientWorkspaces(user.id),
     getCreditsWithAutoInit(user.id, supabase),
   ])
 
-  if (workspaceResult.error || !workspaceResult.data) {
+  let workspace = workspaceResult.data
+
+  // Staff cross-access: if the owner-bound query returned nothing, allow any
+  // is_staff user to open a non-archived client workspace via the verified
+  // service client (RLS on client_workspaces stays single-owner — the bypass
+  // lives at this boundary). Mirrors `createStaffWorkspaceSession`.
+  if (!workspace) {
+    const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
+    if (isStaff === true) {
+      const service = await createServiceClient()
+      const { data: staffWorkspace } = await service
+        .from('client_workspaces')
+        .select(WORKSPACE_DETAIL_SELECT)
+        .eq('id', workspaceId)
+        .is('archived_at', null)
+        .maybeSingle()
+      workspace = staffWorkspace ?? null
+    }
+  }
+
+  if (!workspace) {
     notFound()
   }
 
   const creditBalance = creditsResult
 
-  const workspace = workspaceResult.data
-  const sidebarWorkspaces = (workspacesResult.data ?? []).map((ws) => ({
+  const sidebarWorkspaces = sidebarRows.map((ws) => ({
     ...ws,
     status: 'idle' as const,
   }))

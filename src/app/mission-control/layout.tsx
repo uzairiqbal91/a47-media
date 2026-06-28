@@ -6,6 +6,7 @@ import { MissionControlHeader } from '@/components/mission-control/MissionContro
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
+import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
 
 export default async function MissionControlLayout({
   children,
@@ -21,17 +22,17 @@ export default async function MissionControlLayout({
     redirect('/auth/login')
   }
 
-  // Fetch workspaces + credits in parallel
-  const [workspacesResult, creditBalance] = await Promise.all([
-    supabase
-      .from('client_workspaces')
-      .select('id, name, slug')
-      .is('archived_at', null)
-      .order('created_at', { ascending: false }),
+  // Sidebar client list = the cross-staff Definitive set (same rows the
+  // Mission Control main panel renders), NOT a single-owner RLS query. The old
+  // `client_workspaces` select here was bound by the owner-only RLS policy AND
+  // had no Definitive gate, so the sidebar showed the current user's lens-less
+  // workspaces while hiding colleagues' live clients. See `staff-client-list.ts`.
+  const [sidebarRows, creditBalance] = await Promise.all([
+    listStaffClientWorkspaces(user.id),
     getCreditsWithAutoInit(user.id, supabase),
   ])
 
-  const workspaces = (workspacesResult.data ?? []).map((ws) => ({
+  const workspaces = sidebarRows.map((ws) => ({
     ...ws,
     status: 'idle' as const,
   }))

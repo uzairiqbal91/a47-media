@@ -91,11 +91,9 @@ export async function GET(request: NextRequest) {
     .eq('reupload_status', 'uploading')
     .lt('updated_at', new Date(Date.now() - 10 * 60 * 1000).toISOString())
 
-  // Give up on reuploads whose CDN URL is surely expired (>7 days).
-  await sc.from('ai_avatar_generations')
-    .update({ reupload_status: 'failed' })
-    .eq('reupload_status', 'pending')
-    .lt('completed_at', new Date(Date.now() - REUPLOAD_GIVEUP_MS).toISOString())
+  // Give up on reuploads whose CDN URL is surely expired (>7 days) — and refund
+  // the user, since they've permanently lost the video they paid for (#275).
+  const givenUp = await refundGivenUpReuploads(sc)
 
   const { data: pending } = await sc
     .from('ai_avatar_generations')
@@ -219,5 +217,62 @@ export async function GET(request: NextRequest) {
     console.error('[ai-avatar-reupload] portrait GC failed', err instanceof Error ? err.message : err)
   }
 
-  return NextResponse.json({ ok: true, completed, failed, reuploaded, gcDeleted })
+  return NextResponse.json({
+    ok: true,
+    completed,
+    failed,
+    reuploaded,
+    gcDeleted,
+    gaveUp: givenUp.gaveUp,
+    refunded: givenUp.refunded,
+  })
+}
+
+/**
+ * Give up on reuploads whose HeyGen CDN URL is surely expired (>7 days) and
+ * refund the user for the lost video (#275).
+ *
+ * The flip-to-`failed` and the give-up set are ONE atomic statement: an
+ * `UPDATE … WHERE reupload_status='pending' AND completed_at<expired RETURNING …`
+ * so the rows we refund are EXACTLY the rows this run claimed (flipped). A
+ * separate SELECT-then-UPDATE would let a row whose status changes between the two
+ * queries (e.g. a concurrent reupload succeeding, or another row newly expiring)
+ * desync the refunded set from the failed set — refunding a row that was never
+ * failed, or failing one that was never refunded. `refundAvatarCredits` is also
+ * idempotent (RPC -1 sentinel = already refunded), so a cron re-run is a safe
+ * no-op; a `false` return means "already refunded or a logged RPC error" — NOT a
+ * hard failure — so we only count successes and never throw out of the cron.
+ */
+export async function refundGivenUpReuploads(
+  sc: Awaited<ReturnType<typeof createServiceClient>>,
+): Promise<{ gaveUp: number; refunded: number }> {
+  const expiredBefore = new Date(Date.now() - REUPLOAD_GIVEUP_MS).toISOString()
+
+  // Atomic claim: flip pending→failed AND return exactly the rows this run flipped.
+  const { data: flipped } = await sc
+    .from('ai_avatar_generations')
+    .update({ reupload_status: 'failed' })
+    .eq('reupload_status', 'pending')
+    .lt('completed_at', expiredBefore)
+    .select('id, publisher_id, credits_charged')
+
+  const rows = flipped ?? []
+  if (rows.length === 0) return { gaveUp: 0, refunded: 0 }
+
+  let refunded = 0
+  for (const row of rows) {
+    const ok = await refundAvatarCredits(
+      sc,
+      row.id as string,
+      row.publisher_id as string,
+      row.credits_charged as number,
+      '7-day CDN URL expiry give-up',
+    )
+    if (ok) refunded++
+  }
+
+  console.log(
+    `[ai-avatar-reupload] gave up on ${rows.length} expired reupload(s), refunded ${refunded}`,
+  )
+  return { gaveUp: rows.length, refunded }
 }

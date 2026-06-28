@@ -1,6 +1,7 @@
 ---
 title: "Compliance gate bypass: approved-artifact hash didn't cover the social caption"
 date: 2026-06-23
+last_updated: 2026-06-24
 category: security-issues
 module: compliance / publish-guard
 problem_type: security_issue
@@ -104,6 +105,8 @@ const isCarousel = data.content === 'CAROUSEL_FORMAT' || data.carousel_copy != n
 const format = isCarousel ? 'carousel' : data.video_url ? 'video' : data.audio_file ? 'audio' : 'text';
 ```
 
+> **Update (2026-06-24, PR #279):** this same `format` precedence later proved unsafe to *gate* on — a row with both `carousel_copy` and `video_url` derives `'carousel'`, slipping past the video guard. `loadPieceArtifact` now also returns a `hasVideo = video_url != null` signal, and safety guards key off that, not the derived `format`. The caption pre-screen above still uses the derived format correctly (rule selection, not a safety gate). See [`fail-closed-compliance-guards-two-bypass-classes.md`](./fail-closed-compliance-guards-two-bypass-classes.md).
+
 Caption threaded from **all five** publish routes:
 
 ```ts
@@ -136,5 +139,5 @@ Verified: `tsc --noEmit` clean, full Vitest suite 1048 pass, 15 new gate-orchest
 ## Related Issues
 
 - `docs/solutions/security-issues/social-media-posting-idor-cross-platform-hardening.md` — same publish routes and `content_outputs`→`runs` ownership model; different vulnerability class (cross-user IDOR), but the shared lesson is "untrusted publish-time input must be validated server-side." Its Known-Gap #4 (server-side caption validation) is now partially addressed *for regulated content* at this chokepoint (prohibited-phrase screening, not length).
-- Issue #264 — sibling instance of the same root cause: `video_url` is also excluded from the approved-artifact hash, so a post-approval video swap can ship non-approved bytes. "The hash doesn't cover everything that publishes" — same class, different field.
+- `docs/solutions/security-issues/fail-closed-compliance-guards-two-bypass-classes.md` — the **successor** to the Issue #264 sibling noted here. `video_url` is excluded from the approved-artifact hash for the same "hash doesn't cover everything that publishes" reason, so #264 added a fail-closed video guard (fixed in PR #279). That guard then revealed a deeper bug: keying on the *derived* `format` (see the snippet above) was bypassable because `'carousel'` wins precedence over `'video'` when both columns are populated — so the real fix gates on a `hasVideo` presence signal, not the format label. Read that doc when touching the format-derivation logic below.
 - `docs/plans/2026-06-19-001-feat-gcc-finance-content-platform-plan.md` — the originating design (single publish chokepoint + pinned ruleset version + artifact hash) this learning hardens.

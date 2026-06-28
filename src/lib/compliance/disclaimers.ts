@@ -101,8 +101,21 @@ export function validateDisclaimerContentEquality(
 }
 
 /**
- * XML-wrap firm-supplied override text before any prompt use (prompt-injection defense,
- * mirrors src/lib/rag/brand-context.ts). Strips any attempt to close the wrapper early.
+ * Defense-in-depth helper for surfacing firm-supplied compliance override text to an LLM
+ * (prompt-injection mitigation, mirrors the XML-tagging in src/lib/rag/brand-context.ts).
+ * Wraps the text in a `<firm_compliance_override>` block and strips any attempt to close the
+ * wrapper early, so a model treats the firm text as data, not instructions.
+ *
+ * IMPORTANT — this is a READY-TO-USE helper, not yet wired into a live path. As of #268 there
+ * is NO override→prompt flow: override-sourced rule text (`ComplianceRule.disclaimerText` /
+ * `pattern` with `source:'override'`) reaches ONLY deterministic consumers — the regex phrase
+ * scan (check.ts), the structurally-hashed disclaimer block (buildDisclaimerBlock), and the
+ * publish-time hash/content-equality checks (gate.ts / publish-guard.ts). Those consumers
+ * depend on the byte-exact firm text, so they MUST NOT be XML-wrapped (wrapping would corrupt
+ * the regex pattern and the hashed disclaimer text). Wire this helper at the FIRST site that
+ * ever concatenates override `disclaimerText`/`pattern` into an LLM prompt (e.g. a future
+ * compliance-aware content generator), so the injection defense is applied exactly where a
+ * model would otherwise read firm text as instructions.
  */
 export function xmlWrapOverride(text: string): string {
   const safe = String(text ?? '').replace(/<\/?firm_compliance_override>/gi, '');

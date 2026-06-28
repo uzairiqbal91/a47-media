@@ -36,6 +36,11 @@ The rule that the binding approver must differ from the content's creator and la
 ### Audit chain
 The hash-chained, tamper-evident, append-only log of every gate transition — capturing prompts, edits, approver, decision, output hash, and ruleset version — written atomically with the transition. A chain-verification failure fails publishing closed.
 
+### Checkpoint
+The last audit-chain position an independent witness re-verified clean and pinned, so the publish chokepoint can re-verify only the entries after it instead of re-walking the whole chain from genesis each time.
+
+A checkpoint advances only after a clean verify, and is invalidated the moment any verification detects a break — which forces the publish path back to a full from-genesis verify that re-detects and blocks. So a tamper at or below the checkpoint is never trusted just because it sits inside the already-verified region; and with no checkpoint at all, the publish path verifies the entire chain (fail-closed: more work, never less).
+
 ## Credits
 
 ### Credit
@@ -47,9 +52,49 @@ The act of charging a publisher's balance for a generation. It is **atomic and u
 ### Credit refund
 The reversal of a deduction when a generation fails or is cancelled. It is **idempotent** — guarded so a given generation is refunded at most once — and must gate on whether the charge actually committed, not merely on whether a refund has happened yet, so a never-charged row can never mint credits. The refund amount is the stored charged amount, never recomputed from a rate that may have drifted.
 
+## Story Studio
+
+### Story project
+The top-level Story Studio unit: a publisher's idea, brief, or chapter turned into a multi-shot vertical video. Its creation-time choices — genre (with an optional drama sub-genre), visual style, spoken language, aspect ratio, and narration voice — are locks that apply to every render in the project and are not edited later.
+
+### Episode
+A numbered chapter within a Story project, carrying the beat sheet and the wizard's current step. The episode is the unit that gets voiced and assembled into a finished film; a project may hold several, and a series shares the project's reference assets and style locks across all of them.
+
+### Beat sheet
+The ordered list of story beats for an episode — the narrative plan its scenes and shots are generated from.
+
+### Scene
+An ordered segment of an episode, holding a description and the script text that becomes the spoken voiceover narration for that segment. A scene owns its shots.
+
+### Shot
+The atomic render unit within a scene: one keyframe-driven video clip with its own motion prompt, duration, and transition to the next shot.
+
+A shot carries two independent status concepts — a keyframe lifecycle (none → generating → ready → approved) and a video lifecycle (none → queued → rendering → completed → failed). Re-rendering an already-completed shot detaches its prior generation so the status reconciler cannot flip it back to completed before the new clip lands; the old clip survives as a selectable version.
+
+### Reference asset
+A project-scoped character, environment, or style image that conditions keyframe and video generation so look and identity stay consistent across shots. Regenerating a reference does not auto-regenerate the shots that already consumed it — they are flagged Stale instead.
+
+### Keyframe
+A shot's generated opening still — the frame the video model animates from. Approving the keyframe gates the video render. A match-cut transition adds an ending keyframe so the next shot can echo this shot's closing composition.
+
+### Visual style
+The project-level art-direction lock (e.g. cinematic, anime) injected into every reference image and keyframe so the whole project renders in one look. Enforcement is soft: it rests on reference-image conditioning, not a hard seed, so some drift between frames is expected.
+
+### Transition
+How a shot follows the previous one in narrative order: a continuous shared-frame handoff, a hard cut, or a match cut where the next shot's opening composition echoes this shot's ending frame.
+
+### Stale
+A status flag marking a scene or shot as out-of-date because an upstream input it consumed changed — a regenerated reference asset or a changed visual style. It prompts the user to regenerate the affected work rather than auto-spending credits, and any queued render on a staled shot is dequeued.
+
+### Archive (on delete)
+Story Studio's recoverable soft-delete for media: deleting a project or shot removes the database rows but moves the associated images, clips, and narration audio under an archive prefix instead of erasing them. It is best-effort — a storage failure never blocks the row delete.
+
 ## Relationships
 
 - A **Compliance piece** belongs to one **Regulated workspace** and has at most one live **Approved artifact**.
 - The **Ruleset** supplies both the **Disclaimer** set and the prohibited phrases the **Advisory check** scans for.
 - The **Publish chokepoint** enforces the **Approved artifact**, the current **Ruleset**, **Separation of duties** (transitively, via the approval it requires), and a clean caption.
 - The **Audit chain** is per workspace and records every transition of every **Compliance piece** in that workspace.
+- The **Checkpoint** is the per-workspace trusted resume point into that workspace's **Audit chain**; the **Publish chokepoint** verifies only the chain past it, and a detected break revokes it.
+- A **Story project** owns its **Episodes** and **Reference assets**; an **Episode** owns its **Scenes**; a **Scene** owns its **Shots**.
+- A **Shot** draws on the project's **Reference assets** and **Visual style**, and its approved **Keyframe** drives its video render; because reference assets and visual style are project-scoped, they span every **Episode** of a series.

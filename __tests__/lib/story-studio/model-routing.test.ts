@@ -62,3 +62,34 @@ describe('routeShot — credit cost', () => {
     expect(routeShot({ durationSec: 4, keyframeUrl: KEYFRAME, referenceUrls: [REF_A] }).creditCost).toBe(4)
   })
 })
+
+describe('routeShot — continuous-seam (first+last) keeps the ratio (gap F)', () => {
+  it('seedance seam (lastFrame, no override) stays seedance-2-0 with ratio', () => {
+    const route = routeShot({ durationSec: 5, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], lastFrameUrl: REF_B })
+    expect(route.model).toBe('seedance-2-0')
+    expect(route.options.ratio).toBe('9:16')
+  })
+
+  // The regression this guards: a wan2.7-r2v override + a continuous seam remaps
+  // to wan2.7-i2v (first+last media). That branch dropped `ratio`, so DashScope
+  // defaulted to 16:9 even on a 9:16 project.
+  it('wan seam (override wan2.7-r2v + lastFrame) → wan2.7-i2v WITH ratio', () => {
+    const route = routeShot(
+      { durationSec: 5, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], lastFrameUrl: REF_B, aspectRatio: '9:16' },
+      'wan2.7-r2v',
+    )
+    expect(route.model).toBe('wan2.7-i2v')
+    expect(route.provider).toBe('dashscope')
+    expect(route.options.ratio).toBe('9:16')
+    const media = route.options.media as Array<{ type: string }>
+    expect(media.map(m => m.type)).toEqual(['first_frame', 'last_frame'])
+  })
+
+  it('wan seam threads a non-default 16:9 orientation too', () => {
+    const route = routeShot(
+      { durationSec: 5, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], lastFrameUrl: REF_B, aspectRatio: '16:9' },
+      'wan2.7-r2v',
+    )
+    expect(route.options.ratio).toBe('16:9')
+  })
+})
