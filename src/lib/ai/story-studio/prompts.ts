@@ -399,6 +399,10 @@ export function buildStoryboardScenePrompts(
   generateAudio?: boolean,
 ): { system: string; user: string } {
   const budget = beat.durationSec
+  // How many shots the budget actually fits at ≥4s each — so "split busy scenes
+  // into more shots" can't over-split (sub-4s shots) or overshoot the budget.
+  const loShots = Math.max(1, Math.round(budget / 6))
+  const hiShots = Math.max(loShots, Math.min(MAX_SHOTS_PER_SCENE, Math.floor(budget / 4)))
   // Diegetic sound (Feature A): the video model renders native audio, so direct it
   // toward useful ambience + key SFX (kept UNDER the voiceover at assembly). Never
   // music or dialogue — a separate voiceover narration track is added later.
@@ -421,9 +425,9 @@ export function buildStoryboardScenePrompts(
   const lowArousal = (beat.emotionalIntensity ?? 5) <= 3
   const cutRhythmRule = lowArousal
     ? `This is a LOW-AROUSAL, slow-tempo scene — it must BREATHE. Do NOT use internal timecoded cut-lists or a montage feel here. Hold on long, still takes (10–15s) with a slow or static camera and let single moments play out; minimal cutting.`
-    : `Fine, fast cut-rhythm does NOT mean many tiny shots — sub-4s clips are impossible. Instead, when the direction calls for rapid moments or a montage feel, put that pacing INSIDE one shot's videoPrompt as a TIMECODED shot-list, e.g.:
-"0.0–0.6s: close-up of hands on a desk; 0.6–1.1s: cut to people around a table; 1.1–1.6s: macro of a hand drawing a line…"
-The video model renders those internal cuts. One generation can contain many on-screen cuts.`
+    : `Sub-4s clips are impossible, so fast pacing WITHIN one continuous moment goes inside that shot's videoPrompt as a SHORT timecoded micro-list — AT MOST ~3 cut-points, all of the SAME action in the SAME space, e.g.:
+"0.0–0.6s: close-up of hands on the desk; 0.6–1.1s: tighter on the pen; 1.1–1.6s: macro of the ink line…"
+This is for micro-pacing ONE moment — it is NOT for stringing the scene's separate beats together. Keep each shot to ONE coherent action in ONE space; the model renders a single clear moment far better than a whole scene crammed in. When a scene has several DISTINCT beats (a reaction, then a shove, then an object falling), give each beat its OWN shot — never fold them into one over-packed clip.`
   const system = `You are a storyboard artist breaking one scene of a vertical (9:16) video into shots.
 
 ${guidanceBlock(genre, subGenre)}${styleLock}
@@ -441,7 +445,7 @@ Return JSON:
       "vinRole": "open_loop" | "credibility" | "escalation" | "payoff",
       "durationSec": <integer 4-15 — the generation length of this shot>,
       "imagePrompt": "STATIC opening-frame description for image generation: composition, framing, subjects, lighting, mood. NO motion, NO camera moves, NO audio. For a montage shot this is the FIRST cut's frame. Under 900 characters.",
-      "videoPrompt": "Motion/edit direction across the shot's full duration. For steady shots: what moves, camera behavior, pacing. For fast-cut/montage shots: a TIMECODED internal cut-list. Under 4800 characters.",
+      "videoPrompt": "Motion/edit direction across the shot's full duration. For steady shots: what moves, camera behavior, pacing. For fast pacing: a SHORT timecoded micro-list (≤3 cuts of the SAME moment/space) — never a string of the scene's separate beats. Under 4800 characters.",
       "referenceNames": ["names of reference assets visible in this shot, max 4"],
       "transition": "continuous" | "cut" | "match_cut",  // how this shot FOLLOWS the previous one
       "endImagePrompt": "STATIC closing-frame description (how THIS shot ENDS): composition, framing, subjects, lighting. NO motion. Only needed when the NEXT shot is a match_cut from this one (so it can echo this ending's framing). Omit otherwise. Under 900 characters."
@@ -452,8 +456,8 @@ Return JSON:
 Hard rules:
 - ${lowArousal
     ? 'Prefer 1–2 LONG held shots (up to 15s each); never split this into many short ones, and use NO internal cut-lists — let each shot play out.'
-    : `1 to ${MAX_SHOTS_PER_SCENE} shots. Aim for the FEWEST shots that tell the scene well — prefer one rich timecoded shot over several thin ones.`}
-- Per-shot durationSec is 4–15 (integer). The shots' durations should sum to about this scene's budget of ${budget}s. A short beat (≤15s) is ideally ONE shot of ${Math.min(15, Math.max(4, budget))}s carrying the whole moment.
+    : `Give each DISTINCT action/beat its OWN shot rather than cramming several into one — an over-packed shot (many micro-cuts of different events) renders muddy and overloads the model. But every shot is ≥4s and the shots must SUM to this scene's ${budget}s budget, so use about ${loShots}–${hiShots} shots${loShots === hiShots ? '' : ` (${loShots === 1 ? '1 if it is one continuous moment' : `${loShots} for fewer beats`}, ${hiShots} for a busy scene)`}. If the scene has MORE distinct beats than that, GROUP the closest-related ones into a shot with a SHORT (≤3-cut) micro-list — never fold the whole scene into a single clip.`}
+- Per-shot durationSec is 4–15 (integer). The shots' durations MUST sum to about this scene's budget of ${budget}s (≈${loShots}–${hiShots} shots of 4–6s) — do NOT exceed it. A scene that is one continuous moment can be a single shot; a busy scene is split across those shots, never folded into one over-packed clip.
 - imagePrompt is a single still photograph (the shot's opening frame). Never include rendered text, captions, subtitles, watermarks, logos, or fake UI text.
 - referenceNames must come from the provided list only.
 - No real, identifiable people or celebrity likenesses.${soundDirective}

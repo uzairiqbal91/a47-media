@@ -1,6 +1,16 @@
 # Observation — Story Studio: shots over-pack action → motion/prompt overloads the model
 
-**Date:** 2026-06-27 · **Status:** NOTED (not yet fixed) · **Area:** storyboard generation + motion board
+**Date:** 2026-06-27 · **Status:** FIXED 2026-06-29 · **Area:** storyboard generation + motion board
+
+## FIX (2026-06-29) — applied option #1 in `buildStoryboardScenePrompts`
+For non-low-arousal scenes: reframed a shot as ONE coherent moment (the timecoded list is micro-pacing
+of that moment, **≤3 cut-points of the same action**, never the scene's separate beats); distinct beats
+each get their OWN shot. Added a **budget guardrail** (`loShots`–`hiShots` derived from `budget/6`…`budget/4`
+capped at `MAX_SHOTS_PER_SCENE`) so "more shots for busy scenes" can't over-split (sub-4s) or overshoot the
+budget; if there are more beats than fit, group the closest into one shot with a short micro-list.
+**Verified** (`scripts/story-eval/verify-shot-density.ts`, 3 runs): the busy 12s Hans scene now splits into
+**3 shots, ≤3 cuts each** (was 1 shot / 7 cuts). Low-arousal branch unchanged. The motion board follows
+(fewer timecode segments → fewer panels).
 
 ## The issue
 A single shot's `videoPrompt` crams far too much distinct action + too many internal cuts into one
