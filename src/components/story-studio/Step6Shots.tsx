@@ -192,10 +192,15 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
             pinnedUrls.current.set(shot.id, shot.video_url)
           }
           const mediaUrl = pinnedUrls.current.get(shot.id) ?? shot.video_url
+          // A FAILED re-render keeps the previous good clip (the server never clears
+          // video_url on failure), so show that clip rather than hiding a working video
+          // behind the failure. A first-render failure has no mediaUrl → keyframe + error.
+          const failedKeptVideo = shot.video_status === 'failed' && !!mediaUrl
+          const showVideo = !!mediaUrl && (shot.video_status === 'completed' || failedKeptVideo)
           return (
             <li key={shot.id} className="flex gap-4 rounded-lg border border-border p-4">
               <div className="w-28 shrink-0 sm:w-36">
-                {shot.video_status === 'completed' && mediaUrl ? (
+                {showVideo ? (
                   <video
                     key={shot.id}
                     src={mediaUrl}
@@ -238,6 +243,10 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
                       </p>
                       <RefineCopyrightButton shotId={shot.id} refined={shot.copyright_refined} />
                     </div>
+                  ) : failedKeptVideo ? (
+                    <p className="mt-1 text-xs text-amber-700">
+                      Re-render failed — showing your previous render. Credits refunded.
+                    </p>
                   ) : (
                     <p className="mt-1 text-xs text-destructive">
                       {shot.error_message ?? 'Render failed'} — credits refunded.
@@ -256,7 +265,7 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
                       {shot.video_status === 'completed' ? `Re-render — ${shotCost(shot)} credits` : `Render — ${shotCost(shot)} credits`}
                     </Button>
                   )}
-                  {shot.video_status === 'completed' && mediaUrl && (
+                  {showVideo && mediaUrl && (
                     <Button variant="ghost" size="sm" onClick={() => downloadFile(mediaUrl, `shot-${shot.shot_number}.mp4`)}>
                       <Download className="mr-2 h-3.5 w-3.5" />
                       Download
