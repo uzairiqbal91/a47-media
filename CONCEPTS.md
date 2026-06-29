@@ -2,6 +2,25 @@
 
 Shared domain vocabulary for this project — entities, named processes, and status concepts with project-specific meaning. Seeded with core domain vocabulary, then accretes as ce-compound and ce-compound-refresh process learnings; direct edits are fine. Glossary only, not a spec or catch-all.
 
+## Clients & workspaces
+
+### Client workspace
+A staff-managed container for one client's brand setup, content, and agent configuration — the unit the Clients section and Mission Control are organized around. A Regulated workspace is a client workspace that additionally has a compliance jurisdiction configured.
+
+Ownership and visibility follow two models that must never be conflated: a workspace is single-owner for writes (only its creating staff member may mutate it), while reads widen to all staff through Cross-staff visibility. Loosening write-ownership to achieve visibility is the mistake the two-model split exists to prevent.
+
+### Master Lens
+The brand-voice profile bound to a client workspace that governs how its content sounds. A workspace becomes production-eligible only once its Master Lens reaches the Definitive state; until then it has no lens or only draft versions.
+
+### Definitive
+The status of the Master Lens version promoted to a workspace's canonical, in-effect brand voice, as opposed to draft versions. A client workspace surfaces in Mission Control only when its current Master Lens version is Definitive; a lens-less or draft-only workspace is gated out and lives in the Clients CRM instead.
+
+### Mission Control
+The staff cockpit that lists every client workspace whose Master Lens has reached the Definitive state, with per-workspace production stats. It is gated to Definitive clients; the broader Clients CRM lists all client workspaces regardless of lens status.
+
+### Cross-staff visibility
+The rule that any staff member can see and open every client workspace regardless of who created it, even though each workspace stays single-owner for writes. Visibility is granted through a verified staff-only bypass, never by relaxing per-workspace ownership — reads widen to all staff while writes stay owner-scoped. A surface that lists workspaces and a surface that opens them must use this same model, or it will list workspaces it cannot open.
+
 ## Compliance gate
 
 ### Compliance gate
@@ -91,6 +110,8 @@ Story Studio's recoverable soft-delete for media: deleting a project or shot rem
 
 ## Relationships
 
+- A **Client workspace** is single-owner for writes but visible to and openable by all staff through **Cross-staff visibility**; a **Regulated workspace** is a **Client workspace** with a compliance jurisdiction configured.
+- A **Client workspace** surfaces in **Mission Control** only when its **Master Lens** is **Definitive**; otherwise it appears only in the broader Clients CRM.
 - A **Compliance piece** belongs to one **Regulated workspace** and has at most one live **Approved artifact**.
 - The **Ruleset** supplies both the **Disclaimer** set and the prohibited phrases the **Advisory check** scans for.
 - The **Publish chokepoint** enforces the **Approved artifact**, the current **Ruleset**, **Separation of duties** (transitively, via the approval it requires), and a clean caption.
