@@ -1,10 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { toastReferenceStale } from '@/lib/story-studio/toast-reference-stale'
 import { WizardAccordion, type WizardStep as AccordionStep } from '@/components/ui/wizard-accordion'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import { Step2Beats } from './Step2Beats'
 import { Step3Script } from './Step3Script'
 import { Step4References } from './Step4References'
@@ -112,6 +114,10 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   const [generatingBrief, setGeneratingBrief] = useState(false)
   const [briefError, setBriefError] = useState<string | null>(null)
   const [generatingBeats, setGeneratingBeats] = useState(false)
+  // Re-shape guard: regenerating beats when a storyboard already exists restales it
+  // all (+ dequeues queued renders). Hold the pending action until the user confirms.
+  // { brief } = a brief re-confirm (PATCH then regen); 'regen' = a bare beats regen.
+  const [pendingReshape, setPendingReshape] = useState<{ brief: Brief } | 'regen' | null>(null)
   const [generatingScript, setGeneratingScript] = useState(false)
   const [proposingRefs, setProposingRefs] = useState(false)
   const [proposingBoard, setProposingBoard] = useState(false)
@@ -173,8 +179,23 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     }
   }
 
+  // Re-shaping an episode that already has a storyboard regenerates beats AND
+  // restales every scene/shot downstream (queued renders dequeued, rendered clips
+  // kept). Gate the destructive paths behind a confirm dialog.
+  const hasStoryboard = scenes.length > 0 || shots.length > 0
+
   // Confirm the brief (hard gate) → persist confirmed + generate the beat sheet.
   async function confirmBriefAndBuildBeats(edited: Brief) {
+    // No-op re-confirm: nothing was edited since the last confirm (the brief is
+    // still `confirmed`) and beats already exist → just return to them, no restale.
+    if (edited.confirmed && beatSheet) { setCurrentStepIndex(STEP_INDEX.beats); return }
+    // Re-shape with downstream → warn before discarding beat edits + restaling.
+    if (hasStoryboard) { setPendingReshape({ brief: edited }); return }
+    if (await persistConfirmedBrief(edited)) await runBeatsGeneration()
+  }
+
+  // PATCH the brief as confirmed. Returns false (and sets briefError) on failure.
+  async function persistConfirmedBrief(edited: Brief): Promise<boolean> {
     setGeneratingBrief(true)
     setBriefError(null)
     try {
@@ -185,20 +206,37 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
         body: JSON.stringify(confirmed),
       })
       const json = await res.json()
-      if (!res.ok) { setBriefError(json.error ?? 'Failed to save the brief'); return }
+      if (!res.ok) { setBriefError(json.error ?? 'Failed to save the brief'); return false }
       setBrief(confirmed)
+      return true
     } catch {
       setBriefError('Network error — please retry')
-      return
+      return false
     } finally {
       setGeneratingBrief(false)
     }
-    await generateBeats()
   }
 
   // ---------- beats ----------
 
+  // Step-2 "regenerate beats" entry — same destructive cascade, so guard it too.
   async function generateBeats() {
+    if (hasStoryboard) { setPendingReshape('regen'); return }
+    await runBeatsGeneration()
+  }
+
+  // Run the user-confirmed re-shape (dialog "Re-shape" button).
+  async function runPendingReshape() {
+    const pending = pendingReshape
+    setPendingReshape(null)
+    if (!pending) return
+    if (pending === 'regen') { await runBeatsGeneration(); return }
+    if (await persistConfirmedBrief(pending.brief)) await runBeatsGeneration()
+  }
+
+  // POST /beats: regenerate the sheet (server cascades downstream first), then
+  // surface the cascade summary so the user knows what was marked outdated.
+  async function runBeatsGeneration() {
     setGeneratingBeats(true)
     setBeatsError(null)
     try {
@@ -209,6 +247,12 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
         return
       }
       setBeatSheet(json.beatSheet)
+      const c = json.cascade as { shots: number; dequeued: number } | undefined
+      if (c && (c.shots > 0 || c.dequeued > 0)) {
+        const parts = [`${c.shots} shot${c.shots === 1 ? '' : 's'} marked outdated`]
+        if (c.dequeued > 0) parts.push(`${c.dequeued} queued render${c.dequeued === 1 ? '' : 's'} cancelled`)
+        toast.info(`Storyboard updated — ${parts.join(', ')}. Regenerate them to apply; rendered clips are kept.`)
+      }
       setMaxStepReached(m => Math.max(m, STEP_INDEX.beats))
       setCurrentStepIndex(STEP_INDEX.beats)
     } catch {
@@ -925,6 +969,27 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
         renderContent={renderContent}
         isAnyGenerating={isAnyGenerating}
       />
+
+      {/* Re-shape guard: re-confirming a changed brief (or regenerating beats) when a
+          storyboard already exists rebuilds the beats and marks everything downstream
+          outdated. Warn before discarding that work — rendered clips are always kept. */}
+      <Dialog open={pendingReshape !== null} onOpenChange={open => { if (!open) setPendingReshape(null) }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Re-shape this story?</DialogTitle>
+            <DialogDescription>
+              This regenerates the beat sheet{pendingReshape !== 'regen' && ' from your edited brief'} and marks your
+              scenes, shots and narration <span className="font-medium text-foreground">outdated</span> — including any
+              manual beat edits. Already-rendered videos are kept; outdated shots stay until you regenerate them. No
+              credits are spent automatically.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setPendingReshape(null)}>Cancel</Button>
+            <Button onClick={runPendingReshape}>Re-shape &amp; rebuild beats</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
