@@ -5,7 +5,7 @@ import { buildBeatSheetPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import { emotionalCurveWarnings } from '@/lib/story-studio/emotion'
 import { restaleEpisode, resetEpisodeNarration } from '@/lib/story-studio/restale-episode'
-import { beatsResponseSchema, briefSchema, ensureBeatIds, MAX_EPISODE_SECONDS, type DramaSubgenre, type RestaleCounts, type StoryGenre } from '@/types/story-studio'
+import { beatsResponseSchema, briefSchema, ensureBeatIds, MAX_EPISODE_SECONDS, type RestaleCounts, type StoryGenre } from '@/types/story-studio'
 
 export const maxDuration = 300
 
@@ -29,7 +29,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: episode } = await supabase
     .from('story_episodes')
-    .select('id, current_step, brief, story_projects(genre, sub_genre, idea_text)')
+    .select('id, current_step, brief, story_projects(genre, sub_genre, sub_genre_guidance, idea_text)')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -47,7 +47,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: 'Confirm the brief before generating beats' }, { status: 409 })
   }
 
-  const { system, user: userPrompt } = buildBeatSheetPrompts(project.genre as StoryGenre, project.idea_text, project.sub_genre as DramaSubgenre | null, brief)
+  const { system, user: userPrompt } = buildBeatSheetPrompts(project.genre as StoryGenre, project.idea_text, project.sub_genre, project.sub_genre_guidance, brief)
 
   let raw: string
   try {

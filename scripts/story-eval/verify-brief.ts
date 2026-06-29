@@ -24,10 +24,10 @@ async function main() {
 
   // Confirm the brief threads into the beat prompt (spine + length soft-target).
   const brief: Brief = { length: 'quick', ending: 'twist', tone: 'tense', ...parsed.data, confirmed: true }
-  const { user: beatUser } = buildBeatSheetPrompts('fictional_drama', idea, 'thriller', brief)
+  const { user: beatUser } = buildBeatSheetPrompts('fictional_drama', idea, 'thriller', null, brief)
   const hasSpine = beatUser.includes('CONFIRMED BRIEF') && beatUser.includes(parsed.data.logline)
   console.log(`\n✅ beat prompt carries the brief spine: ${hasSpine}`)
-  console.log(`✅ length soft-target present (3–4 beats / ~30s): ${buildBeatSheetPrompts('fictional_drama', idea, 'thriller', brief).system.includes('3 to 4 beats')}`)
+  console.log(`✅ length soft-target present (3–4 beats / ~30s): ${buildBeatSheetPrompts('fictional_drama', idea, 'thriller', null, brief).system.includes('3 to 4 beats')}`)
 
   // INFER mode (rich-paste fast path): omit ending/tone → the model reports them.
   console.log('\n── INFER mode (rich paste, no pills) ──')

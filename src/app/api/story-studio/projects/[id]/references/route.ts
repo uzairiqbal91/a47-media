@@ -3,7 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildReferenceProposalPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
-import { beatSheetSchema, referenceProposalSchema, type DramaSubgenre, type StoryGenre } from '@/types/story-studio'
+import { beatSheetSchema, referenceProposalSchema, type StoryGenre } from '@/types/story-studio'
 
 export const maxDuration = 300
 
@@ -26,7 +26,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: project } = await supabase
     .from('story_projects')
-    .select('id, genre, sub_genre, story_episodes(id, beat_sheet)')
+    .select('id, genre, sub_genre, sub_genre_guidance, story_episodes(id, beat_sheet)')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -60,7 +60,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     project.genre as StoryGenre,
     beatSheet.data.digest,
     scenes.map(s => s.description ?? ''),
-    project.sub_genre as DramaSubgenre | null
+    project.sub_genre, project.sub_genre_guidance,
   )
 
   let raw: string

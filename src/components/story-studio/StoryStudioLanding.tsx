@@ -17,14 +17,14 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
-import { Clapperboard, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
+import { Clapperboard, MoreHorizontal, Pencil, Trash2, Sparkles } from 'lucide-react'
 import {
   GENRE_LABELS, IDEA_MAX_CHARS, IDEA_MIN_CHARS, STORY_GENRES,
-  DRAMA_SUBGENRES, DRAMA_SUBGENRE_LABELS,
+  DRAMA_SUBGENRES, DRAMA_SUBGENRE_LABELS, CUSTOM_SUBGENRE_LABEL_MAX, SUBGENRE_GUIDANCE_MAX,
   STORY_VISUAL_STYLES, VISUAL_STYLE_LABELS, DEFAULT_VISUAL_STYLE,
   STORY_LANGUAGES, LANGUAGE_LABELS, DEFAULT_LANGUAGE,
   STORY_ASPECT_RATIOS, ASPECT_RATIO_LABELS, DEFAULT_ASPECT_RATIO,
-  type DramaSubgenre, type StoryGenre, type StoryLanguage, type VisualStyle, type StoryAspectRatio, type WizardStep,
+  type StoryGenre, type StoryLanguage, type VisualStyle, type StoryAspectRatio, type WizardStep,
 } from '@/types/story-studio'
 
 interface ProjectListItem {
@@ -35,6 +35,9 @@ interface ProjectListItem {
   updated_at: string
   story_episodes: Array<{ id: string; episode_number: number; current_step: WizardStep }>
 }
+
+// Sentinel for the "Custom…" drama-type option (vs a built-in enum key).
+const CUSTOM_SUBGENRE = '__custom__'
 
 const STEP_LABELS: Record<WizardStep, string> = {
   idea: 'Idea',
@@ -55,7 +58,12 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
   const [createError, setCreateError] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [genre, setGenre] = useState<StoryGenre | ''>('')
-  const [subGenre, setSubGenre] = useState<DramaSubgenre | ''>('')
+  // built-in enum key, the '__custom__' sentinel, or '' (generic drama)
+  const [subGenre, setSubGenre] = useState<string>('')
+  const [customLabel, setCustomLabel] = useState('')
+  const [customRecipe, setCustomRecipe] = useState('')
+  const [draftingRecipe, setDraftingRecipe] = useState(false)
+  const customMode = subGenre === CUSTOM_SUBGENRE
   const [visualStyle, setVisualStyle] = useState<VisualStyle>(DEFAULT_VISUAL_STYLE)
   const [language, setLanguage] = useState<StoryLanguage>(DEFAULT_LANGUAGE)
   const [aspectRatio, setAspectRatio] = useState<StoryAspectRatio>(DEFAULT_ASPECT_RATIO)
@@ -64,7 +72,31 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
 
-  const canCreate = name.trim().length > 0 && genre !== '' && ideaText.trim().length >= IDEA_MIN_CHARS
+  // a custom drama type needs a name before we can create (the recipe is optional —
+  // a bare label still works, the model infers the conventions).
+  const customNeedsLabel = genre === 'fictional_drama' && customMode && !customLabel.trim()
+  const canCreate = name.trim().length > 0 && genre !== '' && ideaText.trim().length >= IDEA_MIN_CHARS && !customNeedsLabel
+
+  // Draft the storytelling recipe for the custom type (AI, editable). Optional.
+  async function draftRecipe() {
+    if (!customLabel.trim() || draftingRecipe) return
+    setDraftingRecipe(true)
+    setCreateError(null)
+    try {
+      const res = await fetch('/api/story-studio/subgenre-recipe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: customLabel.trim(), ideaText: ideaText.trim() || undefined }),
+      })
+      const json = await res.json()
+      if (!res.ok || !json.recipe) { setCreateError(json.error ?? 'Could not draft a recipe — please retry'); return }
+      setCustomRecipe(json.recipe)
+    } catch {
+      setCreateError('Network error — please retry')
+    } finally {
+      setDraftingRecipe(false)
+    }
+  }
 
   async function handleCreate() {
     if (!canCreate || creating) return
@@ -76,7 +108,11 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: name.trim(), genre, ideaText: ideaText.trim(), visualStyle, language, generateAudio, aspectRatio,
-          ...(genre === 'fictional_drama' && subGenre ? { subGenre } : {}),
+          ...(genre === 'fictional_drama'
+            ? customMode
+              ? (customLabel.trim() ? { subGenre: customLabel.trim(), subGenreGuidance: customRecipe.trim() || undefined } : {})
+              : (subGenre ? { subGenre } : {})
+            : {}),
         }),
       })
       const json = await res.json()
@@ -173,7 +209,7 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
               {genre === 'fictional_drama' && (
                 <div className="space-y-1.5">
                   <Label>Drama type <span className="font-normal text-muted-foreground">(optional)</span></Label>
-                  <Select value={subGenre} onValueChange={v => setSubGenre(v as DramaSubgenre)}>
+                  <Select value={subGenre} onValueChange={setSubGenre}>
                     <SelectTrigger>
                       <SelectValue placeholder="Generic drama — or pick a vertical-drama style" />
                     </SelectTrigger>
@@ -181,9 +217,44 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
                       {DRAMA_SUBGENRES.map(s => (
                         <SelectItem key={s} value={s}>{DRAMA_SUBGENRE_LABELS[s]}</SelectItem>
                       ))}
+                      <SelectItem value={CUSTOM_SUBGENRE}>✨ Custom drama type…</SelectItem>
                     </SelectContent>
                   </Select>
-                  <p className="text-xs text-muted-foreground">Tunes the beat structure to that style&apos;s conventions (e.g. revenge reveals, regression dramatic irony). Leave blank for generic drama.</p>
+                  {!customMode && (
+                    <p className="text-xs text-muted-foreground">Tunes the beat structure to that style&apos;s conventions (e.g. revenge reveals, regression dramatic irony). Leave blank for generic drama.</p>
+                  )}
+                  {customMode && (
+                    <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="custom-drama-label">Name your drama type</Label>
+                        <Input
+                          id="custom-drama-label"
+                          value={customLabel}
+                          maxLength={CUSTOM_SUBGENRE_LABEL_MAX}
+                          placeholder="e.g. Sports underdog, Courtroom redemption, Heist betrayal"
+                          onChange={e => setCustomLabel(e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <Label htmlFor="custom-drama-recipe">Storytelling recipe <span className="font-normal text-muted-foreground">(optional)</span></Label>
+                          <Button type="button" variant="outline" size="sm" onClick={draftRecipe} disabled={!customLabel.trim() || draftingRecipe}>
+                            {draftingRecipe ? <Spinner className="mr-1.5 h-3.5 w-3.5" /> : <Sparkles className="mr-1.5 h-3.5 w-3.5" />}
+                            {customRecipe ? 'Re-draft' : 'Draft for me'}
+                          </Button>
+                        </div>
+                        <Textarea
+                          id="custom-drama-recipe"
+                          value={customRecipe}
+                          rows={4}
+                          maxLength={SUBGENRE_GUIDANCE_MAX}
+                          placeholder="The setup → the charged/escalating beats → the payoff that defines this type. Click ‘Draft for me’ to generate it from the name, then edit."
+                          onChange={e => setCustomRecipe(e.target.value)}
+                        />
+                        <p className="text-xs text-muted-foreground">This recipe drives the beats, casting and payoff — just like the built-in types. A name alone works too; the recipe makes it sharper.</p>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
               <div className="space-y-1.5">

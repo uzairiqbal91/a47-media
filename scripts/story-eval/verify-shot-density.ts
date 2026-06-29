@@ -24,7 +24,7 @@ const scene = {
 }
 
 async function main() {
-  const { system, user } = buildStoryboardScenePrompts('fictional_drama', 'A revenge drama about a humiliated outsider.', scene, beat, [], 'revenge', 'cinematic', null, true)
+  const { system, user } = buildStoryboardScenePrompts('fictional_drama', 'A revenge drama about a humiliated outsider.', scene, beat, [], 'revenge', null, 'cinematic', null, true)
   const raw = await callOpenRouter(system, user, { temperature: 0.7, maxTokens: 4096, timeout: 120_000, responseFormat: { type: 'json_object' } })
   const parsed = parseAIResponse(raw) as { shots?: Array<Record<string, unknown>> } | null
   // mirror the production route: clamp small duration overshoots instead of failing

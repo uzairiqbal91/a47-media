@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { createProjectSchema, DEFAULT_VISUAL_STYLE, DEFAULT_LANGUAGE, DEFAULT_ASPECT_RATIO } from '@/types/story-studio'
+import { createProjectSchema, DEFAULT_VISUAL_STYLE, DEFAULT_LANGUAGE, DEFAULT_ASPECT_RATIO, isBuiltInSubgenre } from '@/types/story-studio'
 
 export const maxDuration = 30
 
@@ -49,13 +49,16 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const { name, genre, ideaText, subGenre, visualStyle, language, generateAudio, aspectRatio } = parsed.data
-  // sub-genre only applies to drama; ignore it for other genres
+  const { name, genre, ideaText, subGenre, subGenreGuidance, visualStyle, language, generateAudio, aspectRatio } = parsed.data
+  // sub-genre only applies to drama; ignore it for other genres. The recipe
+  // (sub_genre_guidance) is only kept for a CUSTOM type — built-ins use the
+  // hardcoded guidance, so it's nulled for them.
   const sub_genre = genre === 'fictional_drama' ? (subGenre ?? null) : null
+  const sub_genre_guidance = sub_genre && !isBuiltInSubgenre(sub_genre) ? (subGenreGuidance?.trim() || null) : null
   const { data: project, error: projectError } = await supabase
     .from('story_projects')
     .insert({
-      publisher_id: user.id, name, genre, sub_genre,
+      publisher_id: user.id, name, genre, sub_genre, sub_genre_guidance,
       visual_style: visualStyle ?? DEFAULT_VISUAL_STYLE,
       language: language ?? DEFAULT_LANGUAGE,
       generate_audio: generateAudio ?? true,

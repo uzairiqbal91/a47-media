@@ -34,7 +34,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const { data: scene } = await supabase
     .from('story_scenes')
-    .select('id, scene_number, description, episode_id, story_episodes(beat_sheet, story_projects(genre, sub_genre, language))')
+    .select('id, scene_number, description, episode_id, story_episodes(beat_sheet, story_projects(genre, sub_genre, sub_genre_guidance, language))')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -61,13 +61,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const budgetSec = (shotRows ?? []).reduce((s, x) => s + (x.duration_sec ?? 0), 0) || beat.durationSec
 
   const genre = project.genre as StoryGenre
-  const subGenre = project.sub_genre as DramaSubgenre | null
+  const subGenre = project.sub_genre as string | null
+  const subGenreGuidance = project.sub_genre_guidance as string | null
   const language = project.language as StoryLanguage | null
 
   let scriptText: string
   try {
     const { system, user: userPrompt } = buildSceneScriptRewritePrompt(
-      genre, beatSheet.data.digest, beat, scene.description, budgetSec, subGenre, language,
+      genre, beatSheet.data.digest, beat, scene.description, budgetSec, subGenre, subGenreGuidance, language,
     )
     scriptText = (await callOpenRouter(system, userPrompt, { temperature: 0.7, maxTokens: 600, timeout: 60_000 })).trim()
   } catch (err) {

@@ -5,7 +5,7 @@ import { buildBriefPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import {
   briefSchema, briefGenerationSchema, briefInferSchema, BRIEF_LENGTHS, BRIEF_ENDINGS, BRIEF_TONES,
-  type Brief, type BriefEnding, type BriefTone, type DramaSubgenre, type StoryGenre,
+  type Brief, type BriefEnding, type BriefTone, type StoryGenre,
 } from '@/types/story-studio'
 import { z } from 'zod'
 
@@ -26,7 +26,7 @@ const generateSchema = z.object({
 async function loadEpisodeProject(supabase: Awaited<ReturnType<typeof createClient>>, id: string, userId: string) {
   const { data: episode } = await supabase
     .from('story_episodes')
-    .select('id, current_step, brief, story_projects(genre, sub_genre, idea_text)')
+    .select('id, current_step, brief, story_projects(genre, sub_genre, sub_genre_guidance, idea_text)')
     .eq('id', id)
     .eq('publisher_id', userId)
     .single()
@@ -59,7 +59,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const { episode, project } = loaded
 
   const { system, user: userPrompt } = buildBriefPrompts(
-    project.genre as StoryGenre, project.idea_text, { ending, tone, answers }, project.sub_genre as DramaSubgenre | null,
+    project.genre as StoryGenre, project.idea_text, { ending, tone, answers }, project.sub_genre, project.sub_genre_guidance,
   )
 
   let generated
