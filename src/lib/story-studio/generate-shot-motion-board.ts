@@ -77,9 +77,18 @@ export async function generateShotMotionBoard(
     ...ready.filter((r: { kind: string }) => r.kind === 'environment').map((r: { image_url: string }) => r.image_url),
   ]
 
-  // mark in-flight so the UI can show progress and concurrent callers (button
-  // pool / render fallback) don't double-generate the same shot's board.
-  await serviceClient.from('story_shots').update({ motion_board_status: 'generating' }).eq('id', shotId)
+  // CAS-claim in-flight so the UI can show progress AND concurrent callers
+  // (button pool / double-click) can't both fall through and double-charge: the
+  // credit deduct lives inside generateMotionBoard below. Mirrors the end-keyframe
+  // route's claim. A lost race → 409 (the other caller is already generating).
+  const { data: claimed } = await serviceClient
+    .from('story_shots')
+    .update({ motion_board_status: 'generating' })
+    .eq('id', shotId)
+    .in('motion_board_status', ['none', 'ready', 'failed'])
+    .select('id')
+    .maybeSingle()
+  if (!claimed) throw new StoryImageError('Motion board already generating', 409)
   try {
     const { imageUrl, storagePath } = await generateMotionBoard({ userId, subjectId: shotId, prompt, referenceUrls, serviceClient, timestamp })
     await serviceClient.from('story_shots')

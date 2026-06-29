@@ -19,7 +19,7 @@ function isValidImageUrl(url: string | undefined, userId: string): boolean {
   return url.startsWith(`${FRAME_URL_PREFIX}${userId}/uploads/`) || isBytePlusCdnHost(url)
 }
 
-function buildWanEnhanceSystemPrompt(model: string): string {
+function buildWanEnhanceSystemPrompt(model: string, charLimit: number): string {
   const modelLabel = model === 'wan2.7-i2v' ? 'Wan 2.7 Image-to-Video'
     : model === 'wan2.7-r2v' ? 'Wan 2.7 Reference-to-Video'
     : 'Wan 2.7 Text-to-Video'
@@ -35,7 +35,7 @@ Your job is to take a user's basic video idea and enhance it into a detailed, pr
 4. **Scene Details**: Describe environment, lighting, time of day, weather, atmosphere.
 5. **Style**: Add aesthetic references when helpful (cinematic, anime, documentary, etc).
 6. **Preserve intent**: Enhance what's there — don't completely rewrite the user's idea.
-7. **Length**: Keep the enhanced prompt under 2000 characters. Be detailed but not excessive.
+7. **Length**: Keep the enhanced prompt under ${charLimit} characters. Be detailed but not excessive.
 ${model === 'wan2.7-i2v' ? '8. **Image-to-Video**: The user has uploaded a source image. Focus on describing MOTION and ANIMATION — what should move and how. Do NOT re-describe the image content in detail.' : ''}
 ${model === 'wan2.7-r2v' ? '8. **Character Consistency**: The user has uploaded reference images. Focus on scene, actions, and narrative while maintaining character appearance from the references.' : ''}
 
@@ -153,7 +153,7 @@ export async function POST(request: NextRequest) {
 
   try {
     const systemPrompt = isWanModel
-      ? buildWanEnhanceSystemPrompt(modelStr)
+      ? buildWanEnhanceSystemPrompt(modelStr, charLimit)
       : buildEnhanceSystemPrompt(isSeedance2 ? '2.0' : '1.5')
 
     // Wan models: off-the-shelf — just pass the raw prompt, no pre-passes

@@ -3,9 +3,11 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { submitShotRender } from '@/lib/story-studio/submit-shot-render'
 import { isStoryRenderModel } from '@/lib/story-studio/model-routing'
 
-// 300s (platform max): a shot render auto-generates its motion board first
-// (GPT Image 2, ~2–3 min) BEFORE the provider submit, so 120s timed out mid-board
-// and orphaned the shot in `rendering`. Matches the keyframe routes' 300s budget.
+// 300s (platform max): bucket-bridging the keyframe + references (and an
+// already-generated motion board) before the provider submit can run long under
+// load; the generous budget avoids a mid-submit timeout orphaning the shot in
+// `rendering`. Matches the keyframe routes' 300s budget. (Motion boards are
+// pre-generated via the motion-board route, not inline here.)
 export const maxDuration = 300
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

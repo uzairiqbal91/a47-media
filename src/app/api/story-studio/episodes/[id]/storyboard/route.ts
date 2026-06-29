@@ -91,17 +91,32 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       .from('story_scenes').select('id').eq('episode_id', id).in('scene_number', wanted)
     const wIds = (wScenes ?? []).map(s => s.id)
     if (wIds.length === 0) return NextResponse.json({ error: 'No matching scenes to re-storyboard' }, { status: 404 })
+    const inflightMsg = 'A shot in this scene is still rendering — wait for it to finish before re-storyboarding'
     const { data: inflight } = await supabase
       .from('story_shots').select('id')
       .eq('episode_id', id).in('scene_id', wIds).in('video_status', ['queued', 'rendering']).limit(1)
     if (inflight?.length) {
-      return NextResponse.json({ error: 'A shot in this scene is still rendering — wait for it to finish before re-storyboarding' }, { status: 409 })
+      return NextResponse.json({ error: inflightMsg }, { status: 409 })
     }
+    // Delete is ATOMIC against the in-flight check above: exclude any shot that
+    // raced into queued/rendering between the check and here (per-shot render
+    // route / story-shot-queue cron), so its charged ai_video_generations row
+    // (no FK on story_shot_id) is never orphaned by the row vanishing.
     const { error: delErr } = await supabase
-      .from('story_shots').delete().eq('episode_id', id).in('scene_id', wIds)
+      .from('story_shots').delete()
+      .eq('episode_id', id).in('scene_id', wIds)
+      .not('video_status', 'in', '(queued,rendering)')
     if (delErr) {
       console.error('[story-studio] re-storyboard clear failed:', delErr)
       return NextResponse.json({ error: 'Failed to clear the scene before re-storyboarding' }, { status: 500 })
+    }
+    // If a shot raced in-flight during the delete, it survived the filter — bail
+    // so we don't regenerate alongside it (duplicate shots). User retries once it finishes.
+    const { data: stillInflight } = await supabase
+      .from('story_shots').select('id')
+      .eq('episode_id', id).in('scene_id', wIds).in('video_status', ['queued', 'rendering']).limit(1)
+    if (stillInflight?.length) {
+      return NextResponse.json({ error: inflightMsg }, { status: 409 })
     }
   }
 

@@ -15,11 +15,12 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { drainStoryShots } from '@/lib/story-studio/drain-queued-shots'
 
-// 300s (platform max): the drain submits queued shots via submitShotRender, which
-// auto-generates each shot's motion board (GPT Image 2, ~2–3 min) before handing
-// off. At 120s the drain timed out mid-board, orphaning the in-flight shot in
-// `rendering` and never clearing the queue. The run-level lease below prevents the
-// 60s schedule from overlapping a long run.
+// 300s (platform max): the drain submits queued shots via submitShotRender,
+// bucket-bridging each shot's keyframe + references (and an existing motion
+// board) before handing off to the provider. The generous budget keeps a slow
+// batch from timing out mid-submit and orphaning an in-flight shot in
+// `rendering`. The run-level lease below prevents the 60s schedule from
+// overlapping a long run.
 export const maxDuration = 300
 
 export async function GET(request: NextRequest) {
