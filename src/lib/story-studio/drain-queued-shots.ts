@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { GENERATION_TO_SHOT_STATUS } from '@/types/story-studio'
+import { GENERATION_TO_SHOT_STATUS, STORY_STUDIO_SOURCE } from '@/types/story-studio'
 import { submitShotRender } from './submit-shot-render'
 
 // Server-side fallback for Story Studio render state. Both halves of the render
@@ -43,27 +43,42 @@ async function fetchGensByIds(
   return out
 }
 
-export interface DrainResult { reconciled: number; submitted: number; reset: number; skipped: number; resynced: number; healed: number }
+export interface DrainResult { reconciled: number; submitted: number; reset: number; skipped: number; resynced: number; healed: number; staleImages: number; staleImageGens: number }
+
+// GPT Image 2 finishes in ~3 min; an image-gen row still 'processing'/'pending'
+// past this is a hard-kill orphan that leaks a concurrency slot + a credit.
+const IMG_GEN_STUCK_MS = 15 * 60 * 1000
+
+// The three image-generation statuses on story_shots that each follow a
+// CAS→'generating' → 'ready'/'failed' lifecycle. A hard Vercel kill between the
+// claim and the terminal write strands the status at 'generating' forever.
+const STUCK_IMAGE_STATUS_COLS = ['keyframe_status', 'end_keyframe_status', 'motion_board_status'] as const
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promise<DrainResult> {
-  let reconciled = 0, submitted = 0, reset = 0, skipped = 0, resynced = 0, healed = 0
+  let reconciled = 0, submitted = 0, reset = 0, skipped = 0, resynced = 0, healed = 0, staleImages = 0, staleImageGens = 0
 
-  // ── 1) RECONCILE finished renders (mirrors episodes/[id]/status, server-side) ──
-  const { data: rendering } = await serviceClient
+  // ── 1) RECONCILE renders from their gen (mirrors episodes/[id]/status, server-side) ──
+  // `failed` is included alongside `rendering` to heal a re-render race: a 409
+  // double-submit can leave a shot stuck `failed` while it's actually linked to a
+  // newer gen that went on to COMPLETE. An open tab self-heals via the status route;
+  // a CLOSED tab only had the cron, which used to ignore `failed` shots. A genuinely
+  // failed shot (gen also failed) maps failed→failed and is skipped (no-op).
+  const { data: toReconcile } = await serviceClient
     .from('story_shots')
-    .select('id, video_generation_id')
-    .eq('video_status', 'rendering')
+    .select('id, video_status, video_generation_id')
+    .in('video_status', ['rendering', 'failed'])
     .not('video_generation_id', 'is', null)
     .limit(MAX_PER_RUN)
-  if (rendering?.length) {
-    const gens = await fetchGensByIds(serviceClient, 'id, status, video_url, storage_path', rendering.map(s => s.video_generation_id))
+  if (toReconcile?.length) {
+    const gens = await fetchGensByIds(serviceClient, 'id, status, video_url, storage_path', toReconcile.map(s => s.video_generation_id))
     const genById = new Map(gens.map(g => [g.id, g]))
-    for (const shot of rendering) {
+    for (const shot of toReconcile) {
       const gen = genById.get(shot.video_generation_id)
       if (!gen) continue
       const mapped = GENERATION_TO_SHOT_STATUS[gen.status] // pending/processing/downloading→rendering
       if (mapped !== 'completed' && mapped !== 'failed') continue // still in flight
+      if (mapped === shot.video_status) continue // no change (e.g. failed shot + failed gen)
       const { data: updated } = await serviceClient
         .from('story_shots')
         .update({
@@ -71,7 +86,7 @@ export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promi
           ...(mapped === 'completed' && { video_url: gen.video_url, video_storage_path: gen.storage_path }),
         })
         .eq('id', shot.id)
-        .eq('video_status', 'rendering') // CAS: don't clobber a concurrent client reconcile
+        .eq('video_status', shot.video_status) // CAS on the status we read; lose to a concurrent reconcile
         .select('id')
         .maybeSingle()
       if (updated) reconciled++
@@ -190,5 +205,74 @@ export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promi
     }
   }
 
-  return { reconciled, submitted, reset, skipped, resynced, healed }
+  // ── 5) RESET stuck image-gen statuses (keyframe / end_keyframe / motion_board) ──
+  // Each of these follows a CAS→'generating' → 'ready'/'failed' lifecycle in its
+  // route. A hard Vercel kill between the claim and the terminal write leaves the
+  // status stuck at 'generating' — and because each route's retry CAS only allows
+  // none/ready/approved/failed→generating, a stuck shot can NEVER be retried by
+  // the user (unlike render, this had no sweep). Reset to 'failed' (the same
+  // terminal the route writes on a caught error) so the UI unblocks + retry is
+  // allowed. updated_at is trigger-maintained, so a row still 'generating' past
+  // the orphan age hasn't been touched since the claim → genuinely stranded.
+  // NOTE: the matching ai_image_generations row may also be stranded `processing`
+  // (holding 1 credit + a concurrency slot); there's no shot→gen link to heal it
+  // from here, so that leak is tracked separately, not fixed in this pass.
+  const staleImageCutoff = new Date(Date.now() - ORPHAN_AGE_MS).toISOString()
+  for (const col of STUCK_IMAGE_STATUS_COLS) {
+    const { data: stuck } = await serviceClient
+      .from('story_shots')
+      .select('id')
+      .eq(col, 'generating')
+      .lt('updated_at', staleImageCutoff)
+      .limit(MAX_PER_RUN)
+    for (const shot of stuck ?? []) {
+      const { data: cleared } = await serviceClient
+        .from('story_shots')
+        .update({ [col]: 'failed' })
+        .eq('id', shot.id)
+        .eq(col, 'generating') // CAS: lose to a real completion landing right now
+        .select('id')
+        .maybeSingle()
+      if (cleared) staleImages++
+    }
+  }
+
+  // ── 6) HEAL leaked image-gen slots: story-studio image gens stuck processing ──
+  // A hard Vercel kill mid-generateStoryImage (keyframe / reference / motion board)
+  // leaves the ai_image_generations row 'processing' forever — there's no
+  // story_shot_id link to heal it precisely, so it permanently eats the per-user
+  // image concurrency cap (4) AND the deducted credit. Enough of these silently
+  // break "Generate all keyframes" (it 429s once free slots run out). Fail + refund
+  // any older than 15 min (GPT Image 2 finishes in ~3) so slots + credits come back.
+  const imgCutoff = new Date(Date.now() - IMG_GEN_STUCK_MS).toISOString()
+  const { data: stuckGens } = await serviceClient
+    .from('ai_image_generations')
+    .select('id, publisher_id')
+    .eq('source', STORY_STUDIO_SOURCE)
+    .in('status', ['pending', 'processing'])
+    .lt('created_at', imgCutoff)
+    .limit(MAX_PER_RUN)
+  for (const gen of stuckGens ?? []) {
+    // CAS: only sweep a row still stuck (don't race a late completion), so the
+    // refund runs at most once per orphan.
+    const { data: claimed } = await serviceClient
+      .from('ai_image_generations')
+      .update({ status: 'failed', error_message: 'Timed out — auto-failed by sweep' })
+      .eq('id', gen.id)
+      .in('status', ['pending', 'processing'])
+      .select('id')
+      .maybeSingle()
+    if (!claimed) continue
+    const { error: refundErr } = await serviceClient.rpc('refund_credits', {
+      p_publisher_id: gen.publisher_id,
+      p_amount: 1,
+      p_description: 'Story Studio refund: image generation timed out',
+      p_related_id: null,
+      p_video_gen_id: null,
+    })
+    if (refundErr) console.error('[story-studio] stale image-gen refund error:', refundErr)
+    staleImageGens++
+  }
+
+  return { reconciled, submitted, reset, skipped, resynced, healed, staleImages, staleImageGens }
 }

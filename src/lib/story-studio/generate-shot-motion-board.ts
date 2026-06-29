@@ -77,7 +77,17 @@ export async function generateShotMotionBoard(
     ...ready.filter((r: { kind: string }) => r.kind === 'environment').map((r: { image_url: string }) => r.image_url),
   ]
 
-  const { imageUrl, storagePath } = await generateMotionBoard({ userId, subjectId: shotId, prompt, referenceUrls, serviceClient, timestamp })
-  await serviceClient.from('story_shots').update({ motion_board_url: imageUrl, motion_board_path: storagePath }).eq('id', shotId)
-  return { imageUrl, storagePath }
+  // mark in-flight so the UI can show progress and concurrent callers (button
+  // pool / render fallback) don't double-generate the same shot's board.
+  await serviceClient.from('story_shots').update({ motion_board_status: 'generating' }).eq('id', shotId)
+  try {
+    const { imageUrl, storagePath } = await generateMotionBoard({ userId, subjectId: shotId, prompt, referenceUrls, serviceClient, timestamp })
+    await serviceClient.from('story_shots')
+      .update({ motion_board_url: imageUrl, motion_board_path: storagePath, motion_board_status: 'ready' })
+      .eq('id', shotId)
+    return { imageUrl, storagePath }
+  } catch (err) {
+    await serviceClient.from('story_shots').update({ motion_board_status: 'failed' }).eq('id', shotId)
+    throw err
+  }
 }

@@ -76,8 +76,10 @@ describe('storyboardSceneResponseSchema — DB CHECK headroom', () => {
 })
 
 describe('sceneScriptResponseSchema', () => {
-  it('rejects empty scripts and oversized descriptions', () => {
-    expect(sceneScriptResponseSchema.safeParse({ description: 'd', scriptText: '' }).success).toBe(false)
+  it('allows empty scriptText (silent beats) but rejects empty/oversized descriptions', () => {
+    // scriptText may be empty: a 'silent' beat carries no voiceover (the image carries it).
+    expect(sceneScriptResponseSchema.safeParse({ description: 'd', scriptText: '' }).success).toBe(true)
+    expect(sceneScriptResponseSchema.safeParse({ description: '', scriptText: 's' }).success).toBe(false)
     expect(sceneScriptResponseSchema.safeParse({ description: 'x'.repeat(2001), scriptText: 's' }).success).toBe(false)
   })
 })

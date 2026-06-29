@@ -11,10 +11,12 @@ import { Step4References } from './Step4References'
 import { Step5Storyboard } from './Step5Storyboard'
 import { Step6Shots } from './Step6Shots'
 import {
-  GENRE_LABELS, DEFAULT_VISUAL_STYLE,
+  GENRE_LABELS, DEFAULT_VISUAL_STYLE, RICH_IDEA_CHARS,
   type Beat, type BeatSheet, type StoryGenre, type StoryReferenceAsset, type ShotTransition,
   type StorySceneWithMeta, type ShotWithMeta, type VisualStyle, type WizardStep, type NarrationVoice,
+  type Brief, type BriefLength, type BriefEnding, type BriefTone,
 } from '@/types/story-studio'
+import { StepBrief } from './StepBrief'
 import { NarrationPanel } from './NarrationPanel'
 import { useEpisodeStatus } from '@/lib/story-studio/useEpisodeStatus'
 import { fetchEpisodeState } from '@/lib/story-studio/episode-state'
@@ -25,7 +27,7 @@ export type { StorySceneWithMeta, ShotWithMeta } from '@/types/story-studio'
 
 interface StoryWizardProps {
   project: { id: string; name: string; genre: StoryGenre; visual_style: VisualStyle | null; aspect_ratio: string | null; narration_voice: NarrationVoice | null; idea_text: string }
-  episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null }
+  episode: { id: string; current_step: WizardStep; beat_sheet: BeatSheet | null; brief: Brief | null }
   initialScenes: StorySceneWithMeta[]
   initialReferences: StoryReferenceAsset[]
   initialShots: ShotWithMeta[]
@@ -33,6 +35,7 @@ interface StoryWizardProps {
 
 const STEPS: AccordionStep[] = [
   { id: 'idea', title: 'Idea', description: 'Your story input and genre' },
+  { id: 'brief', title: 'Brief', description: 'Shape and confirm the story before beats' },
   { id: 'beats', title: 'Beat sheet', description: 'Story structure with narrative roles' },
   { id: 'script', title: 'Script', description: 'Per-scene descriptions and spoken lines' },
   { id: 'references', title: 'Characters & world', description: 'Reference images that keep characters consistent' },
@@ -41,7 +44,7 @@ const STEPS: AccordionStep[] = [
 ]
 
 const STEP_INDEX: Record<WizardStep, number> = {
-  idea: 0, beats: 1, script: 2, references: 3, storyboard: 4, shots: 5, done: 5,
+  idea: 0, brief: 1, beats: 2, script: 3, references: 4, storyboard: 5, shots: 6, done: 6,
 }
 
 const AUTOSAVE_DEBOUNCE_MS = 800
@@ -56,7 +59,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   const persistedIndex = STEP_INDEX[episode.current_step]
   // Unlock steps from the furthest-progressed DATA too (not just current_step),
   // so progress made on the Canvas doesn't leave wizard steps locked on re-entry.
-  const dataIndex = initialShots.length ? 5 : initialReferences.length ? 3 : initialScenes.length ? 2 : episode.beat_sheet ? 1 : 0
+  const dataIndex = initialShots.length ? STEP_INDEX.shots : initialReferences.length ? STEP_INDEX.references : initialScenes.length ? STEP_INDEX.script : episode.beat_sheet ? STEP_INDEX.beats : episode.brief ? STEP_INDEX.brief : 0
   const [currentStepIndex, setCurrentStepIndex] = useState(persistedIndex)
   const [maxStepReached, setMaxStepReached] = useState(Math.max(persistedIndex, dataIndex))
   const [beatSheet, setBeatSheet] = useState<BeatSheet | null>(episode.beat_sheet)
@@ -83,7 +86,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
       setScenes(state.scenes)
       setReferences(state.references)
       setShots(state.shots)
-      const di = state.shots.length ? 5 : state.references.length ? 3 : state.scenes.length ? 2 : state.beatSheet ? 1 : 0
+      const di = state.shots.length ? STEP_INDEX.shots : state.references.length ? STEP_INDEX.references : state.scenes.length ? STEP_INDEX.script : state.beatSheet ? STEP_INDEX.beats : 0
       setMaxStepReached(m => Math.max(m, di))
     })
     return () => { cancelled = true }
@@ -105,12 +108,19 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
       body: JSON.stringify({ visualStyle: style }),
     })
   }, [project.id, setShots])
+  const [brief, setBrief] = useState<Brief | null>(episode.brief)
+  const [generatingBrief, setGeneratingBrief] = useState(false)
+  const [briefError, setBriefError] = useState<string | null>(null)
   const [generatingBeats, setGeneratingBeats] = useState(false)
   const [generatingScript, setGeneratingScript] = useState(false)
   const [proposingRefs, setProposingRefs] = useState(false)
   const [proposingBoard, setProposingBoard] = useState(false)
+  // scene_number currently being re-storyboarded (#6), null = none
+  const [restoryboardingScene, setRestoryboardingScene] = useState<number | null>(null)
   const [generatingRefIds, setGeneratingRefIds] = useState<Set<string>>(new Set())
   const [busyShotIds, setBusyShotIds] = useState<Set<string>>(new Set())
+  const [generatingAllKeyframes, setGeneratingAllKeyframes] = useState(false)
+  const [generatingAllBoards, setGeneratingAllBoards] = useState(false)
   const [approving, setApproving] = useState(false)
   const [beatsError, setBeatsError] = useState<string | null>(null)
   const [scriptError, setScriptError] = useState<string | null>(null)
@@ -122,7 +132,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   const scenesRef = useRef(scenes)
   scenesRef.current = scenes
 
-  const isAnyGenerating = generatingBeats || generatingScript || proposingRefs || proposingBoard || approving
+  const isAnyGenerating = generatingBrief || generatingBeats || generatingScript || proposingRefs || proposingBoard || approving
 
   // ---------- step persistence ----------
 
@@ -134,11 +144,56 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     })
   }
 
-  // ---------- step 1 → 2 ----------
+  // ---------- idea → brief (guided creation) ----------
 
-  function continueToBeats() {
-    setMaxStepReached(m => Math.max(m, 1))
-    setCurrentStepIndex(1)
+  function continueToBrief() {
+    void persistStep('brief')
+    setMaxStepReached(m => Math.max(m, STEP_INDEX.brief))
+    setCurrentStepIndex(STEP_INDEX.brief)
+  }
+
+  // Generate the editable brief. ending/tone omitted (rich paste) → inferred server-side.
+  // answers = Phase 2 clarify replies, fed into generation.
+  async function generateBrief(options: { length: BriefLength; ending?: BriefEnding; tone?: BriefTone; answers?: Array<{ q: string; a: string }> }) {
+    setGeneratingBrief(true)
+    setBriefError(null)
+    try {
+      const res = await fetch(`/api/story-studio/episodes/${episode.id}/brief`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(options),
+      })
+      const json = await res.json()
+      if (!res.ok) { setBriefError(json.error ?? 'Brief generation failed — please retry'); return }
+      setBrief(json.brief)
+    } catch {
+      setBriefError('Network error — please retry')
+    } finally {
+      setGeneratingBrief(false)
+    }
+  }
+
+  // Confirm the brief (hard gate) → persist confirmed + generate the beat sheet.
+  async function confirmBriefAndBuildBeats(edited: Brief) {
+    setGeneratingBrief(true)
+    setBriefError(null)
+    try {
+      const confirmed = { ...edited, confirmed: true }
+      const res = await fetch(`/api/story-studio/episodes/${episode.id}/brief`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(confirmed),
+      })
+      const json = await res.json()
+      if (!res.ok) { setBriefError(json.error ?? 'Failed to save the brief'); return }
+      setBrief(confirmed)
+    } catch {
+      setBriefError('Network error — please retry')
+      return
+    } finally {
+      setGeneratingBrief(false)
+    }
+    await generateBeats()
   }
 
   // ---------- beats ----------
@@ -154,8 +209,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
         return
       }
       setBeatSheet(json.beatSheet)
-      setMaxStepReached(m => Math.max(m, 1))
-      setCurrentStepIndex(1)
+      setMaxStepReached(m => Math.max(m, STEP_INDEX.beats))
+      setCurrentStepIndex(STEP_INDEX.beats)
     } catch {
       setBeatsError('Network error — please retry')
     } finally {
@@ -178,8 +233,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
         setBeatsError(json.error ?? 'Failed to save beats')
         return
       }
-      setMaxStepReached(m => Math.max(m, 2))
-      setCurrentStepIndex(2)
+      setMaxStepReached(m => Math.max(m, STEP_INDEX.script))
+      setCurrentStepIndex(STEP_INDEX.script)
     } finally {
       setApproving(false)
     }
@@ -331,8 +386,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
         return
       }
       await persistStep('references')
-      setMaxStepReached(m => Math.max(m, 3))
-      setCurrentStepIndex(3)
+      setMaxStepReached(m => Math.max(m, STEP_INDEX.references))
+      setCurrentStepIndex(STEP_INDEX.references)
     } finally {
       setApproving(false)
     }
@@ -417,12 +472,22 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     }
   }
 
+  // Generate every reference that isn't already done — fills in the whole cast +
+  // locations in one click. Sequential to stay under the per-user image cap; skips
+  // ready/in-flight ones so it never re-charges an image you already have.
+  async function generateAllReferences() {
+    for (const ref of references) {
+      if (ref.status === 'ready' || ref.status === 'generating' || generatingRefIds.has(ref.id)) continue
+      await generateReference(ref.id)
+    }
+  }
+
   async function approveReferences() {
     setApproving(true)
     try {
       await persistStep('storyboard')
-      setMaxStepReached(m => Math.max(m, 4))
-      setCurrentStepIndex(4)
+      setMaxStepReached(m => Math.max(m, STEP_INDEX.storyboard))
+      setCurrentStepIndex(STEP_INDEX.storyboard)
     } finally {
       setApproving(false)
     }
@@ -447,6 +512,32 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
       setBoardError('Network error — please retry')
     } finally {
       setProposingBoard(false)
+    }
+  }
+
+  // Re-storyboard ONE scene (#6): clears its shots server-side and regenerates
+  // just that scene (continuity still seeds from neighbours' stored shots).
+  async function restoryboardScene(sceneNumber: number) {
+    setRestoryboardingScene(sceneNumber)
+    setBoardError(null)
+    try {
+      const res = await fetch(`/api/story-studio/episodes/${episode.id}/storyboard`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sceneNumbers: [sceneNumber] }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setBoardError(json.error ?? 'Re-storyboard failed — please retry')
+        return
+      }
+      setShots(json.shots)
+      const failed = (json.results as Array<{ ok: boolean }>).filter(r => !r.ok)
+      if (failed.length > 0) setBoardError(`Scene ${sceneNumber} failed to re-storyboard — please retry.`)
+    } catch {
+      setBoardError('Network error — please retry')
+    } finally {
+      setRestoryboardingScene(null)
     }
   }
 
@@ -477,6 +568,71 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     } finally {
       markShotBusy(shotId, false)
     }
+  }
+
+  // Generate keyframes for every shot that still needs one (no keyframe yet or
+  // a prior failure) and has an image prompt. Runs through the existing per-shot
+  // path with a small concurrency pool — the keyframe route has no server-side
+  // concurrency guard and GPT Image 2 is slow, so we avoid firing all at once.
+  async function generateAllKeyframes() {
+    const targets = shots
+      .filter(s => (s.keyframe_status === 'none' || s.keyframe_status === 'failed') && !!s.image_prompt && !busyShotIds.has(s.id))
+      .map(s => s.id)
+    if (targets.length === 0) return
+    setGeneratingAllKeyframes(true)
+    try {
+      const POOL = 3
+      let next = 0
+      const worker = async () => {
+        while (next < targets.length) {
+          const id = targets[next++]
+          await generateKeyframe(id)
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(POOL, targets.length) }, worker))
+    } finally {
+      setGeneratingAllKeyframes(false)
+    }
+  }
+
+  // Pre-generate motion boards for approved shots that don't have one yet, so the
+  // render submit only CONSUMES a ready board (board gen no longer runs inline at
+  // render — that was the orphan cause). Same bounded pool as keyframes.
+  async function generateAllMotionBoards() {
+    const targets = shots
+      .filter(s => s.keyframe_status === 'approved' && !s.stale && !!s.video_prompt && (s.motion_board_status === 'none' || s.motion_board_status === 'failed'))
+      .map(s => s.id)
+    if (targets.length === 0) return
+    setGeneratingAllBoards(true)
+    setShots(prev => prev.map(s => targets.includes(s.id) ? { ...s, motion_board_status: 'generating', uiError: undefined } : s))
+    try {
+      const POOL = 3
+      let next = 0
+      const worker = async () => {
+        while (next < targets.length) {
+          const id = targets[next++]
+          try {
+            const res = await fetch(`/api/story-studio/shots/${id}/motion-board`, { method: 'POST' })
+            const json = await res.json().catch(() => ({}))
+            setShots(prev => prev.map(s => s.id === id
+              ? (res.ok
+                  ? { ...s, motion_board_url: json.motionBoardUrl ?? s.motion_board_url, motion_board_status: 'ready', uiError: undefined }
+                  : { ...s, motion_board_status: 'failed', uiError: json.error })
+              : s))
+          } catch {
+            setShots(prev => prev.map(s => s.id === id ? { ...s, motion_board_status: 'failed', uiError: 'Network error — retry' } : s))
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(POOL, targets.length) }, worker))
+    } finally {
+      setGeneratingAllBoards(false)
+    }
+  }
+
+  // sync a single shot's board into wizard state (per-shot MotionBoard Generate/Regen/Delete)
+  function updateShotBoard(shotId: string, url: string | null) {
+    setShots(prev => prev.map(s => s.id === shotId ? { ...s, motion_board_url: url, motion_board_status: url ? 'ready' : 'none' } : s))
   }
 
   async function approveKeyframe(shotId: string) {
@@ -588,8 +744,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     setApproving(true)
     try {
       await persistStep('shots')
-      setMaxStepReached(m => Math.max(m, 5))
-      setCurrentStepIndex(5)
+      setMaxStepReached(m => Math.max(m, STEP_INDEX.shots))
+      setCurrentStepIndex(STEP_INDEX.shots)
     } finally {
       setApproving(false)
     }
@@ -628,11 +784,24 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
               The idea is locked at creation in this version — start a new project to change it.
             </p>
             <div className="flex justify-end">
-              <Button onClick={continueToBeats} disabled={isAnyGenerating}>
-                Continue — generate the beat sheet
+              <Button onClick={continueToBrief} disabled={isAnyGenerating}>
+                Continue — shape the brief
               </Button>
             </div>
           </div>
+        )
+      case 'brief':
+        return (
+          <StepBrief
+            brief={brief}
+            generating={generatingBrief}
+            error={briefError}
+            richInput={project.idea_text.length >= RICH_IDEA_CHARS}
+            episodeId={episode.id}
+            onGenerate={generateBrief}
+            onChange={setBrief}
+            onConfirm={confirmBriefAndBuildBeats}
+          />
         )
       case 'beats':
         return (
@@ -676,6 +845,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             onChangeVisualStyle={changeVisualStyle}
             styleChanged={styleDirty}
             onRegenerateAll={regenerateAllReferences}
+            onGenerateAll={generateAllReferences}
           />
         )
       case 'shots':
@@ -688,6 +858,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
                 scenes={scenes}
                 setScenes={setScenes}
                 initialVoice={project.narration_voice}
+                sceneIdsWithShots={new Set(shots.map(s => s.scene_id))}
               />
             </div>
             <Step6Shots
@@ -698,6 +869,9 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
               error={renderError}
               onRenderAll={renderAll}
               onRenderShot={queueShot}
+              onGenerateAllBoards={generateAllMotionBoards}
+              generatingAllBoards={generatingAllBoards}
+              onMotionBoardChange={updateShotBoard}
               onVariantChosen={shot => setShots(prev => prev.map(s => (s.id === shot.id ? { ...s, ...shot } : s)))}
             />
           </>
@@ -712,7 +886,11 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             error={boardError}
             busyShotIds={busyShotIds}
             onPropose={proposeStoryboard}
+            onRestoryboardScene={restoryboardScene}
+            restoryboardingScene={restoryboardingScene}
             onGenerateKeyframe={generateKeyframe}
+            onGenerateAll={generateAllKeyframes}
+            generatingAll={generatingAllKeyframes}
             onApproveKeyframe={approveKeyframe}
             onGenerateEndKeyframe={generateEndKeyframe}
             onApproveEndKeyframe={approveEndKeyframe}

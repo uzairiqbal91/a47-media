@@ -15,9 +15,9 @@ const REF_A = 'https://x.supabase.co/storage/v1/object/public/ai_videos/u1/uploa
 const REF_B = 'https://x.supabase.co/storage/v1/object/public/ai_videos/u1/uploads/story/e1/b.png'
 
 describe('routeShot — character shots (references present)', () => {
-  it('routes to happyhorse-1.0-r2v on dashscope', () => {
+  it('routes to happyhorse-1.1-r2v on dashscope', () => {
     const route = routeShot({ durationSec: 8, keyframeUrl: KEYFRAME, referenceUrls: [REF_A] })
-    expect(route.model).toBe('happyhorse-1.0-r2v')
+    expect(route.model).toBe('happyhorse-1.1-r2v')
     expect(route.provider).toBe('dashscope')
   })
 

@@ -24,7 +24,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 
   const { data: shots } = await supabase
     .from('story_shots')
-    .select('id, scene_id, shot_number, duration_sec, keyframe_status, video_generation_id, video_status, video_url, stale, error_message, copyright_refined, updated_at')
+    .select('id, scene_id, shot_number, duration_sec, keyframe_status, video_generation_id, video_status, video_url, stale, error_message, copyright_refined, motion_board_url, motion_board_status, updated_at')
     .eq('episode_id', id)
     .eq('publisher_id', user.id)
     .order('shot_number')

@@ -228,12 +228,15 @@ export async function submitWanJob(
       `DashScope submit failed: ${res.status} ${errorCode || ''} ${body.slice(0, 200)}`
     )
 
-    // Content moderation at submit time (400) — not retryable
-    if (errorCode === 'DataInspectionFailed') {
+    // Genuine rejections — never retry: content moderation + copyright/IP.
+    if (errorCode === 'DataInspectionFailed' || errorCode === 'IPInfringementSuspect') {
       throw lastError
     }
-
-    if (!isRetryableStatus(res.status)) {
+    // InvalidParameter from these models is most often DashScope's flaky CROSS-REGION
+    // fetch of the reference images (a transient — the same shot/options succeed on a
+    // retry), not a genuinely bad option. So let it retry with the backoff above
+    // instead of failing the render outright. Other non-retryable statuses still throw.
+    if (errorCode !== 'InvalidParameter' && !isRetryableStatus(res.status)) {
       throw lastError
     }
   }

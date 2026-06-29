@@ -7,14 +7,26 @@ export const maxDuration = 300
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/** Generate voiceover narration for every scene in the episode (Qwen3-TTS). */
-export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+/**
+ * Generate voiceover narration (Qwen3-TTS). By default voices every scripted
+ * scene; pass { sceneIds } to voice only a subset (e.g. just the scenes that
+ * aren't voiced yet, or a single scene the user re-scripted) so we don't re-TTS
+ * — and possibly re-shorten — takes that are already good.
+ */
+export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
 
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const body = await req.json().catch(() => null)
+  const rawIds = Array.isArray(body?.sceneIds) ? body.sceneIds : null
+  const sceneIds = rawIds?.every((s: unknown) => typeof s === 'string' && UUID_RE.test(s))
+    ? (rawIds as string[])
+    : null
+  if (rawIds && !sceneIds) return NextResponse.json({ error: 'Invalid sceneIds' }, { status: 400 })
 
   // ownership: episode → project must belong to the caller (RLS-scoped read)
   const { data: ep } = await supabase
@@ -35,7 +47,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   const lock = await withAdvisoryLock(
     serviceClient,
     hashLockKey(`story-narration:${id}`),
-    () => generateEpisodeNarration(serviceClient, user.id, id),
+    () => generateEpisodeNarration(serviceClient, user.id, id, sceneIds ?? undefined),
   )
   if (!lock.acquired) {
     return NextResponse.json({ error: 'Voiceover is already generating for this episode — please wait' }, { status: 409 })

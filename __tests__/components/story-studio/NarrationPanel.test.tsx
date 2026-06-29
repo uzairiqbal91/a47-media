@@ -1,12 +1,14 @@
 /**
- * <NarrationPanel> — review the spoken script before generating (gap D).
+ * <NarrationPanel> — per-scene narration review (the richer "Scene narration" section).
  *
- * Pins that the per-scene narration script is reviewable (collapsed by default,
- * expands to show each scene's text + voiced/failed status) so the user sees
- * what will be voiced before spending the TTS call.
+ * Pins that each scripted scene's spoken text is shown inline with its voiced /
+ * not-voiced status, so the user sees what will be voiced before spending the TTS
+ * call. Whitespace-only scripts are excluded. (This supersedes the older single
+ * "Review narration script" collapse — the per-scene section shows the same text
+ * plus per-scene Voice / Rewrite controls.)
  */
 import { describe, it, expect } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { NarrationPanel } from '@/components/story-studio/NarrationPanel'
 import type { StorySceneWithMeta } from '@/types/story-studio'
 
@@ -22,29 +24,35 @@ const scenes: StorySceneWithMeta[] = [
 
 function renderPanel() {
   return render(
-    <NarrationPanel episodeId="e1" projectId="p1" scenes={scenes} setScenes={() => {}} initialVoice={null} />,
+    <NarrationPanel
+      episodeId="e1"
+      projectId="p1"
+      scenes={scenes}
+      setScenes={() => {}}
+      initialVoice={null}
+      sceneIdsWithShots={new Set(['s1', 's2'])}
+    />,
   )
 }
 
-describe('<NarrationPanel> — script preview', () => {
-  it('offers a "Review narration script" toggle counting only scenes with a script', () => {
+describe('<NarrationPanel> — per-scene narration', () => {
+  it('shows the per-scene narration section listing only scenes with a real script', () => {
     renderPanel()
-    // s1 + s2 have scripts; s3 is whitespace-only → 2 scenes
-    expect(screen.getByRole('button', { name: /Review narration script \(2 scenes\)/i })).toBeInTheDocument()
-  })
-
-  it('is collapsed by default (script text hidden)', () => {
-    renderPanel()
-    expect(screen.queryByText('Our hero arrives at dawn.')).not.toBeInTheDocument()
-  })
-
-  it('reveals each scene script + its status when expanded', () => {
-    renderPanel()
-    fireEvent.click(screen.getByRole('button', { name: /Review narration script/i }))
+    expect(screen.getByText('Scene narration')).toBeInTheDocument()
+    // s1 + s2 have scripts; s3 is whitespace-only → its text never appears
     expect(screen.getByText('Our hero arrives at dawn.')).toBeInTheDocument()
     expect(screen.getByText('The storm finally breaks.')).toBeInTheDocument()
-    // s2 is narration_status 'ready' → "voiced" pill; s1 'none' → "not voiced"
+  })
+
+  it('surfaces each scene\'s voiced / not-voiced status', () => {
+    renderPanel()
+    // s2 is narration_status 'ready' → "voiced"; s1 'none' → "not voiced"
     expect(screen.getByText('voiced')).toBeInTheDocument()
     expect(screen.getByText('not voiced')).toBeInTheDocument()
+  })
+
+  it('offers a per-scene Rewrite-script control', () => {
+    renderPanel()
+    expect(screen.getAllByRole('button', { name: /Rewrite script/i }).length).toBeGreaterThan(0)
   })
 })

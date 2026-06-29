@@ -14,7 +14,7 @@ export default async function StoryProjectPage({ params }: { params: Promise<{ p
 
   const { data: project } = await supabase
     .from('story_projects')
-    .select('id, name, genre, sub_genre, visual_style, aspect_ratio, narration_voice, idea_text, story_episodes(id, episode_number, current_step, beat_sheet, positions)')
+    .select('id, name, genre, sub_genre, visual_style, aspect_ratio, narration_voice, idea_text, story_episodes(id, episode_number, current_step, beat_sheet, brief, positions)')
     .eq('id', projectId)
     .eq('publisher_id', user.id)
     .single()
@@ -36,7 +36,7 @@ export default async function StoryProjectPage({ params }: { params: Promise<{ p
       .order('created_at'),
     supabase
       .from('story_shots')
-      .select('id, scene_id, episode_id, shot_number, vin_role, duration_sec, image_prompt, video_prompt, keyframe_url, keyframe_status, video_generation_id, video_status, video_url, stale, error_message, copyright_refined, continuity_anchor, motion_board_url, transition, end_image_prompt, end_keyframe_url, end_keyframe_status, updated_at')
+      .select('id, scene_id, episode_id, shot_number, vin_role, duration_sec, image_prompt, video_prompt, keyframe_url, keyframe_status, video_generation_id, video_status, video_url, stale, error_message, copyright_refined, continuity_anchor, motion_board_url, motion_board_status, transition, end_image_prompt, end_keyframe_url, end_keyframe_status, updated_at')
       .eq('episode_id', episode.id)
       .order('shot_number'),
   ])

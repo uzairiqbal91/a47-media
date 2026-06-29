@@ -87,7 +87,7 @@ describe('drainStoryShots — RECONCILE finished renders', () => {
       resolveSelect: (table, filters) => {
         // pass 1 RECONCILE: rendering + non-null gen
         if (table === 'story_shots' && has(filters, 'not', 'video_generation_id')) {
-          return [{ id: 'sh1', video_generation_id: 'g1' }]
+          return [{ id: 'sh1', video_status: 'rendering', video_generation_id: 'g1' }]
         }
         if (table === 'ai_video_generations') {
           return [{ id: 'g1', status: 'completed', video_url: 'https://cdn/v.mp4', storage_path: 'u1/v.mp4' }]
@@ -103,5 +103,27 @@ describe('drainStoryShots — RECONCILE finished renders', () => {
     expect(done).toBeTruthy()
     expect(done!.payload.video_url).toBe('https://cdn/v.mp4')
     expect(has(done!.filters, 'eq', 'video_status', 'rendering')).toBe(true) // CAS guard
+  })
+
+  it('heals a shot stuck FAILED whose linked gen actually completed (409-race)', async () => {
+    const { client, updates } = makeClient({
+      resolveSelect: (table, filters) => {
+        if (table === 'story_shots' && has(filters, 'not', 'video_generation_id')) {
+          return [{ id: 'sh1', video_status: 'failed', video_generation_id: 'g1' }]
+        }
+        if (table === 'ai_video_generations') {
+          return [{ id: 'g1', status: 'completed', video_url: 'https://cdn/v.mp4', storage_path: 'u1/v.mp4' }]
+        }
+        return []
+      },
+    })
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const result = await drainStoryShots(client as any)
+    expect(result.reconciled).toBe(1)
+    const done = updates.find(u => u.table === 'story_shots' && u.payload.video_status === 'completed')
+    expect(done).toBeTruthy()
+    expect(done!.payload.video_url).toBe('https://cdn/v.mp4')
+    expect(has(done!.filters, 'eq', 'video_status', 'failed')).toBe(true) // CAS on the read (failed) status
   })
 })

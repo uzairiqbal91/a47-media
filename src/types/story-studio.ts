@@ -98,11 +98,98 @@ export const ASPECT_RATIO_LABELS: Record<StoryAspectRatio, string> = {
   '1:1': 'Square (1:1)',
 }
 
-export const WIZARD_STEPS = ['idea', 'beats', 'script', 'references', 'storyboard', 'shots', 'done'] as const
+export const WIZARD_STEPS = ['idea', 'brief', 'beats', 'script', 'references', 'storyboard', 'shots', 'done'] as const
 export type WizardStep = (typeof WIZARD_STEPS)[number]
+
+// ── Guided creation: the BRIEF (per-episode treatment confirmed before beats) ──
+// Layer-1 direction options the user picks, then an LLM fills logline/lead/setting.
+export const BRIEF_LENGTHS = ['quick', 'standard', 'extended'] as const
+export type BriefLength = (typeof BRIEF_LENGTHS)[number]
+export const BRIEF_ENDINGS = ['resolved', 'cliffhanger', 'twist', 'bittersweet', 'open'] as const
+export type BriefEnding = (typeof BRIEF_ENDINGS)[number]
+export const BRIEF_TONES = ['serious', 'heartfelt', 'tense', 'comedic', 'inspirational'] as const
+export type BriefTone = (typeof BRIEF_TONES)[number]
+
+// length → a SOFT seconds target + a target beat-count band fed to the beat prompt
+// (still clamped by the hard MAX_EPISODE_SECONDS ceiling + the 3-8 beat range).
+export const BRIEF_LENGTH_SPEC: Record<BriefLength, { label: string; targetSeconds: number; beats: [number, number] }> = {
+  quick: { label: 'Quick · ≤30s', targetSeconds: 30, beats: [3, 4] },
+  standard: { label: 'Standard · 30–60s', targetSeconds: 50, beats: [3, 5] },
+  extended: { label: 'Extended · 60–120s', targetSeconds: 100, beats: [5, 8] },
+}
+export const BRIEF_ENDING_LABELS: Record<BriefEnding, string> = {
+  resolved: 'Resolved', cliffhanger: 'Cliffhanger', twist: 'Twist', bittersweet: 'Bittersweet', open: 'Open',
+}
+export const BRIEF_TONE_LABELS: Record<BriefTone, string> = {
+  serious: 'Serious', heartfelt: 'Heartfelt', tense: 'Tense / dark', comedic: 'Light / comedic', inspirational: 'Inspirational',
+}
+
+export const briefSchema = z.object({
+  length: z.enum(BRIEF_LENGTHS),
+  ending: z.enum(BRIEF_ENDINGS),
+  tone: z.enum(BRIEF_TONES),
+  logline: z.string().min(1).max(400),
+  lead: z.object({
+    name: z.string().max(80).optional(),
+    role: z.string().min(1).max(160),
+    wants: z.string().min(1).max(300),
+    flaw: z.string().min(1).max(300),
+  }),
+  setting: z.string().min(1).max(500),
+  // Layer-2 clarifying Q&A (Phase 2) — optional, carried into the brief input.
+  answers: z.array(z.object({ q: z.string().max(300), a: z.string().max(600) })).max(5).optional(),
+  confirmed: z.boolean(),
+})
+export type Brief = z.infer<typeof briefSchema>
+
+/** LLM response for brief generation — the model fills the creative fields; the
+ *  Layer-1 options (length/ending/tone) + confirmed are merged in server-side. */
+export const briefGenerationSchema = z.object({
+  logline: z.string().min(1).max(400),
+  lead: z.object({
+    name: z.string().max(80).optional(),
+    role: z.string().min(1).max(160),
+    wants: z.string().min(1).max(300),
+    flaw: z.string().min(1).max(300),
+  }),
+  setting: z.string().min(1).max(500),
+})
+
+// A pasted story/script (vs a thin one-liner) gets the FAST PATH: the brief
+// auto-generates on entry and infers tone+ending from the source (not imposed
+// pills), so the user one-tap confirms. Tunable boundary between "thin" and "rich".
+export const RICH_IDEA_CHARS = 600
+
+// Infer mode (rich input): the model ALSO returns the ending + tone it read from
+// the source story, so they reflect the story instead of a default.
+export const briefInferSchema = briefGenerationSchema.extend({
+  ending: z.enum(BRIEF_ENDINGS),
+  tone: z.enum(BRIEF_TONES),
+})
+
+// Phase 2 — the conflict-aware "clarify" layer. The model emits up to 3 short
+// questions (each with quick-reply chips) when the idea is thin or clashes with
+// the picked sub-type; an empty array means "clear + aligned, no questions".
+export const clarifyResponseSchema = z.object({
+  questions: z.array(z.object({
+    question: z.string().min(1).max(300),
+    options: z.array(z.string().min(1).max(120)).min(2).max(4),
+  })).max(3),
+})
+export type ClarifyQuestion = z.infer<typeof clarifyResponseSchema>['questions'][number]
 
 export const VIN_ROLES = ['open_loop', 'credibility', 'escalation', 'payoff'] as const
 export type VinRole = (typeof VIN_ROLES)[number]
+
+// Emotion layer (per beat) — valence × arousal(intensity), plus the narration
+// density (the silence lever). These drive per-scene delivery/density/tempo
+// downstream. All OPTIONAL on the beat so existing beat_sheet rows still parse.
+export const STORY_VALENCES = ['positive', 'negative', 'neutral'] as const
+export type StoryValence = (typeof STORY_VALENCES)[number]
+// dense = fills the time (setup) · sparse = leaves gaps · minimal = one line then
+// space · silent = NO voiceover (the image carries it; script_text emitted empty)
+export const NARRATION_DENSITIES = ['dense', 'sparse', 'minimal', 'silent'] as const
+export type NarrationDensity = (typeof NARRATION_DENSITIES)[number]
 
 // Per-shot duration: 4–15s. Floor 4 = Seedance 2.0's minimum (safe for both
 // providers regardless of routing). Ceiling 15 = empirically verified
@@ -198,6 +285,8 @@ export interface StoryEpisode {
   episode_number: number
   current_step: WizardStep
   beat_sheet: BeatSheet | null
+  // guided-creation brief (null = old episode / not yet generated → idea-only beats)
+  brief: Brief | null
   created_at: string
   updated_at: string
 }
@@ -215,6 +304,7 @@ export interface StoryScene {
 
 export type KeyframeStatus = 'none' | 'generating' | 'ready' | 'approved' | 'failed'
 export type ShotVideoStatus = 'none' | 'queued' | 'rendering' | 'completed' | 'failed'
+export type MotionBoardStatus = 'none' | 'generating' | 'ready' | 'failed'
 
 export interface StoryShot {
   id: string
@@ -241,6 +331,9 @@ export interface StoryShot {
   // optional per-shot motion board (sketch pose-sheet); when set it's prepended
   // to this shot's R2V references at render. null = none.
   motion_board_url: string | null
+  // pre-generation lifecycle for the motion board so it can be generated BEFORE
+  // render (decoupled from the render submit). 'none' = not generated yet.
+  motion_board_status: MotionBoardStatus
   // how this shot follows the previous one (narrative order)
   transition: ShotTransition
   // ending keyframe (match_cut only): static closing-frame prompt + generated
@@ -276,6 +369,11 @@ export const beatSchema = z.object({
   vinRole: z.enum(VIN_ROLES),
   emotionalIntensity: z.number().int().min(1).max(10),
   durationSec: z.number().int().min(SHOT_DURATION_MIN).max(60),
+  // Emotion layer (optional — old rows + non-emotion-aware output omit them;
+  // consumers default to today's behavior). emotionalIntensity above = arousal.
+  valence: z.enum(STORY_VALENCES).optional(),
+  mood: z.string().max(80).optional(),
+  narrationDensity: z.enum(NARRATION_DENSITIES).optional(),
 })
 export type Beat = z.infer<typeof beatSchema>
 
@@ -300,10 +398,11 @@ export const beatsResponseSchema = z.object({
   beats: z.array(beatSchema).min(3).max(8),
 })
 
-/** LLM response shape for a single scene's script */
+/** LLM response shape for a single scene's script. scriptText may be empty: a
+ *  beat with narrationDensity 'silent' carries no voiceover (the image carries it). */
 export const sceneScriptResponseSchema = z.object({
   description: z.string().min(1).max(2000),
-  scriptText: z.string().min(1).max(10000),
+  scriptText: z.string().max(10000),
 })
 
 /** LLM response shape for reference-asset proposals (Step 4) */

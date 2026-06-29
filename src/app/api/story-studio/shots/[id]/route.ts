@@ -41,7 +41,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: shot } = await supabase
     .from('story_shots')
-    .select('id, keyframe_status, end_keyframe_status, video_status')
+    .select('id, scene_id, duration_sec, keyframe_status, end_keyframe_status, video_status')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -92,21 +92,46 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (durationSec !== undefined) update.duration_sec = durationSec
   if (continuityAnchor !== undefined) update.continuity_anchor = continuityAnchor
   if (transition !== undefined) update.transition = transition
-  // editing the motion prompt invalidates the motion board (it's a visual echo
-  // of the prompt). Clear it so a stale board never conflicts with the new
-  // motion at render — regenerate from the updated prompt to re-enable it.
-  if (videoPrompt !== undefined) { update.motion_board_url = null; update.motion_board_path = null }
+  // The motion board is conditioned on this shot's motion prompt AND its keyframe
+  // (the image prompt drives the keyframe). Editing either invalidates the board —
+  // reset it fully so it offers a fresh Generate and the render never rides a
+  // stale pose guide. motion_board_status is client-writable, but the url/path
+  // are server-managed (protect trigger) → nulled via the service client below.
+  const boardReset = videoPrompt !== undefined || imagePrompt !== undefined
+  if (boardReset) update.motion_board_status = 'none'
 
   const { data: updated, error } = await supabase
     .from('story_shots')
     .update(update)
     .eq('id', id)
     .eq('publisher_id', user.id)
-    .select('id, image_prompt, video_prompt, duration_sec, keyframe_status, continuity_anchor, motion_board_url, transition, updated_at')
+    .select('id, image_prompt, video_prompt, duration_sec, keyframe_status, continuity_anchor, motion_board_url, motion_board_status, transition, updated_at')
     .single()
   if (error || !updated) {
     console.error('[story-studio] shot patch failed:', error)
     return NextResponse.json({ error: 'Failed to save shot' }, { status: 500 })
+  }
+
+  // null the (server-managed) board url/path when a prompt edit invalidated it
+  if (boardReset) {
+    const serviceClient = await createServiceClient()
+    await serviceClient.from('story_shots')
+      .update({ motion_board_url: null, motion_board_path: null })
+      .eq('id', id)
+  }
+  const boardPatch = boardReset ? { motion_board_url: null } : {}
+
+  // changing a shot's duration changes its scene's video length, so any voiced
+  // narration (sized to the OLD length) no longer fits. Reset the scene's
+  // narration so the UI prompts a re-voice — never ship audio sized to a stale
+  // budget. narration_status is server-managed (protect trigger) → service client.
+  if (durationSec !== undefined && durationSec !== shot.duration_sec) {
+    const serviceClient = await createServiceClient()
+    await serviceClient.from('story_scenes')
+      .update({ narration_status: 'none' })
+      .eq('id', shot.scene_id)
+      .eq('publisher_id', user.id)
+      .neq('narration_status', 'none')
   }
 
   // editing the image prompt invalidates the current keyframe (S7: triggers
@@ -114,10 +139,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (imagePrompt !== undefined && ['ready', 'approved'].includes(shot.keyframe_status)) {
     const serviceClient = await createServiceClient()
     await serviceClient.from('story_shots').update({ keyframe_status: 'none' }).eq('id', id)
-    return NextResponse.json({ shot: { ...updated, keyframe_status: 'none' } })
+    return NextResponse.json({ shot: { ...updated, ...boardPatch, keyframe_status: 'none' } })
   }
 
-  return NextResponse.json({ shot: updated })
+  return NextResponse.json({ shot: { ...updated, ...boardPatch } })
 }
 
 export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -130,7 +155,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
 
   const { data: shot } = await supabase
     .from('story_shots')
-    .select('id, video_status, keyframe_storage_path, end_keyframe_storage_path, motion_board_path, video_storage_path')
+    .select('id, scene_id, video_status, keyframe_storage_path, end_keyframe_storage_path, motion_board_path, video_storage_path')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -142,11 +167,22 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
   const { error } = await supabase.from('story_shots').delete().eq('id', id).eq('publisher_id', user.id)
   if (error) return NextResponse.json({ error: 'Failed to delete shot' }, { status: 500 })
 
+  const serviceClient = await createServiceClient()
+
   // Archive (not delete) this shot's media so it's recoverable. Best-effort —
   // archiveStoryStorage never throws internally, but createServiceClient() can
   // (missing env), so log rather than swallow the outer catch silently.
-  const serviceClient = await createServiceClient()
   await archiveStoryStorage(serviceClient, collectShotStorageItems(shot)).catch(err =>
     console.error('[story-studio] archive shot storage failed', err))
+
+  // deleting a shot shortens the scene's video length → voiced narration no
+  // longer fits; reset it so the UI prompts a re-voice (same fit-rot as a
+  // duration edit). narration_status is server-managed → service client.
+  await serviceClient.from('story_scenes')
+    .update({ narration_status: 'none' })
+    .eq('id', shot.scene_id)
+    .eq('publisher_id', user.id)
+    .neq('narration_status', 'none')
+
   return NextResponse.json({ ok: true })
 }

@@ -1,17 +1,20 @@
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 
 // Model routing for story shots.
-// - Auto: shots with reference assets → happyhorse-1.0-r2v (DashScope); shots
+// - Auto: shots with reference assets → happyhorse-1.1-r2v (DashScope); shots
 //   without → seedance-2-0 (BytePlus) I2V (keyframe as first_frame).
 // - Override: the user can re-render a shot (or a whole batch) on a different
-//   R2V model. All three consume the keyframe + reference assets; the submit
+//   R2V model. All consume the keyframe + reference assets; the submit
 //   layer dispatches by provider (DashScope buildWanInput reads options.media;
 //   BytePlus submitSeedance2Job reads options.references).
+// - happyhorse-1.0-r2v is kept in the union (no longer the default) so existing
+//   story_shots rendered on 1.0 still resolve, label, and re-render.
 
-export const STORY_RENDER_MODELS = ['happyhorse-1.0-r2v', 'wan2.7-r2v', 'seedance-2-0'] as const
+export const STORY_RENDER_MODELS = ['happyhorse-1.1-r2v', 'happyhorse-1.0-r2v', 'wan2.7-r2v', 'seedance-2-0'] as const
 export type StoryRenderModel = (typeof STORY_RENDER_MODELS)[number]
 export const STORY_RENDER_MODEL_LABELS: Record<StoryRenderModel, string> = {
-  'happyhorse-1.0-r2v': 'HappyHorse R2V',
+  'happyhorse-1.1-r2v': 'HappyHorse 1.1 R2V',
+  'happyhorse-1.0-r2v': 'HappyHorse 1.0 R2V',
   'wan2.7-r2v': 'Wan 2.7 R2V',
   'seedance-2-0': 'Seedance 2.0 R2V',
 }
@@ -19,11 +22,23 @@ export function isStoryRenderModel(v: unknown): v is StoryRenderModel {
   return typeof v === 'string' && (STORY_RENDER_MODELS as readonly string[]).includes(v)
 }
 
+// Which models can render a first+last-frame SEAM (continuous / match_cut chaining).
+// Seedance uses first/last roles; Wan r2v maps to wan2.7-i2v with [first_frame,
+// last_frame] media (see routeShot). HappyHorse CANNOT — DashScope i2v media is
+// first_frame-only — so a HappyHorse-rendered seam silently drops the chain.
+// Used by Step 6 to warn before a declared seam renders as a hard cut.
+export function isSeamCapableModel(model: StoryRenderModel): boolean {
+  return model === 'seedance-2-0' || model === 'wan2.7-r2v'
+}
+// The seam-capable models, for "switch to …" suggestions.
+export const SEAM_CAPABLE_MODEL_LABELS = ['Seedance 2.0 R2V', 'Wan 2.7 R2V'] as const
+
 // Official / best-available prompt guide per render model — surfaced as a help
 // link next to the model selector so users can craft better motion prompts.
 export const STORY_RENDER_MODEL_GUIDE_URLS: Record<StoryRenderModel, string> = {
   'seedance-2-0': 'https://docs.byteplus.com/en/docs/ModelArk/2222480',
   'wan2.7-r2v': 'https://www.alibabacloud.com/help/en/model-studio/text-to-video-prompt',
+  'happyhorse-1.1-r2v': 'https://www.imagine.art/blogs/happy-horse-1-0-prompt-guide',
   'happyhorse-1.0-r2v': 'https://www.imagine.art/blogs/happy-horse-1-0-prompt-guide',
 }
 
@@ -72,7 +87,7 @@ export interface ShotRoute {
 
 /** Default model when the user hasn't overridden: r2v if refs exist, else i2v. */
 export function autoModel(referenceUrls: string[]): StoryRenderModel {
-  return referenceUrls.length > 0 ? 'happyhorse-1.0-r2v' : 'seedance-2-0'
+  return referenceUrls.length > 0 ? 'happyhorse-1.1-r2v' : 'seedance-2-0'
 }
 
 export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderModel | null): ShotRoute {
@@ -132,7 +147,7 @@ export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderMode
     }
   }
 
-  // DashScope r2v (happyhorse-1.0-r2v | wan2.7-r2v) — both consume options.media
+  // DashScope r2v (happyhorse-1.1-r2v | happyhorse-1.0-r2v | wan2.7-r2v) — all consume options.media
   // via buildWanInput. The approved keyframe rides as the FIRST reference_image.
   // ratio '9:16' is REQUIRED: DashScope R2V defaults to 16:9 landscape without
   // it (the keyframe/refs don't drive orientation), which broke vertical output.

@@ -126,14 +126,22 @@ export async function POST(request: NextRequest) {
   const isWanModel = modelStr.startsWith('wan')
   const isSeedance2 = modelStr.startsWith('seedance-2-0')
   const videoDuration = typeof duration === 'number' && duration >= 2 && duration <= 15 ? duration : 5
+  // The model's real prompt-char budget (matches ai-video-models maxPromptChars).
+  // Used for BOTH input acceptance and output condensing, so enhance never refuses
+  // a prompt the model itself would accept (the old hardcoded 2000 cap rejected
+  // valid 2000-5000 char prompts on Seedance 2.0 / Wan / HappyHorse, and dead-ended
+  // re-enhancing because enhance could OUTPUT up to 5000 but only ACCEPT 2000).
+  const charLimit = isWanModel ? 5000 : isSeedance2 ? 5000 : 1500
 
   if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
     return NextResponse.json({ error: 'Prompt is required' }, { status: 400 })
   }
 
-  if (prompt.trim().length > 2000) {
+  // Accept up to the model's limit (+100 textarea buffer); condense if somehow over.
+  if (prompt.trim().length > charLimit + 100) {
     return NextResponse.json({ error: 'Prompt too long' }, { status: 400 })
   }
+  const inputPrompt = await condensePromptIfNeeded(prompt.trim(), charLimit)
 
   // SSRF validation: image URLs must point to user's own Supabase uploads
   const ffu = typeof firstFrameUrl === 'string' ? firstFrameUrl : undefined
@@ -151,7 +159,7 @@ export async function POST(request: NextRequest) {
     // Wan models: off-the-shelf — just pass the raw prompt, no pre-passes
     let userPrompt: string
     if (isWanModel) {
-      userPrompt = `User's video idea:\n${prompt.trim()}`
+      userPrompt = `User's video idea:\n${inputPrompt}`
     } else {
       const audioContext = generateAudio
         ? 'The video will have audio enabled, so include sound design elements (dialogue, SFX, BGM) where appropriate.'
@@ -226,7 +234,7 @@ export async function POST(request: NextRequest) {
         mediaContext += `\nThe user has uploaded reference audio: ${audioRefLabels.join(', ')}. Use ${audioRefLabels.map(a => a.split(']')[0] + ']').join(', ')} in the prompt as background music or sound reference.`
       }
 
-      userPrompt = `${audioContext}\n${durationContext}${imageContext ? '\n' + imageContext : ''}${mediaContext}${webSearchContext}\n\nUser's video idea:\n${prompt.trim()}`
+      userPrompt = `${audioContext}\n${durationContext}${imageContext ? '\n' + imageContext : ''}${mediaContext}${webSearchContext}\n\nUser's video idea:\n${inputPrompt}`
     }
     let enhanced = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.7,
@@ -234,8 +242,7 @@ export async function POST(request: NextRequest) {
       timeout: 25_000,
     })
 
-    // Condense if AI exceeds model limit (Wan: 5000, Seedance 2.0: 1000, Seedance 1.5: 1500)
-    const charLimit = isWanModel ? 5000 : isSeedance2 ? 5000 : 1500
+    // Condense if the AI overshot the model's char limit (charLimit hoisted above).
     enhanced = await condensePromptIfNeeded(enhanced.trim(), charLimit)
 
     return NextResponse.json({ enhancedPrompt: enhanced })

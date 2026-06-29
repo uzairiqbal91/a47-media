@@ -19,11 +19,11 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   // episode → project (ownership + name/aspect for the prompt)
   const { data: ep } = await supabase
     .from('story_episodes')
-    .select('id, story_projects!inner(publisher_id, name, aspect_ratio)')
+    .select('id, story_projects!inner(publisher_id, name, aspect_ratio, generate_audio)')
     .eq('id', id)
     .single()
   const proj = ep && (Array.isArray(ep.story_projects) ? ep.story_projects[0] : ep.story_projects) as
-    { publisher_id?: string; name?: string; aspect_ratio?: string | null } | undefined
+    { publisher_id?: string; name?: string; aspect_ratio?: string | null; generate_audio?: boolean } | undefined
   if (!proj || proj.publisher_id !== user.id) {
     return NextResponse.json({ error: 'Episode not found' }, { status: 404 })
   }
@@ -39,7 +39,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       .not('video_url', 'is', null),
     supabase
       .from('story_scenes')
-      .select('scene_number, narration_audio_url')
+      .select('scene_number, narration_audio_url, narration_status')
       .eq('episode_id', id)
       .order('scene_number'),
   ])
@@ -83,9 +83,13 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: 'No completed shots yet — render shots before exporting the assembly prompt' }, { status: 400 })
   }
 
+  // Only ship narration that is currently 'ready'. A scene whose status was
+  // reset (e.g. a shot-duration/storyboard change invalidated the fit) may still
+  // carry a stale narration_audio_url — that WAV no longer matches the video, so
+  // treat the scene as un-voiced (silent) until it's re-voiced.
   const handoverScenes: HandoverScene[] = (scenes ?? []).map(s => ({
     sceneNumber: s.scene_number,
-    narrationUrl: s.narration_audio_url ?? null,
+    narrationUrl: s.narration_status === 'ready' ? (s.narration_audio_url ?? null) : null,
   }))
 
   const prompt = buildHandoverPrompt({
@@ -93,6 +97,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     aspectRatio: proj.aspect_ratio ?? null,
     shots: orderedShots,
     scenes: handoverScenes,
+    keepAmbient: proj.generate_audio ?? true,
   })
 
   // returned as plain text for the client to preview + copy to clipboard

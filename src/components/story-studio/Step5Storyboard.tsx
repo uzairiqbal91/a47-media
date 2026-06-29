@@ -5,7 +5,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { Spinner } from '@/components/ui/spinner'
-import { Check, LayoutGrid, RefreshCw, Trash2 } from 'lucide-react'
+import { Check, Images, LayoutGrid, RefreshCw, Trash2 } from 'lucide-react'
 import { STORY_TRANSITIONS, TRANSITION_LABELS, type StoryScene, type ShotTransition } from '@/types/story-studio'
 import { aspectBoxClass } from '@/lib/story-studio/aspect'
 import type { ShotWithMeta } from './StoryWizard'
@@ -18,7 +18,11 @@ interface Step5StoryboardProps {
   error: string | null
   busyShotIds: Set<string>
   onPropose: () => void
+  onRestoryboardScene: (sceneNumber: number) => void
+  restoryboardingScene: number | null
   onGenerateKeyframe: (shotId: string) => void
+  onGenerateAll: () => void
+  generatingAll: boolean
   onApproveKeyframe: (shotId: string) => void
   onGenerateEndKeyframe: (shotId: string) => void
   onApproveEndKeyframe: (shotId: string) => void
@@ -32,7 +36,7 @@ interface Step5StoryboardProps {
 
 export function Step5Storyboard({
   shots, scenes, aspectRatio, proposing, error, busyShotIds,
-  onPropose, onGenerateKeyframe, onApproveKeyframe, onGenerateEndKeyframe, onApproveEndKeyframe, onEditPrompt, onSetContinuityAnchor, onSetTransition, onDeleteShot, onApprove, approving,
+  onPropose, onRestoryboardScene, restoryboardingScene, onGenerateKeyframe, onGenerateAll, generatingAll, onApproveKeyframe, onGenerateEndKeyframe, onApproveEndKeyframe, onEditPrompt, onSetContinuityAnchor, onSetTransition, onDeleteShot, onApprove, approving,
 }: Step5StoryboardProps) {
   if (shots.length === 0) {
     return (
@@ -52,6 +56,8 @@ export function Step5Storyboard({
   const approvedCount = shots.filter(s => s.keyframe_status === 'approved').length
   const scenesWithShots = new Set(shots.map(s => s.scene_id))
   const missingScenes = scenes.filter(s => !scenesWithShots.has(s.id))
+  // Shots that still need a keyframe (none yet or a prior failure) and can generate.
+  const pendingCount = shots.filter(s => (s.keyframe_status === 'none' || s.keyframe_status === 'failed') && !!s.image_prompt).length
 
   return (
     <div className="space-y-6 px-5 py-5">
@@ -59,23 +65,56 @@ export function Step5Storyboard({
         <p className="text-sm text-muted-foreground">
           {approvedCount} of {shots.length} keyframes approved · only approved shots render in the next step
         </p>
-        {missingScenes.length > 0 && (
-          <Button variant="outline" size="sm" onClick={onPropose} disabled={proposing}>
-            {proposing ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <LayoutGrid className="mr-2 h-3.5 w-3.5" />}
-            Storyboard remaining {missingScenes.length} scene{missingScenes.length === 1 ? '' : 's'}
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {missingScenes.length > 0 && (
+            <Button variant="outline" size="sm" onClick={onPropose} disabled={proposing || generatingAll}>
+              {proposing ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <LayoutGrid className="mr-2 h-3.5 w-3.5" />}
+              Storyboard remaining {missingScenes.length} scene{missingScenes.length === 1 ? '' : 's'}
+            </Button>
+          )}
+          {pendingCount > 0 && (
+            <Button size="sm" onClick={onGenerateAll} disabled={generatingAll || proposing}>
+              {generatingAll ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <Images className="mr-2 h-3.5 w-3.5" />}
+              {generatingAll ? 'Generating keyframes…' : `Generate all keyframes (${pendingCount}) · ${pendingCount} credit${pendingCount === 1 ? '' : 's'}`}
+            </Button>
+          )}
+        </div>
       </div>
 
       {scenes.map(scene => {
         const sceneShots = shots.filter(s => s.scene_id === scene.id)
         if (sceneShots.length === 0) return null
+        // mirror the server guard: re-storyboard 409s if any shot is in flight.
+        const sceneRendering = sceneShots.some(s => s.video_status === 'queued' || s.video_status === 'rendering')
+        const sceneBusy = restoryboardingScene === scene.scene_number
         return (
           <section key={scene.id}>
-            <h3 className="text-sm font-semibold text-foreground">Scene {scene.scene_number}</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-foreground">Scene {scene.scene_number}</h3>
+              <Button
+                variant="ghost" size="sm" className="text-muted-foreground"
+                disabled={sceneBusy || sceneRendering || generatingAll || proposing || restoryboardingScene !== null}
+                title={sceneRendering
+                  ? 'A shot in this scene is rendering — wait for it to finish'
+                  : 'Discard this scene’s shots and keyframes and regenerate them from the scene description'}
+                onClick={() => {
+                  if (window.confirm(`Re-storyboard Scene ${scene.scene_number}? This deletes its current shots and keyframes (including approvals and any renders for this scene) and regenerates them from the scene description.`)) {
+                    onRestoryboardScene(scene.scene_number)
+                  }
+                }}
+              >
+                {sceneBusy ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <RefreshCw className="mr-2 h-3.5 w-3.5" />}
+                {sceneBusy ? 'Re-storyboarding…' : 'Re-storyboard'}
+              </Button>
+            </div>
             <div className="mt-2 grid gap-4 sm:grid-cols-2">
               {sceneShots.map((shot, shotIdx) => {
-                const busy = busyShotIds.has(shot.id) || shot.keyframe_status === 'generating'
+                // mirror the server preconditions: PATCH /shots, /keyframe,
+                // /end-keyframe and DELETE all 409 when the shot is queued or
+                // rendering. Disabling here turns those surprise errors into a
+                // clearly-locked card instead of a silent failed PATCH.
+                const isRendering = shot.video_status === 'queued' || shot.video_status === 'rendering'
+                const busy = busyShotIds.has(shot.id) || shot.keyframe_status === 'generating' || isRendering
                 const isApproved = shot.keyframe_status === 'approved'
                 return (
                   <div key={shot.id} className={`rounded-lg border p-4 ${isApproved ? 'border-primary/40' : 'border-border'}`}>
@@ -203,7 +242,7 @@ export function Step5Storyboard({
                     <div className="mt-2 flex gap-2">
                       <Button
                         variant="outline" size="sm" className="flex-1"
-                        disabled={busy || !shot.image_prompt}
+                        disabled={busy || generatingAll || !shot.image_prompt}
                         onClick={() => onGenerateKeyframe(shot.id)}
                       >
                         {busy ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <RefreshCw className="mr-2 h-3.5 w-3.5" />}

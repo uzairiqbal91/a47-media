@@ -342,6 +342,9 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
   const [sequenceOpen, setSequenceOpen] = useState(false)
   const [narrationOpen, setNarrationOpen] = useState(false)
   const hasScripts = scenes.some(s => s.script_text?.trim())
+  // scenes with ≥1 shot have a locked video length → narration can be fit to it.
+  // NarrationPanel gates voicing on this (same contract as the Wizard mount).
+  const sceneIdsWithShots = useMemo(() => new Set(shots.map(s => s.scene_id)), [shots])
 
   const [downloadingAll, setDownloadingAll] = useState(false)
   const handleDownloadAll = useCallback(async () => {
@@ -470,6 +473,7 @@ export function StoryCanvasContainer({ project, episode, initialScenes, initialR
                   scenes={scenes}
                   setScenes={setScenes}
                   initialVoice={project.narration_voice}
+                  sceneIdsWithShots={sceneIdsWithShots}
                 />
               </div>
             )}

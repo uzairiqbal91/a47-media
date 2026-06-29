@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Story Studio — Storytelling & Narration: Prompt Chain & Information Pass</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.3/dist/mermaid.min.js" integrity="sha384-R63zfMfSwJF4xCR11wXii+QUsbiBIdiDzDbtxia72oGWfkT7WHJfmD/I/eeHPJyT" crossorigin="anonymous"></script>
+<style>
+  :root{
+    --cream:#F9FAFB; --ink:#1A1A1A; --rust:#B8451E; --rule:#E3E0D8;
+    --paper:#FFFFFF; --muted:#6B6B66; --ok:#2E7D5B; --warn:#B8451E; --bad:#C0392B;
+    --okbg:#E8F3EE; --warnbg:#FBEDE7; --badbg:#FBEAE8; --chip:#F0EEE8;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--cream);color:var(--ink);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
+  header{position:sticky;top:0;z-index:10;background:var(--ink);color:var(--cream);padding:14px 28px;border-bottom:3px solid var(--rust)}
+  header h1{margin:0;font:600 17px/1.3 Inter,sans-serif;letter-spacing:.2px}
+  header p{margin:2px 0 0;font-size:12px;color:#C9C7C0}
+  nav{position:sticky;top:55px;z-index:9;background:var(--paper);border-bottom:1px solid var(--rule);padding:8px 28px;display:flex;gap:6px;flex-wrap:wrap;overflow-x:auto}
+  nav a{font-size:12.5px;color:var(--muted);text-decoration:none;padding:5px 10px;border-radius:5px;white-space:nowrap}
+  nav a:hover{background:var(--chip);color:var(--ink)}
+  main{max-width:1100px;margin:0 auto;padding:28px}
+  section{background:var(--paper);border:1px solid var(--rule);border-radius:8px;padding:24px 26px;margin:0 0 22px}
+  h2{font:600 20px/1.2 Inter;margin:0 0 4px;border-left:4px solid var(--rust);padding-left:12px}
+  h2 .n{color:var(--rust);font-variant-numeric:tabular-nums}
+  .sub{color:var(--muted);font-size:13.5px;margin:0 0 18px;padding-left:16px}
+  h3{font:600 15px/1.3 Inter;margin:22px 0 8px}
+  p{margin:0 0 10px}
+  code{background:var(--chip);padding:1px 5px;border-radius:4px;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+  .mermaid{background:var(--cream);border:1px solid var(--rule);border-radius:8px;padding:18px;margin:12px 0;overflow-x:auto;text-align:center}
+  table{width:100%;border-collapse:collapse;margin:10px 0;font-size:13px}
+  th,td{text-align:left;padding:9px 11px;border-bottom:1px solid var(--rule);vertical-align:top}
+  th{font:600 12px Inter;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);background:var(--cream)}
+  tr:hover td{background:#FCFBF8}
+  .badge{display:inline-block;font:600 11px Inter;padding:2px 8px;border-radius:20px;white-space:nowrap}
+  .b-ok{background:var(--okbg);color:var(--ok)} .b-warn{background:var(--warnbg);color:var(--warn)} .b-bad{background:var(--badbg);color:var(--bad)}
+  .b-rule{background:var(--ink);color:var(--cream)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;margin-top:12px}
+  .card{border:1px solid var(--rule);border-radius:7px;padding:14px 16px;background:#FCFBF8}
+  .card h4{margin:0 0 6px;font:600 14px Inter}
+  .card .tag{font:600 10.5px Inter;text-transform:uppercase;letter-spacing:.4px;color:var(--rust)}
+  .card p{font-size:13px;color:#3a3a36;margin:6px 0 0}
+  .card .loc{font:11.5px ui-monospace,monospace;color:var(--muted);margin-top:8px;display:block}
+  .callout{border-left:4px solid var(--rust);background:var(--warnbg);padding:12px 16px;border-radius:0 7px 7px 0;margin:12px 0;font-size:13.5px}
+  .footer{color:var(--muted);font-size:12px;text-align:center;padding:10px}
+  .pill{font:600 11px ui-monospace,monospace;background:var(--chip);padding:2px 7px;border-radius:5px}
+  .bible{background:#FCFBF8;border:1px solid var(--rule);border-radius:7px;padding:14px 16px;font:12.5px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;color:#2a2a26}
+</style>
+</head>
+<body>
+<header>
+  <h1>Story Studio — Storytelling &amp; Narration: Prompt Chain &amp; Information Pass</h1>
+  <p>how a written idea becomes beats → scripts → storyboard → voiceover · what context each stage sees · where quality leaks &nbsp;·&nbsp; generated 2026-06-25 · companion to story-studio-workflow-audit.html</p>
+</header>
+<nav>
+  <a href="#overview">Overview</a>
+  <a href="#pass">1 · Information pass</a>
+  <a href="#context">2 · Context per stage</a>
+  <a href="#bible">3 · The story bible</a>
+  <a href="#chains">4 · Two chains</a>
+  <a href="#narration">5 · Narration sub-flow</a>
+  <a href="#models">6 · Models</a>
+  <a href="#gaps">7 · Open levers</a>
+</nav>
+<main>
+
+<section id="overview">
+  <h2>Overview</h2>
+  <p class="sub">The storytelling engine IS the prompt chain. Quality is decided less by the model than by <b>what context each stage can see</b> and <b>where the craft guidance is injected</b>.</p>
+  <p>Every story flows through a chain of <b>stateless</b> LLM calls. The whole written idea is compressed <em>once</em> into a <b>digest</b>, and from then on each stage is handed only that digest plus a thin slice of its own work — never the full source, never the other scenes. So the digest is the entire story memory, and the prompts that consume it are where character voice, escalation, and callbacks are either preserved or lost.</p>
+  <div class="callout"><b>Two findings drive everything below:</b> (1) the digest was a flat plot summary, so scenes were written half-blind — now upgraded to a <b>story bible</b> (logline · dramatic question · per-character want/flaw/<b>voice</b> · motifs · arc). (2) The scene-script writer still sees <b>no neighbor scenes</b> — the storyboard threads a prior-scene tail, the script doesn't (the remaining lever, §7).</p>
+  <div class="legend" style="display:flex;gap:14px;flex-wrap:wrap;margin:6px 0 0;font-size:12.5px;color:var(--muted)">
+    <span><span class="badge b-ok">shipped</span> in place now</span>
+    <span><span class="badge b-warn">narrow context</span> stage sees less than it needs</span>
+    <span><span class="badge b-bad">gap</span> known quality leak, not yet fixed</span>
+  </div>
+</section>
+
+<section id="pass">
+  <h2><span class="n">1</span> · The information pass</h2>
+  <p class="sub">Solid arrows = the artifact produced and handed forward. Note how little each stage receives: the <b>digest</b> is the only thing that travels the whole way.</p>
+  <pre class="mermaid">
+flowchart TB
+  IDEA([Written idea / source<br/>can be a full screenplay]):::seed
+  IDEA -->|full text, once| BEATS[Beat sheet call<br/>Sonnet 4.5 · 8192 tok]:::gen
+  BEATS -->|DIGEST = story bible<br/>+ beats array| HUB{{Persistent memory:<br/>DIGEST only}}:::mem
+  HUB -->|digest + all scene descs| REF[Reference proposal<br/>Sonnet 4.5]:::gen
+  HUB -->|digest + ONE beat| SCR[Scene script<br/>Sonnet 4.5 · per scene, parallel]:::gen
+  REF -->|character + env refs| SB
+  SCR -->|description + script_text| SCENES[(Scene rows)]:::out
+  SCENES -->|digest + scene + beat<br/>+ PRIOR-SCENE TAIL| SB[Storyboard → shots<br/>Sonnet 4.5 · sequential]:::gen
+  SB -->|shots: imagePrompt,<br/>videoPrompt, transition| VIS([visual chain →<br/>keyframe · render · clip]):::final
+  SCENES -->|script_text per scene| NAR[Narration TTS<br/>Qwen3-TTS · fit loop]:::gen
+  NAR -->|scene WAVs| AUD([audio chain →<br/>voiceover]):::final
+  VIS --> HO{{Handover · ffmpeg<br/>no LLM}}:::final
+  AUD --> HO
+
+  classDef seed fill:#1A1A1A,color:#fff,stroke:#1A1A1A;
+  classDef gen fill:#FFF,stroke:#B8451E,color:#1A1A1A,stroke-width:1.5px;
+  classDef mem fill:#FBEDE7,stroke:#B8451E,color:#1A1A1A,stroke-width:2px;
+  classDef out fill:#F0EEE8,stroke:#6B6B66,color:#1A1A1A;
+  classDef final fill:#E8F3EE,stroke:#2E7D5B,color:#1A1A1A;
+  </pre>
+  <div class="callout"><b>The bottleneck, in one line:</b> the entire story is funneled through a fixed <code>digest + one slice</code> at every downstream stage. Capable model, starved pipe. The fix is to widen the pipe — make the digest carry the dramatic DNA (the bible), and (next) thread neighbor scenes into the script call.</div>
+</section>
+
+<section id="context">
+  <h2><span class="n">2</span> · What each stage actually sees</h2>
+  <p class="sub">The exact input context, output, model, and the craft guidance injected — grounded in the prompt builders (<code>src/lib/ai/story-studio/prompts.ts</code>) and the routes.</p>
+  <table>
+    <thead><tr><th>Stage</th><th>Input context (what it sees)</th><th>Output</th><th>Model / tok</th><th>Craft injected</th><th>Context</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><b>Beat sheet</b><br><span class="pill">buildBeatSheetPrompts</span></td>
+        <td>The <b>full</b> written idea (only stage that sees it all)</td>
+        <td><code>digest</code> (story bible) + <code>beats[]</code> (title, summary, vinRole, intensity, duration)</td>
+        <td>Sonnet 4.5 · 8192</td>
+        <td>Genre + sub-genre · VIN roles · <code>DRAMA_STORYTELLING</code> (Pixar/Harmon spine, drama only)</td>
+        <td><span class="badge b-ok">full</span></td>
+      </tr>
+      <tr>
+        <td><b>Reference proposal</b><br><span class="pill">buildReferenceProposalPrompts</span></td>
+        <td>digest + every scene's <code>description</code></td>
+        <td><code>references[]</code> (character / environment / style, with visual descriptions)</td>
+        <td>Sonnet 4.5 · 4096</td>
+        <td>Genre + sub-genre · <code>DRAMA_CASTING</code> (cast by function, drama only)</td>
+        <td><span class="badge b-ok">adequate</span></td>
+      </tr>
+      <tr>
+        <td><b>Scene script</b><br><span class="pill">buildSceneScriptPrompts</span></td>
+        <td>digest + <b>ONE beat</b>. <b>No</b> other beats, <b>no</b> other scenes' scripts.</td>
+        <td><code>description</code> (visual, English) + <code>script_text</code> (spoken, project language)</td>
+        <td>Sonnet 4.5 · 2048<br><span style="font-size:11px;color:var(--muted)">parallel, chunks of 3</span></td>
+        <td>Genre block + (now) <b>honor-the-bible</b> rule: keep voice, reuse motifs, subtext over exposition</td>
+        <td><span class="badge b-bad">isolated</span></td>
+      </tr>
+      <tr>
+        <td><b>Script rewrite</b> (decouple)<br><span class="pill">buildSceneScriptRewritePrompt</span></td>
+        <td>digest + beat + the scene's existing <code>description</code> + its <b>real shot-sum budget</b></td>
+        <td><code>script_text</code> ONLY (visuals untouched)</td>
+        <td>Sonnet 4.5 · 600</td>
+        <td>Same honor-the-bible rule; fit-sized to real shot durations</td>
+        <td><span class="badge b-bad">isolated</span></td>
+      </tr>
+      <tr>
+        <td><b>Storyboard</b><br><span class="pill">buildStoryboardScenePrompts</span></td>
+        <td>digest + this scene (desc + script) + beat + reference names + <b>prior-scene tail</b> (continuity)</td>
+        <td><code>shots[]</code> (imagePrompt, videoPrompt, transition, endImagePrompt)</td>
+        <td>Sonnet 4.5 · 4096<br><span style="font-size:11px;color:var(--muted)">sequential (threads tail)</span></td>
+        <td>Genre block · visual-style lock · continuity rules</td>
+        <td><span class="badge b-warn">partial</span></td>
+      </tr>
+      <tr>
+        <td><b>Narration</b><br><span class="pill">generateEpisodeNarration</span></td>
+        <td>each scene's <code>script_text</code> + the scene's shot-duration budget</td>
+        <td>one WAV per scene (hosted), <code>narration_status</code></td>
+        <td>Qwen3-TTS<br><span style="font-size:11px;color:var(--muted)">Haiku 4.5 for fit-shorten</span></td>
+        <td><code>narrationTone()</code> — genre/sub-genre delivery instruction</td>
+        <td><span class="badge b-ok">adequate</span></td>
+      </tr>
+      <tr>
+        <td><b>Handover</b><br><span class="pill">build-handover</span></td>
+        <td>ordered clip URLs + per-scene narration URLs (only <code>ready</code>)</td>
+        <td>a local ffmpeg assembly prompt (markdown)</td>
+        <td><span style="color:var(--muted)">no LLM</span></td>
+        <td>hard-cuts · lead-in · held-frame tail · never change speed</td>
+        <td><span class="badge b-ok">n/a</span></td>
+      </tr>
+    </tbody>
+  </table>
+  <p style="font-size:12.5px;color:var(--muted)">The two <span class="badge b-bad">isolated</span> rows are the scene-script writers — the stages that decide dialogue/voiceover quality, yet see the least cross-scene context. The bible (next) is what makes that thin slice carry enough; neighbor-threading (§7) is what would close it fully.</p>
+</section>
+
+<section id="bible">
+  <h2><span class="n">3</span> · The story bible (the digest, upgraded)</h2>
+  <p class="sub">The digest is the only persistent memory, so it now carries the dramatic DNA — not a plot summary. Stays a plain string (no schema change); every downstream stage that injects <code>digest</code> benefits for free.</p>
+  <h3>Before — flat summary (what scenes were written from)</h3>
+  <p>~250 words of "who, where, what happens, tone." A scene-writer could not recover the protagonist's <b>want/flaw</b>, the <b>dramatic question</b>, each character's <b>voice</b>, or the <b>callback motifs</b> — so regenerated scenes drift into generic-competent prose and lose the source's specificity.</p>
+  <h3>After — labeled bible (what the beat prompt now requests)</h3>
+  <div class="bible">LOGLINE: one sentence — who wants what, against what, with what irony.
+DRAMATIC QUESTION: the single question the episode answers.
+THEME: one line.
+TONE: 3-5 adjectives + pacing/energy.
+CHARACTERS: per main character (1-4) —
+  NAME (age/role) · WANTS (concrete goal) · FLAW/WOUND ·
+  VOICE (how they talk + a short SAMPLE line in their cadence).
+MOTIFS: recurring objects / phrases / images to reuse for callbacks.
+ARC: inciting -> midpoint reversal -> low point -> climax/payoff -> button.</div>
+  <p style="margin-top:12px">The <b>VOICE sample</b> and <b>MOTIFS</b> are the highest-value additions: they're what let an isolated scene-writer keep a character sounding like themselves and pay off a setup from three scenes earlier. The scene-script + rewrite prompts were given a matching rule — <em>honor the bible's voice, reuse its motifs, favor subtext</em>.</p>
+  <div class="callout"><b>Back-compat:</b> existing episodes keep their old flat digest (still works); new beat-sheets emit the bible. An old episode upgrades only on a beats re-gen (which restales its storyboard).</div>
+</section>
+
+<section id="chains">
+  <h2><span class="n">4</span> · Two chains from one scene row</h2>
+  <p class="sub">A scene row carries a <code>description</code> (visual) and a <code>script_text</code> (spoken). They're written together but consumed by unrelated chains, and only re-converge at the handover. This is why the "decouple" (§7 issue #1) matters.</p>
+  <pre class="mermaid">
+flowchart LR
+  SC[Scene row]:::mem
+  SC -->|description<br/>English, visual| V1[Storyboard shots]:::gen
+  V1 --> V2[Keyframe]:::gen --> V3[Render]:::gen --> V4([Clip]):::out
+  SC -->|script_text<br/>project language, spoken| A1[TTS narration]:::gen --> A2([Scene WAV]):::out
+  V4 --> HO{{Handover · ffmpeg}}:::final
+  A2 --> HO
+  classDef mem fill:#FBEDE7,stroke:#B8451E,color:#1A1A1A,stroke-width:2px;
+  classDef gen fill:#FFF,stroke:#B8451E,color:#1A1A1A,stroke-width:1.5px;
+  classDef out fill:#F0EEE8,stroke:#6B6B66,color:#1A1A1A;
+  classDef final fill:#E8F3EE,stroke:#2E7D5B,color:#1A1A1A;
+  </pre>
+  <p>Because the chains are independent, the cascade rules must be too: a <b>description</b> edit restales the visual chain; a <b>script</b> edit resets narration only. And a <b>script-only regenerate</b> path lets you fix the voiceover without disturbing already-rendered shots. (Both shipped — §7 #1–#4 in the workflow audit.)</p>
+</section>
+
+<section id="narration">
+  <h2><span class="n">5</span> · Narration sub-flow (sizing → voice → fit → target)</h2>
+  <p class="sub">The voiceover must fit each scene's video length without ever changing speed. Sizing is predicted at script time and <b>enforced</b> at voice time.</p>
+  <pre class="mermaid">
+flowchart TB
+  S1[Script written<br/>sized to ~1.7 words/sec of the BEAT estimate]:::gen
+  S1 --> S2{Storyboarded?<br/>shots exist?}:::mem
+  S2 -->|no| BLK[Voicing gated<br/>fit can't be checked yet]:::warn
+  S2 -->|yes| S3[Voice scene via Qwen3-TTS<br/>tone = narrationTone genre/sub]:::gen
+  S3 --> S4{WAV ≤ shot-sum<br/>+ 0.4s?}:::mem
+  S4 -->|fits| OK([narration_status = ready]):::out
+  S4 -->|overruns| SH[Shorten script - Haiku 4.5<br/>preserve meaning] --> S3
+  SH -.->|bounded 2x| OK
+  classDef gen fill:#FFF,stroke:#B8451E,color:#1A1A1A,stroke-width:1.5px;
+  classDef mem fill:#F0EEE8,stroke:#6B6B66,color:#1A1A1A;
+  classDef out fill:#E8F3EE,stroke:#2E7D5B,color:#1A1A1A;
+  classDef warn fill:#FBEAE8,stroke:#C0392B,color:#1A1A1A;
+  </pre>
+  <div class="grid">
+    <div class="card"><span class="tag">gate</span><h4>No voicing before shots</h4><p>A scene with no shots has no known video length, so the fit can't be enforced. The panel disables voicing until every scripted scene is storyboarded.</p></div>
+    <div class="card"><span class="tag">fit, not speed</span><h4>Shorten the script, never the clip</h4><p>If the take overruns, an LLM rewrites the line shorter (meaning preserved) and re-voices — up to 2×. Audio/video speed is never changed.</p></div>
+    <div class="card"><span class="tag">target</span><h4>Voice only what changed</h4><p>"Voice N remaining" / per-scene Voice / "Re-voice all". Re-scripting one scene voices just that scene — good takes aren't re-TTS'd.</p></div>
+    <div class="card"><span class="tag">auto-reset</span><h4>Fit can't silently rot</h4><p>Editing a shot duration, deleting a shot, re-storyboarding, or rewriting the script resets that scene's narration → re-voice prompted. The handover only ships <code>ready</code> WAVs.</p></div>
+  </div>
+</section>
+
+<section id="models">
+  <h2><span class="n">6</span> · Models in the chain</h2>
+  <p class="sub">All creative writing runs on one model today — a capable one, which is why context (not the model) is the primary lever.</p>
+  <table>
+    <thead><tr><th>Role</th><th>Model</th><th>Used for</th></tr></thead>
+    <tbody>
+      <tr><td>Story writer (all creative stages)</td><td><b>Claude Sonnet 4.5</b> <span class="pill">anthropic/claude-sonnet-4.5</span></td><td>beats, scene script, script rewrite, storyboard, reference proposals</td></tr>
+      <tr><td>Length trimmer</td><td>Claude Haiku 4.5</td><td>shortening an over-long narration line to fit (not creative)</td></tr>
+      <tr><td>Voiceover (TTS)</td><td>Qwen3-TTS-Instruct (DashScope)</td><td>speaking each scene's script in the chosen voice + genre tone</td></tr>
+      <tr><td>Images (visual chain)</td><td>GPT Image 2 / Gemini 3 Pro Image</td><td>reference images, keyframes, motion boards (not storytelling text)</td></tr>
+    </tbody>
+  </table>
+  <p style="font-size:12.5px;color:var(--muted)">Lever: bumping the creative stages (beats + script) to Opus would compound with the richer context — but on its own it's still a better writer working from the same pipe, so context comes first.</p>
+</section>
+
+<section id="gaps">
+  <h2><span class="n">7</span> · Open levers (prioritized)</h2>
+  <p class="sub">What's left to raise storytelling quality, after the bible.</p>
+  <table>
+    <thead><tr><th>#</th><th>Lever</th><th>Why it matters</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>P1</td><td><b>Story bible</b> (digest carries voice/motifs/want-flaw/arc)</td><td>The single persistent memory now carries dramatic DNA, not a summary — every stage benefits.</td><td><span class="badge b-ok">shipped</span></td></tr>
+      <tr><td>P2</td><td><b>Thread neighbor scenes into the script call</b> — pass the full beat list + the previous scene's script</td><td>The script writer is isolated; it can't escalate from the prior scene or call back a line. This is the biggest remaining leak. The storyboard already does this with a prior-scene tail — mirror it for the script.</td><td><span class="badge b-bad">next</span></td></tr>
+      <tr><td>P3</td><td><b>Enrich the beat schema</b> — explicit want / obstacle / turn / button per beat</td><td>Beats describe events, not drama; making the turn explicit carries it downstream.</td><td><span class="badge b-warn">queued</span></td></tr>
+      <tr><td>P4</td><td><b>Use <code>emotionalIntensity</code> for TTS delivery</b></td><td>Each beat already carries 1–10 intensity; feeding it to <code>narrationTone</code> would let a climax be delivered hotter than a setup.</td><td><span class="badge b-warn">queued</span></td></tr>
+      <tr><td>P5</td><td><b>Model upgrade</b> on beats + script (Opus)</td><td>Independent lever; compounds with P1/P2.</td><td><span class="badge b-warn">optional</span></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<div class="footer">Story Studio storytelling &amp; narration flow · grounded in code (prompts.ts + routes) · A47</div>
+</main>
+<script>
+  mermaid.initialize({ startOnLoad:true, theme:'base', themeVariables:{
+    primaryColor:'#FFFFFF', primaryBorderColor:'#B8451E', primaryTextColor:'#1A1A1A',
+    lineColor:'#6B6B66', fontFamily:'Inter, sans-serif', fontSize:'13px'
+  }});
+</script>
+</body>
+</html>

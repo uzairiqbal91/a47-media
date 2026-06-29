@@ -5,7 +5,8 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
-import { Mic, FileText, Copy, Check, ChevronRight, ChevronDown } from 'lucide-react'
+import { Mic, FileText, Copy, Check, Play, Square, RefreshCw } from 'lucide-react'
+import { ExpandableText } from './ExpandableText'
 import {
   STORY_NARRATION_VOICES, DEFAULT_NARRATION_VOICE,
   type StorySceneWithMeta, type NarrationVoice, type NarrationStatus,
@@ -14,12 +15,16 @@ import {
 // Finalize-step panel: voice the scene scripts (continuous narration that bridges
 // the shots) and download the agent-handover assembly prompt. The full stitch runs
 // on the user's own laptop via that prompt — no server/VPS render.
-export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initialVoice }: {
+export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initialVoice, sceneIdsWithShots }: {
   episodeId: string
   projectId: string
   scenes: StorySceneWithMeta[]
   setScenes: Dispatch<SetStateAction<StorySceneWithMeta[]>>
   initialVoice: NarrationVoice | null
+  // scenes that have ≥1 shot — only these have a locked video length to fit the
+  // narration to. Voicing a scene before it's storyboarded would size the audio
+  // to a guess, so the button is gated until every scripted scene is covered.
+  sceneIdsWithShots: Set<string>
 }) {
   const [voiceId, setVoiceId] = useState(initialVoice?.voiceId ?? DEFAULT_NARRATION_VOICE.voiceId)
   const [generating, setGenerating] = useState(false)
@@ -27,10 +32,37 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
   const [promptText, setPromptText] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [showScripts, setShowScripts] = useState(false)
+  // play-all sequencer: index into voicedScenes, or null when not playing.
+  const [playAllIndex, setPlayAllIndex] = useState<number | null>(null)
+  // scene id whose spoken script is being regenerated (the decouple), or null.
+  const [rewritingId, setRewritingId] = useState<string | null>(null)
+  // scene ids currently being voiced (per-scene or batch), for button spinners.
+  const [voicingIds, setVoicingIds] = useState<Set<string>>(new Set())
 
   const withScript = scenes.filter(s => s.script_text?.trim())
   const voiced = withScript.filter(s => s.narration_status === 'ready').length
+  // scenes that still need voicing (never voiced, or re-scripted → reset). The
+  // primary button targets only these so good takes aren't needlessly re-TTS'd.
+  const unvoicedIds = withScript.filter(s => s.narration_status !== 'ready').map(s => s.id)
+  // scripted scenes that aren't storyboarded yet → their video length isn't
+  // locked, so narration can't be fit-checked. Gate voicing until none remain.
+  const unstoryboarded = withScript.filter(s => !sceneIdsWithShots.has(s.id))
+  const blockedByStoryboard = unstoryboarded.length > 0
+  // ready scenes with audio, in narrative order — drives the preview players.
+  const voicedScenes = scenes
+    .filter(s => s.narration_status === 'ready' && !!s.narration_audio_url)
+    .sort((a, b) => a.scene_number - b.scene_number)
+
+  function togglePlayAll() {
+    setPlayAllIndex(i => (i === null ? 0 : null))
+  }
+  function onPlayAllEnded() {
+    setPlayAllIndex(i => {
+      if (i === null) return null
+      const next = i + 1
+      return next < voicedScenes.length ? next : null
+    })
+  }
 
   async function changeVoice(v: string) {
     const prev = voiceId
@@ -50,15 +82,26 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
     }
   }
 
-  async function generate() {
+  // Voice a set of scenes. `targetIds` omitted → voice every scripted scene
+  // (a full re-voice); otherwise only the named scenes (e.g. the un-voiced ones
+  // or a single re-scripted scene), so good takes aren't re-TTS'd.
+  async function generate(targetIds?: string[]) {
+    const ids = targetIds ?? withScript.map(s => s.id)
+    if (ids.length === 0) return
+    const idSet = new Set(ids)
     setGenerating(true)
-    setScenes(prev => prev.map(s => (s.script_text?.trim() ? { ...s, narration_status: 'generating' } : s)))
+    setVoicingIds(idSet)
+    setPlayAllIndex(null) // stop any preview; the audio is about to change
+    setScenes(prev => prev.map(s => (idSet.has(s.id) ? { ...s, narration_status: 'generating' } : s)))
     try {
-      const res = await fetch(`/api/story-studio/episodes/${episodeId}/narration`, { method: 'POST' })
+      const res = await fetch(`/api/story-studio/episodes/${episodeId}/narration`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sceneIds: ids }),
+      })
       const json = await res.json()
       if (!res.ok) {
         toast.error(json.error ?? 'Voiceover failed')
-        setScenes(prev => prev.map(s => (s.narration_status === 'generating' ? { ...s, narration_status: 'none' } : s)))
+        setScenes(prev => prev.map(s => (idSet.has(s.id) && s.narration_status === 'generating' ? { ...s, narration_status: 'none' } : s)))
         return
       }
       const results = json.results as { sceneId: string; status: NarrationStatus; audioUrl?: string }[]
@@ -68,13 +111,34 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
         return r ? { ...s, narration_status: r.status, narration_audio_url: r.audioUrl ?? s.narration_audio_url } : s
       }))
       const ok = results.filter(r => r.status === 'ready').length
-      if (ok === 0) toast.error('Voiceover failed for every scene — please retry')
+      if (ok === 0) toast.error('Voiceover failed — please retry')
       else toast.success(`Voiced ${ok} scene${ok === 1 ? '' : 's'}`)
     } catch {
       toast.error('Network error — please retry')
-      setScenes(prev => prev.map(s => (s.narration_status === 'generating' ? { ...s, narration_status: 'none' } : s)))
+      setScenes(prev => prev.map(s => (idSet.has(s.id) && s.narration_status === 'generating' ? { ...s, narration_status: 'none' } : s)))
     } finally {
       setGenerating(false)
+      setVoicingIds(new Set())
+    }
+  }
+
+  // The decouple: rewrite ONLY this scene's spoken script (visuals/shots stay
+  // put), sized to its real shot timing. Resets its narration → re-voice needed.
+  async function rewriteScript(scene: StorySceneWithMeta) {
+    setRewritingId(scene.id)
+    try {
+      const res = await fetch(`/api/story-studio/scenes/${scene.id}/script`, { method: 'POST' })
+      const json = await res.json()
+      if (!res.ok) {
+        toast.error(json.error ?? 'Could not rewrite the script')
+        return
+      }
+      setScenes(prev => prev.map(s => (s.id === scene.id ? { ...s, ...json.scene } : s)))
+      toast.success(`Rewrote Scene ${scene.scene_number}'s script — re-voice to hear it`)
+    } catch {
+      toast.error('Network error — please retry')
+    } finally {
+      setRewritingId(null)
     }
   }
 
@@ -126,44 +190,127 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
           >
             {STORY_NARRATION_VOICES.map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
           </select>
-          <Button variant="outline" onClick={generate} disabled={generating || withScript.length === 0}>
-            {generating ? <Spinner className="mr-2 h-4 w-4" /> : <Mic className="mr-2 h-4 w-4" />}
-            {voiced > 0 ? 'Re-generate voiceover' : 'Generate voiceover'}
-          </Button>
+          {/* Primary: voice only the scenes that need it (un-voiced / re-scripted).
+              When everything's already voiced it becomes a full re-voice. */}
+          {unvoicedIds.length > 0 ? (
+            <Button
+              variant="outline" onClick={() => generate(unvoicedIds)}
+              disabled={generating || blockedByStoryboard}
+              title={blockedByStoryboard ? 'Storyboard every scene first — narration is sized to the shot timing' : 'Voice the scenes that aren’t voiced yet'}
+            >
+              {generating ? <Spinner className="mr-2 h-4 w-4" /> : <Mic className="mr-2 h-4 w-4" />}
+              {voiced > 0 ? `Voice ${unvoicedIds.length} remaining` : 'Generate voiceover'}
+            </Button>
+          ) : (
+            <Button
+              variant="outline" onClick={() => generate()}
+              disabled={generating || withScript.length === 0 || blockedByStoryboard}
+            >
+              {generating ? <Spinner className="mr-2 h-4 w-4" /> : <Mic className="mr-2 h-4 w-4" />}
+              Re-voice all
+            </Button>
+          )}
+          {voiced > 0 && unvoicedIds.length > 0 && (
+            <Button
+              variant="ghost" onClick={() => generate()}
+              disabled={generating || blockedByStoryboard}
+              title="Re-voice every scene, including ones already voiced"
+            >
+              Re-voice all
+            </Button>
+          )}
           <Button variant="outline" onClick={openPrompt} disabled={loadingPrompt}>
             {loadingPrompt ? <Spinner className="mr-2 h-4 w-4" /> : <FileText className="mr-2 h-4 w-4" />}
             Preview &amp; copy prompt
           </Button>
         </div>
       </div>
-      <p className="mt-2 text-[11px] text-muted-foreground">
-        Stitch the final film on your own computer: the assembly prompt includes a package preflight + every clip and voice link, for a coding agent to run locally. No server render.
-      </p>
+      {blockedByStoryboard ? (
+        <p className="mt-2 text-[11px] text-amber-700 dark:text-amber-500">
+          Storyboard {unstoryboarded.length === 1 ? 'scene' : 'scenes'} {unstoryboarded.map(s => s.scene_number).join(', ')} before voicing — narration is sized to each scene&apos;s shot timing, which isn&apos;t locked until it has shots.
+        </p>
+      ) : (
+        <p className="mt-2 text-[11px] text-muted-foreground">
+          Stitch the final film on your own computer: the assembly prompt includes a package preflight + every clip and voice link, for a coding agent to run locally. No server render.
+        </p>
+      )}
 
-      {/* Review the spoken narration before spending the TTS call. */}
+      {/* Per-scene narration: read each scene's spoken script, rewrite JUST the
+          script (the decouple — visuals stay put), and preview/scrub the voiced
+          audio. Play-all sequences the voiced scenes in order. */}
       {withScript.length > 0 && (
-        <div className="mt-3 border-t border-border pt-3">
-          <button
-            type="button"
-            onClick={() => setShowScripts(v => !v)}
-            className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:text-primary"
-          >
-            {showScripts ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-            Review narration script ({withScript.length} scene{withScript.length === 1 ? '' : 's'})
-          </button>
-          {showScripts && (
-            <ul className="mt-2 space-y-2">
-              {withScript.map(s => (
-                <li key={s.id} className="rounded-md border border-border bg-muted/30 p-2">
-                  <div className="mb-1 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-muted-foreground">Scene {s.scene_number}</span>
-                    <NarrationStatusPill status={s.narration_status} />
-                  </div>
-                  <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">{s.script_text}</p>
-                </li>
-              ))}
-            </ul>
+        <div className="mt-3 space-y-2 border-t border-border pt-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-foreground">Scene narration</p>
+            {voicedScenes.length > 0 && (
+              <Button variant="ghost" size="sm" onClick={togglePlayAll} disabled={generating}>
+                {playAllIndex !== null ? <Square className="mr-2 h-3.5 w-3.5" /> : <Play className="mr-2 h-3.5 w-3.5" />}
+                {playAllIndex !== null && voicedScenes[playAllIndex]
+                  ? `Playing Scene ${voicedScenes[playAllIndex].scene_number}…`
+                  : `Play all (${voicedScenes.length})`}
+              </Button>
+            )}
+          </div>
+          {playAllIndex !== null && voicedScenes[playAllIndex] && (
+            // keyed by index so changing src remounts and autoplays the next scene
+            <audio
+              key={playAllIndex}
+              src={voicedScenes[playAllIndex].narration_audio_url!}
+              autoPlay
+              controls
+              onEnded={onPlayAllEnded}
+              className="h-9 w-full"
+            />
           )}
+          <ul className="space-y-2">
+            {withScript
+              .slice()
+              .sort((a, b) => a.scene_number - b.scene_number)
+              .map(s => {
+                const rewriting = rewritingId === s.id
+                return (
+                  <li key={s.id} className="rounded-md border border-border p-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-muted-foreground">Scene {s.scene_number}</span>
+                      <div className="flex items-center gap-2">
+                        {s.narration_status === 'ready' ? (
+                          <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-500">voiced</span>
+                        ) : s.narration_status === 'generating' ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground"><Spinner className="h-3 w-3" /> voicing…</span>
+                        ) : (
+                          <span className="text-[10px] text-amber-700 dark:text-amber-500">not voiced</span>
+                        )}
+                        <Button
+                          variant="ghost" size="sm" className="h-7"
+                          disabled={generating || rewriting || !sceneIdsWithShots.has(s.id)}
+                          onClick={() => generate([s.id])}
+                          title={!sceneIdsWithShots.has(s.id)
+                            ? 'Storyboard this scene first — narration is sized to its shot timing'
+                            : s.narration_status === 'ready' ? 'Re-voice just this scene' : 'Voice just this scene'}
+                        >
+                          {voicingIds.has(s.id) ? <Spinner className="mr-1.5 h-3.5 w-3.5" /> : <Mic className="mr-1.5 h-3.5 w-3.5" />}
+                          {s.narration_status === 'ready' ? 'Re-voice' : 'Voice'}
+                        </Button>
+                        <Button
+                          variant="ghost" size="sm" className="h-7"
+                          disabled={rewriting || generating}
+                          onClick={() => rewriteScript(s)}
+                          title="Rewrite only the spoken script for this scene (sized to its shot timing). Visuals and shots are untouched; you'll need to re-voice."
+                        >
+                          {rewriting ? <Spinner className="mr-1.5 h-3.5 w-3.5" /> : <RefreshCw className="mr-1.5 h-3.5 w-3.5" />}
+                          Rewrite script
+                        </Button>
+                      </div>
+                    </div>
+                    <ExpandableText text={s.script_text ?? ''} className="mt-1 text-[11px] text-muted-foreground" clampThreshold={120} />
+                    {s.narration_status === 'ready' && s.narration_audio_url && (
+                      // eslint-disable-next-line jsx-a11y/media-has-caption
+                      <audio controls preload="metadata" src={s.narration_audio_url} className="mt-1.5 h-8 w-full" />
+                    )}
+                  </li>
+                )
+              })}
+          </ul>
         </div>
       )}
 
@@ -193,19 +340,6 @@ export function NarrationPanel({ episodeId, projectId, scenes, setScenes, initia
       </Dialog>
     </div>
   )
-}
-
-function NarrationStatusPill({ status }: { status: NarrationStatus }) {
-  // Partial: 'none' is intentionally absent (falls through to the 'not voiced'
-  // default). The annotation encodes that intent and makes a NEW NarrationStatus
-  // value surface as a compile gap instead of silently hitting the default.
-  const map: Partial<Record<NarrationStatus, { label: string; cls: string }>> = {
-    ready: { label: 'voiced', cls: 'bg-primary/15 text-primary' },
-    generating: { label: 'voicing…', cls: 'bg-muted text-muted-foreground' },
-    failed: { label: 'failed', cls: 'bg-destructive/15 text-destructive' },
-  }
-  const s = map[status] ?? { label: 'not voiced', cls: 'bg-muted text-muted-foreground' }
-  return <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${s.cls}`}>{s.label}</span>
 }
 
 // Brand marks (monochrome, inherit currentColor) for the agent-compatibility row.

@@ -30,6 +30,7 @@ interface Step4ReferencesProps {
   onChangeVisualStyle: (style: VisualStyle) => void
   styleChanged: boolean
   onRegenerateAll: () => void
+  onGenerateAll: () => void
 }
 
 function VisualStyleBar({ value, onChange }: { value: VisualStyle; onChange: (s: VisualStyle) => void }) {
@@ -53,9 +54,11 @@ function VisualStyleBar({ value, onChange }: { value: VisualStyle; onChange: (s:
 
 export function Step4References({
   references, aspectRatio, proposing, error, generatingIds, onPropose, onEditDescription, onGenerate, onApprove, approving,
-  visualStyle, onChangeVisualStyle, styleChanged, onRegenerateAll,
+  visualStyle, onChangeVisualStyle, styleChanged, onRegenerateAll, onGenerateAll,
 }: Step4ReferencesProps) {
   const anyGenerating = references.some(r => generatingIds.has(r.id) || r.status === 'generating')
+  // references that still need a first image (not ready, not in-flight)
+  const pendingCount = references.filter(r => r.status !== 'ready' && r.status !== 'generating' && !generatingIds.has(r.id)).length
   if (references.length === 0) {
     return (
       <div className="space-y-4 px-5 py-5">
@@ -90,6 +93,17 @@ export function Step4References({
           </Button>
         </div>
       )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-muted-foreground">
+          {references.filter(r => r.status === 'ready').length} of {references.length} generated · 1 credit per image
+        </p>
+        {pendingCount > 0 && (
+          <Button size="sm" disabled={anyGenerating} onClick={onGenerateAll}>
+            {anyGenerating ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <Sparkles className="mr-2 h-3.5 w-3.5" />}
+            Generate all ({pendingCount}) — {pendingCount} credit{pendingCount === 1 ? '' : 's'}
+          </Button>
+        )}
+      </div>
       <div className="grid gap-4 sm:grid-cols-2">
         {references.map(ref => {
           const generating = generatingIds.has(ref.id) || ref.status === 'generating'

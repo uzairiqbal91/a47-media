@@ -7,6 +7,7 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+import { reconcileGenerationFailure } from '@/lib/ai/reconcile-generation-failure'
 
 function isStorageProvider(v: unknown): v is StorageProvider {
   return v === 'supabase' || v === 'tos'
@@ -154,16 +155,14 @@ export async function GET(
 
       if (result.status === 'failed') {
         const errMsg = result.errorMessage || 'Model generation failed'
-        await serviceClient
-          .from('ai_video_generations')
-          .update({ status: 'failed', error_message: errMsg })
-          .eq('id', row.id)
-        await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, errMsg)
-        // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
+        // Re-queue transient failures (e.g. InvalidParameter from a flaky reference
+        // download) for a fresh submit; finalize + refund once exhausted.
+        const outcome = await reconcileGenerationFailure(serviceClient, row, user.id, result.errorCode, errMsg)
+        // Slot opened (or a retry was re-queued) — drain to (re)submit pending work.
         drainPendingJobs(serviceClient).catch(err =>
           console.error('[ai-videos] Background drain failed:', err)
         )
-        return NextResponse.json({ ...row, status: 'failed' })
+        return NextResponse.json({ ...row, status: outcome === 'retried' ? 'processing' : 'failed' })
       }
 
       // Still pending or processing — return current DB state

@@ -37,7 +37,7 @@ function shot(id: string, sceneId: string, n: number): ShotWithMeta {
     id, scene_id: sceneId, episode_id: 'e1', shot_number: n, vin_role: 'open_loop',
     duration_sec: 5, image_prompt: 'p', video_prompt: 'v', keyframe_url: null,
     keyframe_status: 'none', video_generation_id: null, video_status: 'none',
-    video_url: null, stale: false, error_message: null, copyright_refined: false, continuity_anchor: true, motion_board_url: null, transition: 'cut', end_image_prompt: null, end_keyframe_url: null, end_keyframe_status: 'none', updated_at: '2026-06-14',
+    video_url: null, stale: false, error_message: null, copyright_refined: false, continuity_anchor: true, motion_board_url: null, motion_board_status: 'none', transition: 'cut', end_image_prompt: null, end_keyframe_url: null, end_keyframe_status: 'none', updated_at: '2026-06-14',
   }
 }
 

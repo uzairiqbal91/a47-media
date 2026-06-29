@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildStoryboardScenePrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
@@ -8,11 +8,19 @@ import {
   MAX_SHOTS_PER_SCENE, MAX_EPISODE_SECONDS, SHOT_DURATION_MIN, SHOT_DURATION_MAX,
   type Beat, type DramaSubgenre, type StoryGenre, type VisualStyle,
 } from '@/types/story-studio'
+import { z } from 'zod'
 
 export const maxDuration = 300
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MAX_SHOT_REFS = 4
+
+const bodySchema = z.object({
+  // omit → storyboard every scene that has no shots yet (first pass).
+  // pass → RE-storyboard exactly these scenes (#6): clear their shots first, then
+  // regenerate only them (continuity still seeds from neighbours' stored shots).
+  sceneNumbers: z.array(z.number().int().positive()).max(12).optional(),
+})
 
 // Consistency hardening: don't rely solely on the LLM's `referenceNames` — a
 // reference it forgets to list leaves that shot unconditioned and the character
@@ -39,14 +47,20 @@ function referencesForShot(
   return ids.slice(0, MAX_SHOT_REFS)
 }
 
-/** Propose shots for every scene that has none yet (LLM, free). */
-export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+/** Propose shots for every scene that has none yet (LLM, free). Pass `sceneNumbers`
+ *  to instead RE-storyboard exactly those scenes (clears their shots first, #6). */
+export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
 
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const rawBody = await req.json().catch(() => ({}))
+  const parsedBody = bodySchema.safeParse(rawBody ?? {})
+  if (!parsedBody.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+  const wanted = parsedBody.data.sceneNumbers
 
   const rate = checkStoryLlmRateLimit(user.id)
   if (!rate.allowed) {
@@ -55,7 +69,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: episode } = await supabase
     .from('story_episodes')
-    .select('id, beat_sheet, current_step, story_projects(id, genre, sub_genre, visual_style)')
+    .select('id, beat_sheet, current_step, story_projects(id, genre, sub_genre, visual_style, generate_audio)')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -65,6 +79,30 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   const beatSheet = beatSheetSchema.safeParse(episode.beat_sheet)
   if (!project || !beatSheet.success || !beatSheet.data.digest) {
     return NextResponse.json({ error: 'Approve the script first' }, { status: 409 })
+  }
+
+  // RE-STORYBOARD (#6): clear the requested scenes' shots BEFORE the fetch below so
+  // they regenerate (and the shot/duration caps don't count the discarded shots).
+  // Guard in-flight renders — clearing a queued/rendering shot would strand its
+  // generation and waste credits. Reference links cascade (FK ON DELETE CASCADE);
+  // ai_video_generations.story_shot_id has no FK so render history survives intact.
+  if (wanted?.length) {
+    const { data: wScenes } = await supabase
+      .from('story_scenes').select('id').eq('episode_id', id).in('scene_number', wanted)
+    const wIds = (wScenes ?? []).map(s => s.id)
+    if (wIds.length === 0) return NextResponse.json({ error: 'No matching scenes to re-storyboard' }, { status: 404 })
+    const { data: inflight } = await supabase
+      .from('story_shots').select('id')
+      .eq('episode_id', id).in('scene_id', wIds).in('video_status', ['queued', 'rendering']).limit(1)
+    if (inflight?.length) {
+      return NextResponse.json({ error: 'A shot in this scene is still rendering — wait for it to finish before re-storyboarding' }, { status: 409 })
+    }
+    const { error: delErr } = await supabase
+      .from('story_shots').delete().eq('episode_id', id).in('scene_id', wIds)
+    if (delErr) {
+      console.error('[story-studio] re-storyboard clear failed:', delErr)
+      return NextResponse.json({ error: 'Failed to clear the scene before re-storyboarding' }, { status: 500 })
+    }
   }
 
   const [{ data: allScenes }, { data: references }, { data: existingShots }] = await Promise.all([
@@ -80,10 +118,13 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   ])
   if (!allScenes?.length) return NextResponse.json({ error: 'Approve the script first' }, { status: 409 })
 
-  // only storyboard scenes that have no shots yet — so a partially failed run
-  // (or a scene added later) is retryable without disturbing existing shots
+  // Re-storyboard mode → exactly the requested scenes (their shots were just
+  // cleared). First-pass mode → only scenes with no shots yet, so a partially
+  // failed run (or a scene added later) is retryable without disturbing the rest.
   const scenesWithShots = new Set((existingShots ?? []).map(s => s.scene_id))
-  const scenes = allScenes.filter(s => !scenesWithShots.has(s.id))
+  const scenes = wanted?.length
+    ? allScenes.filter(s => wanted.includes(s.scene_number))
+    : allScenes.filter(s => !scenesWithShots.has(s.id))
   if (scenes.length === 0) {
     return NextResponse.json({ error: 'All scenes already have storyboards' }, { status: 409 })
   }
@@ -93,6 +134,8 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   const genre = project.genre as StoryGenre
   const subGenre = project.sub_genre as DramaSubgenre | null
   const visualStyle = project.visual_style as VisualStyle | null
+  // generate_audio (default true) → direct the videoPrompt to author diegetic sound
+  const generateAudio = (project as { generate_audio?: boolean }).generate_audio ?? true
   const { digest, beats } = beatSheet.data
 
   interface SceneShots {
@@ -117,7 +160,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       const { system, user: userPrompt } = buildStoryboardScenePrompts(
         genre, digest!,
         { sceneNumber: scene.scene_number, description: scene.description ?? '', scriptText: scene.script_text ?? '' },
-        beat, refList, subGenre, visualStyle, priorContext,
+        beat, refList, subGenre, visualStyle, priorContext, generateAudio,
       )
       const raw = await callOpenRouter(system, userPrompt, {
         temperature: 0.7, maxTokens: 4096, timeout: 120_000, responseFormat: { type: 'json_object' },
@@ -244,6 +287,21 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   if (totalShots > 0 && episode.current_step === 'references') {
     await supabase.from('story_episodes').update({ current_step: 'storyboard' })
       .eq('id', id).eq('publisher_id', user.id)
+  }
+
+  // Newly-storyboarded scenes now have a defined video length (sum of shot
+  // durations). Any narration voiced before this — sized to the beat estimate,
+  // not real shots — no longer has a verified fit, so reset it to prompt a
+  // re-voice against the real timing.
+  const storyboardedSceneIds = sceneResults.filter(r => r.ok).map(r => r.sceneId)
+  if (storyboardedSceneIds.length > 0) {
+    // narration_status is server-managed (protect trigger) → service client
+    const serviceClient = await createServiceClient()
+    await serviceClient.from('story_scenes')
+      .update({ narration_status: 'none' })
+      .in('id', storyboardedSceneIds)
+      .eq('publisher_id', user.id)
+      .neq('narration_status', 'none')
   }
 
   const { data: allShots } = await supabase

@@ -5,6 +5,7 @@ describe('perShotRenderSeconds', () => {
   it('returns per-model speeds for the known StoryRenderModels', () => {
     expect(perShotRenderSeconds('seedance-2-0')).toBe(90)
     expect(perShotRenderSeconds('wan2.7-r2v')).toBe(150)
+    expect(perShotRenderSeconds('happyhorse-1.1-r2v')).toBe(180)
     expect(perShotRenderSeconds('happyhorse-1.0-r2v')).toBe(180)
   })
   it('falls back to the blended default when no/unknown model', () => {
