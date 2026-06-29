@@ -31,3 +31,27 @@ describe('option A — no sub-shot montage', () => {
     expect(system).toMatch(/has no keyframe and will NOT render/)
   })
 })
+
+describe('videoPrompt realism enrichment (a/b/c)', () => {
+  const scene = { sceneNumber: 1, description: 'A crosswalk.', scriptText: 'Ethan.' }
+
+  it('adds real-time, intentional-camera and cause-and-effect rules', () => {
+    const { system } = buildStoryboardScenePrompts('fictional_drama', 'digest', scene, beat, [], null, null, 'cinematic')
+    expect(system).toMatch(/REAL-TIME MOTION/)
+    expect(system).toMatch(/INTENTIONAL CAMERA/)
+    expect(system).toMatch(/REAL CAUSE-AND-EFFECT/)
+    expect(system).toMatch(/Avoid:/)
+  })
+
+  it('negatives are STYLE-aware: photoreal negates anime/plastic skin', () => {
+    const { system } = buildStoryboardScenePrompts('fictional_drama', 'digest', scene, beat, [], null, null, 'cinematic')
+    expect(system).toMatch(/plastic or waxy skin/)
+    expect(system).toMatch(/Avoid: anime/)
+  })
+
+  it('negatives flip for an anime style: negate photoreal, NOT anime', () => {
+    const { system } = buildStoryboardScenePrompts('fictional_drama', 'digest', scene, beat, [], null, null, 'anime')
+    expect(system).toMatch(/Avoid: photorealistic/)
+    expect(system).not.toMatch(/Avoid:[^\n]*\banime\b/)
+  })
+})

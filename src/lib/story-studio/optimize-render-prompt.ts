@@ -37,14 +37,14 @@ export async function optimizeRenderPrompt(
     const guide = loadRenderGuide(model)
     if (model === 'seedance-2-0') {
       const refMap = imageRefs.map((r, i) => `@Image ${i + 1} = ${describe(r)}`).join('\n')
-      const system = `${guide}\n\n---\nTASK: rewrite the motion prompt below for Seedance 2.0 R2V. Bind every subject to its reference using the @Image N mapping provided. Keep the timecoded beats and the described motion EXACTLY — only (1) replace subject mentions with "@Image N (name)" where they correspond, (2) add a referential noun in parentheses after each @Image N, and (3) append a short anti-distortion/high-quality fallback. Output ONLY the rewritten prompt, no preamble.`
+      const system = `${guide}\n\n---\nTASK: rewrite the motion prompt below for Seedance 2.0 R2V. Bind every subject to its reference using the @Image N mapping provided. Keep the timecoded beats and the described motion EXACTLY — only (1) replace subject mentions with "@Image N (name)" where they correspond, (2) add a referential noun in parentheses after each @Image N, and (3) append a short anti-distortion/high-quality fallback. Preserve any trailing "Sound:" and "Avoid:" lines verbatim. Output ONLY the rewritten prompt, no preamble.`
       const user = `REFERENCE MAP (order matches the generation's images):\n${refMap}\n\nMOTION PROMPT:\n"""\n${videoPrompt}\n"""`
       return clamp(await callOpenRouter(system, user, { temperature: 0.3, maxTokens: 2000, timeout: 40_000 }))
     }
     // DashScope models — references bind via the media array; optimize wording only.
     const refList = imageRefs.filter(r => r.kind !== 'first_frame').map(r => `${r.label} (${r.kind})`).join(', ') || 'none'
     const audioNote = model.startsWith('happyhorse') ? ' Add layered audio direction (foreground / mid-ground / background) where it strengthens the shot.' : ''
-    const system = `${guide}\n\n---\nTASK: rewrite the motion prompt below for ${model}. The keyframe + reference images (${refList}) bind identity and scene automatically — do NOT re-describe their static contents. Keep the timecoded beats and the described motion EXACTLY; only sharpen subject/camera/motion clarity per the guide.${audioNote} Output ONLY the rewritten prompt, no preamble.`
+    const system = `${guide}\n\n---\nTASK: rewrite the motion prompt below for ${model}. The keyframe + reference images (${refList}) bind identity and scene automatically — do NOT re-describe their static contents. Keep the timecoded beats and the described motion EXACTLY; only sharpen subject/camera/motion clarity per the guide.${audioNote} Preserve any trailing "Sound:" and "Avoid:" lines verbatim. Output ONLY the rewritten prompt, no preamble.`
     const user = `MOTION PROMPT:\n"""\n${videoPrompt}\n"""`
     return clamp(await callOpenRouter(system, user, { temperature: 0.3, maxTokens: 1800, timeout: 40_000 }))
   } catch (err) {
