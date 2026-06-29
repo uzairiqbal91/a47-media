@@ -8,7 +8,7 @@
  * (720p flat rate).
  */
 import { describe, it, expect } from 'vitest'
-import { routeShot } from '@/lib/story-studio/model-routing'
+import { routeShot, isFaceBlockError } from '@/lib/story-studio/model-routing'
 
 const KEYFRAME = 'https://x.supabase.co/storage/v1/object/public/ai_videos/u1/uploads/story/e1/kf-s1.png'
 const REF_A = 'https://x.supabase.co/storage/v1/object/public/ai_videos/u1/uploads/story/e1/a.png'
@@ -85,6 +85,19 @@ describe('routeShot — face-aware auto-routing (Seedance-first, HappyHorse only
   it('explicit model override always wins', () => {
     const route = routeShot({ durationSec: 8, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], hasCharacterReference: false, visualStyle: 'anime' }, 'wan2.7-r2v')
     expect(route.model).toBe('wan2.7-r2v')
+  })
+})
+
+describe('isFaceBlockError (Layer 2 — one-click HappyHorse fallback)', () => {
+  it('matches Seedance real-face rejection messages', () => {
+    expect(isFaceBlockError('InputImageSensitiveContentDetected.PrivacyInformation')).toBe(true)
+    expect(isFaceBlockError('Real person faces detected. Seedance 2.0 ...')).toBe(true)
+    expect(isFaceBlockError('Real faces are not supported in reference uploads')).toBe(true)
+  })
+  it('does not match unrelated errors', () => {
+    expect(isFaceBlockError('Invalid generation settings')).toBe(false)
+    expect(isFaceBlockError('copyrighted characters')).toBe(false)
+    expect(isFaceBlockError(null)).toBe(false)
   })
 })
 

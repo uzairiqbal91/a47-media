@@ -80,6 +80,25 @@ export function isCopyrightError(message: string | null | undefined): boolean {
   )
 }
 
+// Seedance's photoreal real-person-face block (the reason HappyHorse exists as a
+// fallback). Auto-routing avoids it predictively (Layer 1), but a face can slip into
+// a Seedance shot the heuristic missed — detect it so the UI can offer a one-click
+// re-render on HappyHorse (which doesn't moderate faces). Patterns mirror the
+// "Real faces not supported" category in video-error-categories.ts.
+export function isFaceBlockError(message: string | null | undefined): boolean {
+  if (!message) return false
+  const m = message.toLowerCase()
+  return (
+    m.includes('sensitivecontent') ||
+    m.includes('sensitive content') ||
+    m.includes('privacyinformation') ||
+    m.includes('real person face') ||
+    m.includes('real human face') ||
+    m.includes('real faces') ||
+    m.includes('face detected')
+  )
+}
+
 export interface ShotRoute {
   // the API model id sent to the provider + stored on the generation row. Usually
   // a StoryRenderModel, but a continuous Wan seam maps to 'wan2.7-i2v' (first+last).

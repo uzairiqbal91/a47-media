@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Spinner } from '@/components/ui/spinner'
 import { Clapperboard, Download, LayoutGrid, PlayCircle, RefreshCw } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
-import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, STORY_RENDER_MODEL_GUIDE_URLS, isCopyrightError, SEAM_CAPABLE_MODEL_LABELS, type StoryRenderModel } from '@/lib/story-studio/model-routing'
+import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, STORY_RENDER_MODEL_GUIDE_URLS, isCopyrightError, isFaceBlockError, SEAM_CAPABLE_MODEL_LABELS, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import { analyzeSeams } from '@/lib/story-studio/seam-analysis'
 import { estimateRenderSeconds, formatRenderEta, perShotRenderSeconds } from '@/lib/story-studio/render-eta'
 import { ShotVersions } from './ShotVersions'
@@ -248,6 +248,16 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
                         Blocked for copyright: the video model detected recognizable IP (a brand, franchise, or character). Credits refunded.
                       </p>
                       <RefineCopyrightButton shotId={shot.id} refined={shot.copyright_refined} />
+                    </div>
+                  ) : isFaceBlockError(shot.error_message) ? (
+                    <div className="mt-1">
+                      <p className="text-xs text-destructive">
+                        Seedance blocked a real face in this shot. Re-render on HappyHorse — it doesn&rsquo;t moderate faces. Credits refunded.
+                      </p>
+                      <Button variant="outline" size="sm" className="mt-1.5" onClick={() => onRenderShot(shot.id, 'happyhorse-1.1-r2v')}>
+                        <RefreshCw className="mr-2 h-3.5 w-3.5" />
+                        Re-render on HappyHorse — {shotCost(shot)} credits
+                      </Button>
                     </div>
                   ) : failedKeptVideo ? (
                     <p className="mt-1 text-xs text-amber-700">
