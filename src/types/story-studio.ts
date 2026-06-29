@@ -291,6 +291,14 @@ export interface StoryEpisode {
   updated_at: string
 }
 
+// Counts returned by the episode-wide visual cascade (restaleEpisode). Each is an
+// independent row-set (a shot can be both freshly-staled and dequeued) — NOT additive.
+export interface RestaleCounts {
+  scenes: number   // scenes flipped stale:false → true
+  shots: number    // shots flipped stale:false → true
+  dequeued: number // shots dequeued queued → none (render credit protected)
+}
+
 export interface StoryScene {
   id: string
   episode_id: string
