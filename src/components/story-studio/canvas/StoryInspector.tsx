@@ -14,7 +14,7 @@ import {
 
 const BEAT_DURATION_MAX = 60 // beatSchema cap (per-beat); shots cap at 15
 import type { StoryActions } from '@/lib/story-studio/useStoryActions'
-import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, STORY_RENDER_MODEL_GUIDE_URLS, autoModel, isCopyrightError, type StoryRenderModel } from '@/lib/story-studio/model-routing'
+import { STORY_RENDER_MODELS, STORY_RENDER_MODEL_LABELS, STORY_RENDER_MODEL_GUIDE_URLS, isCopyrightError, type StoryRenderModel } from '@/lib/story-studio/model-routing'
 import { ShotVersions } from '../ShotVersions'
 import { RefineCopyrightButton } from '../RefineCopyrightButton'
 import { MotionBoard } from '../MotionBoard'
@@ -90,7 +90,9 @@ function ShotInspector({
   const [picking, setPicking] = useState(false)
   const shot = shots.find(s => s.id === shotId)
   const refs = shotReferences.get(shotId) ?? []
-  const [renderModel, setRenderModel] = useState<StoryRenderModel>(() => autoModel(refs.map(r => r.id)))
+  // 'auto' (default) = server routes per shot (Seedance where safe; HappyHorse for
+  // photoreal-character shots Seedance would face-block).
+  const [renderModel, setRenderModel] = useState<StoryRenderModel | 'auto'>('auto')
   if (!shot) return <p className="text-sm text-muted-foreground">Shot not found.</p>
   const attachedIds = new Set(refs.map(r => r.id))
   const available = references.filter(r => !attachedIds.has(r.id))
@@ -279,16 +281,17 @@ function ShotInspector({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <label className="block text-[11px] font-medium text-muted-foreground">Render model</label>
-              {STORY_RENDER_MODEL_GUIDE_URLS[renderModel] && (
+              {renderModel !== 'auto' && STORY_RENDER_MODEL_GUIDE_URLS[renderModel] && (
                 <a href={STORY_RENDER_MODEL_GUIDE_URLS[renderModel]} target="_blank" rel="noopener noreferrer" className="text-[10px] font-medium text-primary hover:underline">Prompt guide ↗</a>
               )}
             </div>
-            <select value={renderModel} onChange={e => setRenderModel(e.target.value as StoryRenderModel)} className={inputCls}>
+            <select value={renderModel} onChange={e => setRenderModel(e.target.value as StoryRenderModel | 'auto')} className={inputCls} title="Auto routes per shot: Seedance 2.0 where safe, HappyHorse for photoreal shots with characters.">
+              <option value="auto">Auto (recommended)</option>
               {STORY_RENDER_MODELS.map(m => <option key={m} value={m}>{STORY_RENDER_MODEL_LABELS[m]}</option>)}
             </select>
             {/* render cost is duration-only — motion boards are pre-generated
                 separately now (not auto-charged at render), so no +1 here. */}
-            <Button size="sm" className="w-full" variant={shot.video_status === 'completed' ? 'outline' : 'default'} onClick={() => actions.renderShot(shotId, renderModel)}>
+            <Button size="sm" className="w-full" variant={shot.video_status === 'completed' ? 'outline' : 'default'} onClick={() => actions.renderShot(shotId, renderModel === 'auto' ? undefined : renderModel)}>
               <Play className="mr-2 h-3.5 w-3.5" />
               {shot.video_status === 'completed' ? `Re-render — ${shot.duration_sec} cr` : `Render — ${shot.duration_sec} cr`}
             </Button>

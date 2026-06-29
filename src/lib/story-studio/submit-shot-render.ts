@@ -41,12 +41,14 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
   // generate_audio flag in routeShot; no-op for DashScope models. Defaults on.
   const { data: ep } = await serviceClient
     .from('story_episodes')
-    .select('story_projects(generate_audio, aspect_ratio)')
+    .select('story_projects(generate_audio, aspect_ratio, visual_style)')
     .eq('id', shot.episode_id)
     .single()
   const proj = Array.isArray(ep?.story_projects) ? ep?.story_projects[0] : ep?.story_projects
   const generateAudio = (proj as { generate_audio?: boolean } | null)?.generate_audio ?? true
   const aspectRatio = (proj as { aspect_ratio?: string } | null)?.aspect_ratio ?? '9:16'
+  // face-block routing: a photoreal (cinematic) shot WITH a character → HappyHorse.
+  const visualStyle = (proj as { visual_style?: string | null } | null)?.visual_style ?? null
   // PER-SHOT motion board, prepended to this shot's references to bias its
   // movement. Board-first: auto-generate it if missing so every render uses one
   // (it can't be applied retroactively). Best-effort — a board failure (incl.
@@ -153,6 +155,8 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       }
 
       const referenceUrls = labeledRefs.map(r => r.url)
+      // a character ref ≈ a (potentially photoreal) human face — the Seedance block trigger
+      const hasCharacterReference = labeledRefs.some(r => r.kind === 'character')
 
       // Seam pin (first+last): driven by the NEXT shot's transition.
       //  • `continuous` → THIS shot ends on the next shot's OPENING keyframe (the
@@ -176,7 +180,7 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
         console.error('[story-studio] seam-pin lookup failed (rendering without pin):', e)
       }
 
-      const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls, generateAudio, lastFrameUrl, aspectRatio }, effectiveModel)
+      const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls, generateAudio, lastFrameUrl, aspectRatio, hasCharacterReference, visualStyle }, effectiveModel)
 
       // Model-aware prompt optimization (per the chosen model's prompt guide).
       // Image order MUST mirror routeShot. For a continuous seam on Seedance the

@@ -56,6 +56,10 @@ export interface ShotRouteInput {
   lastFrameUrl?: string
   // project orientation; applied to the provider ratio. Defaults 9:16.
   aspectRatio?: string
+  // face-block routing (auto only): a PHOTOREAL (cinematic/legacy) shot WITH a
+  // character → HappyHorse (Seedance blocks real faces); else → Seedance.
+  hasCharacterReference?: boolean
+  visualStyle?: string | null
 }
 
 // Moderation/copyright rejection detection. Both providers screen the prompt
@@ -85,9 +89,16 @@ export interface ShotRoute {
   options: Record<string, unknown>
 }
 
-/** Default model when the user hasn't overridden: r2v if refs exist, else i2v. */
-export function autoModel(referenceUrls: string[]): StoryRenderModel {
-  return referenceUrls.length > 0 ? 'happyhorse-1.1-r2v' : 'seedance-2-0'
+/**
+ * Default model when the user hasn't overridden. Seedance 2.0 is the PREFERRED engine
+ * (seam-capable + strong); its one limitation is provider moderation of photoreal
+ * real-person faces. So a PHOTOREAL (cinematic, or legacy null-style) shot that contains
+ * a CHARACTER falls back to HappyHorse (face-safe — but can't chain seams). Everything
+ * else — all non-photoreal styles, and all face-less shots — → Seedance, so seams chain.
+ */
+export function autoModel(opts: { hasCharacterReference: boolean; visualStyle: string | null }): StoryRenderModel {
+  const photoreal = opts.visualStyle === 'cinematic' || opts.visualStyle == null
+  return photoreal && opts.hasCharacterReference ? 'happyhorse-1.1-r2v' : 'seedance-2-0'
 }
 
 export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderModel | null): ShotRoute {
@@ -95,7 +106,13 @@ export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderMode
   // A continuous seam needs first+last frame, which only Seedance supports today
   // (Phase 1). When no explicit model is chosen, route the seam to Seedance so it
   // can chain; an explicit DashScope choice is honored but skips the pin (Phase 2).
-  const model = modelOverride ?? (lastFrameUrl ? 'seedance-2-0' : autoModel(referenceUrls))
+  // Auto-route is face-aware (above). A seam (lastFrameUrl) doesn't force Seedance:
+  // autoModel already prefers Seedance for everything EXCEPT photoreal-character shots,
+  // which MUST stay on HappyHorse (face-safe) even though their seam then won't chain.
+  const model = modelOverride ?? autoModel({
+    hasCharacterReference: input.hasCharacterReference ?? referenceUrls.length > 0,
+    visualStyle: input.visualStyle ?? null,
+  })
   const refs = referenceUrls.slice(0, 4)
 
   if (model === 'seedance-2-0') {

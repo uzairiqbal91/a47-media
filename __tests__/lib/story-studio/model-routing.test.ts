@@ -56,6 +56,38 @@ describe('routeShot — reference-free shots', () => {
   })
 })
 
+describe('routeShot — face-aware auto-routing (Seedance-first, HappyHorse only for photoreal faces)', () => {
+  it('photoreal (cinematic) + character → HappyHorse (face-safe)', () => {
+    const route = routeShot({ durationSec: 8, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], hasCharacterReference: true, visualStyle: 'cinematic' })
+    expect(route.model).toBe('happyhorse-1.1-r2v')
+  })
+
+  it('non-photoreal (anime) + character → Seedance (no face block → seam-capable)', () => {
+    const route = routeShot({ durationSec: 8, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], hasCharacterReference: true, visualStyle: 'anime' })
+    expect(route.model).toBe('seedance-2-0')
+  })
+
+  it('face-less shot (no character) even in cinematic → Seedance', () => {
+    const route = routeShot({ durationSec: 8, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], hasCharacterReference: false, visualStyle: 'cinematic' })
+    expect(route.model).toBe('seedance-2-0')
+  })
+
+  it('photoreal-character SEAM stays HappyHorse (face wins over the seam → hard cut)', () => {
+    const route = routeShot({ durationSec: 5, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], lastFrameUrl: REF_B, hasCharacterReference: true, visualStyle: 'cinematic' })
+    expect(route.model).toBe('happyhorse-1.1-r2v')
+  })
+
+  it('legacy null style is treated as photoreal (character → HappyHorse, face-safe)', () => {
+    const route = routeShot({ durationSec: 8, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], hasCharacterReference: true, visualStyle: null })
+    expect(route.model).toBe('happyhorse-1.1-r2v')
+  })
+
+  it('explicit model override always wins', () => {
+    const route = routeShot({ durationSec: 8, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], hasCharacterReference: false, visualStyle: 'anime' }, 'wan2.7-r2v')
+    expect(route.model).toBe('wan2.7-r2v')
+  })
+})
+
 describe('routeShot — credit cost', () => {
   it('charges duration × 1 at 720p on both providers', () => {
     expect(routeShot({ durationSec: 12, keyframeUrl: KEYFRAME, referenceUrls: [] }).creditCost).toBe(12)
@@ -64,8 +96,9 @@ describe('routeShot — credit cost', () => {
 })
 
 describe('routeShot — continuous-seam (first+last) keeps the ratio (gap F)', () => {
-  it('seedance seam (lastFrame, no override) stays seedance-2-0 with ratio', () => {
-    const route = routeShot({ durationSec: 5, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], lastFrameUrl: REF_B })
+  it('seam on a face-safe shot (no override) stays seedance-2-0 with ratio', () => {
+    // a face-less continuation shot (no character ref) → Seedance, so the seam chains
+    const route = routeShot({ durationSec: 5, keyframeUrl: KEYFRAME, referenceUrls: [], lastFrameUrl: REF_B })
     expect(route.model).toBe('seedance-2-0')
     expect(route.options.ratio).toBe('9:16')
   })

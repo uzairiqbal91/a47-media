@@ -45,7 +45,12 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
   // restart playback mid-watch (VideoLightbox lesson)
   const pinnedUrls = useRef<Map<string, string>>(new Map())
   // shared render-model selector — applies to the batch render + per-shot re-renders
-  const [renderModel, setRenderModel] = useState<StoryRenderModel>('happyhorse-1.1-r2v')
+  // 'auto' = let the server route per shot (Seedance where safe, HappyHorse for
+  // photoreal-character shots that Seedance would face-block). The default.
+  const [renderModel, setRenderModel] = useState<StoryRenderModel | 'auto'>('auto')
+  const modelArg = renderModel === 'auto' ? undefined : renderModel          // override passed to render (undefined = auto)
+  const modelLabel = renderModel === 'auto' ? 'Auto' : STORY_RENDER_MODEL_LABELS[renderModel]
+  const modelForSeam: StoryRenderModel = renderModel === 'auto' ? 'seedance-2-0' : renderModel // auto mostly routes seam-capable
   // in-sequence preview (watch completed shots back-to-back, narrative order)
   const [sequenceOpen, setSequenceOpen] = useState(false)
 
@@ -86,10 +91,10 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
       keyframe_status: s.keyframe_status,
       end_keyframe_status: s.end_keyframe_status,
     })),
-    renderModel,
+    modelForSeam,
   )
   // Rough "time left" for the pending renders, using the selected model's speed.
-  const etaLabel = formatRenderEta(estimateRenderSeconds(queued, rendering, perShotRenderSeconds(renderModel)))
+  const etaLabel = formatRenderEta(estimateRenderSeconds(queued, rendering, perShotRenderSeconds(modelArg)))
 
   // completed clips in narrative order — fed to the in-sequence player
   const sequenceClips: SequenceClip[] = shots
@@ -121,17 +126,18 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={renderModel}
-            onChange={e => setRenderModel(e.target.value as StoryRenderModel)}
-            title="Video model for rendering (applies to Render all, Re-render all, and per-shot re-render)"
+            onChange={e => setRenderModel(e.target.value as StoryRenderModel | 'auto')}
+            title="Video model for rendering. Auto routes per shot: Seedance 2.0 (seam-capable) where safe, HappyHorse for photoreal shots with characters (Seedance blocks real faces)."
             className="rounded-md border border-border bg-background px-2 py-2 text-xs text-foreground"
           >
+            <option value="auto">Auto (recommended)</option>
             {STORY_RENDER_MODELS.map(m => <option key={m} value={m}>{STORY_RENDER_MODEL_LABELS[m]}</option>)}
           </select>
-          {STORY_RENDER_MODEL_GUIDE_URLS[renderModel] && (
+          {renderModel !== 'auto' && STORY_RENDER_MODEL_GUIDE_URLS[renderModel] && (
             <a
               href={STORY_RENDER_MODEL_GUIDE_URLS[renderModel]} target="_blank" rel="noopener noreferrer"
               className="text-xs font-medium text-primary hover:underline"
-              title={`Prompt guide for ${STORY_RENDER_MODEL_LABELS[renderModel]}`}
+              title={`Prompt guide for ${modelLabel}`}
             >
               Prompt guide ↗
             </a>
@@ -152,7 +158,7 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
             </Button>
           )}
           {renderable.length > 0 && (
-            <Button onClick={() => onRenderAll(renderModel)} disabled={starting}>
+            <Button onClick={() => onRenderAll(modelArg)} disabled={starting}>
               {starting ? <Spinner className="mr-2 h-4 w-4" /> : <Clapperboard className="mr-2 h-4 w-4" />}
               Render {renderable.length} shot{renderable.length === 1 ? '' : 's'} — {totalCost} credits
             </Button>
@@ -160,15 +166,15 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
           {completed > 0 && (
             <Button
               variant="outline" disabled={starting}
-              title={`Re-render every shot (including the ${completed} already done) in ${STORY_RENDER_MODEL_LABELS[renderModel]} — re-charges credits`}
+              title={`Re-render every shot (including the ${completed} already done) in ${modelLabel} — re-charges credits`}
               onClick={() => {
-                if (window.confirm(`Re-render all ${redoable.length} shots in ${STORY_RENDER_MODEL_LABELS[renderModel]}? This re-charges ${redoCost} credits (the ${completed} completed shots will render again).`)) {
-                  onRenderAll(renderModel, true)
+                if (window.confirm(`Re-render all ${redoable.length} shots in ${modelLabel}? This re-charges ${redoCost} credits (the ${completed} completed shots will render again).`)) {
+                  onRenderAll(modelArg, true)
                 }
               }}
             >
               <RefreshCw className="mr-2 h-4 w-4" />
-              Re-render all in {STORY_RENDER_MODEL_LABELS[renderModel]} — {redoCost} cr
+              Re-render all in {modelLabel} — {redoCost} cr
             </Button>
           )}
         </div>
@@ -180,7 +186,7 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
       {modelCantChain && (
         <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
           You set up {declaredSeams} seamless join{declaredSeams === 1 ? '' : 's'} (continuous / match-cut) in the storyboard, but{' '}
-          <span className="font-semibold">{STORY_RENDER_MODEL_LABELS[renderModel]}</span> can&rsquo;t chain shots — they&rsquo;ll render as hard cuts.
+          <span className="font-semibold">{modelLabel}</span> can&rsquo;t chain shots — they&rsquo;ll render as hard cuts.
           Pick <span className="font-semibold">{SEAM_CAPABLE_MODEL_LABELS.join(' or ')}</span> in the model selector above to render the joins.
         </div>
       )}
@@ -259,7 +265,7 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
                 )}
                 <div className="mt-auto flex gap-2 pt-2">
                   {['none', 'failed', 'completed'].includes(shot.video_status) && (
-                    <Button variant="outline" size="sm" onClick={() => onRenderShot(shot.id, renderModel)}
+                    <Button variant="outline" size="sm" onClick={() => onRenderShot(shot.id, modelArg)}
                       title={shot.motion_board_url ? 'Renders with this shot’s motion board' : 'No motion board yet — generate one below first for better motion (optional)'}>
                       <RefreshCw className="mr-2 h-3.5 w-3.5" />
                       {shot.video_status === 'completed' ? `Re-render — ${shotCost(shot)} credits` : `Render — ${shotCost(shot)} credits`}
