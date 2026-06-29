@@ -63,6 +63,18 @@ const DRAMA_SUBGENRE_GUIDANCE: Record<DramaSubgenre, string> = {
  * label — in which case its AI-drafted recipe (subGenreGuidance) drives generation,
  * falling back to a bare label line if none was stored.
  */
+/**
+ * Round a videoPrompt's timecode ranges to WHOLE seconds (e.g. "1.2–2.8s" → "1–3s")
+ * so the stored + displayed + rendered motion list is clean. Only touches a number
+ * range immediately before an "s" (a timecode), never other decimals in the prose.
+ */
+export function roundShotTimecodes(text: string): string {
+  return text.replace(
+    /(\d+(?:\.\d+)?)(\s*[–-]\s*)(\d+(?:\.\d+)?)(\s*s)/g,
+    (_m, a: string, dash: string, b: string, suffix: string) => `${Math.round(+a)}${dash}${Math.round(+b)}${suffix}`,
+  )
+}
+
 function guidanceBlock(genre: StoryGenre, subGenre?: string | null, subGenreGuidance?: string | null): string {
   let sub = ''
   if (genre === 'fictional_drama' && subGenre) {
@@ -479,8 +491,8 @@ export function buildStoryboardScenePrompts(
   const lowArousal = (beat.emotionalIntensity ?? 5) <= 3
   const cutRhythmRule = lowArousal
     ? `This is a LOW-AROUSAL, slow-tempo scene — it must BREATHE. Do NOT use internal timecoded cut-lists or a montage feel here. Hold on long, still takes (10–15s) with a slow or static camera and let single moments play out; minimal cutting.`
-    : `Sub-4s clips are impossible, so fast pacing WITHIN one continuous moment goes inside that shot's videoPrompt as a SHORT timecoded micro-list — AT MOST ~3 cut-points, all of the SAME action in the SAME space, e.g.:
-"0.0–0.6s: close-up of hands on the desk; 0.6–1.1s: tighter on the pen; 1.1–1.6s: macro of the ink line…"
+    : `Sub-4s clips are impossible, so fast pacing WITHIN one continuous moment goes inside that shot's videoPrompt as a SHORT timecoded micro-list — AT MOST ~3 cut-points, all of the SAME action in the SAME space. Use WHOLE-SECOND timecodes only (integers — 0s, 1s, 2s…), each segment ≥1s, never decimals, e.g.:
+"0–2s: close-up of hands on the desk; 2–3s: tighter on the pen; 3–5s: macro of the ink line…"
 This is for micro-pacing ONE moment — it is NOT for stringing the scene's separate beats together. Keep each shot to ONE coherent action in ONE space; the model renders a single clear moment far better than a whole scene crammed in. When a scene has several DISTINCT beats (a reaction, then a shove, then an object falling), give each beat its OWN shot — never fold them into one over-packed clip.`
   const system = `You are a storyboard artist breaking one scene of a vertical (9:16) video into shots.
 
@@ -500,7 +512,7 @@ Return JSON:
       "vinRole": "open_loop" | "credibility" | "escalation" | "payoff",
       "durationSec": <integer 4-15 — the generation length of this shot>,
       "imagePrompt": "STATIC opening-frame description for image generation: composition, framing, subjects, lighting, mood. NO motion, NO camera moves, NO audio. For a montage shot this is the FIRST cut's frame. Under 900 characters.",
-      "videoPrompt": "Real-time motion/edit direction across the shot's full duration. For steady shots: what moves, camera behavior, pacing. For fast pacing: a SHORT timecoded micro-list (≤3 cuts of the SAME moment/space) — never a string of the scene's separate beats. End with a 'Sound:' line (if audio) then an 'Avoid:' line. Under 4800 characters.",
+      "videoPrompt": "Real-time motion/edit direction across the shot's full duration. For steady shots: what moves, camera behavior, pacing. For fast pacing: a SHORT timecoded micro-list (≤3 cuts of the SAME moment/space) — WHOLE-second integer timecodes only (e.g. 0–2s, 2–5s; never decimals like 2.8s) — never a string of the scene's separate beats. End with a 'Sound:' line (if audio) then an 'Avoid:' line. Under 4800 characters.",
       "referenceNames": ["names of reference assets visible in this shot, max 4"],
       "transition": "continuous" | "cut" | "match_cut",  // how this shot FOLLOWS the previous one
       "endImagePrompt": "STATIC closing-frame description (how THIS shot ENDS): composition, framing, subjects, lighting. NO motion. Only needed when the NEXT shot is a match_cut from this one (so it can echo this ending's framing). Omit otherwise. Under 900 characters."

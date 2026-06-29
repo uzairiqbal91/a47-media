@@ -6,7 +6,7 @@
  *   - the STORYBOARD step forces a cut-to-a-different-image into its OWN keyframed shot
  */
 import { describe, it, expect } from 'vitest'
-import { buildSceneScriptPrompts, buildStoryboardScenePrompts } from '@/lib/ai/story-studio/prompts'
+import { buildSceneScriptPrompts, buildStoryboardScenePrompts, roundShotTimecodes } from '@/lib/ai/story-studio/prompts'
 import type { Beat } from '@/types/story-studio'
 
 const beat: Beat = {
@@ -29,6 +29,21 @@ describe('option A — no sub-shot montage', () => {
     expect(system).toMatch(/ONE KEYFRAME = ONE IMAGE/)
     expect(system).toMatch(/MUST be its OWN shot/)
     expect(system).toMatch(/has no keyframe and will NOT render/)
+  })
+})
+
+describe('roundShotTimecodes — whole-second timecodes', () => {
+  it('rounds decimal timecode ranges to whole seconds', () => {
+    const inp = '0.0–1.2s: stands; 1.2–2.8s: flinch; 2.8–5.0s: recoil.'
+    expect(roundShotTimecodes(inp)).toBe('0–1s: stands; 1–3s: flinch; 3–5s: recoil.')
+  })
+  it('leaves whole-second timecodes untouched', () => {
+    expect(roundShotTimecodes('0–2s: a; 2–5s: b')).toBe('0–2s: a; 2–5s: b')
+  })
+  it('only touches timecodes, not other numbers in the prose', () => {
+    const out = roundShotTimecodes('0.0–2.0s: she holds up 2.5 fingers. Sound: rain.')
+    expect(out).toContain('0–2s')
+    expect(out).toContain('2.5 fingers') // not a timecode → untouched
   })
 })
 

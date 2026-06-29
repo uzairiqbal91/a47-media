@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
-import { buildStoryboardScenePrompts } from '@/lib/ai/story-studio/prompts'
+import { buildStoryboardScenePrompts, roundShotTimecodes } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import {
   beatSheetSchema, storyboardSceneResponseSchema, MAX_SHOTS_PER_EPISODE,
@@ -175,7 +175,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             shot.durationSec = Math.round(Math.min(SHOT_DURATION_MAX, Math.max(SHOT_DURATION_MIN, shot.durationSec)))
           }
           if (typeof shot.imagePrompt === 'string') shot.imagePrompt = shot.imagePrompt.slice(0, 950)
-          if (typeof shot.videoPrompt === 'string') shot.videoPrompt = shot.videoPrompt.slice(0, 4900)
+          // round any decimal timecodes to whole seconds (clean motion list) before clamping
+          if (typeof shot.videoPrompt === 'string') shot.videoPrompt = roundShotTimecodes(shot.videoPrompt).slice(0, 4900)
           if (Array.isArray(shot.referenceNames)) shot.referenceNames = shot.referenceNames.slice(0, 4)
         }
         parsed.shots = parsed.shots.slice(0, MAX_SHOTS_PER_SCENE)
