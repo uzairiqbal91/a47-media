@@ -57,6 +57,14 @@ interface SceneSaveState {
   dirty: Partial<Record<'script_text' | 'description', string>>
 }
 
+// Bounded concurrency: run `fn` over `ids`, max `size` at a time. The per-shot fns
+// handle their own errors (never throw), so one failure can't abort the batch.
+async function runPool(ids: string[], fn: (id: string) => Promise<void>, size = 3) {
+  let next = 0
+  const worker = async () => { while (next < ids.length) await fn(ids[next++]) }
+  await Promise.all(Array.from({ length: Math.min(size, ids.length) }, worker))
+}
+
 export function StoryWizard({ project, episode, initialScenes, initialReferences, initialShots }: StoryWizardProps) {
   const persistedIndex = STEP_INDEX[episode.current_step]
   // Unlock steps from the furthest-progressed DATA too (not just current_step),
@@ -126,6 +134,7 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   const [generatingRefIds, setGeneratingRefIds] = useState<Set<string>>(new Set())
   const [busyShotIds, setBusyShotIds] = useState<Set<string>>(new Set())
   const [generatingAllKeyframes, setGeneratingAllKeyframes] = useState(false)
+  const [approvingAllKeyframes, setApprovingAllKeyframes] = useState(false)
   const [generatingAllBoards, setGeneratingAllBoards] = useState(false)
   const [approving, setApproving] = useState(false)
   const [beatsError, setBeatsError] = useState<string | null>(null)
@@ -633,17 +642,31 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
     setGeneratingAllKeyframes(true)
     try {
       // bounded pool (the keyframe route has no server-side concurrency guard, and
-      // GPT Image 2 is slow); per-shot errors are handled inside the generators and
-      // never throw, so one failure can't abort the batch. Openings first, then endings.
-      const runPool = async (ids: string[], fn: (id: string) => Promise<void>) => {
-        let next = 0
-        const worker = async () => { while (next < ids.length) await fn(ids[next++]) }
-        await Promise.all(Array.from({ length: Math.min(3, ids.length) }, worker))
-      }
+      // GPT Image 2 is slow). Openings first, then endings.
       await runPool(kfTargets, generateKeyframe)
       await runPool(endTargets, generateEndKeyframe)
     } finally {
       setGeneratingAllKeyframes(false)
+    }
+  }
+
+  // Approve every generated-but-unapproved keyframe (openings + match_cut endings) in
+  // one click, so a fully-generated storyboard is render-ready (and match_cut seams,
+  // which need an APPROVED end keyframe, can chain) without approving each by hand.
+  async function approveAllKeyframes() {
+    const kfTargets = shots
+      .filter(s => s.keyframe_status === 'ready' && !busyShotIds.has(s.id))
+      .map(s => s.id)
+    const endTargets = shots
+      .filter(s => !!s.end_image_prompt && s.end_keyframe_status === 'ready' && !busyShotIds.has(s.id))
+      .map(s => s.id)
+    if (kfTargets.length === 0 && endTargets.length === 0) return
+    setApprovingAllKeyframes(true)
+    try {
+      await runPool(kfTargets, approveKeyframe)
+      await runPool(endTargets, approveEndKeyframe)
+    } finally {
+      setApprovingAllKeyframes(false)
     }
   }
 
@@ -943,6 +966,8 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
             onGenerateKeyframe={generateKeyframe}
             onGenerateAll={generateAllKeyframes}
             generatingAll={generatingAllKeyframes}
+            onApproveAll={approveAllKeyframes}
+            approvingAll={approvingAllKeyframes}
             onApproveKeyframe={approveKeyframe}
             onGenerateEndKeyframe={generateEndKeyframe}
             onApproveEndKeyframe={approveEndKeyframe}
