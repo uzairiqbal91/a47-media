@@ -619,21 +619,29 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
   // path with a small concurrency pool — the keyframe route has no server-side
   // concurrency guard and GPT Image 2 is slow, so we avoid firing all at once.
   async function generateAllKeyframes() {
-    const targets = shots
+    // Opening keyframes for every shot that still needs one.
+    const kfTargets = shots
       .filter(s => (s.keyframe_status === 'none' || s.keyframe_status === 'failed') && !!s.image_prompt && !busyShotIds.has(s.id))
       .map(s => s.id)
-    if (targets.length === 0) return
+    // match_cut ENDING keyframes: a shot with an end_image_prompt is pinned to END on it
+    // (the next shot graphic-matches it). Without these a match_cut seam can't chain — so
+    // "Generate all keyframes" must cover them too, not just the opening frames.
+    const endTargets = shots
+      .filter(s => !!s.end_image_prompt && (s.end_keyframe_status === 'none' || s.end_keyframe_status === 'failed') && !busyShotIds.has(s.id))
+      .map(s => s.id)
+    if (kfTargets.length === 0 && endTargets.length === 0) return
     setGeneratingAllKeyframes(true)
     try {
-      const POOL = 3
-      let next = 0
-      const worker = async () => {
-        while (next < targets.length) {
-          const id = targets[next++]
-          await generateKeyframe(id)
-        }
+      // bounded pool (the keyframe route has no server-side concurrency guard, and
+      // GPT Image 2 is slow); per-shot errors are handled inside the generators and
+      // never throw, so one failure can't abort the batch. Openings first, then endings.
+      const runPool = async (ids: string[], fn: (id: string) => Promise<void>) => {
+        let next = 0
+        const worker = async () => { while (next < ids.length) await fn(ids[next++]) }
+        await Promise.all(Array.from({ length: Math.min(3, ids.length) }, worker))
       }
-      await Promise.all(Array.from({ length: Math.min(POOL, targets.length) }, worker))
+      await runPool(kfTargets, generateKeyframe)
+      await runPool(endTargets, generateEndKeyframe)
     } finally {
       setGeneratingAllKeyframes(false)
     }
