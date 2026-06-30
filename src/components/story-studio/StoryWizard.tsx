@@ -679,29 +679,30 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
       .map(s => s.id)
     if (targets.length === 0) return
     setGeneratingAllBoards(true)
-    setShots(prev => prev.map(s => targets.includes(s.id) ? { ...s, motion_board_status: 'generating', uiError: undefined } : s))
     try {
-      const POOL = 3
-      let next = 0
-      const worker = async () => {
-        while (next < targets.length) {
-          const id = targets[next++]
-          try {
-            const res = await fetch(`/api/story-studio/shots/${id}/motion-board`, { method: 'POST' })
-            const json = await res.json().catch(() => ({}))
-            setShots(prev => prev.map(s => s.id === id
-              ? (res.ok
-                  ? { ...s, motion_board_url: json.motionBoardUrl ?? s.motion_board_url, motion_board_status: 'ready', uiError: undefined }
-                  : { ...s, motion_board_status: 'failed', uiError: json.error })
-              : s))
-          } catch {
-            setShots(prev => prev.map(s => s.id === id ? { ...s, motion_board_status: 'failed', uiError: 'Network error — retry' } : s))
-          }
-        }
-      }
-      await Promise.all(Array.from({ length: Math.min(POOL, targets.length) }, worker))
+      await runPool(targets, generateOneMotionBoard)
     } finally {
       setGeneratingAllBoards(false)
+    }
+  }
+
+  // Generate ONE shot's board. Marks 'generating' only when its worker actually
+  // starts it (NOT upfront for the whole batch), so queued shots keep their real
+  // status — the count stays accurate and an interrupted run (this batch is
+  // client-side, no server resume) leaves a clean 'none' to re-click, never a stuck
+  // spinner. Errors are handled here (never thrown) so one failure can't abort the pool.
+  async function generateOneMotionBoard(id: string) {
+    setShots(prev => prev.map(s => s.id === id ? { ...s, motion_board_status: 'generating', uiError: undefined } : s))
+    try {
+      const res = await fetch(`/api/story-studio/shots/${id}/motion-board`, { method: 'POST' })
+      const json = await res.json().catch(() => ({}))
+      setShots(prev => prev.map(s => s.id === id
+        ? (res.ok
+            ? { ...s, motion_board_url: json.motionBoardUrl ?? s.motion_board_url, motion_board_status: 'ready', uiError: undefined }
+            : { ...s, motion_board_status: 'failed', uiError: json.error })
+        : s))
+    } catch {
+      setShots(prev => prev.map(s => s.id === id ? { ...s, motion_board_status: 'failed', uiError: 'Network error — retry' } : s))
     }
   }
 

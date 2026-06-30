@@ -151,7 +151,7 @@ export function Step6Shots({ shots, scenes, aspectRatio, starting, error, onRend
           {boardPending > 0 && (
             <Button
               variant="outline" onClick={onGenerateAllBoards} disabled={generatingAllBoards}
-              title="Generate the motion-board movement guides for every approved shot that doesn't have one yet. Boards are used at render — generate them first for the best motion."
+              title="Generate the motion-board movement guides for every approved shot that doesn't have one yet. Boards are used at render — generate them first for the best motion. Keep this tab open while they generate (boards don't resume in the background like renders do)."
             >
               {generatingAllBoards ? <Spinner className="mr-2 h-4 w-4" /> : <LayoutGrid className="mr-2 h-4 w-4" />}
               {generatingAllBoards ? 'Generating boards…' : `Generate motion boards (${boardPending}) — ${boardPending} cr`}
