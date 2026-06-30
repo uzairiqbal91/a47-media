@@ -50,9 +50,10 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
   // face-block routing: a photoreal (cinematic) shot WITH a character → HappyHorse.
   const visualStyle = (proj as { visual_style?: string | null } | null)?.visual_style ?? null
   // PER-SHOT motion board, prepended to this shot's references to bias its
-  // movement. Board-first: auto-generate it if missing so every render uses one
-  // (it can't be applied retroactively). Best-effort — a board failure (incl.
-  // insufficient credits) must not block the render.
+  // movement. Render only CONSUMES an existing board (pre-generated via the
+  // motion-board route / Step-6 pool) — it no longer generates one inline (that
+  // GPT Image 2 call was the orphan window). A shot with no board just renders
+  // without one; bridging it below is best-effort and never blocks the render.
   let motionBoardPath = (shot as { motion_board_path?: string | null }).motion_board_path ?? null
 
   // explicit override wins; otherwise the shot's persisted choice (so the drain

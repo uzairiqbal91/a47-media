@@ -14,7 +14,7 @@ ALTER TABLE story_episodes
   CHECK (brief IS NULL OR pg_column_size(brief) < 65536);
 
 -- 2) New wizard step 'brief', positioned between 'idea' and 'beats'.
-ALTER TABLE story_episodes DROP CONSTRAINT story_episodes_current_step_check;
+ALTER TABLE story_episodes DROP CONSTRAINT IF EXISTS story_episodes_current_step_check;
 ALTER TABLE story_episodes ADD CONSTRAINT story_episodes_current_step_check
   CHECK (current_step IN ('idea','brief','beats','script','references','storyboard','shots','done'));
 

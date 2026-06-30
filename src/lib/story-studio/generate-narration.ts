@@ -33,7 +33,11 @@ function wavDurationSec(buf: ArrayBuffer): number {
   while (off + 8 <= buf.byteLength) {
     const id = String.fromCharCode(dv.getUint8(off), dv.getUint8(off + 1), dv.getUint8(off + 2), dv.getUint8(off + 3))
     const sz = dv.getUint32(off + 4, true)
-    if (id === 'fmt ') byteRate = dv.getUint32(off + 12, true)
+    // ByteRate is at fmt-data offset 8 → off+16 (off+8 AudioFormat, off+10
+    // NumChannels, off+12 SampleRate, off+16 ByteRate). Reading off+12
+    // (SampleRate) inflated duration by blockAlign (~2x mono 16-bit), so the
+    // fit loop almost never accepted a take and every scene needlessly re-voiced.
+    if (id === 'fmt ') byteRate = dv.getUint32(off + 16, true)
     if (id === 'data') { dataSize = sz; break }
     off += 8 + sz + (sz % 2)
   }

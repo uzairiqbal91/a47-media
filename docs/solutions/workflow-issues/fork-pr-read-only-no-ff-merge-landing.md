@@ -1,6 +1,7 @@
 ---
 title: "Landing a read-only fork PR to main together with local review fixes"
 date: "2026-06-26"
+last_updated: "2026-06-29"
 category: workflow-issues
 module: "git/github-pr-merge"
 problem_type: workflow_issue
@@ -11,6 +12,7 @@ applies_when:
   - "A code review produced fix commits that must land with the PR, in the same deploy, before merge"
   - "The base branch (main) has no branch protection requiring a PR or CI gate"
   - "You hold admin/push on origin (the canonical repo) but not on the fork remote"
+  - "A cross-repository (isCrossRepository) review ran in pr-remote scope (no PR checkout), so you must integrate a fetched review ref rather than a checked-out branch"
 tags:
   - git
   - github
@@ -57,15 +59,16 @@ git commit -m "fix(review): <hardening summary>"
 
 The fix commit is a **descendant** of the PR head, so the original head commit stays reachable from `main` after the merge — the condition GitHub uses to mark a PR Merged.
 
-**Step 3 — Verify locally before merging.** This path bypasses the PR's CI, so the local gate is your only safety net:
+**Step 3 — Verify the *combined* tree locally before merging.** This path bypasses the PR's CI, so the local gate is your only safety net — and crucially it runs against the integrated `PR + fixes` tree, which neither the PR's CI nor the reviewer's pr-remote scope ever saw:
 
 ```bash
 npm run test:run   # or the project's test command
 npx tsc --noEmit
 npm run lint        # or the project's lint gate
+npm run build       # add this when pushing main auto-deploys to prod — tsc+tests don't catch every build-only break
 ```
 
-Do not proceed if anything is red.
+Do not proceed if anything is red — **with one exception**: a failure that already exists on the target branch is not your regression. Prove it before discounting it: if `git diff origin/main HEAD -- <failing-test-file> <code-under-test>` is **empty**, the files are byte-identical to `origin/main` and the failure pre-dates your work (e.g. a stale test left red by an earlier commit). Don't block the merge on the target branch's own pre-existing redness; flag it separately. A failure in files your merge *did* touch is a real regression — fix it or revert.
 
 **Step 4 — Integrate into main and push:**
 
@@ -86,6 +89,32 @@ gh pr view 280 --json state,mergedAt,mergedBy   # expect state: MERGED
 ```
 
 If it shows `CLOSED`, the head commit was not reachable — check that the fix commit was built on top of the original PR head, not on a rebase/squash that rewrote the SHAs.
+
+### Variant — cross-repo (pr-remote) review: fix on `main`, not on a PR branch
+
+When the review ran in **pr-remote scope** (`isCrossRepository: true`, working tree never switched to the PR head — you inspected via `git show <ref>:<path>`), there is no checked-out PR branch to layer fixes onto. Invert the order: **merge first, then fix on `main`.** The PR head still becomes reachable, so it still shows Merged.
+
+```bash
+# 1. fetch the PR head into a review ref (no checkout)
+git fetch --no-tags origin pull/290/head:refs/review/pr-290-head
+
+# 2. integrate it into main directly — no `gh pr checkout`
+git checkout main && git merge --ff-only origin/main        # main current
+git merge --no-ff refs/review/pr-290-head -m "Merge PR #290: <title>"
+
+# 3. apply the review fixes ON main now (the merged tree is the working tree)
+#    ...edit files...
+git commit -am "fix(review): <summary>"      # separate, labeled commit
+
+# 4. verify the combined tree (Step 3 gate), then push
+git push origin HEAD:main                     # one-shot push of current HEAD to main
+gh pr view 290 --json state,mergedAt          # → MERGED
+```
+
+Two gotchas seen on PR #290:
+
+- **`git merge-base --is-ancestor origin/main <PRhead>` can return false even when the PR body claims "main is an ancestor"** — `main` had a later docs-only commit the PR didn't include. A `--no-ff` 3-way merge handles the divergence cleanly; don't expect a fast-forward. Inspect any conflict by hand — never "accept mine" wholesale.
+- **`git push origin HEAD:main`** pushes your current HEAD to `main` in one shot (the merge commit + the `fix(review)` commit together). Keep the `--no-ff` merge commit so the PR head stays reachable (Merged, not Closed).
 
 ## Why This Matters
 
@@ -148,9 +177,33 @@ gh pr view 280 --json state,mergedAt,mergedBy
 
 Both the original 12 PR commits and the `fix(review):` commit landed in the single merge commit, one deploy, with #280 shown as Merged.
 
+**PR #290 (kenooimh fork → A47-AI, HappyHorse 1.1 + Story Studio reliability), reviewed in pr-remote scope — fix-on-`main` variant:**
+
+```bash
+# review ran without checkout (cross-repo) — inspect via the fetched ref:
+git fetch --no-tags origin pull/290/head:refs/review/pr-290-head
+git show 'refs/review/pr-290-head:src/lib/story-studio/model-routing.ts'   # quote paths with [id] brackets
+
+# integrate, then fix on main:
+git checkout main && git merge --ff-only origin/main
+git merge --no-ff refs/review/pr-290-head -m "Merge PR #290: HappyHorse 1.1 + Story Studio brief gate, ..."
+# ...apply 6 review fixes to the merged tree...
+git commit -am "fix(review): address PR #290 review findings (narration, motion-board, storyboard)"
+
+# verify combined tree (2 mission-control tests were red — but `git diff origin/main HEAD -- <those files>`
+# was empty, so pre-existing on main, not our regression); tsc + vitest + next build otherwise green:
+npx tsc --noEmit && npm run test:run && npm run build
+
+git push origin HEAD:main
+gh pr view 290 --json state,mergedAt   # → { "state": "MERGED", "mergedAt": "2026-06-29T10:03:34Z" }
+```
+
+The fixes were applied **after** the merge (no PR branch existed locally), and `git push origin HEAD:main` shipped the merge commit + the `fix(review)` commit together; #290 showed Merged.
+
 ## Related
 
 - [`integration-issues/fork-based-pr-merge-workflow-and-conflict-resolution.md`](../integration-issues/fork-based-pr-merge-workflow-and-conflict-resolution.md) — the **sibling strategy** for the *writable* fork: resolve conflicts locally and push back **to the fork remote**. Use that when you have write access to the fork; use this doc when the fork is read-only. (That doc's push-to-fork step is now partially stale for the `kenooimh` fork, which 403s — see the project memory note `git-push-setup`.)
 - [`integration-issues/vercel-fork-auth-gate-per-commit-sha.md`](../integration-issues/vercel-fork-auth-gate-per-commit-sha.md) — the Vercel fork-auth gate is per-commit-SHA; this no-ff-to-main landing avoids it entirely (the merge commit is authored on origin), so the `gh pr merge --squash --admin` workaround isn't needed for this flow.
 - [`code-review/merge-conflict-accept-mine-silent-feature-reversion.md`](../code-review/merge-conflict-accept-mine-silent-feature-reversion.md) — the `--no-ff` merge here is the safe alternative to the wholesale "accept mine" anti-pattern that doc documents.
 - Shipped landing PR #280 (merge `01bc5200`, review-fix commit `287aff48`).
+- Shipped landing PR #290 (merge `77deed91`, review-fix commit `b55ff6f3`) — the pr-remote fix-on-`main` variant above.

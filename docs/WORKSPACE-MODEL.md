@@ -13,11 +13,18 @@ Two access patterns now coexist on `client_workspaces`. Pick the right one for e
 | Model | Use for | Helper | RLS pattern |
 |-------|---------|--------|-------------|
 | **Single-owner** (original) | Auto-created signup workspaces, agent tool executors, content-generation routes where one human owns the workspace | `createWorkspaceScopedClient(workspaceId, userId)` | `created_by = auth.uid()` |
-| **Cross-staff visible** (Clients section) | `/clients` surface, 5-step pipeline routes, editorial guideline routes, Mission Control filter | `createStaffWorkspaceSession(workspaceId, staffUserId)` from `src/lib/workspace/staff-workspace-client.ts` | `is_staff(auth.uid())` on the new Clients-section tables; `client_workspaces` itself retains `created_by`-based RLS but is queried through the service client after staff verification |
+| **Cross-staff visible** (Clients section) | `/clients` surface, 5-step pipeline routes, editorial guideline routes, Mission Control filter | `createStaffWorkspaceSession(workspaceId, staffUserId)` from `src/lib/workspace/staff-workspace-client.ts` | `is_staff(auth.uid())` on the new Clients-section tables; `client_workspaces` itself has **only** the `created_by`-based SELECT policy (no cross-staff policy), so cross-staff reads **must** go through the service client after `is_staff()` verification — see the canonical list/open paths below |
 
 **Why both:** the original model is correct for product surfaces where workspace ownership is the privacy boundary (your dashboard, your runs, your content). The new model is correct for the internal agency surface where any A47 staff member must be able to pick up any client without explicit per-workspace ACLs. Per-client ACLs are out of scope for v1 of the Clients section.
 
 **Never collapse the two.** Agent tool executors still pass through `createWorkspaceScopedClient` even for cross-staff workspaces — the tool's privacy boundary is the human who triggered it, not workspace visibility.
+
+**Canonical cross-staff list/open paths.** Because `client_workspaces` carries only the single-owner SELECT policy, a user-bound query returns only the caller's *own* workspaces — it does **not** widen to all staff. Cross-staff visibility therefore lives entirely at the service-client boundary, and a list surface and its detail/open surface must use the **same** model (or the list shows entries that 404 on click):
+
+- **List** (Mission Control panel + `WorkspaceSidebar`): `listStaffClientWorkspaces(userId)` in `src/lib/clients/staff-client-list.ts` — service client after an `is_staff()` check, gated to clients with a Definitive master lens via the shared `getDefinitiveLensIds()` helper. Do not re-query `client_workspaces` with the user-bound client for a staff list; it silently returns only your own rows.
+- **Open** (`src/app/w/[workspaceId]/layout.tsx`): owner fast-path via the user-bound client, then an `is_staff()` service-client fallback so a colleague's workspace resolves instead of `notFound()`.
+
+This divergence was a real bug — the sidebar used a user-bound query (own workspaces only, no lens gate) while the panel used the service path, and `/w/[id]` 404'd for colleagues' workspaces. See `docs/solutions/integration-issues/mission-control-clients-definitive-lens-visibility.md`.
 
 ### `publishers.is_staff`
 
