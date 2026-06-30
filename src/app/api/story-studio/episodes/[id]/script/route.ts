@@ -5,7 +5,7 @@ import { buildSceneScriptPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import {
   beatSheetSchema, sceneScriptResponseSchema,
-  type Beat, type DramaSubgenre, type StoryGenre, type StoryLanguage,
+  type Beat, type StoryGenre, type StoryLanguage,
 } from '@/types/story-studio'
 import { z } from 'zod'
 

@@ -5,7 +5,7 @@ import { buildSceneScriptRewritePrompt } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import {
   beatSheetSchema,
-  type DramaSubgenre, type StoryGenre, type StoryLanguage,
+  type StoryGenre, type StoryLanguage,
 } from '@/types/story-studio'
 
 export const maxDuration = 60

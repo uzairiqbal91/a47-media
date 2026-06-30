@@ -6,7 +6,7 @@ import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import {
   beatSheetSchema, storyboardSceneResponseSchema, MAX_SHOTS_PER_EPISODE,
   MAX_SHOTS_PER_SCENE, MAX_EPISODE_SECONDS, SHOT_DURATION_MIN, SHOT_DURATION_MAX,
-  type Beat, type DramaSubgenre, type StoryGenre, type VisualStyle,
+  type Beat, type StoryGenre, type VisualStyle,
 } from '@/types/story-studio'
 import { z } from 'zod'
 
