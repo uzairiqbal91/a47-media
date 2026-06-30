@@ -1,7 +1,7 @@
 ---
 title: "Landing a read-only fork PR to main together with local review fixes"
 date: "2026-06-26"
-last_updated: "2026-06-29"
+last_updated: "2026-06-30"
 category: workflow-issues
 module: "git/github-pr-merge"
 problem_type: workflow_issue
@@ -13,6 +13,7 @@ applies_when:
   - "The base branch (main) has no branch protection requiring a PR or CI gate"
   - "You hold admin/push on origin (the canonical repo) but not on the fork remote"
   - "A cross-repository (isCrossRepository) review ran in pr-remote scope (no PR checkout), so you must integrate a fetched review ref rather than a checked-out branch"
+  - "The PR's code depends on a DB migration that is hand-applied (decoupled from deploy), and pushing to main auto-deploys — so the schema dependency must be confirmed live before the push"
 tags:
   - git
   - github
@@ -70,6 +71,18 @@ npm run build       # add this when pushing main auto-deploys to prod — tsc+te
 
 Do not proceed if anything is red — **with one exception**: a failure that already exists on the target branch is not your regression. Prove it before discounting it: if `git diff origin/main HEAD -- <failing-test-file> <code-under-test>` is **empty**, the files are byte-identical to `origin/main` and the failure pre-dates your work (e.g. a stale test left red by an earlier commit). Don't block the merge on the target branch's own pre-existing redness; flag it separately. A failure in files your merge *did* touch is a real regression — fix it or revert.
 
+**Step 3.5 — Verify any DB migration the PR's code DEPENDS ON is already applied to prod.** `tsc`/tests/build cannot catch this: a green build that `SELECT`s or writes a new column still 500s in production if the migration was never run. On this repo `story_*` migrations are hand-run in the Supabase SQL Editor (not auto-applied by deploy), so the migration file shipping in the PR does **not** prove the column exists in prod — and pushing to `main` deploys the dependent code immediately. Confirm the column/table/constraint is live *before* the push:
+
+```sql
+-- prod check for a column the PR's routes SELECT (e.g. PR #291 added these reads)
+SELECT column_name, data_type, is_nullable
+FROM information_schema.columns
+WHERE table_name = 'story_projects' AND column_name = 'sub_genre_guidance';
+-- expect one row; an empty result means the migration is NOT applied → do NOT push
+```
+
+If the migration isn't applied, apply it (or have the migration owner apply it) and re-check before pushing — never ship code whose first prod request hits a missing column.
+
 **Step 4 — Integrate into main and push:**
 
 ```bash
@@ -123,6 +136,7 @@ Two gotchas seen on PR #290:
 - **`maintainerCanModify: true` is a GitHub-API permission, not a git-remote permission.** The Merge button and web editor act through the GitHub API on your behalf; a local `git push <fork-remote>` authenticates directly against the fork and is a different code path the flag does not unlock.
 - **It also sidesteps the Vercel fork-auth gate.** The merge commit is authored on origin, not on the fork, so the per-commit fork-auth gate does not re-fire (see Related) — no `--admin` workaround needed.
 - **Direct push to `main` bypasses PR CI** — the local verification in Step 3 is the whole safety net.
+- **An auto-deploy `main` makes the migration-applied check (Step 3.5) part of that net.** Migrations here are hand-run in Supabase, decoupled from the code deploy, so a code-green PR can still take prod down the instant a route reads a column that was never added. CI never checks this; the human landing the PR is the only gate. Verify the schema dependency is live before the push, not after the 500s.
 
 ## When to Apply
 
@@ -200,6 +214,31 @@ gh pr view 290 --json state,mergedAt   # → { "state": "MERGED", "mergedAt": "2
 
 The fixes were applied **after** the merge (no PR branch existed locally), and `git push origin HEAD:main` shipped the merge commit + the `fix(review)` commit together; #290 showed Merged.
 
+**PR #291 (kenooimh fork → A47-AI, Story Studio seam routing + custom drama types), reviewed in pr-remote scope — fix-on-a-review-branch variant + migration check:**
+
+```bash
+git fetch --no-tags origin pull/291/head:refs/review/pr-291-head
+# merge-base == current main HEAD, so the PR branches cleanly off main.
+
+# verified the combined tree from a local branch at the PR head (Step 3):
+git checkout -b review/pr-291 refs/review/pr-291-head
+npx tsc --noEmit            # 0 errors
+npx vitest run __tests__/lib/story-studio   # 103/103 pass
+# full suite: only mission-control/page-filter.test.ts red — `git diff` vs main empty → pre-existing (3rd PR to hit it)
+
+# applied the one review fix (dead DramaSubgenre imports left by a sub_genre cast widening to string),
+git commit -m "fix(review): drop unused DramaSubgenre type imports (PR #291)"
+
+# Step 3.5 — the PR's 7 routes SELECT a NEW column; confirmed it's applied in prod BEFORE pushing:
+#   SELECT ... WHERE table_name='story_projects' AND column_name='sub_genre_guidance';  → one row ✓
+
+git checkout main && git merge --no-ff review/pr-291 -m "Merge PR #291: Story Studio seam routing ..."
+git push origin main
+gh pr view 291 --json state,mergedAt   # → { "state": "MERGED", "mergedAt": "2026-06-30T12:03:31Z" }
+```
+
+Same outcome as #290; the only added gate was the prod-schema check (Step 3.5) because the PR's routes read a hand-applied column. Note the project has **no eslint and `noUnusedLocals` is off**, so the unused-import finding was a cleanup nit, not a build break — `tsc` stayed green with or without the fix.
+
 ## Related
 
 - [`integration-issues/fork-based-pr-merge-workflow-and-conflict-resolution.md`](../integration-issues/fork-based-pr-merge-workflow-and-conflict-resolution.md) — the **sibling strategy** for the *writable* fork: resolve conflicts locally and push back **to the fork remote**. Use that when you have write access to the fork; use this doc when the fork is read-only. (That doc's push-to-fork step is now partially stale for the `kenooimh` fork, which 403s — see the project memory note `git-push-setup`.)
@@ -207,3 +246,4 @@ The fixes were applied **after** the merge (no PR branch existed locally), and `
 - [`code-review/merge-conflict-accept-mine-silent-feature-reversion.md`](../code-review/merge-conflict-accept-mine-silent-feature-reversion.md) — the `--no-ff` merge here is the safe alternative to the wholesale "accept mine" anti-pattern that doc documents.
 - Shipped landing PR #280 (merge `01bc5200`, review-fix commit `287aff48`).
 - Shipped landing PR #290 (merge `77deed91`, review-fix commit `b55ff6f3`) — the pr-remote fix-on-`main` variant above.
+- Shipped landing PR #291 (merge `280e372a`, review-fix commit `fd10df96`) — pr-remote review, fixed on a local review branch, added the prod-schema dependency check (Step 3.5) before the auto-deploy push.
