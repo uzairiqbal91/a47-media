@@ -40,6 +40,23 @@ export const DRAMA_SUBGENRE_LABELS: Record<DramaSubgenre, string> = {
   thriller: 'Thriller / Suspense',
 }
 
+// Custom drama type (option C): a project's sub_genre can be a built-in enum key OR
+// a user's free-text label, paired with an AI-drafted storytelling recipe stored in
+// sub_genre_guidance. These bound the custom inputs.
+export const CUSTOM_SUBGENRE_LABEL_MAX = 60
+export const SUBGENRE_GUIDANCE_MAX = 1500
+
+/** True when the value is one of the built-in drama types (vs a custom label). */
+export function isBuiltInSubgenre(sub: string | null | undefined): sub is DramaSubgenre {
+  return !!sub && (DRAMA_SUBGENRES as readonly string[]).includes(sub)
+}
+
+/** Display label for any sub_genre: the built-in label, or the custom label as-is. */
+export function subGenreDisplayLabel(sub: string | null | undefined): string {
+  if (!sub) return ''
+  return isBuiltInSubgenre(sub) ? DRAMA_SUBGENRE_LABELS[sub] : sub
+}
+
 // Visual style — the art-direction LOCK. Applies to ALL genres. Injected into
 // every reference-image AND keyframe prompt (ai/story-studio/prompts.ts) so the
 // whole episode shares one look — the enforcement for cross-shot/character
@@ -224,8 +241,12 @@ export const createProjectSchema = z.object({
   name: z.string().trim().min(1).max(100),
   genre: z.enum(STORY_GENRES),
   ideaText: z.string().trim().min(IDEA_MIN_CHARS).max(IDEA_MAX_CHARS),
-  // optional drama sub-type; ignored (nulled) by the route unless genre is drama
-  subGenre: z.enum(DRAMA_SUBGENRES).nullish(),
+  // optional drama sub-type; ignored (nulled) by the route unless genre is drama.
+  // A built-in enum key (e.g. 'revenge') OR a custom free-text label. Custom labels
+  // carry their AI-drafted storytelling recipe in subGenreGuidance.
+  subGenre: z.string().trim().min(1).max(CUSTOM_SUBGENRE_LABEL_MAX).nullish(),
+  // storytelling recipe for a CUSTOM sub-type (option C); ignored for built-ins.
+  subGenreGuidance: z.string().trim().max(SUBGENRE_GUIDANCE_MAX).nullish(),
   // visual art-direction style (all genres); defaults to cinematic at the route
   visualStyle: z.enum(STORY_VISUAL_STYLES).optional(),
   // spoken-script language (all genres); defaults to English at the route
@@ -268,7 +289,8 @@ export interface StoryProject {
   publisher_id: string
   name: string
   genre: StoryGenre
-  sub_genre: DramaSubgenre | null
+  sub_genre: string | null            // built-in enum key OR a custom free-text label
+  sub_genre_guidance: string | null   // storytelling recipe for a custom sub-type (null for built-ins)
   visual_style: VisualStyle | null
   language: StoryLanguage | null
   generate_audio: boolean | null
@@ -289,6 +311,14 @@ export interface StoryEpisode {
   brief: Brief | null
   created_at: string
   updated_at: string
+}
+
+// Counts returned by the episode-wide visual cascade (restaleEpisode). Each is an
+// independent row-set (a shot can be both freshly-staled and dequeued) — NOT additive.
+export interface RestaleCounts {
+  scenes: number   // scenes flipped stale:false → true
+  shots: number    // shots flipped stale:false → true
+  dequeued: number // shots dequeued queued → none (render credit protected)
 }
 
 export interface StoryScene {

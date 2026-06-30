@@ -44,7 +44,7 @@ async function brief(idea: string, ending: string, tone: string) {
 }
 
 async function beats(idea: string, b: Brief | null) {
-  const { system, user } = buildBeatSheetPrompts('fictional_drama', idea, 'thriller', b)
+  const { system, user } = buildBeatSheetPrompts('fictional_drama', idea, 'thriller', null, b)
   const r = await callJson<unknown>(system, user, 8192)
   const v = beatsResponseSchema.safeParse(r)
   return v.success ? v.data : null

@@ -28,7 +28,7 @@ async function run(label: string, sub: DramaSubgenre | null) {
   const g = await callJson<{ logline: string; lead: Brief['lead']; setting: string }>(bs, bu, 1200)
   if (!g) { console.log(`${label}: brief failed`); return }
   const brief: Brief = { length: 'standard', ending: 'bittersweet', tone: 'heartfelt', ...g, confirmed: true }
-  const { system: ks, user: ku } = buildBeatSheetPrompts('fictional_drama', IDEA, sub, brief)
+  const { system: ks, user: ku } = buildBeatSheetPrompts('fictional_drama', IDEA, sub, null, brief)
   const r = beatsResponseSchema.safeParse(await callJson(ks, ku, 8192))
   console.log(`\n═══ ${label} ═══`)
   console.log('LOGLINE:', g.logline)

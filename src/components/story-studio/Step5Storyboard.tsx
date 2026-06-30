@@ -23,6 +23,8 @@ interface Step5StoryboardProps {
   onGenerateKeyframe: (shotId: string) => void
   onGenerateAll: () => void
   generatingAll: boolean
+  onApproveAll: () => void
+  approvingAll: boolean
   onApproveKeyframe: (shotId: string) => void
   onGenerateEndKeyframe: (shotId: string) => void
   onApproveEndKeyframe: (shotId: string) => void
@@ -36,7 +38,7 @@ interface Step5StoryboardProps {
 
 export function Step5Storyboard({
   shots, scenes, aspectRatio, proposing, error, busyShotIds,
-  onPropose, onRestoryboardScene, restoryboardingScene, onGenerateKeyframe, onGenerateAll, generatingAll, onApproveKeyframe, onGenerateEndKeyframe, onApproveEndKeyframe, onEditPrompt, onSetContinuityAnchor, onSetTransition, onDeleteShot, onApprove, approving,
+  onPropose, onRestoryboardScene, restoryboardingScene, onGenerateKeyframe, onGenerateAll, generatingAll, onApproveAll, approvingAll, onApproveKeyframe, onGenerateEndKeyframe, onApproveEndKeyframe, onEditPrompt, onSetContinuityAnchor, onSetTransition, onDeleteShot, onApprove, approving,
 }: Step5StoryboardProps) {
   if (shots.length === 0) {
     return (
@@ -58,6 +60,11 @@ export function Step5Storyboard({
   const missingScenes = scenes.filter(s => !scenesWithShots.has(s.id))
   // Shots that still need a keyframe (none yet or a prior failure) and can generate.
   const pendingCount = shots.filter(s => (s.keyframe_status === 'none' || s.keyframe_status === 'failed') && !!s.image_prompt).length
+  // generated-but-unapproved keyframes (openings + match_cut endings) — only approved
+  // shots render, and a match_cut seam needs its ending keyframe approved to chain.
+  const approvableCount =
+    shots.filter(s => s.keyframe_status === 'ready').length +
+    shots.filter(s => !!s.end_image_prompt && s.end_keyframe_status === 'ready').length
 
   return (
     <div className="space-y-6 px-5 py-5">
@@ -76,6 +83,12 @@ export function Step5Storyboard({
             <Button size="sm" onClick={onGenerateAll} disabled={generatingAll || proposing}>
               {generatingAll ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <Images className="mr-2 h-3.5 w-3.5" />}
               {generatingAll ? 'Generating keyframes…' : `Generate all keyframes (${pendingCount}) · ${pendingCount} credit${pendingCount === 1 ? '' : 's'}`}
+            </Button>
+          )}
+          {approvableCount > 0 && (
+            <Button variant="outline" size="sm" onClick={onApproveAll} disabled={approvingAll || generatingAll}>
+              {approvingAll ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <Check className="mr-2 h-3.5 w-3.5" />}
+              {approvingAll ? 'Approving…' : `Approve all keyframes (${approvableCount})`}
             </Button>
           )}
         </div>

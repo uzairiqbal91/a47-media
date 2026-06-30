@@ -41,12 +41,14 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
   // generate_audio flag in routeShot; no-op for DashScope models. Defaults on.
   const { data: ep } = await serviceClient
     .from('story_episodes')
-    .select('story_projects(generate_audio, aspect_ratio)')
+    .select('story_projects(generate_audio, aspect_ratio, visual_style)')
     .eq('id', shot.episode_id)
     .single()
   const proj = Array.isArray(ep?.story_projects) ? ep?.story_projects[0] : ep?.story_projects
   const generateAudio = (proj as { generate_audio?: boolean } | null)?.generate_audio ?? true
   const aspectRatio = (proj as { aspect_ratio?: string } | null)?.aspect_ratio ?? '9:16'
+  // face-block routing: a photoreal (cinematic) shot WITH a character → HappyHorse.
+  const visualStyle = (proj as { visual_style?: string | null } | null)?.visual_style ?? null
   // PER-SHOT motion board, prepended to this shot's references to bias its
   // movement. Render only CONSUMES an existing board (pre-generated via the
   // motion-board route / Step-6 pool) — it no longer generates one inline (that
@@ -154,6 +156,8 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       }
 
       const referenceUrls = labeledRefs.map(r => r.url)
+      // a character ref ≈ a (potentially photoreal) human face — the Seedance block trigger
+      const hasCharacterReference = labeledRefs.some(r => r.kind === 'character')
 
       // Seam pin (first+last): driven by the NEXT shot's transition.
       //  • `continuous` → THIS shot ends on the next shot's OPENING keyframe (the
@@ -177,18 +181,26 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
         console.error('[story-studio] seam-pin lookup failed (rendering without pin):', e)
       }
 
-      const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls, generateAudio, lastFrameUrl, aspectRatio }, effectiveModel)
+      const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls, generateAudio, lastFrameUrl, aspectRatio, hasCharacterReference, visualStyle }, effectiveModel)
 
       // Model-aware prompt optimization (per the chosen model's prompt guide).
-      // Image order MUST mirror routeShot. For a continuous seam on Seedance the
-      // render is first+last (no reference_image), so the map is just first/last.
-      // first+last applied when the route is a chaining mode (Seedance roles, or
-      // the Wan i2v media[first,last] mapping). For Wan, optimizeRenderPrompt has
-      // no guide for 'wan2.7-i2v' → it falls back to the raw prompt (fine).
-      const usedFirstLast = !!lastFrameUrl && (route.model === 'seedance-2-0' || route.model === 'wan2.7-i2v')
-      const imageRefs: ImageRef[] = usedFirstLast
-        ? [{ label: 'opening keyframe', kind: 'first_frame' }, { label: `closing frame (${seamKind ?? 'continuous'})`, kind: 'last_frame' }]
-        : [{ label: 'keyframe', kind: 'first_frame' }, ...labeledRefs.slice(0, 4)]
+      // Image order MUST mirror routeShot's references/media exactly (@Image N binding).
+      //  • Seedance seam → first_frame + last_frame + reference_image[] (board + char
+      //    refs are KEPT — Seedance 2.0 allows it), so bind all of them.
+      //  • Wan i2v seam → frames only (DashScope i2v media is first/last-only), so just
+      //    first/last. (optimizeRenderPrompt has no 'wan2.7-i2v' guide → raw fallback.)
+      //  • Non-seam → keyframe + refs.
+      const seedanceSeam = !!lastFrameUrl && route.model === 'seedance-2-0'
+      const wanSeam = !!lastFrameUrl && route.model === 'wan2.7-i2v'
+      const frameRefs: ImageRef[] = [
+        { label: 'opening keyframe', kind: 'first_frame' },
+        { label: `closing frame (${seamKind ?? 'continuous'})`, kind: 'last_frame' },
+      ]
+      const imageRefs: ImageRef[] = seedanceSeam
+        ? [...frameRefs, ...labeledRefs.slice(0, 4)]
+        : wanSeam
+          ? frameRefs
+          : [{ label: 'keyframe', kind: 'first_frame' }, ...labeledRefs.slice(0, 4)]
       const renderPrompt = await optimizeRenderPrompt(route.model, shot.video_prompt!, imageRefs)
 
       // pending generation row first → charge keyed to the row id, so a future

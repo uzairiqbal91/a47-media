@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
-import { buildStoryboardScenePrompts } from '@/lib/ai/story-studio/prompts'
+import { buildStoryboardScenePrompts, roundShotTimecodes } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import {
   beatSheetSchema, storyboardSceneResponseSchema, MAX_SHOTS_PER_EPISODE,
   MAX_SHOTS_PER_SCENE, MAX_EPISODE_SECONDS, SHOT_DURATION_MIN, SHOT_DURATION_MAX,
-  type Beat, type DramaSubgenre, type StoryGenre, type VisualStyle,
+  type Beat, type StoryGenre, type VisualStyle,
 } from '@/types/story-studio'
 import { z } from 'zod'
 
@@ -69,7 +69,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const { data: episode } = await supabase
     .from('story_episodes')
-    .select('id, beat_sheet, current_step, story_projects(id, genre, sub_genre, visual_style, generate_audio)')
+    .select('id, beat_sheet, current_step, story_projects(id, genre, sub_genre, sub_genre_guidance, visual_style, generate_audio)')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -147,7 +147,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const refList = (references ?? []).map(r => ({ id: r.id, name: r.name, kind: r.kind }))
   const refByName = new Map(refList.map(r => [r.name.toLowerCase(), r.id]))
   const genre = project.genre as StoryGenre
-  const subGenre = project.sub_genre as DramaSubgenre | null
+  const subGenre = project.sub_genre as string | null
+  const subGenreGuidance = project.sub_genre_guidance as string | null
   const visualStyle = project.visual_style as VisualStyle | null
   // generate_audio (default true) → direct the videoPrompt to author diegetic sound
   const generateAudio = (project as { generate_audio?: boolean }).generate_audio ?? true
@@ -175,7 +176,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       const { system, user: userPrompt } = buildStoryboardScenePrompts(
         genre, digest!,
         { sceneNumber: scene.scene_number, description: scene.description ?? '', scriptText: scene.script_text ?? '' },
-        beat, refList, subGenre, visualStyle, priorContext, generateAudio,
+        beat, refList, subGenre, subGenreGuidance, visualStyle, priorContext, generateAudio,
       )
       const raw = await callOpenRouter(system, userPrompt, {
         temperature: 0.7, maxTokens: 4096, timeout: 120_000, responseFormat: { type: 'json_object' },
@@ -189,7 +190,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             shot.durationSec = Math.round(Math.min(SHOT_DURATION_MAX, Math.max(SHOT_DURATION_MIN, shot.durationSec)))
           }
           if (typeof shot.imagePrompt === 'string') shot.imagePrompt = shot.imagePrompt.slice(0, 950)
-          if (typeof shot.videoPrompt === 'string') shot.videoPrompt = shot.videoPrompt.slice(0, 4900)
+          // round any decimal timecodes to whole seconds (clean motion list) before clamping
+          if (typeof shot.videoPrompt === 'string') shot.videoPrompt = roundShotTimecodes(shot.videoPrompt).slice(0, 4900)
           if (Array.isArray(shot.referenceNames)) shot.referenceNames = shot.referenceNames.slice(0, 4)
         }
         parsed.shots = parsed.shots.slice(0, MAX_SHOTS_PER_SCENE)

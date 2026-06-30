@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildBeatSheetPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import { emotionalCurveWarnings } from '@/lib/story-studio/emotion'
-import { beatsResponseSchema, briefSchema, ensureBeatIds, MAX_EPISODE_SECONDS, type DramaSubgenre, type StoryGenre } from '@/types/story-studio'
+import { restaleEpisode, resetEpisodeNarration } from '@/lib/story-studio/restale-episode'
+import { beatsResponseSchema, briefSchema, ensureBeatIds, MAX_EPISODE_SECONDS, type RestaleCounts, type StoryGenre } from '@/types/story-studio'
 
 export const maxDuration = 300
 
@@ -28,7 +29,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: episode } = await supabase
     .from('story_episodes')
-    .select('id, current_step, brief, story_projects(genre, sub_genre, idea_text)')
+    .select('id, current_step, brief, story_projects(genre, sub_genre, sub_genre_guidance, idea_text)')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -46,7 +47,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: 'Confirm the brief before generating beats' }, { status: 409 })
   }
 
-  const { system, user: userPrompt } = buildBeatSheetPrompts(project.genre as StoryGenre, project.idea_text, project.sub_genre as DramaSubgenre | null, brief)
+  const { system, user: userPrompt } = buildBeatSheetPrompts(project.genre as StoryGenre, project.idea_text, project.sub_genre, project.sub_genre_guidance, brief)
 
   let raw: string
   try {
@@ -83,6 +84,23 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   }
 
   const beatSheet = ensureBeatIds({ digest, beats })
+
+  // Re-shape cascade: regenerating beats invalidates everything downstream. Run the
+  // episode-wide cascade BEFORE saving the new sheet, so a still-`queued` shot can't be
+  // picked up by the drain worker against not-yet-staled downstream. First-time
+  // generation is a no-op (no scenes/shots/narration yet). Ownership was proven by the
+  // episode load above, so the service-role cascade is safe. A throw here returns 500 so
+  // the client retries — the steps are idempotent, so a retry re-converges.
+  const serviceClient = await createServiceClient()
+  let cascade: RestaleCounts
+  try {
+    cascade = await restaleEpisode(serviceClient, id)
+    await resetEpisodeNarration(serviceClient, id)
+  } catch (cascadeError) {
+    console.error('[story-studio] beats cascade failed:', cascadeError)
+    return NextResponse.json({ error: 'Failed to update the storyboard after regenerating beats — please retry' }, { status: 500 })
+  }
+
   const { error: saveError } = await supabase
     .from('story_episodes')
     .update({ beat_sheet: beatSheet, current_step: (episode.current_step === 'idea' || episode.current_step === 'brief') ? 'beats' : episode.current_step })
@@ -93,5 +111,5 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: 'Failed to save beat sheet' }, { status: 500 })
   }
 
-  return NextResponse.json({ beatSheet })
+  return NextResponse.json({ beatSheet, cascade })
 }

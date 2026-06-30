@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { beatSheetSchema, ensureBeatIds, MAX_EPISODE_SECONDS, WIZARD_STEPS } from '@/types/story-studio'
+import { restaleEpisode } from '@/lib/story-studio/restale-episode'
 import { z } from 'zod'
 
 export const maxDuration = 30
@@ -66,23 +67,13 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   // Coarse staleness (B5): re-approving an edited beat sheet marks everything
   // downstream stale — never deletes, never refunds. Queued shots are dequeued
   // so outdated content can't spend credits; rendering shots finish as-is.
+  // (Narration is intentionally NOT reset here — a manual beat edit doesn't rewrite
+  // the spoken scripts; only a brief re-shape via POST /beats resets narration.)
   let staled = { scenes: 0, shots: 0 }
   if (parsed.data.beatSheet) {
     const serviceClient = await createServiceClient()
-    const [{ data: staleScenes }, { data: staleShots }] = await Promise.all([
-      serviceClient.from('story_scenes')
-        .update({ stale: true })
-        .eq('episode_id', id).eq('stale', false)
-        .select('id'),
-      serviceClient.from('story_shots')
-        .update({ stale: true })
-        .eq('episode_id', id).eq('stale', false)
-        .select('id'),
-    ])
-    await serviceClient.from('story_shots')
-      .update({ video_status: 'none' })
-      .eq('episode_id', id).eq('video_status', 'queued')
-    staled = { scenes: staleScenes?.length ?? 0, shots: staleShots?.length ?? 0 }
+    const counts = await restaleEpisode(serviceClient, id)
+    staled = { scenes: counts.scenes, shots: counts.shots }
   }
 
   return NextResponse.json({ episode: data, staled })

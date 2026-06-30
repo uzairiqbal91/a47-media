@@ -8,7 +8,7 @@
  * (720p flat rate).
  */
 import { describe, it, expect } from 'vitest'
-import { routeShot } from '@/lib/story-studio/model-routing'
+import { routeShot, isFaceBlockError } from '@/lib/story-studio/model-routing'
 
 const KEYFRAME = 'https://x.supabase.co/storage/v1/object/public/ai_videos/u1/uploads/story/e1/kf-s1.png'
 const REF_A = 'https://x.supabase.co/storage/v1/object/public/ai_videos/u1/uploads/story/e1/a.png'
@@ -56,6 +56,51 @@ describe('routeShot — reference-free shots', () => {
   })
 })
 
+describe('routeShot — face-aware auto-routing (Seedance-first, HappyHorse only for photoreal faces)', () => {
+  it('photoreal (cinematic) + character → HappyHorse (face-safe)', () => {
+    const route = routeShot({ durationSec: 8, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], hasCharacterReference: true, visualStyle: 'cinematic' })
+    expect(route.model).toBe('happyhorse-1.1-r2v')
+  })
+
+  it('non-photoreal (anime) + character → Seedance (no face block → seam-capable)', () => {
+    const route = routeShot({ durationSec: 8, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], hasCharacterReference: true, visualStyle: 'anime' })
+    expect(route.model).toBe('seedance-2-0')
+  })
+
+  it('face-less shot (no character) even in cinematic → Seedance', () => {
+    const route = routeShot({ durationSec: 8, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], hasCharacterReference: false, visualStyle: 'cinematic' })
+    expect(route.model).toBe('seedance-2-0')
+  })
+
+  it('photoreal-character SEAM stays HappyHorse (face wins over the seam → hard cut)', () => {
+    const route = routeShot({ durationSec: 5, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], lastFrameUrl: REF_B, hasCharacterReference: true, visualStyle: 'cinematic' })
+    expect(route.model).toBe('happyhorse-1.1-r2v')
+  })
+
+  it('legacy null style is treated as photoreal (character → HappyHorse, face-safe)', () => {
+    const route = routeShot({ durationSec: 8, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], hasCharacterReference: true, visualStyle: null })
+    expect(route.model).toBe('happyhorse-1.1-r2v')
+  })
+
+  it('explicit model override always wins', () => {
+    const route = routeShot({ durationSec: 8, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], hasCharacterReference: false, visualStyle: 'anime' }, 'wan2.7-r2v')
+    expect(route.model).toBe('wan2.7-r2v')
+  })
+})
+
+describe('isFaceBlockError (Layer 2 — one-click HappyHorse fallback)', () => {
+  it('matches Seedance real-face rejection messages', () => {
+    expect(isFaceBlockError('InputImageSensitiveContentDetected.PrivacyInformation')).toBe(true)
+    expect(isFaceBlockError('Real person faces detected. Seedance 2.0 ...')).toBe(true)
+    expect(isFaceBlockError('Real faces are not supported in reference uploads')).toBe(true)
+  })
+  it('does not match unrelated errors', () => {
+    expect(isFaceBlockError('Invalid generation settings')).toBe(false)
+    expect(isFaceBlockError('copyrighted characters')).toBe(false)
+    expect(isFaceBlockError(null)).toBe(false)
+  })
+})
+
 describe('routeShot — credit cost', () => {
   it('charges duration × 1 at 720p on both providers', () => {
     expect(routeShot({ durationSec: 12, keyframeUrl: KEYFRAME, referenceUrls: [] }).creditCost).toBe(12)
@@ -64,10 +109,22 @@ describe('routeShot — credit cost', () => {
 })
 
 describe('routeShot — continuous-seam (first+last) keeps the ratio (gap F)', () => {
-  it('seedance seam (lastFrame, no override) stays seedance-2-0 with ratio', () => {
-    const route = routeShot({ durationSec: 5, keyframeUrl: KEYFRAME, referenceUrls: [REF_A], lastFrameUrl: REF_B })
+  it('seam on a face-safe shot (no override) stays seedance-2-0 with ratio', () => {
+    // a face-less continuation shot (no character ref) → Seedance, so the seam chains
+    const route = routeShot({ durationSec: 5, keyframeUrl: KEYFRAME, referenceUrls: [], lastFrameUrl: REF_B })
     expect(route.model).toBe('seedance-2-0')
     expect(route.options.ratio).toBe('9:16')
+  })
+
+  it('Seedance seam KEEPS refs (e.g. motion board) as reference_image alongside first+last', () => {
+    const BOARD = 'https://x.supabase.co/storage/v1/object/public/ai_videos/u1/uploads/story/e1/board.png'
+    // anime style → Seedance (non-photoreal, no face block) so we exercise the seam path
+    const route = routeShot({ durationSec: 5, keyframeUrl: KEYFRAME, referenceUrls: [BOARD, REF_A], lastFrameUrl: REF_B, visualStyle: 'anime', hasCharacterReference: true })
+    const refs = route.options.references as Array<{ role: string; url: string }>
+    expect(refs.map(r => r.role)).toEqual(['first_frame', 'last_frame', 'reference_image', 'reference_image'])
+    expect(refs[0].url).toBe(KEYFRAME)   // opening keyframe
+    expect(refs[1].url).toBe(REF_B)      // last frame (seam)
+    expect(refs[2].url).toBe(BOARD)      // motion board kept, not dropped
   })
 
   // The regression this guards: a wan2.7-r2v override + a continuous seam remaps

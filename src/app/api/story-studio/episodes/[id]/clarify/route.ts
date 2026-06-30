@@ -3,7 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildClarifyPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
-import { clarifyResponseSchema, type DramaSubgenre, type StoryGenre } from '@/types/story-studio'
+import { clarifyResponseSchema, type StoryGenre } from '@/types/story-studio'
 
 export const maxDuration = 60
 
@@ -28,7 +28,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const { data: episode } = await supabase
     .from('story_episodes')
-    .select('id, story_projects(genre, sub_genre, idea_text)')
+    .select('id, story_projects(genre, sub_genre, sub_genre_guidance, idea_text)')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .single()
@@ -37,7 +37,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   if (!project) return NextResponse.json({ error: 'Project not found' }, { status: 404 })
 
   const { system, user: userPrompt } = buildClarifyPrompts(
-    project.genre as StoryGenre, project.idea_text, project.sub_genre as DramaSubgenre | null,
+    project.genre as StoryGenre, project.idea_text, project.sub_genre, project.sub_genre_guidance,
   )
   // Retry a malformed parse twice — a transient fence/garble must not silently
   // drop a real conflict question. After that, skip clarify (never block creation).
