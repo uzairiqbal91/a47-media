@@ -183,15 +183,23 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       const route = routeShot({ durationSec: shot.duration_sec, keyframeUrl, referenceUrls, generateAudio, lastFrameUrl, aspectRatio, hasCharacterReference, visualStyle }, effectiveModel)
 
       // Model-aware prompt optimization (per the chosen model's prompt guide).
-      // Image order MUST mirror routeShot. For a continuous seam on Seedance the
-      // render is first+last (no reference_image), so the map is just first/last.
-      // first+last applied when the route is a chaining mode (Seedance roles, or
-      // the Wan i2v media[first,last] mapping). For Wan, optimizeRenderPrompt has
-      // no guide for 'wan2.7-i2v' → it falls back to the raw prompt (fine).
-      const usedFirstLast = !!lastFrameUrl && (route.model === 'seedance-2-0' || route.model === 'wan2.7-i2v')
-      const imageRefs: ImageRef[] = usedFirstLast
-        ? [{ label: 'opening keyframe', kind: 'first_frame' }, { label: `closing frame (${seamKind ?? 'continuous'})`, kind: 'last_frame' }]
-        : [{ label: 'keyframe', kind: 'first_frame' }, ...labeledRefs.slice(0, 4)]
+      // Image order MUST mirror routeShot's references/media exactly (@Image N binding).
+      //  • Seedance seam → first_frame + last_frame + reference_image[] (board + char
+      //    refs are KEPT — Seedance 2.0 allows it), so bind all of them.
+      //  • Wan i2v seam → frames only (DashScope i2v media is first/last-only), so just
+      //    first/last. (optimizeRenderPrompt has no 'wan2.7-i2v' guide → raw fallback.)
+      //  • Non-seam → keyframe + refs.
+      const seedanceSeam = !!lastFrameUrl && route.model === 'seedance-2-0'
+      const wanSeam = !!lastFrameUrl && route.model === 'wan2.7-i2v'
+      const frameRefs: ImageRef[] = [
+        { label: 'opening keyframe', kind: 'first_frame' },
+        { label: `closing frame (${seamKind ?? 'continuous'})`, kind: 'last_frame' },
+      ]
+      const imageRefs: ImageRef[] = seedanceSeam
+        ? [...frameRefs, ...labeledRefs.slice(0, 4)]
+        : wanSeam
+          ? frameRefs
+          : [{ label: 'keyframe', kind: 'first_frame' }, ...labeledRefs.slice(0, 4)]
       const renderPrompt = await optimizeRenderPrompt(route.model, shot.video_prompt!, imageRefs)
 
       // pending generation row first → charge keyed to the row id, so a future

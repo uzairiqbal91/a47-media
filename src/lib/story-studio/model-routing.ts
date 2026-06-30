@@ -135,14 +135,17 @@ export function routeShot(input: ShotRouteInput, modelOverride?: StoryRenderMode
   const refs = referenceUrls.slice(0, 4)
 
   if (model === 'seedance-2-0') {
-    // Continuous seam → first+last frame (pin opening + boundary). first/last are
-    // mutually exclusive with reference_image, so refs are dropped here; identity
-    // is carried by the two keyframes (both generated with the character refs).
-    // Otherwise: R2V (reference_image) when refs exist; else I2V (first_frame).
+    // Continuous seam → first+last frame (pin opening + boundary). Seedance 2.0's
+    // content[] supports first_frame + last_frame + reference_image TOGETHER —
+    // reference_image influences subject/MOTION without constraining the pinned
+    // frames — so we KEEP the refs (the motion board especially, which guides
+    // movement; char refs reinforce identity). Non-seam: R2V (reference_image)
+    // when refs exist; else I2V (first_frame).
     const references = lastFrameUrl
       ? [
           { type: 'image', url: keyframeUrl, role: 'first_frame' },
           { type: 'image', url: lastFrameUrl, role: 'last_frame' },
+          ...refs.map(url => ({ type: 'image', url, role: 'reference_image' })),
         ]
       : refs.length > 0
         ? [

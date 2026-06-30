@@ -116,6 +116,17 @@ describe('routeShot — continuous-seam (first+last) keeps the ratio (gap F)', (
     expect(route.options.ratio).toBe('9:16')
   })
 
+  it('Seedance seam KEEPS refs (e.g. motion board) as reference_image alongside first+last', () => {
+    const BOARD = 'https://x.supabase.co/storage/v1/object/public/ai_videos/u1/uploads/story/e1/board.png'
+    // anime style → Seedance (non-photoreal, no face block) so we exercise the seam path
+    const route = routeShot({ durationSec: 5, keyframeUrl: KEYFRAME, referenceUrls: [BOARD, REF_A], lastFrameUrl: REF_B, visualStyle: 'anime', hasCharacterReference: true })
+    const refs = route.options.references as Array<{ role: string; url: string }>
+    expect(refs.map(r => r.role)).toEqual(['first_frame', 'last_frame', 'reference_image', 'reference_image'])
+    expect(refs[0].url).toBe(KEYFRAME)   // opening keyframe
+    expect(refs[1].url).toBe(REF_B)      // last frame (seam)
+    expect(refs[2].url).toBe(BOARD)      // motion board kept, not dropped
+  })
+
   // The regression this guards: a wan2.7-r2v override + a continuous seam remaps
   // to wan2.7-i2v (first+last media). That branch dropped `ratio`, so DashScope
   // defaulted to 16:9 even on a 9:16 project.
