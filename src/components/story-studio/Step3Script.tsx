@@ -3,12 +3,13 @@
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Spinner } from '@/components/ui/spinner'
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw, Plus } from 'lucide-react'
 import type { StorySceneWithMeta } from './StoryWizard'
 
 interface Step3ScriptProps {
   scenes: StorySceneWithMeta[]
   expectedSceneCount: number
+  expectedSceneNumbers: number[]
   generating: boolean
   error: string | null
   onGenerate: (sceneNumbers?: number[]) => void
@@ -18,7 +19,7 @@ interface Step3ScriptProps {
 }
 
 export function Step3Script({
-  scenes, expectedSceneCount, generating, error, onGenerate, onEditScene, onApprove, approving,
+  scenes, expectedSceneCount, expectedSceneNumbers, generating, error, onGenerate, onEditScene, onApprove, approving,
 }: Step3ScriptProps) {
   if (scenes.length === 0) {
     return (
@@ -37,6 +38,22 @@ export function Step3Script({
 
   const failedScenes = scenes.filter(s => s.generationError)
   const allSaved = scenes.every(s => !s.saving)
+  // A beat whose scene never saved (generation failed with no row) leaves a gap —
+  // it carries no generationError to surface, so derive it from the beat numbers.
+  const presentNumbers = new Set(scenes.map(s => s.scene_number))
+  const missingSceneNumbers = expectedSceneNumbers.filter(n => !presentNumbers.has(n))
+  // Render present scenes and missing-scene placeholders together, in scene order.
+  const orderedNumbers = Array.from(
+    new Set(expectedSceneNumbers.concat(scenes.map(s => s.scene_number)))
+  ).sort((a, b) => a - b)
+
+  const disabledReason = generating
+    ? null
+    : missingSceneNumbers.length > 0
+      ? `Scene ${missingSceneNumbers.join(', ')} ${missingSceneNumbers.length > 1 ? 'have' : 'has'} not been generated yet — generate ${missingSceneNumbers.length > 1 ? 'them' : 'it'} above to continue.`
+      : !allSaved
+        ? 'Saving your edits…'
+        : null
 
   return (
     <div className="space-y-4 px-5 py-5">
@@ -51,44 +68,73 @@ export function Step3Script({
       </div>
 
       <ol className="space-y-4">
-        {scenes.map(scene => (
-          <li key={scene.id} className="rounded-lg border border-border p-4">
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-semibold text-foreground">Scene {scene.scene_number}</p>
-              <div className="flex items-center gap-2">
-                {scene.saving && <Spinner className="h-3.5 w-3.5" />}
-                {scene.conflict && (
-                  <span className="text-xs text-destructive">Modified in another tab — reload to sync</span>
-                )}
+        {orderedNumbers.map(sceneNumber => {
+          const scene = scenes.find(s => s.scene_number === sceneNumber)
+          if (!scene) {
+            return (
+              <li key={`missing-${sceneNumber}`} className="rounded-lg border border-dashed border-destructive/50 p-4">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm font-semibold text-foreground">Scene {sceneNumber}</p>
+                  <span className="text-xs text-destructive">Not generated</span>
+                </div>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  This scene failed to generate, so it has no content yet. Generate just this scene — the others are untouched.
+                </p>
                 <Button
-                  variant="ghost"
+                  variant="outline"
                   size="sm"
+                  className="mt-3"
                   disabled={generating}
-                  onClick={() => onGenerate([scene.scene_number])}
-                  title="Regenerate this scene only"
+                  onClick={() => onGenerate([sceneNumber])}
                 >
-                  <RefreshCw className="h-3.5 w-3.5" />
+                  {generating ? <Spinner className="mr-2 h-3.5 w-3.5" /> : <Plus className="mr-2 h-3.5 w-3.5" />}
+                  Generate Scene {sceneNumber}
                 </Button>
+              </li>
+            )
+          }
+          return (
+            <li key={scene.id} className="rounded-lg border border-border p-4">
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-semibold text-foreground">Scene {scene.scene_number}</p>
+                <div className="flex items-center gap-2">
+                  {scene.saving && <Spinner className="h-3.5 w-3.5" />}
+                  {scene.conflict && (
+                    <span className="text-xs text-destructive">Modified in another tab — reload to sync</span>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={generating}
+                    onClick={() => onGenerate([scene.scene_number])}
+                    title="Regenerate this scene only"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
               </div>
-            </div>
-            <label className="mt-2 block text-xs font-medium text-muted-foreground">Visual description</label>
-            <Textarea
-              value={scene.description ?? ''}
-              rows={2}
-              maxLength={2000}
-              className="mt-1 text-sm"
-              onChange={e => onEditScene(scene.id, 'description', e.target.value)}
-            />
-            <label className="mt-3 block text-xs font-medium text-muted-foreground">Spoken script</label>
-            <Textarea
-              value={scene.script_text ?? ''}
-              rows={3}
-              maxLength={10000}
-              className="mt-1 text-sm"
-              onChange={e => onEditScene(scene.id, 'script_text', e.target.value)}
-            />
-          </li>
-        ))}
+              {scene.generationError && (
+                <p className="mt-2 text-xs text-destructive">{scene.generationError}</p>
+              )}
+              <label className="mt-2 block text-xs font-medium text-muted-foreground">Visual description</label>
+              <Textarea
+                value={scene.description ?? ''}
+                rows={2}
+                maxLength={2000}
+                className="mt-1 text-sm"
+                onChange={e => onEditScene(scene.id, 'description', e.target.value)}
+              />
+              <label className="mt-3 block text-xs font-medium text-muted-foreground">Spoken script</label>
+              <Textarea
+                value={scene.script_text ?? ''}
+                rows={3}
+                maxLength={10000}
+                className="mt-1 text-sm"
+                onChange={e => onEditScene(scene.id, 'script_text', e.target.value)}
+              />
+            </li>
+          )
+        })}
       </ol>
 
       {failedScenes.length > 0 && (
@@ -97,10 +143,11 @@ export function Step3Script({
         </p>
       )}
       {error && <p className="text-sm text-destructive">{error}</p>}
-      <div className="flex justify-end">
+      <div className="flex flex-col items-end gap-2">
+        {disabledReason && <p className="text-xs text-muted-foreground">{disabledReason}</p>}
         <Button
           onClick={onApprove}
-          disabled={generating || approving || scenes.length < expectedSceneCount || !allSaved}
+          disabled={generating || approving || missingSceneNumbers.length > 0 || !allSaved}
         >
           {approving ? <Spinner className="mr-2 h-4 w-4" /> : null}
           Approve script — continue

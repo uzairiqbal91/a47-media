@@ -4,7 +4,7 @@ import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildBeatSheetPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import { emotionalCurveWarnings } from '@/lib/story-studio/emotion'
-import { restaleEpisode, resetEpisodeNarration } from '@/lib/story-studio/restale-episode'
+import { restaleEpisode, resetEpisodeNarration, pruneOrphanScenes } from '@/lib/story-studio/restale-episode'
 import { beatsResponseSchema, briefSchema, ensureBeatIds, MAX_EPISODE_SECONDS, type RestaleCounts, type StoryGenre } from '@/types/story-studio'
 
 export const maxDuration = 300
@@ -96,6 +96,9 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   try {
     cascade = await restaleEpisode(serviceClient, id)
     await resetEpisodeNarration(serviceClient, id)
+    // Beats may have shrunk/renumbered — drop scenes that no longer map to a beat so
+    // scene numbering stays a 1:1 mirror of the new sheet (nothing else deletes scenes).
+    await pruneOrphanScenes(serviceClient, id, beats.map(b => b.beatNumber))
   } catch (cascadeError) {
     console.error('[story-studio] beats cascade failed:', cascadeError)
     return NextResponse.json({ error: 'Failed to update the storyboard after regenerating beats — please retry' }, { status: 500 })
