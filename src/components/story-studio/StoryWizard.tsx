@@ -895,7 +895,6 @@ export function StoryWizard({ project, episode, initialScenes, initialReferences
         return (
           <Step3Script
             scenes={scenes}
-            expectedSceneCount={beatSheet?.beats.length ?? 0}
             expectedSceneNumbers={beatSheet?.beats.map(b => b.beatNumber) ?? []}
             generating={generatingScript}
             error={scriptError}

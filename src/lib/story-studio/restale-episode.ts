@@ -1,8 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { RestaleCounts } from '@/types/story-studio'
-import { archiveStoryStorage, collectShotStorageItems, type StorageItem } from './archive-storage'
-
-const NARRATION_BUCKET = 'ai_videos'
+import { archiveStoryStorage, collectShotStorageItems, VIDEO_BUCKET, type StorageItem } from './archive-storage'
 
 // Episode-wide cascade helpers, shared by every site that invalidates a whole
 // episode's downstream (manual beat-sheet re-approval + brief re-shape via
@@ -108,13 +106,16 @@ export async function pruneOrphanScenes(
   const orphanIds = orphans.map(s => s.id as string)
 
   // Archive the orphans' media (shot clips/keyframes/boards + narration) before delete.
-  const { data: shots } = await serviceClient
+  const { data: shots, error: shotsErr } = await serviceClient
     .from('story_shots')
     .select('keyframe_storage_path, end_keyframe_storage_path, motion_board_path, video_storage_path')
     .in('scene_id', orphanIds)
+  // Best-effort archive: on a lookup error the delete still proceeds (archive never blocks
+  // the row delete), but log it so a stranded-media leak is traceable rather than silent.
+  if (shotsErr) console.error('[story-studio] pruneOrphanScenes: shot media lookup failed — shot media not archived:', shotsErr.message)
   const items: StorageItem[] = []
   for (const sh of shots ?? []) items.push(...collectShotStorageItems(sh))
-  for (const s of orphans) items.push({ bucket: NARRATION_BUCKET, path: s.narration_storage_path as string | null })
+  for (const s of orphans) items.push({ bucket: VIDEO_BUCKET, path: s.narration_storage_path as string | null })
   await archiveStoryStorage(serviceClient, items)
 
   const { error: delError } = await serviceClient

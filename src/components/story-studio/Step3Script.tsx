@@ -8,7 +8,6 @@ import type { StorySceneWithMeta } from './StoryWizard'
 
 interface Step3ScriptProps {
   scenes: StorySceneWithMeta[]
-  expectedSceneCount: number
   expectedSceneNumbers: number[]
   generating: boolean
   error: string | null
@@ -19,8 +18,10 @@ interface Step3ScriptProps {
 }
 
 export function Step3Script({
-  scenes, expectedSceneCount, expectedSceneNumbers, generating, error, onGenerate, onEditScene, onApprove, approving,
+  scenes, expectedSceneNumbers, generating, error, onGenerate, onEditScene, onApprove, approving,
 }: Step3ScriptProps) {
+  // Single source of truth: the expected scene count is exactly the number of beats.
+  const expectedSceneCount = expectedSceneNumbers.length
   if (scenes.length === 0) {
     return (
       <div className="flex flex-col items-center gap-3 px-5 py-10 text-center">
