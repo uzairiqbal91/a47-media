@@ -105,6 +105,12 @@ How a shot follows the previous one in narrative order: a continuous shared-fram
 ### Stale
 A status flag marking a scene or shot as out-of-date because an upstream input it consumed changed — a regenerated reference asset or a changed visual style. It prompts the user to regenerate the affected work rather than auto-spending credits, and any queued render on a staled shot is dequeued.
 
+### Re-shape
+Regenerating an episode's beat sheet from scratch, which invalidates everything built from the old beats: every downstream scene and shot is marked Stale, queued renders are dequeued, narration is reset, and any orphan scene left by a shorter or renumbered sheet is pruned. The destructive prune runs only after the new sheet is durably saved and is serialized per episode, so a failed or concurrent re-shape can never strand scenes under a sheet that was never persisted.
+
+### Orphan scene
+A scene whose number no longer maps to any beat after a re-shape shortened or renumbered the beat sheet — left behind because scene numbering is a 1:1 mirror of the beats. Orphan scenes are pruned (their media Archived, their shots cascade-deleted) so the scene set stays a faithful mirror of the current beat sheet; this is the only place scenes are deleted.
+
 ### Archive (on delete)
 Story Studio's recoverable soft-delete for media: deleting a project or shot removes the database rows but moves the associated images, clips, and narration audio under an archive prefix instead of erasing them. It is best-effort — a storage failure never blocks the row delete.
 
