@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { RestaleCounts } from '@/types/story-studio'
+import { archiveStoryStorage, collectShotStorageItems, VIDEO_BUCKET, type StorageItem } from './archive-storage'
 
 // Episode-wide cascade helpers, shared by every site that invalidates a whole
 // episode's downstream (manual beat-sheet re-approval + brief re-shape via
@@ -76,4 +77,51 @@ export async function resetEpisodeNarration(
     .select('id')
   if (res.error) throw new Error(`resetEpisodeNarration: ${res.error.message}`)
   return res.data?.length ?? 0
+}
+
+/**
+ * Prune orphan scenes after a beat re-shape. Nothing else deletes `story_scenes`, so
+ * regenerating beats to a SMALLER count strands the tail scenes (e.g. beats shrink 7→5
+ * but scenes 6,7 linger with no beat) — their numbers stop mirroring the beat sheet and
+ * they'd ride downstream into the storyboard. Delete every scene whose `scene_number`
+ * is not in `keepSceneNumbers` (the new beat numbers); the `story_shots.scene_id` FK
+ * cascades their shots. Media is archived first (best-effort, mirrors project/shot
+ * delete — no hard `storage.remove`). Throws on the delete so the caller returns 500.
+ * Returns the number of scenes pruned. No-op when `keepSceneNumbers` covers every scene.
+ */
+export async function pruneOrphanScenes(
+  serviceClient: SupabaseClient,
+  episodeId: string,
+  keepSceneNumbers: number[],
+): Promise<number> {
+  if (keepSceneNumbers.length === 0) return 0 // guard: never build an empty `in ()`
+  const { data: orphans, error: findError } = await serviceClient
+    .from('story_scenes')
+    .select('id, narration_storage_path')
+    .eq('episode_id', episodeId)
+    .not('scene_number', 'in', `(${keepSceneNumbers.join(',')})`)
+  if (findError) throw new Error(`pruneOrphanScenes: find — ${findError.message}`)
+  if (!orphans || orphans.length === 0) return 0
+
+  const orphanIds = orphans.map(s => s.id as string)
+
+  // Archive the orphans' media (shot clips/keyframes/boards + narration) before delete.
+  const { data: shots, error: shotsErr } = await serviceClient
+    .from('story_shots')
+    .select('keyframe_storage_path, end_keyframe_storage_path, motion_board_path, video_storage_path')
+    .in('scene_id', orphanIds)
+  // Best-effort archive: on a lookup error the delete still proceeds (archive never blocks
+  // the row delete), but log it so a stranded-media leak is traceable rather than silent.
+  if (shotsErr) console.error('[story-studio] pruneOrphanScenes: shot media lookup failed — shot media not archived:', shotsErr.message)
+  const items: StorageItem[] = []
+  for (const sh of shots ?? []) items.push(...collectShotStorageItems(sh))
+  for (const s of orphans) items.push({ bucket: VIDEO_BUCKET, path: s.narration_storage_path as string | null })
+  await archiveStoryStorage(serviceClient, items)
+
+  const { error: delError } = await serviceClient
+    .from('story_scenes')
+    .delete()
+    .in('id', orphanIds)
+  if (delError) throw new Error(`pruneOrphanScenes: delete — ${delError.message}`)
+  return orphanIds.length
 }

@@ -13,6 +13,9 @@ export const maxDuration = 300
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SCENE_CONCURRENCY = 3
+// Attempts per scene around the LLM call + JSON-shape validation (a re-roll fixes
+// most malformed responses). Only failing scenes retry; a good scene exits on attempt 1.
+const SCENE_GEN_ATTEMPTS = 2
 
 const bodySchema = z.object({
   // omit to generate all scenes; pass to (re)generate a subset (per-item retry)
@@ -72,18 +75,28 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   async function generateScene(beat: Beat): Promise<SceneResult> {
     try {
-      const { system, user: userPrompt } = buildSceneScriptPrompts(genre, digest!, beat, beats.length, subGenre, subGenreGuidance, language)
-      const raw = await callOpenRouter(system, userPrompt, {
-        temperature: 0.7,
-        maxTokens: 2048,
-        timeout: 120_000,
-        responseFormat: { type: 'json_object' },
-      })
-      const validated = sceneScriptResponseSchema.safeParse(parseAIResponse(raw))
-      if (!validated.success) {
+      // Retry the LLM call + shape-validation: callOpenRouter retries transport errors
+      // (429/502/503/timeouts), but a 200-OK whose JSON fails the scene schema is a
+      // one-shot miss that usually succeeds on a re-roll. Without this, a single bad
+      // response leaves a permanent GAP (no scene row at that number) that only manual
+      // per-scene retry recovers — the intermittent "missing scene" bug.
+      let sceneData: { description: string; scriptText: string } | null = null
+      for (let attempt = 0; attempt < SCENE_GEN_ATTEMPTS && !sceneData; attempt++) {
+        const { system, user: userPrompt } = buildSceneScriptPrompts(genre, digest!, beat, beats.length, subGenre, subGenreGuidance, language)
+        const raw = await callOpenRouter(system, userPrompt, {
+          temperature: 0.7,
+          maxTokens: 2048,
+          timeout: 120_000,
+          responseFormat: { type: 'json_object' },
+        })
+        const validated = sceneScriptResponseSchema.safeParse(parseAIResponse(raw))
+        if (validated.success) sceneData = validated.data
+        else console.warn(`[story-studio] scene ${beat.beatNumber} invalid shape (attempt ${attempt + 1}/${SCENE_GEN_ATTEMPTS})`)
+      }
+      if (!sceneData) {
         return { sceneNumber: beat.beatNumber, ok: false, error: 'Invalid structure returned — retry this scene' }
       }
-      const { description, scriptText } = validated.data
+      const { description, scriptText } = sceneData
       // upsert on (episode_id, scene_number): beat → scene mapping is 1:1
       const { data: saved, error } = await supabase
         .from('story_scenes')

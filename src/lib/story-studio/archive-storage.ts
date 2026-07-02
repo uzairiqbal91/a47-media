@@ -9,7 +9,7 @@ import { STORAGE_BUCKET } from '@/lib/ai/ai-image-models'
 
 const ARCHIVE_PREFIX = 'archive/'
 const IMAGE_BUCKET = STORAGE_BUCKET // ai-generated-images — keyframes, refs, motion boards
-const VIDEO_BUCKET = 'ai_videos'    // shot clips + narration WAVs
+export const VIDEO_BUCKET = 'ai_videos'    // shot clips + narration WAVs
 
 export interface StorageItem { bucket: string; path: string | null | undefined }
 

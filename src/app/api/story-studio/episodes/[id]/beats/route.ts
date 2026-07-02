@@ -4,7 +4,8 @@ import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildBeatSheetPrompts } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
 import { emotionalCurveWarnings } from '@/lib/story-studio/emotion'
-import { restaleEpisode, resetEpisodeNarration } from '@/lib/story-studio/restale-episode'
+import { restaleEpisode, resetEpisodeNarration, pruneOrphanScenes } from '@/lib/story-studio/restale-episode'
+import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { beatsResponseSchema, briefSchema, ensureBeatIds, MAX_EPISODE_SECONDS, type RestaleCounts, type StoryGenre } from '@/types/story-studio'
 
 export const maxDuration = 300
@@ -71,6 +72,15 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const { digest, beats } = validated.data
 
+  // Canonicalize beat numbers to a contiguous 1..N by position. The whole pipeline
+  // treats scene_number = beatNumber as a positional 1:1 mirror (scenes upsert on
+  // `episode_id,scene_number`; the orphan prune below DELETES any scene whose number
+  // isn't a current beat). The model only guarantees `positive int` — a renumber, gap,
+  // or duplicate in its output would make the prune destroy good scenes / collapse two
+  // beats onto one scene. Forcing 1..N here means the prune keep-set is always [1..N],
+  // so it can only ever trim the true tail.
+  beats.forEach((b, i) => { b.beatNumber = i + 1 })
+
   // Soft observability check (never blocks): flag if the emotional curve drifts
   // from the contrast rules the prompt asks for, so we can see model drift.
   const curveWarnings = emotionalCurveWarnings(beats)
@@ -85,31 +95,60 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   const beatSheet = ensureBeatIds({ digest, beats })
 
-  // Re-shape cascade: regenerating beats invalidates everything downstream. Run the
-  // episode-wide cascade BEFORE saving the new sheet, so a still-`queued` shot can't be
-  // picked up by the drain worker against not-yet-staled downstream. First-time
-  // generation is a no-op (no scenes/shots/narration yet). Ownership was proven by the
-  // episode load above, so the service-role cascade is safe. A throw here returns 500 so
-  // the client retries — the steps are idempotent, so a retry re-converges.
+  // Re-shape cascade + save, serialized per-episode. This route now HARD-DELETES orphan
+  // scenes (pruneOrphanScenes), so — like the sibling destructive routes (narration,
+  // reference-regen) — it must be advisory-locked: two interleaved re-shapes (double-click
+  // or a 502 retry fired while the first is still in-flight) would otherwise prune + save
+  // against two different beat sets and leave the sheet referencing scenes the other run
+  // deleted. Ownership was proven by the episode load above, so the service-role cascade
+  // is safe. A throw inside returns 500; the non-destructive steps are idempotent so a
+  // retry re-converges (the destructive prune runs only AFTER the save — see below).
   const serviceClient = await createServiceClient()
-  let cascade: RestaleCounts
-  try {
-    cascade = await restaleEpisode(serviceClient, id)
-    await resetEpisodeNarration(serviceClient, id)
-  } catch (cascadeError) {
-    console.error('[story-studio] beats cascade failed:', cascadeError)
-    return NextResponse.json({ error: 'Failed to update the storyboard after regenerating beats — please retry' }, { status: 500 })
+  const lock = await withAdvisoryLock(serviceClient, hashLockKey(`story-beats:${id}`), async () => {
+    // Non-destructive cascade BEFORE the save, so a still-`queued` shot can't be picked
+    // up by the drain worker against not-yet-staled downstream. First-time generation is
+    // a no-op (no scenes/shots/narration yet).
+    let cascade: RestaleCounts
+    try {
+      cascade = await restaleEpisode(serviceClient, id)
+      await resetEpisodeNarration(serviceClient, id)
+    } catch (cascadeError) {
+      console.error('[story-studio] beats cascade failed:', cascadeError)
+      return { ok: false as const, status: 500, error: 'Failed to update the storyboard after regenerating beats — please retry' }
+    }
+
+    const { error: saveError } = await supabase
+      .from('story_episodes')
+      .update({ beat_sheet: beatSheet, current_step: (episode.current_step === 'idea' || episode.current_step === 'brief') ? 'beats' : episode.current_step })
+      .eq('id', id)
+      .eq('publisher_id', user.id)
+    if (saveError) {
+      console.error('[story-studio] beats save failed:', saveError)
+      return { ok: false as const, status: 500, error: 'Failed to save beat sheet' }
+    }
+
+    // Prune orphan scenes ONLY AFTER the new sheet is persisted. The prune is a one-way
+    // DELETE (not idempotent), so keying it to the now-authoritative saved sheet means a
+    // save failure can never strand scenes under a stale sheet. Worst case on a prune
+    // failure is a lingering orphan scene (recoverable, self-heals on the next re-shape) —
+    // never a deleted scene the sheet still references. Beats are canonical 1..N above, so
+    // the keep-set can only trim the true tail.
+    try {
+      await pruneOrphanScenes(serviceClient, id, beats.map(b => b.beatNumber))
+    } catch (pruneError) {
+      console.error('[story-studio] beats orphan prune failed:', pruneError)
+      return { ok: false as const, status: 500, error: 'Failed to prune old scenes after regenerating beats — please retry' }
+    }
+
+    return { ok: true as const, cascade }
+  })
+
+  if (!lock.acquired) {
+    return NextResponse.json({ error: 'Beats are already regenerating for this episode — please wait' }, { status: 409 })
+  }
+  if (!lock.result.ok) {
+    return NextResponse.json({ error: lock.result.error }, { status: lock.result.status })
   }
 
-  const { error: saveError } = await supabase
-    .from('story_episodes')
-    .update({ beat_sheet: beatSheet, current_step: (episode.current_step === 'idea' || episode.current_step === 'brief') ? 'beats' : episode.current_step })
-    .eq('id', id)
-    .eq('publisher_id', user.id)
-  if (saveError) {
-    console.error('[story-studio] beats save failed:', saveError)
-    return NextResponse.json({ error: 'Failed to save beat sheet' }, { status: 500 })
-  }
-
-  return NextResponse.json({ beatSheet, cascade })
+  return NextResponse.json({ beatSheet, cascade: lock.result.cascade })
 }
