@@ -1,15 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { after } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getTrackById, REEL_FORMATS } from '@/lib/ai/reel/reel-models'
 import {
-  submitReelGeneration,
+  createReelPending,
+  processReelGeneration,
   ReelInFlightError,
   ReelSubmitError,
 } from '@/lib/reel/submit-reel'
 import { AvatarSubmitError } from '@/lib/ai/avatar-submit'
 
-// Spec derivation + presenter/VO submit + b-roll kickoff happen inline before 202.
+// Row insert returns 202 immediately; spec derivation + presenter/VO + b-roll run in after().
 export const maxDuration = 300
 
 const MAX_SCRIPT_CHARS = 5000
@@ -82,19 +84,26 @@ export async function POST(req: NextRequest) {
 
   const serviceClient = await createServiceClient()
 
+  const reelInput = {
+    userId: user.id,
+    reelFormat,
+    script: body.script,
+    voiceSlug: body.voiceSlug,
+    musicTrackId: body.musicTrackId ?? null,
+    avatarSource: body.avatarSource,
+    presetId: body.presetId,
+    portraitUrl: body.portraitUrl,
+    uploadPath: body.uploadPath,
+    consent: body.consent,
+    serviceClient,
+  }
+
   try {
-    const { id } = await submitReelGeneration({
-      userId: user.id,
-      reelFormat,
-      script: body.script,
-      voiceSlug: body.voiceSlug,
-      musicTrackId: body.musicTrackId ?? null,
-      avatarSource: body.avatarSource,
-      presetId: body.presetId,
-      portraitUrl: body.portraitUrl,
-      uploadPath: body.uploadPath,
-      consent: body.consent,
-      serviceClient,
+    // Fast: claim the in-flight guard + insert the pending row, then respond 202.
+    const { id } = await createReelPending(reelInput)
+    // Heavy work (derive + presenter/VO + b-roll) runs in the background; guard released in its finally.
+    after(async () => {
+      await processReelGeneration(id, reelInput)
     })
     return NextResponse.json({ id }, { status: 202 })
   } catch (err) {

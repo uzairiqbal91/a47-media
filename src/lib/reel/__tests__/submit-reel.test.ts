@@ -25,7 +25,8 @@ import { deriveReelSpec } from '@/lib/ai/reel/derive-reel-spec'
 import { generateReelBroll } from '@/lib/ai/reel/generate-broll'
 import { submitAvatarGeneration } from '@/lib/ai/avatar-submit'
 import {
-  submitReelGeneration,
+  createReelPending,
+  processReelGeneration,
   resolveReelStatus,
   ReelInFlightError,
   type BrollStatusRow,
@@ -112,7 +113,7 @@ function specWith(brollCount: number, reelFormat: ReelFormat = 'ugc_ad'): ReelSp
   return { reelFormat, segments }
 }
 
-function baseSubmitInput(client: SupabaseClient, over: Partial<Parameters<typeof submitReelGeneration>[0]> = {}) {
+function baseSubmitInput(client: SupabaseClient, over: Partial<Parameters<typeof createReelPending>[0]> = {}) {
   return {
     userId: 'u1',
     reelFormat: 'ugc_ad' as ReelFormat,
@@ -133,13 +134,49 @@ beforeEach(() => {
   mockAvatar.mockResolvedValue({ id: 'avatar-1', status: 'processing' })
 })
 
-describe('submitReelGeneration — ugc_ad', () => {
-  it('inserts the reel row, stores the spec, submits the avatar once, kicks off b-roll, returns the id', async () => {
+describe('createReelPending', () => {
+  it('inserts the pending reel row and returns the id (no derive/avatar/b-roll)', async () => {
     const svc = makeServiceClient()
-    const result = await submitReelGeneration(baseSubmitInput(svc.client))
+    const result = await createReelPending(baseSubmitInput(svc.client))
 
     expect(result.id).toBe('reel-1')
     expect(svc.inserts.ugc_reels).toHaveLength(1)
+    // The fast path does NO heavy work.
+    expect(mockDerive).not.toHaveBeenCalled()
+    expect(mockAvatar).not.toHaveBeenCalled()
+    expect(mockBroll).not.toHaveBeenCalled()
+
+    // Release the guard so later tests aren't blocked by this user.
+    await processReelGeneration(result.id, baseSubmitInput(svc.client))
+  })
+
+  it('rejects a concurrent second submit for the same user (no double insert)', async () => {
+    const svc1 = makeServiceClient()
+    const svc2 = makeServiceClient()
+
+    // First claim holds the in-flight guard (processReelGeneration not yet called).
+    const first = await createReelPending(baseSubmitInput(svc1.client))
+    expect(first.id).toBe('reel-1')
+
+    // Second concurrent submit for the same user rejects and never inserts a row.
+    await expect(createReelPending(baseSubmitInput(svc2.client))).rejects.toBeInstanceOf(ReelInFlightError)
+    expect(svc2.inserts.ugc_reels).toBeUndefined()
+
+    // Releasing the first job clears the guard; a subsequent submit succeeds again.
+    await processReelGeneration(first.id, baseSubmitInput(svc1.client))
+    const third = await createReelPending(baseSubmitInput(svc1.client))
+    expect(third.id).toMatch(/^reel-/)
+    expect(svc1.inserts.ugc_reels).toHaveLength(2)
+    await processReelGeneration(third.id, baseSubmitInput(svc1.client))
+  })
+})
+
+describe('processReelGeneration — ugc_ad', () => {
+  it('stores the spec, submits the avatar once, kicks off b-roll, flips to generating_assets', async () => {
+    const svc = makeServiceClient()
+    await processReelGeneration('reel-1', baseSubmitInput(svc.client))
+
+    expect(mockDerive).toHaveBeenCalledTimes(1)
     expect(mockAvatar).toHaveBeenCalledTimes(1)
     expect(mockBroll).toHaveBeenCalledTimes(1)
 
@@ -151,22 +188,23 @@ describe('submitReelGeneration — ugc_ad', () => {
     const finalUpdate = svc.updates.find((u) => u.payload.status === 'generating_assets')
     expect(finalUpdate).toBeTruthy()
     expect(finalUpdate?.payload.broll_generation_ids).toEqual(['clip-1', 'clip-2'])
-    // no voiceover path for ugc_ad
+    // no failure marked, no voiceover path for ugc_ad
+    expect(svc.updates.some((u) => u.payload.status === 'failed')).toBe(false)
     expect(svc.uploads).toHaveLength(0)
     expect(svc.updates.some((u) => 'voice_audio_path' in u.payload)).toBe(false)
   })
 })
 
-describe('submitReelGeneration — faceless', () => {
+describe('processReelGeneration — faceless', () => {
   it('synthesizes + uploads a VO WAV, stores voice_audio_path, never submits an avatar', async () => {
     mockDerive.mockResolvedValue(specWith(2, 'faceless'))
     const svc = makeServiceClient()
 
-    const result = await submitReelGeneration(
+    await processReelGeneration(
+      'reel-1',
       baseSubmitInput(svc.client, { reelFormat: 'faceless', avatarSource: undefined, presetId: undefined }),
     )
 
-    expect(result.id).toBe('reel-1')
     expect(mockAvatar).not.toHaveBeenCalled()
 
     // WAV uploaded to ai_videos at the reel-vo path
@@ -182,26 +220,33 @@ describe('submitReelGeneration — faceless', () => {
   })
 })
 
-describe('submitReelGeneration — in-flight guard', () => {
-  it('rejects a concurrent second submit for the same user (no double run)', async () => {
-    // Hold the first run open at the derive step so it stays in-flight.
-    let releaseDerive: (spec: ReelSpec) => void = () => {}
-    mockDerive.mockImplementationOnce(
-      () => new Promise<ReelSpec>((resolve) => { releaseDerive = resolve }),
-    )
+describe('processReelGeneration — failure handling', () => {
+  it('marks the row failed and does NOT rethrow when the heavy work throws', async () => {
+    mockDerive.mockRejectedValueOnce(new Error('derive blew up'))
+    const svc = makeServiceClient()
 
-    const svc1 = makeServiceClient()
-    const svc2 = makeServiceClient()
+    // Must not reject — nothing awaits the background job.
+    await expect(processReelGeneration('reel-1', baseSubmitInput(svc.client))).resolves.toBeUndefined()
 
-    const p1 = submitReelGeneration(baseSubmitInput(svc1.client))
-    const p2 = submitReelGeneration(baseSubmitInput(svc2.client))
+    const failedUpdate = svc.updates.find((u) => u.payload.status === 'failed')
+    expect(failedUpdate).toBeTruthy()
+    expect(failedUpdate?.payload.error_message).toBe('derive blew up')
+    // No b-roll kicked off after the failure.
+    expect(mockBroll).not.toHaveBeenCalled()
+  })
 
-    await expect(p2).rejects.toBeInstanceOf(ReelInFlightError)
-    // The rejected second call never inserted a reel row.
-    expect(svc2.inserts.ugc_reels).toBeUndefined()
+  it('releases the in-flight guard in finally (a later submit for the same user succeeds)', async () => {
+    mockDerive.mockRejectedValueOnce(new Error('boom'))
+    const svc = makeServiceClient()
 
-    releaseDerive(specWith(2))
-    await expect(p1).resolves.toEqual({ id: 'reel-1' })
+    // Claim the guard, then run a failing job — the finally must release it.
+    const first = await createReelPending(baseSubmitInput(svc.client))
+    await processReelGeneration(first.id, baseSubmitInput(svc.client))
+
+    // Guard cleared → a fresh submit for the same user is allowed.
+    const second = await createReelPending(baseSubmitInput(svc.client))
+    expect(second.id).toMatch(/^reel-/)
+    await processReelGeneration(second.id, baseSubmitInput(svc.client))
   })
 })
 

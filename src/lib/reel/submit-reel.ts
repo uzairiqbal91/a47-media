@@ -1,16 +1,21 @@
 /**
  * UGC Reel submit + status resolution (U4).
  *
- * `submitReelGeneration(...)` is the heavy orchestration behind `POST /api/reels`:
- *   1. insert the `ugc_reels` row (status 'deriving'),
- *   2. derive the A/B-roll spec (`deriveReelSpec`),
- *   3. presenter / VO branch:
- *        - ugc_ad  → `submitAvatarGeneration` (REUSED — charges avatar credits itself,
- *                    handles the upload-consent gate) → store `avatar_generation_id`,
- *        - faceless → synthesize the whole script with ElevenLabs → upload the WAV to the
- *                    `ai_videos` bucket → store `voice_audio_path` (NO separate TTS charge),
- *   4. kick off the b-roll clips (`generateReelBroll`) → store the ids + warnings,
- *   5. flip to 'generating_assets' and return `{ id }`.
+ * The submit path is split so `POST /api/reels` can return `202 { id }` fast and run the
+ * heavy work in the background (`after()`):
+ *   - `createReelPending(...)` is the SYNCHRONOUS-fast path: claim the in-flight guard and
+ *     insert the `ugc_reels` row (status 'deriving'), then return `{ id }`.
+ *   - `processReelGeneration(reelId, input)` is the HEAVY background work:
+ *        1. derive the A/B-roll spec (`deriveReelSpec`),
+ *        2. presenter / VO branch:
+ *             - ugc_ad  → `submitAvatarGeneration` (REUSED — charges avatar credits itself,
+ *                         handles the upload-consent gate) → store `avatar_generation_id`,
+ *             - faceless → synthesize the whole script with ElevenLabs → upload the WAV to the
+ *                         `ai_videos` bucket → store `voice_audio_path` (NO separate TTS charge),
+ *        3. kick off the b-roll clips (`generateReelBroll`) → store the ids + warnings,
+ *        4. flip to 'generating_assets'.
+ *     On error it marks the row `failed` (never rethrows — nothing awaits it) and, in a
+ *     `finally`, releases the in-flight guard claimed by `createReelPending`.
  *
  * `resolveReelStatus(...)` is the PURE status computation behind `GET /api/reels/[id]`:
  * it reads the presenter + b-roll rows and decides generating_assets / ready / failed,
@@ -79,24 +84,21 @@ export interface SubmitReelInput {
 
 /**
  * In-flight guard — one reel submission per user at a time. Keyed by userId and added
- * SYNCHRONOUSLY at entry so a double POST rejects immediately instead of double-running.
+ * SYNCHRONOUSLY in `createReelPending` so a double POST rejects immediately, then released in
+ * `processReelGeneration`'s `finally` so the guard spans the whole async job (not just the insert).
  */
 const inFlight = new Set<string>()
 
-export async function submitReelGeneration(input: SubmitReelInput): Promise<{ id: string }> {
+/**
+ * Fast path: claim the in-flight guard and insert the pending `ugc_reels` row (status 'deriving').
+ * Returns `{ id }` immediately so the route can respond 202 and schedule the heavy work with
+ * `after()`. Does NOT derive/avatar/b-roll — that is `processReelGeneration`.
+ */
+export async function createReelPending(input: SubmitReelInput): Promise<{ id: string }> {
   if (inFlight.has(input.userId)) throw new ReelInFlightError()
   inFlight.add(input.userId)
-  try {
-    return await runReelGeneration(input)
-  } finally {
-    inFlight.delete(input.userId)
-  }
-}
 
-async function runReelGeneration(input: SubmitReelInput): Promise<{ id: string }> {
-  const { userId, reelFormat, script, voiceSlug, musicTrackId, serviceClient } = input
-
-  // 1. Insert the reel row (status 'deriving').
+  const { userId, reelFormat, script, musicTrackId, serviceClient } = input
   const { data: reel, error: insertErr } = await serviceClient
     .from('ugc_reels')
     .insert({
@@ -110,16 +112,28 @@ async function runReelGeneration(input: SubmitReelInput): Promise<{ id: string }
     .select('id')
     .single()
   if (insertErr || !reel) {
+    // Release the guard — the background job will never run to release it.
+    inFlight.delete(userId)
     throw new ReelSubmitError(`Could not start reel generation: ${insertErr?.message ?? 'no row'}`, 500)
   }
-  const reelId = reel.id as string
+
+  return { id: reel.id as string }
+}
+
+/**
+ * Heavy background work for a reel already inserted by `createReelPending`. Runs inside `after()`,
+ * so nothing awaits it: on error it marks the row `failed` and does NOT rethrow. Always releases
+ * the in-flight guard (claimed in `createReelPending`) in the `finally`.
+ */
+export async function processReelGeneration(reelId: string, input: SubmitReelInput): Promise<void> {
+  const { userId, reelFormat, script, voiceSlug, serviceClient } = input
 
   try {
-    // 2. Derive the A/B-roll spec and store it.
+    // 1. Derive the A/B-roll spec and store it.
     const reelSpec = await deriveReelSpec({ script, reelFormat })
     await serviceClient.from('ugc_reels').update({ reel_spec: reelSpec }).eq('id', reelId)
 
-    // 3. Presenter / VO branch.
+    // 2. Presenter / VO branch.
     if (reelFormat === 'ugc_ad') {
       if (!input.avatarSource) throw new ReelSubmitError('An avatar source is required', 400)
       // Reuse the real Avatar Studio submit (charges avatar credits, enforces the
@@ -139,7 +153,7 @@ async function runReelGeneration(input: SubmitReelInput): Promise<{ id: string }
       await serviceClient.from('ugc_reels').update({ voice_audio_path: voiceAudioPath }).eq('id', reelId)
     }
 
-    // 4. Kick off the b-roll clips (each charges/refunds its own credits inside U7).
+    // 3. Kick off the b-roll clips (each charges/refunds its own credits inside U7).
     const { brollGenerationIds, warnings } = await generateReelBroll({
       reelSpec,
       publisherId: userId,
@@ -147,7 +161,7 @@ async function runReelGeneration(input: SubmitReelInput): Promise<{ id: string }
       serviceClient,
     })
 
-    // 5. Flip to 'generating_assets'.
+    // 4. Flip to 'generating_assets'.
     await serviceClient
       .from('ugc_reels')
       .update({
@@ -156,15 +170,15 @@ async function runReelGeneration(input: SubmitReelInput): Promise<{ id: string }
         status: 'generating_assets',
       })
       .eq('id', reelId)
-
-    return { id: reelId }
   } catch (err) {
+    // Nothing awaits this job — mark the row failed and swallow (do NOT rethrow).
     const message = err instanceof Error ? err.message : 'Reel generation failed'
     await serviceClient
       .from('ugc_reels')
       .update({ status: 'failed', error_message: message.slice(0, 300) })
       .eq('id', reelId)
-    throw err
+  } finally {
+    inFlight.delete(userId)
   }
 }
 
