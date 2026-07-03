@@ -372,6 +372,49 @@ These bit Story Studio and are handled *if* we reuse the existing paths faithful
 
 ---
 
+## Post-v1 Refinements & Roadmap (from live testing, 2026-07-03)
+
+The v1 build shipped and a live UGC-ad run proved the **core works** (avatar rendered + reuploaded; graceful b-roll fallback worked). Two friction points surfaced — **b-roll** and the **local handover** — both of which were *cost-optimizations*, not product choices. These refinements capture the decisions from that session. Recommended sequence: **R6 → R1 → R3 → R2 → R5 → R4**.
+
+### Fixes applied / open
+- **Fixed:** dropped the `reel_ugc_requires_avatar` CHECK — it fought the insert-then-link flow (500 on every ugc_ad create). Migration + live table updated.
+- **R6 — Background the b-roll generation (open, important).** B-roll keyframe gen (GPT Image ~45s each) + 429 retries runs **inline in `POST /api/reels`** → the request blocked **3.1 min**, past the browser/proxy timeout → apparent "500" even though the server succeeded. B-roll must be **kicked off async** (submit + let the poll/reupload crons drive completion) so the POST returns fast. This also removes the Vercel `maxDuration` timeout risk. *Effort: M.*
+
+### R1 — Plan / ideation layer (idea → script → approve)
+The biggest product gap: the flow assumes a finished script. Add a front-end planning step.
+- **Input:** `product link (optional)` + one **adaptive** "idea or script" field.
+- **Behavior:** thin idea → LLM writes the full UGC script (hook→proof→CTA), grounded in the product link + A47 brand context; full pasted script → used as-is (reuse Story Studio's `RICH_IDEA_CHARS` detection).
+- **Review gate:** show the generated script + beat outline → user edits/approves → *then* Generate (a 1-liner must never silently spend credits).
+- **Reuses:** rich-input detection (Story Studio), URL→brand research (`/market`), brand_kits/brand-rag, and the existing `deriveReelSpec` (runs on the approved script). *Effort: M.*
+
+### R2 — Presenter engine choice (HeyGen default; Wan optional; NOT r2v/HappyHorse)
+- **HeyGen Avatar IV stays the reliable default** for the talking head.
+- **Optional cheaper engine:** **Wan 2.7-i2v + `driving_audio`** (or the dedicated **`wan2.2-s2v`** digital-human model) — audio-driven lip-sync from a portrait + the existing ElevenLabs VO WAV. Our `dashscope-video-provider.ts` already supports `audio_url`/`driving_audio`.
+- **NOT `r2v`:** Wan i2v is the *only* Wan mode with audio-drive lip-sync; r2v preserves references but won't track the VO — wrong for a talking head.
+- **NOT HappyHorse:** its "native audio" is *generated*, not lip-synced to a provided VO.
+- Add via a `presenterEngine: 'heygen' | 'wan_audio'` config flag (no hardcoding); bill at the chosen engine's rate. *Effort: S–M.*
+
+### R3 — B-roll reshape for real products (uploaded primary; AI = concept fallback)
+Key model-boundary finding: **HeyGen animates a photo *talking* — it cannot show the presenter *using/holding* a product.** And AI video (Wan/Seedance/HappyHorse) **cannot faithfully render a specific real product** (logos/packaging drift).
+- **Real-product UGC ad:** talking head = HeyGen; "using it / playing with it" = **user-uploaded real product footage/images** (or clips from the product link) — this is the primary b-roll for real products.
+- **Concept ad** (e.g. the 2.5hr reel): AI-generated b-roll (Seedance/Wan) is fine — abstractions, not products.
+- So b-roll becomes: **uploaded footage (primary) + AI-gen (concept fallback)**, chosen by intent. This supersedes "AI-generate all b-roll." *Effort: M (adds an uploaded-b-roll path + source routing).*
+
+### R4 — Avatar V max-fidelity digital-twin tier (v2+)
+Add Avatar V as an opt-in premium source (recurring spokespeople), **not** a swap for the photo flow.
+- **Twin creation (API-able):** `POST /v2/video_avatar` (`training_footage_url`, `video_consent_url`, `avatar_name`) — MP4 ≥2 min 720p+ + consent video → poll ~10–20 min → store in a new `digital_twins` table (reusable, up to 100 looks/slot).
+- **Render:** `POST /v3/videos` `type:"avatar"` + twin `avatar_id` + `voice_id` + `engine:{type:"avatar_v"}` (+ `motion_prompt`); verify the look's `supported_api_engines` includes `avatar_v`.
+- **Pricing:** Avatar V = same **~$4/min (20 cr/min)** as IV → the existing `2 cr/s` charge is already correct, **no change**. Twin creation is **slot-limited by plan** (1 Free / 5 Business) → **gate creation to staff/admin** (curate A47 spokesperson + top-client twins), don't charge per-twin.
+- **Code:** new provider fns + `digital_twins` table + `avatar_source='digital_twin'` branch + video-upload path + a small twin-management UI. *Effort: L (the twin-onboarding lifecycle is the weight; rendering is a small extension).*
+
+### R5 — Remove handover friction: one-click server render (optional, product-polish)
+The local ffmpeg handover was a cost shortcut; it's UX friction ("copy a prompt, run a terminal"). For a client-facing product, replace it with a **server render** that produces the finished MP4 in one click (a worker/serverless ffmpeg step running the same recipe the handover emits). *Effort: M–L (introduces the server render cost/infra we deliberately avoided in v1).*
+
+### Where this is heading (product direction)
+The refinements converge on a **cleaner product**: *product link + idea → approved script → HeyGen presenter + uploaded product b-roll (or AI concept b-roll) → one-click finished branded reel.* The v1 build is the engine; R1/R3/R5 are what make it feel like a real tool rather than a pipeline.
+
+---
+
 ## Sources & Research
 
 - Story Studio handover: `src/lib/story-studio/build-handover.ts`; `NarrationPanel`; shot/keyframe routing as prompt reference.
