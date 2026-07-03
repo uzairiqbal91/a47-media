@@ -3,7 +3,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { toast } from 'sonner'
 import {
-  Loader2, Sparkles, Upload, User, UserRound, ScanFace, Sun, Contrast, Flame, Zap, Mic, Headphones, Library,
+  Loader2, Sparkles, Wand2, Upload, User, UserRound, ScanFace, Sun, Contrast, Flame, Zap, Mic, Headphones, Library,
   type LucideIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -111,7 +111,10 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
 
   // --- shared controls ---
   const [voiceSlug, setVoiceSlug] = useState(voices[0]?.slug ?? '')
+  const [productLink, setProductLink] = useState('')
   const [script, setScript] = useState('')
+  const [wasExpanded, setWasExpanded] = useState(false)
+  const [planning, setPlanning] = useState(false)
   const [musicTrackId, setMusicTrackId] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -226,6 +229,33 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
     setSceneProps(prev => (prev.includes(id) ? prev.filter(p => p !== id) : [...prev, id]))
   }, [])
 
+  const handlePlan = useCallback(async () => {
+    if (!script.trim()) return toast.error('Describe your ad or paste a script')
+    setPlanning(true)
+    try {
+      const res = await fetch('/api/reels/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ideaOrScript: script.trim(),
+          productLink: productLink.trim() || undefined,
+          reelFormat: format,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) { toast.error(data.error || 'Could not plan the script'); return }
+      setScript((data.script as string).slice(0, MAX_SCRIPT_CHARS))
+      setWasExpanded(!!data.isExpanded)
+      toast.success(data.isExpanded
+        ? 'Script drafted — review and edit before generating'
+        : 'Looks like a full script already — review and generate')
+    } catch {
+      toast.error('Network error — please try again')
+    } finally {
+      setPlanning(false)
+    }
+  }, [script, productLink, format])
+
   const handleSubmit = useCallback(async () => {
     if (!voiceSlug) return toast.error('Pick a voice')
     if (!script.trim()) return toast.error('Write a script')
@@ -277,6 +307,7 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
       }
       setReels(prev => [optimistic, ...prev])
       setScript('')
+      setWasExpanded(false)
       pollJob(data.id)
     } catch {
       toast.error('Network error — please try again')
@@ -300,7 +331,23 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
       <div className="w-[380px] shrink-0 space-y-5 overflow-y-auto">
         <div>
           <h1 className="font-serif text-2xl">UGC Reels</h1>
-          <p className="text-muted-foreground text-sm">Turn a script into a short-form reel with b-roll cutaways.</p>
+          <p className="text-muted-foreground text-sm">Turn an idea into a short-form reel with b-roll cutaways.</p>
+        </div>
+
+        {/* Product link — optional grounding for the plan step */}
+        <div className="space-y-2">
+          <label htmlFor="productLink" className="text-sm font-medium">
+            Product link <span className="text-muted-foreground font-normal">(optional)</span>
+          </label>
+          <input
+            id="productLink"
+            type="url"
+            value={productLink}
+            onChange={e => setProductLink(e.target.value)}
+            placeholder="https://yourproduct.com"
+            className="border-editorial-rule w-full rounded-md border bg-background px-3 py-2 text-sm"
+          />
+          <p className="text-muted-foreground text-xs">We’ll read the page to ground your script.</p>
         </div>
 
         {/* Format selector — gates the rest of the form */}
@@ -486,16 +533,33 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
 
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <label htmlFor="script" className="text-sm font-medium">Script</label>
-            <span className="text-muted-foreground text-xs">{script.length}/{MAX_SCRIPT_CHARS}</span>
+            <label htmlFor="script" className="text-sm font-medium">Idea or script</label>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={handlePlan}
+                disabled={planning || !script.trim()}
+                className="text-primary inline-flex items-center gap-1 text-xs font-medium disabled:opacity-40"
+              >
+                {planning ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wand2 className="h-3 w-3" />}
+                Plan
+              </button>
+              <span className="text-muted-foreground text-xs">{script.length}/{MAX_SCRIPT_CHARS}</span>
+            </div>
           </div>
           <Textarea
             id="script"
             value={script}
             onChange={e => setScript(e.target.value.slice(0, MAX_SCRIPT_CHARS))}
-            placeholder={format === 'ugc_ad' ? 'What should your presenter say?' : 'The voiceover script for your reel'}
+            placeholder="Describe your ad in a sentence — or paste a full script."
             rows={6}
           />
+          {wasExpanded && (
+            <p className="text-muted-foreground text-xs">
+              <Sparkles className="mr-1 inline h-3 w-3" />
+              Drafted from your idea — review and edit before generating.
+            </p>
+          )}
         </div>
 
         <div className="space-y-2">
