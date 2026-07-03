@@ -19,8 +19,12 @@ const mockExtract = vi.mocked(extractText)
 const EXPANDED_SCRIPT =
   'Okay, I have to tell you about this. I was drowning in busywork every morning — now this AI team does it for me. Try it today.'
 
-// A pasted script over the rich-input threshold is treated as finished (not expanded).
+// A pasted script over the rich-input threshold but within the 900-char reel cap
+// (~760 chars) is treated as finished (not expanded, returned as-is).
 const FULL_SCRIPT = 'This is my finished voiceover script. '.repeat(20)
+
+// A pasted script over the 900-char reel cap (~1530 chars) must be condensed by the LLM.
+const OVERLONG_SCRIPT = 'This overlong pasted script keeps going and going. '.repeat(30)
 
 /** Shape extractText returns; `.text` + `.metadata.image` are read by fetchProductContext. */
 const productPage = (
@@ -44,13 +48,15 @@ describe('planReelScript', () => {
 
     expect(result.isExpanded).toBe(true)
     expect(result.script).toBe(EXPANDED_SCRIPT)
+    expect(result.script.length).toBeLessThanOrEqual(900)
     expect(result.productContextFound).toBe(false)
     expect(result.mismatchWarning).toBeUndefined()
     expect(mockCall).toHaveBeenCalledTimes(1)
   })
 
-  it('returns a long finished script as-is (not expanded, no LLM call)', async () => {
+  it('returns a within-cap finished script as-is (not expanded, no LLM call)', async () => {
     expect(FULL_SCRIPT.length).toBeGreaterThanOrEqual(RICH_IDEA_CHARS)
+    expect(FULL_SCRIPT.length).toBeLessThanOrEqual(900)
 
     const result = await planReelScript({
       ideaOrScript: FULL_SCRIPT,
@@ -63,6 +69,34 @@ describe('planReelScript', () => {
     expect(result.mismatchWarning).toBeUndefined()
     expect(mockCall).not.toHaveBeenCalled()
     expect(mockExtract).not.toHaveBeenCalled()
+  })
+
+  it('condenses a pasted script over 900 chars via the LLM (isExpanded, result ≤900)', async () => {
+    expect(OVERLONG_SCRIPT.length).toBeGreaterThan(900)
+    mockCall.mockResolvedValue(EXPANDED_SCRIPT)
+
+    const result = await planReelScript({
+      ideaOrScript: OVERLONG_SCRIPT,
+      reelFormat: 'ugc_ad',
+    })
+
+    expect(result.isExpanded).toBe(true)
+    expect(result.script).toBe(EXPANDED_SCRIPT)
+    expect(result.script.length).toBeLessThanOrEqual(900)
+    // The LLM condensed it — never the coherence check (no product context anyway).
+    expect(mockCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('hard-caps the returned script to 900 characters', async () => {
+    mockCall.mockResolvedValue('x'.repeat(1200))
+
+    const result = await planReelScript({
+      ideaOrScript: 'a quick ad for my new water bottle',
+      reelFormat: 'ugc_ad',
+    })
+
+    expect(result.isExpanded).toBe(true)
+    expect(result.script.length).toBe(900)
   })
 
   it('still returns a script when the product-link fetch fails', async () => {

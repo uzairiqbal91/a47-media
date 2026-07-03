@@ -20,6 +20,9 @@ import { REEL_FORMAT_META, MUSIC_TRACKS, type ReelFormat } from '@/lib/ai/reel/r
 // Capped at 900 to match the HeyGen avatar's hard DB limit — the presenter speaks the WHOLE
 // script, so a ugc_ad script > 900 fails the avatar insert. 900 chars ≈ ~60s, right for a reel.
 const MAX_SCRIPT_CHARS = 900
+// The INPUT field may hold a long brief or a pasted AI draft — Plan condenses it down to
+// MAX_SCRIPT_CHARS. Only the FINAL script is bound by the 900 avatar limit, not this input.
+const MAX_INPUT_CHARS = 5000
 const POLL_INTERVAL_MS = 8_000
 const POLL_MAX_ATTEMPTS = 120 // ~16 min
 
@@ -112,6 +115,11 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
   // --- shared controls ---
   const [voiceSlug, setVoiceSlug] = useState(voices[0]?.slug ?? '')
   const [productLink, setProductLink] = useState('')
+  // Optional real product image → b-roll animates it instead of an AI approximation.
+  const [productImageUrl, setProductImageUrl] = useState<string | null>(null)
+  const [productImageFromLink, setProductImageFromLink] = useState(false)
+  const [isUploadingProduct, setIsUploadingProduct] = useState(false)
+  const productFileRef = useRef<HTMLInputElement>(null)
   const [script, setScript] = useState('')
   const [wasExpanded, setWasExpanded] = useState(false)
   const [linkUnreadable, setLinkUnreadable] = useState(false)
@@ -227,6 +235,27 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
     }
   }, [])
 
+  const handlePickProductImage = useCallback(async (file: File) => {
+    if (await isHeicFile(file)) {
+      return toast.error('HEIC images aren’t supported. Please use a JPEG or PNG.')
+    }
+    setIsUploadingProduct(true)
+    try {
+      const jpeg = await compressToJpeg(file)
+      const form = new FormData()
+      form.append('image', jpeg, 'product.jpg')
+      const res = await fetch('/api/reels/upload-product', { method: 'POST', body: form })
+      const data = await res.json()
+      if (!res.ok) { toast.error(data.error || 'Could not upload product image'); return }
+      setProductImageUrl(data.url)
+      setProductImageFromLink(false)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not read this image')
+    } finally {
+      setIsUploadingProduct(false)
+    }
+  }, [])
+
   const toggleProp = useCallback((id: string) => {
     setSceneProps(prev => (prev.includes(id) ? prev.filter(p => p !== id) : [...prev, id]))
   }, [])
@@ -250,6 +279,12 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
       if (!res.ok) { toast.error(data.error || 'Could not plan the script'); return }
       setScript((data.script as string).slice(0, MAX_SCRIPT_CHARS))
       setWasExpanded(!!data.isExpanded)
+      // Prefill the product image from the captured og:image — but never clobber one the
+      // user uploaded (or a previous prefill). They can still replace or remove it.
+      if (typeof data.productImageUrl === 'string' && data.productImageUrl && !productImageUrl) {
+        setProductImageUrl(data.productImageUrl)
+        setProductImageFromLink(true)
+      }
       // Warning 1: a product link was given but the page couldn't be read (anti-bot/403).
       setLinkUnreadable(!!productLink.trim() && data.productContextFound === false)
       // Warning 2: pasted script looks unrelated to the linked product (soft heads-up).
@@ -262,18 +297,21 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
     } finally {
       setPlanning(false)
     }
-  }, [script, productLink, format])
+  }, [script, productLink, format, productImageUrl])
 
   const handleSubmit = useCallback(async () => {
     if (!voiceSlug) return toast.error('Pick a voice')
     if (!script.trim()) return toast.error('Write a script')
-    if (script.length > MAX_SCRIPT_CHARS) return toast.error(`Script must be ${MAX_SCRIPT_CHARS} characters or fewer`)
+    if (script.length > MAX_SCRIPT_CHARS) {
+      return toast.error(`That’s too long for a 60s reel (max ${MAX_SCRIPT_CHARS} characters). Click Plan to auto-fit it, or shorten it.`)
+    }
 
     const body: Record<string, unknown> = {
       reelFormat: format,
       script: script.trim(),
       voiceSlug,
       musicTrackId: musicTrackId || undefined,
+      productImageUrl: productImageUrl || undefined,
     }
 
     if (format === 'ugc_ad') {
@@ -318,6 +356,8 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
       setWasExpanded(false)
       setLinkUnreadable(false)
       setMismatchWarning(null)
+      setProductImageUrl(null)
+      setProductImageFromLink(false)
       pollJob(data.id)
     } catch {
       toast.error('Network error — please try again')
@@ -325,7 +365,7 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
       setSubmitting(false)
       inFlightRef.current = false
     }
-  }, [format, mode, generatedPortraitUrl, uploadedPhotoPath, consent, presetId, voiceSlug, script, musicTrackId, pollJob])
+  }, [format, mode, generatedPortraitUrl, uploadedPhotoPath, consent, presetId, voiceSlug, script, musicTrackId, productImageUrl, pollJob])
 
   const avatarReady =
     format === 'faceless' ? true
@@ -364,6 +404,53 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
               details to your idea, or you can upload a product image later.
             </p>
           )}
+        </div>
+
+        {/* Product image — optional real photo the b-roll animates instead of an AI approximation */}
+        <div className="space-y-2">
+          <label className="text-sm font-medium">
+            Product image <span className="text-muted-foreground font-normal">(optional)</span>
+          </label>
+          <input
+            ref={productFileRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="hidden"
+            onChange={e => {
+              const f = e.target.files?.[0]
+              e.target.value = ''
+              if (f) handlePickProductImage(f)
+            }}
+          />
+          <Button variant="outline" onClick={() => productFileRef.current?.click()} disabled={isUploadingProduct} className="w-full">
+            {isUploadingProduct
+              ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Uploading…</>
+              : <><Upload className="mr-2 h-4 w-4" /> {productImageUrl ? 'Choose a different image' : 'Choose image'}</>}
+          </Button>
+          {productImageUrl && (
+            <div className="space-y-1.5">
+              <div className="border-editorial-rule overflow-hidden rounded-md border">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={productImageUrl} alt="Product" className="bg-muted aspect-[9/16] w-full object-contain" />
+              </div>
+              {productImageFromLink && (
+                <p className="text-muted-foreground text-xs">
+                  <Sparkles className="mr-1 inline h-3 w-3" />
+                  Pulled from your product link — replace or remove it.
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={() => { setProductImageUrl(null); setProductImageFromLink(false) }}
+                className="text-muted-foreground hover:text-foreground text-xs"
+              >
+                Remove
+              </button>
+            </div>
+          )}
+          <p className="text-muted-foreground text-xs">
+            Upload your product photo — b-roll will show the real product instead of an AI approximation.
+          </p>
         </div>
 
         {/* Format selector — gates the rest of the form */}
@@ -560,13 +647,13 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
                 {planning ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wand2 className="h-3 w-3" />}
                 Plan
               </button>
-              <span className="text-muted-foreground text-xs">{script.length}/{MAX_SCRIPT_CHARS}</span>
+              <span className="text-muted-foreground text-xs">{script.length}/{MAX_INPUT_CHARS}</span>
             </div>
           </div>
           <Textarea
             id="script"
             value={script}
-            onChange={e => setScript(e.target.value.slice(0, MAX_SCRIPT_CHARS))}
+            onChange={e => setScript(e.target.value.slice(0, MAX_INPUT_CHARS))}
             placeholder="Describe your ad in a sentence — or paste a full script."
             rows={6}
           />
