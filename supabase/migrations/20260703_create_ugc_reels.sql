@@ -51,11 +51,10 @@ CREATE TABLE IF NOT EXISTS public.ugc_reels (
 
   created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
-  completed_at          TIMESTAMPTZ,
-
-  -- a talking-head reel must have an avatar; faceless must not require one
-  CONSTRAINT reel_ugc_requires_avatar
-    CHECK (reel_format = 'faceless' OR avatar_generation_id IS NOT NULL)
+  completed_at          TIMESTAMPTZ
+  -- NOTE: no "ugc_ad requires avatar" CHECK — the row is inserted FIRST (to store the
+  -- derived spec), then the avatar is created and avatar_generation_id linked. The app
+  -- flow enforces the linkage; a row-insert CHECK would fight the create-then-populate order.
 );
 
 -- 2. Indexes ---------------------------------------------------------------
