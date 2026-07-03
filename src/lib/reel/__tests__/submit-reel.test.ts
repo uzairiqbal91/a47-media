@@ -150,6 +150,18 @@ describe('createReelPending', () => {
     await processReelGeneration(result.id, baseSubmitInput(svc.client))
   })
 
+  it('stores product_image_url on the inserted row when supplied', async () => {
+    const svc = makeServiceClient()
+    const PRODUCT_URL = 'https://cdn.example/reel-products/u1/p.jpg'
+    const result = await createReelPending(baseSubmitInput(svc.client, { productImageUrl: PRODUCT_URL }))
+
+    const row = svc.inserts.ugc_reels[0] as { product_image_url?: string }
+    expect(row.product_image_url).toBe(PRODUCT_URL)
+
+    // Release the guard for later tests.
+    await processReelGeneration(result.id, baseSubmitInput(svc.client, { productImageUrl: PRODUCT_URL }))
+  })
+
   it('rejects a concurrent second submit for the same user (no double insert)', async () => {
     const svc1 = makeServiceClient()
     const svc2 = makeServiceClient()
@@ -192,6 +204,22 @@ describe('processReelGeneration — ugc_ad', () => {
     expect(svc.updates.some((u) => u.payload.status === 'failed')).toBe(false)
     expect(svc.uploads).toHaveLength(0)
     expect(svc.updates.some((u) => 'voice_audio_path' in u.payload)).toBe(false)
+  })
+
+  it('threads product_image_url into generateReelBroll', async () => {
+    const svc = makeServiceClient()
+    const PRODUCT_URL = 'https://cdn.example/reel-products/u1/p.jpg'
+    await processReelGeneration('reel-1', baseSubmitInput(svc.client, { productImageUrl: PRODUCT_URL }))
+
+    expect(mockBroll).toHaveBeenCalledTimes(1)
+    expect(mockBroll.mock.calls[0][0].productImageUrl).toBe(PRODUCT_URL)
+  })
+
+  it('passes undefined product_image_url through when none supplied (keyframe path)', async () => {
+    const svc = makeServiceClient()
+    await processReelGeneration('reel-1', baseSubmitInput(svc.client))
+
+    expect(mockBroll.mock.calls[0][0].productImageUrl).toBeUndefined()
   })
 })
 

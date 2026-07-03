@@ -79,6 +79,8 @@ export interface SubmitReelInput {
   portraitUrl?: string
   uploadPath?: string
   consent?: boolean
+  /** optional real product image (public URL) — b-roll animates it instead of a text keyframe */
+  productImageUrl?: string
   serviceClient: SupabaseClient
 }
 
@@ -106,6 +108,7 @@ export async function createReelPending(input: SubmitReelInput): Promise<{ id: s
       reel_format: reelFormat,
       script,
       music_track_id: musicTrackId,
+      product_image_url: input.productImageUrl ?? null,
       aspect_ratio: REEL_ASPECT_RATIO,
       status: 'deriving',
     })
@@ -154,10 +157,12 @@ export async function processReelGeneration(reelId: string, input: SubmitReelInp
     }
 
     // 3. Kick off the b-roll clips (each charges/refunds its own credits inside U7).
+    //    When a real product image was supplied, b-roll animates it instead of a text keyframe.
     const { brollGenerationIds, warnings } = await generateReelBroll({
       reelSpec,
       publisherId: userId,
       aspectRatio: REEL_ASPECT_RATIO,
+      productImageUrl: input.productImageUrl,
       serviceClient,
     })
 

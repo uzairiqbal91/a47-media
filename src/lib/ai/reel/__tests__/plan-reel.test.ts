@@ -22,8 +22,11 @@ const EXPANDED_SCRIPT =
 // A pasted script over the rich-input threshold is treated as finished (not expanded).
 const FULL_SCRIPT = 'This is my finished voiceover script. '.repeat(20)
 
-/** Shape extractText returns; only `.text` is read by fetchProductContext. */
-const productPage = (text: string): Awaited<ReturnType<typeof extractText>> => ({ text, metadata: {} })
+/** Shape extractText returns; `.text` + `.metadata.image` are read by fetchProductContext. */
+const productPage = (
+  text: string,
+  metadata: Record<string, unknown> = {},
+): Awaited<ReturnType<typeof extractText>> => ({ text, metadata })
 
 beforeEach(() => {
   mockCall.mockReset()
@@ -144,6 +147,35 @@ describe('planReelScript', () => {
     expect(result.productContextFound).toBe(true)
     expect(result.mismatchWarning).toBeUndefined()
     expect(mockCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('surfaces productImageUrl from the linked page og:image', async () => {
+    mockExtract.mockResolvedValue(
+      productPage('ACME bottle — keeps drinks cold for 24 hours.', { image: 'https://acme.example.com/bottle.jpg' }),
+    )
+    mockCall.mockResolvedValue(EXPANDED_SCRIPT)
+
+    const result = await planReelScript({
+      ideaOrScript: 'a quick ad for my new water bottle',
+      productLink: 'https://acme.example.com/bottle',
+      reelFormat: 'ugc_ad',
+    })
+
+    expect(result.productImageUrl).toBe('https://acme.example.com/bottle.jpg')
+    expect(result.productContextFound).toBe(true)
+  })
+
+  it('omits productImageUrl when the page exposes no og:image', async () => {
+    mockExtract.mockResolvedValue(productPage('ACME bottle — keeps drinks cold for 24 hours.'))
+    mockCall.mockResolvedValue(EXPANDED_SCRIPT)
+
+    const result = await planReelScript({
+      ideaOrScript: 'a quick ad for my new water bottle',
+      productLink: 'https://acme.example.com/bottle',
+      reelFormat: 'ugc_ad',
+    })
+
+    expect(result.productImageUrl).toBeUndefined()
   })
 
   it('fails open (no mismatchWarning) when the coherence check throws', async () => {

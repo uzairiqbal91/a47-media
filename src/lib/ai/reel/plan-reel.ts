@@ -39,21 +39,33 @@ export interface PlanReelScriptResult {
   productContextFound: boolean
   /** Soft heads-up when a pasted full script looks unrelated to the linked product. Omitted otherwise. */
   mismatchWarning?: string
+  /** The product's og:image from the linked page, when one was found. Best-effort; omitted otherwise. */
+  productImageUrl?: string
+}
+
+/** Product-page context pulled once from the link: readable text + the og:image (both best-effort). */
+interface ProductPageContext {
+  /** null when the page yielded no usable text (many sites block us) */
+  text: string | null
+  /** null when the page exposed no og:image / twitter:image */
+  imageUrl: string | null
 }
 
 /**
- * Fetch a product page and return readable text for LLM grounding.
- * Reuses the RAG URL extractor (SSRF-guarded, HTML→text). Returns null on any
+ * Fetch a product page and return readable text for LLM grounding + its og:image.
+ * Reuses the RAG URL extractor (SSRF-guarded, HTML→text). Returns nulls on any
  * failure so planning proceeds without product context.
  */
-async function fetchProductContext(url: string): Promise<string | null> {
+async function fetchProductContext(url: string): Promise<ProductPageContext> {
   try {
-    const { text } = await extractText('url', url)
+    const { text, metadata } = await extractText('url', url)
     const clean = text.trim()
-    return clean ? clean.slice(0, MAX_PRODUCT_CONTEXT_CHARS) : null
+    const rawImage = metadata['image']
+    const imageUrl = typeof rawImage === 'string' && rawImage.trim() ? rawImage.trim() : null
+    return { text: clean ? clean.slice(0, MAX_PRODUCT_CONTEXT_CHARS) : null, imageUrl }
   } catch (err) {
     console.warn('[plan-reel] product link fetch failed:', err instanceof Error ? err.message : err)
-    return null
+    return { text: null, imageUrl: null }
   }
 }
 
@@ -98,8 +110,11 @@ export async function planReelScript({
 
   // Fetch product-page context up front (if a link was given) — needed to both
   // report productContextFound and run the coherence check on a pasted script.
-  const productContext = productLink ? await fetchProductContext(productLink) : null
+  const page = productLink ? await fetchProductContext(productLink) : { text: null, imageUrl: null }
+  const productContext = page.text
   const productContextFound = productContext !== null
+  // Surface the product's og:image (best-effort) so the reel can animate a real product photo.
+  const productImageFields = page.imageUrl ? { productImageUrl: page.imageUrl } : {}
 
   // Long input → the user already wrote a script. Return it untouched, but when we
   // have product context, softly flag a script that looks unrelated to the product.
@@ -111,6 +126,7 @@ export async function planReelScript({
       script: trimmed,
       isExpanded: false,
       productContextFound,
+      ...productImageFields,
       ...(mismatchWarning ? { mismatchWarning } : {}),
     }
   }
@@ -129,5 +145,5 @@ export async function planReelScript({
     throw new Error('The script writer returned an empty response')
   }
 
-  return { script, isExpanded: true, productContextFound }
+  return { script, isExpanded: true, productContextFound, ...productImageFields }
 }

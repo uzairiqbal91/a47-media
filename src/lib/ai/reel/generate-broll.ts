@@ -92,6 +92,12 @@ export interface GenerateReelBrollInput {
   publisherId: string
   /** Project orientation applied to keyframe + clip. Defaults 9:16 (vertical reel). */
   aspectRatio?: GptImage2Size
+  /**
+   * Optional real product image (public URL). When set, every b-roll clip animates THIS
+   * image (i2v from it, shot prompt as motion) instead of AI-generating a text keyframe —
+   * no image credit is charged. When absent, the GPT Image 2 keyframe path is used.
+   */
+  productImageUrl?: string
   /** Service-role client (RLS bypass) — every peer generation fn takes one. */
   serviceClient: SupabaseClient
 }
@@ -108,7 +114,7 @@ export interface GenerateReelBrollResult {
  * clip refunds its own credits, records a warning, and the batch proceeds.
  */
 export async function generateReelBroll(input: GenerateReelBrollInput): Promise<GenerateReelBrollResult> {
-  const { reelSpec, publisherId, aspectRatio = '9:16', serviceClient } = input
+  const { reelSpec, publisherId, aspectRatio = '9:16', productImageUrl, serviceClient } = input
 
   const brollSegments = reelSpec.segments.filter(
     (seg): seg is ReelSegment & { brollShot: BrollShot } => seg.kind === 'broll' && !!seg.brollShot,
@@ -120,7 +126,7 @@ export async function generateReelBroll(input: GenerateReelBrollInput): Promise<
   for (const [index, segment] of brollSegments.entries()) {
     const label = `${segment.vinRole} b-roll @ ${segment.startSec.toFixed(1)}–${segment.endSec.toFixed(1)}s`
     try {
-      const id = await generateOneClip({ segment, publisherId, aspectRatio, serviceClient, index })
+      const id = await generateOneClip({ segment, publisherId, aspectRatio, productImageUrl, serviceClient, index })
       brollGenerationIds.push(id)
     } catch (err) {
       warnings.push(`${label}: ${describeFailure(reelSpec, err)}`)
@@ -138,38 +144,51 @@ interface GenerateOneClipInput {
   segment: ReelSegment & { brollShot: BrollShot }
   publisherId: string
   aspectRatio: GptImage2Size
+  /** When set, animate this real product image instead of generating a text keyframe. */
+  productImageUrl?: string
   serviceClient: SupabaseClient
   index: number
 }
 
 /** Keyframe → clip for one b-roll segment. Throws (classified) on terminal failure. */
 async function generateOneClip(input: GenerateOneClipInput): Promise<string> {
-  const { segment, publisherId, aspectRatio, serviceClient, index } = input
+  const { segment, publisherId, aspectRatio, productImageUrl, serviceClient, index } = input
   const shot = segment.brollShot
 
-  // 1. Keyframe (GPT Image 2, 9:16). generateStoryImage deducts + refunds its own
-  //    image credit and uploads to Supabase — a keyframe failure only costs the keyframe.
-  const keyframePrompt = buildKeyframePrompt(shot)
-  const keyframe = await generateStoryImage({
-    userId: publisherId,
-    prompt: keyframePrompt,
-    description: `UGC reel b-roll keyframe ${index + 1}`,
-    aspectRatio,
-    supabase: serviceClient,
-    serviceClient,
-  })
+  // 1. First frame. With a real product image, animate IT directly (no keyframe gen, no
+  //    image credit, and no GPT-Image 429 exposure). Otherwise generate a GPT Image 2
+  //    keyframe (deducts + refunds its own image credit) — a keyframe failure only costs
+  //    the keyframe. The provider prompt drives motion, so it carries the shot vocabulary
+  //    in the product path (where there is no keyframe prompt to carry it).
+  let keyframeUrl: string
+  let clipPrompt: string
+  if (productImageUrl) {
+    keyframeUrl = productImageUrl
+    clipPrompt = buildProductMotionPrompt(shot)
+  } else {
+    const keyframe = await generateStoryImage({
+      userId: publisherId,
+      prompt: buildKeyframePrompt(shot),
+      description: `UGC reel b-roll keyframe ${index + 1}`,
+      aspectRatio,
+      supabase: serviceClient,
+      serviceClient,
+    })
+    keyframeUrl = keyframe.imageUrl
+    clipPrompt = shot.prompt
+  }
 
   // 2. Route the clip. Face-bearing → HappyHorse (r2v), else Seedance 2.0 (i2v from the
-  //    keyframe). Duration = the segment length clamped to provider bounds. ratio threaded.
+  //    first frame). Duration = the segment length clamped to provider bounds. ratio threaded.
   const durationSec = clampDuration(segment.endSec - segment.startSec)
   const model: StoryRenderModel = isFaceBearing(shot) ? REEL_BROLL_MODELS.faceBearing : REEL_BROLL_MODELS.default
   const route = routeShot(
-    { durationSec, keyframeUrl: keyframe.imageUrl, referenceUrls: [], generateAudio: true, aspectRatio },
+    { durationSec, keyframeUrl, referenceUrls: [], generateAudio: true, aspectRatio },
     model,
   )
 
   // 3. Pending row → charge (dedupe on the row id) → submit to the provider.
-  const clipId = await submitClipRow({ serviceClient, publisherId, route, prompt: shot.prompt })
+  const clipId = await submitClipRow({ serviceClient, publisherId, route, prompt: clipPrompt })
   return clipId
 }
 
@@ -300,6 +319,22 @@ function buildKeyframePrompt(shot: BrollShot): string {
     shot.prompt,
     `Shot size: ${shot.shotSize}. Camera angle: ${shot.angle}. Shot type: ${shot.shotType}. Movement: ${shot.movement}.`,
     BROLL_STYLE_DIRECTIVE,
+  ].join(' ')
+}
+
+/**
+ * Motion prompt for the product-image path (i2v): the first frame IS the real product, so
+ * the prompt describes how to ANIMATE it, carrying the shot vocabulary the keyframe prompt
+ * would normally hold. It pins the product's identity so the model adds motion without
+ * replacing or distorting it (product on a surface, hands using it, slow push-in).
+ */
+function buildProductMotionPrompt(shot: BrollShot): string {
+  return [
+    shot.prompt,
+    `Animate the product already in frame: ${shot.movement} movement, ${shot.shotType} shot, ` +
+      `${shot.shotSize} framing, ${shot.angle} angle.`,
+    'Keep the real product identical to the first frame — do not replace, restyle, or distort it. ' +
+      'Add natural, subtle motion only (the product resting on a surface, hands using it, a slow push-in).',
   ].join(' ')
 }
 

@@ -30,6 +30,9 @@ const bodySchema = z.object({
   portraitUrl: z.string().trim().optional(),
   uploadPath: z.string().trim().optional(),
   consent: z.boolean().optional(),
+  // Optional real product image (public URL from POST /api/reels/upload-product). When
+  // set, b-roll animates this image instead of AI-generating keyframes from text.
+  productImageUrl: z.string().url().optional(),
 })
 
 // GET /api/reels — paginated reel history for the current user
@@ -98,6 +101,7 @@ export async function POST(req: NextRequest) {
     portraitUrl: body.portraitUrl,
     uploadPath: body.uploadPath,
     consent: body.consent,
+    productImageUrl: body.productImageUrl,
     serviceClient,
   }
 

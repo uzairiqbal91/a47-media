@@ -188,6 +188,45 @@ describe('generateReelBroll', () => {
     expect(mockRefund).not.toHaveBeenCalled()
   })
 
+  it('animates a supplied product image (no keyframe gen) and submits it as the clip first frame', async () => {
+    const PRODUCT_URL = 'https://supabase.example/storage/v1/object/public/ai-generated-images/reel-products/u1/p.jpg'
+
+    const result = await generateReelBroll({
+      reelSpec: specFrom([NEUTRAL_SHOTS[0], NEUTRAL_SHOTS[1]]),
+      publisherId: 'pub-1',
+      productImageUrl: PRODUCT_URL,
+      serviceClient: makeServiceClient(),
+    })
+
+    // No text keyframe generated (skips GPT Image 2 + its credit / 429 exposure).
+    expect(mockGenerateStoryImage).not.toHaveBeenCalled()
+    expect(result.brollGenerationIds).toHaveLength(2)
+    expect(result.warnings).toHaveLength(0)
+    expect(mockSubmitSeedance2).toHaveBeenCalledTimes(2)
+
+    for (const call of mockSubmitSeedance2.mock.calls) {
+      // The product image rides as the clip's first frame (i2v animate-the-image).
+      const options = call[2] as { ratio: string; references: Array<{ url: string; role: string }> }
+      expect(options.ratio).toBe('9:16')
+      const firstFrame = options.references.find((r) => r.role === 'first_frame')
+      expect(firstFrame?.url).toBe(PRODUCT_URL)
+      // The provider prompt carries the motion direction (shot prompt + "Animate ...").
+      const prompt = call[1] as string
+      expect(prompt).toMatch(/Animate the product/i)
+    }
+  })
+
+  it('falls back to a generated keyframe when no product image is supplied', async () => {
+    await generateReelBroll({
+      reelSpec: specFrom([NEUTRAL_SHOTS[0]]),
+      publisherId: 'pub-1',
+      serviceClient: makeServiceClient(),
+    })
+
+    // Current behavior unchanged: one keyframe generated per b-roll segment.
+    expect(mockGenerateStoryImage).toHaveBeenCalledTimes(1)
+  })
+
   it('routes a face-bearing shot to HappyHorse (DashScope), not Seedance', async () => {
     const result = await generateReelBroll({
       reelSpec: specFrom([FACE_SHOT]),
