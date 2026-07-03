@@ -394,11 +394,14 @@ The biggest product gap: the flow assumes a finished script. Add a front-end pla
 - **NOT HappyHorse:** its "native audio" is *generated*, not lip-synced to a provided VO.
 - Add via a `presenterEngine: 'heygen' | 'wan_audio'` config flag (no hardcoding); bill at the chosen engine's rate. *Effort: S–M.*
 
-### R3 — B-roll reshape for real products (uploaded primary; AI = concept fallback)
+### R3 — B-roll reshape for real products (uploaded product image PRIMARY; link = bonus; AI = concept fallback)
 Key model-boundary finding: **HeyGen animates a photo *talking* — it cannot show the presenter *using/holding* a product.** And AI video (Wan/Seedance/HappyHorse) **cannot faithfully render a specific real product** (logos/packaging drift).
-- **Real-product UGC ad:** talking head = HeyGen; "using it / playing with it" = **user-uploaded real product footage/images** (or clips from the product link) — this is the primary b-roll for real products.
+
+**Product-link reality check (2026-07-03):** the `extractText` fetch is plain HTTP + OG/JSON-LD parse — it works for open pages but is **blocked (HTTP 403) on anti-bot brand sites** (tested live: whiskas.com.my → 403, 0 bytes). So a pasted product link is **best-effort, not reliable** for real products.
+- **Primary path: user uploads the product image/footage directly.** This is reliable (no scraping), and the uploaded product image doubles as the **b-roll source** (product-in-use shots) *and* an on-screen product overlay. This is what a real-product UGC ad actually needs.
+- **Bonus path:** when a product link *does* resolve, capture `og:image` + JSON-LD `Product` image as an optional pre-filled product image (best-effort, silently skipped when blocked).
 - **Concept ad** (e.g. the 2.5hr reel): AI-generated b-roll (Seedance/Wan) is fine — abstractions, not products.
-- So b-roll becomes: **uploaded footage (primary) + AI-gen (concept fallback)**, chosen by intent. This supersedes "AI-generate all b-roll." *Effort: M (adds an uploaded-b-roll path + source routing).*
+- So b-roll sources become: **uploaded product image/footage (primary) → product-link image (bonus) → AI-gen (concept fallback)**, chosen by intent. Supersedes "AI-generate all b-roll." *Effort: M (uploaded-b-roll path + `og:image` capture + source routing).*
 
 ### R4 — Avatar V max-fidelity digital-twin tier (v2+)
 Add Avatar V as an opt-in premium source (recurring spokespeople), **not** a swap for the photo flow.
