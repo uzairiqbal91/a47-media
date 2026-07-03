@@ -1,0 +1,151 @@
+/**
+ * Reel models — the config + types for the UGC Reel Generator.
+ *
+ * Holds: reel formats, the music registry (mirrors PRESET_AVATARS), brand-overlay
+ * constants, and the ReelSpec type produced by derivation (src/lib/ai/reel/derive-reel-spec.ts)
+ * and consumed by the handover builder (src/lib/reel/build-reel-handover.ts).
+ *
+ * Plan: docs/plans/2026-07-02-001-feat-ugc-reel-generator-plan.md (U2).
+ */
+
+import type { ShotAngle, ShotMovement, ShotSize, ShotType } from '@/lib/ai/shot-vocabulary'
+
+// ============================================================
+// Reel formats (presets over one pipeline — KTD10)
+// ============================================================
+
+/** `ugc_ad` = talking-head presenter + b-roll cutaways. `faceless` = no presenter, VO + full b-roll + captions. */
+export type ReelFormat = 'ugc_ad' | 'faceless'
+
+export const REEL_FORMATS: readonly ReelFormat[] = ['ugc_ad', 'faceless'] as const
+
+export interface ReelFormatMeta {
+  id: ReelFormat
+  name: string
+  description: string
+  hasPresenter: boolean
+}
+
+export const REEL_FORMAT_META: readonly ReelFormatMeta[] = [
+  {
+    id: 'ugc_ad',
+    name: 'UGC Ad (talking head)',
+    description: 'A presenter to camera with b-roll cutaways under the proof beats.',
+    hasPresenter: true,
+  },
+  {
+    id: 'faceless',
+    name: 'Faceless / Listicle',
+    description: 'No presenter — voiceover over full b-roll with bold captions.',
+    hasPresenter: false,
+  },
+] as const
+
+export function getReelFormatMeta(id: string): ReelFormatMeta | undefined {
+  return REEL_FORMAT_META.find(f => f.id === id)
+}
+
+// ============================================================
+// Music registry (mirrors PRESET_AVATARS — a closed catalog)
+// ============================================================
+// ⚠ H2 checkpoint: the actual audio files are curated (royalty-free) + uploaded to the
+//   `reel-music` bucket by hand. Each `path` is bucket-relative; the public URL is resolved
+//   at use time via the storage client. The entries below are the intended shortlist —
+//   replace/confirm the paths once the approved files land in the bucket.
+
+export type MusicMood = 'focused' | 'upbeat' | 'calm' | 'corporate' | 'lofi'
+
+export interface MusicTrack {
+  id: string
+  name: string
+  mood: MusicMood
+  /** bucket-relative path in the public `reel-music` bucket */
+  path: string
+}
+
+export const REEL_MUSIC_BUCKET = 'reel-music'
+
+export const MUSIC_TRACKS: readonly MusicTrack[] = [
+  { id: 'focused-minimal', name: 'Focused Minimal', mood: 'focused', path: 'focused-minimal.mp3' },
+  { id: 'clean-corporate', name: 'Clean Corporate', mood: 'corporate', path: 'clean-corporate.mp3' },
+  { id: 'lofi-productivity', name: 'Lo-fi Productivity', mood: 'lofi', path: 'lofi-productivity.mp3' },
+  { id: 'calm-ambient', name: 'Calm Ambient', mood: 'calm', path: 'calm-ambient.mp3' },
+  { id: 'upbeat-drive', name: 'Upbeat Drive', mood: 'upbeat', path: 'upbeat-drive.mp3' },
+] as const
+
+export function getTrackById(id: string): MusicTrack | undefined {
+  return MUSIC_TRACKS.find(t => t.id === id)
+}
+
+// ============================================================
+// Brand overlay constants (A47 design system)
+// ============================================================
+
+export const BRAND_FONTS = {
+  /** headline / stat / CTA */
+  headline: 'Fraunces',
+  /** supporting copy + captions */
+  body: 'Inter',
+} as const
+
+export const COLOR_CORAL = '#D35152' // numbers / emphasis
+export const COLOR_CHARCOAL = '#242424' // card backgrounds / text on cream
+export const COLOR_CREAM = '#FDEED8'
+
+/** Music is ducked to roughly this level under the voice (dB). */
+export const MUSIC_DUCK_DB = -18
+
+/**
+ * Fixed brand-aligned art direction injected into EVERY b-roll keyframe prompt so the
+ * cutaways are coherent with each other and on-brand (visual-style lock — KTD9).
+ */
+export const BROLL_STYLE_DIRECTIVE =
+  'Art direction: clean, minimal, modern brand aesthetic. Muted palette anchored on charcoal ' +
+  '(#242424) and warm cream (#FDEED8) with a single coral (#D35152) accent. Soft, even studio ' +
+  'lighting; uncluttered composition; shallow depth of field; no text, no logos, no watermarks. ' +
+  'Consistent look across every shot.'
+
+// ============================================================
+// ReelSpec — the derived A/B-roll timeline (U3 output → U5 input)
+// ============================================================
+
+export type VinRole = 'open_loop' | 'credibility' | 'escalation' | 'payoff'
+
+export type SegmentKind = 'aroll' | 'broll'
+
+/** On-screen overlay card kinds. */
+export type OverlayKind = 'hook' | 'stat' | 'task' | 'cta'
+
+export interface OverlayCard {
+  kind: OverlayKind
+  text: string
+  /** emphasized fragment (a number / task index) rendered in coral */
+  emphasisText?: string
+}
+
+/** A planned b-roll shot (drives keyframe + clip generation in U7). */
+export interface BrollShot {
+  prompt: string
+  shotSize: ShotSize
+  angle: ShotAngle
+  shotType: ShotType
+  movement: ShotMovement
+}
+
+export interface ReelSegment {
+  kind: SegmentKind
+  vinRole: VinRole
+  startSec: number
+  endSec: number
+  /** present when kind='broll' */
+  brollShot?: BrollShot
+  /** optional on-screen card for this segment */
+  overlay?: OverlayCard
+  /** caption text spoken during this segment (VO) */
+  captionText: string
+}
+
+export interface ReelSpec {
+  reelFormat: ReelFormat
+  segments: ReelSegment[]
+}
