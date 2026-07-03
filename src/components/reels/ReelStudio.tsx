@@ -114,6 +114,8 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
   const [productLink, setProductLink] = useState('')
   const [script, setScript] = useState('')
   const [wasExpanded, setWasExpanded] = useState(false)
+  const [linkUnreadable, setLinkUnreadable] = useState(false)
+  const [mismatchWarning, setMismatchWarning] = useState<string | null>(null)
   const [planning, setPlanning] = useState(false)
   const [musicTrackId, setMusicTrackId] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -232,6 +234,8 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
   const handlePlan = useCallback(async () => {
     if (!script.trim()) return toast.error('Describe your ad or paste a script')
     setPlanning(true)
+    setLinkUnreadable(false)
+    setMismatchWarning(null)
     try {
       const res = await fetch('/api/reels/plan', {
         method: 'POST',
@@ -246,6 +250,10 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
       if (!res.ok) { toast.error(data.error || 'Could not plan the script'); return }
       setScript((data.script as string).slice(0, MAX_SCRIPT_CHARS))
       setWasExpanded(!!data.isExpanded)
+      // Warning 1: a product link was given but the page couldn't be read (anti-bot/403).
+      setLinkUnreadable(!!productLink.trim() && data.productContextFound === false)
+      // Warning 2: pasted script looks unrelated to the linked product (soft heads-up).
+      setMismatchWarning(typeof data.mismatchWarning === 'string' ? data.mismatchWarning : null)
       toast.success(data.isExpanded
         ? 'Script drafted — review and edit before generating'
         : 'Looks like a full script already — review and generate')
@@ -308,6 +316,8 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
       setReels(prev => [optimistic, ...prev])
       setScript('')
       setWasExpanded(false)
+      setLinkUnreadable(false)
+      setMismatchWarning(null)
       pollJob(data.id)
     } catch {
       toast.error('Network error — please try again')
@@ -348,6 +358,12 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
             className="border-editorial-rule w-full rounded-md border bg-background px-3 py-2 text-sm"
           />
           <p className="text-muted-foreground text-xs">We’ll read the page to ground your script.</p>
+          {linkUnreadable && (
+            <p className="text-xs text-amber-700">
+              Couldn’t read that product link (some sites block automated access) — add key product
+              details to your idea, or you can upload a product image later.
+            </p>
+          )}
         </div>
 
         {/* Format selector — gates the rest of the form */}
@@ -558,6 +574,11 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
             <p className="text-muted-foreground text-xs">
               <Sparkles className="mr-1 inline h-3 w-3" />
               Drafted from your idea — review and edit before generating.
+            </p>
+          )}
+          {mismatchWarning && (
+            <p className="text-xs text-amber-700">
+              {mismatchWarning} This is just a heads-up — your script is used as-is.
             </p>
           )}
         </div>

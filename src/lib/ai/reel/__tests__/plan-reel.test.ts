@@ -19,6 +19,12 @@ const mockExtract = vi.mocked(extractText)
 const EXPANDED_SCRIPT =
   'Okay, I have to tell you about this. I was drowning in busywork every morning — now this AI team does it for me. Try it today.'
 
+// A pasted script over the rich-input threshold is treated as finished (not expanded).
+const FULL_SCRIPT = 'This is my finished voiceover script. '.repeat(20)
+
+/** Shape extractText returns; only `.text` is read by fetchProductContext. */
+const productPage = (text: string): Awaited<ReturnType<typeof extractText>> => ({ text, metadata: {} })
+
 beforeEach(() => {
   mockCall.mockReset()
   mockExtract.mockReset()
@@ -35,21 +41,23 @@ describe('planReelScript', () => {
 
     expect(result.isExpanded).toBe(true)
     expect(result.script).toBe(EXPANDED_SCRIPT)
+    expect(result.productContextFound).toBe(false)
+    expect(result.mismatchWarning).toBeUndefined()
     expect(mockCall).toHaveBeenCalledTimes(1)
   })
 
   it('returns a long finished script as-is (not expanded, no LLM call)', async () => {
-    // A pasted script over the rich-input threshold is treated as finished.
-    const longScript = 'This is my finished voiceover script. '.repeat(20)
-    expect(longScript.length).toBeGreaterThanOrEqual(RICH_IDEA_CHARS)
+    expect(FULL_SCRIPT.length).toBeGreaterThanOrEqual(RICH_IDEA_CHARS)
 
     const result = await planReelScript({
-      ideaOrScript: longScript,
+      ideaOrScript: FULL_SCRIPT,
       reelFormat: 'faceless',
     })
 
     expect(result.isExpanded).toBe(false)
-    expect(result.script).toBe(longScript.trim())
+    expect(result.script).toBe(FULL_SCRIPT.trim())
+    expect(result.productContextFound).toBe(false)
+    expect(result.mismatchWarning).toBeUndefined()
     expect(mockCall).not.toHaveBeenCalled()
     expect(mockExtract).not.toHaveBeenCalled()
   })
@@ -66,7 +74,90 @@ describe('planReelScript', () => {
 
     expect(result.isExpanded).toBe(true)
     expect(result.script).toBe(EXPANDED_SCRIPT)
+    expect(result.productContextFound).toBe(false)
     expect(mockExtract).toHaveBeenCalledTimes(1)
     expect(mockCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports productContextFound:false when the link is blocked (empty text) and runs no mismatch check', async () => {
+    mockExtract.mockResolvedValue(productPage('   '))
+    mockCall.mockResolvedValue(EXPANDED_SCRIPT)
+
+    const result = await planReelScript({
+      ideaOrScript: 'a quick ad for my new water bottle',
+      productLink: 'https://blocked.example.com/product',
+      reelFormat: 'ugc_ad',
+    })
+
+    expect(result.productContextFound).toBe(false)
+    expect(result.isExpanded).toBe(true)
+    expect(result.mismatchWarning).toBeUndefined()
+    // Only the script-writer call — never a coherence check.
+    expect(mockCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports productContextFound:true on a thin idea + readable link, with no mismatch check (expanded)', async () => {
+    mockExtract.mockResolvedValue(productPage('ACME bottle — keeps drinks cold for 24 hours.'))
+    mockCall.mockResolvedValue(EXPANDED_SCRIPT)
+
+    const result = await planReelScript({
+      ideaOrScript: 'a quick ad for my new water bottle',
+      productLink: 'https://acme.example.com/bottle',
+      reelFormat: 'ugc_ad',
+    })
+
+    expect(result.isExpanded).toBe(true)
+    expect(result.productContextFound).toBe(true)
+    expect(result.mismatchWarning).toBeUndefined()
+    expect(mockCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('sets mismatchWarning when a full script + product context fails the coherence check', async () => {
+    mockExtract.mockResolvedValue(productPage('ACME bottle — keeps drinks cold for 24 hours.'))
+    mockCall.mockResolvedValue(
+      JSON.stringify({ matches: false, note: 'The script is about a coffee subscription, not a water bottle.' }),
+    )
+
+    const result = await planReelScript({
+      ideaOrScript: FULL_SCRIPT,
+      productLink: 'https://acme.example.com/bottle',
+      reelFormat: 'ugc_ad',
+    })
+
+    expect(result.isExpanded).toBe(false)
+    expect(result.productContextFound).toBe(true)
+    expect(result.mismatchWarning).toBe('The script is about a coffee subscription, not a water bottle.')
+    expect(mockCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('sets no mismatchWarning when the coherence check says the script matches', async () => {
+    mockExtract.mockResolvedValue(productPage('ACME bottle — keeps drinks cold for 24 hours.'))
+    mockCall.mockResolvedValue(JSON.stringify({ matches: true, note: '' }))
+
+    const result = await planReelScript({
+      ideaOrScript: FULL_SCRIPT,
+      productLink: 'https://acme.example.com/bottle',
+      reelFormat: 'ugc_ad',
+    })
+
+    expect(result.isExpanded).toBe(false)
+    expect(result.productContextFound).toBe(true)
+    expect(result.mismatchWarning).toBeUndefined()
+    expect(mockCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails open (no mismatchWarning) when the coherence check throws', async () => {
+    mockExtract.mockResolvedValue(productPage('ACME bottle — keeps drinks cold for 24 hours.'))
+    mockCall.mockRejectedValue(new Error('LLM down'))
+
+    const result = await planReelScript({
+      ideaOrScript: FULL_SCRIPT,
+      productLink: 'https://acme.example.com/bottle',
+      reelFormat: 'ugc_ad',
+    })
+
+    expect(result.isExpanded).toBe(false)
+    expect(result.productContextFound).toBe(true)
+    expect(result.mismatchWarning).toBeUndefined()
   })
 })
