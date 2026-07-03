@@ -40,19 +40,19 @@ async function main() {
 
   const folder = process.argv[2] ?? './reel-music-files'
   if (!fs.existsSync(folder)) {
-    console.error(`Folder not found: ${folder}\nDownload the tracks there and name them: ${EXPECTED.join(', ')}`)
+    console.error(`Folder not found: ${folder}\nDownload tracks there (ideally named: ${EXPECTED.join(', ')}).`)
     process.exit(1)
   }
 
   const supabase = createClient(url, serviceKey)
 
+  // Upload every .mp3 in the folder under its own filename (so 1 track or many both work).
+  const files = fs.readdirSync(folder).filter(f => f.toLowerCase().endsWith('.mp3'))
+  if (files.length === 0) { console.error(`No .mp3 files in ${folder}`); process.exit(1) }
+
   let uploaded = 0
-  for (const filename of EXPECTED) {
+  for (const filename of files) {
     const local = path.join(folder, filename)
-    if (!fs.existsSync(local)) {
-      console.warn(`- SKIP  ${filename} (not found in ${folder})`)
-      continue
-    }
     const body = fs.readFileSync(local)
     const { error } = await supabase.storage.from(BUCKET).upload(filename, body, {
       contentType: 'audio/mpeg',
@@ -67,10 +67,8 @@ async function main() {
     uploaded++
   }
 
-  console.log(`\nDone: ${uploaded}/${EXPECTED.length} tracks uploaded to '${BUCKET}'.`)
-  if (uploaded < EXPECTED.length) {
-    console.log('Missing tracks are fine — MUSIC_TRACKS entries without a file just wont resolve until uploaded.')
-  }
+  console.log(`\nDone: ${uploaded}/${files.length} tracks uploaded to '${BUCKET}'.`)
+  console.log('Ensure each uploaded filename matches a MUSIC_TRACKS[].path in src/lib/ai/reel/reel-models.ts.')
 }
 
 main().catch(e => { console.error(e); process.exit(1) })

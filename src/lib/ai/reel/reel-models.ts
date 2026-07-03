@@ -66,11 +66,8 @@ export interface MusicTrack {
 export const REEL_MUSIC_BUCKET = 'reel-music'
 
 export const MUSIC_TRACKS: readonly MusicTrack[] = [
-  { id: 'focused-minimal', name: 'Focused Minimal', mood: 'focused', path: 'focused-minimal.mp3' },
-  { id: 'clean-corporate', name: 'Clean Corporate', mood: 'corporate', path: 'clean-corporate.mp3' },
-  { id: 'lofi-productivity', name: 'Lo-fi Productivity', mood: 'lofi', path: 'lofi-productivity.mp3' },
-  { id: 'calm-ambient', name: 'Calm Ambient', mood: 'calm', path: 'calm-ambient.mp3' },
-  { id: 'upbeat-drive', name: 'Upbeat Drive', mood: 'upbeat', path: 'upbeat-drive.mp3' },
+  // v1 starter: one Pixabay track (upbeat/corporate). Add more moods later.
+  { id: 'upbeat-corporate', name: 'Upbeat Corporate', mood: 'upbeat', path: 'upbeat-corporate.mp3' },
 ] as const
 
 export function getTrackById(id: string): MusicTrack | undefined {
