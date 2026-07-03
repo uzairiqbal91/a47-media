@@ -17,9 +17,9 @@ import {
 } from '@/lib/ai/ai-avatar-models'
 import { REEL_FORMAT_META, MUSIC_TRACKS, type ReelFormat } from '@/lib/ai/reel/reel-models'
 
-// The reels API accepts scripts up to 5000 chars (see src/app/api/reels/route.ts). Reels are
-// multi-beat, so they run longer than the single-take avatar script cap.
-const MAX_SCRIPT_CHARS = 5000
+// Capped at 900 to match the HeyGen avatar's hard DB limit — the presenter speaks the WHOLE
+// script, so a ugc_ad script > 900 fails the avatar insert. 900 chars ≈ ~60s, right for a reel.
+const MAX_SCRIPT_CHARS = 900
 const POLL_INTERVAL_MS = 8_000
 const POLL_MAX_ATTEMPTS = 120 // ~16 min
 

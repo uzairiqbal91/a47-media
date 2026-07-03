@@ -14,7 +14,10 @@ import { AvatarSubmitError } from '@/lib/ai/avatar-submit'
 // Row insert returns 202 immediately; spec derivation + presenter/VO + b-roll run in after().
 export const maxDuration = 300
 
-const MAX_SCRIPT_CHARS = 5000
+// Capped at 900 to match the HeyGen avatar's hard DB limit (ai_avatar_generations.script
+// CHECK char_length BETWEEN 1 AND 900). A ugc_ad script > 900 would pass here but fail the
+// avatar insert → the whole reel fails. 900 chars ≈ ~60s of speech, right for a short reel.
+const MAX_SCRIPT_CHARS = 900
 const PAGE_SIZE = 50
 
 const bodySchema = z.object({
