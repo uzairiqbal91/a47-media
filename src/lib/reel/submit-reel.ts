@@ -81,6 +81,8 @@ export interface SubmitReelInput {
   consent?: boolean
   /** optional real product image (public URL) — b-roll animates it instead of a text keyframe */
   productImageUrl?: string
+  /** optional pre-built + server-validated spec (from a reviewed brief, R7) — skips deriveReelSpec */
+  reelSpec?: ReelSpec
   serviceClient: SupabaseClient
 }
 
@@ -132,8 +134,9 @@ export async function processReelGeneration(reelId: string, input: SubmitReelInp
   const { userId, reelFormat, script, voiceSlug, serviceClient } = input
 
   try {
-    // 1. Derive the A/B-roll spec and store it.
-    const reelSpec = await deriveReelSpec({ script, reelFormat })
+    // 1. Use the reviewed brief spec when supplied (R7 — already server-validated at the route);
+    //    otherwise derive the A/B-roll spec from the script. Store it either way.
+    const reelSpec = input.reelSpec ?? await deriveReelSpec({ script, reelFormat })
     await serviceClient.from('ugc_reels').update({ reel_spec: reelSpec }).eq('id', reelId)
 
     // 2. Presenter / VO branch.

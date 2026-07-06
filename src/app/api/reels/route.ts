@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { after } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { getTrackById, REEL_FORMATS } from '@/lib/ai/reel/reel-models'
+import { getTrackById, REEL_FORMATS, type ReelSpec } from '@/lib/ai/reel/reel-models'
+import { assertValidReelSpec } from '@/lib/ai/reel/reel-spec-core'
 import {
   createReelPending,
   processReelGeneration,
@@ -33,6 +34,8 @@ const bodySchema = z.object({
   // Optional real product image (public URL from POST /api/reels/upload-product). When
   // set, b-roll animates this image instead of AI-generating keyframes from text.
   productImageUrl: z.string().url().optional(),
+  // Optional reviewed brief plan (R7) — validated server-side below; skips deriveReelSpec.
+  reelSpec: z.unknown().optional(),
 })
 
 // GET /api/reels — paginated reel history for the current user
@@ -88,6 +91,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Unknown music track' }, { status: 400 })
   }
 
+  // Validate a supplied brief plan server-side BEFORE spending anything (never trust the
+  // client's spec). A malformed spec is a 400, not a background failure.
+  let reelSpec: ReelSpec | undefined
+  if (body.reelSpec !== undefined) {
+    try {
+      reelSpec = assertValidReelSpec(body.reelSpec, reelFormat)
+    } catch {
+      return NextResponse.json({ error: 'Invalid reel plan' }, { status: 400 })
+    }
+  }
+
   const serviceClient = await createServiceClient()
 
   const reelInput = {
@@ -102,6 +116,7 @@ export async function POST(req: NextRequest) {
     uploadPath: body.uploadPath,
     consent: body.consent,
     productImageUrl: body.productImageUrl,
+    reelSpec,
     serviceClient,
   }
 

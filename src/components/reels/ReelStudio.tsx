@@ -329,6 +329,8 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
       voiceSlug,
       musicTrackId: musicTrackId || undefined,
       productImageUrl: productImageUrl || undefined,
+      // Reviewed brief plan (R7) — server re-validates it and skips re-deriving from the script.
+      reelSpec: approvedSpec ?? undefined,
     }
 
     if (format === 'ugc_ad') {
@@ -375,6 +377,7 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
       setMismatchWarning(null)
       setProductImageUrl(null)
       setProductImageFromLink(false)
+      setApprovedSpec(null)
       pollJob(data.id)
     } catch {
       toast.error('Network error — please try again')
@@ -382,7 +385,7 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
       setSubmitting(false)
       inFlightRef.current = false
     }
-  }, [format, mode, generatedPortraitUrl, uploadedPhotoPath, consent, presetId, voiceSlug, script, musicTrackId, productImageUrl, pollJob])
+  }, [format, mode, generatedPortraitUrl, uploadedPhotoPath, consent, presetId, voiceSlug, script, musicTrackId, productImageUrl, approvedSpec, pollJob])
 
   const avatarReady =
     format === 'faceless' ? true

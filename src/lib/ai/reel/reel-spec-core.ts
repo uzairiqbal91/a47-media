@@ -212,3 +212,39 @@ export function buildSpecFromRawPlan(raw: unknown, reelFormat: ReelFormat): Reel
   const spans = raw.spans.map(parseSpan)
   return { reelFormat, segments: assembleSegments(spans, reelFormat, raw.voDurationSec) }
 }
+
+/** Validate + normalize a single ASSEMBLED segment (post A/B, post-split). Throws on invalid. */
+export function parseSegment(raw: unknown): ReelSegment {
+  if (!isRecord(raw)) throw new Error('segment is not an object')
+  if (raw.kind !== 'aroll' && raw.kind !== 'broll') throw new Error(`segment.kind invalid: ${String(raw.kind)}`)
+  if (!member<VinRole>(raw.vinRole, VIN_ROLES)) throw new Error(`segment.vinRole invalid: ${String(raw.vinRole)}`)
+  if (!isFiniteNumber(raw.startSec) || raw.startSec < -EPSILON) throw new Error('segment.startSec invalid')
+  if (!isFiniteNumber(raw.endSec) || raw.endSec <= raw.startSec + EPSILON) throw new Error('segment.endSec must be > startSec')
+  if (!isNonEmptyString(raw.captionText)) throw new Error('segment.captionText is missing')
+  const overlay = parseOverlay(raw.overlay)
+  const seg: ReelSegment = {
+    kind: raw.kind,
+    vinRole: raw.vinRole,
+    startSec: raw.startSec,
+    endSec: raw.endSec,
+    captionText: raw.captionText.trim(),
+    ...(overlay ? { overlay } : {}),
+  }
+  // A b-roll segment must carry its cutaway shot; an A-roll segment's shot (if any) is dropped.
+  if (raw.kind === 'broll') seg.brollShot = parseBrollShot(raw.brollShot)
+  return seg
+}
+
+/**
+ * Validate + normalize a client-supplied ReelSpec (the reviewed brief plan) — NEVER trust
+ * the client's spec blindly. Re-checks every segment shape and re-runs the timeline invariant,
+ * returning a clean spec (extra fields stripped). Throws on anything invalid.
+ */
+export function assertValidReelSpec(raw: unknown, reelFormat: ReelFormat): ReelSpec {
+  if (!isRecord(raw)) throw new Error('reel spec is not an object')
+  if (raw.reelFormat !== reelFormat) throw new Error('reel spec format does not match the request')
+  if (!Array.isArray(raw.segments) || raw.segments.length === 0) throw new Error('reel spec has no segments')
+  const segments = raw.segments.map(parseSegment)
+  assertTimeline(segments, segments[segments.length - 1].endSec)
+  return { reelFormat, segments }
+}
