@@ -49,6 +49,10 @@ export interface PaperCut {
   /** id of another cut whose still to reuse. null if it has its own still. */
   reuseStill: string | null
   notes: string | null
+  /** RUNTIME (stamped during generation, not from the LLM): the approved still url for this cut. */
+  stillUrl?: string | null
+  /** RUNTIME: the ai_video_generations id for this cut's Seedance clip (seedance tier only). */
+  clipGenerationId?: string | null
 }
 
 export interface PaperCanvas {
