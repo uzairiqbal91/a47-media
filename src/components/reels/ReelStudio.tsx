@@ -9,20 +9,21 @@ import {
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { ReelReviewPanel } from './ReelReviewPanel'
+import { ReelPlanReview } from './ReelPlanReview'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
 import {
   MAX_PORTRAIT_PROMPT_CHARS,
   AVATAR_FRAMING_OPTIONS, AVATAR_LIGHTING_OPTIONS, AVATAR_PROP_OPTIONS,
   type SceneOption, type PresetAvatar,
 } from '@/lib/ai/ai-avatar-models'
-import { REEL_FORMAT_META, MUSIC_TRACKS, type ReelFormat } from '@/lib/ai/reel/reel-models'
+import { REEL_FORMAT_META, MUSIC_TRACKS, type ReelFormat, type ReelSpec } from '@/lib/ai/reel/reel-models'
 
 // Capped at 900 to match the HeyGen avatar's hard DB limit — the presenter speaks the WHOLE
 // script, so a ugc_ad script > 900 fails the avatar insert. 900 chars ≈ ~60s, right for a reel.
 const MAX_SCRIPT_CHARS = 900
 // The INPUT field may hold a long brief or a pasted AI draft — Plan condenses it down to
 // MAX_SCRIPT_CHARS. Only the FINAL script is bound by the 900 avatar limit, not this input.
-const MAX_INPUT_CHARS = 5000
+const MAX_INPUT_CHARS = 12000
 const POLL_INTERVAL_MS = 8_000
 const POLL_MAX_ATTEMPTS = 120 // ~16 min
 
@@ -125,6 +126,10 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
   const [linkUnreadable, setLinkUnreadable] = useState(false)
   const [mismatchWarning, setMismatchWarning] = useState<string | null>(null)
   const [planning, setPlanning] = useState(false)
+  // R7 structured-brief ingestion: a pasted brief is parsed into a ReelSpec the user
+  // reviews (briefReview) then approves (approvedSpec) — submitted directly, honoring the brief.
+  const [briefReview, setBriefReview] = useState<ReelSpec | null>(null)
+  const [approvedSpec, setApprovedSpec] = useState<ReelSpec | null>(null)
   const [musicTrackId, setMusicTrackId] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -277,6 +282,18 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
       })
       const data = await res.json()
       if (!res.ok) { toast.error(data.error || 'Could not plan the script'); return }
+
+      // A pasted production brief comes back as a parsed ReelSpec to review + approve —
+      // NOT a bare script. Open the plan review; approval carries the spec into generation.
+      if (data.mode === 'brief' && data.spec) {
+        setBriefReview(data.spec as ReelSpec)
+        setLinkUnreadable(false)
+        setMismatchWarning(null)
+        toast.success('We read your brief — review the plan before generating')
+        return
+      }
+
+      setApprovedSpec(null) // a re-plan as a script discards any prior brief spec
       setScript((data.script as string).slice(0, MAX_SCRIPT_CHARS))
       setWasExpanded(!!data.isExpanded)
       // Prefill the product image from the captured og:image — but never clobber one the
@@ -653,10 +670,20 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
           <Textarea
             id="script"
             value={script}
-            onChange={e => setScript(e.target.value.slice(0, MAX_INPUT_CHARS))}
-            placeholder="Describe your ad in a sentence — or paste a full script."
+            onChange={e => {
+              setScript(e.target.value.slice(0, MAX_INPUT_CHARS))
+              // Hand-editing the script drops any approved brief plan — the spec no longer matches.
+              if (approvedSpec) setApprovedSpec(null)
+            }}
+            placeholder="Describe your ad in a sentence — or paste a full script or brief."
             rows={6}
           />
+          {approvedSpec && (
+            <p className="text-primary text-xs">
+              <Sparkles className="mr-1 inline h-3 w-3" />
+              Using your reviewed plan ({approvedSpec.segments.length} segments) — generate to render it.
+            </p>
+          )}
           {wasExpanded && (
             <p className="text-muted-foreground text-xs">
               <Sparkles className="mr-1 inline h-3 w-3" />
@@ -692,6 +719,20 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
       <div className="flex-1 overflow-y-auto">
         <ReelHistoryList reels={reels} progress={progress} />
       </div>
+
+      {/* Brief plan review (R7) — opens when a pasted brief is parsed into a ReelSpec. */}
+      <ReelPlanReview
+        spec={briefReview}
+        reelFormat={format}
+        onCancel={() => setBriefReview(null)}
+        onApprove={(spec, planScript) => {
+          setApprovedSpec(spec)
+          setScript(planScript.slice(0, MAX_INPUT_CHARS))
+          setWasExpanded(false)
+          setBriefReview(null)
+          toast.success('Plan approved — generate when you’re ready')
+        }}
+      />
     </div>
   )
 }
