@@ -10,9 +10,9 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { ReelReviewPanel } from './ReelReviewPanel'
 import { ReelPlanReview } from './ReelPlanReview'
-import { ReelHandoverPanel } from './ReelHandoverPanel'
 import { PaperExplainerForm } from './PaperExplainerForm'
 import { PaperContactSheet } from './PaperContactSheet'
+import { PaperReviewPanel } from './PaperReviewPanel'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
 import {
   MAX_PORTRAIT_PROMPT_CHARS,
@@ -809,7 +809,7 @@ function ReelHistoryList({ reels, progress, pollJob }: { reels: ReelRow[]; progr
               </div>
               {r.reel_format === 'paper_explainer' ? (
                 r.status === 'awaiting_review' ? <PaperContactSheet reelId={r.id} onApproved={() => pollJob(r.id)} />
-                : r.status === 'ready' ? <ReelHandoverPanel reelId={r.id} />
+                : r.status === 'ready' ? <PaperReviewPanel reelId={r.id} />
                 : null
               ) : (
                 (r.status === 'ready' || r.status === 'generating_assets') && (

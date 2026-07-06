@@ -147,7 +147,7 @@ async function paperStatusResponse(
   }
 
   const contactSheet = cuts.map((c) => ({
-    cutId: c.id, tier: c.tier, style: c.style,
+    cutId: c.id, tier: c.tier, style: c.style, startS: c.startS, endS: c.endS,
     stillUrl: c.stillUrl ?? null, onScreenText: c.onScreenText, voText: c.voText,
   }))
   return NextResponse.json({ reel: out, paper: { cuts: contactSheet, clips } })
