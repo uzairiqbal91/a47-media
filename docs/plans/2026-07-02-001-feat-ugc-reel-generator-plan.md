@@ -439,6 +439,17 @@ The good news: the brief maps almost 1:1 onto the existing `ReelSpec` (`captionT
 
 **Risks / open:** (a) the input field cap is **5000 chars** — a big brief can exceed it; R7 needs a larger cap or a "paste brief" affordance with its own limit. (b) The parser must be robust to *loose* brief formats (not every user writes timecodes) — the partial-fallback-to-inference rule above is load-bearing. (c) Keep the derive/brief paths behind ONE `buildSpec*` seam so U5/U7 never learn which produced the spec. *Effort: M–L (new pre-classifier + brief parser + shared-invariant refactor + segment-review UI; no new provider, no migration expected — `ReelSpec` is already `reel_spec jsonb`).*
 
+### New format — Paper-Explainer (URL → Video) — PARKED, unstarted
+**Folded into the roadmap 2026-07-06.** A *new `reel_format`* (`paper_explainer`), not a refinement of the existing two — paste a **news URL** → a finished 60-120s vertical explainer in A47's house style (vintage ink-engraving "Style A" + torn-paper collage "Style B", stepped ~10 fps stop-motion, no human faces). Scoped by a separate session (the FIN VID1 "video side") in two **now-committed** docs:
+- **Handoff / full context:** `docs/plans/2026-07-03-001-feat-paper-explainer-url-to-video-HANDOFF.md` (gap analysis, architecture, invariants, and the *verbatim* creative contract — Style A/B preambles, cutsheet schema, 7-beat news-script formula, exact per-stage provider calls in its Appendix §10).
+- **Companion plan:** `docs/plans/2026-07-03-002-feat-paper-explainer-url-to-video-plan.md`.
+
+**Why it belongs on this roadmap:** it explicitly builds on the UGC Reel pipeline (~70% reuse — script→VO→GPT Image 2 keyframes→Seedance clips→9:16 assembly, plus credits/polling/reupload/RLS). Recommended integration is a new `reel_format:'paper_explainer'` through `submitReelGeneration()`, **not** a VPS-worker mode or a Story Studio archetype.
+
+**Net-new work** (none built — `REEL_FORMATS` is still only `ugc_ad|faceless`, no `/api/reels/from-url`, zero style/cutsheet code): (a) a raw-URL fetch+extract front door, (b) the A47 creative contract — Style A/B art-direction lock + the richer cutsheet spec variant of `ReelSpec` + text cards + stepped 10 fps cadence, (c) **the one real decision (handoff §4): assembly = local ffmpeg handover vs server render** — this is the SAME fork as **R5**, so resolving R5 also unblocks this. Build only after R5's assembly direction is chosen.
+
+**Caveat:** the handoff predates R3/R7/R8, so a few of its file references are already slightly stale (e.g. it names `build-reel-handover.ts`; the live path is the `[id]/handover` route + `build-handover.ts`) — reconcile against current code before implementing. Also carries 5 open product-owner questions (handoff §9): assembly, per-user vs workspace scope, default voice, credit price, and a URL-suitability classifier.
+
 ### Where this is heading (product direction)
 The refinements converge on a **cleaner product**: *product link + idea (or a full pasted brief) → approved plan → HeyGen presenter + uploaded product b-roll (or AI concept b-roll) → one-click finished branded reel.* The v1 build is the engine; R1/R3/R5/**R7** are what make it feel like a real tool rather than a pipeline. Recommended overall sequence now: **R6 → R1 → R3 → R2 → R7 → R5 → R4** (R7 slots after the b-roll/presenter refinements since it composes them, before the render-polish R5).
 
