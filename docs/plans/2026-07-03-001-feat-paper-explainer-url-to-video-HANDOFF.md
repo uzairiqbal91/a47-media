@@ -84,6 +84,8 @@ Everything under `submitReelGeneration()` — the `ugc_reels` row, `ai_video_gen
 
 This is the only architectural fork and it changes scope materially. **Resolve it with the product owner before building.**
 
+> **RESOLVED 2026-07-06 (Ken): Option 3 — local handover for v1**, same model as UGC reels. Generate all assets server-side, emit a copy-paste stitch prompt the user runs locally with ffmpeg (text cards rendered **ffmpeg-native**, no PIL). Option 1 (VPS-worker render) is deferred to a **later optional one-click upgrade for both reel formats** — but on a NEW/dedicated VPS, not the existing `a47-video-worker` (roadmap R5). Paper-explainer is therefore **not blocked on R5.** The rest of this §4 is retained as the rationale for the eventual server-render upgrade.
+
 - **Reels/Story-Studio today = client-side ffmpeg handover.** `build-reel-handover.ts` emits a markdown prompt the user runs locally (Vercel has no ffmpeg). Good enough for "here are your clips + a recipe," **not** for a one-click "paste URL → finished MP4" product.
 - **The paper-explainer look REQUIRES server-side assembly** anyway: text cards, Ken-Burns on stills, on-screen-text overlays, 10 fps stepped decimation, and a gap-free EDL timed to whisper beats. That logic is `assemble.py` (§6) and must run somewhere with ffmpeg + PIL.
 

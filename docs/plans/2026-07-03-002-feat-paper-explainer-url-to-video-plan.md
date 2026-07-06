@@ -29,6 +29,19 @@ output_format: md
 
 ---
 
+## Pre-build verification (2026-07-06, this-repo session)
+
+Verified the plan's load-bearing assumptions against the live DB + current code. Results:
+
+- **Assembly = local handover — RE-CONFIRMED by Ken 2026-07-06** (already decision #1). Generate all assets server-side → copy-paste stitch prompt → local ffmpeg, same model as UGC. The new-VPS server render (roadmap **R5**) is a **later optional one-click upgrade for both formats, NOT a v1 blocker** — paper-explainer is no longer gated on R5.
+- **Text cards → ffmpeg-native (ASS/`drawtext`), NOT PIL** (Ken 2026-07-06). Keeps the handover dependency-light (ffmpeg-only, like UGC). U8 + the preflight updated accordingly; PIL/Python dropped from the local preflight.
+- **SQL is now THREE hand-run changes, not two.** Live query confirmed `ugc_reels_reel_format_check = CHECK (reel_format IN ('ugc_ad','faceless'))` AND `ugc_reels_status_check = CHECK (status IN ('deriving','generating_assets','ready','failed'))`. The contact-sheet gate (U6) adds a new status `awaiting_review` → the **status CHECK must widen too** (the original plan missed this). See U1b.
+- **`fiona` voice row is MISSING** — `SELECT … FROM video_voices WHERE slug/name ILIKE '%fiona%'` returned 0 rows. **H1 is a real pre-build task:** seed a `fiona` row (hand-run, slug-immutable, server-only `elevenlabs_voice_id`) OR remap the default to an existing voice. Don't hardcode a voice id.
+- **`generateStoryImage` caps `prompt` at 1000 chars.** Style A/B preamble (~350 chars) + the cut's subject line must fit under 1000 — enforce in U6 (ample room: ~650 for the subject, but validate).
+- **Reuse points exist as the plan says:** `build-reel-handover.ts` (U8 target) ✓, faceless VO branch in `submit-reel.ts` (`voice_audio_path`, no separate charge; `presenterReady = !!voice_audio_path`) ✓, `generate-broll.ts` `REEL_BROLL_SOURCE='ugc-reel'` + Seedance default model ✓. Paper-explainer rides the faceless branch cleanly.
+
+---
+
 ## Product Contract
 
 ### Problem
@@ -127,7 +140,7 @@ Everything under `submitReelGeneration()` — the `ugc_reels` row, `ai_video_gen
 ### What is NOT stored server-side (consequence of handover assembly)
 Because assembly is local, these are produced on the user's machine per the recipe and never touch our storage:
 - **10 fps decimated clips** — we store the *raw* Seedance clip; the `fps=10` step runs locally.
-- **Text cards** — PIL-rendered locally (charcoal serif on cream plate); not AI images, not stored.
+- **Text cards** — rendered locally ffmpeg-native (`drawtext`/ASS, charcoal serif on cream plate); not AI images, not stored.
 - **The final assembled MP4** — produced locally. **There is no server-side "final video" for a paper-explainer reel.** `ugc_reels.status='ready'` means "all source assets are generated + reuploaded and the recipe is ready to copy," NOT "a finished MP4 exists in a bucket." The UI must not present `ready` as a downloadable video.
 
 ### The only new storage work — 2 hand-run schema changes (per the migrations-by-hand rule)
@@ -144,8 +157,22 @@ Seedance clips serve the provider CDN URL first, then the reupload cron swaps `v
 ### U1. `paper_explainer` reel format + cutsheet types
 `reel-models.ts`: add `'paper_explainer'` to `ReelFormat`/`REEL_FORMATS`/`REEL_FORMAT_META` (`hasPresenter: false`). Add the `PaperCutSheet` types (handoff §10.B): `PaperCut { id, beatRefs, startS, endS, voText, tier, style, onScreenText, imagePrompt, motionPrompt, kenburns, reuseStill }` and the `StylePreambles` constant (Style A / B / text_card verbatim). The cutsheet persists in the existing `ugc_reels.reel_spec` JSONB (schemaless — no new column).
 
-### U1b. Hand-run migration — `reel_format` CHECK + `source_url` (CONFIRMED required)
-New idempotent migration `supabase/migrations/2026XXXX_paper_explainer_reel.sql`, **run by hand in the SQL editor** (never `apply_migration`): (1) `ALTER … DROP/ADD CONSTRAINT` to widen `reel_format` to `IN ('ugc_ad','faceless','paper_explainer')` — the current CHECK blocks the insert otherwise; (2) `ADD COLUMN IF NOT EXISTS source_url TEXT` for URL provenance/dedup/re-run. No other column needed — the PaperCutSheet rides `reel_spec`, the script rides `script`. Extracted article text + suitability score stay transient.
+### U1b. Hand-run migration — `reel_format` CHECK + `status` CHECK + `source_url` (CONFIRMED required, 3 changes)
+New idempotent migration `supabase/migrations/2026XXXX_paper_explainer_reel.sql`, **run by hand in the SQL editor** (never `apply_migration`). All three verified against the live DB 2026-07-06:
+1. **Widen `reel_format` CHECK** to `IN ('ugc_ad','faceless','paper_explainer')` — the current `ugc_reels_reel_format_check` blocks the insert otherwise.
+2. **Widen `status` CHECK** to add `'awaiting_review'` (the contact-sheet gate, U6) → `IN ('deriving','generating_assets','awaiting_review','ready','failed')`. The current `ugc_reels_status_check` would 500 on the review status. **Also touches code:** `ReelStatus` type + `IN_PROGRESS` + status resolution in `ReelStudio.tsx`/`submit-reel.ts`.
+3. **`ADD COLUMN IF NOT EXISTS source_url TEXT`** for URL provenance/dedup/re-run.
+
+No other column needed — the PaperCutSheet rides `reel_spec` (jsonb), the script rides `script`. Extracted article text + suitability score stay transient. Draft SQL:
+```sql
+ALTER TABLE public.ugc_reels DROP CONSTRAINT IF EXISTS ugc_reels_reel_format_check;
+ALTER TABLE public.ugc_reels ADD CONSTRAINT ugc_reels_reel_format_check
+  CHECK (reel_format IN ('ugc_ad','faceless','paper_explainer'));
+ALTER TABLE public.ugc_reels DROP CONSTRAINT IF EXISTS ugc_reels_status_check;
+ALTER TABLE public.ugc_reels ADD CONSTRAINT ugc_reels_status_check
+  CHECK (status IN ('deriving','generating_assets','awaiting_review','ready','failed'));
+ALTER TABLE public.ugc_reels ADD COLUMN IF NOT EXISTS source_url TEXT;
+```
 
 ### U2. URL front door route
 `POST /api/reels/from-url` (`src/app/api/reels/from-url/route.ts`): auth → `validateExternalURL` → `extractText('url', url)`. Returns `{ suitability, script }` on success or `422 { reason }` when the gate fails. Per-user (`publisher_id = user.id`). `maxDuration` export set (extract + 2 LLM calls).
@@ -166,7 +193,7 @@ In the `generate-image.ts` call path for `paper_explainer`: prepend `StylePreamb
 Reuse `generate-broll.ts`/`submitSeedance2Job` for the ≤6–9 seedance-tier cuts (`ratio:'9:16'` **top-level**, `generate_audio:false`). The `fps=10` decimation is emitted as a step in the handover recipe (assembly is local), not a server render.
 
 ### U8. Paper-explainer handover recipe
-Extend `build-reel-handover.ts` with a `paper_explainer` variant: STEP-0 preflight (ffmpeg/ffprobe/curl + PIL + font download), ordered still/clip URLs + VO URL, the EDL, and the recipe — per cut: seedance clip decimated to 10 fps / static still with 3–7% stepped Ken-Burns / text card (PIL charcoal `#222` serif on cream plate, red `#C0392B` for loss words); overlay `on_screen_text` in post at ~0.80×H; gap-free hard-cut concat + VO mux; 1080×1920, timeline 30 fps, cadence 10.
+Extend `build-reel-handover.ts` with a `paper_explainer` variant: STEP-0 preflight (ffmpeg/ffprobe/curl + serif font download — **no PIL/Python**), ordered still/clip URLs + VO URL, the EDL, and the recipe — per cut: seedance clip decimated to 10 fps (`-vf fps=10`) / static still with 3–7% stepped Ken-Burns (`zoompan`) / **text card rendered ffmpeg-native** — charcoal `#222` serif on a cream `#FDEED8` plate via `drawtext`/ASS, red `#C0392B` for loss/strike words (Ken 2026-07-06: ffmpeg-native, not PIL, to keep the handover ffmpeg-only like UGC); overlay `on_screen_text` in post at ~0.80×H (`drawtext`, never baked); gap-free hard-cut concat + VO mux; 1080×1920, timeline 30 fps, cadence 10.
 
 ### U9. UI — URL mode + gate + estimate
 `ReelStudio.tsx`: add `paper_explainer` to the format picker and a **"Paste a URL"** input mode. Show the suitability result (accept/reject + reason), the contact-sheet approve gate, the credit **estimate** (U10), and reuse `ReelHandoverPanel` for the copy-prompt dialog.
