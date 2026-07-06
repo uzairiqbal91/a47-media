@@ -28,8 +28,9 @@ const MAX_INPUT_CHARS = 12000
 const POLL_INTERVAL_MS = 8_000
 const POLL_MAX_ATTEMPTS = 120 // ~16 min
 
-/** Reel status values persisted on `ugc_reels.status`. */
-export type ReelStatus = 'deriving' | 'generating_assets' | 'ready' | 'failed'
+/** Reel status values persisted on `ugc_reels.status`. `awaiting_review` = paper-explainer
+ *  contact-sheet gate (stills done, waiting on the user before Seedance). */
+export type ReelStatus = 'deriving' | 'generating_assets' | 'awaiting_review' | 'ready' | 'failed'
 
 /** The `ugc_reels` row fields this UI reads (no shared type exists — the row is a raw DB record). */
 export interface ReelRow {
@@ -753,10 +754,11 @@ function StatusBadge({ status }: { status: ReelStatus }) {
   const map: Record<ReelStatus, string> = {
     deriving: 'bg-amber-100 text-amber-800',
     generating_assets: 'bg-amber-100 text-amber-800',
+    awaiting_review: 'bg-blue-100 text-blue-800',
     ready: 'bg-emerald-100 text-emerald-800',
     failed: 'bg-red-100 text-red-800',
   }
-  const label = status === 'generating_assets' ? 'generating' : status
+  const label = status === 'generating_assets' ? 'generating' : status === 'awaiting_review' ? 'review' : status
   return <span className={`rounded px-2 py-0.5 text-xs capitalize ${map[status] ?? ''}`}>{label}</span>
 }
 
