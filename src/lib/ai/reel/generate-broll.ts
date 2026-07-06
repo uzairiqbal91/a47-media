@@ -253,7 +253,7 @@ async function generateOneClip(input: GenerateOneClipInput): Promise<string> {
   return clipId
 }
 
-interface SubmitClipRowInput {
+export interface SubmitClipRowInput {
   serviceClient: SupabaseClient
   publisherId: string
   route: ShotRoute
@@ -264,8 +264,9 @@ interface SubmitClipRowInput {
  * Insert the pending `ai_video_generations` row, charge credits (idempotent on the row id),
  * submit to the provider with transient-only retry, and stamp the task id. On a terminal
  * provider failure the credits are refunded and the row is marked failed before rethrowing.
+ * Exported so the paper-explainer clip path (U7) reuses the same credit-safe submission.
  */
-async function submitClipRow(input: SubmitClipRowInput): Promise<string> {
+export async function submitClipRow(input: SubmitClipRowInput): Promise<string> {
   const { serviceClient, publisherId, route, prompt } = input
 
   const { data: row, error: insertError } = await serviceClient
