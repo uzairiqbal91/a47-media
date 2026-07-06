@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
 import { validateExternalURL, extractText } from '@/lib/rag/extractors'
 import { scoreSuitability } from '@/lib/ai/reel/score-suitability'
+import { writeExplainerScript } from '@/lib/ai/reel/write-explainer-script'
 
 // Paper-Explainer URL front door (U2): paste a news URL → clean article text. SSRF-guarded fetch
 // + HTML→text extraction (reuses the RAG extractor). No spend, no row — this only reads the page.
@@ -64,5 +65,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: suitability.reason, suitability }, { status: 422 })
   }
 
-  return NextResponse.json({ url, title, articleText, suitability })
+  // News → 7-beat script (U4). One script-only LLM call; no image/video spend. The user reviews
+  // this before generation (like the reel plan review); the cutsheet + assets come later (U5+).
+  let script: string
+  try {
+    script = await writeExplainerScript(articleText)
+  } catch (err) {
+    console.error('[reels/from-url] script failed:', err instanceof Error ? err.message : err)
+    return NextResponse.json({ error: 'Couldn’t draft a script from that article — please retry.' }, { status: 502 })
+  }
+
+  return NextResponse.json({ url, title, articleText, suitability, script })
 }
