@@ -108,3 +108,17 @@ Validated by parsers reused from `reel-spec-core.ts`; `buildSpecFromBrief` appli
 
 ## Reuses (verbatim)
 `ReelSpec` + all `derive-reel-spec.ts` invariants (via the new core seam), `shot-vocabulary`, `RICH_IDEA_CHARS`, the closed music catalog (`getTrackById`), R1's review-before-generate gate, R3's `product_image_url` (a brief can still carry an uploaded product image), `ReelReviewPanel` layout patterns.
+
+---
+
+## Built + follow-ups (2026-07-06)
+
+**Shipped (5 phases + a fix, all committed local):** detection → parse → plan-route branch → editable review → validated submit. 66/66 reel tests green, tsc clean. NOT yet live-tested in the browser (needs a paid run).
+
+**Length-cap fix (post-first-test).** Pasting a brief and clicking *Generate* (not *Plan*) hit the 900-char guard with a confusing "shorten it". Root cause: 900 is the **HeyGen avatar's hard DB limit** (`ai_avatar_generations.script` 1..900), applied uniformly. Fixes:
+- **Format-aware cap** `maxScriptChars()` in `reel-models.ts`: `ugc_ad = 900` (avatar limit), `faceless = 3000` (ElevenLabs TTS, no avatar limit). Enforced consistently in the submit route, `plan-reel`, and `ReelPlanReview`. (Was inconsistent — the review only warned ugc_ad but the route capped both at 900.)
+- **Generate auto-opens Plan** when an unplanned brief is still in the box (`isStructuredBrief` moved to client-safe `reel-models.ts`).
+
+**Known limitations / follow-ups (NOT built):**
+1. **A/B kind toggle in the review** — deferred; flipping an A-roll segment to b-roll needs re-deriving the brollShot dropped at assembly. Text edits are live.
+2. **Multi-part split for over-cap briefs (R7.1, proposed).** A brief can describe content longer than even the faceless cap (3000 ≈ ~2 min), or a multi-part campaign. Options, cheapest-first: **(a) trim** — current behavior: the review warns + the user trims (ship this, done). **(b) Offer "split into N reels"** — when the VO exceeds the cap, auto-chunk the segments at natural beat boundaries (never mid-segment) into N sub-cap reels, framed as Part 1/N. Needs: chunker at segment boundaries, N `ugc_reels` rows, part ordering/labelling, and a per-part hook/CTA vs continuous decision. **(c) Full series builder** — one brief → an ordered playlist with continuity. **Recommendation:** keep (a) for v1; scope (b) as R7.1 only if long briefs prove common — it adds real series semantics (ordering, part framing, N paid rows) that deserve their own scoping. Do NOT silently truncate an over-cap brief — always warn + offer the choice.
