@@ -83,7 +83,6 @@ export const REEL_FORMAT_META: readonly ReelFormatMeta[] = [
     name: 'Paper Explainer (URL → video)',
     description: 'Paste a news URL — get an ink + torn-paper collage explainer in A47’s house style.',
     hasPresenter: false,
-    hidden: true, // WIP — no URL front door / generation yet (unhide in U9)
   },
 ] as const
 

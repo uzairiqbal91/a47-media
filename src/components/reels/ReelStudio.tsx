@@ -10,6 +10,9 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { ReelReviewPanel } from './ReelReviewPanel'
 import { ReelPlanReview } from './ReelPlanReview'
+import { ReelHandoverPanel } from './ReelHandoverPanel'
+import { PaperExplainerForm } from './PaperExplainerForm'
+import { PaperContactSheet } from './PaperContactSheet'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
 import {
   MAX_PORTRAIT_PROMPT_CHARS,
@@ -153,11 +156,12 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
         if (!res.ok) continue
         const data: ReelStatusResponse = await res.json()
         setReels(prev => prev.map(r => (r.id === id ? data.reel : r)))
+        // Paper-explainer returns { paper } not { assets }; guard so its poll never crashes here.
         setProgress(prev => ({
           ...prev,
           [id]: {
-            presenterReady: data.reel.reel_format === 'ugc_ad' ? !!data.assets.presenterUrl : !!data.assets.voiceUrl,
-            brollReady: data.assets.brollUrls.length,
+            presenterReady: data.reel.reel_format === 'ugc_ad' ? !!data.assets?.presenterUrl : !!data.assets?.voiceUrl,
+            brollReady: data.assets?.brollUrls?.length ?? 0,
             brollTotal: data.reel.broll_generation_ids?.length ?? prev[id]?.brollTotal ?? 0,
           },
         }))
@@ -397,6 +401,17 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
     }
   }, [format, mode, generatedPortraitUrl, uploadedPhotoPath, consent, presetId, voiceSlug, script, musicTrackId, productImageUrl, approvedSpec, handlePlan, pollJob])
 
+  // Paper-explainer submitted from its own form → add an optimistic row + start polling.
+  const handlePaperSubmitted = useCallback(({ id, script: peScript }: { id: string; script: string }) => {
+    const optimistic: ReelRow = {
+      id, reel_format: 'paper_explainer', script: peScript, status: 'deriving',
+      music_track_id: null, error_message: null, created_at: new Date().toISOString(),
+      broll_generation_ids: null, warnings: [],
+    }
+    setReels(prev => [optimistic, ...prev])
+    pollJob(id)
+  }, [pollJob])
+
   const avatarReady =
     format === 'faceless' ? true
     : mode === 'preset' ? !!presetId
@@ -414,6 +429,7 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
           <p className="text-muted-foreground text-sm">Turn an idea into a short-form reel with b-roll cutaways.</p>
         </div>
 
+        {format !== 'paper_explainer' && (<>
         {/* Product link — optional grounding for the plan step */}
         <div className="space-y-2">
           <label htmlFor="productLink" className="text-sm font-medium">
@@ -483,6 +499,8 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
           </p>
         </div>
 
+        </>)}
+
         {/* Format selector — gates the rest of the form */}
         <div className="space-y-2">
           <label className="text-sm font-medium">Format</label>
@@ -502,6 +520,10 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
             ))}
           </div>
         </div>
+
+        {format === 'paper_explainer' ? (
+          <PaperExplainerForm onSubmitted={handlePaperSubmitted} />
+        ) : (<>
 
         {/* Avatar source — ugc_ad only */}
         {format === 'ugc_ad' && (
@@ -726,11 +748,12 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
         <Button onClick={handleSubmit} disabled={!canSubmit} className="w-full">
           {submitting ? 'Starting…' : 'Generate reel'}
         </Button>
+        </>)}
       </div>
 
       {/* Right: history */}
       <div className="flex-1 overflow-y-auto">
-        <ReelHistoryList reels={reels} progress={progress} />
+        <ReelHistoryList reels={reels} progress={progress} pollJob={pollJob} />
       </div>
 
       {/* Brief plan review (R7) — opens when a pasted brief is parsed into a ReelSpec. */}
@@ -762,7 +785,7 @@ function StatusBadge({ status }: { status: ReelStatus }) {
   return <span className={`rounded px-2 py-0.5 text-xs capitalize ${map[status] ?? ''}`}>{label}</span>
 }
 
-function ReelHistoryList({ reels, progress }: { reels: ReelRow[]; progress: Record<string, ReelProgress> }) {
+function ReelHistoryList({ reels, progress, pollJob }: { reels: ReelRow[]; progress: Record<string, ReelProgress>; pollJob: (id: string) => void }) {
   if (reels.length === 0) {
     return (
       <div className="text-muted-foreground flex h-full items-center justify-center text-sm">
@@ -781,11 +804,17 @@ function ReelHistoryList({ reels, progress }: { reels: ReelRow[]; progress: Reco
               <div className="flex items-center gap-2">
                 <StatusBadge status={r.status} />
                 <span className="text-muted-foreground text-xs">
-                  {r.reel_format === 'ugc_ad' ? 'UGC Ad' : 'Faceless'}
+                  {r.reel_format === 'ugc_ad' ? 'UGC Ad' : r.reel_format === 'faceless' ? 'Faceless' : 'Paper Explainer'}
                 </span>
               </div>
-              {(r.status === 'ready' || r.status === 'generating_assets') && (
-                <ReelReviewPanel reelId={r.id} reelFormat={r.reel_format} status={r.status} />
+              {r.reel_format === 'paper_explainer' ? (
+                r.status === 'awaiting_review' ? <PaperContactSheet reelId={r.id} onApproved={() => pollJob(r.id)} />
+                : r.status === 'ready' ? <ReelHandoverPanel reelId={r.id} />
+                : null
+              ) : (
+                (r.status === 'ready' || r.status === 'generating_assets') && (
+                  <ReelReviewPanel reelId={r.id} reelFormat={r.reel_format} status={r.status} />
+                )
               )}
             </div>
             <p className="text-muted-foreground line-clamp-2 text-xs">{r.script}</p>
