@@ -8,7 +8,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { ReelHandoverPanel } from './ReelHandoverPanel'
+import { ReelReviewPanel } from './ReelReviewPanel'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
 import {
   MAX_PORTRAIT_PROMPT_CHARS,
@@ -729,7 +729,7 @@ function ReelHistoryList({ reels, progress }: { reels: ReelRow[]; progress: Reco
                   {r.reel_format === 'ugc_ad' ? 'UGC Ad' : 'Faceless'}
                 </span>
               </div>
-              {r.status === 'ready' && <ReelHandoverPanel reelId={r.id} />}
+              {r.status === 'ready' && <ReelReviewPanel reelId={r.id} reelFormat={r.reel_format} />}
             </div>
             <p className="text-muted-foreground line-clamp-2 text-xs">{r.script}</p>
             {inProgress && p && (
