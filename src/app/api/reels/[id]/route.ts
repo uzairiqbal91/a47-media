@@ -48,11 +48,17 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     brollRows = (data as BrollStatusRow[] | null) ?? []
   }
 
-  const resolved = resolveReelStatus({ reel, avatarRow, brollRows, brollGenerationIds })
+  const resolved = resolveReelStatus({
+    reel, avatarRow, brollRows, brollGenerationIds,
+    brollIdsWritten: reel.broll_generation_ids !== null,
+  })
   const assets = {
     presenterUrl: resolved.presenterUrl,
     brollUrls: resolved.brollUrls,
     voiceUrl: resolveVoiceUrl(serviceClient, reel.voice_audio_path as string | null),
+    // Progressive-preview signal: per-recorded-clip state + the plan's expected b-roll count.
+    brollClips: resolved.brollClips,
+    expectedBrollCount: resolved.expectedBrollCount,
   }
 
   // ---- persist a terminal transition (CAS: claim only from a non-terminal status) ----

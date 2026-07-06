@@ -66,6 +66,10 @@ const MAX_CLIP_SEC = 15
 /** Transient provider errors are retried this many extra times (2 retries → 3 attempts total). */
 const MAX_TRANSIENT_RETRIES = 2
 
+/** Max b-roll clips generated at once. Bounded so parallel GPT Image 2 keyframe calls stay under
+ *  the per-user image-gen concurrency limit (~4) while still cutting wall-clock ~3× vs sequential. */
+const BROLL_CONCURRENCY = 3
+
 /**
  * Face-bearing → HappyHorse; everything else → Seedance 2.0. These are model KEYS in
  * `AI_VIDEO_MODELS`; the provider (dashscope vs byteplus) is resolved from that config by
@@ -120,17 +124,35 @@ export async function generateReelBroll(input: GenerateReelBrollInput): Promise<
     (seg): seg is ReelSegment & { brollShot: BrollShot } => seg.kind === 'broll' && !!seg.brollShot,
   )
 
+  // Generate clips CONCURRENTLY (bounded) — each clip's keyframe is a ~120s GPT Image 2 call,
+  // so a sequential loop made a 7-segment no-product-image reel take ~15 min. A small pool cuts
+  // that to ~(segments / BROLL_CONCURRENCY) × keyframe-time while staying under the per-user
+  // image-gen concurrency limit. Results are collected BY INDEX so the successful ids stay in
+  // b-roll-segment order (the status resolver maps index ↔ i-th b-roll segment).
+  type ClipResult = { ok: true; id: string } | { ok: false; warning: string }
+  const results = new Array<ClipResult>(brollSegments.length)
+  let cursor = 0
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const index = cursor++
+      if (index >= brollSegments.length) return
+      const segment = brollSegments[index]
+      const label = `${segment.vinRole} b-roll @ ${segment.startSec.toFixed(1)}–${segment.endSec.toFixed(1)}s`
+      try {
+        const id = await generateOneClip({ segment, publisherId, aspectRatio, productImageUrl, serviceClient, index })
+        results[index] = { ok: true, id }
+      } catch (err) {
+        results[index] = { ok: false, warning: `${label}: ${describeFailure(reelSpec, err)}` }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(BROLL_CONCURRENCY, brollSegments.length) }, worker))
+
   const brollGenerationIds: string[] = []
   const warnings: string[] = []
-
-  for (const [index, segment] of brollSegments.entries()) {
-    const label = `${segment.vinRole} b-roll @ ${segment.startSec.toFixed(1)}–${segment.endSec.toFixed(1)}s`
-    try {
-      const id = await generateOneClip({ segment, publisherId, aspectRatio, productImageUrl, serviceClient, index })
-      brollGenerationIds.push(id)
-    } catch (err) {
-      warnings.push(`${label}: ${describeFailure(reelSpec, err)}`)
-    }
+  for (const r of results) {
+    if (r.ok) brollGenerationIds.push(r.id)
+    else warnings.push(r.warning)
   }
 
   return { brollGenerationIds, warnings }

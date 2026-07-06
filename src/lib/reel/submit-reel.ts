@@ -282,6 +282,15 @@ export interface ResolveReelStatusInput {
   brollRows: BrollStatusRow[]
   /** the ordered ids stored on the reel (index ↔ i-th b-roll segment) */
   brollGenerationIds: string[]
+  /** whether `broll_generation_ids` has been WRITTEN (column non-null) — i.e. b-roll submission
+   *  finished. Null-until-the-end, so this distinguishes "still submitting" from "zero b-roll". */
+  brollIdsWritten: boolean
+}
+
+/** Per-clip state for the progressive preview (index ↔ i-th recorded b-roll clip). */
+export interface ReelBrollClip {
+  state: ReelClipState
+  url: string | null
 }
 
 export interface ResolvedReelStatus {
@@ -293,6 +302,10 @@ export interface ResolvedReelStatus {
   presenterUrl: string | null
   /** permanent urls for every READY b-roll clip, in order */
   brollUrls: string[]
+  /** per-recorded-clip state (pending/ready/failed) + url, in order — for the progressive preview */
+  brollClips: ReelBrollClip[]
+  /** how many b-roll clips the plan expects (b-roll segments in the spec) */
+  expectedBrollCount: number
 }
 
 /** A single b-roll clip is ready only once it is completed AND reuploaded to Supabase. */
@@ -333,15 +346,22 @@ export function resolveReelStatus(input: ResolveReelStatusInput): ResolvedReelSt
   // ---- b-roll (order matters: index ↔ i-th b-roll segment) ----
   const rowById = new Map(brollRows.map((r) => [r.id, r]))
   const brollUrls: string[] = []
+  const brollClips: ReelBrollClip[] = []
   const failedBrollIndexes: number[] = []
   let anyBrollPending = false
   brollGenerationIds.forEach((id, index) => {
     const row = rowById.get(id)
     const state = row ? clipState(row) : 'pending'
+    brollClips.push({ state, url: state === 'ready' ? (row?.video_url ?? null) : null })
     if (state === 'pending') anyBrollPending = true
     else if (state === 'failed') failedBrollIndexes.push(index)
     else if (row?.video_url) brollUrls.push(row.video_url)
   })
+
+  const expectedBrollCount = (reel.reel_spec?.segments ?? []).filter((s) => s.kind === 'broll').length
+  // b-roll submission isn't finished until `broll_generation_ids` is written (null until the end
+  // of generateReelBroll). Guards against the reel flashing `ready` mid-generation with no clips.
+  const brollStillSubmitting = expectedBrollCount > 0 && !input.brollIdsWritten
 
   // ---- decide ----
   if (presenterFailed) {
@@ -352,9 +372,11 @@ export function resolveReelStatus(input: ResolveReelStatusInput): ResolvedReelSt
       presenterReady,
       presenterUrl,
       brollUrls,
+      brollClips,
+      expectedBrollCount,
     }
   }
-  if (!presenterReady || anyBrollPending) {
+  if (!presenterReady || anyBrollPending || brollStillSubmitting) {
     return {
       status: 'generating_assets',
       warnings: baseWarnings,
@@ -362,6 +384,8 @@ export function resolveReelStatus(input: ResolveReelStatusInput): ResolvedReelSt
       presenterReady,
       presenterUrl,
       brollUrls,
+      brollClips,
+      expectedBrollCount,
     }
   }
 
@@ -374,6 +398,8 @@ export function resolveReelStatus(input: ResolveReelStatusInput): ResolvedReelSt
     presenterReady,
     presenterUrl,
     brollUrls,
+    brollClips,
+    expectedBrollCount,
   }
 }
 
