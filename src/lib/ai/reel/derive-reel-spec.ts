@@ -14,12 +14,7 @@
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import type { ReelFormat, ReelSpec } from '@/lib/ai/reel/reel-models'
 import { buildReelDerivationPrompt } from '@/lib/ai/reel/prompts'
-import {
-  assembleSegments,
-  isFiniteNumber,
-  isRecord,
-  parseSpan,
-} from '@/lib/ai/reel/reel-spec-core'
+import { buildSpecFromRawPlan } from '@/lib/ai/reel/reel-spec-core'
 
 const MAX_ATTEMPTS = 2
 
@@ -27,16 +22,6 @@ export interface DeriveReelSpecInput {
   /** The finished voiceover script (original — never re-enhanced here). */
   script: string
   reelFormat: ReelFormat
-}
-
-/** Build a validated ReelSpec from the raw LLM plan. Throws on any invalid shape. */
-function buildSpecFromPlan(raw: unknown, reelFormat: ReelFormat): ReelSpec {
-  if (!isRecord(raw)) throw new Error('reel plan is not an object')
-  if (!isFiniteNumber(raw.voDurationSec) || raw.voDurationSec <= 0) throw new Error('voDurationSec invalid')
-  if (!Array.isArray(raw.spans) || raw.spans.length === 0) throw new Error('spans missing or empty')
-
-  const spans = raw.spans.map(parseSpan)
-  return { reelFormat, segments: assembleSegments(spans, reelFormat, raw.voDurationSec) }
 }
 
 /**
@@ -76,7 +61,7 @@ export async function deriveReelSpec(input: DeriveReelSpecInput): Promise<ReelSp
     }
 
     try {
-      return buildSpecFromPlan(parsed, reelFormat)
+      return buildSpecFromRawPlan(parsed, reelFormat)
     } catch (error) {
       lastError = error
     }

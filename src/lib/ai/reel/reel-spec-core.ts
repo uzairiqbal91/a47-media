@@ -24,6 +24,7 @@ import type {
   OverlayKind,
   ReelFormat,
   ReelSegment,
+  ReelSpec,
   SegmentKind,
   VinRole,
 } from '@/lib/ai/reel/reel-models'
@@ -196,4 +197,18 @@ export function assembleSegments(
   })
   assertTimeline(segments, voDurationSec)
   return segments
+}
+
+/**
+ * Build a validated ReelSpec from a raw `{ voDurationSec, spans[] }` plan object —
+ * the shape every ReelSpec producer emits (the LLM derivation AND the brief parse).
+ * Throws on any invalid shape so the caller can retry.
+ */
+export function buildSpecFromRawPlan(raw: unknown, reelFormat: ReelFormat): ReelSpec {
+  if (!isRecord(raw)) throw new Error('reel plan is not an object')
+  if (!isFiniteNumber(raw.voDurationSec) || raw.voDurationSec <= 0) throw new Error('voDurationSec invalid')
+  if (!Array.isArray(raw.spans) || raw.spans.length === 0) throw new Error('spans missing or empty')
+
+  const spans = raw.spans.map(parseSpan)
+  return { reelFormat, segments: assembleSegments(spans, reelFormat, raw.voDurationSec) }
 }
