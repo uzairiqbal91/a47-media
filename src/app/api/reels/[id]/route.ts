@@ -6,6 +6,7 @@ import {
   type AvatarStatusRow,
   type BrollStatusRow,
 } from '@/lib/reel/submit-reel'
+import type { PaperCutSheet } from '@/lib/ai/reel/paper-cutsheet'
 
 export const maxDuration = 30
 
@@ -26,6 +27,13 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     .eq('publisher_id', user.id)
     .maybeSingle()
   if (error || !reel) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  // Paper-explainer has its OWN status flow (cutsheet cuts, not A/B-roll segments, + the
+  // awaiting_review gate). Resolve it separately — the UGC resolveReelStatus would flash it ready
+  // (no `segments`) and applyBrollFallback would crash on a `cuts` spec. Returns early.
+  if (reel.reel_format === 'paper_explainer') {
+    return paperStatusResponse(reel, serviceClient)
+  }
 
   // ---- fetch the referenced asset rows (read the PERMANENT url off each gen row) ----
   let avatarRow: AvatarStatusRow | null = null
@@ -89,4 +97,59 @@ function resolveVoiceUrl(
 ): string | null {
   if (!voiceAudioPath) return null
   return serviceClient.storage.from(REEL_VO_BUCKET).getPublicUrl(voiceAudioPath).data.publicUrl
+}
+
+/**
+ * Paper-explainer status resolution — cutsheet cuts + the awaiting_review gate, isolated from the
+ * UGC resolver. `ready` ONLY when we're past approval (stills exist + status generating_assets)
+ * and no Seedance clip is still pending — resolved EXPLICITLY, not via broll_generation_ids !== null
+ * (that column defaults to '{}'). Never touches deriving/awaiting_review/failed (CAS gated on
+ * generating_assets). Returns the contact-sheet cuts + per-clip states for the UI.
+ */
+async function paperStatusResponse(
+  reel: Record<string, unknown>,
+  serviceClient: Awaited<ReturnType<typeof createServiceClient>>,
+): Promise<NextResponse> {
+  const spec = reel.reel_spec as PaperCutSheet | null
+  const cuts = spec?.cuts ?? []
+  const clipIds = Array.isArray(reel.broll_generation_ids) ? (reel.broll_generation_ids as string[]) : []
+
+  let clipRows: BrollStatusRow[] = []
+  if (clipIds.length) {
+    const { data } = await serviceClient
+      .from('ai_video_generations')
+      .select('id, status, reupload_status, video_url')
+      .in('id', clipIds)
+    clipRows = (data as BrollStatusRow[] | null) ?? []
+  }
+  const rowById = new Map(clipRows.map((r) => [r.id, r]))
+
+  const clips = cuts.filter((c) => c.tier === 'seedance').map((c) => {
+    const row = c.clipGenerationId ? rowById.get(c.clipGenerationId) : undefined
+    const state: 'ready' | 'pending' | 'failed' = !row ? 'pending'
+      : (row.status === 'failed' || row.status === 'cancelled') ? 'failed'
+      : (row.status === 'completed' && row.reupload_status === 'completed') ? 'ready'
+      : 'pending'
+    return { cutId: c.id, state, url: state === 'ready' ? (row?.video_url ?? null) : null }
+  })
+
+  const postApprove = reel.status === 'generating_assets' && cuts.some((c) => !!c.stillUrl)
+  const anyPending = clips.some((c) => c.state === 'pending')
+  let out = reel
+  if (postApprove && !anyPending) {
+    const { data: claimed } = await serviceClient
+      .from('ugc_reels')
+      .update({ status: 'ready', completed_at: new Date().toISOString() })
+      .eq('id', reel.id as string)
+      .eq('status', 'generating_assets')
+      .select('*')
+      .maybeSingle()
+    out = claimed ?? reel
+  }
+
+  const contactSheet = cuts.map((c) => ({
+    cutId: c.id, tier: c.tier, style: c.style,
+    stillUrl: c.stillUrl ?? null, onScreenText: c.onScreenText, voText: c.voText,
+  }))
+  return NextResponse.json({ reel: out, paper: { cuts: contactSheet, clips } })
 }

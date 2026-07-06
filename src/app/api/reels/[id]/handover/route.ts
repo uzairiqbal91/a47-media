@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { buildReelHandover } from '@/lib/reel/build-reel-handover'
+import { buildPaperHandover } from '@/lib/reel/build-paper-handover'
 import { REEL_VO_BUCKET } from '@/lib/reel/submit-reel'
 import { getTrackById, REEL_MUSIC_BUCKET, type ReelSpec } from '@/lib/ai/reel/reel-models'
+import type { PaperCutSheet } from '@/lib/ai/reel/paper-cutsheet'
 
 export const maxDuration = 30
 
@@ -25,6 +27,11 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   if (error || !reel) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (reel.status !== 'ready') {
     return NextResponse.json({ error: 'Reel is not ready yet', status: reel.status }, { status: 409 })
+  }
+
+  // Paper-explainer emits a different recipe (text cards + Ken-Burns + decimated clips + EDL mux).
+  if (reel.reel_format === 'paper_explainer') {
+    return paperHandoverResponse(reel, serviceClient)
   }
 
   // --- presenter (ugc_ad) or voiceover (faceless) master source ---
@@ -79,4 +86,35 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     status: 200,
     headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
   })
+}
+
+/** Build the paper-explainer handover markdown from the stored cutsheet + permanent still/clip/VO urls. */
+async function paperHandoverResponse(
+  reel: Record<string, unknown>,
+  serviceClient: Awaited<ReturnType<typeof createServiceClient>>,
+): Promise<NextResponse> {
+  const spec = reel.reel_spec as PaperCutSheet | null
+  if (!spec || !reel.voice_audio_path) {
+    return NextResponse.json({ error: 'Paper explainer is missing its cutsheet or voiceover' }, { status: 409 })
+  }
+
+  const stillsByCutId: Record<string, string> = {}
+  for (const c of spec.cuts) if (c.stillUrl) stillsByCutId[c.id] = c.stillUrl
+
+  const clipIds = Array.isArray(reel.broll_generation_ids) ? (reel.broll_generation_ids as string[]) : []
+  const clipsByCutId: Record<string, string> = {}
+  if (clipIds.length) {
+    const { data } = await serviceClient.from('ai_video_generations').select('id, video_url').in('id', clipIds)
+    const urlByGenId = new Map((data ?? []).map((r) => [r.id as string, r.video_url as string | null]))
+    for (const c of spec.cuts) {
+      if (c.tier === 'seedance' && c.clipGenerationId) {
+        const url = urlByGenId.get(c.clipGenerationId)
+        if (url) clipsByCutId[c.id] = url
+      }
+    }
+  }
+
+  const voUrl = serviceClient.storage.from(REEL_VO_BUCKET).getPublicUrl(reel.voice_audio_path as string).data.publicUrl
+  const markdown = buildPaperHandover({ cutSheet: spec, stillsByCutId, clipsByCutId, voUrl })
+  return new NextResponse(markdown, { status: 200, headers: { 'Content-Type': 'text/markdown; charset=utf-8' } })
 }
