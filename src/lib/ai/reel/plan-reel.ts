@@ -20,18 +20,11 @@
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { RICH_IDEA_CHARS } from '@/types/story-studio'
 import { extractText } from '@/lib/rag/extractors'
-import type { ReelFormat } from '@/lib/ai/reel/reel-models'
+import { maxScriptChars, type ReelFormat } from '@/lib/ai/reel/reel-models'
 import { buildReelScriptPrompt, buildScriptProductCoherencePrompt } from '@/lib/ai/reel/prompts'
 
 /** Cap on product-page context fed to the LLM (keep the prompt lean). */
 const MAX_PRODUCT_CONTEXT_CHARS = 4000
-
-/**
- * Hard cap on the planned reel script — the HeyGen avatar's DB limit
- * (ai_avatar_generations.script CHECK char_length BETWEEN 1 AND 900), ≈60s of
- * speech. Every returned script is sliced to this as a safety net.
- */
-const MAX_SCRIPT_CHARS = 900
 
 export interface PlanReelScriptInput {
   /** The user's raw input — a one-line idea OR a full pasted script. */
@@ -118,6 +111,8 @@ export async function planReelScript({
   reelFormat,
 }: PlanReelScriptInput): Promise<PlanReelScriptResult> {
   const trimmed = ideaOrScript.trim()
+  // Per-format cap: ugc_ad 900 (avatar limit), faceless 3000 (ElevenLabs).
+  const cap = maxScriptChars(reelFormat)
 
   // Fetch product-page context up front (if a link was given) — needed to both
   // report productContextFound and run the coherence check on a pasted script.
@@ -129,7 +124,7 @@ export async function planReelScript({
 
   // Finished script already within the reel cap → the user can use it as-is. When we
   // have product context, softly flag a script that looks unrelated to the product.
-  if (trimmed.length >= RICH_IDEA_CHARS && trimmed.length <= MAX_SCRIPT_CHARS) {
+  if (trimmed.length >= RICH_IDEA_CHARS && trimmed.length <= cap) {
     const mismatchWarning = productContext
       ? await checkScriptProductCoherence(trimmed, productContext)
       : undefined
@@ -142,11 +137,10 @@ export async function planReelScript({
     }
   }
 
-  // Otherwise the LLM authors a tight ≤900-char script — EXPANDING a thin idea
-  // (< RICH_IDEA_CHARS) or CONDENSING an over-long draft/script (> MAX_SCRIPT_CHARS),
-  // grounded in the product page if given. Either way it's LLM-authored, so no
-  // coherence check is needed.
-  const { system, user } = buildReelScriptPrompt(trimmed, reelFormat, productContext)
+  // Otherwise the LLM authors a tight script within `cap` — EXPANDING a thin idea
+  // (< RICH_IDEA_CHARS) or CONDENSING an over-long draft/script (> cap), grounded in the
+  // product page if given. Either way it's LLM-authored, so no coherence check is needed.
+  const { system, user } = buildReelScriptPrompt(trimmed, reelFormat, productContext, cap)
   const raw = await callOpenRouter(system, user, {
     // Default model is Claude Sonnet 4.5 (see src/lib/ai/openrouter.ts).
     maxTokens: 1500,
@@ -154,8 +148,8 @@ export async function planReelScript({
   })
 
   // Hard-cap to the reel limit as a safety net — the model is instructed to stay
-  // under 900 but must never be trusted to enforce it.
-  const script = raw.trim().slice(0, MAX_SCRIPT_CHARS)
+  // under the cap but must never be trusted to enforce it.
+  const script = raw.trim().slice(0, cap)
   if (!script) {
     throw new Error('The script writer returned an empty response')
   }

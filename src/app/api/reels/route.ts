@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { after } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { getTrackById, REEL_FORMATS, type ReelSpec } from '@/lib/ai/reel/reel-models'
+import { getTrackById, REEL_FORMATS, maxScriptChars, type ReelSpec } from '@/lib/ai/reel/reel-models'
 import { assertValidReelSpec } from '@/lib/ai/reel/reel-spec-core'
 import {
   createReelPending,
@@ -15,15 +15,16 @@ import { AvatarSubmitError } from '@/lib/ai/avatar-submit'
 // Row insert returns 202 immediately; spec derivation + presenter/VO + b-roll run in after().
 export const maxDuration = 300
 
-// Capped at 900 to match the HeyGen avatar's hard DB limit (ai_avatar_generations.script
-// CHECK char_length BETWEEN 1 AND 900). A ugc_ad script > 900 would pass here but fail the
-// avatar insert → the whole reel fails. 900 chars ≈ ~60s of speech, right for a short reel.
-const MAX_SCRIPT_CHARS = 900
+// The script cap is format-aware (maxScriptChars): ugc_ad = 900 (the HeyGen avatar's hard DB
+// limit — the presenter speaks the whole script), faceless = 3000 (ElevenLabs TTS, no avatar
+// limit). The zod schema uses the widest cap as a sane upper bound; the exact per-format cap
+// is enforced after we know the reelFormat (below).
+const HARD_MAX_SCRIPT_CHARS = 3000
 const PAGE_SIZE = 50
 
 const bodySchema = z.object({
   reelFormat: z.enum(REEL_FORMATS as unknown as [string, ...string[]]),
-  script: z.string().trim().min(1, 'A script is required').max(MAX_SCRIPT_CHARS),
+  script: z.string().trim().min(1, 'A script is required').max(HARD_MAX_SCRIPT_CHARS),
   voiceSlug: z.string().trim().min(1, 'A voice is required'),
   musicTrackId: z.string().trim().optional(),
   avatarSource: z.enum(['preset', 'generated', 'upload']).optional(),
@@ -80,6 +81,12 @@ export async function POST(req: NextRequest) {
   }
   const body = parsed.data
   const reelFormat = body.reelFormat as 'ugc_ad' | 'faceless'
+
+  // Enforce the per-format script cap now that we know the format (ugc_ad 900 / faceless 3000).
+  const scriptCap = maxScriptChars(reelFormat)
+  if (body.script.length > scriptCap) {
+    return NextResponse.json({ error: `That script is too long for a ${reelFormat === 'ugc_ad' ? 'presenter' : 'faceless'} reel (max ${scriptCap} characters)` }, { status: 400 })
+  }
 
   // avatarSource is REQUIRED for ugc_ad; ignored for faceless.
   if (reelFormat === 'ugc_ad' && !body.avatarSource) {

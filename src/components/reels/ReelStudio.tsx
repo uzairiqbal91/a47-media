@@ -16,13 +16,14 @@ import {
   AVATAR_FRAMING_OPTIONS, AVATAR_LIGHTING_OPTIONS, AVATAR_PROP_OPTIONS,
   type SceneOption, type PresetAvatar,
 } from '@/lib/ai/ai-avatar-models'
-import { REEL_FORMAT_META, MUSIC_TRACKS, type ReelFormat, type ReelSpec } from '@/lib/ai/reel/reel-models'
+import {
+  REEL_FORMAT_META, MUSIC_TRACKS, maxScriptChars, isStructuredBrief,
+  type ReelFormat, type ReelSpec,
+} from '@/lib/ai/reel/reel-models'
 
-// Capped at 900 to match the HeyGen avatar's hard DB limit — the presenter speaks the WHOLE
-// script, so a ugc_ad script > 900 fails the avatar insert. 900 chars ≈ ~60s, right for a reel.
-const MAX_SCRIPT_CHARS = 900
-// The INPUT field may hold a long brief or a pasted AI draft — Plan condenses it down to
-// MAX_SCRIPT_CHARS. Only the FINAL script is bound by the 900 avatar limit, not this input.
+// The final spoken-script cap is format-aware (maxScriptChars): ugc_ad 900 (HeyGen avatar hard
+// limit), faceless 3000 (ElevenLabs). The INPUT field may hold a long brief or draft — Plan
+// turns it into a fitted script/plan. Only the FINAL script is bound by the per-format cap.
 const MAX_INPUT_CHARS = 12000
 const POLL_INTERVAL_MS = 8_000
 const POLL_MAX_ATTEMPTS = 120 // ~16 min
@@ -294,7 +295,7 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
       }
 
       setApprovedSpec(null) // a re-plan as a script discards any prior brief spec
-      setScript((data.script as string).slice(0, MAX_SCRIPT_CHARS))
+      setScript((data.script as string).slice(0, maxScriptChars(format)))
       setWasExpanded(!!data.isExpanded)
       // Prefill the product image from the captured og:image — but never clobber one the
       // user uploaded (or a previous prefill). They can still replace or remove it.
@@ -319,8 +320,16 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
   const handleSubmit = useCallback(async () => {
     if (!voiceSlug) return toast.error('Pick a voice')
     if (!script.trim()) return toast.error('Write a script')
-    if (script.length > MAX_SCRIPT_CHARS) {
-      return toast.error(`That’s too long for a 60s reel (max ${MAX_SCRIPT_CHARS} characters). Click Plan to auto-fit it, or shorten it.`)
+    // A production brief still sitting in the box (not yet planned) shouldn't hit the script
+    // cap — it's not the final script. Auto-run Plan so it's parsed into a reviewable plan.
+    if (!approvedSpec && isStructuredBrief(script)) {
+      toast.info('That looks like a brief — let’s review it into a reel first')
+      handlePlan()
+      return
+    }
+    const scriptCap = maxScriptChars(format)
+    if (script.length > scriptCap) {
+      return toast.error(`That’s too long for a ${format === 'ugc_ad' ? 'presenter' : 'faceless'} reel (max ${scriptCap} characters). Click Plan to auto-fit it, or shorten it.`)
     }
 
     const body: Record<string, unknown> = {
@@ -385,7 +394,7 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
       setSubmitting(false)
       inFlightRef.current = false
     }
-  }, [format, mode, generatedPortraitUrl, uploadedPhotoPath, consent, presetId, voiceSlug, script, musicTrackId, productImageUrl, approvedSpec, pollJob])
+  }, [format, mode, generatedPortraitUrl, uploadedPhotoPath, consent, presetId, voiceSlug, script, musicTrackId, productImageUrl, approvedSpec, handlePlan, pollJob])
 
   const avatarReady =
     format === 'faceless' ? true

@@ -4,15 +4,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
-import type { ReelFormat, ReelSegment, ReelSpec } from '@/lib/ai/reel/reel-models'
+import { maxScriptChars, type ReelFormat, type ReelSegment, type ReelSpec } from '@/lib/ai/reel/reel-models'
 
 // Editable segment-list review for a brief-parsed ReelSpec (R7). The user paste a full
 // production brief -> the plan route honors its timecodes into a ReelSpec -> this surface
 // lets them tweak the VO / overlay / shot per segment before spending credits, then approves.
 // A-roll/B-roll kind is shown as a read-only badge in v1 (toggling would need to re-derive a
 // dropped brollShot — deferred).
-
-const MAX_SCRIPT_CHARS = 900
 
 function fmtTime(sec: number): string {
   const s = Math.max(0, Math.round(sec))
@@ -45,8 +43,9 @@ export function ReelPlanReview({ spec, reelFormat, onApprove, onCancel }: ReelPl
   useEffect(() => { setSegments(spec?.segments ?? []) }, [spec])
 
   const script = useMemo(() => scriptFromSegments(segments), [segments])
-  // ugc_ad presenter speaks the whole script → hard 900-char avatar limit; faceless is uncapped here.
-  const overLimit = reelFormat === 'ugc_ad' && script.length > MAX_SCRIPT_CHARS
+  // Per-format voiceover cap: ugc_ad 900 (avatar limit), faceless 3000 (ElevenLabs).
+  const cap = maxScriptChars(reelFormat)
+  const overLimit = script.length > cap
 
   function patch(i: number, next: Partial<ReelSegment>) {
     setSegments(prev => prev.map((s, j) => (j === i ? { ...s, ...next } : s)))
@@ -134,12 +133,15 @@ export function ReelPlanReview({ spec, reelFormat, onApprove, onCancel }: ReelPl
           <div className="text-muted-foreground flex items-center justify-between text-xs">
             <span>{segments.length} segments · {fmtTime(segments.at(-1)?.endSec ?? 0)} total</span>
             <span className={overLimit ? 'text-amber-700' : ''}>
-              voiceover {script.length}{reelFormat === 'ugc_ad' ? `/${MAX_SCRIPT_CHARS}` : ''} chars
+              voiceover {script.length}/{cap} chars
             </span>
           </div>
           {overLimit && (
             <p className="text-xs text-amber-700">
-              The presenter speaks the whole voiceover — trim it under {MAX_SCRIPT_CHARS} characters to generate.
+              {reelFormat === 'ugc_ad'
+                ? 'The presenter speaks the whole voiceover'
+                : 'This voiceover'}{' '}
+              is over the {cap}-character limit — trim a few segments to generate.
             </p>
           )}
           <div className="flex justify-end gap-2">

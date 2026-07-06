@@ -113,6 +113,7 @@ export function buildReelScriptPrompt(
   input: string,
   reelFormat: ReelFormat,
   productContext: string | null,
+  maxChars = 900,
 ): { system: string; user: string } {
   const system = `You are a UGC ad scriptwriter writing the SPOKEN voiceover for a vertical (9:16) short-form ad.
 
@@ -124,7 +125,7 @@ You are given raw INPUT that is EITHER a thin idea OR a long draft/script. Produ
 - If the INPUT is a long draft or an over-length script, CONDENSE it — keep the strongest hook, the most concrete proof, and the CTA; cut everything else.
 
 Hard rules:
-- The script MUST be a tight ~60 seconds of spoken delivery and MUST NOT exceed 900 characters. Shorter is fine; never longer.
+- The script MUST be tight spoken delivery and MUST NOT exceed ${maxChars} characters. Shorter is fine; never longer.
 - First-person creator tone — natural, conversational, like a real person talking to camera. No corporate jargon.
 - If product context is provided, ground the hook, proof, and CTA in its real features and benefits — never invent specifics that contradict it.
 - Output ONLY the words to be spoken. No headings, no scene/camera directions, no stage notes, no markdown, no quotation marks around the whole thing.

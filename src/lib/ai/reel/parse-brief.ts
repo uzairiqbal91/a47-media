@@ -20,26 +20,9 @@ import { buildSpecFromRawPlan } from '@/lib/ai/reel/reel-spec-core'
 
 const MAX_ATTEMPTS = 2
 
-// Detection signals for a structured production brief (vs. a bare idea/script).
-const SIGNALS: readonly RegExp[] = [
-  /\[\d{1,2}:\d{2}|\b\d{1,2}:\d{2}\s*[–—-]\s*\d{1,2}:\d{2}/, // timecodes: [0:04  or  0:04–0:09
-  /on[-\s]?screen|text on screen/i, // an on-screen-text block
-  /🎬|\bdirection\b\s*:|\bframing\b\s*:/i, // director/stage notes
-  /^\s*script\s*$/im, // a "Script" section heading
-  /#[a-z0-9][a-z0-9_]+/i, // hashtags (social caption block)
-  /\bvoiceover\b|\bon-camera\b|\bwardrobe\b|\blower[-\s]third\b/i, // production-brief vocabulary
-]
-
-/**
- * Cheap heuristic: is this input a STRUCTURED production brief rather than a plain
- * idea or spoken script? True when at least two distinct brief signals are present
- * (a lone timecode or the word "script" is not enough on its own).
- */
-export function isStructuredBrief(text: string): boolean {
-  if (typeof text !== 'string' || text.trim().length === 0) return false
-  const hits = SIGNALS.reduce((n, re) => (re.test(text) ? n + 1 : n), 0)
-  return hits >= 2
-}
+// isStructuredBrief lives in reel-models (client-safe, no server deps) so the UI can import it
+// too; re-exported here for the callers/tests that reach for it alongside parseBriefToSpec.
+export { isStructuredBrief } from '@/lib/ai/reel/reel-models'
 
 export interface ParseBriefInput {
   brief: string

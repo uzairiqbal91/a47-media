@@ -19,6 +19,39 @@ export type ReelFormat = 'ugc_ad' | 'faceless'
 
 export const REEL_FORMATS: readonly ReelFormat[] = ['ugc_ad', 'faceless'] as const
 
+/**
+ * Max spoken-script length by format. `ugc_ad` is bound by the HeyGen avatar's hard DB
+ * limit (`ai_avatar_generations.script` CHECK 1..900) — the presenter speaks the whole
+ * script. `faceless` has no avatar (ElevenLabs TTS, no such limit), so a longer reel is
+ * allowed. A brief longer than the cap is trimmed in the plan review (see MAX_INPUT_CHARS
+ * for the raw *input* cap, which is separate).
+ */
+export const MAX_SCRIPT_CHARS_BY_FORMAT: Record<ReelFormat, number> = { ugc_ad: 900, faceless: 3000 }
+export function maxScriptChars(format: ReelFormat): number {
+  return MAX_SCRIPT_CHARS_BY_FORMAT[format] ?? 900
+}
+
+// Detection signals for a structured production brief (vs. a bare idea/script). Pure regex —
+// client-safe (lives here, not in parse-brief.ts, so the UI can import it without server deps).
+const BRIEF_SIGNALS: readonly RegExp[] = [
+  /\[\d{1,2}:\d{2}|\b\d{1,2}:\d{2}\s*[–—-]\s*\d{1,2}:\d{2}/, // timecodes: [0:04  or  0:04–0:09
+  /on[-\s]?screen|text on screen/i, // an on-screen-text block
+  /🎬|\bdirection\b\s*:|\bframing\b\s*:/i, // director/stage notes
+  /^\s*script\s*$/im, // a "Script" section heading
+  /#[a-z0-9][a-z0-9_]+/i, // hashtags (social caption block)
+  /\bvoiceover\b|\bon-camera\b|\bwardrobe\b|\blower[-\s]third\b/i, // production-brief vocabulary
+]
+
+/**
+ * Cheap heuristic: is this input a STRUCTURED production brief rather than a plain idea or
+ * spoken script? True when at least two distinct brief signals are present (a lone timecode
+ * or the word "script" is not enough on its own).
+ */
+export function isStructuredBrief(text: string): boolean {
+  if (typeof text !== 'string' || text.trim().length === 0) return false
+  return BRIEF_SIGNALS.reduce((n, re) => (re.test(text) ? n + 1 : n), 0) >= 2
+}
+
 export interface ReelFormatMeta {
   id: ReelFormat
   name: string
