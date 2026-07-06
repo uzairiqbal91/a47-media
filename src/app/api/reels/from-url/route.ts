@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
 import { validateExternalURL, extractText } from '@/lib/rag/extractors'
+import { scoreSuitability } from '@/lib/ai/reel/score-suitability'
 
 // Paper-Explainer URL front door (U2): paste a news URL → clean article text. SSRF-guarded fetch
 // + HTML→text extraction (reuses the RAG extractor). No spend, no row — this only reads the page.
@@ -56,5 +57,12 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  return NextResponse.json({ url, title, articleText })
+  // Layer-0.5 suitability gate (U3) — reject a dud (no numbers/conflict/stakes) BEFORE any
+  // script/still/clip spend. One cheap classifier call; fails open so a hiccup never blocks.
+  const suitability = await scoreSuitability(articleText)
+  if (!suitability.ok) {
+    return NextResponse.json({ error: suitability.reason, suitability }, { status: 422 })
+  }
+
+  return NextResponse.json({ url, title, articleText, suitability })
 }
