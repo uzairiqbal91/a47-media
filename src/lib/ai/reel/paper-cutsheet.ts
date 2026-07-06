@@ -10,6 +10,15 @@
  * Creative contract: docs/plans/2026-07-03-001-...-HANDOFF.md (§6, §10.A/B).
  */
 
+/** A measured narration beat (from Whisper word-alignment of the VO). Times are REAL. */
+export interface MeasuredBeat {
+  n: number
+  startS: number
+  endS: number
+  voText: string
+  topic?: string
+}
+
 /** Cheapest sufficient production tier for a cut. */
 export type CutTier = 'text' | 'static' | 'seedance'
 /** Art-direction style: A = ink-engraving, B = vintage collage, text = type card. */
