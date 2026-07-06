@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { PlayCircle, Loader2, ImageOff } from 'lucide-react'
+import { PlayCircle, Loader2, ImageOff, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
@@ -28,7 +28,7 @@ interface ReelSegment {
 }
 interface ReelSpec { segments: ReelSegment[] }
 type ClipState = 'ready' | 'pending' | 'failed'
-interface BrollClip { state: ClipState; url: string | null }
+interface BrollClip { id: string; state: ClipState; url: string | null }
 
 interface ReviewData {
   status: string
@@ -51,6 +51,7 @@ export function ReelReviewPanel({ reelId, reelFormat, status }: { reelId: string
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [data, setData] = useState<ReviewData | null>(null)
+  const [rerendering, setRerendering] = useState<Set<number>>(new Set())
   const mounted = useRef(true)
   useEffect(() => () => { mounted.current = false }, [])
 
@@ -82,6 +83,28 @@ export function ReelReviewPanel({ reelId, reelFormat, status }: { reelId: string
       setLoading(false)
     }
   }, [refresh])
+
+  const rerenderClip = useCallback(async (position: number) => {
+    setRerendering(prev => new Set(prev).add(position))
+    try {
+      const res = await fetch(`/api/reels/${reelId}/rerender-broll`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ position }),
+      })
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}))
+        toast.error(j.error ?? 'Could not re-render that clip')
+        setRerendering(prev => { const n = new Set(prev); n.delete(position); return n })
+        return
+      }
+      toast.success('Re-rendering that clip…')
+      await refresh() // reel is back to generating_assets → polling resumes
+    } catch {
+      toast.error('Network error — please retry')
+      setRerendering(prev => { const n = new Set(prev); n.delete(position); return n })
+    }
+  }, [reelId, refresh])
 
   // Poll while open and the reel is still generating, so clips fill in live.
   useEffect(() => {
@@ -156,10 +179,10 @@ export function ReelReviewPanel({ reelId, reelFormat, status }: { reelId: string
                         {clip.state === 'ready' && clip.url ? (
                           <video src={clip.url} controls playsInline aria-label={`B-roll clip ${i + 1}`}
                             className="border-editorial-rule aspect-[9/16] w-full rounded-md border bg-black object-contain" />
-                        ) : clip.state === 'failed' ? (
-                          <ClipSkeleton failed label="held frame" />
+                        ) : clip.state === 'failed' && !rerendering.has(i) ? (
+                          <FailedClipSlot onRerender={() => rerenderClip(i)} />
                         ) : (
-                          <ClipSkeleton label="rendering…" />
+                          <ClipSkeleton label={rerendering.has(i) ? 're-rendering…' : 'rendering…'} />
                         )}
                       </div>
                     ))}
@@ -216,10 +239,25 @@ export function ReelReviewPanel({ reelId, reelFormat, status }: { reelId: string
   )
 }
 
-function ClipSkeleton({ label, failed, wide }: { label: string; failed?: boolean; wide?: boolean }) {
+function FailedClipSlot({ onRerender }: { onRerender: () => void }) {
+  return (
+    <div
+      className="border-editorial-rule bg-muted/40 flex aspect-[9/16] w-full flex-col items-center justify-center gap-2 rounded-md border p-2 text-center"
+      title="This b-roll clip couldn't render (often a face was detected). The final reel shows a still frame here instead — re-render to try for motion."
+    >
+      <ImageOff className="text-muted-foreground h-5 w-5" />
+      <span className="text-muted-foreground text-[10px] leading-tight">Clip didn’t render — a still frame will show here</span>
+      <Button variant="outline" size="sm" className="h-6 px-2 text-[10px]" onClick={onRerender}>
+        <RefreshCw className="mr-1 h-3 w-3" /> Re-render
+      </Button>
+    </div>
+  )
+}
+
+function ClipSkeleton({ label, wide }: { label: string; wide?: boolean }) {
   return (
     <div className={`border-editorial-rule bg-muted/40 flex aspect-[9/16] ${wide ? 'w-[200px]' : 'w-full'} flex-col items-center justify-center gap-1.5 rounded-md border`}>
-      {failed ? <ImageOff className="text-muted-foreground h-5 w-5" /> : <Loader2 className="text-muted-foreground h-5 w-5 animate-spin" />}
+      <Loader2 className="text-muted-foreground h-5 w-5 animate-spin" />
       <span className="text-muted-foreground text-[10px]">{label}</span>
     </div>
   )

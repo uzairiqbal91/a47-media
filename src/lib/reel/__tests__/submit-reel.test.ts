@@ -397,8 +397,8 @@ describe('resolveReelStatus', () => {
       brollIdsWritten: true,
     })
     expect(resolved.brollClips).toEqual([
-      { state: 'ready', url: 'https://cdn/clip-1.mp4' },
-      { state: 'pending', url: null },
+      { id: 'clip-1', state: 'ready', url: 'https://cdn/clip-1.mp4' },
+      { id: 'clip-2', state: 'pending', url: null },
     ])
     expect(resolved.expectedBrollCount).toBe(2)
   })

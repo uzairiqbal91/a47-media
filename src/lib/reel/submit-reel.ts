@@ -289,6 +289,8 @@ export interface ResolveReelStatusInput {
 
 /** Per-clip state for the progressive preview (index ↔ i-th recorded b-roll clip). */
 export interface ReelBrollClip {
+  /** the ai_video_generations id — 0-based position also = the b-roll segment to re-render */
+  id: string
   state: ReelClipState
   url: string | null
 }
@@ -352,7 +354,7 @@ export function resolveReelStatus(input: ResolveReelStatusInput): ResolvedReelSt
   brollGenerationIds.forEach((id, index) => {
     const row = rowById.get(id)
     const state = row ? clipState(row) : 'pending'
-    brollClips.push({ state, url: state === 'ready' ? (row?.video_url ?? null) : null })
+    brollClips.push({ id, state, url: state === 'ready' ? (row?.video_url ?? null) : null })
     if (state === 'pending') anyBrollPending = true
     else if (state === 'failed') failedBrollIndexes.push(index)
     else if (row?.video_url) brollUrls.push(row.video_url)

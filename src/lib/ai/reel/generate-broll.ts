@@ -158,6 +158,33 @@ export async function generateReelBroll(input: GenerateReelBrollInput): Promise<
   return { brollGenerationIds, warnings }
 }
 
+export interface RegenerateReelBrollClipInput {
+  reelSpec: ReelSpec
+  /** 0-based index among the reel's b-roll segments (matches the preview slot order). */
+  brollSegmentIndex: number
+  publisherId: string
+  aspectRatio?: GptImage2Size
+  productImageUrl?: string
+  serviceClient: SupabaseClient
+}
+
+/**
+ * Re-generate ONE b-roll clip by its position among the reel's b-roll segments — used by the
+ * per-clip "Re-render" action when a clip failed (e.g. Seedance face rejection → held frame).
+ * Reuses the same credit-safe per-clip path (`generateOneClip`: charge on submit, refund on
+ * failure). Returns the NEW clip id; throws (classified) on failure. The caller swaps this id
+ * into `broll_generation_ids[brollSegmentIndex]`.
+ */
+export async function regenerateReelBrollClip(input: RegenerateReelBrollClipInput): Promise<string> {
+  const { reelSpec, brollSegmentIndex, publisherId, aspectRatio = '9:16', productImageUrl, serviceClient } = input
+  const brollSegments = reelSpec.segments.filter(
+    (seg): seg is ReelSegment & { brollShot: BrollShot } => seg.kind === 'broll' && !!seg.brollShot,
+  )
+  const segment = brollSegments[brollSegmentIndex]
+  if (!segment) throw new Error(`No b-roll segment at index ${brollSegmentIndex}`)
+  return generateOneClip({ segment, publisherId, aspectRatio, productImageUrl, serviceClient, index: brollSegmentIndex })
+}
+
 // ------------------------------------------------------------
 // Per-clip pipeline
 // ------------------------------------------------------------
