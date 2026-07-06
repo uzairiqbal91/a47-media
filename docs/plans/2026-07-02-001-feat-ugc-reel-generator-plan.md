@@ -413,8 +413,34 @@ Add Avatar V as an opt-in premium source (recurring spokespeople), **not** a swa
 ### R5 — Remove handover friction: one-click server render (optional, product-polish)
 The local ffmpeg handover was a cost shortcut; it's UX friction ("copy a prompt, run a terminal"). For a client-facing product, replace it with a **server render** that produces the finished MP4 in one click (a worker/serverless ffmpeg step running the same recipe the handover emits). *Effort: M–L (introduces the server render cost/infra we deliberately avoided in v1).*
 
+### R7 — Structured-brief ingestion (paste a full production brief → honored plan → segment review)
+**Scoped 2026-07-06 (decisions locked with Ken).** The R1 input field is single-purpose: it treats input as an *idea* (expand) or a *finished spoken script* (as-is / condense). But real users arrive with an **AI-generated production brief**, not a bare VO — e.g. the A47 "2.5 hours saved" brief: quoted VO lines + explicit **timecodes** + a `Text on Screen` table + per-segment `🎬 Direction` + `Music` mood + a post `Caption`/hashtags. Pasting that today (~4k chars) hits R1's **condense** branch, which squashes the *whole document* — stage directions, on-screen text, hashtags — into one ≤900-char blob read as spoken words. It destroys exactly the structure the user authored.
+
+The good news: the brief maps almost 1:1 onto the existing `ReelSpec` (`captionText` ← quoted VO; `startSec/endSec` ← timecodes; `OverlayCard{kind,text,emphasisText}` ← `Text on Screen`; `brollShot.prompt` ← `Direction`/b-roll notes; music mood ← track pick). The gap is only the **input parsing** — there is no "this is a structured brief, extract its parts" path.
+
+**Decisions locked (Ken, 2026-07-06):**
+1. **Honor the brief exactly** (not "extract VO only + re-derive"). Use the author's explicit timecodes, on-screen text, and task breakdown to build segments/overlays **directly**, so the reel matches the brief they wrote. Higher parsing weight, higher fidelity.
+2. **Add a segment-list review surface** (not fully automatic). After parsing, show the segmented plan (per segment: VO · overlay · shot · A/B · timing) so the user can tweak before spending credits — the one lightweight idea worth borrowing from Story Studio. **NOT a node canvas** — a reel is 5–6 linear segments, 45–60s; a graph is over-engineering.
+3. **Sequence: after the R3 live retest.** Validate the shipped engine first; then write/implement R7.
+
+**Behaviour:**
+- **Detection.** A lightweight pre-classifier (heuristic + one cheap LLM pass) decides: is this a *structured brief* (has timecodes / a `Text on Screen` block / `Script` heading / direction markers) or plain idea/script? Plain input → unchanged R1 path. Structured brief → the R7 parse path.
+- **Parse contract (one LLM pass → validated JSON, reuse the `deriveReelSpec` parser discipline):** extract
+  - `spokenVO` per segment — the **quoted lines only** (never stage directions),
+  - `segments[]` with `{ startSec, endSec }` from the timecodes (fallback: infer from VO length when a brief omits them),
+  - `overlays[]` from `Text on Screen` (map to `OverlayKind` hook/stat/task/cta; pull the numeric/emphasis fragment into `emphasisText` for coral),
+  - `brollShot.prompt` per b-roll segment from the `Direction`/editing notes (mapped onto the existing `shot-vocabulary` enums),
+  - `musicMood` → nearest track in the closed catalog,
+  - **explicitly IGNORE** the post `Caption`, hashtags, and `Platform Export Notes` (post-publish metadata, not the video).
+- **Build path.** A new `buildSpecFromBrief()` constructs a **validated `ReelSpec` directly** from the parsed brief (same `assertTimeline` / `splitBroll` / A-B `assignKind` invariants as `deriveReelSpec`, so the downstream U5/U7 pipeline is untouched). When the brief lacks a piece (no timecodes, no overlays), fall through to `deriveReelSpec`'s inference for just that piece — never fail the whole parse on a partial brief.
+- **Review gate.** Parsed `ReelSpec` → **segment-list review UI** (editable VO / overlay text / shot prompt / A-B toggle per row; totals + est. duration; validation errors surfaced inline) → approve → the existing `POST /api/reels` generate path. Credits are only spent after approval (extends R1's script-review gate to a plan-review gate).
+
+**Reuses:** `ReelSpec` + all of `derive-reel-spec.ts`'s parsers/validators/`splitBroll`/`assignKind` (factor the shared bits out; don't fork), `shot-vocabulary`, `RICH_IDEA_CHARS` detection, the closed music catalog (`getTrackById`/`REEL_FORMATS`), R1's review-before-generate pattern, R3's `product_image_url` (a brief can still carry an uploaded product image for b-roll).
+
+**Risks / open:** (a) the input field cap is **5000 chars** — a big brief can exceed it; R7 needs a larger cap or a "paste brief" affordance with its own limit. (b) The parser must be robust to *loose* brief formats (not every user writes timecodes) — the partial-fallback-to-inference rule above is load-bearing. (c) Keep the derive/brief paths behind ONE `buildSpec*` seam so U5/U7 never learn which produced the spec. *Effort: M–L (new pre-classifier + brief parser + shared-invariant refactor + segment-review UI; no new provider, no migration expected — `ReelSpec` is already `reel_spec jsonb`).*
+
 ### Where this is heading (product direction)
-The refinements converge on a **cleaner product**: *product link + idea → approved script → HeyGen presenter + uploaded product b-roll (or AI concept b-roll) → one-click finished branded reel.* The v1 build is the engine; R1/R3/R5 are what make it feel like a real tool rather than a pipeline.
+The refinements converge on a **cleaner product**: *product link + idea (or a full pasted brief) → approved plan → HeyGen presenter + uploaded product b-roll (or AI concept b-roll) → one-click finished branded reel.* The v1 build is the engine; R1/R3/R5/**R7** are what make it feel like a real tool rather than a pipeline. Recommended overall sequence now: **R6 → R1 → R3 → R2 → R7 → R5 → R4** (R7 slots after the b-roll/presenter refinements since it composes them, before the render-polish R5).
 
 ---
 
