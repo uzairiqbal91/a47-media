@@ -1,0 +1,60 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { z } from 'zod'
+import { createClient } from '@/lib/supabase/server'
+import { validateExternalURL, extractText } from '@/lib/rag/extractors'
+
+// Paper-Explainer URL front door (U2): paste a news URL → clean article text. SSRF-guarded fetch
+// + HTML→text extraction (reuses the RAG extractor). No spend, no row — this only reads the page.
+// Later units chain a suitability gate (U3) and the 7-beat script (U4) on top of this text.
+export const maxDuration = 60
+
+// Below this the extraction is effectively empty (anti-bot 403 pages return a few bytes) — not
+// enough to build an explainer from.
+const MIN_ARTICLE_CHARS = 200
+
+const bodySchema = z.object({
+  url: z.string().trim().url('Enter a valid article URL'),
+})
+
+export async function POST(req: NextRequest) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const parsed = bodySchema.safeParse(await req.json().catch(() => null))
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, { status: 400 })
+  }
+  const { url } = parsed.data
+
+  // SSRF guard (blocks private/link-local/metadata hosts) — throws on a disallowed URL.
+  try {
+    validateExternalURL(url)
+  } catch {
+    return NextResponse.json({ error: 'That URL isn’t allowed' }, { status: 400 })
+  }
+
+  let articleText: string
+  let title: string | undefined
+  try {
+    const { text, metadata } = await extractText('url', url)
+    articleText = text.trim()
+    const rawTitle = metadata['title']
+    title = typeof rawTitle === 'string' && rawTitle.trim() ? rawTitle.trim() : undefined
+  } catch (err) {
+    console.error('[reels/from-url] extract failed:', err instanceof Error ? err.message : err)
+    return NextResponse.json(
+      { error: 'Couldn’t read that page — some sites block automated access. Try a different article URL.' },
+      { status: 422 },
+    )
+  }
+
+  if (articleText.length < MIN_ARTICLE_CHARS) {
+    return NextResponse.json(
+      { error: 'That page had too little readable text to make an explainer.' },
+      { status: 422 },
+    )
+  }
+
+  return NextResponse.json({ url, title, articleText })
+}
