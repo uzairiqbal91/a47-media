@@ -1,0 +1,152 @@
+/**
+ * Paper-Explainer generation orchestration — the live-spend glue for the paper_explainer format.
+ *
+ * ISOLATED from the shared UGC submit path (submit-reel.ts) so the live UGC reels are untouched.
+ * Two phases split by the contact-sheet gate:
+ *   A. runPaperExplainerStills  — VO → estimated beats → cutsheet (U5) → stills (U6) → awaiting_review
+ *   B. approvePaperExplainerStills — (user approved) → Seedance hero clips (U7) → generating_assets
+ * Ready/failed resolution + the handover reuse the existing reel status route (the clips are stored
+ * in broll_generation_ids, faceless-like). Reuses leaf fns; does NOT branch processReelGeneration.
+ *
+ * Plan: docs/plans/2026-07-03-002-feat-paper-explainer-url-to-video-plan.md (orchestration of U2–U8).
+ */
+
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { ElevenLabsProvider, wavDurationSeconds } from '@/lib/ai/elevenlabs-tts'
+import { REEL_VO_BUCKET } from '@/lib/reel/submit-reel'
+import { estimateBeats } from '@/lib/ai/reel/estimate-beats'
+import { derivePaperCutSheet } from '@/lib/ai/reel/derive-paper-cutsheet'
+import { generatePaperStills } from '@/lib/ai/reel/generate-paper-stills'
+import { generatePaperClips } from '@/lib/ai/reel/generate-paper-clips'
+import type { PaperCutSheet } from '@/lib/ai/reel/paper-cutsheet'
+
+const REEL_ASPECT_RATIO = '9:16'
+
+/** One paper-explainer job per user at a time (mirrors the reel in-flight guard, own set). */
+const inFlight = new Set<string>()
+export class PaperInFlightError extends Error {
+  status = 409
+  constructor() { super('A paper-explainer is already generating for this account. Please wait.') }
+}
+
+export interface StartPaperExplainerInput {
+  userId: string
+  script: string
+  sourceUrl: string
+  /** custom ElevenLabs voice id (our-account) — paper-explainer uses a pasted id, not a slug. */
+  elevenlabsVoiceId: string
+  /** article title for the cutsheet meta (best-effort). */
+  title: string
+  serviceClient: SupabaseClient
+}
+
+function kebab(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').slice(0, 60) || 'paper-explainer'
+}
+
+/** Insert the pending paper_explainer row (status 'deriving') + claim the in-flight guard. Fast. */
+export async function createPaperExplainerPending(input: StartPaperExplainerInput): Promise<{ id: string }> {
+  if (inFlight.has(input.userId)) throw new PaperInFlightError()
+  inFlight.add(input.userId)
+
+  const { data, error } = await input.serviceClient
+    .from('ugc_reels')
+    .insert({
+      publisher_id: input.userId,
+      reel_format: 'paper_explainer',
+      script: input.script,
+      source_url: input.sourceUrl,
+      aspect_ratio: REEL_ASPECT_RATIO,
+      status: 'deriving',
+    })
+    .select('id')
+    .single()
+  if (error || !data) {
+    inFlight.delete(input.userId)
+    throw new Error(`Could not start paper-explainer: ${error?.message ?? 'no row'}`)
+  }
+  return { id: data.id as string }
+}
+
+/** ElevenLabs VO (direct voice id) → measure duration → upload WAV. Returns path + real duration. */
+async function synthPaperVoiceover(input: {
+  serviceClient: SupabaseClient
+  userId: string
+  reelId: string
+  script: string
+  elevenlabsVoiceId: string
+}): Promise<{ voiceAudioPath: string; durationS: number }> {
+  const tts = new ElevenLabsProvider()
+  const wav = await tts.synthesize(tts.prepareText(input.script), input.elevenlabsVoiceId)
+  const durationS = wavDurationSeconds(wav)
+
+  const voiceAudioPath = `${input.userId}/paper-vo/${input.reelId}.wav`
+  const { error } = await input.serviceClient.storage
+    .from(REEL_VO_BUCKET)
+    .upload(voiceAudioPath, Buffer.from(wav), { contentType: 'audio/wav', upsert: true })
+  if (error) throw new Error(`Voiceover upload failed: ${error.message}`)
+  return { voiceAudioPath, durationS }
+}
+
+/** Phase A — runs in after(): VO → beats → cutsheet → stills → awaiting_review. Never rethrows. */
+export async function runPaperExplainerStills(reelId: string, input: StartPaperExplainerInput): Promise<void> {
+  const { userId, script, elevenlabsVoiceId, title, serviceClient } = input
+  try {
+    const { voiceAudioPath, durationS } = await synthPaperVoiceover({ serviceClient, userId, reelId, script, elevenlabsVoiceId })
+    await serviceClient.from('ugc_reels').update({ voice_audio_path: voiceAudioPath, status: 'generating_assets' }).eq('id', reelId)
+
+    const beats = estimateBeats(script, durationS)
+    const cutSheet = await derivePaperCutSheet({ script, beats, totalDurationS: durationS, title, slug: kebab(title), voFile: voiceAudioPath })
+
+    const { stills, warnings } = await generatePaperStills({ cutSheet, publisherId: userId, serviceClient })
+    const stillsByCutId: Record<string, string> = Object.fromEntries(stills.map((s) => [s.cutId, s.url]))
+    // Stamp each cut's still (resolving reuseStill) and hold for the contact-sheet review.
+    cutSheet.cuts = cutSheet.cuts.map((c) => ({ ...c, stillUrl: stillsByCutId[c.reuseStill ?? c.id] ?? null }))
+
+    await serviceClient.from('ugc_reels').update({ reel_spec: cutSheet, warnings, status: 'awaiting_review' }).eq('id', reelId)
+  } catch (err) {
+    await markFailed(serviceClient, reelId, err)
+  } finally {
+    inFlight.delete(userId)
+  }
+}
+
+/** Phase B — after the user approves the contact sheet: Seedance hero clips → generating_assets. */
+export async function approvePaperExplainerStills(reelId: string, userId: string, serviceClient: SupabaseClient): Promise<void> {
+  try {
+    const { data: reel } = await serviceClient
+      .from('ugc_reels')
+      .select('reel_spec, status, publisher_id')
+      .eq('id', reelId)
+      .maybeSingle()
+    if (!reel || reel.publisher_id !== userId) throw new Error('Reel not found')
+    if (reel.status !== 'awaiting_review') return // idempotent — already past the gate
+    const cutSheet = reel.reel_spec as PaperCutSheet | null
+    if (!cutSheet) throw new Error('No cutsheet to render')
+
+    const stillsByCutId: Record<string, string> = Object.fromEntries(
+      cutSheet.cuts.filter((c) => c.stillUrl).map((c) => [c.id, c.stillUrl as string]),
+    )
+    const { clips, warnings } = await generatePaperClips({ cutSheet, stillsByCutId, publisherId: userId, serviceClient })
+
+    const clipByCutId = new Map(clips.map((c) => [c.cutId, c.generationId]))
+    cutSheet.cuts = cutSheet.cuts.map((c) => ({ ...c, clipGenerationId: clipByCutId.get(c.id) ?? c.clipGenerationId ?? null }))
+
+    await serviceClient
+      .from('ugc_reels')
+      .update({
+        reel_spec: cutSheet,
+        broll_generation_ids: clips.map((c) => c.generationId), // reuse the reel status resolver (faceless-like)
+        warnings,
+        status: 'generating_assets',
+      })
+      .eq('id', reelId)
+  } catch (err) {
+    await markFailed(serviceClient, reelId, err)
+  }
+}
+
+async function markFailed(serviceClient: SupabaseClient, reelId: string, err: unknown): Promise<void> {
+  const message = err instanceof Error ? err.message : 'Paper-explainer generation failed'
+  await serviceClient.from('ugc_reels').update({ status: 'failed', error_message: message.slice(0, 300) }).eq('id', reelId)
+}
