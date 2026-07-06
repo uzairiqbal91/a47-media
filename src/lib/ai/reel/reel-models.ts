@@ -14,10 +14,14 @@ import type { ShotAngle, ShotMovement, ShotSize, ShotType } from '@/lib/ai/shot-
 // Reel formats (presets over one pipeline — KTD10)
 // ============================================================
 
-/** `ugc_ad` = talking-head presenter + b-roll cutaways. `faceless` = no presenter, VO + full b-roll + captions. */
-export type ReelFormat = 'ugc_ad' | 'faceless'
+/**
+ * `ugc_ad` = talking-head presenter + b-roll cutaways. `faceless` = no presenter, VO + full
+ * b-roll + captions. `paper_explainer` = URL → news explainer in A47's ink+collage house style
+ * (no presenter, cutsheet-driven; see paper-cutsheet.ts). All three run the same reel pipeline.
+ */
+export type ReelFormat = 'ugc_ad' | 'faceless' | 'paper_explainer'
 
-export const REEL_FORMATS: readonly ReelFormat[] = ['ugc_ad', 'faceless'] as const
+export const REEL_FORMATS: readonly ReelFormat[] = ['ugc_ad', 'faceless', 'paper_explainer'] as const
 
 /**
  * Max spoken-script length by format. `ugc_ad` is bound by the HeyGen avatar's hard DB
@@ -26,7 +30,7 @@ export const REEL_FORMATS: readonly ReelFormat[] = ['ugc_ad', 'faceless'] as con
  * allowed. A brief longer than the cap is trimmed in the plan review (see MAX_INPUT_CHARS
  * for the raw *input* cap, which is separate).
  */
-export const MAX_SCRIPT_CHARS_BY_FORMAT: Record<ReelFormat, number> = { ugc_ad: 900, faceless: 3000 }
+export const MAX_SCRIPT_CHARS_BY_FORMAT: Record<ReelFormat, number> = { ugc_ad: 900, faceless: 3000, paper_explainer: 3600 }
 export function maxScriptChars(format: ReelFormat): number {
   return MAX_SCRIPT_CHARS_BY_FORMAT[format] ?? 900
 }
@@ -57,6 +61,8 @@ export interface ReelFormatMeta {
   name: string
   description: string
   hasPresenter: boolean
+  /** WIP formats stay out of the picker until their full flow is wired (unhide in U9). */
+  hidden?: boolean
 }
 
 export const REEL_FORMAT_META: readonly ReelFormatMeta[] = [
@@ -71,6 +77,13 @@ export const REEL_FORMAT_META: readonly ReelFormatMeta[] = [
     name: 'Faceless / Listicle',
     description: 'No presenter — voiceover over full b-roll with bold captions.',
     hasPresenter: false,
+  },
+  {
+    id: 'paper_explainer',
+    name: 'Paper Explainer (URL → video)',
+    description: 'Paste a news URL — get an ink + torn-paper collage explainer in A47’s house style.',
+    hasPresenter: false,
+    hidden: true, // WIP — no URL front door / generation yet (unhide in U9)
   },
 ] as const
 

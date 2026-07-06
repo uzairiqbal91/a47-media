@@ -30,6 +30,9 @@ The first span is almost always "open_loop"; the last span is almost always "pay
 const FORMAT_GUIDANCE: Record<ReelFormat, string> = {
   ugc_ad: `FORMAT: UGC ad — a talking-head creator plus b-roll cutaways. The creator delivers the hook and the CTA straight to camera; the proof/value beats in the middle are covered by b-roll cutaways under the voiceover. Use creator-style, first-person energy. Plan a b-roll shot for EVERY span regardless (the hook/CTA shots may go unused downstream).`,
   faceless: `FORMAT: Faceless / listicle — no presenter at all. The ENTIRE voiceover plays over b-roll. Every span needs a strong b-roll shot AND bold, punchy on-screen caption + overlay copy, because the captions carry the message with no face on screen. Write heavier caption/overlay text than you would for a talking-head ad.`,
+  // paper_explainer runs a SEPARATE cutsheet pipeline (news-script + PaperCutSheet prompts, U4/U5)
+  // and does not use these UGC derivation/script prompts; this entry is for type-completeness only.
+  paper_explainer: `FORMAT: Paper explainer — no presenter; the whole voiceover plays over A47 house-style paper visuals (ink engraving + torn-paper collage). No faces. Captions carry emphasis.`,
 }
 
 const COVERAGE_GRAMMAR = `B-roll coverage grammar — map each vinRole to deliberate coverage:

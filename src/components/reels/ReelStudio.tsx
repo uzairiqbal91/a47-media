@@ -486,7 +486,7 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
         <div className="space-y-2">
           <label className="text-sm font-medium">Format</label>
           <div className="space-y-2">
-            {REEL_FORMAT_META.map(f => (
+            {REEL_FORMAT_META.filter(f => !f.hidden).map(f => (
               <button
                 key={f.id}
                 type="button"
