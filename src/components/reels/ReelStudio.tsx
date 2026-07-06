@@ -782,7 +782,9 @@ function ReelHistoryList({ reels, progress }: { reels: ReelRow[]; progress: Reco
                   {r.reel_format === 'ugc_ad' ? 'UGC Ad' : 'Faceless'}
                 </span>
               </div>
-              {r.status === 'ready' && <ReelReviewPanel reelId={r.id} reelFormat={r.reel_format} />}
+              {(r.status === 'ready' || r.status === 'generating_assets') && (
+                <ReelReviewPanel reelId={r.id} reelFormat={r.reel_format} status={r.status} />
+              )}
             </div>
             <p className="text-muted-foreground line-clamp-2 text-xs">{r.script}</p>
             {inProgress && p && (
