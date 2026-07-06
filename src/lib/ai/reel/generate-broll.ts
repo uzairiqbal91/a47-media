@@ -182,7 +182,16 @@ export async function regenerateReelBrollClip(input: RegenerateReelBrollClipInpu
   )
   const segment = brollSegments[brollSegmentIndex]
   if (!segment) throw new Error(`No b-roll segment at index ${brollSegmentIndex}`)
-  return generateOneClip({ segment, publisherId, aspectRatio, productImageUrl, serviceClient, index: brollSegmentIndex })
+  try {
+    return await generateOneClip({ segment, publisherId, aspectRatio, productImageUrl, serviceClient, index: brollSegmentIndex })
+  } catch (err) {
+    // The clip row was created + marked failed before the throw — return its id so the caller
+    // still swaps it in (the resolver reports it failed → the user can re-render again). Only a
+    // pre-row failure (e.g. keyframe gen) has no id to swap → rethrow.
+    const failedClipId = (err as { clipId?: string })?.clipId
+    if (failedClipId) return failedClipId
+    throw err
+  }
 }
 
 // ------------------------------------------------------------
@@ -229,10 +238,13 @@ async function generateOneClip(input: GenerateOneClipInput): Promise<string> {
 
   // 2. Route the clip. Face-bearing → HappyHorse (r2v), else Seedance 2.0 (i2v from the
   //    first frame). Duration = the segment length clamped to provider bounds. ratio threaded.
+  //    generateAudio:false — b-roll is a SILENT cutaway under the voiceover (the reel's audio is
+  //    VO + ducked music), so generated clip audio is discarded anyway; requesting it also
+  //    exposes the clip to the provider's audio moderation (a needless extra failure gate).
   const durationSec = clampDuration(segment.endSec - segment.startSec)
   const model: StoryRenderModel = isFaceBearing(shot) ? REEL_BROLL_MODELS.faceBearing : REEL_BROLL_MODELS.default
   const route = routeShot(
-    { durationSec, keyframeUrl, referenceUrls: [], generateAudio: true, aspectRatio },
+    { durationSec, keyframeUrl, referenceUrls: [], generateAudio: false, aspectRatio },
     model,
   )
 
@@ -306,6 +318,9 @@ async function submitClipRow(input: SubmitClipRowInput): Promise<string> {
       .from('ai_video_generations')
       .update({ status: 'failed', error_message: message.slice(0, 200) })
       .eq('id', clipId)
+    // Surface the created (now-failed) clip id on the error so the re-render path can still swap
+    // it in — otherwise a failed re-render leaves no trace and the UI slot hangs on "re-rendering…".
+    if (err instanceof Error) (err as Error & { clipId?: string }).clipId = clipId
     throw err
   }
 }

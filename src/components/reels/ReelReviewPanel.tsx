@@ -51,7 +51,9 @@ export function ReelReviewPanel({ reelId, reelFormat, status }: { reelId: string
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [data, setData] = useState<ReviewData | null>(null)
-  const [rerendering, setRerendering] = useState<Set<number>>(new Set())
+  // position → the clip id being replaced. The slot shows "re-rendering…" until a DIFFERENT clip
+  // id lands at that position (swap done — success or a fresh failure), then normal state governs.
+  const [rerendering, setRerendering] = useState<Map<number, string>>(new Map())
   const mounted = useRef(true)
   useEffect(() => () => { mounted.current = false }, [])
 
@@ -84,8 +86,8 @@ export function ReelReviewPanel({ reelId, reelFormat, status }: { reelId: string
     }
   }, [refresh])
 
-  const rerenderClip = useCallback(async (position: number) => {
-    setRerendering(prev => new Set(prev).add(position))
+  const rerenderClip = useCallback(async (position: number, oldClipId: string) => {
+    setRerendering(prev => new Map(prev).set(position, oldClipId))
     try {
       const res = await fetch(`/api/reels/${reelId}/rerender-broll`, {
         method: 'POST',
@@ -95,23 +97,38 @@ export function ReelReviewPanel({ reelId, reelFormat, status }: { reelId: string
       if (!res.ok) {
         const j = await res.json().catch(() => ({}))
         toast.error(j.error ?? 'Could not re-render that clip')
-        setRerendering(prev => { const n = new Set(prev); n.delete(position); return n })
+        setRerendering(prev => { const n = new Map(prev); n.delete(position); return n })
         return
       }
       toast.success('Re-rendering that clip…')
       await refresh() // reel is back to generating_assets → polling resumes
     } catch {
       toast.error('Network error — please retry')
-      setRerendering(prev => { const n = new Set(prev); n.delete(position); return n })
+      setRerendering(prev => { const n = new Map(prev); n.delete(position); return n })
     }
   }, [reelId, refresh])
 
-  // Poll while open and the reel is still generating, so clips fill in live.
+  // Poll while open and the reel is still generating — OR while a re-render is in flight (its
+  // swap can land after the reel has otherwise gone terminal), so clips fill in live.
   useEffect(() => {
-    if (!open || !data || TERMINAL.includes(data.status)) return
+    if (!open || !data) return
+    if (TERMINAL.includes(data.status) && rerendering.size === 0) return
     const t = setInterval(() => { refresh() }, POLL_MS)
     return () => clearInterval(t)
-  }, [open, data, refresh])
+  }, [open, data, rerendering, refresh])
+
+  // A re-render's swap has landed once a DIFFERENT clip id appears at that position — clear it so
+  // the new clip's real state (rendering → video, or failed → Re-render button) governs the slot.
+  useEffect(() => {
+    if (!data || rerendering.size === 0) return
+    const clips = data.brollClips
+    let changed = false
+    const next = new Map(rerendering)
+    for (const [pos, oldId] of rerendering) {
+      if (clips[pos] && clips[pos].id !== oldId) { next.delete(pos); changed = true }
+    }
+    if (changed) setRerendering(next)
+  }, [data, rerendering])
 
   const segments = data?.reelSpec?.segments ?? []
   const isReady = data?.status === 'ready'
@@ -174,18 +191,23 @@ export function ReelReviewPanel({ reelId, reelFormat, status }: { reelId: string
                 <div className="space-y-1.5">
                   <p className="text-muted-foreground text-xs">B-roll</p>
                   <div className="grid grid-cols-3 gap-2">
-                    {slots.map((clip, i) => (
-                      <div key={i} className="space-y-1">
-                        {clip.state === 'ready' && clip.url ? (
-                          <video src={clip.url} controls playsInline aria-label={`B-roll clip ${i + 1}`}
-                            className="border-editorial-rule aspect-[9/16] w-full rounded-md border bg-black object-contain" />
-                        ) : clip.state === 'failed' && !rerendering.has(i) ? (
-                          <FailedClipSlot onRerender={() => rerenderClip(i)} />
-                        ) : (
-                          <ClipSkeleton label={rerendering.has(i) ? 're-rendering…' : 'rendering…'} />
-                        )}
-                      </div>
-                    ))}
+                    {slots.map((clip, i) => {
+                      const swapping = rerendering.get(i) === clip.id // still showing the clip being replaced
+                      return (
+                        <div key={i} className="space-y-1">
+                          {clip.state === 'ready' && clip.url ? (
+                            <video src={clip.url} controls playsInline aria-label={`B-roll clip ${i + 1}`}
+                              className="border-editorial-rule aspect-[9/16] w-full rounded-md border bg-black object-contain" />
+                          ) : swapping ? (
+                            <ClipSkeleton label="re-rendering…" />
+                          ) : clip.state === 'failed' ? (
+                            <FailedClipSlot onRerender={() => rerenderClip(i, clip.id)} />
+                          ) : (
+                            <ClipSkeleton label="rendering…" />
+                          )}
+                        </div>
+                      )
+                    })}
                   </div>
                 </div>
               )}
