@@ -36,7 +36,7 @@ Verified the plan's load-bearing assumptions against the live DB + current code.
 - **Assembly = local handover — RE-CONFIRMED by Ken 2026-07-06** (already decision #1). Generate all assets server-side → copy-paste stitch prompt → local ffmpeg, same model as UGC. The new-VPS server render (roadmap **R5**) is a **later optional one-click upgrade for both formats, NOT a v1 blocker** — paper-explainer is no longer gated on R5.
 - **Text cards → ffmpeg-native (ASS/`drawtext`), NOT PIL** (Ken 2026-07-06). Keeps the handover dependency-light (ffmpeg-only, like UGC). U8 + the preflight updated accordingly; PIL/Python dropped from the local preflight.
 - **SQL is now THREE hand-run changes, not two.** Live query confirmed `ugc_reels_reel_format_check = CHECK (reel_format IN ('ugc_ad','faceless'))` AND `ugc_reels_status_check = CHECK (status IN ('deriving','generating_assets','ready','failed'))`. The contact-sheet gate (U6) adds a new status `awaiting_review` → the **status CHECK must widen too** (the original plan missed this). See U1b.
-- **`fiona` voice row is MISSING** — `SELECT … FROM video_voices WHERE slug/name ILIKE '%fiona%'` returned 0 rows. **H1 is a real pre-build task:** seed a `fiona` row (hand-run, slug-immutable, server-only `elevenlabs_voice_id`) OR remap the default to an existing voice. Don't hardcode a voice id.
+- **`fiona` voice row is MISSING** — `SELECT … FROM video_voices WHERE slug/name ILIKE '%fiona%'` returned 0 rows. **RESOLVED (Ken 2026-07-06): don't seed it — H1 dropped.** The custom-ElevenLabs-ID path (our-account-scoped) supplies fiona by pasting its id; the picker defaults to the nearest existing preset. No hand-run voice row needed. So paper-explainer's only true pre-build gate is the #1 `reel_format` CHECK migration.
 - **`generateStoryImage` caps `prompt` at 1000 chars.** Style A/B preamble (~350 chars) + the cut's subject line must fit under 1000 — enforce in U6 (ample room: ~650 for the subject, but validate).
 - **Reuse points exist as the plan says:** `build-reel-handover.ts` (U8 target) ✓, faceless VO branch in `submit-reel.ts` (`voice_audio_path`, no separate charge; `presenterReady = !!voice_audio_path`) ✓, `generate-broll.ts` `REEL_BROLL_SOURCE='ugc-reel'` + Seedance default model ✓. Paper-explainer rides the faceless branch cleanly.
 
@@ -205,14 +205,13 @@ Extend `build-reel-handover.ts` with a `paper_explainer` variant: STEP-0 preflig
 
 ## Resolved Decisions (were open questions)
 
-### Voice — default **Fiona**, two selection paths (Ken 2026-07-06)
-`submitReelGeneration` takes `voiceSlug` → `resolveElevenLabsVoiceId` (reads `video_voices.elevenlabs_voice_id`, server-only). Support **both** of these:
+### Voice — custom ElevenLabs ID (our-account), fiona via that path (Ken 2026-07-06, FINAL)
+`submitReelGeneration` takes `voiceSlug` → `resolveElevenLabsVoiceId` (reads `video_voices.elevenlabs_voice_id`, server-only). **Decision: build the custom-ID path; do NOT seed a fiona preset row.** The fiona voice is supplied by pasting its ElevenLabs id via the custom-ID input, so **H1 (seed fiona) is dropped** — no hand-run voice row needed.
 
-1. **Preset "fiona"** (picker path). Seed a `fiona` row in `video_voices` with the source-pipeline ElevenLabs voice id → it appears in the existing picker, pre-selected for `paper_explainer`. **Action (H1):** the `fiona` row is **confirmed MISSING** (live query 2026-07-06). Seed it hand-run with the fiona ElevenLabs id from the source pipeline (never hardcode a voice id in code — slug-immutable, server-only id).
-2. **Custom ElevenLabs voice by ID** (new, bring-your-own). Add a "Custom voice (ElevenLabs ID)" option in the voice control + an optional `elevenlabsVoiceId` field on the reel submit body. When present, the faceless TTS uses it **directly**, bypassing the `video_voices` slug lookup. Validate the ID format (ElevenLabs ids are ~20-char alphanumeric); reject anything else.
-   - **Security posture change (deliberate):** voice ids were client-hidden (server-only, `slug`+name only on the client). This path intentionally accepts an id from the client. It's an identifier, not a secret; it runs against **our** ElevenLabs API key, so only voices our account can access (public library + our cloned voices) resolve — an unknown id simply fails the TTS call and refunds. Note in the UI that it must be a voice available to the A47 account.
-   - **Side effect:** this path makes #1's seeding *optional* — a user can paste fiona's id directly with no `video_voices` row.
-   - **Out of scope (flag if needed):** using the user's OWN ElevenLabs account voice would require **bring-your-own ElevenLabs API key** — a separate, bigger feature. Not built here; the custom-id path is our-account-scoped only.
+- **Custom ElevenLabs voice by ID (our-account-scoped).** Add a "Custom voice (ElevenLabs ID)" option in the voice control + an optional `elevenlabsVoiceId` field on the reel submit body. When present, the faceless TTS uses it **directly**, bypassing the `video_voices` slug lookup. Validate the id format (~20-char alphanumeric); reject anything else.
+- **Default when none pasted:** paper-explainer pre-selects the nearest existing preset picker voice (so a user who pastes nothing still generates); they override by pasting fiona's (or any) id.
+- **Security posture change (deliberate):** voice ids were client-hidden (server-only, `slug`+name only on the client). This path intentionally accepts an id from the client. It's an identifier, not a secret; it runs against **our** ElevenLabs API key, so only voices the A47 account can access (public library + our cloned voices) resolve — an unknown id simply fails TTS and refunds. UI notes it must be an A47-account voice.
+- **Out of scope:** the user's OWN ElevenLabs-account voice (bring-your-own API key) — a separate bigger feature, explicitly NOT in v1. Custom-id is our-account-only.
 
 ### Credit price — **display estimate only; reuse per-asset billing**
 There is **no new billing model**. Reels bill per asset: each b-roll clip charges itself via `deduct_credits` in `generate-broll.ts` and each still via `generateStoryImage` — both refund on failure, idempotent on the row id. The `content-costs.ts` `video: 30` constant is for the `/create` flow and is **not** used by Reels; do not repurpose it.
@@ -264,6 +263,6 @@ All U1–U10 shipped; verification contract green; a fresh-account run from a re
 6. **U9–U10** UI + estimate → end-to-end from a fresh account.
 
 ### Human-in-the-loop checkpoints
-- **H1:** confirm/seed the `fiona` `video_voices` row (voice resolution).
+- ~~**H1:** seed the `fiona` voice row~~ **DROPPED (Ken 2026-07-06)** — fiona comes via the custom-ElevenLabs-ID path; no seeding.
 - **H2:** approve the contact sheet before any Seedance spend (also the product's built-in gate).
-- **H3:** confirm the `ugc_reels.reel_format` constraint state + any hand-run migration.
+- **H3:** run the `reel_format` CHECK migration (the one required change) before the first `paper_explainer` insert.
