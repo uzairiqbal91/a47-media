@@ -91,7 +91,7 @@ See Goal Capsule (1–5). In addition:
 - **KTD4 — cutsheet is a spec variant.** Keep `ReelSpec` as the umbrella; add a `PaperCutSheet`/`cuts[]` shape (handoff §10.B) used only by `paper_explainer`. Do not overload `ReelSegment`.
 - **KTD5 — style preambles are the art-direction lock.** Prepend Style A/B verbatim (like `BROLL_STYLE_DIRECTIVE`); the LLM writes subject lines only.
 - **KTD6 — assembly stays local (handover).** No ffmpeg on our infra. The paper-explainer look lives in the *recipe text*, extending `build-reel-handover.ts`. This is the single biggest scope saver vs. the handoff's recommended option.
-- **KTD7 — reuse the faceless voice input.** `submitReelGeneration` already accepts `voiceSlug`; default it to Fiona for this format, keep the picker.
+- **KTD7 — two voice paths.** `submitReelGeneration` accepts `voiceSlug` (default Fiona, keep the picker) AND a new optional `elevenlabsVoiceId` for a bring-your-own-ID (our-account-scoped) voice used directly in TTS. See Resolved Decisions → Voice.
 - **KTD8 — credit estimate is display-only.** No new charge path — b-roll clips and stills self-charge via `deduct_credits`/`generateStoryImage`. Add a pure estimate helper for the pre-spend UI and the gate.
 
 ---
@@ -157,13 +157,13 @@ Seedance clips serve the provider CDN URL first, then the reupload cron swaps `v
 ### U1. `paper_explainer` reel format + cutsheet types
 `reel-models.ts`: add `'paper_explainer'` to `ReelFormat`/`REEL_FORMATS`/`REEL_FORMAT_META` (`hasPresenter: false`). Add the `PaperCutSheet` types (handoff §10.B): `PaperCut { id, beatRefs, startS, endS, voText, tier, style, onScreenText, imagePrompt, motionPrompt, kenburns, reuseStill }` and the `StylePreambles` constant (Style A / B / text_card verbatim). The cutsheet persists in the existing `ugc_reels.reel_spec` JSONB (schemaless — no new column).
 
-### U1b. Hand-run migration — `reel_format` CHECK + `status` CHECK + `source_url` (CONFIRMED required, 3 changes)
-New idempotent migration `supabase/migrations/2026XXXX_paper_explainer_reel.sql`, **run by hand in the SQL editor** (never `apply_migration`). All three verified against the live DB 2026-07-06:
-1. **Widen `reel_format` CHECK** to `IN ('ugc_ad','faceless','paper_explainer')` — the current `ugc_reels_reel_format_check` blocks the insert otherwise.
-2. **Widen `status` CHECK** to add `'awaiting_review'` (the contact-sheet gate, U6) → `IN ('deriving','generating_assets','awaiting_review','ready','failed')`. The current `ugc_reels_status_check` would 500 on the review status. **Also touches code:** `ReelStatus` type + `IN_PROGRESS` + status resolution in `ReelStudio.tsx`/`submit-reel.ts`.
-3. **`ADD COLUMN IF NOT EXISTS source_url TEXT`** for URL provenance/dedup/re-run.
+### U1b. Hand-run migration (1 required, 2 conditional/optional)
+New idempotent migration `supabase/migrations/2026XXXX_paper_explainer_reel.sql`, **run by hand in the SQL editor** (never `apply_migration`). Verified against the live DB 2026-07-06. **Only #1 is truly required; #2 and #3 are conditional — don't run them unless the design calls for them.**
+1. **Widen `reel_format` CHECK** — **REQUIRED.** `IN ('ugc_ad','faceless','paper_explainer')`. The current `ugc_reels_reel_format_check` blocks the `paper_explainer` insert (500) otherwise. Unavoidable for a new format.
+2. **Widen `status` CHECK** (`awaiting_review`) — **CONDITIONAL.** Only if the contact-sheet gate (U6) is persisted as a *status*. Alternative designs avoid it: hold at `generating_assets` + a `reel_spec.awaitingReview` flag, or gate client-side before triggering the Seedance phase → then this change (and the `ReelStatus`/`IN_PROGRESS` code edits) is unnecessary. **Decide U6's gate mechanism first.**
+3. **`source_url TEXT`** — **OPTIONAL/recommended.** Provenance/dedup/re-run only; the URL can stay transient. Add it if we want re-run/dedup; skip it otherwise.
 
-No other column needed — the PaperCutSheet rides `reel_spec` (jsonb), the script rides `script`. Extracted article text + suitability score stay transient. Draft SQL:
+No other column needed — the PaperCutSheet rides `reel_spec` (jsonb), the script rides `script`. Draft SQL (run only the changes the design needs):
 ```sql
 ALTER TABLE public.ugc_reels DROP CONSTRAINT IF EXISTS ugc_reels_reel_format_check;
 ALTER TABLE public.ugc_reels ADD CONSTRAINT ugc_reels_reel_format_check
@@ -205,8 +205,14 @@ Extend `build-reel-handover.ts` with a `paper_explainer` variant: STEP-0 preflig
 
 ## Resolved Decisions (were open questions)
 
-### Voice — default **Fiona**, keep the picker
-`submitReelGeneration` already takes `voiceSlug` → `resolveElevenLabsVoiceId` (reads `video_voices.elevenlabs_voice_id`, server-only). So the cheapest correct answer is: **pre-select the `fiona` voice for `paper_explainer` in the UI, but leave the existing picker in place** — zero new plumbing, and users can override. **Action:** confirm a `fiona` row exists in `video_voices` with the ElevenLabs voice id used by the source pipeline; if not, seed it (hand-run, like the other voice rows) or map the default to the closest existing voice. This is the only voice-related task; do not hardcode a voice id in code (slug-immutability + server-only voice-id rules).
+### Voice — default **Fiona**, two selection paths (Ken 2026-07-06)
+`submitReelGeneration` takes `voiceSlug` → `resolveElevenLabsVoiceId` (reads `video_voices.elevenlabs_voice_id`, server-only). Support **both** of these:
+
+1. **Preset "fiona"** (picker path). Seed a `fiona` row in `video_voices` with the source-pipeline ElevenLabs voice id → it appears in the existing picker, pre-selected for `paper_explainer`. **Action (H1):** the `fiona` row is **confirmed MISSING** (live query 2026-07-06). Seed it hand-run with the fiona ElevenLabs id from the source pipeline (never hardcode a voice id in code — slug-immutable, server-only id).
+2. **Custom ElevenLabs voice by ID** (new, bring-your-own). Add a "Custom voice (ElevenLabs ID)" option in the voice control + an optional `elevenlabsVoiceId` field on the reel submit body. When present, the faceless TTS uses it **directly**, bypassing the `video_voices` slug lookup. Validate the ID format (ElevenLabs ids are ~20-char alphanumeric); reject anything else.
+   - **Security posture change (deliberate):** voice ids were client-hidden (server-only, `slug`+name only on the client). This path intentionally accepts an id from the client. It's an identifier, not a secret; it runs against **our** ElevenLabs API key, so only voices our account can access (public library + our cloned voices) resolve — an unknown id simply fails the TTS call and refunds. Note in the UI that it must be a voice available to the A47 account.
+   - **Side effect:** this path makes #1's seeding *optional* — a user can paste fiona's id directly with no `video_voices` row.
+   - **Out of scope (flag if needed):** using the user's OWN ElevenLabs account voice would require **bring-your-own ElevenLabs API key** — a separate, bigger feature. Not built here; the custom-id path is our-account-scoped only.
 
 ### Credit price — **display estimate only; reuse per-asset billing**
 There is **no new billing model**. Reels bill per asset: each b-roll clip charges itself via `deduct_credits` in `generate-broll.ts` and each still via `generateStoryImage` — both refund on failure, idempotent on the row id. The `content-costs.ts` `video: 30` constant is for the `/create` flow and is **not** used by Reels; do not repurpose it.
