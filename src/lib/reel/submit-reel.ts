@@ -282,9 +282,6 @@ export interface ResolveReelStatusInput {
   brollRows: BrollStatusRow[]
   /** the ordered ids stored on the reel (index ↔ i-th b-roll segment) */
   brollGenerationIds: string[]
-  /** whether `broll_generation_ids` has been WRITTEN (column non-null) — i.e. b-roll submission
-   *  finished. Null-until-the-end, so this distinguishes "still submitting" from "zero b-roll". */
-  brollIdsWritten: boolean
 }
 
 /** Per-clip state for the progressive preview (index ↔ i-th recorded b-roll clip). */
@@ -361,9 +358,13 @@ export function resolveReelStatus(input: ResolveReelStatusInput): ResolvedReelSt
   })
 
   const expectedBrollCount = (reel.reel_spec?.segments ?? []).filter((s) => s.kind === 'broll').length
-  // b-roll submission isn't finished until `broll_generation_ids` is written (null until the end
-  // of generateReelBroll). Guards against the reel flashing `ready` mid-generation with no clips.
-  const brollStillSubmitting = expectedBrollCount > 0 && !input.brollIdsWritten
+  // Criterion 1 (all assets submitted): processReelGeneration keeps the reel at 'deriving' through
+  // the whole build and only sets 'generating_assets' atomically with writing broll_generation_ids.
+  // So while status is still 'deriving', b-roll submission is NOT finished — never resolve ready,
+  // even if the VO is done and no clips are listed yet (the list defaults to '{}', so "no pending"
+  // is not "all done"). This is the authoritative signal (broll_generation_ids !== null is not —
+  // that column defaults to an empty array).
+  const brollStillSubmitting = expectedBrollCount > 0 && reel.status === 'deriving'
 
   // ---- decide ----
   if (presenterFailed) {

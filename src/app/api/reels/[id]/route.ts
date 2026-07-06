@@ -56,10 +56,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     brollRows = (data as BrollStatusRow[] | null) ?? []
   }
 
-  const resolved = resolveReelStatus({
-    reel, avatarRow, brollRows, brollGenerationIds,
-    brollIdsWritten: reel.broll_generation_ids !== null,
-  })
+  const resolved = resolveReelStatus({ reel, avatarRow, brollRows, brollGenerationIds })
   const assets = {
     presenterUrl: resolved.presenterUrl,
     brollUrls: resolved.brollUrls,
@@ -69,8 +66,10 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     expectedBrollCount: resolved.expectedBrollCount,
   }
 
-  // ---- persist a terminal transition (CAS: claim only from a non-terminal status) ----
-  // A reel that is already terminal simply doesn't match the filter, so this no-ops.
+  // ---- persist a terminal transition (CAS) ----
+  // Claim ONLY from 'generating_assets' — a reel still 'deriving' is mid-build (processReelGeneration
+  // hasn't finished submitting assets), so a poll must never flip it terminal (its own catch handles
+  // deriving→failed). This is the second layer guarding against a premature 'ready'.
   if (resolved.status === 'ready' || resolved.status === 'failed') {
     const { data: claimed } = await serviceClient
       .from('ugc_reels')
@@ -81,7 +80,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
         ...(resolved.adjustedSpec ? { reel_spec: resolved.adjustedSpec } : {}),
       })
       .eq('id', reel.id)
-      .in('status', ['deriving', 'generating_assets'])
+      .eq('status', 'generating_assets')
       .select('*')
       .maybeSingle()
 

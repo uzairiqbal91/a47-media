@@ -303,7 +303,6 @@ describe('resolveReelStatus', () => {
       avatarRow: READY_AVATAR,
       brollRows: [broll('clip-1'), broll('clip-2', { status: 'processing', reupload_status: null })],
       brollGenerationIds: ['clip-1', 'clip-2'],
-      brollIdsWritten: true,
     })
     expect(resolved.status).toBe('generating_assets')
   })
@@ -314,7 +313,6 @@ describe('resolveReelStatus', () => {
       avatarRow: { status: 'completed', reupload_status: 'pending', video_url: 'https://cdn/p.mp4' },
       brollRows: [broll('clip-1'), broll('clip-2')],
       brollGenerationIds: ['clip-1', 'clip-2'],
-      brollIdsWritten: true,
     })
     expect(resolved.status).toBe('generating_assets')
   })
@@ -325,7 +323,6 @@ describe('resolveReelStatus', () => {
       avatarRow: READY_AVATAR,
       brollRows: [broll('clip-1'), broll('clip-2')],
       brollGenerationIds: ['clip-1', 'clip-2'],
-      brollIdsWritten: true,
     })
     expect(resolved.status).toBe('ready')
     expect(resolved.presenterUrl).toBe('https://cdn/presenter.mp4')
@@ -341,7 +338,6 @@ describe('resolveReelStatus', () => {
       avatarRow: READY_AVATAR,
       brollRows: [broll('clip-1'), broll('clip-2', { status: 'failed', reupload_status: null, video_url: null })],
       brollGenerationIds: ['clip-1', 'clip-2'],
-      brollIdsWritten: true,
     })
     expect(resolved.status).toBe('ready')
     expect(resolved.warnings).toHaveLength(1)
@@ -358,7 +354,6 @@ describe('resolveReelStatus', () => {
       avatarRow: { status: 'failed', reupload_status: null, video_url: null },
       brollRows: [broll('clip-1'), broll('clip-2')],
       brollGenerationIds: ['clip-1', 'clip-2'],
-      brollIdsWritten: true,
     })
     expect(resolved.status).toBe('failed')
   })
@@ -369,20 +364,19 @@ describe('resolveReelStatus', () => {
       avatarRow: null,
       brollRows: [broll('clip-1'), broll('clip-2')],
       brollGenerationIds: ['clip-1', 'clip-2'],
-      brollIdsWritten: true,
     })
     expect(resolved.status).toBe('ready')
   })
 
-  it('does NOT flash ready while b-roll is still being submitted (ids not yet written)', async () => {
-    // The plan expects 2 b-roll clips but broll_generation_ids is still null (mid-generation) —
-    // faceless VO is done, so without the guard this would wrongly resolve `ready` with no b-roll.
+  it('does NOT flash ready while still deriving (VO done, b-roll not yet submitted)', async () => {
+    // The real bug window: status is still 'deriving' (processReelGeneration mid-build), faceless VO
+    // is done, and broll_generation_ids is the '{}' default → [] here. Without the status guard this
+    // would wrongly resolve `ready` with no b-roll.
     const resolved = resolveReelStatus({
-      reel: reelRow({ reel_format: 'faceless', voice_audio_path: 'u1/reel-vo/reel-1.wav', reel_spec: specWith(2, 'faceless') }),
+      reel: reelRow({ status: 'deriving', reel_format: 'faceless', voice_audio_path: 'u1/reel-vo/reel-1.wav', reel_spec: specWith(2, 'faceless') }),
       avatarRow: null,
       brollRows: [],
       brollGenerationIds: [],
-      brollIdsWritten: false,
     })
     expect(resolved.status).toBe('generating_assets')
     expect(resolved.expectedBrollCount).toBe(2)
@@ -394,7 +388,6 @@ describe('resolveReelStatus', () => {
       avatarRow: READY_AVATAR,
       brollRows: [broll('clip-1'), broll('clip-2', { status: 'processing', reupload_status: null, video_url: null })],
       brollGenerationIds: ['clip-1', 'clip-2'],
-      brollIdsWritten: true,
     })
     expect(resolved.brollClips).toEqual([
       { id: 'clip-1', state: 'ready', url: 'https://cdn/clip-1.mp4' },
