@@ -627,8 +627,9 @@ export function buildMotionBoardPrompt(opts: {
   characters: Array<{ name: string; description: string }>
   environments: Array<{ name: string; description: string }>
   beats: string[] // ordered short action lines, one per shot
+  cameraPhrase?: string | null // the shot's decided camera move (story_shots.camera_move)
 }): string {
-  const { title, premise, visualStyle, characters, environments, beats } = opts
+  const { title, premise, visualStyle, characters, environments, beats, cameraPhrase } = opts
   const panels = beats.slice(0, 16)
   const charLock = characters.length
     ? `The SAME single character appears in EVERY panel — match the person in the provided reference image(s) exactly: face, hair, build, wardrobe, and silhouette. ${characters.map(c => `${c.name}: ${c.description}`).join(' ')} Do not redesign, age-shift, beautify, duplicate, or add a second person unless a beat names one.`
@@ -637,6 +638,11 @@ export function buildMotionBoardPrompt(opts: {
     ? `Every wide panel shows the SAME location — match the provided environment reference and keep the fixed background anchors identical across panels. ${environments.map(e => `${e.name}: ${e.description}`).join(' ')}`
     : 'Keep the location identical across every wide panel.'
   const style = visualStyle ? ` Underlying art direction to echo: ${visualStyle}.` : ''
+  // The shot's single decided camera move — the panels must READ as that move across
+  // the sheet (e.g. a push-in gets progressively closer; a static holds framing).
+  const cameraLine = cameraPhrase
+    ? `CAMERA (this whole shot is ONE move — stage the panels to read as it): ${cameraPhrase}.`
+    : null
   return [
     `Create a 16:9 storyboard sheet: ${panels.length} sequential panels laid out in a clean cinematic grid, read left-to-right, top-to-bottom.`,
     `STYLE: clean monochrome rough-sketch storyboard panels on off-white paper, light-gray pencil/gesture lines, simplified shapes, crisp cinematic hierarchy, no color, no rendered lighting.${style}`,
@@ -644,7 +650,8 @@ export function buildMotionBoardPrompt(opts: {
     `PREMISE: ${premise}`,
     `CHARACTER CONSISTENCY: ${charLock}`,
     `ENVIRONMENT CONSISTENCY: ${envLock}`,
-    `PANELS (in order — each panel is one beat; vary only pose, action, and camera distance, never the character or set): ${panels.map((b, i) => `P${i + 1}: ${b}`).join('  ->  ')}.`,
+    ...(cameraLine ? [cameraLine] : []),
+    `PANELS (in order — each panel is one beat; vary only pose, action, and camera distance per the camera move above, never the character or set): ${panels.map((b, i) => `P${i + 1}: ${b}`).join('  ->  ')}.`,
     `PURITY: panel artwork only. No text, labels, panel numbers, arrows, captions, subtitles, logos, watermarks, timing marks, or UI inside the panels (a thin separating gutter between panels is fine). Keep character, wardrobe, and setting identical across all panels.`,
   ].join('\n\n')
 }

@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { buildMotionBoardPrompt } from '@/lib/ai/story-studio/prompts'
 import { generateMotionBoard } from '@/lib/story-studio/generate-motion-board'
 import { StoryImageError } from '@/lib/story-studio/generate-image'
+import { cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import type { VisualStyle } from '@/types/story-studio'
 
 // Shared per-shot motion-board generation. Used by the motion-board route AND by
@@ -43,7 +44,7 @@ export async function generateShotMotionBoard(
 ): Promise<{ imageUrl: string; storagePath: string }> {
   const { data: shot } = await serviceClient
     .from('story_shots')
-    .select('id, shot_number, video_prompt, keyframe_url, story_episodes(project_id, story_projects(name, visual_style))')
+    .select('id, shot_number, video_prompt, camera_move, keyframe_url, story_episodes(project_id, story_projects(name, visual_style))')
     .eq('id', shotId)
     .eq('publisher_id', userId)
     .single()
@@ -69,6 +70,7 @@ export async function generateShotMotionBoard(
     characters,
     environments,
     beats: toPanels(shot.video_prompt),
+    cameraPhrase: cameraPhrase((shot as { camera_move?: string | null }).camera_move ?? '') ?? null,
   })
 
   const referenceUrls = [
