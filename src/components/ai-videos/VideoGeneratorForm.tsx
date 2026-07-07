@@ -455,7 +455,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
               )}
               {hasVideoOrAudioRefs && (
                 <span className="text-[10px] text-muted-foreground/60">
-                  Use [Video 1], [Audio 1] in your prompt
+                  Use @Video 1, @Audio 1 in your prompt
                 </span>
               )}
               <Button

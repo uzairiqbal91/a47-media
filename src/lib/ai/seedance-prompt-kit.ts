@@ -52,12 +52,6 @@ const DEDUP_NEGATIVES = 'duplicate or cloned subjects, extra or repeated copies 
 const OBJECT_PHYSICS_NEGATIVES = 'warping or melting objects, merging geometry, physically implausible motion, unstable proportions'
 
 /**
- * Build the inline "Avoid:" tail every Seedance 2.0 prompt should end with.
- * MUST be inline — Seedance 2.0 has no negative_prompt field.
- * @param visualStyle  when set, prepends the style-aware negatives
- * @param subject      when set, pins count ("exactly one <subject>")
- */
-/**
  * The comma-joined negative fragments (style + motion + dedup + object-physics),
  * WITHOUT the "Avoid:"/"Keep" wrapper. For callers that build their own Avoid line
  * (e.g. Story Studio's storyboard instruction) but still want one source of truth.
@@ -71,9 +65,18 @@ export function negativesList(opts: { visualStyle?: VisualStyle | null } = {}): 
   ].filter(Boolean).join(', ')
 }
 
-export function constraintTail(opts: { visualStyle?: VisualStyle | null; subject?: string | null } = {}): string {
+/**
+ * The full inline "Avoid: … Keep …" tail. MUST be inline — Seedance 2.0 has no
+ * negative_prompt field. `visualStyle` prepends style negatives; `subject` pins count;
+ * `i2v` adds a first-frame-preservation clause (move only the camera, keep the frame)
+ * for i2v/first-frame calls — the prompt-builder "Model notes" clause from plan -001-.
+ */
+export function constraintTail(opts: { visualStyle?: VisualStyle | null; subject?: string | null; i2v?: boolean } = {}): string {
   const keepCount = opts.subject ? `exactly one ${opts.subject.trim()}` : 'exactly one of each subject'
-  return `Avoid: ${negativesList(opts)}. Keep ${keepCount}, physically plausible motion, stable proportions, high quality, sharp realistic detail.`
+  const i2vClause = opts.i2v
+    ? " Preserve the first frame's subject, framing, lighting and screen direction — apply only the described camera movement."
+    : ''
+  return `Avoid: ${negativesList(opts)}. Keep ${keepCount}, physically plausible motion, stable proportions, high quality, sharp realistic detail.${i2vClause}`
 }
 
 /**
@@ -82,7 +85,7 @@ export function constraintTail(opts: { visualStyle?: VisualStyle | null; subject
  * negatives (e.g. Story Studio's videoPrompt, or a re-submitted prompt) are left
  * untouched, so a shared submit path can call this without double-negating.
  */
-export function withConstraintTail(prompt: string, opts: { visualStyle?: VisualStyle | null; subject?: string | null } = {}): string {
+export function withConstraintTail(prompt: string, opts: { visualStyle?: VisualStyle | null; subject?: string | null; i2v?: boolean } = {}): string {
   if (/\bAvoid:/i.test(prompt)) return prompt
   return `${prompt.trim()} ${constraintTail(opts)}`
 }

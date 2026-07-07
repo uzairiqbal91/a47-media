@@ -42,6 +42,10 @@ describe('constraintTail', () => {
     // anime style should NOT carry the cinematic negatives
     expect(constraintTail({ visualStyle: 'anime' })).not.toContain('doll face')
   })
+  it('adds the i2v first-frame-preservation clause only when i2v is set', () => {
+    expect(constraintTail({ i2v: true })).toContain('apply only the described camera movement')
+    expect(constraintTail()).not.toContain('apply only the described camera movement')
+  })
 })
 
 describe('negativesList', () => {
