@@ -157,10 +157,19 @@ function pickCameraKeys(fam: CamFamily, a: Arousal, valence: StoryValence): [str
  * cameraGuidance branching, which mis-advised still-but-intense feelings (grief,
  * restrained tension) toward fast/aggressive moves. Returns null on no signal.
  */
+// RESTRAINT markers — a contained/held emotion keeps the camera STILL even when the
+// inner intensity is high (cinematography: suppressed energy reads as a held frame,
+// not a big move). So "simmering vindication" holds, where raw "triumph" can rise.
+const RESTRAINT_MARKERS = ['simmer', 'seeth', 'quiet', 'cold', 'restrain', 'contain', 'controlled', 'suppress', 'held', 'muted', 'subdued', 'steely', 'icy', 'clench', 'brewing', 'understated', 'stoic', 'grim']
+
 export function decideCameraMove(mood?: string | null, intensity?: number | null, valence?: StoryValence | null): CameraDecision | null {
   if (intensity == null && !mood) return null
-  const fam = moodFamily((mood ?? '').toLowerCase(), valence)
-  const a = arousalOf(intensity ?? 5)
+  const m = (mood ?? '').toLowerCase()
+  const fam = moodFamily(m, valence)
+  // restraint pulls outward arousal DOWN to its calmest band — a held camera for a
+  // contained feeling — even at high inner intensity. Still families are unaffected.
+  const restrained = RESTRAINT_MARKERS.some(k => m.includes(k))
+  const a = restrained ? 'lo' : arousalOf(intensity ?? 5)
   const [key, alternates] = pickCameraKeys(fam, a, valence ?? 'neutral')
   const mv = CAMERA_VOCAB.find(m => m.key === key)
   if (!mv) return null // keys are literals from the vocab — defensive only

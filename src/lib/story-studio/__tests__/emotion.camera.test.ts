@@ -38,6 +38,22 @@ describe('decideCameraMove — active families DO scale up at high intensity', (
   })
 })
 
+describe('decideCameraMove — restraint holds the camera even at high intensity', () => {
+  it('"simmering vindication" @7 → held slow move, NOT a big crane/orbit', () => {
+    const d = decideCameraMove('simmering vindication', 7, 'positive')!
+    expect(bandOf(d.key)).toBe('low') // restraint pulls it to the calmest triumph move
+    expect(d.key).not.toBe('crane_up')
+  })
+  it('"seething rage" @9 → still, not an aggressive move', () => {
+    const d = decideCameraMove('seething rage', 9, 'negative')!
+    expect(bandOf(d.key)).toBe('low')
+    expect(HIGH_BAND).not.toContain(d.key)
+  })
+  it('unrestrained triumph @10 still gets the big reveal (restraint is opt-in)', () => {
+    expect(bandOf(decideCameraMove('triumphant catharsis', 10, 'positive')!.key)).not.toBe('low')
+  })
+})
+
 describe('decideCameraMove — valence gating + backbone fallback', () => {
   it('an ambiguous positive mood is NOT forced to grief (valence gate)', () => {
     // "devastating" is a grief keyword, but on a positive beat it must fall through

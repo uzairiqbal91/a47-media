@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildStoryboardScenePrompts, roundShotTimecodes } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
+import { CAMERA_VOCAB } from '@/lib/ai/seedance-prompt-kit'
 import {
   beatSheetSchema, storyboardSceneResponseSchema, MAX_SHOTS_PER_EPISODE,
   MAX_SHOTS_PER_SCENE, MAX_EPISODE_SECONDS, SHOT_DURATION_MIN, SHOT_DURATION_MAX,
@@ -159,7 +160,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     sceneNumber: number
     ok: boolean
     error?: string
-    shots?: Array<{ shotNumber: number; vinRole: string; durationSec: number; imagePrompt: string; videoPrompt: string; referenceNames: string[]; transition?: string; endImagePrompt?: string }>
+    shots?: Array<{ shotNumber: number; vinRole: string; durationSec: number; imagePrompt: string; videoPrompt: string; referenceNames: string[]; cameraMove?: string; transition?: string; endImagePrompt?: string }>
   }
 
   // One-line "where we left off" summary fed into the next scene for continuity.
@@ -273,6 +274,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         duration_sec: s.durationSec,
         image_prompt: s.imagePrompt,
         video_prompt: s.videoPrompt,
+        // the LLM's echoed camera key — only stored if it's a real vocab key (else null)
+        camera_move: (typeof s.cameraMove === 'string' && CAMERA_VOCAB.some(m => m.key === s.cameraMove)) ? s.cameraMove : null,
         transition: (s.transition === 'continuous' || s.transition === 'match_cut') ? s.transition : 'cut',
         end_image_prompt: s.endImagePrompt ?? null,
       })))

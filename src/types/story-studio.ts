@@ -453,6 +453,10 @@ export const storyboardSceneResponseSchema = z.object({
     imagePrompt: z.string().min(1).max(950), // headroom under the 1000-char DB CHECK
     videoPrompt: z.string().min(1).max(4900), // headroom under the 5000-char DB CHECK; montage shot-lists run long
     referenceNames: z.array(z.string()).max(4),
+    // the emotion-decided camera move the LLM chose from the allowed set; validated
+    // against CAMERA_VOCAB keys in the route (unknown → null). Source of truth for
+    // the shot's camera intent (see the camera-source-of-truth plan).
+    cameraMove: z.string().max(40).optional(),
     // how this shot follows the previous one (continuity-aware storyboard, Stage 1)
     transition: z.enum(['continuous', 'cut', 'match_cut']).optional(),
     // STATIC closing-frame description (match_cut: the next shot echoes it). Optional.
