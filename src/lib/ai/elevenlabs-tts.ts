@@ -234,9 +234,9 @@ export class ElevenLabsProvider implements TTSProvider {
 // ============================================
 
 /**
- * Prepare text for ElevenLabs synthesis.
- * Unlike DashScope's prepareTTSText, this only strips parenthetical cues
- * without injecting ellipsis or line breaks — ElevenLabs handles prosody natively.
+ * Prepare text for ElevenLabs synthesis. Strips parenthetical stage cues but PRESERVES the
+ * delivery punctuation v3 acts on — single ellipses (pauses), CAPS (emphasis), and [audio tags]
+ * (only runs of ellipses are collapsed). The script writer authors this pacing deliberately.
  */
 export function prepareElevenLabsText(text: string): string {
   return text

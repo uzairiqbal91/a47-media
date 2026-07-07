@@ -71,6 +71,12 @@ EMOTION DIRECTION (ElevenLabs v3 audio tags):
 - Use them SPARINGLY — roughly 3–6 across the whole script, at the beats where tone turns (a curious hook, the agitation in beat 4, the payoff in beat 6). Do NOT tag every sentence; over-tagging flattens the effect.
 - Tags are DIRECTION, not spoken words, and are stripped before the visuals are planned — so never put a fact, number, or on-screen word inside a tag.
 
+PACING & EMPHASIS (v3 reads punctuation as delivery):
+- Ellipses (…) create a real pause — use them for a beat of suspense before a reveal or a number ("And the outflow that day… 445 million dollars."). A handful, only at tension points; don't sprinkle them.
+- CAPITALISE the single word that must land in a sentence — usually the number, the turn, or the reframe ("the BIGGEST one-day outflow on record."). One emphasised word at a time; ALL-CAPS everywhere reads as shouting and flattens the effect.
+- Let punctuation carry rhythm: short, clipped sentences for the hits; commas and em-dashes for momentum. Staccato in the agitation (beat 4), smoother in the payoff (beat 6).
+- Tags and punctuation work TOGETHER — a tag colours the line, punctuation paces it. Don't lean on tags alone.
+
 Hard rules:
 - GROUND every number and claim in the article — NEVER invent figures or facts.
 - ~60–120 seconds spoken (~165 words/min → roughly 160–330 words). Tight; cut every filler word.
