@@ -6,6 +6,7 @@ import { condensePromptIfNeeded } from '@/lib/ai/condense-prompt'
 import { needsWebSearch } from '@/lib/ai/topic-classifier'
 import { searchTopicContext } from '@/lib/ai/search-topic-context'
 import { isBytePlusCdnHost } from '@/lib/ai/ai-image-models'
+import { refToken } from '@/lib/ai/seedance-prompt-kit'
 
 export const maxDuration = 60
 
@@ -56,7 +57,7 @@ You are running as an API enhance button, NOT an interactive chat. Skip all heur
 1. Analyze the user's prompt and any attached references
 2. Apply the eight core elements, three-paragraph structure, and all mandatory constraints
 3. Return ONLY the optimized prompt text — no explanations, no markdown headers, no "Optimization" or "Relevant principles" sections
-4. Use [Image N], [Video N], [Audio N] syntax (with square brackets) when references are provided — always follow with a noun/descriptor
+4. Use @Image N, @Video N, @Audio N syntax (with an @ prefix, N = the reference's order in the request) when references are provided — always follow with a noun/descriptor
 5. Keep the prompt under 1000 words (roughly 5000 characters). Shorter is usually better — don't pad unnecessarily
 6. Always include anti-distortion constraints and image quality enhancement at the end`
   }
@@ -93,11 +94,11 @@ The model produces BETTER results with simple, clear prompts than overloaded one
 - Over-describing: Adding camera, sound, style, transitions to every prompt — only add what's needed
 
 ## Multimodal References (Seedance 2.0 only)
-If the user has uploaded reference images, videos, or audio, use [Image N], [Video N], [Audio N] syntax to reference them in the prompt:
-- "[Image 1] character walks through a garden" — uses uploaded image as character reference
-- "Use the camera style from [Video 1]" — references uploaded video
-- "Use [Audio 1] as background music" — references uploaded audio
-IMPORTANT: Only use [Image/Video/Audio N] references if the user mentions references or the context indicates multimodal inputs. Do NOT add these references to a simple text-to-video prompt.
+If the user has uploaded reference images, videos, or audio, use @Image N, @Video N, @Audio N syntax to reference them in the prompt (N = the reference's order in the request):
+- "@Image 1 (the woman) walks through a garden" — uses uploaded image as character reference; always follow the token with a noun in parentheses
+- "Use the camera style from @Video 1" — references uploaded video
+- "Use @Audio 1 as background music" — references uploaded audio
+IMPORTANT: Only use @Image/@Video/@Audio N references if the user mentions references or the context indicates multimodal inputs. Do NOT add these references to a simple text-to-video prompt.
 
 ## Output
 Return ONLY the enhanced prompt text. No explanations, no markdown, no quotes around it. Just the prompt itself.`
@@ -177,9 +178,11 @@ export async function POST(request: NextRequest) {
       if (lfu) imageInputs.push({ url: lfu, label: 'last frame (ending frame)' })
       if (riu) imageInputs.push({ url: riu, label: 'reference image (style/subject reference)' })
 
-      // Seedance 2.0: add references from the multimodal array
-      const videoRefLabels: string[] = []
-      const audioRefLabels: string[] = []
+      // Seedance 2.0: add references from the multimodal array. Video/audio refs
+      // carry the canonical @Video N / @Audio N token (see seedance-prompt-kit) plus
+      // an optional filename note, kept separate so the token can be reused cleanly.
+      const videoRefs: Array<{ token: string; note: string }> = []
+      const audioRefs: Array<{ token: string; note: string }> = []
       if (isSeedance2 && Array.isArray(references)) {
         let imgIdx = 1, vidIdx = 1, audIdx = 1
         for (const ref of references as Array<{ type?: string; url?: string; role?: string; fileName?: string }>) {
@@ -189,9 +192,9 @@ export async function POST(request: NextRequest) {
               : `reference image ${imgIdx++}`
             imageInputs.push({ url: ref.url, label: roleLabel })
           } else if (ref.type === 'video') {
-            videoRefLabels.push(`[Video ${vidIdx++}]${ref.fileName ? ` (${ref.fileName})` : ''}`)
+            videoRefs.push({ token: refToken('Video', vidIdx++), note: ref.fileName ? ` (${ref.fileName})` : '' })
           } else if (ref.type === 'audio') {
-            audioRefLabels.push(`[Audio ${audIdx++}]${ref.fileName ? ` (${ref.fileName})` : ''}`)
+            audioRefs.push({ token: refToken('Audio', audIdx++), note: ref.fileName ? ` (${ref.fileName})` : '' })
           }
         }
       }
@@ -227,11 +230,11 @@ export async function POST(request: NextRequest) {
 
       // Build context about non-analyzable references (video/audio)
       let mediaContext = ''
-      if (videoRefLabels.length > 0) {
-        mediaContext += `\nThe user has uploaded reference videos: ${videoRefLabels.join(', ')}. Use ${videoRefLabels.map(v => v.split(']')[0] + ']').join(', ')} in the prompt to reference them (e.g. camera style, motion, framing).`
+      if (videoRefs.length > 0) {
+        mediaContext += `\nThe user has uploaded reference videos: ${videoRefs.map(v => v.token + v.note).join(', ')}. Use ${videoRefs.map(v => v.token).join(', ')} in the prompt to reference them (e.g. camera style, motion, framing).`
       }
-      if (audioRefLabels.length > 0) {
-        mediaContext += `\nThe user has uploaded reference audio: ${audioRefLabels.join(', ')}. Use ${audioRefLabels.map(a => a.split(']')[0] + ']').join(', ')} in the prompt as background music or sound reference.`
+      if (audioRefs.length > 0) {
+        mediaContext += `\nThe user has uploaded reference audio: ${audioRefs.map(a => a.token + a.note).join(', ')}. Use ${audioRefs.map(a => a.token).join(', ')} in the prompt as background music or sound reference.`
       }
 
       userPrompt = `${audioContext}\n${durationContext}${imageContext ? '\n' + imageContext : ''}${mediaContext}${webSearchContext}\n\nUser's video idea:\n${inputPrompt}`
