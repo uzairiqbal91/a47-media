@@ -1,6 +1,20 @@
 # Seedance 2.0 Prompt Consistency + Camera Vocabulary — Plan
 
-*Date: 2026-07-07 · Status: DRAFT (not started) · Owner: Ken*
+*Date: 2026-07-07 · Status: ✅ DONE (2026-07-07) · Owner: Ken*
+
+## ✅ Completion summary (2026-07-07)
+
+All phases delivered; every success criterion met. Shipped across two branches (foundation `feat/seedance-prompt-kit`, reels `feat/reels-broll-negatives`), verified (18 kit + 72 reel tests green, typecheck clean), backed up to origin. Not yet merged to `upstream/main` (Andre's PR — Ken's call).
+
+**Delivered:**
+- **Phase 0** — reference syntax resolved from code evidence (`@Image N`); camera terms live-probed on Seedance 2.0 (10 validated); A/B confirmed the negatives fix the duplicate-subject artifact.
+- **Phase 1** — `seedance-prompt-kit.ts` (`refToken`, `negativesList`, `constraintTail` w/ dedup + object-physics + i2v-preservation clause, `withConstraintTail`, `CAMERA_VOCAB` w/ intensity+effect, `cameraMovesFor`, `cameraPhrase`) + enhance route `@Image` fix + the two UI tips (`ReferenceUploadZone`, `VideoGeneratorForm`).
+- **Phase 2** — `constraintTail` wired into all 3 Seedance 2.0 paths (AI-Videos route+drainer, reels b-roll, Story Studio via `negativesList`); reels b-roll passes `i2v:true`.
+- **Phase 3** — reels `movement` enum expanded to the curated b-roll set (pull-out/orbit/arc/crane-up/drone-push-in; jarring/effect moves excluded).
+- **Camera vocab consumed by every path** (beyond the original plan): AI-Videos **dropdown**, Story Studio **emotion-aware `cameraGuidance`** (grounded in `docs/reference/camera-grammar.md` — camera amplifies mood, speed scales intensity), reels **expanded enum**.
+- **Camera grammar reference** authored: `docs/reference/camera-grammar.md`.
+
+Commits (foundation): `830541c1` (kit+@Image) · `7902ade4` (Phase 2a) · `850bc2f9` (Story Studio negatives) · `11f60ae0` (UI tips + i2v clause) · `14dec88d` (camera dropdown) · `c1efb107` (emotion-aware camera grammar). Reels: `5f8c9bf3` (b-roll negatives) · `157fbe9c` (i2v flag) · `2f6802f4`-area (enum expansion).
 
 ## Problem
 
@@ -68,13 +82,13 @@ lighting, depth, lens feel and screen direction … apply only the selected came
 ```
 Takeaways for the kit: (1) camera vocab is a *slot-in block*, not a standalone prompt — reinforces harvesting vocabulary, not the raw 5-field entries; (2) the "Model notes" i2v clause ("apply *only* the camera move, preserve the frame") is a good default `constraintTail()` addition for i2v/first-frame Seedance calls (Story Studio seams especially). Note their order is camera-first; our canonical order stays subject-first per the Seedance guide — we borrow the *sectioning + i2v clause*, not the ordering.
 
-### Phase 2 — Wire each path to the substrate (surgical)
+### Phase 2 — Wire each path to the substrate (surgical) — ✅ DONE 2026-07-07
 - Enhance route, Story Studio storyboard/optimizer, and reels b-roll each draw the camera vocab + constraint tail from the helper. Each keeps its own body vocabulary.
 - **Priority: reels b-roll** — it currently ships to Seedance 2.0 with no negatives at all, so it's the biggest quality win from the shared `constraintTail()`.
 - Story Studio already has an `Avoid:` line; here it just gains the two new negative categories (dedup + object-physics) via the shared helper instead of its local lists.
 - Verify: each path emits the canonical syntax + a constraint tail; existing tests green; a sample prompt per path reviewed by eye.
 
-### Phase 3 — Reels camera enum expansion (optional, only if Phase 0 justifies it)
+### Phase 3 — Reels camera enum expansion — ✅ DONE 2026-07-07 (was optional)
 - Grow the reels `movement` enum to the validated camera set (or map it onto `CAMERA_VOCAB`).
 - Verify: `derive-reel-spec` tests updated; schema still validates.
 
@@ -84,12 +98,12 @@ Takeaways for the kit: (1) camera vocab is a *slot-in block*, not a standalone p
 - **Most library camera terms don't render** → camera enrichment shrinks to a handful; still worth it, but manage expectations.
 - **Enhance route feeds ByteDance's own Qwen rewriter** → over-structuring our output can fight their rewrite. Keep our layer producing clean dense-caption shape, not maximal embellishment.
 
-## Success criteria
+## Success criteria — ✅ all met (2026-07-07)
 
-- One helper owns reference syntax + constraint tail + camera vocab; all Seedance 2.0 paths consume it.
-- Zero uses of the losing reference syntax remain.
-- Camera vocabulary expanded to the Phase-0-validated set.
-- No path regressed; each change traces to "canonical syntax + constraint tail + richer camera vocab."
+- ✅ One helper owns reference syntax + constraint tail + camera vocab; all Seedance 2.0 paths consume it (AI-Videos dropdown, Story Studio `cameraGuidance`, reels enum).
+- ✅ Zero uses of the losing reference syntax remain (backend + both UI tips fixed).
+- ✅ Camera vocabulary expanded to the Phase-0-validated set — and, beyond the plan, made emotion-aware in Story Studio.
+- ✅ No path regressed; 18 kit + 72 reel tests green, typecheck clean.
 
 ## Open questions
 
