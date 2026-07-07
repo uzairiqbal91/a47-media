@@ -2,7 +2,14 @@
 
 **Date:** 2026-07-08
 **Branch:** `feat/story-studio-camera-source-of-truth` (off the foundation `feat/seedance-prompt-kit`)
-**Status:** SCOPED — not started. Commit-only; no push/PR until Ken asks.
+**Status:** Phases 1–3 DONE + committed (33 tests, clean tsc). Phase 0 (DDL) PENDING Ken. Phase 4 DEFERRED. Commit-only; no push/PR until Ken asks.
+
+**Progress:**
+- ✅ Phase 1 (`adbc2216`) — vocab low-band moves + `decideCameraMove` + restraint lever + tests.
+- ✅ Phase 2 (`749b1aa6`) — storyboard tell-not-suggest, `cameraMove` in JSON schema, persist to `story_shots.camera_move`, migration `20260708` (unapplied).
+- ✅ Phase 3 (`e3da0ed9`) — motion board depicts the decided move.
+- ⏳ **Phase 0 (Ken):** run `20260708_add_story_shot_camera_move.sql` in Supabase SQL Editor BEFORE this code runs live — the storyboard insert writes `camera_move`, so generation 500s without the column.
+- ⏸️ Phase 4 (render-time consistency log) — deferred per recommendation.
 
 ## Problem (from the path audit)
 
