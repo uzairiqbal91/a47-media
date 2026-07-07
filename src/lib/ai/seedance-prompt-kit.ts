@@ -57,15 +57,23 @@ const OBJECT_PHYSICS_NEGATIVES = 'warping or melting objects, merging geometry, 
  * @param visualStyle  when set, prepends the style-aware negatives
  * @param subject      when set, pins count ("exactly one <subject>")
  */
-export function constraintTail(opts: { visualStyle?: VisualStyle | null; subject?: string | null } = {}): string {
-  const avoid = [
+/**
+ * The comma-joined negative fragments (style + motion + dedup + object-physics),
+ * WITHOUT the "Avoid:"/"Keep" wrapper. For callers that build their own Avoid line
+ * (e.g. Story Studio's storyboard instruction) but still want one source of truth.
+ */
+export function negativesList(opts: { visualStyle?: VisualStyle | null } = {}): string {
+  return [
     opts.visualStyle ? STYLE_NEGATIVES[opts.visualStyle] : '',
     MOTION_NEGATIVES,
     DEDUP_NEGATIVES,
     OBJECT_PHYSICS_NEGATIVES,
   ].filter(Boolean).join(', ')
+}
+
+export function constraintTail(opts: { visualStyle?: VisualStyle | null; subject?: string | null } = {}): string {
   const keepCount = opts.subject ? `exactly one ${opts.subject.trim()}` : 'exactly one of each subject'
-  return `Avoid: ${avoid}. Keep ${keepCount}, physically plausible motion, stable proportions, high quality, sharp realistic detail.`
+  return `Avoid: ${negativesList(opts)}. Keep ${keepCount}, physically plausible motion, stable proportions, high quality, sharp realistic detail.`
 }
 
 /**

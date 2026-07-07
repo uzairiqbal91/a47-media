@@ -1,6 +1,7 @@
 import type { Beat, Brief, DramaSubgenre, StoryGenre, StoryLanguage, VisualStyle } from '@/types/story-studio'
 import { LANGUAGE_LABELS, MAX_EPISODE_SECONDS, MAX_SHOTS_PER_SCENE, BRIEF_LENGTH_SPEC, BRIEF_TONE_LABELS, BRIEF_ENDING_LABELS, isBuiltInSubgenre } from '@/types/story-studio'
 import { emotionWordsPerSec, densityGuidance, shotTempoGuidance } from '@/lib/story-studio/emotion'
+import { negativesList } from '@/lib/ai/seedance-prompt-kit'
 
 // Visual art-direction lock. Injected into EVERY reference-image + keyframe
 // prompt so the whole episode shares one rendering style (the enforcement for
@@ -434,20 +435,10 @@ Propose the reference assets.`
   return { system, user }
 }
 
-// Negative prompt (a). STYLE-aware (a photoreal project negates "anime/plastic
-// skin"; an anime project negates "photoreal"), NOT model-aware — every shot gets it
-// regardless of which model renders it. Slow-motion is intentionally NOT here (it can
-// be a deliberate beat — handled by a real-time RULE instead).
-const STYLE_NEGATIVES: Record<VisualStyle, string> = {
-  cinematic: 'anime, illustration, cartoon, 3D render, CGI look, plastic or waxy skin, over-smoothed skin, doll face, beauty filter',
-  anime: 'photorealistic, live-action, 3D render, plastic CGI look',
-  cartoon_2d: 'photorealistic, live-action, 3D render',
-  cartoon_3d: 'flat 2D line art, photorealistic live-action',
-  watercolor: 'photorealistic, 3D render, hard digital edges',
-  comic: 'photorealistic, 3D render',
-}
-// Universal motion/quality negatives — apply to every style + every model.
-const MOTION_NEGATIVES = 'morphing or warping faces and hands, melting, extra limbs, deformed hands, jitter, flicker, floating or drifting camera, on-screen text, captions, subtitles, watermark, logo, gibberish text'
+// Negatives now come from the shared seedance-prompt-kit (single source of truth):
+// style-aware + universal motion + the dedup & object-physics categories added in
+// the 2026-07-07 audit. Was two local consts here (style + motion only) — the kit
+// keeps the same style/motion content and adds the two missing categories.
 
 export function buildStoryboardScenePrompts(
   genre: StoryGenre,
@@ -480,7 +471,7 @@ export function buildStoryboardScenePrompts(
     : ''
   // (a) style-aware + universal negatives, one list, appended as the videoPrompt's
   // trailing "Avoid:" line. Model-agnostic; the per-model optimizer preserves it.
-  const avoidList = [visualStyle ? STYLE_NEGATIVES[visualStyle] : '', MOTION_NEGATIVES].filter(Boolean).join(', ')
+  const avoidList = negativesList({ visualStyle })
   // Phase 4 — emotional intensity drives shot tempo (durations + cut rhythm).
   const tempo = shotTempoGuidance(beat.mood, beat.emotionalIntensity)
   // Low-arousal beats must BREATHE: the universal "put a timecoded cut-list inside a

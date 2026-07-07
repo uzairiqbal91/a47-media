@@ -3,6 +3,7 @@ import {
   refToken,
   constraintTail,
   withConstraintTail,
+  negativesList,
   CAMERA_VOCAB,
   cameraPhrase,
   STYLE_NEGATIVES,
@@ -40,6 +41,20 @@ describe('constraintTail', () => {
     expect(constraintTail({ visualStyle: 'cinematic' })).toContain(STYLE_NEGATIVES.cinematic)
     // anime style should NOT carry the cinematic negatives
     expect(constraintTail({ visualStyle: 'anime' })).not.toContain('doll face')
+  })
+})
+
+describe('negativesList', () => {
+  it('joins style + motion + the audit-added dedup & object-physics fragments (no Avoid/Keep wrapper)', () => {
+    const list = negativesList({ visualStyle: 'cinematic' })
+    expect(list).toContain(STYLE_NEGATIVES.cinematic)      // style
+    expect(list).toContain('deformed hands')                // motion
+    expect(list).toContain('duplicate or cloned subjects')  // dedup (new)
+    expect(list).toContain('warping or melting objects')    // object-physics (new)
+    expect(list).not.toMatch(/Avoid:|Keep /)               // fragments only
+  })
+  it('omits style negatives when no visual style is given', () => {
+    expect(negativesList()).not.toContain(STYLE_NEGATIVES.cinematic)
   })
 })
 
