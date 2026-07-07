@@ -12,9 +12,10 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { ElevenLabsProvider, wavDurationSeconds } from '@/lib/ai/elevenlabs-tts'
+import { ElevenLabsProvider, type CharAlignment } from '@/lib/ai/elevenlabs-tts'
 import { REEL_VO_BUCKET } from '@/lib/reel/submit-reel'
 import { estimateBeats } from '@/lib/ai/reel/estimate-beats'
+import { beatsFromTimestamps, stripAudioTags } from '@/lib/ai/reel/beats-from-timestamps'
 import { derivePaperCutSheet } from '@/lib/ai/reel/derive-paper-cutsheet'
 import { generatePaperStills } from '@/lib/ai/reel/generate-paper-stills'
 import { generatePaperClips } from '@/lib/ai/reel/generate-paper-clips'
@@ -68,35 +69,42 @@ export async function createPaperExplainerPending(input: StartPaperExplainerInpu
   return { id: data.id as string }
 }
 
-/** ElevenLabs VO (direct voice id) → measure duration → upload WAV. Returns path + real duration. */
+/**
+ * ElevenLabs v3 VO (direct voice id) with per-character timestamps → upload WAV.
+ * Returns the path, the TRUE fractional duration (last char end), the alignment, and the exact
+ * string sent to TTS (needed to map beats offset-accurately). The script may carry v3 audio tags.
+ */
 async function synthPaperVoiceover(input: {
   serviceClient: SupabaseClient
   userId: string
   reelId: string
   script: string
   elevenlabsVoiceId: string
-}): Promise<{ voiceAudioPath: string; durationS: number }> {
+}): Promise<{ voiceAudioPath: string; durationS: number; alignment: CharAlignment; preparedText: string }> {
   const tts = new ElevenLabsProvider()
-  const wav = await tts.synthesize(tts.prepareText(input.script), input.elevenlabsVoiceId)
-  const durationS = wavDurationSeconds(wav)
+  const preparedText = tts.prepareText(input.script) // keeps [audio tags]; strips (paren) cues
+  const { wav, alignment, durationS } = await tts.synthesizeWithTimestamps(preparedText, input.elevenlabsVoiceId)
 
   const voiceAudioPath = `${input.userId}/paper-vo/${input.reelId}.wav`
   const { error } = await input.serviceClient.storage
     .from(REEL_VO_BUCKET)
     .upload(voiceAudioPath, Buffer.from(wav), { contentType: 'audio/wav', upsert: true })
   if (error) throw new Error(`Voiceover upload failed: ${error.message}`)
-  return { voiceAudioPath, durationS }
+  return { voiceAudioPath, durationS, alignment, preparedText }
 }
 
 /** Phase A — runs in after(): VO → beats → cutsheet → stills → awaiting_review. Never rethrows. */
 export async function runPaperExplainerStills(reelId: string, input: StartPaperExplainerInput): Promise<void> {
   const { userId, script, elevenlabsVoiceId, title, serviceClient } = input
   try {
-    const { voiceAudioPath, durationS } = await synthPaperVoiceover({ serviceClient, userId, reelId, script, elevenlabsVoiceId })
+    const { voiceAudioPath, durationS, alignment, preparedText } = await synthPaperVoiceover({ serviceClient, userId, reelId, script, elevenlabsVoiceId })
     await serviceClient.from('ugc_reels').update({ voice_audio_path: voiceAudioPath, status: 'generating_assets' }).eq('id', reelId)
 
-    const beats = estimateBeats(script, durationS)
-    const cutSheet = await derivePaperCutSheet({ script, beats, totalDurationS: durationS, title, slug: kebab(title), voFile: voiceAudioPath })
+    // Real per-character timing → exact beats; estimate-beats is only the fallback if alignment is empty.
+    let beats = beatsFromTimestamps(preparedText, alignment, durationS)
+    if (beats.length === 0) beats = estimateBeats(stripAudioTags(script), durationS)
+    // The cutsheet plans visuals from the SPOKEN words — strip audio tags so they never leak into overlays.
+    const cutSheet = await derivePaperCutSheet({ script: stripAudioTags(script), beats, totalDurationS: durationS, title, slug: kebab(title), voFile: voiceAudioPath })
 
     const { stills, warnings } = await generatePaperStills({ cutSheet, publisherId: userId, serviceClient })
     const stillsByCutId: Record<string, string> = Object.fromEntries(stills.map((s) => [s.cutId, s.url]))

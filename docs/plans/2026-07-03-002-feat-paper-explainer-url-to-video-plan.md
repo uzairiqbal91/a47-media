@@ -266,3 +266,39 @@ All U1–U10 shipped; verification contract green; a fresh-account run from a re
 - ~~**H1:** seed the `fiona` voice row~~ **DROPPED (Ken 2026-07-06)** — fiona comes via the custom-ElevenLabs-ID path; no seeding.
 - **H2:** approve the contact sheet before any Seedance spend (also the product's built-in gate).
 - **H3:** run the `reel_format` CHECK migration (the one required change) before the first `paper_explainer` insert.
+
+---
+
+## Post-Ship Issues & Fixes (v1.1 — logged 2026-07-07)
+
+Live feedback after the first real runs. Two separate defects in the narration/timing path.
+
+### P1 — Narration is slow (voice delivery)
+**Symptom:** the ElevenLabs VO reads too slowly.
+**Cause:** `ElevenLabsProvider.synthesize()` sends **no `voice_settings`**, so it uses the voice's saved default speed (`src/lib/ai/elevenlabs-tts.ts:60`).
+**Fix:** pass `voice_settings: { speed: ~1.1, stability, similarity_boost }` in the request body. ElevenLabs `speed` range is 0.7–1.2 (default 1.0). One-line change; tune the exact value on a real run.
+
+### P2 — Timing drift: assumed timing doesn't line up (the real bug)
+**Symptom:** cut boundaries drift against the narration — visuals don't land on the words.
+**Cause (two compounding errors):**
+1. `estimateBeats()` slices the VO by **word-count proportion** (`src/lib/ai/reel/estimate-beats.ts`) — assumes every word takes equal time. Never true (pauses, emphasis, word length). The file's own comment admits it.
+2. `wavDurationSeconds()` **rounds up to whole seconds** (`src/lib/ai/elevenlabs-tts.ts:29`), so even the total is off by up to ~1s. Every EDL cut boundary inherits both errors.
+
+**Recommended fix — ElevenLabs `with-timestamps` (NOT Whisper):**
+Whisper means pulling the WAV back, running a transcription model (new server/API + dependency), then re-aligning — and it's a *re-transcription* that can itself drift. Instead, `POST /v1/text-to-speech/{voice_id}/with-timestamps` returns the audio **plus** per-character start/end times **in the same call** — these aren't an estimate, they *are* the synthesis alignment. We already call ElevenLabs for the VO, so it's an endpoint swap, no new infra.
+
+Implementation (isolated to the paper path + the TTS provider):
+1. Add a `synthesizeWithTimestamps()` to `ElevenLabsProvider` → returns `{ wav, charTimings }` (character + start/end seconds). Keep the plain `synthesize()` for other callers.
+2. Take the **last character's end time** as the true fractional VO duration → replaces the `Math.ceil` round-up for the paper path.
+3. Replace `estimateBeats(script, durationS)` with `beatsFromTimestamps(script, charTimings)` — snap each beat's text span to real character offsets for exact `startS/endS`.
+4. Fold P1's `voice_settings.speed` into the same request (same call).
+
+Scope: `src/lib/ai/elevenlabs-tts.ts` + `src/lib/reel/process-paper-explainer.ts` (swap `synthPaperVoiceover` + the `estimateBeats` call). `estimate-beats.ts` stays as a fallback if the timestamps response is ever missing. Downstream cutsheet/EDL/handover are unchanged — they just receive accurate beats. UGC path untouched.
+
+**Status:** logged, not built. Awaiting go-ahead. Do NOT edit while a reel is mid-generation (dev `after()` jobs die on recompile).
+
+### Reproduction evidence — run `eef11925` (ESPN Mexico–England, 2026-07-06)
+The concrete artifact for P1/P2. `ugc_reels.id = eef11925-9227-41fc-9cca-4f8f08ed5475`, 15 cuts, `status=ready`. Stored `reel_spec` cut boundaries are word-count-proportional fractions of a flat `90.0s` total — NOT speech-aligned:
+- Boundaries carry the proportional fingerprint (`endS = 6.594827586…`, `27.931034…`) = `Σwords/totalWords × 90` from `estimateBeats`. Visuals therefore drift against the VO.
+- `total = 90.0` is the `wavDurationSeconds` `Math.ceil` of the real (~89.x) VO; cut-15 is forced to `endS = 90` → `-shortest` mux trims the tail.
+- **cut-03 "NEVER." = 0.39s** — a proportional slice starved a 1-word beat to ~4 stepped frames = unreadable flash. cut-06 "BUT—" / cut-13 "3-2" at 1.94s are borderline. The timestamp fix must also enforce a readable text-card floor (~1.5–2.5s min).

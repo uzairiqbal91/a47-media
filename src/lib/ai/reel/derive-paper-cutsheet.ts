@@ -99,21 +99,72 @@ function capSeedanceCuts(cuts: PaperCut[]): PaperCut[] {
   })
 }
 
-/** Force a gap-free EDL: cut[0] starts at 0, each cut starts where the previous ends, last ends
- *  at totalDurationS. Uses the LLM's endS as interior boundaries. Throws on a non-positive span. */
-function buildEdl(cuts: PaperCut[], totalDurationS: number): PaperCut[] {
-  return cuts.map((cut, i) => {
-    const startS = i === 0 ? 0 : cuts[i - 1].endS
-    const endS = i === cuts.length - 1 ? totalDurationS : cut.endS
+/** A standalone type card below this many seconds is an unreadable flash → absorb into a neighbour. */
+const MIN_TEXT_CARD_S = 1.4
+
+/** Interior endS from the REAL end time of the cut's last referenced beat (else null → fall back). */
+function cutEndFromBeats(cut: PaperCut, beatEndByN: Map<number, number>): number | null {
+  let best: number | null = null
+  for (const ref of cut.beatRefs) {
+    const e = beatEndByN.get(ref)
+    if (e !== undefined) best = best === null ? e : Math.max(best, e)
+  }
+  return best
+}
+
+/** Force a gap-free EDL: cut[0] starts at 0, each cut starts where the previous ends, last ends at
+ *  totalDurationS. Interior boundaries come from MEASURED beat times (via beatRefs) so the visuals
+ *  track the narration — the LLM's own endS is only a fallback. Never throws on ordinary output. */
+function buildEdl(cuts: PaperCut[], beats: readonly MeasuredBeat[], totalDurationS: number): PaperCut[] {
+  const beatEndByN = new Map(beats.map((b) => [b.n, b.endS] as const))
+  const out: PaperCut[] = []
+  for (let i = 0; i < cuts.length; i++) {
+    const cut = cuts[i]
+    const startS = i === 0 ? 0 : out[i - 1].endS
+    let endS: number
+    if (i === cuts.length - 1) {
+      endS = totalDurationS
+    } else {
+      // Prefer the measured beat boundary, but only if it's sane (advances and stays within total);
+      // otherwise trust the LLM's endS; last resort, distribute the remaining time evenly. Never throw.
+      const fromBeats = cutEndFromBeats(cut, beatEndByN)
+      const sane = (v: number | null): v is number => v !== null && v > startS + EPSILON && v <= totalDurationS + EPSILON
+      endS = sane(fromBeats) ? fromBeats : sane(cut.endS) ? cut.endS
+        : Math.min(totalDurationS, startS + (totalDurationS - startS) / (cuts.length - i))
+    }
     if (endS <= startS + EPSILON) throw new Error(`cut ${cut.id} has non-positive duration in the EDL`)
-    return { ...cut, startS, endS }
-  })
+    out.push({ ...cut, startS, endS })
+  }
+  return out
+}
+
+/** Remove sub-MIN_TEXT_CARD_S standalone text cuts: extend the previous cut to cover the span and
+ *  carry the punch word onto it as an overlay (or push into the next cut if it's the first). */
+function absorbTinyTextCards(cuts: PaperCut[]): PaperCut[] {
+  const out: PaperCut[] = []
+  for (let i = 0; i < cuts.length; i++) {
+    const cut = cuts[i]
+    const isTinyText = cut.tier === 'text' && cut.endS - cut.startS < MIN_TEXT_CARD_S
+    if (isTinyText && out.length > 0) {
+      const prev = out[out.length - 1]
+      prev.endS = cut.endS
+      if (!prev.onScreenText && cut.onScreenText) prev.onScreenText = cut.onScreenText
+      continue
+    }
+    if (isTinyText && i + 1 < cuts.length) {
+      cuts[i + 1] = { ...cuts[i + 1], startS: cut.startS }
+      if (!cuts[i + 1].onScreenText && cut.onScreenText) cuts[i + 1].onScreenText = cut.onScreenText
+      continue
+    }
+    out.push({ ...cut })
+  }
+  return out
 }
 
 function buildCutSheet(rawCuts: unknown[], input: DerivePaperCutSheetInput): PaperCutSheet {
   if (rawCuts.length === 0) throw new Error('cutsheet has no cuts')
   const parsed = rawCuts.map(parseCut)
-  const cuts = buildEdl(capSeedanceCuts(parsed), input.totalDurationS)
+  const cuts = absorbTinyTextCards(buildEdl(capSeedanceCuts(parsed), input.beats, input.totalDurationS))
   return {
     video: {
       title: input.title,

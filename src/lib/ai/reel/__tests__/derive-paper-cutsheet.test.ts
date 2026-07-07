@@ -87,6 +87,30 @@ describe('derivePaperCutSheet', () => {
     expect(downgraded.every(c => c.motionPrompt === null)).toBe(true)
   })
 
+  it('absorbs a sub-1.4s standalone text card into its neighbour, carrying the punch word as an overlay', async () => {
+    const shortBeats: MeasuredBeat[] = [
+      { n: 1, startS: 0, endS: 6, voText: 'The world before.' },
+      { n: 2, startS: 6, endS: 6.3, voText: 'Never.' }, // 0.3s — too short to read
+      { n: 3, startS: 6.3, endS: 12, voText: 'And then everything changed.' },
+    ]
+    const cuts = {
+      cuts: [
+        { id: 'cut-01', beatRefs: [1], startS: 0, endS: 6, voText: 'The world before.', tier: 'static', style: 'A', onScreenText: null, imagePrompt: 'a calm ink scene', motionPrompt: null, kenburns: 'in', reuseStill: null, notes: null },
+        { id: 'cut-02', beatRefs: [2], startS: 6, endS: 6.3, voText: 'Never.', tier: 'text', style: 'text', onScreenText: 'NEVER.', imagePrompt: null, motionPrompt: null, kenburns: null, reuseStill: null, notes: null },
+        { id: 'cut-03', beatRefs: [3], startS: 6.3, endS: 12, voText: 'And then everything changed.', tier: 'static', style: 'B', onScreenText: null, imagePrompt: 'a collage of change', motionPrompt: null, kenburns: 'out', reuseStill: null, notes: null },
+      ],
+    }
+    mockCall.mockResolvedValueOnce(JSON.stringify(cuts))
+    const sheet = await derivePaperCutSheet({ ...INPUT, beats: shortBeats, totalDurationS: 12 })
+    // the tiny text card is gone; its span folds into the previous cut, which now shows the word
+    expect(sheet.cuts.map((c) => c.id)).toEqual(['cut-01', 'cut-03'])
+    expect(sheet.cuts[0].endS).toBeCloseTo(6.3, 5)
+    expect(sheet.cuts[0].onScreenText).toBe('NEVER.')
+    // still gap-free 0 → 12
+    expect(sheet.cuts[0].startS).toBe(0)
+    expect(sheet.cuts.at(-1)!.endS).toBe(12)
+  })
+
   it('retries once on a malformed response then succeeds', async () => {
     mockCall.mockResolvedValueOnce('not json').mockResolvedValueOnce(JSON.stringify(CANNED))
     const sheet = await derivePaperCutSheet(INPUT)
