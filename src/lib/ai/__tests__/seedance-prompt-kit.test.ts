@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   refToken,
   constraintTail,
+  withConstraintTail,
   CAMERA_VOCAB,
   cameraPhrase,
   STYLE_NEGATIVES,
@@ -39,6 +40,22 @@ describe('constraintTail', () => {
     expect(constraintTail({ visualStyle: 'cinematic' })).toContain(STYLE_NEGATIVES.cinematic)
     // anime style should NOT carry the cinematic negatives
     expect(constraintTail({ visualStyle: 'anime' })).not.toContain('doll face')
+  })
+})
+
+describe('withConstraintTail', () => {
+  it('appends the tail to a plain prompt', () => {
+    const out = withConstraintTail('a red car drives down a road')
+    expect(out).toContain('a red car drives down a road')
+    expect(out).toContain('Avoid:')
+    expect(out).toContain('duplicate or cloned subjects')
+  })
+  it('is idempotent — leaves a prompt that already has an Avoid line untouched (no double-negating)', () => {
+    const storyPrompt = 'a woman turns to camera. Sound: room tone. Avoid: morphing faces, flicker'
+    expect(withConstraintTail(storyPrompt)).toBe(storyPrompt)
+  })
+  it('passes subject through to pin count', () => {
+    expect(withConstraintTail('a car', { subject: 'car' })).toContain('exactly one car')
   })
 })
 

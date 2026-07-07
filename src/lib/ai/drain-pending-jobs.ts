@@ -12,6 +12,7 @@
 
 import { SupabaseClient } from '@supabase/supabase-js'
 import { submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-providers'
+import { withConstraintTail } from '@/lib/ai/seedance-prompt-kit'
 import type { SeedanceOptions, Seedance2Options } from '@/lib/ai/ai-video-providers'
 import { isSeedance2, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
@@ -126,7 +127,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           if (!modelConfig) {
             throw new Error(`Unknown Seedance 2.0 model slug: ${row.model}`)
           }
-          taskId = await submitSeedance2Job(modelConfig.modelId, row.prompt, opts as unknown as Seedance2Options, apiKey)
+          taskId = await submitSeedance2Job(modelConfig.modelId, withConstraintTail(row.prompt), opts as unknown as Seedance2Options, apiKey)
         } else {
           const seedanceOpts = { ratio: '16:9', duration: 5, resolution: '720p', generate_audio: true, watermark: false, ...opts } as SeedanceOptions
           taskId = await submitSeedanceJob(row.prompt, seedanceOpts, row.negative_prompt, apiKey)

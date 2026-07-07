@@ -68,6 +68,17 @@ export function constraintTail(opts: { visualStyle?: VisualStyle | null; subject
   return `Avoid: ${avoid}. Keep ${keepCount}, physically plausible motion, stable proportions, high quality, sharp realistic detail.`
 }
 
+/**
+ * Append constraintTail to a prompt, but ONLY if it doesn't already carry an
+ * "Avoid:" line. Idempotent + path-safe: prompts that already bring their own
+ * negatives (e.g. Story Studio's videoPrompt, or a re-submitted prompt) are left
+ * untouched, so a shared submit path can call this without double-negating.
+ */
+export function withConstraintTail(prompt: string, opts: { visualStyle?: VisualStyle | null; subject?: string | null } = {}): string {
+  if (/\bAvoid:/i.test(prompt)) return prompt
+  return `${prompt.trim()} ${constraintTail(opts)}`
+}
+
 // ── 3. Camera-movement vocabulary ──────────────────────────────────
 // The 10 terms probed live on Seedance 2.0 (2026-07-06/07), all confirmed by Ken
 // to render as intended — locked flat (no risk tiers). Sourced from the 46-move
