@@ -95,28 +95,39 @@ export function withConstraintTail(prompt: string, opts: { visualStyle?: VisualS
 // to render as intended — locked flat (no risk tiers). Sourced from the 46-move
 // library (aicameramovements.com); harvested as slot-in camera language, NOT the
 // site's standalone 5-field prompts. `intent` is the one-line narrative use.
+export type CameraIntensity = 'low' | 'med' | 'high'
+
 export interface CameraMove {
   key: string
   label: string
   /** appendable camera phrase for the "camera" element of a prompt */
   phrase: string
   intent: string
+  /** arousal band this move naturally sits at — speed can shift it (slow reads calmer). */
+  intensity: CameraIntensity
+  /** the emotion it AMPLIFIES (cinematography grammar — see docs/reference/camera-grammar.md). */
+  effect: string
 }
 
 export const CAMERA_VOCAB: CameraMove[] = [
-  { key: 'static', label: 'Static', phrase: 'static locked-off shot, no camera movement', intent: 'Dialogue / presenter / product-on-table; safest against motion artifacts.' },
-  { key: 'whip_pan', label: 'Whip pan', phrase: 'whip pan, a fast snap with brief motion blur landing on the subject', intent: 'High-energy transition or match-cut between two subjects/scenes.' },
-  { key: 'crash_zoom_in', label: 'Crash zoom in', phrase: 'crash zoom in on the subject, a sudden dramatic punch-in', intent: 'Dramatic/comedic emphasis; short-form energy.' },
-  { key: 'low_tracking', label: 'Low tracking', phrase: 'low tracking shot near the ground following the subject', intent: 'Speed and dynamism — vehicles, feet, motion made to feel faster.' },
-  { key: 'orbit_cw', label: 'Orbit clockwise', phrase: 'orbit clockwise around the subject', intent: '360° hero showcase — product/character centerpiece.' },
-  { key: 'arc_right', label: 'Arc right', phrase: 'arc right on a shallow curved path around the subject', intent: 'Adds dimensionality to a static subject; hero shots.' },
-  { key: 'drone_push_in', label: 'Drone push-in', phrase: 'drone push-in flying toward the subject from a high aerial start', intent: 'Epic establishing-then-approach; strong intro.' },
-  { key: 'crane_up', label: 'Crane up', phrase: 'crane up rising vertically to reveal the wider scene', intent: 'Scene endings / scale reveals — rise to show the environment.' },
-  { key: 'tilt_shift', label: 'Tilt-shift', phrase: 'tilt-shift miniature toy-world effect', intent: 'Playful "tiny model" look — city/crowd scenes, quirky brand moments.' },
-  { key: 'infinite_zoom', label: 'Infinite zoom', phrase: 'infinite continuous zoom pushing endlessly into the subject', intent: 'Hypnotic seamless transitions / loop content.' },
+  { key: 'static', label: 'Static', phrase: 'static locked-off shot, no camera movement', intent: 'Dialogue / presenter / product-on-table; safest against motion artifacts.', intensity: 'low', effect: 'stability & focus — lets the performance carry; stillness can hold tension' },
+  { key: 'whip_pan', label: 'Whip pan', phrase: 'whip pan, a fast snap with brief motion blur landing on the subject', intent: 'High-energy transition or match-cut between two subjects/scenes.', intensity: 'high', effect: 'kinetic energy — a velocity transition between subjects/moments' },
+  { key: 'crash_zoom_in', label: 'Crash zoom in', phrase: 'crash zoom in on the subject, a sudden dramatic punch-in', intent: 'Dramatic/comedic emphasis; short-form energy.', intensity: 'high', effect: 'jarring shock, comedy, or sudden realization — punctuation, use sparingly' },
+  { key: 'low_tracking', label: 'Low tracking', phrase: 'low tracking shot near the ground following the subject', intent: 'Speed and dynamism — vehicles, feet, motion made to feel faster.', intensity: 'med', effect: 'immersion & momentum — motion made to feel urgent' },
+  { key: 'orbit_cw', label: 'Orbit clockwise', phrase: 'orbit clockwise around the subject', intent: '360° hero showcase — product/character centerpiece.', intensity: 'med', effect: 'dynamism & building intensity — heroic when slow, menacing when fast' },
+  { key: 'arc_right', label: 'Arc right', phrase: 'arc right on a shallow curved path around the subject', intent: 'Adds dimensionality to a static subject; hero shots.', intensity: 'med', effect: 'a measured reveal that adds dimensionality to a subject' },
+  { key: 'drone_push_in', label: 'Drone push-in', phrase: 'drone push-in flying toward the subject from a high aerial start', intent: 'Epic establishing-then-approach; strong intro.', intensity: 'med', effect: 'scope + intimacy — an epic yet personal approach' },
+  { key: 'crane_up', label: 'Crane up', phrase: 'crane up rising vertically to reveal the wider scene', intent: 'Scene endings / scale reveals — rise to show the environment.', intensity: 'med', effect: 'grandeur, release, closure — the exhale / ending' },
+  { key: 'tilt_shift', label: 'Tilt-shift', phrase: 'tilt-shift miniature toy-world effect', intent: 'Playful "tiny model" look — city/crowd scenes, quirky brand moments.', intensity: 'med', effect: 'miniaturized, detached, playful/ironic — stylized' },
+  { key: 'infinite_zoom', label: 'Infinite zoom', phrase: 'infinite continuous zoom pushing endlessly into the subject', intent: 'Hypnotic seamless transitions / loop content.', intensity: 'high', effect: 'hypnotic, surreal continuous motion — stylized transition' },
 ]
 
 /** Look up a camera move's appendable phrase by key (undefined if unknown). */
 export function cameraPhrase(key: string): string | undefined {
   return CAMERA_VOCAB.find(m => m.key === key)?.phrase
+}
+
+/** Validated moves that sit at a given arousal band (speed can shift a move — see camera-grammar.md). */
+export function cameraMovesFor(band: CameraIntensity): CameraMove[] {
+  return CAMERA_VOCAB.filter(m => m.intensity === band)
 }

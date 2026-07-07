@@ -6,6 +6,7 @@ import {
   negativesList,
   CAMERA_VOCAB,
   cameraPhrase,
+  cameraMovesFor,
   STYLE_NEGATIVES,
 } from '../seedance-prompt-kit'
 
@@ -94,5 +95,16 @@ describe('CAMERA_VOCAB', () => {
   it('cameraPhrase resolves a known key and returns undefined otherwise', () => {
     expect(cameraPhrase('orbit_cw')).toContain('orbit clockwise')
     expect(cameraPhrase('does_not_exist')).toBeUndefined()
+  })
+  it('every move carries an intensity band + emotional effect', () => {
+    for (const m of CAMERA_VOCAB) {
+      expect(['low', 'med', 'high']).toContain(m.intensity)
+      expect(m.effect.length).toBeGreaterThan(0)
+    }
+  })
+  it('cameraMovesFor returns only moves in the requested band', () => {
+    expect(cameraMovesFor('low').every(m => m.intensity === 'low')).toBe(true)
+    expect(cameraMovesFor('high').length).toBeGreaterThan(0)
+    expect(cameraMovesFor('static' as never)).toEqual([])
   })
 })

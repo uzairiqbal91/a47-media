@@ -1,6 +1,6 @@
 import type { Beat, Brief, DramaSubgenre, StoryGenre, StoryLanguage, VisualStyle } from '@/types/story-studio'
 import { LANGUAGE_LABELS, MAX_EPISODE_SECONDS, MAX_SHOTS_PER_SCENE, BRIEF_LENGTH_SPEC, BRIEF_TONE_LABELS, BRIEF_ENDING_LABELS, isBuiltInSubgenre } from '@/types/story-studio'
-import { emotionWordsPerSec, densityGuidance, shotTempoGuidance } from '@/lib/story-studio/emotion'
+import { emotionWordsPerSec, densityGuidance, shotTempoGuidance, cameraGuidance } from '@/lib/story-studio/emotion'
 import { negativesList } from '@/lib/ai/seedance-prompt-kit'
 
 // Visual art-direction lock. Injected into EVERY reference-image + keyframe
@@ -474,6 +474,9 @@ export function buildStoryboardScenePrompts(
   const avoidList = negativesList({ visualStyle })
   // Phase 4 — emotional intensity drives shot tempo (durations + cut rhythm).
   const tempo = shotTempoGuidance(beat.mood, beat.emotionalIntensity)
+  // Which camera MOVE serves the beat's emotion (cinematography grammar) — pairs with
+  // tempo: tempo sets shot length/cuts, this steers the move by arousal.
+  const camera = cameraGuidance(beat.mood, beat.emotionalIntensity)
   // Low-arousal beats must BREATHE: the universal "put a timecoded cut-list inside a
   // shot" encouragement below otherwise leaks montage into quiet beats (verified —
   // intensity ≤3 still produced cut-lists and ~7.8s shots, never the intended 10-15s
@@ -493,7 +496,7 @@ CRITICAL — how a "shot" maps to generation:
 Each shot is ONE continuous AI-video generation of 4–15 seconds, rendered and shown in FULL (it is never trimmed). It must NOT be shorter than 4s.
 ONE KEYFRAME = ONE IMAGE: each shot is generated from a SINGLE opening keyframe, so it can only show ONE subject in ONE place/time. A cut to a DIFFERENT image — a memory/flashback, an insert, a new location, or intercutting two places — MUST be its OWN shot (≥4s) with its own keyframe and transition:"cut". NEVER write a text-only "FLASH CUT"/"INSERT"/"CUT TO [other image]" inside a videoPrompt: that other image has no keyframe and will NOT render — the model just distorts the current frame. Pick the single strongest image for a memory/flash and give it one shot; drop the rest if the budget can't fit them. (The ≤3-cut micro-list below is ONLY for micro-pacing the SAME subject in the SAME space — a camera move or one continuous action — never a cut to a different image.)
 ${cutRhythmRule}
-${tempo ? `\n${tempo}` : ''}
+${tempo ? `\n${tempo}` : ''}${camera ? `\n${camera}` : ''}
 
 Return JSON:
 {

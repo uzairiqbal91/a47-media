@@ -1,4 +1,5 @@
 import type { Beat, StoryValence, NarrationDensity } from '@/types/story-studio'
+import { cameraMovesFor, type CameraIntensity } from '@/lib/ai/seedance-prompt-kit'
 
 // Emotion-layer helpers. Phase 1: a SOFT validator of the emotional curve — the
 // research-backed contrast rules (see docs/plans/2026-06-25-feat-story-studio-
@@ -105,6 +106,23 @@ export function shotTempoGuidance(mood?: string | null, intensity?: number | nul
   if (level <= 6) return `EMOTIONAL TEMPO${moodNote}: moderate — shots ~5–8s, natural camera movement and cut rhythm.`
   if (level <= 9) return `EMOTIONAL TEMPO${moodNote}: high arousal — SHORT shots (4–5s) and a fast internal cut-rhythm (timecoded cut-lists inside videoPrompt); urgent, mobile camera, hard cuts.`
   return `EMOTIONAL TEMPO${moodNote}: peak — shortest shots (4s) with relentless rapid-montage cut-rhythm inside the videoPrompt; maximum urgency.`
+}
+
+/**
+ * Which camera MOVE serves a beat's emotion — grounded in cinematography grammar
+ * (docs/reference/camera-grammar.md). Camera AMPLIFIES the beat's mood, it does not
+ * create it; speed/instability scales intensity, so one move can ride the curve.
+ * Parallel to shotTempoGuidance (which sets shot LENGTH); this steers the MOVE.
+ */
+export function cameraGuidance(mood?: string | null, intensity?: number | null): string {
+  if (intensity == null && !mood) return ''
+  const level = intensity ?? 5
+  const moodNote = mood ? ` (mood: ${mood})` : ''
+  const list = (b: CameraIntensity) => cameraMovesFor(b).map(m => m.label.toLowerCase()).join(', ')
+  const principle = ' Pick ONE deliberate move per shot (or hold static); the move sets trajectory (toward / away / around / with the subject), any angle sets power (low = dominant, high = vulnerable). Camera must AMPLIFY the feeling, never fight it — no aimless floating or drifting.'
+  if (level <= 3) return `CAMERA${moodNote}: low arousal — keep the camera STILL or barely moving (static/locked-off, or one very slow, smooth drift or push). Never fast, shaky, or spinning.${principle}`
+  if (level <= 6) return `CAMERA${moodNote}: moderate — a measured, deliberate move. Suited: ${list('med')}.${principle}`
+  return `CAMERA${moodNote}: high arousal — the camera can be fast, unstable, or aggressive to match. Suited: ${list('high')}, or a FAST ${list('med')}. Reserve the biggest punctuation (crash zoom, whip pan, infinite zoom) for the single hottest moment.${principle}`
 }
 
 /**
