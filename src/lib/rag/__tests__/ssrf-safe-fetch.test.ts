@@ -1,0 +1,116 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+// Mock DNS so we control what each hostname resolves to (public vs private).
+// vi.hoisted defines lookupMock ABOVE the hoisted vi.mock factory so the factory can reference it.
+// extractors.ts imports `{ promises as dns } from 'node:dns'` — provide both the named `promises`
+// export and a `default` (vitest needs a default for the interop namespace).
+const { lookupMock } = vi.hoisted(() => ({ lookupMock: vi.fn() }))
+vi.mock('node:dns', () => {
+  const promises = { lookup: (host: string, opts?: unknown) => lookupMock(host, opts) }
+  return { promises, default: { promises } }
+})
+
+import { isPrivateIpAddress, safeFetch, assertUrlSafeToFetch } from '@/lib/rag/extractors'
+
+const PUBLIC_IP = '93.184.216.34' // example.com
+function resolvesTo(map: Record<string, string>) {
+  lookupMock.mockImplementation((host: string) => {
+    const ip = map[host]
+    if (!ip) return Promise.reject(new Error('ENOTFOUND'))
+    return Promise.resolve([{ address: ip, family: ip.includes(':') ? 6 : 4 }])
+  })
+}
+
+describe('isPrivateIpAddress', () => {
+  it('flags private / loopback / link-local / reserved IPv4', () => {
+    for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.1', '192.168.1.1',
+      '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255']) {
+      expect(isPrivateIpAddress(ip)).toBe(true)
+    }
+  })
+
+  it('allows public IPv4', () => {
+    for (const ip of ['93.184.216.34', '8.8.8.8', '1.1.1.1', '172.15.0.1', '172.32.0.1', '192.169.0.1']) {
+      expect(isPrivateIpAddress(ip)).toBe(false)
+    }
+  })
+
+  it('flags IPv6 loopback / ULA / link-local / IPv4-mapped', () => {
+    for (const ip of ['::1', '::', 'fe80::1', 'fc00::1', 'fd12::1', '::ffff:127.0.0.1', '::ffff:10.0.0.1']) {
+      expect(isPrivateIpAddress(ip)).toBe(true)
+    }
+  })
+
+  it('allows public IPv6 and fails closed on malformed input', () => {
+    expect(isPrivateIpAddress('2606:4700:4700::1111')).toBe(false)
+    expect(isPrivateIpAddress('not-an-ip')).toBe(true) // fail closed
+    expect(isPrivateIpAddress('999.1.1.1')).toBe(true) // malformed octet → block
+  })
+})
+
+describe('assertUrlSafeToFetch', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('rejects a public hostname that DNS-resolves to a private IP (DNS-based SSRF)', async () => {
+    resolvesTo({ 'evil.example': '127.0.0.1' })
+    await expect(assertUrlSafeToFetch('http://evil.example/')).rejects.toThrow(/private/i)
+  })
+
+  it('rejects a literal private host before DNS (sync guard)', async () => {
+    await expect(assertUrlSafeToFetch('http://169.254.169.254/latest/meta-data/')).rejects.toThrow(/private/i)
+  })
+
+  it('allows a host that resolves to a public IP', async () => {
+    resolvesTo({ 'good.example': PUBLIC_IP })
+    await expect(assertUrlSafeToFetch('https://good.example/article')).resolves.toBeUndefined()
+  })
+})
+
+describe('safeFetch (redirect re-validation)', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('blocks a public URL that 302-redirects to an internal IP (TOCTOU)', async () => {
+    resolvesTo({ 'good.example': PUBLIC_IP, 'evil.example': '169.254.169.254' })
+    const fetchMock = vi.fn(async (u: string, _init?: RequestInit) => {
+      if (u.startsWith('https://good.example')) {
+        return new Response(null, { status: 302, headers: { location: 'http://evil.example/steal' } })
+      }
+      // If safeFetch ever reached the internal host, this would 200 — the test asserts it never does.
+      return new Response('SECRET', { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(safeFetch('https://good.example/', {})).rejects.toThrow(/private/i)
+    // The internal hop was blocked BEFORE any fetch to it.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe('https://good.example/')
+    vi.unstubAllGlobals()
+  })
+
+  it('follows a redirect between two PUBLIC hosts and returns the final response', async () => {
+    resolvesTo({ 'a.example': PUBLIC_IP, 'b.example': PUBLIC_IP })
+    const fetchMock = vi.fn(async (u: string, _init?: RequestInit) => {
+      if (u.startsWith('https://a.example')) {
+        return new Response(null, { status: 301, headers: { location: 'https://b.example/final' } })
+      }
+      return new Response('<html>ok</html>', { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const res = await safeFetch('https://a.example/', {})
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('<html>ok</html>')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    vi.unstubAllGlobals()
+  })
+
+  it('uses manual redirect mode (never lets fetch auto-follow)', async () => {
+    resolvesTo({ 'good.example': PUBLIC_IP })
+    const fetchMock = vi.fn(async (_u: string, _init?: RequestInit) => new Response('ok', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await safeFetch('https://good.example/', { headers: { 'X-Test': '1' } })
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: 'manual', headers: { 'X-Test': '1' } })
+    vi.unstubAllGlobals()
+  })
+})

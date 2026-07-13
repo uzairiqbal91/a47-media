@@ -1,3 +1,4 @@
+import { promises as dns } from 'node:dns'
 import type { DocumentFileType } from '@/types/brand-rag'
 import { callOpenRouter, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
 import { ExtractionError } from './errors'
@@ -50,6 +51,91 @@ export function validateExternalURL(url: string): void {
   if (blockedPatterns.some(p => p.test(hostname))) {
     throw new Error('Internal or private URLs are not allowed')
   }
+}
+
+/**
+ * True if a resolved IP address (from DNS) is in a private/loopback/link-local/reserved range.
+ * `validateExternalURL` only pattern-matches the literal hostname string, so a public hostname
+ * that DNS-resolves to a private IP (e.g. `attacker.com` → 127.0.0.1) slips past it — this is the
+ * check applied to the ACTUAL resolved addresses (issue #296). Malformed input fails closed (block).
+ */
+export function isPrivateIpAddress(ip: string): boolean {
+  const addr = ip.toLowerCase().trim()
+  // IPv4, or an IPv4-mapped IPv6 address (::ffff:127.0.0.1) → check the embedded v4.
+  const mapped = addr.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/)
+  const v4 = mapped ? mapped[1] : (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(addr) ? addr : null)
+  if (v4) {
+    const p = v4.split('.').map(Number)
+    if (p.length !== 4 || p.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true
+    const [a, b] = p
+    if (a === 10 || a === 127 || a === 0) return true          // private-A / loopback / "this host"
+    if (a === 169 && b === 254) return true                     // link-local (incl. cloud metadata)
+    if (a === 172 && b >= 16 && b <= 31) return true            // private-B
+    if (a === 192 && b === 168) return true                     // private-C
+    if (a === 100 && b >= 64 && b <= 127) return true           // CGNAT (100.64.0.0/10)
+    if (a >= 224) return true                                   // multicast / reserved
+    return false
+  }
+  // IPv6 (contains a colon): block loopback / unspecified / IPv4-mapped / link-local / ULA
+  // (fc00::/7 = fc/fd prefixes); a well-formed public IPv6 is allowed.
+  if (addr.includes(':')) {
+    if (addr === '::1' || addr === '::' || addr.startsWith('::ffff:')) return true
+    if (addr.startsWith('fe80:') || addr.startsWith('fc') || addr.startsWith('fd')) return true
+    return false
+  }
+  // Anything that is neither a well-formed IPv4 nor an IPv6 literal is not a resolvable public
+  // address — fail closed (block). isPrivateIpAddress only ever receives DNS-resolved IPs, so this
+  // is defense in depth against a malformed/garbage value slipping through as "allowed".
+  return true
+}
+
+/**
+ * Validate a URL string AND its DNS resolution before a server-side fetch. Combines the sync
+ * hostname-pattern check with a DNS lookup that rejects if ANY resolved address is private —
+ * closing the `public-hostname → private-IP` bypass that `validateExternalURL` alone misses.
+ */
+export async function assertUrlSafeToFetch(url: string): Promise<void> {
+  validateExternalURL(url)
+  const hostname = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  let addresses: { address: string }[]
+  try {
+    addresses = await dns.lookup(hostname, { all: true })
+  } catch {
+    throw new Error('Internal or private URLs are not allowed')
+  }
+  if (addresses.length === 0 || addresses.some((a) => isPrivateIpAddress(a.address))) {
+    throw new Error('Internal or private URLs are not allowed')
+  }
+}
+
+/** Cap on redirect hops a safe fetch will follow (each re-validated). */
+const MAX_SAFE_REDIRECTS = 8
+
+/**
+ * SSRF-safe replacement for a redirect-following `fetch` of a user-supplied URL. The default
+ * `fetch` follows redirects transparently, so a public URL that 302s to `http://169.254.169.254/…`
+ * defeats a validate-then-fetch guard (TOCTOU). This follows redirects MANUALLY, re-running the
+ * full URL+DNS safety check on every hop (issue #296).
+ *
+ * Residual (documented): between the DNS check and the socket connect, `fetch` re-resolves the
+ * hostname, leaving a narrow DNS-rebinding window. Fully closing it needs IP-pinned connections
+ * (breaks TLS SNI with plain fetch) and is out of scope here — this closes the redirect + resolved-
+ * IP bypasses, which are the reachable ones.
+ */
+export async function safeFetch(url: string, init: RequestInit): Promise<Response> {
+  let current = url
+  for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop++) {
+    await assertUrlSafeToFetch(current)
+    const res = await fetch(current, { ...init, redirect: 'manual' })
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location')
+      if (!location) return res
+      current = new URL(location, current).toString() // resolve relative redirects against the current URL
+      continue
+    }
+    return res
+  }
+  throw new Error('Too many redirects')
 }
 
 /**
@@ -113,9 +199,9 @@ export function checkSocialMediaBlocklist(url: string): void {
  * Returns null on any failure (non-throwing for resilient extraction).
  */
 async function downloadImageAsBase64(imageUrl: string): Promise<{ base64: string; mime: string } | null> {
-  try { validateExternalURL(imageUrl) } catch { return null }
   try {
-    const imgRes = await fetch(imageUrl, { signal: AbortSignal.timeout(12000) })
+    // safeFetch re-validates the URL + DNS and re-checks every redirect hop (SSRF-safe).
+    const imgRes = await safeFetch(imageUrl, { signal: AbortSignal.timeout(12000) })
     if (!imgRes.ok) return null
     const reader = imgRes.body?.getReader()
     if (!reader) return null
@@ -200,7 +286,9 @@ async function extractURL(url: string): Promise<ExtractionResult> {
   }
 
   // --- Standard web page extraction ---
-  const response = await fetch(url, {
+  // safeFetch re-validates the URL + DNS and re-checks every redirect hop (SSRF-safe, issue #296)
+  // — the default fetch follows redirects, which would let a public URL 302 to an internal IP.
+  const response = await safeFetch(url, {
     headers: {
       'User-Agent': 'Mozilla/5.0 (compatible; BrandAnalysisBot/1.0)',
       'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8',
