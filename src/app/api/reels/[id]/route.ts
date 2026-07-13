@@ -46,13 +46,16 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     avatarRow = (data as AvatarStatusRow | null) ?? null
   }
 
-  const brollGenerationIds: string[] = Array.isArray(reel.broll_generation_ids) ? reel.broll_generation_ids : []
+  const brollGenerationIds: (string | null)[] = Array.isArray(reel.broll_generation_ids) ? reel.broll_generation_ids : []
+  // Null slots (submit-failed clips) have no gen row — filter them before the .in() lookup, but
+  // keep them in brollGenerationIds so resolveReelStatus preserves index↔segment alignment.
+  const brollLookupIds = brollGenerationIds.filter((x): x is string => !!x)
   let brollRows: BrollStatusRow[] = []
-  if (brollGenerationIds.length) {
+  if (brollLookupIds.length) {
     const { data } = await serviceClient
       .from('ai_video_generations')
       .select('id, status, reupload_status, video_url')
-      .in('id', brollGenerationIds)
+      .in('id', brollLookupIds)
     brollRows = (data as BrollStatusRow[] | null) ?? []
   }
 
@@ -123,16 +126,27 @@ async function paperStatusResponse(
   }
   const rowById = new Map(clipRows.map((r) => [r.id, r]))
 
+  // Post-approve (generating_assets) means generatePaperClips has already run, so every seedance
+  // cut that was going to get a clip has a clipGenerationId. A cut still lacking one here never
+  // submitted a clip (its still failed, or the clip submit failed) — that is TERMINAL, not
+  // pending. Treating it as 'pending' would keep `anyPending` true forever and the reel could
+  // never resolve `ready` (the handover falls back to the still for such a cut). Pre-approve, a
+  // clip-less seedance cut simply hasn't started yet → 'pending' (the ready CAS is gated off
+  // anyway), so only the post-approve phase collapses a missing clip to terminal.
+  const isPostApprovePhase = reel.status === 'generating_assets'
+
   const clips = cuts.filter((c) => c.tier === 'seedance').map((c) => {
     const row = c.clipGenerationId ? rowById.get(c.clipGenerationId) : undefined
-    const state: 'ready' | 'pending' | 'failed' = !row ? 'pending'
+    const state: 'ready' | 'pending' | 'failed' = !c.clipGenerationId
+      ? (isPostApprovePhase ? 'failed' : 'pending')
+      : !row ? 'pending'
       : (row.status === 'failed' || row.status === 'cancelled') ? 'failed'
       : (row.status === 'completed' && row.reupload_status === 'completed') ? 'ready'
       : 'pending'
     return { cutId: c.id, state, url: state === 'ready' ? (row?.video_url ?? null) : null }
   })
 
-  const postApprove = reel.status === 'generating_assets' && cuts.some((c) => !!c.stillUrl)
+  const postApprove = isPostApprovePhase && cuts.some((c) => !!c.stillUrl)
   const anyPending = clips.some((c) => c.state === 'pending')
   let out = reel
   if (postApprove && !anyPending) {

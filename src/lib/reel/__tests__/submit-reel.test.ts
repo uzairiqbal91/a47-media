@@ -348,6 +348,39 @@ describe('resolveReelStatus', () => {
     expect(resolved.brollUrls).toEqual(['https://cdn/clip-1.mp4'])
   })
 
+  it('treats a null slot (submit-failed clip) as terminal-failed at the RIGHT segment, not pending', async () => {
+    // The 2nd b-roll segment failed to SUBMIT → its slot is null (no gen row). It must not block
+    // ready, and applyBrollFallback must drop THIS segment (index 1), not shift onto another span.
+    const resolved = resolveReelStatus({
+      reel: reelRow(),
+      avatarRow: READY_AVATAR,
+      brollRows: [broll('clip-1')], // only the 1st segment ever produced a clip row
+      brollGenerationIds: ['clip-1', null],
+    })
+    expect(resolved.status).toBe('ready') // null slot is terminal, never 'pending'
+    expect(resolved.brollClips.map((c) => c.state)).toEqual(['ready', 'failed'])
+    expect(resolved.warnings.some((w) => /A-roll/i.test(w))).toBe(true)
+    // The failed (2nd) span is the one dropped — alignment held.
+    expect(resolved.adjustedSpec?.segments.filter((s) => s.kind === 'broll')).toHaveLength(1)
+    expect(resolved.brollUrls).toEqual(['https://cdn/clip-1.mp4'])
+  })
+
+  it('does NOT block ready on a leading null slot — the failed span drops, later clip survives (faceless holds)', async () => {
+    // A submit failure at the FIRST b-roll segment (index 0) must not shift the surviving clip
+    // onto the wrong span. faceless KEEPS the segment (hold-frame) rather than dropping it.
+    const resolved = resolveReelStatus({
+      reel: reelRow({ reel_format: 'faceless', voice_audio_path: 'u/vo.wav' }),
+      avatarRow: null,
+      brollRows: [broll('clip-2')],
+      brollGenerationIds: [null, 'clip-2'],
+    })
+    expect(resolved.status).toBe('ready')
+    expect(resolved.brollClips.map((c) => c.state)).toEqual(['failed', 'ready'])
+    // faceless keeps both segments; the surviving clip stays aligned to the 2nd segment.
+    expect(resolved.adjustedSpec?.segments.filter((s) => s.kind === 'broll')).toHaveLength(2)
+    expect(resolved.warnings.some((w) => /previous frame/i.test(w))).toBe(true)
+  })
+
   it('is failed when the presenter render failed', async () => {
     const resolved = resolveReelStatus({
       reel: reelRow(),

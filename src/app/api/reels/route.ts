@@ -3,6 +3,7 @@ import { after } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getTrackById, REEL_FORMATS, maxScriptChars, type ReelSpec } from '@/lib/ai/reel/reel-models'
+import { isAllowedImageHost } from '@/lib/ai/ai-image-models'
 import { assertValidReelSpec } from '@/lib/ai/reel/reel-spec-core'
 import {
   createReelPending,
@@ -22,8 +23,14 @@ export const maxDuration = 300
 const HARD_MAX_SCRIPT_CHARS = 3000
 const PAGE_SIZE = 50
 
+// This endpoint only handles the shared UGC submit path (ugc_ad + faceless). The
+// paper_explainer format has its own front door (POST /api/reels/paper-explainer) and a
+// different reel_spec shape (PaperCutSheet, not ReelSpec) — accepting it here would create a
+// format/spec-mismatched row that spends b-roll credits yet can never resolve `ready`.
+const UGC_SUBMIT_FORMATS = REEL_FORMATS.filter((f) => f !== 'paper_explainer')
+
 const bodySchema = z.object({
-  reelFormat: z.enum(REEL_FORMATS as unknown as [string, ...string[]]),
+  reelFormat: z.enum(UGC_SUBMIT_FORMATS as unknown as [string, ...string[]]),
   script: z.string().trim().min(1, 'A script is required').max(HARD_MAX_SCRIPT_CHARS),
   voiceSlug: z.string().trim().min(1, 'A voice is required'),
   musicTrackId: z.string().trim().optional(),
@@ -96,6 +103,13 @@ export async function POST(req: NextRequest) {
   // Validate the music track (closed catalog) when supplied.
   if (body.musicTrackId && !getTrackById(body.musicTrackId)) {
     return NextResponse.json({ error: 'Unknown music track' }, { status: 400 })
+  }
+
+  // A supplied product image must be an owned upload (Supabase storage host) — it is handed to
+  // the video provider as the b-roll keyframe, so an arbitrary client URL would let a caller
+  // point the provider's fetcher anywhere. Mirrors isValidFrameUrl in the AI-video routes.
+  if (body.productImageUrl && !isAllowedImageHost(body.productImageUrl)) {
+    return NextResponse.json({ error: 'Product image must be uploaded via the reel uploader' }, { status: 400 })
   }
 
   // Validate a supplied brief plan server-side BEFORE spending anything (never trust the

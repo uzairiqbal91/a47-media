@@ -107,8 +107,17 @@ export interface GenerateReelBrollInput {
 }
 
 export interface GenerateReelBrollResult {
-  /** `ai_video_generations` ids for every clip that submitted successfully, in order. */
-  brollGenerationIds: string[]
+  /**
+   * One slot per b-roll SEGMENT, in segment order — the `ai_video_generations` id, or `null` for
+   * a segment whose clip failed to SUBMIT (moderation/copyright/keyframe error). Position is a
+   * load-bearing invariant: `resolveReelStatus`, `applyBrollFallback`, the handover builder, and
+   * `rerender-broll` all address the i-th b-roll segment by array index. A submit failure MUST
+   * occupy its slot with `null` rather than being compacted out — compacting shifts every later
+   * clip onto the wrong segment (b-roll under the wrong VO) and makes the fallback drop the wrong
+   * span. Null elements are valid in the `UUID[] NOT NULL` column (NOT NULL binds the array, not
+   * its elements); readers filter nulls before `.in('id', …)`.
+   */
+  brollGenerationIds: (string | null)[]
   /** One human-readable line per b-roll segment that failed and fell back. */
   warnings: string[]
 }
@@ -148,11 +157,18 @@ export async function generateReelBroll(input: GenerateReelBrollInput): Promise<
   }
   await Promise.all(Array.from({ length: Math.min(BROLL_CONCURRENCY, brollSegments.length) }, worker))
 
-  const brollGenerationIds: string[] = []
+  // Keep ONE slot per b-roll segment, in order: a submit failure records `null` (not a compacted
+  // drop) so downstream index↔segment mapping stays exact. `results[i]` is always set (every
+  // index is assigned in the worker), but guard defensively.
+  const brollGenerationIds: (string | null)[] = []
   const warnings: string[] = []
   for (const r of results) {
-    if (r.ok) brollGenerationIds.push(r.id)
-    else warnings.push(r.warning)
+    if (r?.ok) {
+      brollGenerationIds.push(r.id)
+    } else {
+      brollGenerationIds.push(null)
+      if (r) warnings.push(r.warning)
+    }
   }
 
   return { brollGenerationIds, warnings }

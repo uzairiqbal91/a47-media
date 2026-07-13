@@ -6,6 +6,8 @@ import { REEL_VO_BUCKET } from '@/lib/reel/submit-reel'
 import { getTrackById, REEL_MUSIC_BUCKET, type ReelSpec } from '@/lib/ai/reel/reel-models'
 import type { PaperCutSheet } from '@/lib/ai/reel/paper-cutsheet'
 
+// Light work (a few Supabase selects + getPublicUrl, no provider calls) — 30s matches the sibling
+// status route and makes the intended budget explicit rather than a platform default.
 export const maxDuration = 30
 
 // GET /api/reels/[id]/handover — owner-scoped. Emits the markdown assembly prompt the
@@ -50,17 +52,29 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   // --- b-roll clip urls, in broll_generation_ids order (permanent urls off the gen rows) ---
-  const brollIds: string[] = reel.broll_generation_ids ?? []
-  const brollClipUrls: string[] = []
-  if (brollIds.length > 0) {
+  const brollIds: (string | null)[] = reel.broll_generation_ids ?? []
+  const brollLookupIds = brollIds.filter((x): x is string => !!x)
+  let brollClipUrls: (string | null)[] = []
+  if (brollLookupIds.length > 0) {
     const { data: clips } = await serviceClient
       .from('ai_video_generations')
       .select('id, video_url')
-      .in('id', brollIds)
+      .in('id', brollLookupIds)
     const urlById = new Map((clips ?? []).map(c => [c.id as string, c.video_url as string | null]))
-    for (const clipId of brollIds) {
-      const url = urlById.get(clipId)
-      if (url) brollClipUrls.push(url) // drop clips that failed / have no permanent url
+    if (reel.reel_format === 'faceless') {
+      // Faceless KEEPS a failed b-roll segment (hold-frame), so reel_spec still has all N segments —
+      // keep brollClipUrls 1:1 with them (null where the clip failed to submit/render) so the
+      // builder's hold-frame fallback lands on the RIGHT segment. Compacting would shift every
+      // later clip onto the wrong VO span.
+      brollClipUrls = brollIds.map(id => (id ? (urlById.get(id) ?? null) : null))
+    } else {
+      // ugc_ad DROPS a failed span (the persisted adjustedSpec removed it), so the surviving ready
+      // urls already align 1:1 with the adjusted spec's remaining b-roll segments — compact.
+      for (const id of brollIds) {
+        if (!id) continue
+        const url = urlById.get(id)
+        if (url) brollClipUrls.push(url)
+      }
     }
   }
 

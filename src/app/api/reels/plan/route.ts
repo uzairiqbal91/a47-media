@@ -5,17 +5,22 @@ import { REEL_FORMATS, type ReelFormat } from '@/lib/ai/reel/reel-models'
 import { planReelScript } from '@/lib/ai/reel/plan-reel'
 import { isStructuredBrief, parseBriefToSpec } from '@/lib/ai/reel/parse-brief'
 
-// Idea expansion / brief parse runs one Claude call (+ an optional page fetch) — give it room.
-export const maxDuration = 120
+// Idea expansion / brief parse can run two Claude calls (coherence + authoring), each with the
+// default 180s timeout + retry budget — 120s risked a platform 504 over the crafted error path.
+export const maxDuration = 180
 
 // Raised from 5000 to fit a pasted production brief (VO + timecodes + on-screen text
 // + direction). Only the FINAL script is bound by the 900-char avatar limit, not this input.
 const MAX_INPUT_CHARS = 12000
 
+// Only the UGC formats are planned here; paper_explainer uses POST /api/reels/from-url and would
+// otherwise fall through to a UGC-style ad-script prompt (semantically wrong for that format).
+const PLAN_FORMATS = REEL_FORMATS.filter((f) => f !== 'paper_explainer')
+
 const bodySchema = z.object({
   ideaOrScript: z.string().trim().min(1, 'Describe your ad or paste a script').max(MAX_INPUT_CHARS),
   productLink: z.string().trim().url('Enter a valid product URL').optional(),
-  reelFormat: z.enum(REEL_FORMATS as unknown as [string, ...string[]]),
+  reelFormat: z.enum(PLAN_FORMATS as unknown as [string, ...string[]]),
 })
 
 // POST /api/reels/plan — expand an idea into a reviewable ad script (no credits spent).

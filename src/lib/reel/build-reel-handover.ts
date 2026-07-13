@@ -23,8 +23,10 @@ export interface ReelHandoverInput {
   presenterVideoUrl?: string
   /** faceless: the permanent standalone VO WAV — the master track (no presenter video). */
   voiceAudioUrl?: string
-  /** ordered permanent Supabase URLs, one per b-roll segment (in segment order). */
-  brollClipUrls: string[]
+  /** ordered permanent Supabase URLs, one per b-roll segment (in segment order); `null` for a
+   *  segment whose clip failed (faceless holds the previous frame there — kept as a slot so the
+   *  remaining clips stay aligned to their own segments). */
+  brollClipUrls: (string | null)[]
   /** permanent Supabase URL of the chosen music track (optional). */
   musicUrl?: string
   aspectRatio: string
@@ -100,7 +102,9 @@ export function buildReelHandover(input: ReelHandoverInput): string {
     const dur = +(seg.endSec - seg.startSec).toFixed(3)
     let source: string
     if (seg.kind === 'broll') {
-      const url = brollClipUrls[brollIdx] ?? '(MISSING b-roll clip — check broll_generation_ids order)'
+      // A null slot = this segment's clip failed; faceless holds the previous frame here. The slot
+      // is kept so later clips stay aligned to their own segments (never compact this away).
+      const url = brollClipUrls[brollIdx] ?? '(clip unavailable — hold the previous frame for this window)'
       source = `b-roll #${brollIdx + 1} → ${url}`
       brollIdx += 1
     } else {
@@ -110,7 +114,9 @@ export function buildReelHandover(input: ReelHandoverInput): string {
     return `| ${i + 1} | ${seg.kind} | ${seg.vinRole} | ${win} | ${dur}s | ${source} | ${overlay} |`
   })
 
-  const brollList = brollClipUrls.map((u, i) => `${i + 1}. ${u}`).join('\n')
+  // Downloadable clips only (skip null slots — a failed clip has no file to fetch).
+  const downloadableBrollUrls = brollClipUrls.filter((u): u is string => !!u)
+  const brollList = downloadableBrollUrls.map((u, i) => `${i + 1}. ${u}`).join('\n')
 
   const lastSeg = segments[segments.length - 1]
   const trailingBroll = lastSeg?.kind === 'broll'
@@ -132,7 +138,7 @@ export function buildReelHandover(input: ReelHandoverInput): string {
 
   return `# UGC Reel — Final Assembly Handover (${reelFormat})
 
-You are a coding agent running on the user's own computer. Assemble the presenter/voiceover + ${brollClipUrls.length} b-roll clip(s) below into ONE branded 9:16 reel — interleaved A-roll/B-roll, burned-in brand overlays + word-level captions, and ducked background music — entirely **locally** (no cloud render). Work in a fresh folder. Produce \`reel_final.mp4\`.
+You are a coding agent running on the user's own computer. Assemble the presenter/voiceover + ${downloadableBrollUrls.length} b-roll clip(s) below into ONE branded 9:16 reel — interleaved A-roll/B-roll, burned-in brand overlays + word-level captions, and ducked background music — entirely **locally** (no cloud render). Work in a fresh folder. Produce \`reel_final.mp4\`.
 
 ---
 
@@ -197,7 +203,7 @@ ${timelineRows.join('\n')}
 
 ## STEPS
 
-1. **Download** the master audio${isFaceless ? '' : ' + presenter MP4'} and all ${brollClipUrls.length} b-roll clip(s) above. Verify each file is non-empty (\`ffprobe\`).
+1. **Download** the master audio${isFaceless ? '' : ' + presenter MP4'} and all ${downloadableBrollUrls.length} b-roll clip(s) above. Verify each file is non-empty (\`ffprobe\`).
 2. **Build the video timeline.** ${videoTimelineStep} Then **audio:** ${audioMuxStep}
    - **Trimming = RE-ENCODE.** When cutting a clip to a window, re-encode (\`-c:v libx264\`) — NEVER \`-c:v copy\` + \`-shortest\` (that silently fails to trim, e.g. 30s → 47.7s with A/V desync).
 3. **Captions (local).** Run whisper on the master VO (${masterAudioLabel}) → word/phrase timings → ASS caption events in a \`Caption\` style (${BRAND_FONTS.body}${isFaceless ? ', LARGER for faceless — captions carry the message with no presenter' : ''}). If whisper is missing, evenly space each segment's \`captionText\` across its window.

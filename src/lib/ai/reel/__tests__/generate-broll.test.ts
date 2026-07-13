@@ -165,7 +165,11 @@ describe('generateReelBroll', () => {
 
     // 2 clips, 2 submit calls total → the failing clip was NOT retried (retry would be 4).
     expect(mockSubmitSeedance2).toHaveBeenCalledTimes(2)
-    expect(result.brollGenerationIds).toHaveLength(1) // only the first survived
+    // Positional invariant: ONE slot per b-roll segment, in order — the failed submit records
+    // `null` in its slot (NOT compacted out), so downstream index↔segment mapping stays exact.
+    expect(result.brollGenerationIds).toHaveLength(2)
+    expect(result.brollGenerationIds[0]).toEqual(expect.any(String))
+    expect(result.brollGenerationIds[1]).toBeNull() // 2nd clip failed submit → null slot, not dropped
     expect(result.warnings).toHaveLength(1)
     expect(result.warnings[0]).toMatch(/moderation/i)
     expect(mockRefund).toHaveBeenCalledTimes(1) // failed clip refunded

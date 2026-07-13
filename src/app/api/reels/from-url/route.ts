@@ -8,7 +8,10 @@ import { writeExplainerScript } from '@/lib/ai/reel/write-explainer-script'
 // Paper-Explainer URL front door (U2): paste a news URL → clean article text. SSRF-guarded fetch
 // + HTML→text extraction (reuses the RAG extractor). No spend, no row — this only reads the page.
 // Later units chain a suitability gate (U3) and the 7-beat script (U4) on top of this text.
-export const maxDuration = 60
+// 180s (not 60): a slow article fetch + scoreSuitability + writeExplainerScript (a Sonnet call
+// that can run 10–30s under the default retry budget) run sequentially, so 60s risked a raw
+// platform 504 instead of the crafted 422/502 JSON error paths below.
+export const maxDuration = 180
 
 // Below this the extraction is effectively empty (anti-bot 403 pages return a few bytes) — not
 // enough to build an explainer from.

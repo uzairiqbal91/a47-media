@@ -44,7 +44,8 @@ export interface ReelRow {
   music_track_id: string | null
   error_message: string | null
   created_at: string
-  broll_generation_ids: string[] | null
+  // May contain null slots (a b-roll clip that failed to submit) — kept aligned to segments.
+  broll_generation_ids: (string | null)[] | null
   warnings: unknown
 }
 

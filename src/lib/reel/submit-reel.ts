@@ -179,12 +179,19 @@ export async function processReelGeneration(reelId: string, input: SubmitReelInp
       })
       .eq('id', reelId)
   } catch (err) {
-    // Nothing awaits this job — mark the row failed and swallow (do NOT rethrow).
+    // Nothing awaits this job — mark the row failed and swallow (do NOT rethrow). Guard the
+    // status-write itself: if it throws (transient Supabase/network blip), the rejection would
+    // escape the unawaited after() as an unhandled rejection and strand the row non-terminal
+    // (a permanent spinner). Swallow + log so the last line of defense can't itself strand.
     const message = err instanceof Error ? err.message : 'Reel generation failed'
-    await serviceClient
-      .from('ugc_reels')
-      .update({ status: 'failed', error_message: message.slice(0, 300) })
-      .eq('id', reelId)
+    try {
+      await serviceClient
+        .from('ugc_reels')
+        .update({ status: 'failed', error_message: message.slice(0, 300) })
+        .eq('id', reelId)
+    } catch (writeErr) {
+      console.error('[reels] FAILED to mark reel failed:', reelId, writeErr instanceof Error ? writeErr.message : writeErr)
+    }
   } finally {
     inFlight.delete(userId)
   }
@@ -280,8 +287,8 @@ export interface ResolveReelStatusInput {
   avatarRow: AvatarStatusRow | null
   /** the b-roll rows fetched for `brollGenerationIds` (any order) */
   brollRows: BrollStatusRow[]
-  /** the ordered ids stored on the reel (index ↔ i-th b-roll segment) */
-  brollGenerationIds: string[]
+  /** the ordered ids stored on the reel (index ↔ i-th b-roll segment); `null` = submit-failed slot */
+  brollGenerationIds: (string | null)[]
 }
 
 /** Per-clip state for the progressive preview (index ↔ i-th recorded b-roll clip). */
@@ -349,9 +356,12 @@ export function resolveReelStatus(input: ResolveReelStatusInput): ResolvedReelSt
   const failedBrollIndexes: number[] = []
   let anyBrollPending = false
   brollGenerationIds.forEach((id, index) => {
-    const row = rowById.get(id)
-    const state = row ? clipState(row) : 'pending'
-    brollClips.push({ id, state, url: state === 'ready' ? (row?.video_url ?? null) : null })
+    // A null slot = a clip that failed to SUBMIT → terminal 'failed'. It still occupies its
+    // segment slot so `failedBrollIndexes` (and thus applyBrollFallback) tags the RIGHT span and
+    // never blocks `ready`. A non-null id with no row yet is genuinely still 'pending'.
+    const row = id ? rowById.get(id) : undefined
+    const state: ReelClipState = !id ? 'failed' : row ? clipState(row) : 'pending'
+    brollClips.push({ id: id ?? '', state, url: state === 'ready' ? (row?.video_url ?? null) : null })
     if (state === 'pending') anyBrollPending = true
     else if (state === 'failed') failedBrollIndexes.push(index)
     else if (row?.video_url) brollUrls.push(row.video_url)
