@@ -7,6 +7,7 @@ import {
   type BrollStatusRow,
 } from '@/lib/reel/submit-reel'
 import type { PaperCutSheet } from '@/lib/ai/reel/paper-cutsheet'
+import { resolvePaperStatus } from '@/lib/reel/paper-status'
 
 export const maxDuration = 30
 
@@ -124,32 +125,16 @@ async function paperStatusResponse(
       .in('id', clipIds)
     clipRows = (data as BrollStatusRow[] | null) ?? []
   }
-  const rowById = new Map(clipRows.map((r) => [r.id, r]))
 
-  // Post-approve (generating_assets) means generatePaperClips has already run, so every seedance
-  // cut that was going to get a clip has a clipGenerationId. A cut still lacking one here never
-  // submitted a clip (its still failed, or the clip submit failed) — that is TERMINAL, not
-  // pending. Treating it as 'pending' would keep `anyPending` true forever and the reel could
-  // never resolve `ready` (the handover falls back to the still for such a cut). Pre-approve, a
-  // clip-less seedance cut simply hasn't started yet → 'pending' (the ready CAS is gated off
-  // anyway), so only the post-approve phase collapses a missing clip to terminal.
-  const isPostApprovePhase = reel.status === 'generating_assets'
-
-  const clips = cuts.filter((c) => c.tier === 'seedance').map((c) => {
-    const row = c.clipGenerationId ? rowById.get(c.clipGenerationId) : undefined
-    const state: 'ready' | 'pending' | 'failed' = !c.clipGenerationId
-      ? (isPostApprovePhase ? 'failed' : 'pending')
-      : !row ? 'pending'
-      : (row.status === 'failed' || row.status === 'cancelled') ? 'failed'
-      : (row.status === 'completed' && row.reupload_status === 'completed') ? 'ready'
-      : 'pending'
-    return { cutId: c.id, state, url: state === 'ready' ? (row?.video_url ?? null) : null }
+  // Shared pure resolver (also used by the reels-drain cron so a closed tab still resolves).
+  const { clips, readyToResolve } = resolvePaperStatus({
+    cutSheet: spec,
+    clipRows,
+    reelStatus: reel.status as string,
   })
 
-  const postApprove = isPostApprovePhase && cuts.some((c) => !!c.stillUrl)
-  const anyPending = clips.some((c) => c.state === 'pending')
   let out = reel
-  if (postApprove && !anyPending) {
+  if (readyToResolve) {
     const { data: claimed } = await serviceClient
       .from('ugc_reels')
       .update({ status: 'ready', completed_at: new Date().toISOString() })
