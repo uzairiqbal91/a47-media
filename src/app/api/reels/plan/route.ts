@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { REEL_FORMATS, type ReelFormat } from '@/lib/ai/reel/reel-models'
 import { planReelScript } from '@/lib/ai/reel/plan-reel'
 import { isStructuredBrief, parseBriefToSpec } from '@/lib/ai/reel/parse-brief'
+import { checkRateLimit } from '@/lib/api/rate-limit'
 
 // Idea expansion / brief parse can run two Claude calls (coherence + authoring), each with the
 // default 180s timeout + retry budget — 120s risked a platform 504 over the crafted error path.
@@ -28,6 +29,16 @@ export async function POST(req: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  // Up to two uncharged Claude calls per request (issue #295) — cap per-user burst so the
+  // planner can't be looped to burn provider budget. 8/min is generous for the idea→script flow.
+  const rl = checkRateLimit(`reels:plan:${user.id}`, 8, 60_000)
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: 'Too many requests — please wait a moment and try again.' },
+      { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } },
+    )
+  }
 
   let raw: unknown
   try {

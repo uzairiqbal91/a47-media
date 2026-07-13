@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { validateExternalURL, extractText } from '@/lib/rag/extractors'
 import { scoreSuitability } from '@/lib/ai/reel/score-suitability'
 import { writeExplainerScript } from '@/lib/ai/reel/write-explainer-script'
+import { checkRateLimit } from '@/lib/api/rate-limit'
 
 // Paper-Explainer URL front door (U2): paste a news URL → clean article text. SSRF-guarded fetch
 // + HTML→text extraction (reuses the RAG extractor). No spend, no row — this only reads the page.
@@ -25,6 +26,16 @@ export async function POST(req: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  // This route runs a page fetch + 2 LLM calls with NO credit charge (issue #295) — cap per-user
+  // burst so it can't be looped to burn provider budget. 8/min is generous for the review flow.
+  const rl = checkRateLimit(`reels:from-url:${user.id}`, 8, 60_000)
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: 'Too many requests — please wait a moment and try again.' },
+      { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } },
+    )
+  }
 
   const parsed = bodySchema.safeParse(await req.json().catch(() => null))
   if (!parsed.success) {
