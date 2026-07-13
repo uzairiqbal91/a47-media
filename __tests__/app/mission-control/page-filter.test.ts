@@ -53,6 +53,11 @@ const workspacesChain = {
   order: vi.fn().mockImplementation(() => workspacesTerminal()),
 }
 
+// The lens_versions gate (getDefinitiveLensIds) is `.select().in().eq().eq().eq()` then AWAIT —
+// there is deliberately NO `.is('archived_at', null)` (lens_versions has no archived_at column;
+// filtering it 400s the query — see the note in staff-client-list.ts, fixed in db8a22bf). A
+// PostgREST builder is thenable, so the chain object itself is awaited: `then` resolves it to
+// lensVersionsTerminal() after the .eq discriminators.
 const lensVersionsChain = {
   select: vi.fn().mockReturnThis(),
   in: vi.fn().mockReturnThis(),
@@ -60,9 +65,11 @@ const lensVersionsChain = {
     eqCallCount += 1
     return this
   }),
-  // C-006: page now appends a defensive `.is('archived_at', null)` after the
-  // three `.eq(...)` discriminators. That call is the chain terminal.
-  is: vi.fn().mockImplementation(() => lensVersionsTerminal()),
+  // Present (chainable) ONLY so a regression that re-adds `.is('archived_at', null)` here is
+  // caught by the `.not.toHaveBeenCalled()` guard below rather than throwing an opaque error.
+  is: vi.fn().mockReturnThis(),
+  then: (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
+    Promise.resolve(lensVersionsTerminal()).then(resolve, reject),
 }
 
 let eqCallCount = 0
@@ -133,12 +140,11 @@ describe('/mission-control page filter (U2)', () => {
     expect(eqArgs).toContainEqual(['lens_type', 'master'])
     expect(eqArgs).toContainEqual(['is_definitive', true])
     expect(eqArgs).toContainEqual(['is_current', true])
-    // C-006: defensive `archived_at IS NULL` predicate on the lens_versions
-    // subquery — keeps the EXISTS gate from matching archived rows even if
-    // a future code path manages to flip is_definitive=true on an archived
-    // version (which the soft-delete migration ought to prevent, but
-    // defense in depth).
-    expect(lensVersionsChain.is).toHaveBeenCalledWith('archived_at', null)
+    // The lens_versions gate has EXACTLY these three discriminators — no
+    // `.is('archived_at', null)`. lens_versions is not soft-deleted (no such
+    // column); the earlier "defensive" archived_at filter 400'd the query and
+    // silently passed nobody, and was dropped in db8a22bf. Guard the regression:
+    expect(lensVersionsChain.is).not.toHaveBeenCalled()
 
     const passed = workspacesFromElement(result as ReactElement)
     expect(passed).toHaveLength(1)
