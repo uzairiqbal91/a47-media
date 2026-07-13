@@ -235,6 +235,7 @@ async function extractURL(url: string): Promise<ExtractionResult> {
 
   const title = $('meta[property="og:title"]').attr('content') || $('title').text().trim() || ''
   const description = $('meta[property="og:description"]').attr('content') || $('meta[name="description"]').attr('content') || ''
+  const ogImage = $('meta[property="og:image"]').attr('content') || $('meta[name="twitter:image"]').attr('content') || ''
   const siteName = $('meta[property="og:site_name"]').attr('content') || new URL(url).hostname.replace(/^www\./, '')
   const ogType = $('meta[property="og:type"]').attr('content') || ''
   const keywords = $('meta[name="keywords"]').attr('content') || ''
@@ -303,6 +304,7 @@ async function extractURL(url: string): Promise<ExtractionResult> {
       site_name: siteName,
       title,
       description,
+      image: ogImage,
       site_type: siteType,
       h1s,
       h2s,

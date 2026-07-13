@@ -114,6 +114,26 @@ A scene whose number no longer maps to any beat after a re-shape shortened or re
 ### Archive (on delete)
 Story Studio's recoverable soft-delete for media: deleting a project or shot removes the database rows but moves the associated images, clips, and narration audio under an archive prefix instead of erasing them. It is best-effort — a storage failure never blocks the row delete.
 
+## Reels
+
+### Reel
+A short vertical (9:16) video the Reel generator produces from a script, brief, or URL and finishes through a local Handover rather than a server render. A reel is produced in one of a few formats — a presenter-led ad, a faceless voiceover-and-cutaway cut, or a Paper-explainer — that share one generation pipeline.
+
+### Paper-explainer
+A Reel format that turns a news-article URL into a vertical explainer: a suitability-screened script, a voiceover, and a Cut sheet of ink-engraving and torn-paper-collage visuals timed to that voiceover. It is the one format built from an external news source rather than the user's own script, and it gates on a human still-approval before any animated clips are spent.
+
+### Cut sheet
+The ordered, gap-free timeline a Paper-explainer is assembled from — every moment of the voiceover is covered by exactly one Cut, with no gaps or overlaps. Cut boundaries are set from the measured spoken time of the voiceover, not estimated, so the visuals stay locked to the narration.
+
+### Cut
+One timed segment of a Cut sheet, carrying a production Tier, its spoken line, and any on-screen text overlaid in post. A cut too brief to read on its own is absorbed into its neighbour rather than flashed on screen.
+
+### Tier
+The cheapest-sufficient production class of a Cut: a plain typographic card, a static still with a slow camera move, or a fully animated clip reserved for the few biggest story turns. The tier decides how much generation spend a cut is worth.
+
+### Handover
+The final assembly step shared by every Reel format: rather than rendering on a server, the generator emits a local recipe the user runs to stitch the clips, stills, cards, and voiceover into the finished video.
+
 ## Relationships
 
 - A **Client workspace** is single-owner for writes but visible to and openable by all staff through **Cross-staff visibility**; a **Regulated workspace** is a **Client workspace** with a compliance jurisdiction configured.
@@ -125,3 +145,5 @@ Story Studio's recoverable soft-delete for media: deleting a project or shot rem
 - The **Checkpoint** is the per-workspace trusted resume point into that workspace's **Audit chain**; the **Publish chokepoint** verifies only the chain past it, and a detected break revokes it.
 - A **Story project** owns its **Episodes** and **Reference assets**; an **Episode** owns its **Scenes**; a **Scene** owns its **Shots**.
 - A **Shot** draws on the project's **Reference assets** and **Visual style**, and its approved **Keyframe** drives its video render; because reference assets and visual style are project-scoped, they span every **Episode** of a series.
+- A **Reel** is produced in one format — a presenter ad, a faceless cut, or a **Paper-explainer** — and every format is finished through a **Handover**.
+- A **Paper-explainer** owns one **Cut sheet**; a **Cut sheet** is an ordered, gap-free set of **Cuts**, each carrying exactly one **Tier**.

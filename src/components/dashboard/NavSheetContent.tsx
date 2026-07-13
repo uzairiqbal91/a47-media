@@ -17,6 +17,7 @@ import {
   Sparkles,
   ImageIcon,
   Clapperboard,
+  Film,
   Settings,
   UsersRound,
   UserSquare,
@@ -35,6 +36,7 @@ export const navItems = [
   { label: 'AI Avatars', href: '/dashboard/ai-avatars', icon: UserSquare },
   { label: 'AI Images', href: '/dashboard/ai-images', icon: ImageIcon },
   { label: 'Story Studio', href: '/dashboard/story-studio', icon: Clapperboard },
+  { label: 'Reels', href: '/dashboard/reels', icon: Film },
   { label: 'Settings', href: '/dashboard/settings', icon: Settings },
 ]
 
