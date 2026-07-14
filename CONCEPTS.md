@@ -137,8 +137,21 @@ The cheapest-sufficient production class of a Cut: a plain typographic card, a s
 ### Handover
 The final assembly step shared by every Reel format: rather than rendering on a server, the generator emits a local recipe the user runs to stitch the clips, stills, cards, and voiceover into the finished video.
 
+## Database
+
+### Schema baseline
+A verified snapshot of the production database's schema, restored to stand up a real Postgres for testing. It is deliberately **not** a migration: it already contains everything the historical migration deltas did, so replaying those deltas on top of it fails. New migrations stack on top of it by date; the historical ones become archival.
+
+The baseline is only trustworthy if it reproduces production's *insecure* defaults as faithfully as its tables. This database automatically grants execute permission on every newly created function to the anonymous and signed-in roles, which is why revoking from the public pseudo-role alone never locks a **SECURITY DEFINER function** down. A baseline that quietly omits that behaviour would let a test certify a permission is revoked when in production it is not — a harness that certifies safety it does not have is worse than none.
+
+### SECURITY DEFINER function
+A database function that runs with its owner's authority rather than the caller's. Because that owner also owns the tables, row-level security does not constrain it — so a SECURITY DEFINER function is the standard way to perform a privileged action, and the standard way to leak one.
+
+Locking one down here takes more than the obvious revoke. This project auto-grants execute to the anonymous and signed-in roles whenever a function is created, so those grants are attached *directly* rather than inherited from the public pseudo-role — revoking the public role therefore changes nothing. The function is only closed by revoking from the anonymous and signed-in roles **by name** and granting solely to the service role, and **re-creating the function silently re-opens it**.
+
 ## Relationships
 
+- A **Schema baseline** must reproduce the auto-grant behaviour that governs every **SECURITY DEFINER function**, or tests written against it are theatre.
 - A **Client workspace** is single-owner for writes but visible to and openable by all staff through **Cross-staff visibility**; a **Regulated workspace** is a **Client workspace** with a compliance jurisdiction configured.
 - A **Client workspace** surfaces in **Mission Control** only when its **Master Lens** is **Definitive**; otherwise it appears only in the broader Clients CRM.
 - A **Compliance piece** belongs to one **Regulated workspace** and has at most one live **Approved artifact**.

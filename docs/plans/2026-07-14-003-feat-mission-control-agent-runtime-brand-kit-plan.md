@@ -597,13 +597,24 @@ One shared predicate, used by both surfaces. The repo has shipped a list-vs-deta
 
 **Dependencies.** None. **Build it before anything depends on it.**
 
-**Files.** `supabase/migrations/0000_baseline.sql` *(new — a schema dump)*, `vitest.integration.config.ts` *(new)*, `__tests__/integration/setup.ts` *(new)*, `package.json` (`test:integration`), `__tests__/integration/rls-smoke.test.ts` *(new)*.
+**Files.**
+- ~~`supabase/migrations/0000_baseline.sql`~~ — **DONE, 2026-07-14. And it is NOT a migration.** Generated and **verified against a clean Postgres 17**: `supabase/baseline/0000_supabase_prelude.sql` + `supabase/baseline/0001_public_schema.sql` + `README.md`. Restores with **zero errors** and reproduces prod exactly — 83 tables, 83 with RLS, 184 policies, 158 functions, **19 SECURITY DEFINER**, 251 indexes, 37 triggers, every number matched against prod. It lives in `supabase/baseline/`, not `migrations/`, because it already *contains* what the ~130 historical deltas did — replaying them on top would fail.
+- `vitest.integration.config.ts` *(new)*, `__tests__/integration/setup.ts` *(new — applies the two baseline files)*, `package.json` (`test:integration`), `__tests__/integration/rls-smoke.test.ts` *(new)*
 
 **Approach.** Gap `test-009`: zero real-Postgres tests; every Supabase test is a hand-rolled `vi.fn()` chain. A mock will prove a broken CAS correct — and this repo has shipped a CAS that was a no-op (`SET status='processing' WHERE status='processing'`; both racers matched).
 
-**You cannot just point a container at `supabase/migrations/`.** ~130 incremental deltas, **no baseline** — no `CREATE TABLE` for `content_outputs`, `runs` or `publishers`. A fresh container fails on `ALTER TABLE … does not exist`. So: commit `supabase db dump --schema public` as `0000_baseline.sql`, then apply the deltas in order. One hermetic, parallel-safe path — **drop the "or a Supabase branch" alternative**, which cannot be serialized across concurrent PRs.
+**You cannot just point a container at `supabase/migrations/`.** ~130 deltas, **no baseline** — no `CREATE TABLE` for `content_outputs`, `runs` or `publishers`. A fresh container fails on `ALTER TABLE … does not exist`. **Baseline built and verified 2026-07-14** — see `supabase/baseline/README.md`. What it cost, so nobody rediscovers it:
 
-**Execution note.** Prove the harness by making it **fail** against a deliberately-broken policy before trusting it. A harness that passes everything is worse than none.
+- **`supabase db dump` shells out to Docker.** If Docker isn't running it fails. `brew install libpq` + native `pg_dump` sidesteps it entirely.
+- **`pg_dump` omits extensions when you filter by `--schema`**, so they are *invisible* in the dump and absent on restore. **pgvector is required** (3 `vector(...)` columns) and is a **separate install** — it is not in Homebrew's Postgres build.
+- **`public` is not standalone**: 32 FKs point at `auth.users` and 200 RLS policies call `auth.uid()`. A prelude must stub `auth`, `storage`, and the four roles the 335 grants target.
+- **The direct DB host is IPv6-only** — `dig` returns an AAAA record and **no A record**. This is R2, confirmed by measurement rather than assumed. The session-mode pooler on **`aws-1-…`** (not the legacy `aws-0-`) is the only IPv4 route, which is why Trigger.dev must use it.
+
+**And the harness must reproduce the footgun, or it is worse than nothing.** The dump carries **24 `ALTER DEFAULT PRIVILEGES`** lines; twelve are `FOR ROLE postgres`, and migrations run *as* `postgres` — so **every function a migration creates is explicitly granted `EXECUTE` to `anon` and `authenticated` at creation.** Demonstrated live in the harness: after `REVOKE … FROM PUBLIC` (the fix most engineers write), `anon` and `authenticated` **can still execute**. Only the full footer locks it. **Strip those lines to avoid creating the `supabase_admin` role and every security test in this plan passes locally and fails in prod.**
+
+**Free audit result:** all **19** production `SECURITY DEFINER` functions are currently clean — granted to `service_role`, **zero** executable by `anon`/`authenticated`. The previously-flagged offenders (`deduct_credit`, `refund_credit`, `promote_master_to_definitive`, …) have been fixed. The harness exists to keep it that way.
+
+**Execution note.** Prove the harness by making it **fail** against a deliberately-broken policy before trusting it. A harness that passes everything is worse than none. *(Done — the `REVOKE FROM PUBLIC` probe above is exactly that test.)*
 
 **Test scenarios.**
 - An RLS policy denying a cross-tenant read denies it against a real connection.
