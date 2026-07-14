@@ -70,7 +70,7 @@ Everything else the reviewers checked — `prepareRun` accepts `clientWorkspaceI
 | 7 | ~~Agent produces everything.~~ | **NARROWED. Text + graphics only** (AI images + Figma carousel). Video / Reels / avatars / audio / Story Studio deferred. **Revisit against client #1's actual format mix** (U12). |
 | 8 | ~~The 6-step Create wizard is retired.~~ | Stays reversed. Still the only topic→artifact path and the only carousel trigger. |
 | 9 | Deprecate Legacy Lens, Brand RAG, Templates, Brand Kit. | **Amended — Brand RAG teardown is surgical, not a directory delete.** *KTD12*. |
-| 10 | **Self-serve = the Studio.** Credit-metered, real revenue. Untouched. | Stands — and U0 makes its revenue stall someone's problem. |
+| 10 | ~~**Self-serve = the Studio.** Credit-metered, **real revenue**.~~ | **CORRECTED, 2026-07-14 — the premise was false.** U0 ran against prod: the Studio has taken money on **15 days ever**, all three clusters tied to events A47 ran; **4 of 295 buyers have ever repeat-purchased after a week**; and 523 users are holding **280,677 unspent credits** — **46.7 months of runway** at the current burn. `Basic` ($60/300 credits) is 381 of 571 purchases, and the May promo was **$60 off any plan**, expiring 25 May. The last purchase in this product's history was made **the day before that promo expired.** → **The Studio stays** (523 happy users, cheap, it is the shop window) **but it is not a revenue line, and this plan stops treating it as one.** See [`docs/analysis/credit-purchase-stall.md`](../analysis/credit-purchase-stall.md). |
 | 11 | **Done = one real client, end-to-end.** | Stands. Phase 0 milestone. |
 | 12 | **Staff-only auth**, designed so a client-reviewer tier drops in without a rewrite. | New. |
 | 13 | **Cost ledger, no credit balance for client work.** Brakes = a mandatory publish interrupt, a per-task spend ceiling **that counts Trigger compute as well as provider spend**, and a `recursionLimit`. | New. *KTD7*. |
@@ -408,21 +408,19 @@ U-IDs are stable. **A unit's `Dependencies` line is the ordering contract — no
 
 **Not every unit here blocks client #1.** U1–U5, U9, U11, U12 do. **U6 and U10 are opportunistic** — cheap now, painful to retrofit, but cuttable under time pressure (U6's consumers are all in Phase 2; U10's form serves client #2, while a SQL snippet serves client #1). U0, U28 and U29 are about *evidence*, not shipping. Say which is which out loud so a time-crunch has a cut-list.
 
-### U0. Own the Studio revenue stall
+### U0. ~~Own the Studio revenue stall~~ — **DONE, 2026-07-14**
 
-**Goal.** The plan's own "possibly the most commercially important question on this page" gets an owner and a day, instead of a bullet.
+**Answer: purchases didn't stop. They never started.** → [`docs/analysis/credit-purchase-stall.md`](../analysis/credit-purchase-stall.md)
 
-**Requirements.** Protects Decision #10.
+15 purchase days ever, all three clusters tied to events A47 ran. **4 of 295 buyers have ever repeat-purchased after a week.** 523 users hold **280,677 unspent credits** — **46.7 months** at the current burn — so nobody is forced to buy again until roughly 2030. `Basic` ($60/300 credits) is 381 of 571 purchases; the May promo was **$60 off any plan**, expiring 25 May; **the last purchase in this product's history was the day before it expired.**
 
-**Dependencies.** None. **Day one.**
+**This kills the plan's own biggest objection.** The review's sharpest challenge was *"the Studio is the only thing making money, and this plan spends a quarter elsewhere."* **There is nothing to spend away from.** Self-serve has run five months, has 523 users, and converts four repeat buyers. **The retainer-client business this plan builds is the only plausible revenue line, not a distraction from one.**
 
-**Files.** `docs/analysis/credit-purchase-stall.md` *(new)*.
+**CONFIRMED against Stripe** (Andre, 2026-07-14): *"There has been no revenue collected since March. Users are not buying any credits as they utilised the promo codes."* The 571 `credit_transactions` "purchases" are **code redemptions landing, not money arriving.**
 
-**Approach.** The Studio is the only line that has ever taken money (313 + 220 users, 1,063 credit deductions / 30d) and **credit purchases stopped on 24 May**. This plan commits a quarter and a new recurring platform cost elsewhere. A cohort query on `credit_transactions` plus outreach to the buyers who lapsed is **one day**, and it is the difference between an informed bet and an uninformed one.
+Andre's read — **"more of a business marketing issue than the codebase"** — is right, and worth stating precisely: **no engineering change, on this plan or any other, moves this number.** The Studio is not broken. It works, 523 people use it, and they pay nothing because they hold four years of free credits and have no reason to. That is distribution and pricing. **Out of scope by nature, not by choice.**
 
-**Test expectation: none** — this is an analysis timebox, not code.
-
-**Verification.** A one-page answer exists, and the runtime commitment is made against both revenue lines rather than one.
+**Do not run another discount promo.** It cannot raise revenue; it can only extend the 46-month float and push the first real purchase further out.
 
 ### U1. Write the FK — the whole unlock
 
@@ -487,7 +485,7 @@ U-IDs are stable. **A unit's `Dependencies` line is the ordering contract — no
 
 **Files.**
 - `src/lib/workspace/resolve-workspace-actor.ts` *(new)*
-- `supabase/migrations/20260714_agent_tasks_actor.sql` *(new — hand-run: `agent_tasks.actor_user_id NOT NULL`)*
+- ~~`supabase/migrations/20260714_agent_tasks_actor.sql`~~ — **NO MIGRATION NEEDED. Verified against prod 2026-07-14: the actor column already exists as `agent_tasks.triggered_by` (`uuid NOT NULL`, FK → `auth.users(id)`), and `chat/route.ts:128` already populates it with the authenticated user. All 8 rows carry it.** The origin plan's Decision B demanded a new `actor_user_id` because *Agency OS's* worker was actor-blind. **This repo's is not.** Use `triggered_by`; do not add a duplicate column.
 - `src/app/api/agent/[workspaceId]/chat/route.ts` (:58), `src/lib/agent/workspace-context.ts` (:40), `src/lib/agent/agent-tools.ts` (`executeAgentTool`)
 - `CLAUDE.md` (rewrite the Security-Sentinel rule)
 - `__tests__/lib/workspace/resolve-workspace-actor.test.ts` *(new)*
@@ -552,7 +550,11 @@ One shared predicate, used by both surfaces. The repo has shipped a list-vs-deta
 
 **Approach.** `UNIQUE(publisher_id, platform)` — one LinkedIn per operator, forever. Publishing for a client is not "unproven"; it is **unrepresentable**. A retest on your own LinkedIn *passes* and fails on client #2.
 
-Add `client_workspace_id` (nullable); change the unique key to `(publisher_id, client_workspace_id, platform)`. **The workspace must round-trip through the OAuth `state` parameter** — the callback is where the row is written, and it is the file the first draft omitted.
+**The column already exists** (verified against prod 2026-07-14): `social_connections.client_workspace_id uuid`, nullable, FK → `client_workspaces(id)`. **But the constraint was never changed, and nothing writes the column — 0 of 20 rows carry a workspace.** *Someone laid this pipe and never connected it. That is the second time in this codebase, and it is the same bug as `content_outputs.client_workspace_id`.* So the migration is a **constraint swap only**, not a column add.
+
+**`NULLS NOT DISTINCT` is load-bearing** (PG15+; prod is 17.6). Postgres treats NULLs as distinct in a plain `UNIQUE`, so `(publisher, NULL, 'linkedin')` could be inserted **twice** — silently destroying the uniqueness guarantee for every *existing* self-serve connection, which is exactly the population this must not break. The migration is written; see `supabase/migrations/20260714_social_connections_client_dimension.sql`.
+
+**The workspace must round-trip through the OAuth `state` parameter** — `src/app/api/social/callback/route.ts:56` is the sole writer, and it is the file the first draft omitted.
 
 **Test scenarios.**
 - Two client workspaces each hold a distinct LinkedIn for the same operator. **Impossible today.** *(Covers R15.)*
@@ -1256,7 +1258,7 @@ Any data migration from Agency OS · self-hosting Trigger.dev (checkpoint suppor
 | **R-C1** | **Neither image path passes a stable `p_dedupe_id` across a retry**, and `/api/ai-images` refunds in a single aggregate post-batch call. | KTD2's `toolCallId` claim. *(The first draft also claimed `.rpc()` doesn't check `{ error }`. **That claim was false** — `ai-images/route.ts:151` checks it. Corrected.)* |
 | **R-B1** | **Checkpoint growth**, into the Postgres that serves the paid Studio. | Image *references*, never bytes. TTL/prune job **with files** in U31. |
 | **R-E1** | **~30 env vars, two Vercel-only.** `VERCEL_URL` builds provider **callback URLs** — empty off-Vercel, silently breaking every async media callback. The compliance HMAC key's own comment forbids co-locating it with the service-role key. | Inventory in U19. Explicit `PUBLIC_BASE_URL`. **Add the new least-privilege Postgres DSN under the same co-location rule.** |
-| **R-P1** | **Nobody may want this — ACCEPTED, EYES OPEN.** Seven user messages to the agent, lifetime. Zero of seven `agent_tasks` ever completed. Zero `content_outputs` ever reviewed. The plan commits a quarter and a new recurring platform cost to a surface with no demonstrated demand. | **Andre reviewed this and elected to build anyway (2026-07-14).** The reasoning is his to hold, not the plan's: the clients bought content, not chat, so the runtime is an *efficiency* bet on the operator, and the demand signal from a chat that eight of ten staff could not open and that lied about finishing is worth close to nothing either way. **A gate was drafted (U29) and deliberately removed** rather than left in as theatre. U29 survives as measurement only. **This is a considered bet, not an oversight — and it is the single largest assumption in this document.** If it is wrong, Phases 2–4 are the loss. |
+| **R-P1** | **Nobody may want this — ACCEPTED, EYES OPEN.** Seven user messages to the agent, lifetime. Zero of seven `agent_tasks` ever completed. Zero `content_outputs` ever reviewed. The plan commits a quarter and a new recurring platform cost to a surface with no demonstrated demand. | **Andre reviewed this and elected to build anyway (2026-07-14).** A gate was drafted (U29) and **deliberately removed** rather than left in as theatre; U29 survives as measurement only. Two things make the bet better than it looks. **(1) The demand signal is worthless either way** — eight of ten staff got a 404, and `agent-loop.ts:305` marks an iteration-exhausted run `completed`, so the chat *lied about finishing*. U3 and U4 remove that confound. **(2) U0 removed the opportunity cost.** The objection was "this spends a quarter away from the only revenue line." **There is no revenue line** — self-serve has run five months, has 523 users, and converts **four** repeat buyers, who are sitting on 46 months of unspent promo credits. **The alternative bet has already been run, and it failed.** This remains the single largest assumption in the document, and if it is wrong Phases 2–4 are the loss — but it is now the *only* bet on the table, not one of two. |
 
 ---
 
