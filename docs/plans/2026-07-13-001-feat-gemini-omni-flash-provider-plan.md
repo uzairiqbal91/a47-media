@@ -165,6 +165,14 @@ Both via `DROP CONSTRAINT IF EXISTS` + `ADD CONSTRAINT ... CHECK (... IN (...))`
 - Multi-account key rotation / global concurrency queueing for Google (only relevant once volume justifies it, same reasoning DashScope already uses).
 - Un-hiding the model in the UI — ships `hidden: true`, flipped after a live in-app test.
 
+## As-built notes (audit corrections, 2026-07-14)
+Verified the plan against the current `main` (post PR #293/#296/#298) before implementing:
+- **`maxDuration` bumped 120 → 300.** Omni is synchronous; measured wall-clock for a 10s clip is **~34s** (ran the probe timed), but the `delivery:'uri'` poll path can add up to 60s and generation can vary under load. 300 removes any tail-risk of Vercel killing the function mid-generation (which would strand credits until the 30-min stale-job cleanup). Fast BytePlus/DashScope submits (~1-2s) are unaffected.
+- **Kept `maxNegativePromptChars: 500`** (plan originally implied dropping it). `AI_VIDEO_MODELS` is a union and `modelConfig.maxNegativePromptChars` is read unconditionally (route + form), so dropping it breaks typecheck; and the form's negative field is gated on `!isSeedance2Model`, not on this property — so removing it wouldn't even hide the field. The route simply never forwards the negative prompt to Omni.
+- **Route is 3-way, not 2-way.** `providerOpts` is `byteplus-seedance2 / byteplus / else=dashscope`; dispatch is `byteplus / else=dashscope`. The `provider === 'google'` branch is inserted **before** the dashscope `else` in both spots (else google silently takes the DashScope path).
+- **`video_storage_path` does NOT exist** on `ai_video_generations` (verified live) — omitted from the completion update (would have 500'd). Set columns: `status/video_url/provider_video_url/storage_provider/reupload_status:'completed'/completed_at/completed_via:'sync'` — all confirmed to exist.
+- **Test script** `scripts/test-gemini-omni.mjs` is untracked (local-only, in the newsroom worktree) — not on main; the request shape is reproduced in `gemini-video-provider.ts`.
+
 ## Verification
 
 1. `npx tsc --noEmit` — confirm the new registry entry, credit-cost branch, and route changes typecheck (the `Provider` union widening is structural, worth confirming it doesn't break an exhaustive switch elsewhere).

@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-providers'
 import type { Seedance2Options, Seedance2Reference, Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
 import { submitWanJob, getDashScopeUserMessage, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
+import { generateGeminiVideo } from '@/lib/ai/gemini-video-provider'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
 import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2 } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
@@ -12,7 +13,11 @@ import { isBytePlusCdnHost } from '@/lib/ai/ai-image-models'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount, getMaxGlobalConcurrent } from '@/lib/ai/byteplus-accounts'
 
 // Allow up to 120s for multi-quantity parallel API submissions
-export const maxDuration = 120
+// 300s (was 120): Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full
+// generation (~34s measured) + up to a 60s file-poll. 300 removes any tail-risk of
+// Vercel killing the function mid-generation (which would strand credits until the
+// 30-min stale-job cleanup). Async BytePlus/DashScope submits return in ~1-2s, unaffected.
+export const maxDuration = 300
 
 function parseIntEnv(name: string, fallback: number): number {
   const raw = process.env[name]
@@ -462,6 +467,11 @@ export async function POST(req: NextRequest) {
     }
 
     providerOpts = seedanceOpts as unknown as Record<string, unknown>
+  } else if (provider === 'google') {
+    // Gemini Omni Flash — text-to-video only; just the (validated) aspect ratio
+    providerOpts = {
+      ratio: (['16:9', '9:16'].includes(safeOptions.ratio as string) ? safeOptions.ratio as string : '16:9'),
+    }
   } else {
     // DashScope (Wan 2.7)
     const wanOpts: WanOptions = {
@@ -585,6 +595,42 @@ export async function POST(req: NextRequest) {
           } else if (errDetail.includes('resource download failed')) {
             errMsg = 'Failed to download reference file. The URL may have expired — please re-upload and try again.'
           }
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: errMsg })
+            .eq('id', rowId)
+          await refundVideoCredits(serviceClient, rowId, user.id, perVideoCost, errMsg)
+        }
+      })
+    )
+  } else if (provider === 'google') {
+    // Gemini Omni Flash is SYNCHRONOUS — generate + reupload to Supabase, then mark
+    // completed HERE (no webhook/poll leg). The key-bearing Google URL never touches
+    // the DB or client; reupload_status:'completed' tells the reupload cron to skip it.
+    await Promise.allSettled(
+      rowIds.map(async (rowId) => {
+        try {
+          const result = await generateGeminiVideo(prompt.trim(), {
+            ratio: (providerOpts as { ratio: string }).ratio,
+            publisherId: user.id,
+            rowId,
+            serviceClient,
+          })
+          await serviceClient
+            .from('ai_video_generations')
+            .update({
+              status: 'completed',
+              video_url: result.videoUrl,
+              provider_video_url: result.videoUrl,
+              storage_provider: result.storageProvider,
+              reupload_status: 'completed',
+              completed_at: new Date().toISOString(),
+              completed_via: 'sync',
+            })
+            .eq('id', rowId)
+        } catch (err) {
+          console.error('[ai-videos] Gemini submission error for row', rowId, ':', err)
+          const errMsg = `Failed to generate: ${err instanceof Error ? err.message : 'Unknown error'}`.slice(0, 200)
           await serviceClient
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: errMsg })
