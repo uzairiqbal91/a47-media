@@ -6,7 +6,17 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import type { SelectionCriteria } from '@/types/database'
 
+/** Self-serve plan limit: how many automations a user may run FOR THEMSELVES. */
 const MAX_AUTOMATIONS = 4
+
+/**
+ * Client-workspace limit: how many automations one CLIENT may have.
+ *
+ * A separate budget on a separate axis, because it is a separate thing. Deliberately the same
+ * number — this fix exists to unblock the Clients product, not to invent a new pricing policy.
+ * Raise it when a real client needs a fifth content stream, not before.
+ */
+const MAX_AUTOMATIONS_PER_CLIENT = 4
 
 // GET - List user's automations (optionally filtered by workspace)
 export async function GET(request: NextRequest) {
@@ -101,18 +111,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Check current automation count
-    const { count } = await supabase
-      .from('automations')
-      .select('*', { count: 'exact', head: true })
-      .eq('publisher_id', user.id)
-
-    if ((count || 0) >= MAX_AUTOMATIONS) {
-      return NextResponse.json({
-        error: `Maximum ${MAX_AUTOMATIONS} automations allowed. Please delete an existing automation first.`
-      }, { status: 400 })
-    }
-
+    // NOTE: the quota check used to live here — BEFORE the body was parsed, so it could not know
+    // whether this was a self-serve automation or client work. It has moved below, to where that
+    // is known. See the comment there; it was blocking the entire Clients product.
     const body = await request.json()
 
     // Validate required fields
@@ -184,6 +185,53 @@ export async function POST(request: NextRequest) {
       const actor = await resolveWorkspaceActor(body.client_workspace_id, user.id)
       if (!actor.ok) return workspaceActorErrorResponse(actor)
       clientWorkspaceId = actor.workspaceId
+    }
+
+    // ─── The quota, scoped to the dimension it is actually about ───
+    //
+    // `MAX_AUTOMATIONS` is a SELF-SERVE plan limit: how many content automations one user may run
+    // for themselves. It was counting EVERY automation the user owns — including client work —
+    // against that one budget.
+    //
+    // Which means an operator with 4 self-serve automations could serve **zero clients**, and the
+    // platform could serve at most 4 clients per operator no matter how many it onboarded. The
+    // Clients product was unreachable, and the error message said "delete an existing automation".
+    //
+    // Measured in production the day this was found: 12 automations, ALL self-serve, 0 bound to a
+    // client — against 9 client workspaces that each needed at least one. This cap was the reason
+    // `content_outputs.client_workspace_id` had 0 writers out of 1,501 rows. The FK, the feed, the
+    // Mission Control queue and the compliance gate were all waiting on a quota check.
+    //
+    // So: two budgets, because they are two different things.
+    //
+    //   * SELF-SERVE — per user, and it must NOT be diluted by client work. Unchanged behaviour
+    //     for every existing user.
+    //   * CLIENT WORK — per WORKSPACE, not per creator. It is agency work: staff-gated
+    //     (`resolveWorkspaceActor` above), and the client is paying for it. Per-workspace rather
+    //     than per-(creator, workspace) so two staff working the same client cannot quietly stack
+    //     two budgets on it.
+    //
+    // `.is('client_workspace_id', null)` and NOT `.eq(..., null)` — PostgREST emits `col=eq.null`,
+    // which matches nothing, so `.eq` would silently count ZERO self-serve automations and the cap
+    // would never fire at all.
+    const { count } = clientWorkspaceId
+      ? await supabase
+          .from('automations')
+          .select('*', { count: 'exact', head: true })
+          .eq('client_workspace_id', clientWorkspaceId)
+      : await supabase
+          .from('automations')
+          .select('*', { count: 'exact', head: true })
+          .eq('publisher_id', user.id)
+          .is('client_workspace_id', null)
+
+    const limit = clientWorkspaceId ? MAX_AUTOMATIONS_PER_CLIENT : MAX_AUTOMATIONS
+    if ((count || 0) >= limit) {
+      return NextResponse.json({
+        error: clientWorkspaceId
+          ? `This client already has the maximum of ${limit} automations. Delete one first.`
+          : `Maximum ${limit} automations allowed. Please delete an existing automation first.`
+      }, { status: 400 })
     }
 
     // Create automation
