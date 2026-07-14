@@ -4,6 +4,7 @@ import { submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-provide
 import { withConstraintTail } from '@/lib/ai/seedance-prompt-kit'
 import type { Seedance2Options, Seedance2Reference, Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
 import { submitWanJob, getDashScopeUserMessage, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
+import { generateGeminiVideo } from '@/lib/ai/gemini-video-provider'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
 import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2 } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
@@ -13,7 +14,11 @@ import { isBytePlusCdnHost } from '@/lib/ai/ai-image-models'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount, getMaxGlobalConcurrent } from '@/lib/ai/byteplus-accounts'
 
 // Allow up to 120s for multi-quantity parallel API submissions
-export const maxDuration = 120
+// 300s (was 120): Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full
+// generation (~34s measured) + up to a 60s file-poll. 300 removes any tail-risk of
+// Vercel killing the function mid-generation (which would strand credits until the
+// 30-min stale-job cleanup). Async BytePlus/DashScope submits return in ~1-2s, unaffected.
+export const maxDuration = 300
 
 function parseIntEnv(name: string, fallback: number): number {
   const raw = process.env[name]
@@ -34,6 +39,23 @@ function isValidFrameUrl(url: string | undefined, userId: string): boolean {
   // Allow user's own Supabase uploads (normal path) OR BytePlus CDN URLs only (swap-frame CDN immediate serve)
   // Note: isBytePlusCdnHost excludes Supabase hostname to prevent cross-user access via other users' upload paths
   return url.startsWith(`${FRAME_URL_PREFIX}${userId}/uploads/`) || isBytePlusCdnHost(url)
+}
+
+/**
+ * STRICT check that a URL is the user's OWN Supabase upload — parsed, not string-prefixed.
+ * A raw `startsWith` is bypassable: `.../{me}/uploads/../../{victim}/uploads/x` (or an encoded
+ * variant) passes the prefix but `fetch()` normalizes the traversal into another path. We parse,
+ * pin the exact origin, forbid userinfo/non-https, decode the path, and reject any `..`/`//`.
+ */
+function isOwnSupabaseUpload(url: string, userId: string): boolean {
+  let p: URL
+  try { p = new URL(url) } catch { return false }
+  if (p.protocol !== 'https:' || p.username || p.password) return false
+  try { if (p.origin !== new URL(FRAME_URL_PREFIX).origin) return false } catch { return false }
+  let decoded: string
+  try { decoded = decodeURIComponent(p.pathname) } catch { return false }
+  if (decoded.includes('..') || decoded.includes('//')) return false
+  return decoded.startsWith(`/storage/v1/object/public/ai_videos/${userId}/uploads/`)
 }
 
 // Auto-fail rows stuck in processing for >30 min (orphaned by crashes/timeouts)
@@ -245,6 +267,22 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // Validate Gemini attach images — must be the user's own Supabase uploads (before any charge)
+  if (provider === 'google') {
+    const attachUrls = [
+      ...(typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl ? [safeOptions.firstFrameUrl] : []),
+      ...(typeof safeOptions.editVideoUrl === 'string' && safeOptions.editVideoUrl ? [safeOptions.editVideoUrl] : []),
+      ...(Array.isArray(safeOptions.referenceUrls)
+        ? (safeOptions.referenceUrls as unknown[]).filter((u): u is string => typeof u === 'string')
+        : []),
+    ]
+    for (const u of attachUrls) {
+      if (!isOwnSupabaseUpload(u, user.id)) {
+        return NextResponse.json({ error: 'Input images must be uploaded through the upload endpoint' }, { status: 400 })
+      }
+    }
+  }
+
   // Validate optional parentVideoId — must be owned by this user
   let validatedParentVideoId: string | null = null
   if (parentVideoId && typeof parentVideoId === 'string') {
@@ -378,8 +416,13 @@ export async function POST(req: NextRequest) {
   }
 
   // Validate and clamp duration/resolution for cost calculation
-  const maxDurationForModel = isSeedance2Model ? 15 : (provider === 'byteplus' ? 12 : 15)
-  const minDurationForModel = provider === 'byteplus' ? 4 : 2
+  // Gemini Omni: always charge the 10s cap UPFRONT (clamp [10,10]) — for both generate
+  // and edit. We must NOT bill edit off the client-supplied `duration` (a crafted request
+  // could send duration:1 for a 10s edit and underpay). Fair edit billing is applied AFTER
+  // generation by refunding down to the SOURCE length Google reports for the uploaded clip
+  // (videoMetadata — server-observed, unspoofable). See the google dispatch branch below.
+  const maxDurationForModel = provider === 'google' ? 10 : (isSeedance2Model ? 15 : (provider === 'byteplus' ? 12 : 15))
+  const minDurationForModel = provider === 'google' ? 10 : (provider === 'byteplus' ? 4 : 2)
   // Seedance 2.0 supports -1 for smart duration
   const rawDuration = Number(safeOptions.duration ?? 5)
   const duration = (isSeedance2Model && rawDuration === -1)
@@ -463,6 +506,11 @@ export async function POST(req: NextRequest) {
     }
 
     providerOpts = seedanceOpts as unknown as Record<string, unknown>
+  } else if (provider === 'google') {
+    // Gemini Omni Flash — text-to-video only; just the (validated) aspect ratio
+    providerOpts = {
+      ratio: (['16:9', '9:16'].includes(safeOptions.ratio as string) ? safeOptions.ratio as string : '16:9'),
+    }
   } else {
     // DashScope (Wan 2.7)
     const wanOpts: WanOptions = {
@@ -586,6 +634,73 @@ export async function POST(req: NextRequest) {
           } else if (errDetail.includes('resource download failed')) {
             errMsg = 'Failed to download reference file. The URL may have expired — please re-upload and try again.'
           }
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: errMsg })
+            .eq('id', rowId)
+          await refundVideoCredits(serviceClient, rowId, user.id, perVideoCost, errMsg)
+        }
+      })
+    )
+  } else if (provider === 'google') {
+    // Gemini Omni Flash is SYNCHRONOUS — generate + reupload to Supabase, then mark
+    // completed HERE (no webhook/poll leg). The key-bearing Google URL never touches
+    // the DB or client; reupload_status:'completed' tells the reupload cron to skip it.
+    // Omni has no negative-prompt API field — fold the user's negatives INTO the prompt
+    // as an embedded negation (Google's documented pattern), so the field isn't a no-op.
+    const geminiPrompt = negativePromptStr?.trim()
+      ? `${prompt.trim()}\n\nAvoid: ${negativePromptStr.trim()}`
+      : prompt.trim()
+    // Optional attach (validated above): starting frame → image_to_video, refs →
+    // reference_to_video, editVideoUrl → edit (video-to-video via Files API).
+    const geminiFirstFrame = (typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl) || undefined
+    const geminiEditVideo = (typeof safeOptions.editVideoUrl === 'string' && safeOptions.editVideoUrl) || undefined
+    const geminiReferenceUrls = Array.isArray(safeOptions.referenceUrls)
+      ? (safeOptions.referenceUrls as unknown[]).filter((u): u is string => typeof u === 'string')
+      : []
+    await Promise.allSettled(
+      rowIds.map(async (rowId) => {
+        try {
+          const result = await generateGeminiVideo(geminiPrompt, {
+            ratio: (providerOpts as { ratio: string }).ratio,
+            publisherId: user.id,
+            rowId,
+            serviceClient,
+            firstFrameUrl: geminiFirstFrame,
+            referenceUrls: geminiReferenceUrls,
+            editVideoUrl: geminiEditVideo,
+          })
+          // Fair billing (secure): we charged the 10-credit cap upfront (never trusting the
+          // client's duration). Now refund down to the ACTUAL clip the model produced, read
+          // from the response usage tokens — server-observed, so a short edit pays its real
+          // length while a crafted request can't underpay. Generate is fixed ~10s (probe-
+          // verified) so this is a no-op there, but it self-corrects if that ever changes.
+          let creditCost = perVideoCost
+          if (typeof result.outputSeconds === 'number') {
+            const billedSec = Math.min(Math.max(result.outputSeconds, 1), 10)
+            const actualCost = calculateVideoCreditCost(model, billedSec, resolution)
+            const refund = perVideoCost - actualCost
+            if (refund > 0) {
+              await refundVideoCredits(serviceClient, rowId, user.id, refund, `billed to ${billedSec}s output`)
+              creditCost = actualCost
+            }
+          }
+          await serviceClient
+            .from('ai_video_generations')
+            .update({
+              status: 'completed',
+              video_url: result.videoUrl,
+              provider_video_url: result.videoUrl,
+              storage_provider: result.storageProvider,
+              reupload_status: 'completed',
+              credit_cost: creditCost,
+              completed_at: new Date().toISOString(),
+              completed_via: 'sync',
+            })
+            .eq('id', rowId)
+        } catch (err) {
+          console.error('[ai-videos] Gemini submission error for row', rowId, ':', err)
+          const errMsg = `Failed to generate: ${err instanceof Error ? err.message : 'Unknown error'}`.slice(0, 200)
           await serviceClient
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: errMsg })

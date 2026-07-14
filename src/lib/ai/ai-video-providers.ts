@@ -25,6 +25,9 @@ const ALLOWED_VIDEO_HOSTS = [
   // HeyGen (AI Avatars) — rendered video + asset hosts (server-side reupload)
   'files2.heygen.ai',
   'resource2.heygen.ai',
+  // Google Gemini Omni Flash — server-side fetch ONLY (download+reupload before the
+  // client sees anything; the key-bearing URL never reaches the browser → no CSP change)
+  'generativelanguage.googleapis.com',
 ]
 
 export function isAllowedVideoUrl(url: string): boolean {

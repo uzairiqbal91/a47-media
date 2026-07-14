@@ -69,7 +69,10 @@ The prepaid usage unit a publisher spends to produce AI output; each generation 
 The act of charging a publisher's balance for a generation. It is **atomic and upfront** — committed by a Postgres function before the paid external call is made, never a read-balance-then-update in application code — so a timeout or concurrent request can neither overspend nor yield free output. An insufficient balance fails the operation (the caller surfaces it as a payment-required refusal) rather than letting the work proceed.
 
 ### Credit refund
-The reversal of a deduction when a generation fails or is cancelled. It is **idempotent** — guarded so a given generation is refunded at most once — and must gate on whether the charge actually committed, not merely on whether a refund has happened yet, so a never-charged row can never mint credits. The refund amount is the stored charged amount, never recomputed from a rate that may have drifted.
+The reversal of a deduction — in full when a generation fails or is cancelled, or in part to reconcile an upfront cap-charge down to actual usage (see Cap-and-reconcile). It is **idempotent** — guarded so a given generation is refunded at most once — and must gate on whether the charge actually committed, not merely on whether a refund has happened yet, so a never-charged row can never mint credits. For a failure refund the amount is the stored charged amount, never recomputed from a rate that may have drifted.
+
+### Cap-and-reconcile
+The billing shape for a generation whose true cost is unknown until the provider responds: deduct the fixed maximum upfront (a full-length cap) so no client-supplied quantity can lower the charge, then issue a partial Credit refund down to the amount the provider reports it actually produced. Distinct from a failure refund — the trigger is success, and the reconciled amount is derived from a server-observed provider signal (e.g. output-token usage), never from request input. When that signal is absent the safe default is to keep the full cap, so a missing signal overbills rather than underbills.
 
 ## Story Studio
 
