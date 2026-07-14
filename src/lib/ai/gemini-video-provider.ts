@@ -42,6 +42,22 @@ async function imagePartFromUrl(url: string): Promise<Extract<InputPart, { type:
   return { type: 'image', data: buf.toString('base64'), mime_type: mime }
 }
 
+/** Video output tokens per second of 720p (probe-verified 2026-07-14: 57,920 tok = 10s). */
+const VIDEO_TOKENS_PER_SECOND = 5792
+
+/**
+ * Derive the ACTUAL produced clip length (whole seconds) from the response usage.
+ * Server-observed and unspoofable — this is what we bill on, for both generate and edit
+ * (a crafted request can't change the model's real output). Returns undefined if the
+ * usage block is missing so the caller falls back to the charged cap (never underbills).
+ */
+function outputVideoSeconds(data: Record<string, unknown>): number | undefined {
+  const usage = data.usage as { output_tokens_by_modality?: Array<{ modality?: string; tokens?: number }> } | undefined
+  const tokens = usage?.output_tokens_by_modality?.find(m => m.modality === 'video')?.tokens
+  if (typeof tokens !== 'number' || tokens <= 0) return undefined
+  return Math.max(1, Math.round(tokens / VIDEO_TOKENS_PER_SECOND))
+}
+
 /**
  * Upload a user's Supabase video to Google's Files API (edit task) and return the
  * ACTIVE file URI. Resumable protocol (verified live 2026-07-14): start → upload+
@@ -117,7 +133,7 @@ export async function generateGeminiVideo(
     referenceUrls?: string[] // reference_to_video — subjects the model carries into the clip
     editVideoUrl?: string    // edit — the user's uploaded clip to transform (Files API)
   },
-): Promise<{ videoUrl: string; storagePath: string; storageProvider: StorageProvider }> {
+): Promise<{ videoUrl: string; storagePath: string; storageProvider: StorageProvider; outputSeconds?: number }> {
   const key = process.env.GEMINI_API_KEY
   if (!key) throw new Error('GEMINI_API_KEY is not configured')
 
@@ -207,5 +223,7 @@ export async function generateGeminiVideo(
   })
   if (!result.ok) throw new Error(`Gemini reupload failed: ${result.reason}`)
 
-  return { videoUrl: result.videoUrl, storagePath: result.storagePath, storageProvider: result.storageProvider }
+  // The billed length is the model's ACTUAL video output (from usage tokens) — used by
+  // the route to refund the upfront cap down to what was really produced (generate + edit).
+  return { videoUrl: result.videoUrl, storagePath: result.storagePath, storageProvider: result.storageProvider, outputSeconds: outputVideoSeconds(data) }
 }

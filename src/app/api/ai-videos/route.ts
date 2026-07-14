@@ -415,11 +415,13 @@ export async function POST(req: NextRequest) {
   }
 
   // Validate and clamp duration/resolution for cost calculation
-  // Gemini Omni: generate is fixed ~10s → clamp [10,10] (always 10cr). Edit output ≈ source
-  // length → clamp [1,10] so it bills the uploaded clip's duration (sent by the client).
-  const isGoogleEditReq = provider === 'google' && typeof safeOptions.editVideoUrl === 'string' && !!safeOptions.editVideoUrl
+  // Gemini Omni: always charge the 10s cap UPFRONT (clamp [10,10]) — for both generate
+  // and edit. We must NOT bill edit off the client-supplied `duration` (a crafted request
+  // could send duration:1 for a 10s edit and underpay). Fair edit billing is applied AFTER
+  // generation by refunding down to the SOURCE length Google reports for the uploaded clip
+  // (videoMetadata — server-observed, unspoofable). See the google dispatch branch below.
   const maxDurationForModel = provider === 'google' ? 10 : (isSeedance2Model ? 15 : (provider === 'byteplus' ? 12 : 15))
-  const minDurationForModel = provider === 'google' ? (isGoogleEditReq ? 1 : 10) : (provider === 'byteplus' ? 4 : 2)
+  const minDurationForModel = provider === 'google' ? 10 : (provider === 'byteplus' ? 4 : 2)
   // Seedance 2.0 supports -1 for smart duration
   const rawDuration = Number(safeOptions.duration ?? 5)
   const duration = (isSeedance2Model && rawDuration === -1)
@@ -667,6 +669,21 @@ export async function POST(req: NextRequest) {
             referenceUrls: geminiReferenceUrls,
             editVideoUrl: geminiEditVideo,
           })
+          // Fair billing (secure): we charged the 10-credit cap upfront (never trusting the
+          // client's duration). Now refund down to the ACTUAL clip the model produced, read
+          // from the response usage tokens — server-observed, so a short edit pays its real
+          // length while a crafted request can't underpay. Generate is fixed ~10s (probe-
+          // verified) so this is a no-op there, but it self-corrects if that ever changes.
+          let creditCost = perVideoCost
+          if (typeof result.outputSeconds === 'number') {
+            const billedSec = Math.min(Math.max(result.outputSeconds, 1), 10)
+            const actualCost = calculateVideoCreditCost(model, billedSec, resolution)
+            const refund = perVideoCost - actualCost
+            if (refund > 0) {
+              await refundVideoCredits(serviceClient, rowId, user.id, refund, `billed to ${billedSec}s output`)
+              creditCost = actualCost
+            }
+          }
           await serviceClient
             .from('ai_video_generations')
             .update({
@@ -675,6 +692,7 @@ export async function POST(req: NextRequest) {
               provider_video_url: result.videoUrl,
               storage_provider: result.storageProvider,
               reupload_status: 'completed',
+              credit_cost: creditCost,
               completed_at: new Date().toISOString(),
               completed_via: 'sync',
             })
