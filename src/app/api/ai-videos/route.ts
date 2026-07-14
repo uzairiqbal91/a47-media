@@ -270,6 +270,7 @@ export async function POST(req: NextRequest) {
   if (provider === 'google') {
     const attachUrls = [
       ...(typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl ? [safeOptions.firstFrameUrl] : []),
+      ...(typeof safeOptions.editVideoUrl === 'string' && safeOptions.editVideoUrl ? [safeOptions.editVideoUrl] : []),
       ...(Array.isArray(safeOptions.referenceUrls)
         ? (safeOptions.referenceUrls as unknown[]).filter((u): u is string => typeof u === 'string')
         : []),
@@ -414,8 +415,11 @@ export async function POST(req: NextRequest) {
   }
 
   // Validate and clamp duration/resolution for cost calculation
-  const maxDurationForModel = isSeedance2Model ? 15 : (provider === 'byteplus' ? 12 : 15)
-  const minDurationForModel = provider === 'byteplus' ? 4 : 2
+  // Gemini Omni: generate is fixed ~10s → clamp [10,10] (always 10cr). Edit output ≈ source
+  // length → clamp [1,10] so it bills the uploaded clip's duration (sent by the client).
+  const isGoogleEditReq = provider === 'google' && typeof safeOptions.editVideoUrl === 'string' && !!safeOptions.editVideoUrl
+  const maxDurationForModel = provider === 'google' ? 10 : (isSeedance2Model ? 15 : (provider === 'byteplus' ? 12 : 15))
+  const minDurationForModel = provider === 'google' ? (isGoogleEditReq ? 1 : 10) : (provider === 'byteplus' ? 4 : 2)
   // Seedance 2.0 supports -1 for smart duration
   const rawDuration = Number(safeOptions.duration ?? 5)
   const duration = (isSeedance2Model && rawDuration === -1)
@@ -644,8 +648,10 @@ export async function POST(req: NextRequest) {
     const geminiPrompt = negativePromptStr?.trim()
       ? `${prompt.trim()}\n\nAvoid: ${negativePromptStr.trim()}`
       : prompt.trim()
-    // Optional attach (validated above): starting frame → image_to_video, refs → reference_to_video
+    // Optional attach (validated above): starting frame → image_to_video, refs →
+    // reference_to_video, editVideoUrl → edit (video-to-video via Files API).
     const geminiFirstFrame = (typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl) || undefined
+    const geminiEditVideo = (typeof safeOptions.editVideoUrl === 'string' && safeOptions.editVideoUrl) || undefined
     const geminiReferenceUrls = Array.isArray(safeOptions.referenceUrls)
       ? (safeOptions.referenceUrls as unknown[]).filter((u): u is string => typeof u === 'string')
       : []
@@ -659,6 +665,7 @@ export async function POST(req: NextRequest) {
             serviceClient,
             firstFrameUrl: geminiFirstFrame,
             referenceUrls: geminiReferenceUrls,
+            editVideoUrl: geminiEditVideo,
           })
           await serviceClient
             .from('ai_video_generations')

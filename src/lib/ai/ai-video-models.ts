@@ -583,10 +583,11 @@ export function getModelProvider(modelId: string): Provider | undefined {
  * All models: duration × {720p:1, 1080p:2}
  * 1 credit = 1 second of 720p video, 2 credits = 1 second of 1080p video.
  */
-export function calculateVideoCreditCost(model: string, duration: number, resolution: string): number {
-  const isPremium = model === 'gemini-omni-flash' // flat 2 cr/s regardless of resolution (720p-only)
+export function calculateVideoCreditCost(_model: string, duration: number, resolution: string): number {
+  // Resolution-only, model-agnostic: 1 cr/s @ 720p, 2 cr/s @ 1080p. Gemini Omni is 720p
+  // → 1 cr/s (10 cr per 10s clip). Cost ~$0.10/s → ~59% margin at Starter ($0.25/cr).
   const is1080 = resolution === '1080P' || resolution === '1080p'
-  const rate = isPremium ? 2 : (is1080 ? 2 : 1)
+  const rate = is1080 ? 2 : 1
   return duration * rate
 }
 

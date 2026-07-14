@@ -62,6 +62,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   // Gemini attach (optional): images sent as parts; Omni infers the task (matches Google's own UX)
   const [geminiImageUrls, setGeminiImageUrls] = useState<string[]>([])
   const [isUploadingGemini, setIsUploadingGemini] = useState(false)
+  // Gemini has two modes: 'generate' (text/image) and 'edit' (transform an uploaded video)
+  const [geminiMode, setGeminiMode] = useState<'generate' | 'edit'>('generate')
+  const [geminiEditVideoUrl, setGeminiEditVideoUrl] = useState<string | null>(null)
+  const [geminiEditDurationSec, setGeminiEditDurationSec] = useState<number | null>(null) // source length → billed duration
+  const [isUploadingEditVideo, setIsUploadingEditVideo] = useState(false)
   const [isUploadingR2v, setIsUploadingR2v] = useState(false)
 
   // Seedance 2.0 multimodal references
@@ -105,6 +110,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setI2vImageUrl(null)
     setR2vImageUrls([])
     setGeminiImageUrls([])
+    setGeminiMode('generate')
+    setGeminiEditVideoUrl(null)
+    setGeminiEditDurationSec(null)
     setS2Mode('none')
     setS2References([])
     setAudioUrl(null)
@@ -162,6 +170,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
   const isDashScopeModel = modelConfig.provider === 'dashscope'
   const isGoogleModel = modelConfig.provider === 'google'
+  const isGoogleEdit = isGoogleModel && geminiMode === 'edit'
   const maxFileSizeMB = isDashScopeModel ? MAX_FILE_SIZE_MB_DASHSCOPE : MAX_FILE_SIZE_MB_BYTEPLUS
 
   // Multi-file upload handler for ImageDropZone (I2V + R2V)
@@ -211,6 +220,40 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       else if (slot === 'gimg') setGeminiImageUrls(prev => [...prev, url])
     } finally {
       setUploading(false)
+    }
+  }
+
+  // Gemini edit: upload a video via the signed-URL flow (bypasses Vercel's 4.5MB body limit)
+  async function handleEditVideoUpload(file: File) {
+    if (!['video/mp4', 'video/quicktime'].includes(file.type)) { toast.error('Video must be MP4 or MOV.'); return }
+    if (file.size > 50 * 1024 * 1024) { toast.error('Video must be under 50 MB.'); return }
+    setIsUploadingEditVideo(true)
+    try {
+      // Retry transient 5xx (e.g. Supabase storage "503 Service Unavailable") with a
+      // fresh signed URL each attempt (signed upload URLs are single-use).
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const signRes = await fetch('/api/ai-videos/upload-video', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fileName: file.name, fileSize: file.size, contentType: file.type }),
+        })
+        if (!signRes.ok) { const d = await signRes.json().catch(() => ({})); toast.error(d.error || 'Failed to start upload'); return }
+        const { signedUrl, publicUrl } = await signRes.json()
+        const up = await fetch(signedUrl, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file })
+        if (up.ok) { setGeminiEditVideoUrl(publicUrl); return }
+        const detail = await up.text().catch(() => '')
+        console.error(`[gemini edit] video PUT failed (attempt ${attempt}/3):`, up.status, file.type, `${(file.size / 1024 / 1024).toFixed(1)}MB`, detail.slice(0, 120))
+        if (up.status === 413) { toast.error('Video too large (max 50 MB).'); return }
+        if (up.status < 500 || attempt === 3) {
+          toast.error(up.status >= 500
+            ? 'Storage is temporarily unavailable — please try again in a moment.'
+            : `Upload failed (${up.status}): ${detail.slice(0, 120) || 'storage error'}`)
+          return
+        }
+        await new Promise(r => setTimeout(r, 800 * attempt)) // transient 5xx → back off + retry
+      }
+    } finally {
+      setIsUploadingEditVideo(false)
     }
   }
 
@@ -268,7 +311,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (isSubmitting || promptLength === 0 || promptLength > maxPromptChars) return
-    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingAudio || isUploadingGemini) return
+    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingAudio || isUploadingGemini || isUploadingEditVideo) return
 
     // I2V requires an image
     if (isI2V && !i2vImageUrl) {
@@ -279,6 +322,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     // R2V requires at least one reference
     if (isR2V && r2vImageUrls.length === 0) {
       toast.error('Please upload at least one reference image.')
+      return
+    }
+
+    // Gemini edit requires a video
+    if (isGoogleEdit && !geminiEditVideoUrl) {
+      toast.error('Upload a video to edit.')
       return
     }
 
@@ -310,10 +359,14 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       submitOptions.media = r2vImageUrls.map((url, i) => ({ type: 'image', url, name: `ref_${i + 1}.jpg` }))
     }
 
-    // Gemini attach (optional): images sent as parts; Omni infers the task
-    if (isGoogleModel && geminiImageUrls.length > 0) {
+    // Gemini: edit sends the uploaded video; generate sends optional image parts (task inferred)
+    if (isGoogleModel && geminiMode === 'edit') {
+      submitOptions.editVideoUrl = geminiEditVideoUrl
+    } else if (isGoogleModel && geminiImageUrls.length > 0) {
       submitOptions.referenceUrls = geminiImageUrls
     }
+    // Billed duration: 10 for generate, the source clip's length for edit
+    if (isGoogleModel) submitOptions.duration = durationSec
 
     // Audio (T2V + I2V)
     if (audioUrl && supportsAudio) {
@@ -337,6 +390,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setI2vImageUrl(null)
     setR2vImageUrls([])
     setGeminiImageUrls([])
+    setGeminiMode('generate')
+    setGeminiEditVideoUrl(null)
+    setGeminiEditDurationSec(null)
     setS2Mode('none')
     setS2References([])
     setAudioUrl(null)
@@ -375,7 +431,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     }
   }
 
-  const durationSec = Number(options.duration ?? 5)
+  // Generate: Omni is fixed ~10s → bill 10. Edit: output ≈ source length → bill the
+  // uploaded video's duration (rounded up, capped at 10), falling back to 10 until it loads.
+  const durationSec = isGoogleEdit ? (geminiEditDurationSec ?? 10) : isGoogleModel ? 10 : Number(options.duration ?? 5)
   const quantity = Math.min(Number(options.quantity ?? 1), 4)
   const resolution = String(options.resolution ?? '720p')
 
@@ -398,11 +456,32 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         <ModelTabSelector selectedModel={selectedModelId} onSelect={handleModelChange} />
       </div>
 
+      {/* Gemini: Generate | Edit video mode toggle */}
+      {isGoogleModel && (
+        <div className="px-6 pt-3 -mb-1">
+          <div className="flex w-fit gap-1 rounded-lg bg-muted p-0.5">
+            {(['generate', 'edit'] as const).map(m => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setGeminiMode(m)}
+                className={cn(
+                  'rounded-md px-3 py-1 text-xs font-medium transition-colors',
+                  geminiMode === m ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                {m === 'generate' ? 'Generate' : 'Edit video'}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* ── ZONE 1: Fixed prompt top ── */}
       <div className="px-6 py-4 border-b border-border">
         <div className="flex items-center justify-between mb-2">
           <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
-            {isI2V ? 'Describe the motion' : isR2V ? 'Describe the scene' : 'Describe your video'}
+            {isGoogleEdit ? 'Describe the edit' : isI2V ? 'Describe the motion' : isR2V ? 'Describe the scene' : 'Describe your video'}
           </label>
           <div className="flex items-center gap-2">
             {isSeedance2Model && (
@@ -444,7 +523,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           value={prompt}
           onChange={e => setPrompt(e.target.value)}
           placeholder={
-            isI2V ? 'The subject slowly turns to face the camera, hair blowing in the wind...'
+            isGoogleEdit ? 'Make the mirror ripple when she touches it. Keep everything else the same...'
+            : isI2V ? 'The subject slowly turns to face the camera, hair blowing in the wind...'
             : isR2V ? 'The character walks through a neon-lit cyberpunk street at night...'
             : isGoogleModel ? 'A cinematic aerial push-in over a newsroom at night, warm light, ambient hum — single unbroken shot...'
             : 'A cinematic aerial shot of a newsroom at night, warm lights glowing through glass windows...'
@@ -546,8 +626,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           </div>
         )}
 
-        {/* Gemini attach (optional): one image zone — Omni infers the task from what you add */}
-        {isGoogleModel && (
+        {/* Gemini GENERATE: optional image attach — Omni infers the task from what you add */}
+        {isGoogleModel && geminiMode === 'generate' && (
           <div>
             <label className="text-xs text-muted-foreground mb-2 block">
               Add images <span className="text-muted-foreground/50">(optional)</span>
@@ -561,6 +641,48 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
               maxSizeMB={maxFileSizeMB}
               helpText="Attach images to guide the video — Omni uses them as context/subjects."
             />
+          </div>
+        )}
+
+        {/* Gemini EDIT: upload a video to transform */}
+        {isGoogleEdit && (
+          <div>
+            <label className="text-xs text-muted-foreground mb-2 block">
+              Video to edit <span className="text-destructive">*</span>
+            </label>
+            {geminiEditVideoUrl ? (
+              <div className="relative overflow-hidden rounded-lg border border-border">
+                <video
+                  src={geminiEditVideoUrl}
+                  className="max-h-48 w-full bg-black object-contain"
+                  controls
+                  muted
+                  onLoadedMetadata={e => setGeminiEditDurationSec(Math.max(1, Math.min(10, Math.ceil(e.currentTarget.duration || 10))))}
+                />
+                <button
+                  type="button"
+                  onClick={() => { setGeminiEditVideoUrl(null); setGeminiEditDurationSec(null) }}
+                  className="absolute right-1.5 top-1.5 rounded-full bg-background/80 p-1 hover:bg-background"
+                >
+                  <XIcon className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : (
+              <label className={cn(
+                'flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-border py-6 text-xs text-muted-foreground transition-colors hover:border-primary/50',
+                isUploadingEditVideo && 'pointer-events-none opacity-60'
+              )}>
+                {isUploadingEditVideo ? <Spinner className="h-4 w-4" /> : <Upload className="h-4 w-4" />}
+                {isUploadingEditVideo ? 'Uploading…' : 'Upload a video (MP4/MOV, ≤50 MB)'}
+                <input
+                  type="file"
+                  accept="video/mp4,video/quicktime"
+                  className="hidden"
+                  onChange={e => { const f = e.target.files?.[0]; if (f) handleEditVideoUpload(f); e.target.value = '' }}
+                />
+              </label>
+            )}
+            <p className="mt-1.5 text-[10px] text-muted-foreground/60">Video editing isn&apos;t available to users in the EEA, Switzerland, or the UK.</p>
           </div>
         )}
 
@@ -820,6 +942,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             isUploadingR2v ||
             isUploadingAudio ||
             isUploadingGemini ||
+            isUploadingEditVideo ||
+            (isGoogleEdit && !geminiEditVideoUrl) ||
             (isI2V && !i2vImageUrl) ||
             (isR2V && r2vImageUrls.length === 0) ||
             availableSlots === 0

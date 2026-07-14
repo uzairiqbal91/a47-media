@@ -126,6 +126,27 @@ Applies to: `happyhorse-1.1-t2v`, `happyhorse-1.1-i2v`, `happyhorse-1.1-r2v`
 
 ---
 
+### Gemini Omni Flash (Google — Gemini Developer API)
+
+Applies to: `gemini-omni-flash-preview`. **720p only, ~10s clips, native audio.** Synchronous API (blocks ~34s for text/image; ~63s for edit — measured).
+
+**Google's cost — token-based, verified by live probe 2026-07-14:**
+
+| Modality | Paid-tier rate (per 1M tokens) |
+|-----------|------------|
+| Video output | **$17.50** |
+| Text / thinking output | $9.00 |
+| Input (text / image / video / audio) | $1.50 |
+
+- Video bills **5,792 output tokens per second of 720p** → **~$0.10/second** (`5,792 × 17.50 ÷ 1,000,000`). A 10s clip = 57,920 tokens ≈ **$1.01** (probe-confirmed: measured 57,920 video tokens for a 10s gen).
+- Batch API is 50% off ($0.05/s) — NOT used; we call the synchronous `/interactions` endpoint for the real-time UX.
+- **Edit** (video-to-video) adds the input video at the $1.50/M input rate (10s input ≈ $0.09) → ~$1.11/edit.
+- Paid-tier only (no free allowance — zero quota on unbilled projects).
+
+**Credit rate to users: 1 cr/s @ 720p → 10 credits per 10s clip.** Standard resolution-only rate (no premium exception — the earlier 2 cr/s idea was dropped once the true cost was confirmed). Margin: Starter ($0.25/cr) → ($2.50 − $1.02)/$2.50 ≈ **59%**; Enterprise ($0.167/cr) ≈ 39%.
+
+---
+
 ## Cost Comparison (5-second video)
 
 | Model | 720P | 1080P |
