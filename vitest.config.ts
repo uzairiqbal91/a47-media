@@ -12,8 +12,24 @@ export default defineConfig({
     globals: true,
     setupFiles: ['./vitest.setup.ts'],
     css: false,
+    // A dozen tests assert route contracts by `await import()`-ing a Next.js route module, which
+    // drags in that route's whole dependency graph on a cold module cache. Vitest's 5s default
+    // was always marginal for those, and it tipped over the moment node_modules grew — they pass
+    // one-file-at-a-time and time out in a full run, which is the signature of a budget, not a bug.
+    testTimeout: 20_000,
+    hookTimeout: 20_000,
     include: ['__tests__/**/*.{test,spec}.{ts,tsx}', 'src/**/*.{test,spec}.{ts,tsx}'],
-    exclude: ['node_modules', '.next', 'dist', 'design-ref', 'worker'],
+    // The real-Postgres suite lives in __tests__/integration and needs a node environment,
+    // a database, and a global setup that builds one. It runs under
+    // `npm run test:integration` (vitest.integration.config.ts), never here.
+    exclude: [
+      'node_modules',
+      '.next',
+      'dist',
+      'design-ref',
+      'worker',
+      '__tests__/integration/**',
+    ],
   },
   resolve: {
     alias: {

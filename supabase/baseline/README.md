@@ -24,6 +24,18 @@ psql "$TEST_DB" -v ON_ERROR_STOP=1 -f supabase/baseline/0000_supabase_prelude.sq
 psql "$TEST_DB" -v ON_ERROR_STOP=1 -f supabase/baseline/0001_public_schema.sql
 ```
 
+`__tests__/integration/global-setup.ts` does exactly this on every `npm run test:integration`.
+
+## You must connect **as `postgres`**, not merely create the role
+
+Two separate things, and only the first is obvious:
+
+1. **The role must exist.** The dump's `ALTER DEFAULT PRIVILEGES FOR ROLE postgres` fails with `role "postgres" does not exist` on a Homebrew Postgres, whose superuser is named after the OS user. Docker's `postgres` image happens to ship the role, which is why this was invisible when the baseline was first verified.
+
+2. **The harness must *own and create objects as* that role.** This is the subtle one. `ALTER DEFAULT PRIVILEGES **FOR ROLE postgres**` attaches grants to functions created *by `postgres`* — and to nothing else. Restore the schema as `andreteow` (or any other superuser) and a `CREATE FUNCTION` in a test picks up **no** default grants at all. `REVOKE … FROM PUBLIC` would then *appear* to lock the function down, every security test would pass, and **all of them would be lying** — because in production, where migrations do run as `postgres`, those same functions stay wide open to `anon`.
+
+   A harness that certifies safety it does not have is worse than no harness. So the setup creates `postgres LOGIN SUPERUSER` if absent, makes it the database owner, and connects as it.
+
 ## Verified fidelity
 
 Every number below was compared against production, not assumed:

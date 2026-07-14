@@ -21,28 +21,44 @@ These were called out during the B7 review (residuals `test-009`,
 `test-010`). They are NOT bugs; they are conscious deferrals so we don't
 front-load infrastructure work that the project hasn't yet outgrown.
 
-### test-009 — real-Supabase integration tests
+### ~~test-009 — real-Supabase integration tests~~ — **CLOSED, July 2026**
 
-We have ZERO end-to-end tests that talk to an actual Postgres instance.
-Every "Supabase client" in this suite is a `vi.fn()` chain. That means:
+There is now a real-Postgres suite: **`npm run test:integration`**
+(`vitest.integration.config.ts` + `__tests__/integration/`). It builds a
+scratch database from `supabase/baseline/` — a verified `pg_dump` of
+production — on every run, and connects as `anon`, `authenticated` and
+`service_role` the way PostgREST does, setting the same
+`request.jwt.claims` GUC that `auth.uid()` reads.
 
-- RLS policies and DB triggers are NOT exercised here. RLS is verified via
-  manual probes and SQL inspection during migration review (see commits
-  `4147ed56` / `fcec377a` for the B1/B5 hardening passes).
-- The CAS predicates in `editorial-guideline-saver` / `-approve` are
-  verified at the SQL builder level (we assert `.eq('version', X).eq('is_current', true)`
-  is the predicate that gets emitted) but not against a real concurrent
-  writer.
-- The `client_workspaces` version-bump trigger column-list (see
-  `supabase/migrations/20260512_skip_version_bump_on_sample_inputs_only.sql`)
-  is tested by reading the migration file, NOT by exercising it.
+It exists because a mock will happily prove a broken CAS correct. This repo
+shipped `SET status='processing' WHERE status='processing'` — both racers
+matched, and the mock said it was fine.
 
-When to invest: once we get burned by a regression that a mocked test
-couldn't have caught (a trigger change, an RLS policy drift, a real PG-side
-constraint violation), spin up either `supabase start` in CI or a
-testcontainers-backed integration job. Until then the deferral is
-deliberate — the cost of seeded fixtures + a real-DB CI lane is
-non-trivial for the current bug-find ratio.
+Two things it deliberately proves about *itself*, so it cannot become
+theatre:
+
+- **A no-op CAS claims twice.** The suite runs the broken predicate and
+  asserts both racers win. If that test ever goes green, the concurrency
+  test above it means nothing.
+- **`REVOKE EXECUTE … FROM PUBLIC` does not lock a function down on this
+  project.** The dump's `ALTER DEFAULT PRIVILEGES FOR ROLE postgres` grants
+  `EXECUTE` to `anon`/`authenticated` at `CREATE FUNCTION` time, so the
+  harness *connects as `postgres`* — otherwise those grants never attach, the
+  security tests all pass, and they are lying: in production the functions
+  stay open. There is a standing assertion that all 19 production
+  `SECURITY DEFINER` functions are un-executable as `anon`/`authenticated`.
+
+Verified red-on-break: adding a permissive `USING (true)` policy to
+`content_outputs` turns the cross-tenant test red.
+
+What it has already caught that no mock could: `runs.status` has **no CHECK
+constraint** (a typo'd status persists silently), `workspace_cost_ledger`
+denies `anon` at the *grant* rather than the policy, and `runs` requires
+`lens_version_id` + `format_spec_id` that every mocked test omits.
+
+Still true: DB triggers are not yet exercised (e.g. the `client_workspaces`
+version-bump column-list). That is now a small addition to an existing lane
+rather than a new lane.
 
 ### test-010 — shared fixtures duplicated across files
 

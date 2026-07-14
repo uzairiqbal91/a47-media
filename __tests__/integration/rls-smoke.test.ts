@@ -1,0 +1,924 @@
+/**
+ * The harness, proving it can see the things a mock cannot.
+ *
+ * Every assertion here would pass against a `vi.fn()` chain regardless of whether the
+ * database actually behaves this way — which is the entire reason this file runs against a
+ * real Postgres restored from production's schema.
+ *
+ * The most important test in this file is the LAST one. It asserts that
+ * `REVOKE EXECUTE ... FROM PUBLIC` — the fix most engineers write — does NOT lock down a
+ * function on this project. If that test ever starts failing, the harness has stopped
+ * reproducing production's default-privilege footgun, and every security test in this
+ * suite has quietly become a lie that passes locally and fails in prod.
+ */
+import { describe, it, expect, afterAll } from 'vitest'
+import { asAdmin, asRole, closePool, pgErrorCode, seedRun, seedUser, seedWorkspace } from './db'
+
+afterAll(closePool)
+
+describe('RLS actually denies', () => {
+  it('stops one publisher reading another publisher’s content', async () => {
+    const { ownerId, intruderId, outputId } = await asAdmin(async (db) => {
+      const ownerId = await seedUser(db)
+      const intruderId = await seedUser(db)
+      const { runId } = await seedRun(db, ownerId)
+
+      const { rows: outs } = await db.query<{ id: string }>(
+        `INSERT INTO content_outputs (run_id, content, version_number, is_current, status)
+         VALUES ($1, '"secret"'::jsonb, 1, true, 'final') RETURNING id`,
+        [runId],
+      )
+      return { ownerId, intruderId, outputId: outs[0].id }
+    })
+
+    const asOwner = await asRole('authenticated', ownerId, (db) =>
+      db.query('SELECT id FROM content_outputs WHERE id = $1', [outputId]),
+    )
+    const asIntruder = await asRole('authenticated', intruderId, (db) =>
+      db.query('SELECT id FROM content_outputs WHERE id = $1', [outputId]),
+    )
+    const asAnon = await asRole('anon', null, (db) =>
+      db.query('SELECT id FROM content_outputs WHERE id = $1', [outputId]),
+    )
+
+    expect(asOwner.rowCount).toBe(1)
+    expect(asIntruder.rowCount).toBe(0) // Not an error — RLS returns no rows.
+    expect(asAnon.rowCount).toBe(0)
+  })
+
+  it('lets the service role through, because that is what BYPASSRLS means', async () => {
+    // If this ever fails, the prelude's service_role is missing BYPASSRLS and every
+    // "the service client can see everything" assumption in the app is untested fiction.
+    const { outputId } = await asAdmin(async (db) => {
+      const ownerId = await seedUser(db)
+      const { runId } = await seedRun(db, ownerId)
+      const { rows: outs } = await db.query<{ id: string }>(
+        `INSERT INTO content_outputs (run_id, content, version_number, is_current, status)
+         VALUES ($1, '"secret"'::jsonb, 1, true, 'final') RETURNING id`,
+        [runId],
+      )
+      return { outputId: outs[0].id }
+    })
+
+    const result = await asRole('service_role', null, (db) =>
+      db.query('SELECT id FROM content_outputs WHERE id = $1', [outputId]),
+    )
+
+    expect(result.rowCount).toBe(1)
+  })
+})
+
+describe('workspace_cost_ledger — the agency’s margin, per client', () => {
+  // This table holds cost_usd per client on a database whose anon key ships to the
+  // marketing site and 500+ Studio users. RLS here is not optional.
+  it('denies anon at the GRANT, denies non-staff at the policy, and lets staff read', async () => {
+    const { staffId, plainId } = await asAdmin(async (db) => {
+      const staffId = await seedUser(db, { isStaff: true })
+      const plainId = await seedUser(db, { isStaff: false })
+      await db.query(
+        `INSERT INTO workspace_cost_ledger (provider, operation, cost_usd) VALUES ('openrouter', 'chat', 0.42)`,
+      )
+      return { staffId, plainId }
+    })
+
+    // anon has NO table grant at all — a stronger denial than RLS returning zero rows, and
+    // deliberately unlike `credits`, which IS granted to anon. The anon key ships to every
+    // browser and the marketing site; this table holds the agency's per-client margin.
+    await expect(
+      asRole('anon', null, (db) => db.query('SELECT count(*) FROM workspace_cost_ledger')),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+
+    // A signed-in non-staff user CAN reach the table, and RLS gives them nothing.
+    const plain = await asRole('authenticated', plainId, (db) =>
+      db.query<{ n: number }>('SELECT count(*)::int AS n FROM workspace_cost_ledger'),
+    )
+    const staff = await asRole('authenticated', staffId, (db) =>
+      db.query<{ n: number }>('SELECT count(*)::int AS n FROM workspace_cost_ledger'),
+    )
+
+    expect(plain.rows[0].n).toBe(0)
+    expect(staff.rows[0].n).toBeGreaterThan(0)
+  })
+
+  it('refuses a negative cost at the database, not just in the application', async () => {
+    await asAdmin(async (db) => {
+      await expect(
+        db.query(
+          `INSERT INTO workspace_cost_ledger (provider, operation, cost_usd) VALUES ('trigger', 'compute', -1)`,
+        ),
+      ).rejects.toSatisfy((e) => pgErrorCode(e) === '23514')
+    })
+  })
+
+  it('bills the same provider event once — and CANNOT do it with an upsert', async () => {
+    // The idempotency index is PARTIAL (`WHERE external_id IS NOT NULL`), and Postgres will
+    // not infer a partial index from a bare ON CONFLICT. PostgREST's `onConflict` cannot
+    // express the WHERE clause that would make the inference succeed — so `.upsert()` here
+    // would die with 42P10, the exact failure that has been breaking every social-account
+    // connection in production. `recordSpend` therefore inserts and catches 23505.
+    await asAdmin(async (db) => {
+      await expect(
+        db.query(
+          `INSERT INTO workspace_cost_ledger (provider, operation, cost_usd, external_id)
+           VALUES ('apify', 'ingest', 1.0, 'run-x')
+           ON CONFLICT (provider, external_id) DO NOTHING`,
+        ),
+      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42P10')
+
+      // The shape recordSpend actually uses: insert, and let the duplicate raise 23505.
+      const insert = () =>
+        db.query(
+          `INSERT INTO workspace_cost_ledger (provider, operation, cost_usd, external_id)
+           VALUES ('apify', 'ingest', 1.0, 'run-y')`,
+        )
+
+      await expect(insert()).resolves.toBeTruthy()
+      await expect(insert()).rejects.toSatisfy((e) => pgErrorCode(e) === '23505')
+    })
+  })
+
+  it('still allows many spends with no external_id — the partial index is what makes that work', async () => {
+    // A non-partial UNIQUE would also permit repeated NULLs (NULLs are distinct by default),
+    // but the partial index states the intent: idempotency applies only where there IS a
+    // provider-side id to be idempotent about.
+    await asAdmin(async (db) => {
+      const insert = () =>
+        db.query(
+          `INSERT INTO workspace_cost_ledger (provider, operation, cost_usd) VALUES ('trigger', 'compute', 0.01)`,
+        )
+
+      await expect(insert()).resolves.toBeTruthy()
+      await expect(insert()).resolves.toBeTruthy()
+    })
+  })
+})
+
+describe('social_connections — one platform per (publisher, workspace)', () => {
+  it('lets two client workspaces each hold a distinct LinkedIn for the same operator', async () => {
+    // Impossible under the old UNIQUE(publisher_id, platform): publishing for a client was
+    // not "unproven", it was unrepresentable, and a retest on your own LinkedIn passed.
+    await asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      const wsA = await seedWorkspace(db, owner, 'ClientA')
+      const wsB = await seedWorkspace(db, owner, 'ClientB')
+
+      const connect = (workspaceId: string | null) =>
+        db.query(
+          `INSERT INTO social_connections (publisher_id, client_workspace_id, platform, connected)
+           VALUES ($1, $2, 'linkedin', true)`,
+          [owner, workspaceId],
+        )
+
+      await expect(connect(wsA)).resolves.toBeTruthy()
+      await expect(connect(wsB)).resolves.toBeTruthy()
+    })
+  })
+
+  it('still rejects the same platform twice for the same (publisher, workspace)', async () => {
+    await asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      const ws = await seedWorkspace(db, owner)
+      const connect = () =>
+        db.query(
+          `INSERT INTO social_connections (publisher_id, client_workspace_id, platform, connected)
+           VALUES ($1, $2, 'linkedin', true)`,
+          [owner, ws],
+        )
+
+      await connect()
+      await expect(connect()).rejects.toSatisfy((e) => pgErrorCode(e) === '23505')
+    })
+  })
+
+  it('the OLD onConflict target is gone — this is the live production bug', async () => {
+    // The migration was hand-applied ahead of its code: the (publisher_id, platform)
+    // constraint was DROPPED while three routes still upserted against it — Post for Me,
+    // LinkedIn and X. Postgres answers 42P10, so EVERY social account connection has been
+    // failing in production. No mock could ever have told us this; the mock happily returns
+    // whatever we told it to.
+    await asAdmin(async (db) => {
+      const owner = await seedUser(db)
+
+      await expect(
+        db.query(
+          `INSERT INTO social_connections (publisher_id, platform, connected)
+           VALUES ($1, 'linkedin', true)
+           ON CONFLICT (publisher_id, platform) DO UPDATE SET connected = true`,
+          [owner],
+        ),
+      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42P10')
+
+      // The target the code now uses resolves against the constraint that does exist.
+      await expect(
+        db.query(
+          `INSERT INTO social_connections (publisher_id, client_workspace_id, platform, connected)
+           VALUES ($1, NULL, 'linkedin', true)
+           ON CONFLICT (publisher_id, client_workspace_id, platform) DO UPDATE SET connected = true`,
+          [owner],
+        ),
+      ).resolves.toBeTruthy()
+    })
+  })
+
+  it('NULLS NOT DISTINCT holds: a self-serve connection cannot be silently duplicated', async () => {
+    // Postgres treats NULLs as distinct in a plain UNIQUE, so without NULLS NOT DISTINCT
+    // (publisher, NULL, 'linkedin') could be inserted twice — destroying the uniqueness
+    // guarantee for exactly the existing self-serve population this must not break.
+    await asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      const connect = () =>
+        db.query(
+          `INSERT INTO social_connections (publisher_id, client_workspace_id, platform, connected)
+           VALUES ($1, NULL, 'linkedin', true)`,
+          [owner],
+        )
+
+      await connect()
+      await expect(connect()).rejects.toSatisfy((e) => pgErrorCode(e) === '23505')
+    })
+  })
+})
+
+describe('compliance config — the tables that had no writers', () => {
+  it('a jurisdiction makes the workspace regulated, and the approver predicate agrees', async () => {
+    await asAdmin(async (db) => {
+      // The grantor and the approver are different people — `prevent_self_grant_approver`
+      // forbids appointing yourself, and the route enforces it too, because that trigger
+      // exempts service_role and this route writes as service_role.
+      const grantor = await seedUser(db, { isStaff: true })
+      const approver = await seedUser(db, { isStaff: true })
+      const ws = await seedWorkspace(db, grantor)
+
+      await db.query(
+        `INSERT INTO compliance_workspace_config (client_workspace_id, jurisdiction, regulator)
+         VALUES ($1, 'UAE', 'DFSA')`,
+        [ws],
+      )
+      await db.query(
+        `INSERT INTO compliance_workspace_approvers (client_workspace_id, approver_id, role, granted_by)
+         VALUES ($1, $2, 'compliance_officer', $3)`,
+        [ws, approver, grantor],
+      )
+
+      const { rows } = await db.query<{ regulated: boolean; approver: boolean }>(
+        `SELECT
+           EXISTS (SELECT 1 FROM compliance_workspace_config
+                    WHERE client_workspace_id = $1 AND jurisdiction IS NOT NULL) AS regulated,
+           is_workspace_approver($2, $1) AS approver`,
+        [ws, approver],
+      )
+
+      expect(rows[0].regulated).toBe(true)
+      expect(rows[0].approver).toBe(true)
+    })
+  })
+
+  it('a REVOKED approver is not an approver — the predicate filters revoked_at', async () => {
+    await asAdmin(async (db) => {
+      const grantor = await seedUser(db, { isStaff: true })
+      const approver = await seedUser(db, { isStaff: true })
+      const ws = await seedWorkspace(db, grantor)
+
+      await db.query(
+        `INSERT INTO compliance_workspace_approvers (client_workspace_id, approver_id, role, granted_by, revoked_at)
+         VALUES ($1, $2, 'mlro', $3, now())`,
+        [ws, approver, grantor],
+      )
+
+      const { rows } = await db.query<{ approver: boolean }>(
+        `SELECT is_workspace_approver($2, $1) AS approver`,
+        [ws, approver],
+      )
+
+      expect(rows[0].approver).toBe(false)
+    })
+  })
+
+  it('the approver set CANNOT be upserted — its unique index is partial (42P10)', async () => {
+    // Third partial index in this schema, and the third place a reflexive `.upsert()` would
+    // have shipped a route that throws on its first real write.
+    await asAdmin(async (db) => {
+      const staff = await seedUser(db, { isStaff: true })
+      const ws = await seedWorkspace(db, staff)
+
+      await expect(
+        db.query(
+          `INSERT INTO compliance_workspace_approvers (client_workspace_id, approver_id, role)
+           VALUES ($1, $2, 'mlro')
+           ON CONFLICT (client_workspace_id, approver_id) DO NOTHING`,
+          [ws, staff],
+        ),
+      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42P10')
+    })
+  })
+
+  it('refuses a jurisdiction while not_regulated pieces exist — the trigger, not the app', async () => {
+    // This is why compliance must be configured BEFORE a workspace produces content. The
+    // error is a RAISE, so it arrives as a message; the form surfaces it verbatim because
+    // "resolve them first" is actionable and "failed to save" is a support ticket.
+    await asAdmin(async (db) => {
+      const staff = await seedUser(db, { isStaff: true })
+      const ws = await seedWorkspace(db, staff)
+      const { runId } = await seedRun(db, staff, { workspaceId: ws })
+
+      const { rows: out } = await db.query<{ id: string }>(
+        `INSERT INTO content_outputs (run_id, client_workspace_id, content, version_number, is_current, status)
+         VALUES ($1, $2, '"x"'::jsonb, 1, true, 'final') RETURNING id`,
+        [runId, ws],
+      )
+      await db.query(
+        `INSERT INTO compliance_pieces (client_workspace_id, content_output_id, created_by, last_editor_id, status, language)
+         VALUES ($1, $2, $3, $3, 'not_regulated', 'en')`,
+        [ws, out[0].id, staff],
+      )
+
+      await expect(
+        db.query(
+          `INSERT INTO compliance_workspace_config (client_workspace_id, jurisdiction)
+           VALUES ($1, 'UAE')`,
+          [ws],
+        ),
+      ).rejects.toThrow(/resolve them first/i)
+    })
+  })
+})
+
+describe('the publish chokepoint — separation of duties, in the database (U11)', () => {
+  /**
+   * The one gate between an LLM and a client's live social account.
+   *
+   * `append_compliance_audit_and_transition` enforces this itself, in plpgsql: the approver
+   * must differ from BOTH the creator and the last editor, and must hold an active approver
+   * grant — `is_staff` is explicitly never sufficient. Proving it here means it cannot be
+   * quietly bypassed by a route that forgets, or by a service-role client that outranks RLS.
+   *
+   * 33 posts lifetime, last on 19 April. The plan's own note is the point: discovering this
+   * is broken at the finish line is the worst possible time to discover it.
+   */
+  async function seedRegulatedPiece(
+    db: Parameters<Parameters<typeof asAdmin>[0]>[0],
+  ) {
+    const creator = await seedUser(db, { isStaff: true })
+    const approver = await seedUser(db, { isStaff: true })
+    const ws = await seedWorkspace(db, creator)
+
+    await db.query(
+      `INSERT INTO compliance_workspace_config (client_workspace_id, jurisdiction) VALUES ($1, 'UAE')`,
+      [ws],
+    )
+    await db.query(
+      `INSERT INTO compliance_workspace_approvers (client_workspace_id, approver_id, role, granted_by)
+       VALUES ($1, $2, 'compliance_officer', $3)`,
+      [ws, approver, creator],
+    )
+
+    const { runId } = await seedRun(db, creator, { workspaceId: ws })
+    const { rows: out } = await db.query<{ id: string }>(
+      `INSERT INTO content_outputs (run_id, client_workspace_id, content, version_number, is_current, status)
+       VALUES ($1, $2, '"draft"'::jsonb, 1, true, 'final') RETURNING id`,
+      [runId, ws],
+    )
+    const { rows: piece } = await db.query<{ id: string; version: number }>(
+      `INSERT INTO compliance_pieces (client_workspace_id, content_output_id, created_by, last_editor_id, status, language)
+       VALUES ($1, $2, $3, $3, 'in_approval_queue', 'en') RETURNING id, version`,
+      [ws, out[0].id, creator],
+    )
+
+    // The audit row FKs a ruleset snapshot — the approval records WHICH ruleset it was
+    // approved against, so a later ruleset change makes the approval provably stale rather
+    // than silently still-valid.
+    const { rows: snapshot } = await db.query<{ id: string }>(
+      `INSERT INTO compliance_ruleset_snapshots (client_workspace_id, jurisdiction, resolved_rules, content_hash)
+       VALUES ($1, 'UAE', '{}'::jsonb, 'ruleset-hash') RETURNING id`,
+      [ws],
+    )
+
+    return {
+      ws,
+      creator,
+      approver,
+      pieceId: piece[0].id,
+      version: piece[0].version,
+      rulesetSnapshotId: snapshot[0].id,
+    }
+  }
+
+  /** The approve call, with every argument the RPC demands. */
+  function approveArgs(
+    ws: string,
+    pieceId: string,
+    version: number,
+    actor: string,
+    approverName: string,
+    rulesetSnapshotId: string,
+  ) {
+    return [
+      ws,
+      pieceId,
+      version,
+      'approved',
+      'approve',
+      'approved',
+      actor,
+      rulesetSnapshotId,
+      'hash-of-rendered-output',
+      JSON.stringify({ ok: true }),
+      'canonical',
+      'hmac',
+      1,
+      1,
+      'genesis-prev-hash',
+      JSON.stringify({
+        approved_artifact_hash: 'hash-of-rendered-output',
+        approver_name: approverName,
+      }),
+    ]
+  }
+
+  const CALL = `SELECT append_compliance_audit_and_transition(
+    $1::uuid, $2::uuid, $3::int, $4::text, $5::text, $6::text, $7::uuid, $8::uuid,
+    $9::text, $10::jsonb, $11::text, $12::text, $13::int, $14::int, $15::text, $16::jsonb)`
+
+  it('REFUSES a self-approval — the creator may not approve their own work', async () => {
+    await asAdmin(async (db) => {
+      const { ws, creator, pieceId, version, rulesetSnapshotId } = await seedRegulatedPiece(db)
+
+      await expect(
+        db.query(CALL, approveArgs(ws, pieceId, version, creator, 'The Creator', rulesetSnapshotId)),
+      ).rejects.toThrow(/separation of duties/i)
+    })
+  })
+
+  it('REFUSES a staff member who is not a configured approver — is_staff is never sufficient', async () => {
+    await asAdmin(async (db) => {
+      const { ws, pieceId, version, rulesetSnapshotId } = await seedRegulatedPiece(db)
+      const bystander = await seedUser(db, { isStaff: true })
+
+      await expect(
+        db.query(CALL, approveArgs(ws, pieceId, version, bystander, 'A Bystander', rulesetSnapshotId)),
+      ).rejects.toThrow(/not a configured approver/i)
+    })
+  })
+
+  it('ACCEPTS a different, configured approver — and hash-chains the audit', async () => {
+    await asAdmin(async (db) => {
+      const { ws, approver, pieceId, version, rulesetSnapshotId } = await seedRegulatedPiece(db)
+
+      const { rows } = await db.query<{ append_compliance_audit_and_transition: unknown }>(
+        CALL,
+        approveArgs(ws, pieceId, version, approver, 'The Approver', rulesetSnapshotId),
+      )
+      expect(rows[0].append_compliance_audit_and_transition).toBeTruthy()
+
+      const { rows: piece } = await db.query<{ status: string }>(
+        `SELECT status FROM compliance_pieces WHERE id = $1`,
+        [pieceId],
+      )
+      expect(piece[0].status).toBe('approved')
+
+      // The audit row exists and carries a prev_hash — the chain, not just a log line.
+      const { rows: audit } = await db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM compliance_audit_log
+          WHERE client_workspace_id = $1 AND prev_hash IS NOT NULL`,
+        [ws],
+      )
+      expect(audit[0].n).toBeGreaterThan(0)
+    })
+  })
+
+  it('the gate RPC is un-executable as anon and authenticated', async () => {
+    const leaky = await asAdmin(async (db) => {
+      const { rows } = await db.query<{ anon: boolean; auth: boolean }>(
+        `SELECT has_function_privilege('anon', p.oid, 'EXECUTE') AS anon,
+                has_function_privilege('authenticated', p.oid, 'EXECUTE') AS auth
+         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'public' AND p.proname = 'append_compliance_audit_and_transition'`,
+      )
+      return rows[0]
+    })
+
+    // An open grant here lets any signed-in user forge an approval — and the audit chain
+    // would faithfully record the forgery as genuine.
+    expect(leaky.anon).toBe(false)
+    expect(leaky.auth).toBe(false)
+  })
+})
+
+describe('a CAS claim is won exactly once', () => {
+  it('lets exactly one of two concurrent claimers win the row', async () => {
+    // This codebase shipped a CAS that was a no-op — `SET status='processing' WHERE
+    // status='processing'` — and both racers matched. A mock cannot catch that. A real
+    // database can, and this is the shape every exactly-once paid tool call depends on.
+    const runId = await asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      const { runId } = await seedRun(db, owner, { status: 'generating' })
+      return runId
+    })
+
+    const claim = () =>
+      asAdmin(async (db) => {
+        const { rowCount } = await db.query(
+          `UPDATE runs SET status = 'completed' WHERE id = $1 AND status = 'generating'`,
+          [runId],
+        )
+        return rowCount ?? 0
+      })
+
+    const [a, b] = await Promise.all([claim(), claim()])
+
+    expect(a + b).toBe(1)
+  })
+
+  it('a no-op CAS claims twice — the bug this suite exists to catch', async () => {
+    // Deliberately broken, to prove the test above is not vacuous. `WHERE status = 'x'`
+    // then `SET status = 'x'` matches on both passes.
+    const runId = await asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      const { runId } = await seedRun(db, owner, { status: 'generating' })
+      return runId
+    })
+
+    const brokenClaim = () =>
+      asAdmin(async (db) => {
+        const { rowCount } = await db.query(
+          `UPDATE runs SET status = 'generating' WHERE id = $1 AND status = 'generating'`,
+          [runId],
+        )
+        return rowCount ?? 0
+      })
+
+    const [a, b] = await Promise.all([brokenClaim(), brokenClaim()])
+
+    expect(a + b).toBe(2) // Both "won". This is what a mock told us was fine.
+  })
+})
+
+describe('CHECK constraints surface, not swallow', () => {
+  it('rejects an out-of-enum agent_tasks status with 23514', async () => {
+    await asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      const ws = await seedWorkspace(db, owner)
+
+      await expect(
+        db.query(
+          `INSERT INTO agent_tasks (workspace_id, triggered_by, trigger_type, status, task_type)
+           VALUES ($1, $2, 'chat', 'teleporting', 'chat_response')`,
+          [ws, owner],
+        ),
+      ).rejects.toSatisfy((e) => pgErrorCode(e) === '23514')
+    })
+  })
+
+  it('but `runs.status` has NO check constraint — a typo persists silently', async () => {
+    // Not an assertion that this is *right*; an assertion that it is *true*. Every mock in
+    // the repo implies runs.status is a closed enum. It is not: a route that writes
+    // 'complete' instead of 'completed' would leave a row nothing ever queries again, and
+    // no test in this repo would have noticed. Documenting it here so the next person who
+    // assumes otherwise finds out from a test rather than from production.
+    await asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      await expect(seedRun(db, owner, { status: 'teleporting' })).resolves.toBeTruthy()
+    })
+  })
+})
+
+describe('brand-kit ingestion (U13/U14)', () => {
+  async function seedKit(db: Parameters<Parameters<typeof asAdmin>[0]>[0]) {
+    const staff = await seedUser(db, { isStaff: true })
+    const ws = await seedWorkspace(db, staff)
+    const { rows } = await db.query<{ id: string }>(
+      `INSERT INTO brand_kits (publisher_id, client_workspace_id) VALUES ($1, $2) RETURNING id`,
+      [staff, ws],
+    )
+    return { staff, ws, kitId: rows[0].id }
+  }
+
+  it('denies anon on both new tables — a brand kit is a client’s unreleased material', async () => {
+    const { plainId, staffId } = await asAdmin(async (db) => {
+      const { staff, ws, kitId } = await seedKit(db)
+      const plain = await seedUser(db, { isStaff: false })
+      await db.query(
+        `INSERT INTO brand_kit_ingest_runs (brand_kit_id, client_workspace_id, source_type, source_ref)
+         VALUES ($1, $2, 'instagram', 'purehealthae')`,
+        [kitId, ws],
+      )
+      return { plainId: plain, staffId: staff }
+    })
+
+    for (const table of ['brand_kit_ingest_runs', 'brand_kit_assets']) {
+      await expect(
+        asRole('anon', null, (db) => db.query(`SELECT count(*) FROM ${table}`)),
+      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    }
+
+    // A signed-in non-staff user reaches the table and RLS gives them nothing; staff can read.
+    const plain = await asRole('authenticated', plainId, (db) =>
+      db.query<{ n: number }>('SELECT count(*)::int AS n FROM brand_kit_ingest_runs'),
+    )
+    const staff = await asRole('authenticated', staffId, (db) =>
+      db.query<{ n: number }>('SELECT count(*)::int AS n FROM brand_kit_ingest_runs'),
+    )
+
+    expect(plain.rows[0].n).toBe(0)
+    expect(staff.rows[0].n).toBeGreaterThan(0)
+  })
+
+  it('grants authenticated exactly SELECT — because TRUNCATE is NOT subject to RLS', async () => {
+    // ─── The bug this test was written from ───
+    //
+    // These two tables shipped to production with RLS on and one staff-only SELECT policy each,
+    // and were still wrong. `ALTER DEFAULT PRIVILEGES` had granted `authenticated` the full set
+    // — DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE — at CREATE TABLE time.
+    // The migration revoked `anon` and stopped, because the POLICIES looked right.
+    //
+    // RLS default-denies the DML (there is no write policy), so INSERT/UPDATE/DELETE were in
+    // fact dead. **TRUNCATE was not.** TRUNCATE is not a row operation and RLS never sees it: a
+    // role holding the grant empties the table straight through every policy on it. Nothing
+    // could reach it via PostgREST, which has no TRUNCATE verb — so this was latent, and would
+    // have stayed latent until it wasn't.
+    //
+    // Hence: assert the GRANT, not the policy. A policy test would have passed on the broken
+    // schema. This one would not have.
+    const privs = await asAdmin(async (db) => {
+      const { rows } = await db.query<{ table_name: string; grantee: string; priv: string }>(
+        `SELECT table_name, grantee, privilege_type AS priv
+           FROM information_schema.role_table_grants
+          WHERE grantee IN ('anon', 'authenticated', 'PUBLIC')
+            AND table_name IN ('brand_kit_ingest_runs', 'brand_kit_assets')
+          ORDER BY table_name, grantee, priv`,
+      )
+      return rows
+    })
+
+    // anon holds nothing at all, and authenticated holds SELECT and only SELECT.
+    expect(privs.filter((p) => p.grantee !== 'authenticated')).toEqual([])
+    expect(privs.map((p) => `${p.table_name}:${p.priv}`).sort()).toEqual([
+      'brand_kit_assets:SELECT',
+      'brand_kit_ingest_runs:SELECT',
+    ])
+  })
+
+  it('so a signed-in non-staff user cannot TRUNCATE the table out from under the policy', async () => {
+    // The same fact, executed rather than introspected — a grant table can be read wrong, a
+    // TRUNCATE cannot. Before the fix this SUCCEEDED, and every row vanished despite RLS.
+    const { plainId, kitId, ws } = await asAdmin(async (db) => {
+      const { ws, kitId } = await seedKit(db)
+      await db.query(
+        `INSERT INTO brand_kit_ingest_runs (brand_kit_id, client_workspace_id, source_type, source_ref)
+         VALUES ($1, $2, 'instagram', 'purehealthae')`,
+        [kitId, ws],
+      )
+      const plain = await seedUser(db, { isStaff: false })
+      return { plainId: plain, kitId, ws }
+    })
+
+    await expect(
+      asRole('authenticated', plainId, (db) => db.query('TRUNCATE brand_kit_ingest_runs')),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+
+    // And the row is still there. (Read as admin — RLS would hide it from the plain user either
+    // way, so asking *them* whether it survived would prove nothing.)
+    const survived = await asAdmin(async (db) =>
+      db.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM brand_kit_ingest_runs WHERE brand_kit_id = $1',
+        [kitId],
+      ),
+    )
+    expect(survived.rows[0].n).toBe(1)
+    expect(ws).toBeTruthy()
+  })
+
+  it('makes the CAS claim real — external_run_id is unique, so a run is claimed once', async () => {
+    await asAdmin(async (db) => {
+      const { ws, kitId } = await seedKit(db)
+
+      const insert = () =>
+        db.query(
+          `INSERT INTO brand_kit_ingest_runs (brand_kit_id, client_workspace_id, source_type, source_ref, external_run_id)
+           VALUES ($1, $2, 'instagram', 'x', 'apify-run-1')`,
+          [kitId, ws],
+        )
+
+      await expect(insert()).resolves.toBeTruthy()
+      await expect(insert()).rejects.toSatisfy((e) => pgErrorCode(e) === '23505')
+    })
+  })
+
+  it('treats the same image mirrored twice as one asset', async () => {
+    // Apify retries a webhook 11× over 32 hours. Content-addressed by sha1, so the second
+    // delivery is a 23505 — which means "already have it", not "something broke".
+    await asAdmin(async (db) => {
+      const { ws, kitId } = await seedKit(db)
+
+      const insert = () =>
+        db.query(
+          `INSERT INTO brand_kit_assets (brand_kit_id, client_workspace_id, storage_path, sha1)
+           VALUES ($1, $2, $3, 'deadbeef')`,
+          [kitId, ws, `${ws}/${kitId}/deadbeef.jpg`],
+        )
+
+      await expect(insert()).resolves.toBeTruthy()
+      await expect(insert()).rejects.toSatisfy((e) => pgErrorCode(e) === '23505')
+    })
+  })
+
+  it('NO PERSISTED ASSET PATH CARRIES A META CDN SIGNATURE', async () => {
+    // Verification Contract #7. Instagram CDN urls are signed and expire — a real one returns
+    // `403 URL signature expired`. If one reaches storage_path, the mirror silently did not
+    // happen and the brand kit is a time bomb. `persistAsset` refuses at the write boundary;
+    // this is the standing query that proves it stayed refused.
+    await asAdmin(async (db) => {
+      const { ws, kitId } = await seedKit(db)
+      await db.query(
+        `INSERT INTO brand_kit_assets (brand_kit_id, client_workspace_id, storage_path, source_url, sha1)
+         VALUES ($1, $2, $3, $4, 'abc123')`,
+        [
+          kitId,
+          ws,
+          `${ws}/${kitId}/abc123.jpg`, // ours
+          'https://scontent.cdninstagram.com/x.jpg?oe=6892A1B4&oh=00_AYA', // provenance only
+        ],
+      )
+
+      const { rows } = await db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM brand_kit_assets
+          WHERE storage_path LIKE '%oe=%' OR storage_path LIKE '%oh=%'`,
+      )
+
+      expect(rows[0].n).toBe(0)
+    })
+  })
+})
+
+describe('the footgun — REVOKE FROM PUBLIC is not enough on this project', () => {
+  /**
+   * The single most important assertion in the harness.
+   *
+   * The production dump carries 24 `ALTER DEFAULT PRIVILEGES`, twelve of them
+   * `FOR ROLE postgres` — and migrations run AS postgres:
+   *
+   *     ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+   *       GRANT ALL ON FUNCTIONS TO anon, authenticated, service_role;
+   *
+   * So every function a migration creates is EXPLICITLY granted EXECUTE to `anon` and
+   * `authenticated` at CREATE time. The grants are not inherited from PUBLIC — they are
+   * attached directly. `REVOKE ... FROM PUBLIC` therefore does nothing, and
+   * `CREATE OR REPLACE` silently re-opens a function you previously locked down.
+   *
+   * If this test goes green on the first assertion (i.e. REVOKE FROM PUBLIC *does* lock it),
+   * the harness has stopped reproducing production and every other security assertion here
+   * is worthless.
+   */
+  const FN = 'harness_probe_secdef'
+
+  it('proves REVOKE FROM PUBLIC leaves anon and authenticated still able to execute', async () => {
+    await asAdmin(async (db) => {
+      await db.query(`
+        CREATE OR REPLACE FUNCTION public.${FN}() RETURNS text
+        LANGUAGE sql SECURITY DEFINER SET search_path TO 'public' AS $$ SELECT 'ran'::text $$;
+      `)
+      await db.query(`REVOKE EXECUTE ON FUNCTION public.${FN}() FROM PUBLIC`)
+
+      const { rows } = await db.query<{ anon: boolean; auth: boolean }>(
+        `SELECT has_function_privilege('anon', 'public.${FN}()', 'EXECUTE') AS anon,
+                has_function_privilege('authenticated', 'public.${FN}()', 'EXECUTE') AS auth`,
+      )
+
+      // Both TRUE. This is the bug, reproduced. The "fix" most engineers write did nothing.
+      expect(rows[0].anon).toBe(true)
+      expect(rows[0].auth).toBe(true)
+
+      await db.query(`DROP FUNCTION IF EXISTS public.${FN}()`)
+    })
+  })
+
+  it('only the full footer locks it down', async () => {
+    await asAdmin(async (db) => {
+      await db.query(`
+        CREATE OR REPLACE FUNCTION public.${FN}() RETURNS text
+        LANGUAGE sql SECURITY DEFINER SET search_path TO 'public' AS $$ SELECT 'ran'::text $$;
+      `)
+      await db.query(`REVOKE EXECUTE ON FUNCTION public.${FN}() FROM PUBLIC, anon, authenticated`)
+      await db.query(`GRANT EXECUTE ON FUNCTION public.${FN}() TO service_role`)
+
+      const { rows } = await db.query<{ anon: boolean; auth: boolean; svc: boolean }>(
+        `SELECT has_function_privilege('anon', 'public.${FN}()', 'EXECUTE') AS anon,
+                has_function_privilege('authenticated', 'public.${FN}()', 'EXECUTE') AS auth,
+                has_function_privilege('service_role', 'public.${FN}()', 'EXECUTE') AS svc`,
+      )
+
+      expect(rows[0].anon).toBe(false)
+      expect(rows[0].auth).toBe(false)
+      expect(rows[0].svc).toBe(true)
+
+      await db.query(`DROP FUNCTION IF EXISTS public.${FN}()`)
+    })
+  })
+
+  it('every SECURITY DEFINER function in production is un-executable as anon/authenticated', async () => {
+    // The standing audit. Production was clean on 2026-07-14 (19 of 19); this keeps it that
+    // way, and any new RPC the runtime adds must land here green or not land.
+    const leaky = await asAdmin(async (db) => {
+      const { rows } = await db.query<{ fn: string }>(`
+        SELECT (p.oid::regprocedure)::text AS fn
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public'
+          AND p.prosecdef
+          AND (has_function_privilege('anon', p.oid, 'EXECUTE')
+            OR has_function_privilege('authenticated', p.oid, 'EXECUTE'))
+        ORDER BY 1
+      `)
+      return rows.map((r) => r.fn)
+    })
+
+    expect(leaky).toEqual([])
+  })
+
+  it('no table in public grants TRUNCATE to anon or authenticated', async () => {
+    /**
+     * The TABLE analogue of the audit above — and the one that was missing.
+     *
+     * The same `ALTER DEFAULT PRIVILEGES` that hands out EXECUTE on functions also hands out
+     * `arwdDxtm` on TABLES, and the **D is TRUNCATE**. So every `CREATE TABLE` in `public` was
+     * silently granting it. That reached **80 tables (anon) / 82 (authenticated)** before anyone
+     * looked: `credits`, `publishers`, `compliance_audit_log`, `social_connections`, `runs`.
+     *
+     * RLS does not save you here, and cannot: **TRUNCATE is not a row operation.** No policy is
+     * ever consulted for it — a grantee empties the table straight through every policy on it.
+     * Enabling RLS narrows SELECT/INSERT/UPDATE/DELETE; it does not shrink a grant.
+     *
+     * Fixed schema-wide by `20260715_revoke_truncate_public_grants.sql`, which also strips the D
+     * from the default ACL so a NEW table arrives clean rather than needing a REVOKE footer that
+     * someone will eventually forget.
+     *
+     * This is written as a STANDING audit over the whole schema, not an allowlist of the tables
+     * that happened to be in the PR that found it. That distinction is the entire lesson: the
+     * previous version of this check named two tables, and the other eighty went unnoticed.
+     * Naming one table is a test that rots.
+     *
+     * Deliberately narrow on the privilege, though: INSERT/UPDATE/DELETE grants to
+     * `authenticated` are legitimate and load-bearing (that is how the browser writes through
+     * PostgREST, with RLS narrowing each row). Only TRUNCATE is asserted, because only TRUNCATE
+     * is the one RLS cannot police and the app never uses.
+     */
+    const offenders = await asAdmin(async (db) => {
+      const { rows } = await db.query<{ offender: string }>(`
+        SELECT table_name || ' [' || grantee || ']' AS offender
+        FROM information_schema.role_table_grants
+        WHERE table_schema = 'public'
+          AND grantee IN ('anon', 'authenticated')
+          AND privilege_type = 'TRUNCATE'
+        ORDER BY 1
+      `)
+      return rows.map((r) => r.offender)
+    })
+
+    expect(offenders).toEqual([])
+  })
+
+  it('a NEW table in public does not inherit TRUNCATE — the default ACL itself is fixed', async () => {
+    /**
+     * The revoke above is a one-time sweep. THIS is what stops it rotting: the migration also ran
+     *
+     *     ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+     *       REVOKE TRUNCATE ON TABLES FROM anon, authenticated;
+     *
+     * Without it, the very next `CREATE TABLE` re-grants TRUNCATE and the sweep above is undone.
+     * So create a table the way a migration would (as `postgres`) and assert what it inherits.
+     */
+    const TBL = 'harness_probe_default_acl'
+    await asAdmin(async (db) => {
+      try {
+        await db.query(`CREATE TABLE public.${TBL} (id int)`)
+
+        const { rows } = await db.query<{ anon: boolean; auth: boolean; svc: boolean }>(
+          `SELECT has_table_privilege('anon', 'public.${TBL}', 'TRUNCATE') AS anon,
+                  has_table_privilege('authenticated', 'public.${TBL}', 'TRUNCATE') AS auth,
+                  has_table_privilege('service_role', 'public.${TBL}', 'TRUNCATE') AS svc`,
+        )
+
+        // The whole point: a brand-new table, with no REVOKE footer of its own.
+        expect(rows[0].anon).toBe(false)
+        expect(rows[0].auth).toBe(false)
+        // service_role is the server's identity and is expected to keep it.
+        expect(rows[0].svc).toBe(true)
+      } finally {
+        // try/finally so a failing assertion cannot leave the probe table behind and trip the
+        // standing audit above with a phantom second failure.
+        await db.query(`DROP TABLE IF EXISTS public.${TBL}`)
+      }
+    })
+  })
+})
+
+// NOTE: the `exactly-once paid tool calls (U20 / KTD2)` suite is deliberately NOT here.
+// It is the only block in this file that reaches into `src/` (it dynamically imports
+// `@/lib/agent/tool-claim`), and that module ships with the durable agent runtime, not with
+// this harness. It lands in the runtime slice, alongside the code it protects — and it needs a
+// real fix first: mutation testing showed that replacing `withExactlyOnce`'s
+// `return recover(...)` with an unconditional throw leaves all 8 of its tests GREEN, because
+// the test simulates the crash with a `throw`, which runs the catch, marks the row `failed`,
+// and makes the retry get REFUSED rather than recovered. The genuine money-losing path
+// (OOM/SIGKILL -> catch never runs -> row stays `in_flight`) has no coverage at all.
+// See issue #316.

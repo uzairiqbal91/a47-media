@@ -1,0 +1,95 @@
+# The real-Postgres suite.
+#
+# ═══ Why this workflow exists ═══
+#
+# It exists because the suite it runs has NEVER RUN. `vitest.config.ts` excludes
+# `__tests__/integration/**` from the default run, and no workflow invoked `test:integration` —
+# so a suite that reproduces production's schema and proves its security posture was sitting in
+# the repo, correct, and never once executed. A safety net that is not attached to the gate is
+# decoration.
+#
+# ═══ Why a real database, and not a mock ═══
+#
+# Every bug this suite exists to catch lives IN the database and is INVISIBLE to a mock:
+#
+#   * a wrong `ON CONFLICT` target -> 42P10, which broke every social connection in prod
+#     (#311) and which a mocked `.upsert()` happily accepts;
+#   * a same-state CAS (`SET status='x' WHERE status='x'`) -> both racers match, and this repo
+#     has shipped exactly that bug with a mock proving it correct;
+#   * a GRANT that RLS does not police -> `authenticated` held TRUNCATE on ~80 tables (#313),
+#     and no amount of policy-reading finds that, because TRUNCATE is not a row operation.
+#
+# The last one is the point. These assertions have teeth: revert the grant fix and three of them
+# fail, and one of them *executes the attack* — a plain non-staff user empties a table with RLS
+# enabled.
+
+name: integration
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  integration:
+    name: vitest (real Postgres)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        # pgvector, NOT plain postgres:17. `supabase/baseline/0000_supabase_prelude.sql` runs
+        # `CREATE EXTENSION vector`, and two live tables carry vector(1536) columns
+        # (feed_articles.embedding, feed_cluster_centroids.centroid). A stock image fails on the
+        # first statement of the restore.
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # global-setup uses this only to CREATE/DROP the scratch database. `postgres` is superuser
+      # in this image, which the harness needs: it creates roles and swaps into them.
+      TEST_ADMIN_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      # psql **17**, not ubuntu's default client.
+      #
+      # `supabase/baseline/0001_public_schema.sql` carries `\restrict` / `\unrestrict` — psql
+      # meta-commands emitted by pg_dump since the 17.6 security release. An older psql does not
+      # know them and dies on the first one, which presents as "the harness is broken" rather
+      # than "the tool is stale". That is a bad hour, so pin the client.
+      - name: Install psql 17
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17
+          psql --version
+
+      - run: npm ci
+
+      # global-setup drops and rebuilds a scratch DB from supabase/baseline/ on every run, then
+      # applies POST_BASELINE_MIGRATIONS, then asserts the restored schema actually looks like
+      # production (~83 tables / ~184 policies / 19 SECURITY DEFINER functions). It fails LOUD if
+      # Postgres is unreachable rather than skipping — a suite that silently skips is a suite
+      # that passes everything.
+      - name: Integration suite
+        run: npm run test:integration
