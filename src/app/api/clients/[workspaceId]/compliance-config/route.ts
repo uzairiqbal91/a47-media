@@ -1,0 +1,145 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { z } from 'zod'
+import { createClient } from '@/lib/supabase/server'
+import {
+  createStaffWorkspaceSession,
+  staffSessionErrorResponse,
+} from '@/lib/workspace/staff-workspace-client'
+import {
+  APPROVER_ROLES,
+  ComplianceConfigError,
+  loadComplianceConfig,
+  saveComplianceConfig,
+} from '@/lib/clients/compliance-config'
+
+/**
+ * GET/PUT /api/clients/[workspaceId]/compliance-config
+ *
+ * Staff-only — `createStaffWorkspaceSession`, not `resolveWorkspaceActor`. The actor
+ * predicate's owner arm would let a self-serve user declare their own workspace regulated
+ * and appoint their own approvers, which is precisely the separation of duties the gate
+ * exists to enforce. Configuring compliance for a client is an agency action.
+ *
+ * No new SECURITY DEFINER RPC: the writes go through the service client behind this check.
+ * (Had one been needed it would carry the full REVOKE footer — on this project
+ * `REVOKE FROM PUBLIC` alone is insufficient, and `CREATE OR REPLACE` re-applies the default
+ * grants.)
+ */
+
+const bodySchema = z.object({
+  jurisdiction: z.string().trim().max(120).nullable().optional(),
+  regulator: z.string().trim().max(120).nullable().optional(),
+  dataResidencyRegion: z.string().trim().max(120).nullable().optional(),
+  brandPackReady: z.boolean().default(false),
+  approvers: z
+    .array(
+      z.object({
+        approverId: z.string().uuid(),
+        role: z.enum(APPROVER_ROLES),
+      }),
+    )
+    .max(20)
+    .default([]),
+})
+
+export async function GET(
+  _req: NextRequest,
+  { params }: { params: Promise<{ workspaceId: string }> },
+) {
+  const { workspaceId } = await params
+  const supabase = await createClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const session = await createStaffWorkspaceSession(workspaceId, user.id)
+  if (!session.ok) return staffSessionErrorResponse(session)
+
+  const config = await loadComplianceConfig(session.client, workspaceId)
+
+  // The staff roster, so the form can offer approvers by name rather than by uuid.
+  const { data: staff } = await session.client
+    .from('publishers')
+    .select('id, name, display_name')
+    .eq('is_staff', true)
+    .order('name', { ascending: true })
+
+  return NextResponse.json({ config, staff: staff ?? [] })
+}
+
+export async function PUT(
+  req: NextRequest,
+  { params }: { params: Promise<{ workspaceId: string }> },
+) {
+  const { workspaceId } = await params
+  const supabase = await createClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const session = await createStaffWorkspaceSession(workspaceId, user.id)
+  if (!session.ok) return staffSessionErrorResponse(session)
+
+  const parsed = bodySchema.safeParse(await req.json().catch(() => ({})))
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: 'Invalid compliance config', details: parsed.error.flatten() },
+      { status: 400 },
+    )
+  }
+
+  // A jurisdiction with no approver is a workspace that can never publish: the gate demands
+  // an independent human approval, and there would be nobody able to give it. Refuse it here
+  // rather than let the operator discover it at the publish chokepoint.
+  const { jurisdiction, approvers } = parsed.data
+  if (jurisdiction && approvers.length === 0) {
+    return NextResponse.json(
+      {
+        error:
+          'A regulated workspace needs at least one approver. Without one, nothing in it can ever publish — the gate requires an independent human approval.',
+      },
+      { status: 400 },
+    )
+  }
+
+  // No self-granting.
+  //
+  // The database has a `prevent_self_grant_approver` trigger — and it EXEMPTS `service_role`,
+  // which is exactly what this route writes as. So routing the write through the service
+  // client would silently turn a database-enforced rule into no rule at all. Enforce it here,
+  // where the caller's identity is still known.
+  if (approvers.some((a) => a.approverId === user.id)) {
+    return NextResponse.json(
+      { error: 'You cannot grant yourself the compliance approver role.' },
+      { status: 400 },
+    )
+  }
+
+  try {
+    const config = await saveComplianceConfig(
+      session.client,
+      workspaceId,
+      {
+        jurisdiction: jurisdiction ?? null,
+        regulator: parsed.data.regulator ?? null,
+        dataResidencyRegion: parsed.data.dataResidencyRegion ?? null,
+        brandPackReady: parsed.data.brandPackReady,
+        approvers,
+      },
+      user.id,
+    )
+
+    return NextResponse.json({ config })
+  } catch (e) {
+    if (e instanceof ComplianceConfigError) {
+      // Includes the exempt-pieces trigger's own message, verbatim — "resolve the
+      // not_regulated pieces first" is actionable; "failed to save" is not.
+      return NextResponse.json({ error: e.message }, { status: 409 })
+    }
+    throw e
+  }
+}

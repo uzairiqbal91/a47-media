@@ -912,6 +912,59 @@ describe('the footgun — REVOKE FROM PUBLIC is not enough on this project', () 
   })
 })
 
+describe('the harness reproduces production’s auth.uid() — including the empty-string case', () => {
+  /**
+   * A harness that does not behave like production is worse than no harness: it gives every
+   * assertion in this file a false pass, and you cannot tell which.
+   *
+   * `supabase/baseline/0001_public_schema.sql` is a real `pg_dump`, but it is **public-only** —
+   * there is no `auth` schema in it. So `0000_supabase_prelude.sql` HAND-WRITES `auth.uid()` and
+   * `auth.role()`, and a hand-written approximation is exactly where fidelity goes to die.
+   *
+   * It did. The prelude originally applied the nullif AFTER the cast:
+   *
+   *     nullif(current_setting('request.jwt.claims', true)::jsonb ->> 'sub', '')   -- WRONG
+   *
+   * while production (Supabase's own) applies it to the RAW STRING, before it:
+   *
+   *     nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'   -- prod
+   *
+   * That matters because a custom GUC set only with `SET LOCAL` reverts to the **empty string**
+   * on rollback, not to unset — so a pooled connection that had ever impersonated somebody
+   * carried `request.jwt.claims = ''`. Production shrugs (`''` -> NULL). The harness raised
+   * `invalid input syntax for type json` and killed five tests during SEEDING, because
+   * `compliance_workspace_approvers` carries a trigger that calls `auth.uid()`.
+   *
+   * The tempting fix is to reset the GUC in `asAdmin`. That hides the divergence instead of
+   * fixing it. The real fix is to make the prelude match production — and this test is what keeps
+   * it matching.
+   */
+  it('auth.uid() returns NULL on an empty claims GUC — it does not raise 22P02/invalid json', async () => {
+    const uid = await asAdmin(async (db) => {
+      // Reproduce the exact state a pooled connection is left in after `asRole` rolls back.
+      await db.query(`SELECT set_config('request.jwt.claims', '', false)`)
+      const { rows } = await db.query<{ uid: string | null; role: string | null }>(
+        `SELECT auth.uid() AS uid, auth.role() AS role`,
+      )
+      await db.query(`SELECT set_config('request.jwt.claims', '', false)`)
+      return rows[0]
+    })
+
+    // Production's behaviour: no identity, no exception.
+    expect(uid.uid).toBeNull()
+    expect(uid.role).toBeNull()
+  })
+
+  it('auth.uid() still resolves a real subject', async () => {
+    // The guard must not have broken the happy path.
+    const uid = await asRole('authenticated', '11111111-1111-1111-1111-111111111111', async (db) => {
+      const { rows } = await db.query<{ uid: string }>(`SELECT auth.uid() AS uid`)
+      return rows[0].uid
+    })
+    expect(uid).toBe('11111111-1111-1111-1111-111111111111')
+  })
+})
+
 // NOTE: the `exactly-once paid tool calls (U20 / KTD2)` suite is deliberately NOT here.
 // It is the only block in this file that reaches into `src/` (it dynamically imports
 // `@/lib/agent/tool-claim`), and that module ships with the durable agent runtime, not with

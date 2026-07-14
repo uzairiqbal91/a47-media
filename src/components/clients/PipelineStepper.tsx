@@ -7,6 +7,7 @@ import { WizardAccordion, type WizardStep } from '@/components/ui/wizard-accordi
 import { SampleStep } from './SampleStep'
 import { InterviewStep } from './InterviewStep'
 import { MasterLensStep } from './MasterLensStep'
+import { EditorialGuidelineStep } from './EditorialGuidelineStep'
 import type {
   ClientInterview,
   EditorialGuidelineVersion,
@@ -14,18 +15,24 @@ import type {
 import type { LensVersionLite } from './ClientDetailLayout'
 
 /**
- * Three-step House Lens pipeline stepper (U5 streamline).
+ * House Lens pipeline stepper.
  *
  * Steps surfaced to the AM:
  *   1. Sample Lens
  *   2. Interview
  *   3. Master Lens
+ *   4. Editorial Guideline  <- reactivated
  *
- * The Q&A Lens (formerly step 3) and Editorial Guideline (formerly step 5)
- * steps are intentionally hidden but their components, API routes, and DB
- * paths remain functional (R29 — reactivation guarantee). To restore them,
- * append their entries back to `PIPELINE_STEPS` below and re-add the
- * `renderContent` branches; no other code changes required.
+ * The Editorial Guideline was hidden behind this array while its components, API routes and
+ * DB paths stayed live (the R29 reactivation guarantee). It is the comprehensive brand
+ * document the whole client pipeline exists to produce — 19 section descriptors in code, a
+ * 7-value status marker with a pure transition table, a two-counter version model, and a CAS
+ * approve — all built, all tested, and reachable by nobody. The guarantee held exactly as
+ * written: appending the entry and its `renderContent` branch was the whole change.
+ *
+ * The Q&A Lens (formerly step 3) remains hidden under the same guarantee — it is an
+ * intermediate artifact the chained generation produces on its way to the Master Lens, not
+ * something the AM needs a panel for.
  *
  * When the AM clicks "Generate House Lens" in Step 2, this stepper runs the
  * chained backend flow (qa-lens-generate → master-lens-generate) on its own
@@ -49,6 +56,11 @@ export const PIPELINE_STEPS: WizardStep[] = [
     title: 'Master Lens',
     description: 'Sample + interview → Definitive lens',
   },
+  {
+    id: 'guideline',
+    title: 'Editorial Guideline',
+    description: 'The comprehensive brand document, seeded from the Definitive lens',
+  },
 ]
 
 export type HouseLensGenerationState =
@@ -66,12 +78,8 @@ export interface PipelineStepperProps {
   masterLens: LensVersionLite | null
   interview: ClientInterview | null
   initialSampleInputs: string[]
-  // R29 reactivation reservations — these props feed `EditorialGuidelineStep`
-  // (currently hidden) when its entry is re-added to `PIPELINE_STEPS`. They
-  // look unused under the streamlined 3-step flow but are NOT dead code:
-  // removing them silently breaks the plan's reactivation guarantee. Do not
-  // delete without coordinating with the Editorial Guideline reactivation
-  // plan.
+  // These feed `EditorialGuidelineStep` (step 4). They were reserved, unused, for exactly
+  // this — the reactivation cost one array entry and one render branch.
   currentGuidelineVersion: EditorialGuidelineVersion | null
   guidelineVersions: EditorialGuidelineVersion[]
   masterLensDefinitiveSet: boolean
@@ -82,23 +90,29 @@ export interface PipelineStepperProps {
 }
 
 /**
- * Compute the highest index reachable under the streamlined 3-step flow.
+ * Compute the highest step index the AM can reach.
  *   - 0 (Sample)     — always reachable
- *   - 1 (Interview)  — reachable iff sample lens exists
- *   - 2 (Master)     — reachable iff qa lens exists (the chained generation
- *     also bumps this to 2 optimistically so the user lands on Step 3 while
- *     the backend runs)
+ *   - 1 (Interview)  — reachable iff a sample lens exists
+ *   - 2 (Master)     — reachable iff a qa lens exists (the chained generation also bumps
+ *     this to 2 optimistically, so the user lands on Master while the backend runs)
+ *   - 3 (Guideline)  — reachable iff a master lens exists. The guideline is SEEDED from the
+ *     Definitive master lens, so there is nothing to show before one exists. The step itself
+ *     handles the "master lens not yet promoted to Definitive" state — that is what its
+ *     `masterLensDefinitiveSet` prop is for — so reachability keys off existence, not
+ *     promotion, or the AM could never open the step that tells them what to do next.
  *
  * Exported for the test suite.
  */
 export function computeMaxStepReached(args: {
   sampleLens: LensVersionLite | null
   qaLens: LensVersionLite | null
+  masterLens?: LensVersionLite | null
   interview: ClientInterview | null
 }): number {
   if (!args.sampleLens) return 0
   let reached = 1
   if (args.qaLens) reached = 2
+  if (args.masterLens) reached = 3
   return reached
 }
 
@@ -107,6 +121,7 @@ export function PipelineStepper(props: PipelineStepperProps) {
   const maxStepReachedFromData = computeMaxStepReached({
     sampleLens: props.sampleLens,
     qaLens: props.qaLens,
+    masterLens: props.masterLens,
     interview: props.interview,
   })
 
@@ -280,6 +295,20 @@ export function PipelineStepper(props: PipelineStepperProps) {
           houseLensGenerationState={houseLensGenerationState}
           houseLensError={houseLensError}
           onRetryHouseLens={handleRetryHouseLens}
+        />
+      )
+    }
+    if (stepId === 'guideline') {
+      return (
+        <EditorialGuidelineStep
+          workspaceId={props.workspaceId}
+          currentGuidelineVersion={props.currentGuidelineVersion}
+          guidelineVersions={props.guidelineVersions}
+          masterLensDefinitiveSet={props.masterLensDefinitiveSet}
+          masterLensDefinitiveAt={props.masterLensDefinitiveAt}
+          sampleInputsUpdatedAt={props.sampleInputsUpdatedAt}
+          currentUserId={props.currentUserId}
+          currentUserDisplayName={props.currentUserDisplayName}
         />
       )
     }

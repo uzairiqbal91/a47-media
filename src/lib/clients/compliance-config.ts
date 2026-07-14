@@ -1,0 +1,180 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+/**
+ * Configuring a client workspace as REGULATED.
+ *
+ * `compliance_workspace_config` and `compliance_workspace_approvers` had zero writers in
+ * `src/`. The tables, the RLS, the gate, the approval queue and the publish chokepoint were
+ * all built around them — and the only way to mark a workspace regulated was to open the SQL
+ * editor. For client #1 that is honest (you learn the shape by setting it once). For client
+ * #2 it is a bottleneck with a person in it.
+ *
+ * ─── Two things the database will do to you here ───
+ *
+ * **1. A trigger forbids setting a jurisdiction while exempt pieces exist.**
+ * `enforce_jurisdiction_set_no_exempt_pieces` raises if the workspace holds any
+ * `compliance_pieces` in `not_regulated` or `legacy_exempt`. Configure compliance BEFORE
+ * producing content in a workspace, or resolve what is already there. The error is a plain
+ * `RAISE EXCEPTION`, so it arrives as a message, not a code — it is surfaced verbatim rather
+ * than swallowed into "failed to save".
+ *
+ * **2. The approver uniqueness index is PARTIAL** — `UNIQUE (client_workspace_id,
+ * approver_id) WHERE revoked_at IS NULL` — so `ON CONFLICT` cannot infer it and an upsert
+ * dies with 42P10. (Third time in this codebase; the same mistake in `social_connections` has
+ * been breaking every social account connection in production.) Approvers are therefore
+ * reconciled by hand: revoke what is no longer wanted, insert what is newly wanted, leave the
+ * rest alone.
+ *
+ * Approvers are SOFT-revoked. `is_workspace_approver` filters `revoked_at IS NULL`, the FK is
+ * `ON DELETE RESTRICT`, and an approval already hash-chained into the audit log must keep
+ * pointing at a real row.
+ */
+
+export const APPROVER_ROLES = ['compliance_officer', 'mlro'] as const
+export type ApproverRole = (typeof APPROVER_ROLES)[number]
+
+export interface ComplianceApprover {
+  approverId: string
+  role: ApproverRole
+}
+
+export interface ComplianceConfig {
+  jurisdiction: string | null
+  regulator: string | null
+  dataResidencyRegion: string | null
+  brandPackReady: boolean
+  approvers: ComplianceApprover[]
+}
+
+/** Raised when the database refuses the config for a reason the operator must read. */
+export class ComplianceConfigError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ComplianceConfigError'
+  }
+}
+
+export async function loadComplianceConfig(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<ComplianceConfig> {
+  const [{ data: config }, { data: approvers }] = await Promise.all([
+    client
+      .from('compliance_workspace_config')
+      .select('jurisdiction, regulator, data_residency_region, brand_pack_ready')
+      .eq('client_workspace_id', workspaceId)
+      .maybeSingle(),
+    client
+      .from('compliance_workspace_approvers')
+      .select('approver_id, role')
+      .eq('client_workspace_id', workspaceId)
+      .is('revoked_at', null),
+  ])
+
+  const row = config as {
+    jurisdiction?: string | null
+    regulator?: string | null
+    data_residency_region?: string | null
+    brand_pack_ready?: boolean
+  } | null
+
+  return {
+    jurisdiction: row?.jurisdiction ?? null,
+    regulator: row?.regulator ?? null,
+    dataResidencyRegion: row?.data_residency_region ?? null,
+    brandPackReady: row?.brand_pack_ready ?? false,
+    approvers: ((approvers ?? []) as Array<{ approver_id: string; role: ApproverRole }>).map(
+      (a) => ({ approverId: a.approver_id, role: a.role }),
+    ),
+  }
+}
+
+/**
+ * Write the config and reconcile the approver set.
+ *
+ * @param grantedBy the staff member making the change — recorded on each new grant.
+ */
+export async function saveComplianceConfig(
+  client: SupabaseClient,
+  workspaceId: string,
+  input: ComplianceConfig,
+  grantedBy: string,
+): Promise<ComplianceConfig> {
+  // The config row is keyed by workspace, so a plain (non-partial) primary key backs it and
+  // an upsert is safe here.
+  const { error: configError } = await client.from('compliance_workspace_config').upsert(
+    {
+      client_workspace_id: workspaceId,
+      jurisdiction: input.jurisdiction || null,
+      regulator: input.regulator || null,
+      data_residency_region: input.dataResidencyRegion || null,
+      brand_pack_ready: input.brandPackReady,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'client_workspace_id' },
+  )
+
+  if (configError) {
+    // The exempt-pieces trigger raises a message, not a code. Surface it — "resolve the
+    // not_regulated pieces first" is actionable; "failed to save" is not.
+    throw new ComplianceConfigError(configError.message)
+  }
+
+  await reconcileApprovers(client, workspaceId, input.approvers, grantedBy)
+
+  return loadComplianceConfig(client, workspaceId)
+}
+
+/**
+ * Bring the active approver set in line with `desired`, without an upsert.
+ *
+ * Revoke first, then insert. If a staff member's role changed, the revoke of their old grant
+ * must land before the insert of the new one, or the partial unique index rejects the insert
+ * — the old row is still active at that moment.
+ */
+async function reconcileApprovers(
+  client: SupabaseClient,
+  workspaceId: string,
+  desired: ComplianceApprover[],
+  grantedBy: string,
+): Promise<void> {
+  const { data: existing } = await client
+    .from('compliance_workspace_approvers')
+    .select('id, approver_id, role')
+    .eq('client_workspace_id', workspaceId)
+    .is('revoked_at', null)
+
+  const active = (existing ?? []) as Array<{ id: string; approver_id: string; role: ApproverRole }>
+  const desiredById = new Map(desired.map((a) => [a.approverId, a.role]))
+
+  // Revoke: no longer wanted, or wanted with a different role.
+  const toRevoke = active.filter((a) => desiredById.get(a.approver_id) !== a.role)
+  if (toRevoke.length > 0) {
+    const { error } = await client
+      .from('compliance_workspace_approvers')
+      .update({ revoked_at: new Date().toISOString() })
+      .in(
+        'id',
+        toRevoke.map((a) => a.id),
+      )
+    if (error) throw new ComplianceConfigError(`Failed to revoke approvers: ${error.message}`)
+  }
+
+  // Insert: wanted, and not already active with that exact role.
+  const stillActive = new Set(
+    active.filter((a) => desiredById.get(a.approver_id) === a.role).map((a) => a.approver_id),
+  )
+  const toInsert = desired.filter((a) => !stillActive.has(a.approverId))
+
+  if (toInsert.length > 0) {
+    const { error } = await client.from('compliance_workspace_approvers').insert(
+      toInsert.map((a) => ({
+        client_workspace_id: workspaceId,
+        approver_id: a.approverId,
+        role: a.role,
+        granted_by: grantedBy,
+      })),
+    )
+    if (error) throw new ComplianceConfigError(`Failed to grant approvers: ${error.message}`)
+  }
+}

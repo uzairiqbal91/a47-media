@@ -65,40 +65,43 @@ export async function asRole<T>(
  * A superuser connection, for arranging fixtures. NOT for assertions — the superuser
  * bypasses RLS, so asserting through it proves nothing about what a user can see.
  *
- * ─── Why it resets `request.jwt.claims` first ───
+ * ─── Do NOT re-add a `request.jwt.claims` reset here ───
  *
- * Because `asRole` poisons the connection it hands back to the pool, and the poison is silent.
+ * #317 did, and it was the wrong layer. The story is worth keeping, because the instinct to
+ * "just reset it in the helper" is strong and it papers over a real fidelity bug.
  *
- * `asRole` sets the claims with `set_config(..., true)` — transaction-local — and always rolls
- * back, which looks airtight. It is not. **A custom GUC that was never set at session level does
- * NOT revert to "unset" when a SET LOCAL is rolled back. It reverts to the EMPTY STRING.**
- * Measured on PG17:
+ * The symptom: five tests died with `invalid input syntax for type json` while merely SEEDING an
+ * approver. The cause is a genuine Postgres subtlety — **a custom GUC that was never set at
+ * session level does not revert to "unset" when a SET LOCAL is rolled back; it reverts to the
+ * EMPTY STRING.** Measured on PG17:
  *
  *     before any set : NULL
- *     inside txn     : '{"sub":"…","role":"authenticated"}'
- *     after ROLLBACK : ''            <-- not NULL
+ *     inside txn     : '{"sub":"…","role":"authenticated"}'   -- set_config(..., is_local = true)
+ *     after ROLLBACK : ''                                     -- not NULL
  *
- * That connection then goes back into the pool. The next `asAdmin` to touch anything that calls
- * `auth.uid()` — which is `nullif(current_setting('request.jwt.claims', true)::jsonb ->> 'sub',
- * '')::uuid` — evaluates `''::jsonb` and dies with `invalid input syntax for type json`.
+ * `asRole` always rolls back, so it hands the connection back to the pool carrying
+ * `request.jwt.claims = ''`. Anything that then calls `auth.uid()` casts `''::jsonb` and dies.
+ * (`compliance_workspace_approvers` carries the `prevent_self_grant_approver` trigger, which
+ * calls it — hence seeding blew up.)
  *
- * It is not hypothetical and it is not rare: `compliance_workspace_approvers` carries the
- * `prevent_self_grant_approver` trigger, which calls `auth.uid()`, so merely SEEDING an approver
- * blows up. Five tests failed on exactly this.
+ * **But production is not affected, and never was.** Supabase's real `auth.uid()` NULLIFs the raw
+ * string BEFORE the cast:
  *
- * The failure is **order- and pool-dependent** — it needs an `asRole` to have run first on the
- * same physical connection — which makes it the worst kind of bug to leave in a harness whose
- * entire job is to be trustworthy: it passes locally, and it flakes in CI.
+ *     coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''),
+ *              (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'))::uuid
  *
- * So: reset the GUC to a VALID json value on every checkout. `'{}'` means "no JWT", which is
- * exactly what a direct superuser connection is — `auth.uid()` and `auth.role()` both resolve to
- * NULL, and the trigger's `NEW.approver_id = auth.uid()` is NULL, so it does not fire. Session
- * level (`is_local = false`) on purpose: it must survive whatever transaction `fn` opens.
+ * The bug was in `supabase/baseline/0000_supabase_prelude.sql` — a HAND-WRITTEN approximation of
+ * the auth schema (the dump is `public`-only), which applied the nullif AFTER the cast. So the
+ * harness's `auth.uid()` did not behave like production's, and a helper-level reset would have
+ * hidden that divergence rather than fixed it — in a harness whose entire value is that it
+ * reproduces production.
+ *
+ * The prelude is fixed (U10). `auth.uid()` now matches prod, `''` resolves to NULL exactly as it
+ * does in production, and the reset here is unnecessary. Verified: removing it leaves 33/33 green.
  */
 export async function asAdmin<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await getPool().connect()
   try {
-    await client.query(`SELECT set_config('request.jwt.claims', '{}', false)`)
     return await fn(client)
   } finally {
     client.release()

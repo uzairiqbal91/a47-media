@@ -101,12 +101,24 @@ CREATE TABLE IF NOT EXISTS auth.users (
 -- These MUST read the same GUC production reads (`request.jwt.claims`), or every
 -- RLS test in the suite is theatre: the harness impersonates a user by SETting
 -- that claim, and a stub that ignores it would make every policy pass.
+--
+-- THE EMPTY-STRING TRAP. `nullif(current_setting(...), '')` — note it NULLIFs the raw
+-- STRING, before the ::jsonb cast, and not the extracted claim afterwards. A custom GUC that
+-- has ever been assigned in a session does not revert to *unset* when a transaction rolls
+-- back; it reverts to the EMPTY STRING. So on a pooled connection that previously
+-- impersonated somebody, `current_setting('request.jwt.claims', true)` returns '' — and
+-- `''::jsonb` raises `invalid input syntax for type json`, blowing up every policy and
+-- trigger that calls auth.uid(), on a connection that merely got recycled.
+--
+-- Found by this harness: `prevent_self_grant_approver` calls auth.uid(), and the compliance
+-- tests died on a connection the RLS tests had used first. A real deployment hits the same
+-- shape whenever PgBouncer hands a connection on.
 CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
-  SELECT nullif(current_setting('request.jwt.claims', true)::jsonb ->> 'sub', '')::uuid;
+  SELECT nullif(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub', '')::uuid;
 $$;
 
 CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $$
-  SELECT nullif(current_setting('request.jwt.claims', true)::jsonb ->> 'role', '')::text;
+  SELECT nullif(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role', '')::text;
 $$;
 
 CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$

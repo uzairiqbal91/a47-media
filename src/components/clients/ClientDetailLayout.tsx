@@ -52,13 +52,35 @@ export interface ClientDetailLayoutProps {
 export function ClientDetailLayout(props: ClientDetailLayoutProps) {
   return (
     <div className="max-w-6xl mx-auto space-y-6">
-      <Link
-        href="/dashboard/clients"
-        className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors"
-      >
-        <ArrowLeft className="h-4 w-4" />
-        All clients
-      </Link>
+      <div className="flex items-center justify-between">
+        <Link
+          href="/dashboard/clients"
+          className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          All clients
+        </Link>
+        {/*
+          Both surfaces existed only in the database until now. The approval queue was built
+          and took one prop but had no way in — a regulated piece could enter the compliance
+          gate with no screen to approve it on. And the only way to mark a workspace regulated
+          in the first place was to open the SQL editor.
+        */}
+        <div className="flex items-center gap-4">
+          <Link
+            href={`/dashboard/clients/${props.workspace.id}/compliance`}
+            className="inline-flex items-center gap-1 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
+          >
+            Compliance
+          </Link>
+          <Link
+            href={`/dashboard/clients/${props.workspace.id}/approvals`}
+            className="inline-flex items-center gap-1 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
+          >
+            Approvals
+          </Link>
+        </div>
+      </div>
       <IntakeBanner workspace={props.workspace} />
       <ClientMetadataHeader
         workspace={props.workspace}

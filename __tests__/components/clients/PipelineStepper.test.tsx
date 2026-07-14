@@ -1,10 +1,10 @@
 /**
- * Tests for `<PipelineStepper>` after U5 streamline.
+ * Tests for `<PipelineStepper>`.
  *
  * Covers:
  *   - `computeMaxStepReached` per pipeline state (no sample / sample only /
  *     qa lens present)
- *   - Three step titles render — Q&A Lens + Editorial Guideline hidden
+ *   - Four step titles render — the Editorial Guideline is reactivated; Q&A stays hidden
  *   - Each step slot renders its expected component (mocked)
  *   - Continue from Sample step advances to Interview
  *   - Generate House Lens from Interview runs qa-lens then master-lens, lands
@@ -84,6 +84,12 @@ vi.mock('@/components/clients/MasterLensStep', () => ({
     </div>
   ),
 }))
+vi.mock('@/components/clients/EditorialGuidelineStep', () => ({
+  EditorialGuidelineStep: ({ workspaceId }: { workspaceId: string }) => (
+    <div data-testid="guideline-step-stub">{workspaceId}</div>
+  ),
+}))
+
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
 }))
@@ -193,13 +199,49 @@ describe('<PipelineStepper>', () => {
     )
   }
 
-  it('renders exactly three step titles — Q&A and Editorial Guideline are hidden (R17, R28, AE8)', () => {
+  it('renders four step titles — the Editorial Guideline is reactivated; Q&A stays hidden', () => {
+    // The guideline is the comprehensive brand document the whole client pipeline exists to
+    // produce: 19 section descriptors, a status-marker transition table, a two-counter
+    // version model, a CAS approve — all built, all tested, and previously reachable by
+    // nobody, hidden behind a three-entry array.
+    //
+    // The Q&A Lens stays hidden by design: it is an intermediate artifact the chained
+    // generation produces on its way to the Master Lens, not a panel the AM needs.
     renderWith()
     expect(screen.getByText('Sample Lens')).toBeInTheDocument()
     expect(screen.getByText('Interview')).toBeInTheDocument()
     expect(screen.getByText('Master Lens')).toBeInTheDocument()
+    expect(screen.getByText('Editorial Guideline')).toBeInTheDocument()
     expect(screen.queryByText('Q&A Lens')).not.toBeInTheDocument()
-    expect(screen.queryByText('Editorial Guideline')).not.toBeInTheDocument()
+  })
+
+  it('locks the Editorial Guideline until a Master Lens exists to seed it from', () => {
+    renderWith({ sampleLens: makeLens(), qaLens: makeLens() })
+
+    const guidelineBtns = screen.getAllByRole('button', { name: /editorial guideline/i })
+    expect(guidelineBtns.length).toBeGreaterThan(0)
+    guidelineBtns.forEach((btn) => expect(btn).toBeDisabled())
+  })
+
+  it('renders the EditorialGuidelineStep when the guideline step is opened', () => {
+    renderWith({ sampleLens: makeLens(), qaLens: makeLens(), masterLens: makeLens() })
+
+    const guidelineBtn = screen
+      .getAllByRole('button', { name: /editorial guideline/i })
+      .find((btn) => !(btn as HTMLButtonElement).disabled)!
+    fireEvent.click(guidelineBtn)
+
+    expect(screen.getByTestId('guideline-step-stub')).toBeInTheDocument()
+  })
+
+  it('unlocks the Editorial Guideline once a Master Lens exists', () => {
+    // Reachability keys off the master lens EXISTING, not off it being promoted to
+    // Definitive — the step itself is what tells the AM to go promote it, so gating on
+    // promotion would hide the instructions behind the thing they instruct you to do.
+    renderWith({ sampleLens: makeLens(), qaLens: makeLens(), masterLens: makeLens() })
+
+    const guidelineBtns = screen.getAllByRole('button', { name: /editorial guideline/i })
+    expect(guidelineBtns.some((btn) => !(btn as HTMLButtonElement).disabled)).toBe(true)
   })
 
   it('renders the SampleStep component as the active step on a brand-new client', () => {
