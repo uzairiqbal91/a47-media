@@ -43,15 +43,16 @@ async function imagePartFromUrl(url: string): Promise<Extract<InputPart, { type:
 }
 
 /** Video output tokens per second of 720p (probe-verified 2026-07-14: 57,920 tok = 10s). */
-const VIDEO_TOKENS_PER_SECOND = 5792
+export const VIDEO_TOKENS_PER_SECOND = 5792
 
 /**
  * Derive the ACTUAL produced clip length (whole seconds) from the response usage.
  * Server-observed and unspoofable — this is what we bill on, for both generate and edit
  * (a crafted request can't change the model's real output). Returns undefined if the
  * usage block is missing so the caller falls back to the charged cap (never underbills).
+ * Exported for unit testing — it is the billing-critical quantity.
  */
-function outputVideoSeconds(data: Record<string, unknown>): number | undefined {
+export function outputVideoSeconds(data: Record<string, unknown>): number | undefined {
   const usage = data.usage as { output_tokens_by_modality?: Array<{ modality?: string; tokens?: number }> } | undefined
   const tokens = usage?.output_tokens_by_modality?.find(m => m.modality === 'video')?.tokens
   if (typeof tokens !== 'number' || tokens <= 0) return undefined
