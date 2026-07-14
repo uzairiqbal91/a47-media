@@ -1,0 +1,119 @@
+'use client'
+
+import Link from 'next/link'
+import { AlertTriangle, ShieldCheck, Eye, ArrowRight } from 'lucide-react'
+import type { ExceptionKind, WorkspaceException } from '@/lib/mission-control/exceptions'
+
+/**
+ * What needs a human, across every client, oldest and most urgent first.
+ *
+ * This is the thesis of the product rendered as a list: one operator runs many clients by
+ * looking at what is stuck, not at what is fine.
+ *
+ * Every row links to a surface gated on the same predicate that gated this list, so a row
+ * that appears here always opens. The alternative — a list and a detail page that disagree
+ * about who is allowed in — is a bug this repo has already shipped once.
+ */
+
+const KIND_META: Record<
+  ExceptionKind,
+  { icon: typeof AlertTriangle; label: string; className: string }
+> = {
+  compliance_approval: {
+    icon: ShieldCheck,
+    label: 'Approval',
+    className: 'text-primary',
+  },
+  content_review: {
+    icon: Eye,
+    label: 'Review',
+    className: 'text-amber-600',
+  },
+  failed_run: {
+    icon: AlertTriangle,
+    label: 'Failed',
+    className: 'text-destructive',
+  },
+}
+
+export function ExceptionQueue({
+  exceptions,
+  total,
+}: {
+  exceptions: WorkspaceException[]
+  /**
+   * The true total across all lanes, BEFORE the per-lane cap.
+   *
+   * The list is capped so a client with a thousand failed runs cannot make this page unusable.
+   * But a truncated queue that reports its own length as the total tells the operator they have
+   * cleared everything when they have not — so when the two differ, say so.
+   */
+  total: number
+}) {
+  if (exceptions.length === 0) {
+    return (
+      <section className="rounded-lg border border-editorial-rule bg-card p-6">
+        <h2 className="font-display text-lg font-semibold text-foreground mb-1">
+          Nothing needs you
+        </h2>
+        <p className="font-sans text-sm text-muted-foreground">
+          No approvals pending, no content waiting on review, no failed runs. Every client is
+          moving on its own.
+        </p>
+      </section>
+    )
+  }
+
+  return (
+    <section className="rounded-lg border border-editorial-rule bg-card">
+      <div className="flex items-baseline justify-between px-6 py-4 border-b border-editorial-rule">
+        <h2 className="font-display text-lg font-semibold text-foreground">Needs you</h2>
+        <span className="font-sans text-sm text-muted-foreground tabular-nums">
+          {/* Never report the capped length as the total — that reads as "you are done". */}
+          {total > exceptions.length
+            ? `showing the ${exceptions.length} oldest of ${total}`
+            : `${exceptions.length} across ${new Set(exceptions.map((e) => e.workspaceId)).size} client${
+                new Set(exceptions.map((e) => e.workspaceId)).size === 1 ? '' : 's'
+              }`}
+        </span>
+      </div>
+
+      <ul>
+        {exceptions.map((exception) => {
+          const meta = KIND_META[exception.kind]
+          const Icon = meta.icon
+
+          return (
+            <li key={exception.id} className="border-b border-editorial-rule last:border-b-0">
+              <Link
+                href={exception.href}
+                className="group flex items-center gap-4 px-6 py-4 hover:bg-muted/40 transition-colors"
+              >
+                <Icon className={`h-4 w-4 shrink-0 ${meta.className}`} aria-hidden />
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline gap-2">
+                    <span className="font-sans text-sm font-medium text-foreground truncate">
+                      {exception.workspaceName}
+                    </span>
+                    <span className="font-sans text-xs text-muted-foreground">
+                      {exception.title}
+                    </span>
+                  </div>
+                  <p className="font-sans text-xs text-muted-foreground truncate mt-0.5">
+                    {exception.detail}
+                  </p>
+                </div>
+
+                <ArrowRight
+                  className="h-4 w-4 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity"
+                  aria-hidden
+                />
+              </Link>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}

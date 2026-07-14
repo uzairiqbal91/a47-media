@@ -2,6 +2,8 @@
 
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
+import { ExceptionQueue } from './ExceptionQueue'
+import type { ExceptionQueue as ExceptionQueueData } from '@/lib/mission-control/exceptions'
 import { Button } from '@/components/ui/button'
 import {
   BarChart3,
@@ -30,6 +32,8 @@ interface WorkspaceItem {
 
 interface MissionControlDashboardProps {
   workspaces: WorkspaceItem[]
+  /** Everything awaiting a human, across every client. Rendered FIRST — see below. */
+  queue?: ExceptionQueueData
 }
 
 function getStats(ws: WorkspaceItem): WorkspaceStats {
@@ -64,6 +68,7 @@ const AVATAR_COLORS = [
 
 export function MissionControlDashboard({
   workspaces,
+  queue = { exceptions: [], total: 0 },
 }: MissionControlDashboardProps) {
   if (workspaces.length === 0) {
     return (
@@ -104,6 +109,14 @@ export function MissionControlDashboard({
 
   return (
     <div className="p-6 lg:p-8 space-y-6">
+      {/*
+        Exceptions first, above the numbers.
+
+        The operator opens this screen to find out which client needs them — not to admire an
+        aggregate. Stat cards tell you the shape of the month; this tells you what to do next.
+      */}
+      <ExceptionQueue exceptions={queue.exceptions} total={queue.total} />
+
       {/* Stat Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard

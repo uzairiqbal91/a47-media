@@ -42,6 +42,13 @@ function workspacesFromElement(el: ReactElement | null): unknown[] {
   return props?.workspaces ?? []
 }
 
+// The exception stream has its own suite (`__tests__/lib/mission-control/exceptions.test.ts`)
+// and its own service-client calls. This file is about the Definitive-lens filter, so stub it
+// out rather than teach this mock a second query shape it does not test.
+vi.mock('@/lib/mission-control/exceptions', () => ({
+  listExceptions: vi.fn(async () => []),
+}))
+
 const getUser = vi.fn()
 const userRpc = vi.fn()
 const lensVersionsTerminal = vi.fn()

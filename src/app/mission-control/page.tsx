@@ -2,6 +2,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { MissionControlDashboard } from '@/components/mission-control/MissionControlDashboard'
 import { getDefinitiveLensIds } from '@/lib/clients/staff-client-list'
+import { listExceptions } from '@/lib/mission-control/exceptions'
 
 /**
  * Mission Control (U2): list is gated by Master-Lens Definitive state.
@@ -62,5 +63,10 @@ export default async function MissionControlPage() {
     (w) => w.lens_id && definitiveLensIds.has(w.lens_id as string)
   )
 
-  return <MissionControlDashboard workspaces={filtered} />
+  // The exception stream is NOT gated on the Definitive-lens filter above. That filter
+  // answers "which clients are live enough to show a scoreboard for"; this answers "who
+  // needs a human right now". A client mid-onboarding whose run just failed still needs one.
+  const queue = await listExceptions(user.id)
+
+  return <MissionControlDashboard workspaces={filtered} queue={queue} />
 }

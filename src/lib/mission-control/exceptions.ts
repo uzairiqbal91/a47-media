@@ -1,0 +1,205 @@
+import { createServiceClient } from '@/lib/supabase/server'
+
+/**
+ * Every client that needs a human, in one stream.
+ *
+ * The whole thesis of this platform is that one operator runs many clients *by exception* —
+ * they look at what is stuck, not at what is fine. That is also the cheapest possible test of
+ * the thesis, and it does not need a line of agent runtime: pending approvals, the review
+ * queue and failed runs all exist the moment content is bound to its client workspace.
+ *
+ * ─── The access model must match the detail surfaces ───
+ *
+ * A list surface and its detail surface that disagree about who is allowed in produce a
+ * listed-but-404: this repo has shipped exactly that bug, from exactly this shape. Mission
+ * Control is staff-only, and every link below opens a surface gated on `resolveWorkspaceActor`
+ * (`created_by = actor OR is_staff(actor)`). A staff member therefore passes both, always —
+ * so an item that appears here always opens.
+ */
+
+export type ExceptionKind = 'compliance_approval' | 'content_review' | 'failed_run'
+
+export interface WorkspaceException {
+  id: string
+  kind: ExceptionKind
+  workspaceId: string
+  workspaceName: string
+  title: string
+  detail: string
+  /** Where the operator goes to resolve it. Always openable by anyone who can see it. */
+  href: string
+  createdAt: string
+}
+
+/** Most urgent first: a blocked publish beats an unreviewed draft beats a dead run. */
+const KIND_PRIORITY: Record<ExceptionKind, number> = {
+  compliance_approval: 0,
+  content_review: 1,
+  failed_run: 2,
+}
+
+/**
+ * Per-lane cap. This runs on every Mission Control page load, and the lanes are unbounded by
+ * nature — `runs` already holds **420 failed rows** in production. They are all invisible today
+ * only because no run carries a `client_workspace_id` yet; the FK writers landed one slice ago
+ * (#318), so this stops being theoretical the moment the first automation is bound to a client.
+ *
+ * Fetching every failed run a client has ever had, to render a queue nobody will scroll, is the
+ * shape of a page that is fine for a year and then times out.
+ *
+ * The cap takes the OLDEST, which is the same order the queue works in ("a stuck piece does not
+ * get newer"), so the cap and the sort agree rather than fight.
+ */
+const LANE_LIMIT = 100
+
+export interface ExceptionQueue {
+  exceptions: WorkspaceException[]
+  /**
+   * The TRUE total across all lanes, before the cap.
+   *
+   * Returned so the cap can never be silent. A truncated list that reports its own length as the
+   * total reads as "this is everything" when it is not — and an operator who works an exception
+   * queue to empty, believing it complete, is exactly the person this surface must not mislead.
+   */
+  total: number
+}
+
+/** No clients, or not staff. An empty stream is the correct answer, not an error. */
+const EMPTY: ExceptionQueue = { exceptions: [], total: 0 }
+
+/**
+ * Everything awaiting a human, across every client.
+ *
+ * Returns an empty queue for non-staff — the Clients section is staff-only, and an empty stream
+ * is the correct answer for someone with no clients rather than an error.
+ */
+export async function listExceptions(userId: string): Promise<ExceptionQueue> {
+  const service = await createServiceClient()
+
+  const { data: isStaff, error: staffErr } = await service.rpc('is_staff', { uid: userId })
+  if (staffErr) {
+    console.error('[exceptions] is_staff RPC failed:', staffErr)
+    return EMPTY
+  }
+  if (isStaff !== true) return EMPTY
+
+  const { data: workspaceRows } = await service
+    .from('client_workspaces')
+    .select('id, name')
+    .is('archived_at', null)
+
+  const workspaces = new Map(
+    ((workspaceRows ?? []) as Array<{ id: string; name: string }>).map((w) => [w.id, w.name]),
+  )
+  if (workspaces.size === 0) return EMPTY
+
+  const workspaceIds = Array.from(workspaces.keys())
+
+  // `count: 'exact'` gives the TRUE size of each lane even though we only fetch LANE_LIMIT of it.
+  // That is what lets the cap be honest instead of silent.
+  const [approvals, reviews, failures] = await Promise.all([
+    service
+      .from('compliance_pieces')
+      .select('id, client_workspace_id, created_at, language', { count: 'exact' })
+      .in('client_workspace_id', workspaceIds)
+      .eq('status', 'in_approval_queue')
+      .order('created_at', { ascending: true })
+      .limit(LANE_LIMIT),
+
+    service
+      .from('content_outputs')
+      .select('id, client_workspace_id, created_at, confidence_score', { count: 'exact' })
+      .in('client_workspace_id', workspaceIds)
+      .eq('review_status', 'pending_review')
+      .eq('is_current', true)
+      .order('created_at', { ascending: true })
+      .limit(LANE_LIMIT),
+
+    service
+      .from('runs')
+      .select('id, client_workspace_id, created_at, skip_reason', { count: 'exact' })
+      .in('client_workspace_id', workspaceIds)
+      .eq('status', 'failed')
+      .order('created_at', { ascending: true })
+      .limit(LANE_LIMIT),
+  ])
+
+  const exceptions: WorkspaceException[] = []
+
+  for (const p of (approvals.data ?? []) as Array<{
+    id: string
+    client_workspace_id: string
+    created_at: string
+    language: string | null
+  }>) {
+    const name = workspaces.get(p.client_workspace_id)
+    if (!name) continue
+    exceptions.push({
+      id: `approval:${p.id}`,
+      kind: 'compliance_approval',
+      workspaceId: p.client_workspace_id,
+      workspaceName: name,
+      title: 'Awaiting compliance approval',
+      detail: 'A regulated piece cannot publish until a different human approves it.',
+      href: `/dashboard/clients/${p.client_workspace_id}/approvals`,
+      createdAt: p.created_at,
+    })
+  }
+
+  for (const c of (reviews.data ?? []) as Array<{
+    id: string
+    client_workspace_id: string
+    created_at: string
+    confidence_score: number | null
+  }>) {
+    const name = workspaces.get(c.client_workspace_id)
+    if (!name) continue
+    exceptions.push({
+      id: `review:${c.id}`,
+      kind: 'content_review',
+      workspaceId: c.client_workspace_id,
+      workspaceName: name,
+      title: 'Content awaiting review',
+      detail:
+        c.confidence_score !== null
+          ? `Scored ${c.confidence_score} — below the auto-approve threshold.`
+          : 'Produced and waiting on a human.',
+      href: `/w/${c.client_workspace_id}`,
+      createdAt: c.created_at,
+    })
+  }
+
+  for (const r of (failures.data ?? []) as Array<{
+    id: string
+    client_workspace_id: string
+    created_at: string
+    skip_reason: string | null
+  }>) {
+    const name = workspaces.get(r.client_workspace_id)
+    if (!name) continue
+    exceptions.push({
+      id: `run:${r.id}`,
+      kind: 'failed_run',
+      workspaceId: r.client_workspace_id,
+      workspaceName: name,
+      title: 'Production run failed',
+      detail: r.skip_reason || 'The run did not complete.',
+      href: `/w/${r.client_workspace_id}`,
+      createdAt: r.created_at,
+    })
+  }
+
+  // The true size of every lane, BEFORE the cap — so a truncated queue can say so.
+  const total = (approvals.count ?? 0) + (reviews.count ?? 0) + (failures.count ?? 0)
+
+  return { exceptions: sortExceptions(exceptions), total }
+}
+
+/** Exported for the test suite: urgency first, then oldest — a stuck piece does not get newer. */
+export function sortExceptions(exceptions: WorkspaceException[]): WorkspaceException[] {
+  return [...exceptions].sort((a, b) => {
+    const byKind = KIND_PRIORITY[a.kind] - KIND_PRIORITY[b.kind]
+    if (byKind !== 0) return byKind
+    return a.createdAt.localeCompare(b.createdAt)
+  })
+}

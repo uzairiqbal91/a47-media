@@ -1,0 +1,307 @@
+/**
+ * U28 — the exception queue.
+ *
+ * The cheapest possible test of this plan's entire thesis: one operator runs many clients by
+ * exception. It needs no agent runtime — pending approvals, the review queue and failed runs
+ * all exist the moment content is bound to its client workspace.
+ *
+ * The one thing that must not break is the access model. A list surface and its detail
+ * surface that disagree about who may enter produce a listed-but-404, and this repo has
+ * shipped exactly that bug from exactly this shape.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+vi.mock('@/lib/supabase/server', () => ({
+  createServiceClient: vi.fn(),
+}))
+
+import { createServiceClient } from '@/lib/supabase/server'
+import { listExceptions, sortExceptions, type WorkspaceException } from '@/lib/mission-control/exceptions'
+
+const STAFF = 'staff-1'
+const WS_A = 'ws-a'
+const WS_B = 'ws-b'
+
+type Tables = {
+  client_workspaces?: Array<{ id: string; name: string }>
+  compliance_pieces?: Array<Record<string, unknown>>
+  content_outputs?: Array<Record<string, unknown>>
+  runs?: Array<Record<string, unknown>>
+}
+
+/**
+ * A Supabase double that applies `.eq()` filters, so the test proves the query, not the stub.
+ *
+ * `.limit()` and `count` are modelled FAITHFULLY: PostgREST's `count: 'exact'` reports the size
+ * of the matching set BEFORE the limit is applied, which is precisely the property the honest-cap
+ * behaviour depends on. A double that returned `count = data.length` would make the truncation
+ * test pass while proving nothing.
+ */
+function makeClient(tables: Tables, isStaff: boolean | null = true) {
+  const from = (name: keyof Tables) => {
+    let rows = [...((tables[name] ?? []) as Array<Record<string, unknown>>)]
+    let limit: number | null = null
+    const builder: Record<string, unknown> = {}
+    builder.select = () => builder
+    builder.is = () => builder
+    builder.order = () => builder
+    builder.limit = (n: number) => {
+      limit = n
+      return builder
+    }
+    builder.in = (col: string, vals: unknown[]) => {
+      rows = rows.filter((r) => vals.includes(r[col]))
+      return builder
+    }
+    builder.eq = (col: string, val: unknown) => {
+      rows = rows.filter((r) => r[col] === val)
+      return builder
+    }
+    builder.then = (resolve: (v: unknown) => unknown) => {
+      // count = the FULL matching set. data = at most `limit` of it.
+      const count = rows.length
+      const data = limit === null ? rows : rows.slice(0, limit)
+      return Promise.resolve({ data, count, error: null }).then(resolve)
+    }
+    return builder
+  }
+
+  return {
+    from,
+    rpc: vi.fn().mockResolvedValue({ data: isStaff, error: null }),
+  }
+}
+
+beforeEach(() => vi.clearAllMocks())
+
+describe('listExceptions', () => {
+  it('surfaces a pending approval in any client workspace', async () => {
+    const mock = makeClient({
+      client_workspaces: [{ id: WS_A, name: 'Pure Health' }],
+      compliance_pieces: [
+        {
+          id: 'piece-1',
+          client_workspace_id: WS_A,
+          status: 'in_approval_queue',
+          created_at: '2026-07-01T00:00:00Z',
+          language: 'en',
+        },
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const { exceptions } = await listExceptions(STAFF)
+
+    expect(exceptions).toHaveLength(1)
+    expect(exceptions[0]).toMatchObject({
+      kind: 'compliance_approval',
+      workspaceId: WS_A,
+      workspaceName: 'Pure Health',
+      href: `/dashboard/clients/${WS_A}/approvals`,
+    })
+  })
+
+  it('shows a non-staff user nothing', async () => {
+    const mock = makeClient(
+      {
+        client_workspaces: [{ id: WS_A, name: 'Pure Health' }],
+        compliance_pieces: [
+          { id: 'p', client_workspace_id: WS_A, status: 'in_approval_queue', created_at: 'x', language: 'en' },
+        ],
+      },
+      false,
+    )
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    expect(await listExceptions('outsider')).toEqual({ exceptions: [], total: 0 })
+  })
+
+  it('returns nothing — not everything — when the staff check fails', async () => {
+    const mock = makeClient({ client_workspaces: [{ id: WS_A, name: 'X' }] }, null)
+    mock.rpc = vi.fn().mockResolvedValue({ data: null, error: { message: 'connection reset' } })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    // Fail closed. An infra blip must not spill every client's exceptions to a stranger.
+    expect(await listExceptions('anyone')).toEqual({ exceptions: [], total: 0 })
+  })
+
+  it('ignores content that is not actually waiting on a human', async () => {
+    const mock = makeClient({
+      client_workspaces: [{ id: WS_A, name: 'Pure Health' }],
+      compliance_pieces: [
+        { id: 'p1', client_workspace_id: WS_A, status: 'approved', created_at: 'x', language: 'en' },
+      ],
+      content_outputs: [
+        {
+          id: 'c1',
+          client_workspace_id: WS_A,
+          review_status: 'published',
+          is_current: true,
+          created_at: 'x',
+          confidence_score: 90,
+        },
+      ],
+      runs: [
+        { id: 'r1', client_workspace_id: WS_A, status: 'completed', created_at: 'x', skip_reason: null },
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    expect((await listExceptions(STAFF)).exceptions).toEqual([])
+  })
+
+  it('skips an orphaned row rather than rendering a client called "undefined"', async () => {
+    // An archived workspace still has content pointing at it. The `.in()` filter should keep
+    // it out, but a row whose workspace we cannot name must never reach the UI.
+    const mock = makeClient({
+      client_workspaces: [{ id: WS_A, name: 'Pure Health' }],
+      compliance_pieces: [
+        { id: 'p1', client_workspace_id: 'ws-archived', status: 'in_approval_queue', created_at: 'x', language: 'en' },
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    expect((await listExceptions(STAFF)).exceptions).toEqual([])
+  })
+
+  it('spans every client, not one', async () => {
+    const mock = makeClient({
+      client_workspaces: [
+        { id: WS_A, name: 'Pure Health' },
+        { id: WS_B, name: 'Myco Sports' },
+      ],
+      compliance_pieces: [
+        { id: 'p1', client_workspace_id: WS_A, status: 'in_approval_queue', created_at: '2026-07-01T00:00:00Z', language: 'en' },
+      ],
+      runs: [
+        { id: 'r1', client_workspace_id: WS_B, status: 'failed', created_at: '2026-07-02T00:00:00Z', skip_reason: 'no matching articles' },
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const { exceptions } = await listExceptions(STAFF)
+
+    expect(exceptions.map((e) => e.workspaceName).sort()).toEqual(['Myco Sports', 'Pure Health'])
+  })
+
+  it('CAPS a runaway lane — but reports the true total, so the cap can never be silent', async () => {
+    /**
+     * This page runs on every Mission Control load, and `runs` already holds 420 failed rows in
+     * production. They are invisible today only because no run carries a `client_workspace_id`
+     * yet — the FK writers landed one slice ago (#318), so an uncapped fetch stops being
+     * theoretical the moment the first automation is bound to a client.
+     *
+     * The cap is not the interesting part. The TOTAL is. A truncated queue that reports its own
+     * length as the total tells the operator they have cleared everything when they have not, and
+     * an exception queue that lies about being empty is worse than no exception queue.
+     */
+    const LANE_LIMIT = 100
+    const OVERFLOW = 150
+
+    const mock = makeClient({
+      client_workspaces: [{ id: WS_A, name: 'Pure Health' }],
+      runs: Array.from({ length: OVERFLOW }, (_, i) => ({
+        id: `r${i}`,
+        client_workspace_id: WS_A,
+        status: 'failed',
+        // Ascending, so the cap takes the OLDEST — the same order the queue works in.
+        created_at: `2026-07-${String((i % 28) + 1).padStart(2, '0')}T00:00:00Z`,
+        skip_reason: null,
+      })),
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const { exceptions, total } = await listExceptions(STAFF)
+
+    // Bounded: the page cannot be made unusable by one client's history.
+    expect(exceptions).toHaveLength(LANE_LIMIT)
+    // Honest: and it says so.
+    expect(total).toBe(OVERFLOW)
+    expect(total).toBeGreaterThan(exceptions.length)
+  })
+
+  it('reports total === length when nothing was capped — no phantom "and more"', async () => {
+    const mock = makeClient({
+      client_workspaces: [{ id: WS_A, name: 'Pure Health' }],
+      runs: [
+        { id: 'r1', client_workspace_id: WS_A, status: 'failed', created_at: 'x', skip_reason: null },
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const { exceptions, total } = await listExceptions(STAFF)
+
+    expect(exceptions).toHaveLength(1)
+    expect(total).toBe(1)
+  })
+
+  it('every item links to a surface a staff member can open — no listed-but-404', async () => {
+    // Mission Control is staff-gated; every href below lands on a surface gated by
+    // `resolveWorkspaceActor` (created_by = actor OR is_staff(actor)). A staff member passes
+    // both, always — which is the whole point of there being one predicate.
+    const mock = makeClient({
+      client_workspaces: [{ id: WS_A, name: 'Pure Health' }],
+      compliance_pieces: [
+        { id: 'p1', client_workspace_id: WS_A, status: 'in_approval_queue', created_at: 'x', language: 'en' },
+      ],
+      content_outputs: [
+        { id: 'c1', client_workspace_id: WS_A, review_status: 'pending_review', is_current: true, created_at: 'x', confidence_score: 62 },
+      ],
+      runs: [
+        { id: 'r1', client_workspace_id: WS_A, status: 'failed', created_at: 'x', skip_reason: 'boom' },
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const { exceptions } = await listExceptions(STAFF)
+
+    expect(exceptions).toHaveLength(3)
+    for (const e of exceptions) {
+      expect(e.href).toMatch(new RegExp(`^/(w|dashboard/clients)/${WS_A}`))
+    }
+  })
+})
+
+describe('sortExceptions', () => {
+  it('puts a blocked publish above an unreviewed draft above a dead run', async () => {
+    const mk = (kind: WorkspaceException['kind'], createdAt: string): WorkspaceException => ({
+      id: `${kind}:${createdAt}`,
+      kind,
+      workspaceId: WS_A,
+      workspaceName: 'X',
+      title: '',
+      detail: '',
+      href: '/',
+      createdAt,
+    })
+
+    const sorted = sortExceptions([
+      mk('failed_run', '2026-07-01T00:00:00Z'),
+      mk('content_review', '2026-07-01T00:00:00Z'),
+      mk('compliance_approval', '2026-07-01T00:00:00Z'),
+    ])
+
+    expect(sorted.map((e) => e.kind)).toEqual([
+      'compliance_approval',
+      'content_review',
+      'failed_run',
+    ])
+  })
+
+  it('puts the oldest first within a kind — a stuck piece does not get newer', () => {
+    const mk = (createdAt: string): WorkspaceException => ({
+      id: createdAt,
+      kind: 'content_review',
+      workspaceId: WS_A,
+      workspaceName: 'X',
+      title: '',
+      detail: '',
+      href: '/',
+      createdAt,
+    })
+
+    const sorted = sortExceptions([mk('2026-07-05T00:00:00Z'), mk('2026-07-01T00:00:00Z')])
+
+    expect(sorted[0].createdAt).toBe('2026-07-01T00:00:00Z')
+  })
+})
