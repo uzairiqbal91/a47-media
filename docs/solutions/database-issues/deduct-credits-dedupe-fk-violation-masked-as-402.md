@@ -1,7 +1,7 @@
 ---
 title: deduct_credits dedupe id violated related_run_id FK — every charge masked as 402 + infinite client retry
 date: 2026-06-12
-last_updated: 2026-06-19
+last_updated: 2026-07-14
 category: database-issues
 tags:
   - credit-billing
@@ -117,10 +117,9 @@ submitted to DashScope; forced-failure path refunds and stops retrying.
 - **Design retry states explicitly**: any state a client loop auto-submits
   (here `queued`) must be reachable only from recoverable failures. Terminal
   failures go to a state requiring human action (`none`/`failed`).
-- The same incident class as
-  [seedance-2-0-fast-model-not-open-and-credit-refund-silent-failure.md](../integration-issues/seedance-2-0-fast-model-not-open-and-credit-refund-silent-failure.md)
-  — billing-adjacent errors being swallowed or mislabeled. Loud, specific
-  errors around money paths are non-negotiable.
+- The same incident class — billing-adjacent errors swallowed or mislabeled —
+  recurs across the whole credit-RPC family (see the refund-side twins under
+  Related). Loud, specific errors around money paths are non-negotiable.
 
 ## Update (2026-06-19): the two-same-date-migration determinism trap
 
@@ -159,6 +158,14 @@ object; make it drop all prior signatures; never assume apply order.
 
 ## Related
 
+- **The refund-side twin of this *exact* FK:**
+  [[refund-credits-related-run-id-fk-silent-video-refund-failure]] — `refund_credits`
+  wrote a video-gen id into the same `credit_transactions.related_run_id → runs`
+  column (via `p_related_id`), so every AI-video refund hit the identical FK
+  violation. Here it masked as a 402 + retry loop; there it was swallowed as
+  `return false` → 616 unrefunded rows / 6,065 credits / 108 users (PR #305). Same
+  column, same FK, deduct vs refund — the definitive "never put a gen id in
+  `related_run_id`" pair.
 - The *refund* side of this same RPC family has its own silent-no-op trap:
   [[refund-credits-video-gen-id-table-scoped-guard-silent-noop]] (passing a
   non-`ai_video_generations` id as `p_video_gen_id` → `RETURN -1`, refunds
