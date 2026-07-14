@@ -550,7 +550,7 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
           {/* Hint for prompt referencing */}
           {references.length > 0 && (
             <p className="text-[10px] text-muted-foreground/50">
-              Tip: Use [Image 1], [Video 1], [Audio 1] in your prompt to reference uploads.
+              Tip: Use @Image 1, @Video 1, @Audio 1 in your prompt to reference uploads.
             </p>
           )}
         </>

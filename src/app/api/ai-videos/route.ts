@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-providers'
+import { withConstraintTail } from '@/lib/ai/seedance-prompt-kit'
 import type { Seedance2Options, Seedance2Reference, Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
 import { submitWanJob, getDashScopeUserMessage, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
@@ -565,7 +566,7 @@ export async function POST(req: NextRequest) {
           const apiKey = getKeyForAccount(accountIndex)
           let taskId: string
           if (isSeedance2Model) {
-            taskId = await submitSeedance2Job(modelConfig.modelId, prompt.trim(), providerOpts as unknown as Seedance2Options, apiKey)
+            taskId = await submitSeedance2Job(modelConfig.modelId, withConstraintTail(prompt.trim()), providerOpts as unknown as Seedance2Options, apiKey)
           } else {
             taskId = await submitSeedanceJob(prompt.trim(), providerOpts as unknown as SeedanceOptions, negativePromptStr, apiKey)
           }

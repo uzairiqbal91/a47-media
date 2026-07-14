@@ -5,6 +5,8 @@ import { toast } from 'sonner'
 import { Sparkles, Zap, X as XIcon, Volume2, Music, ChevronDown, Upload, Loader2, Undo2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { CAMERA_VOCAB } from '@/lib/ai/seedance-prompt-kit'
 import { cn } from '@/lib/utils'
 import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, isSeedance2, type ModelId } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
@@ -392,6 +394,23 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             {isI2V ? 'Describe the motion' : isR2V ? 'Describe the scene' : 'Describe your video'}
           </label>
           <div className="flex items-center gap-2">
+            {/* Camera-move picker — inserts a validated CAMERA_VOCAB move into the prompt. */}
+            <Select value="" onValueChange={(key) => {
+              const move = CAMERA_VOCAB.find(m => m.key === key)
+              if (move) setPrompt(p => `${p.trim()}${p.trim() ? ' ' : ''}Camera: ${move.phrase}.`)
+            }}>
+              <SelectTrigger
+                aria-label="Insert a camera move"
+                className="h-6 w-auto gap-1 border-none px-1.5 text-[10px] text-muted-foreground/60 hover:text-primary focus:ring-0"
+              >
+                <SelectValue placeholder="+ Camera move" />
+              </SelectTrigger>
+              <SelectContent>
+                {CAMERA_VOCAB.map(m => (
+                  <SelectItem key={m.key} value={m.key} className="text-xs">{m.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             {isSeedance2Model && (
               <a
                 href="https://docs.byteplus.com/en/docs/ModelArk/2222480"
@@ -455,7 +474,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
               )}
               {hasVideoOrAudioRefs && (
                 <span className="text-[10px] text-muted-foreground/60">
-                  Use [Video 1], [Audio 1] in your prompt
+                  Use @Video 1, @Audio 1 in your prompt
                 </span>
               )}
               <Button

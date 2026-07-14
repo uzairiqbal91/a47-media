@@ -1,0 +1,133 @@
+/**
+ * Seedance 2.0 shared prompt substrate.
+ *
+ * Single source of truth for the three things every Seedance 2.0 prompt path
+ * (AI-Videos enhance, Story Studio, reels b-roll) should share:
+ *   1. the in-prompt reference token syntax (`@Image N`),
+ *   2. the inline anti-distortion / negative "Avoid:" tail (Seedance 2.0 has NO
+ *      `negative_prompt` API field, so negatives MUST be inline — verified in
+ *      ai-video-providers.ts), and
+ *   3. the validated camera-movement vocabulary.
+ *
+ * Phase 1 of docs/plans/2026-07-07-001-feat-seedance-prompt-consistency-camera-vocab-plan.md.
+ * Story Studio still carries its own STYLE_NEGATIVES/MOTION_NEGATIVES today; Phase 2
+ * wires each path to consume this module and retires the duplicates.
+ */
+
+import type { VisualStyle } from '@/types/story-studio'
+
+// ── 1. Reference token ─────────────────────────────────────────────
+// Seedance binds references STRUCTURALLY via the content[] `role` field; the
+// `@Image N` token only disambiguates WHICH reference_image a subject maps to in
+// prose. Canonical form is `@Image N` (at-sign) — verified from production (Story
+// Studio ships this and it binds). The AI-Videos enhance route's old `[Image N]`
+// (square brackets) was the outlier and is being retired.
+export type Seedance2RefKind = 'Image' | 'Video' | 'Audio'
+
+/** Canonical in-prompt reference token, e.g. refToken('Image', 1) → "@Image 1". */
+export function refToken(kind: Seedance2RefKind, n: number): string {
+  return `@${kind} ${n}`
+}
+
+// ── 2. Negatives / constraint tail ─────────────────────────────────
+// Style-aware negatives — a photoreal project negates "anime/plastic skin"; an
+// anime project negates "photoreal". Mirrors Story Studio's list (Phase 2 makes
+// Story Studio import from here).
+export const STYLE_NEGATIVES: Record<VisualStyle, string> = {
+  cinematic: 'anime, illustration, cartoon, 3D render, CGI look, plastic or waxy skin, over-smoothed skin, doll face, beauty filter',
+  anime: 'photorealistic, live-action, 3D render, plastic CGI look',
+  cartoon_2d: 'photorealistic, live-action, 3D render',
+  cartoon_3d: 'flat 2D line art, photorealistic live-action',
+  watercolor: 'photorealistic, 3D render, hard digital edges',
+  comic: 'photorealistic, 3D render',
+}
+
+// Universal motion/quality negatives (Story Studio's set — human-centric).
+const MOTION_NEGATIVES = 'morphing or warping faces and hands, melting, extra limbs, deformed hands, jitter, flicker, floating or drifting camera, on-screen text, captions, subtitles, watermark, logo, gibberish text'
+
+// The two categories the 2026-07-07 negatives audit found MISSING everywhere, and
+// which the 2026-07-07 A/B (naked T2V vs anchored + these negatives) confirmed fix
+// the duplicate-subject / object-morph artifacts:
+const DEDUP_NEGATIVES = 'duplicate or cloned subjects, extra or repeated copies of the subject, more than one of a singular subject'
+const OBJECT_PHYSICS_NEGATIVES = 'warping or melting objects, merging geometry, physically implausible motion, unstable proportions'
+
+/**
+ * The comma-joined negative fragments (style + motion + dedup + object-physics),
+ * WITHOUT the "Avoid:"/"Keep" wrapper. For callers that build their own Avoid line
+ * (e.g. Story Studio's storyboard instruction) but still want one source of truth.
+ */
+export function negativesList(opts: { visualStyle?: VisualStyle | null } = {}): string {
+  return [
+    opts.visualStyle ? STYLE_NEGATIVES[opts.visualStyle] : '',
+    MOTION_NEGATIVES,
+    DEDUP_NEGATIVES,
+    OBJECT_PHYSICS_NEGATIVES,
+  ].filter(Boolean).join(', ')
+}
+
+/**
+ * The full inline "Avoid: … Keep …" tail. MUST be inline — Seedance 2.0 has no
+ * negative_prompt field. `visualStyle` prepends style negatives; `subject` pins count;
+ * `i2v` adds a first-frame-preservation clause (move only the camera, keep the frame)
+ * for i2v/first-frame calls — the prompt-builder "Model notes" clause from plan -001-.
+ */
+export function constraintTail(opts: { visualStyle?: VisualStyle | null; subject?: string | null; i2v?: boolean } = {}): string {
+  const keepCount = opts.subject ? `exactly one ${opts.subject.trim()}` : 'exactly one of each subject'
+  const i2vClause = opts.i2v
+    ? " Preserve the first frame's subject, framing, lighting and screen direction — apply only the described camera movement."
+    : ''
+  return `Avoid: ${negativesList(opts)}. Keep ${keepCount}, physically plausible motion, stable proportions, high quality, sharp realistic detail.${i2vClause}`
+}
+
+/**
+ * Append constraintTail to a prompt, but ONLY if it doesn't already carry an
+ * "Avoid:" line. Idempotent + path-safe: prompts that already bring their own
+ * negatives (e.g. Story Studio's videoPrompt, or a re-submitted prompt) are left
+ * untouched, so a shared submit path can call this without double-negating.
+ */
+export function withConstraintTail(prompt: string, opts: { visualStyle?: VisualStyle | null; subject?: string | null; i2v?: boolean } = {}): string {
+  if (/\bAvoid:/i.test(prompt)) return prompt
+  return `${prompt.trim()} ${constraintTail(opts)}`
+}
+
+// ── 3. Camera-movement vocabulary ──────────────────────────────────
+// The 10 terms probed live on Seedance 2.0 (2026-07-06/07), all confirmed by Ken
+// to render as intended — locked flat (no risk tiers). Sourced from the 46-move
+// library (aicameramovements.com); harvested as slot-in camera language, NOT the
+// site's standalone 5-field prompts. `intent` is the one-line narrative use.
+export type CameraIntensity = 'low' | 'med' | 'high'
+
+export interface CameraMove {
+  key: string
+  label: string
+  /** appendable camera phrase for the "camera" element of a prompt */
+  phrase: string
+  intent: string
+  /** arousal band this move naturally sits at — speed can shift it (slow reads calmer). */
+  intensity: CameraIntensity
+  /** the emotion it AMPLIFIES (cinematography grammar — see docs/reference/camera-grammar.md). */
+  effect: string
+}
+
+export const CAMERA_VOCAB: CameraMove[] = [
+  { key: 'static', label: 'Static', phrase: 'static locked-off shot, no camera movement', intent: 'Dialogue / presenter / product-on-table; safest against motion artifacts.', intensity: 'low', effect: 'stability & focus — lets the performance carry; stillness can hold tension' },
+  { key: 'whip_pan', label: 'Whip pan', phrase: 'whip pan, a fast snap with brief motion blur landing on the subject', intent: 'High-energy transition or match-cut between two subjects/scenes.', intensity: 'high', effect: 'kinetic energy — a velocity transition between subjects/moments' },
+  { key: 'crash_zoom_in', label: 'Crash zoom in', phrase: 'crash zoom in on the subject, a sudden dramatic punch-in', intent: 'Dramatic/comedic emphasis; short-form energy.', intensity: 'high', effect: 'jarring shock, comedy, or sudden realization — punctuation, use sparingly' },
+  { key: 'low_tracking', label: 'Low tracking', phrase: 'low tracking shot near the ground following the subject', intent: 'Speed and dynamism — vehicles, feet, motion made to feel faster.', intensity: 'med', effect: 'immersion & momentum — motion made to feel urgent' },
+  { key: 'orbit_cw', label: 'Orbit clockwise', phrase: 'orbit clockwise around the subject', intent: '360° hero showcase — product/character centerpiece.', intensity: 'med', effect: 'dynamism & building intensity — heroic when slow, menacing when fast' },
+  { key: 'arc_right', label: 'Arc right', phrase: 'arc right on a shallow curved path around the subject', intent: 'Adds dimensionality to a static subject; hero shots.', intensity: 'med', effect: 'a measured reveal that adds dimensionality to a subject' },
+  { key: 'drone_push_in', label: 'Drone push-in', phrase: 'drone push-in flying toward the subject from a high aerial start', intent: 'Epic establishing-then-approach; strong intro.', intensity: 'med', effect: 'scope + intimacy — an epic yet personal approach' },
+  { key: 'crane_up', label: 'Crane up', phrase: 'crane up rising vertically to reveal the wider scene', intent: 'Scene endings / scale reveals — rise to show the environment.', intensity: 'med', effect: 'grandeur, release, closure — the exhale / ending' },
+  { key: 'tilt_shift', label: 'Tilt-shift', phrase: 'tilt-shift miniature toy-world effect', intent: 'Playful "tiny model" look — city/crowd scenes, quirky brand moments.', intensity: 'med', effect: 'miniaturized, detached, playful/ironic — stylized' },
+  { key: 'infinite_zoom', label: 'Infinite zoom', phrase: 'infinite continuous zoom pushing endlessly into the subject', intent: 'Hypnotic seamless transitions / loop content.', intensity: 'high', effect: 'hypnotic, surreal continuous motion — stylized transition' },
+]
+
+/** Look up a camera move's appendable phrase by key (undefined if unknown). */
+export function cameraPhrase(key: string): string | undefined {
+  return CAMERA_VOCAB.find(m => m.key === key)?.phrase
+}
+
+/** Validated moves that sit at a given arousal band (speed can shift a move — see camera-grammar.md). */
+export function cameraMovesFor(band: CameraIntensity): CameraMove[] {
+  return CAMERA_VOCAB.filter(m => m.intensity === band)
+}
