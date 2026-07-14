@@ -37,6 +37,7 @@
     "@vercel/analytics": "^1.6.1",
     "@volcengine/tos-sdk": "^2.9.0",
     "@xyflow/react": "^12.11.0",
+    "apify-client": "^2.23.4",
     "canvas-confetti": "^1.9.4",
     "cheerio": "^1.2.0",
     "class-variance-authority": "^0.7.0",

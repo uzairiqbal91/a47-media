@@ -1,0 +1,172 @@
+/**
+ * U13 — the Apify provider.
+ *
+ * Two of these tests exist because the thing they check is INVISIBLE when it is missing:
+ * a cost cap that is not set costs nothing until the invoice, and `maxItems` on a
+ * PAY_PER_EVENT actor is accepted, ignored, and caps nothing at all.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+const startMock = vi.fn()
+const actorMock = vi.fn(() => ({ start: startMock }))
+const runGetMock = vi.fn()
+const listItemsMock = vi.fn()
+
+// `new ApifyClient(...)` — the mock must be constructible, so a real function, not an arrow.
+vi.mock('apify-client', () => ({
+  ApifyClient: class {
+    actor = actorMock
+    run = () => ({ get: runGetMock })
+    dataset = () => ({ listItems: listItemsMock })
+  },
+}))
+
+import {
+  ACTORS,
+  MAX_CHARGE_USD,
+  RUN_TIMEOUT_SECS,
+  fetchRun,
+  isApifyConfigured,
+  startIngest,
+} from '../apify'
+import { instagramProfileSchema, isUsableDataset } from '../schemas'
+
+const WEBHOOK = {
+  webhookUrl: 'https://app.example.com/api/webhook/apify',
+  webhookSecret: 's3cret',
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  process.env.APIFY_TOKEN = 'test-token'
+  startMock.mockResolvedValue({ id: 'run-1' })
+})
+
+describe('startIngest', () => {
+  it('starts the actor and returns immediately — it does not poll', async () => {
+    const result = await startIngest({ sourceType: 'instagram', sourceRef: '@purehealthae', ...WEBHOOK })
+
+    expect(actorMock).toHaveBeenCalledWith(ACTORS.instagram)
+    expect(result).toEqual({ externalRunId: 'run-1', actorId: ACTORS.instagram })
+  })
+
+  it('sets maxTotalChargeUsd on EVERY call — a missing cost cap is invisible', async () => {
+    // `.call()` would poll client-side against a SEVEN-DAY actor default, on a platform with a
+    // 300s ceiling. And `maxItems` is a silent no-op on PAY_PER_EVENT actors: set it, and it
+    // caps nothing. `maxTotalChargeUsd` is the one that works.
+    for (const sourceType of ['instagram', 'youtube'] as const) {
+      startMock.mockClear()
+      await startIngest({ sourceType, sourceRef: 'x', ...WEBHOOK })
+
+      const [, options] = startMock.mock.calls[0]
+      expect(options.maxTotalChargeUsd).toBe(MAX_CHARGE_USD)
+      expect(options.timeout).toBe(RUN_TIMEOUT_SECS)
+    }
+  })
+
+  it('puts the webhook secret in a HEADER, never in the URL', async () => {
+    // A URL-borne secret is written verbatim into Vercel's request logs, into any proxy in
+    // front of them, and into error breadcrumbs. It is a secret that leaks by design.
+    await startIngest({ sourceType: 'instagram', sourceRef: 'x', ...WEBHOOK })
+
+    const [, options] = startMock.mock.calls[0]
+    const webhook = options.webhooks[0]
+
+    expect(webhook.requestUrl).toBe(WEBHOOK.webhookUrl)
+    expect(webhook.requestUrl).not.toContain(WEBHOOK.webhookSecret)
+    expect(JSON.parse(webhook.headersTemplate)).toEqual({ 'x-apify-secret': WEBHOOK.webhookSecret })
+  })
+
+  it('subscribes to FAILURE events, not just success', async () => {
+    // Without these, a failed run is indistinguishable from a run still in progress, forever.
+    await startIngest({ sourceType: 'instagram', sourceRef: 'x', ...WEBHOOK })
+
+    const [, options] = startMock.mock.calls[0]
+    expect(options.webhooks[0].eventTypes).toEqual(
+      expect.arrayContaining(['ACTOR.RUN.SUCCEEDED', 'ACTOR.RUN.FAILED', 'ACTOR.RUN.TIMED_OUT', 'ACTOR.RUN.ABORTED']),
+    )
+  })
+
+  it('normalises an Instagram handle however the operator pasted it', async () => {
+    for (const input of ['@purehealthae', 'purehealthae', 'https://instagram.com/purehealthae/', 'https://www.instagram.com/purehealthae']) {
+      startMock.mockClear()
+      await startIngest({ sourceType: 'instagram', sourceRef: input, ...WEBHOOK })
+
+      const [actorInput] = startMock.mock.calls[0]
+      expect(actorInput.usernames).toEqual(['purehealthae'])
+    }
+  })
+
+  it('refuses to run without a token rather than failing somewhere further in', async () => {
+    delete process.env.APIFY_TOKEN
+    delete process.env.APIFY_API_KEY
+
+    expect(isApifyConfigured()).toBe(false)
+    await expect(startIngest({ sourceType: 'instagram', sourceRef: 'x', ...WEBHOOK })).rejects.toThrow(
+      /APIFY_TOKEN/,
+    )
+  })
+})
+
+describe('fetchRun', () => {
+  it('reads the dataset id from APIFY, never from a webhook payload', async () => {
+    // This is the whole defence. A webhook CLAIMS a dataset id; believing it lets a forged
+    // webhook point us at an attacker's dataset — which becomes a brand kit, which becomes an
+    // Editorial Guideline, which is loaded into the agent's system prompt as ground truth.
+    runGetMock.mockResolvedValue({
+      status: 'SUCCEEDED',
+      defaultDatasetId: 'the-real-dataset',
+      usageTotalUsd: 0.004,
+    })
+
+    const run = await fetchRun('run-1')
+
+    expect(run).toEqual({
+      status: 'SUCCEEDED',
+      defaultDatasetId: 'the-real-dataset',
+      usageTotalUsd: 0.004,
+    })
+  })
+
+  it('returns null for a run Apify has never heard of', async () => {
+    runGetMock.mockResolvedValue(undefined)
+    expect(await fetchRun('forged')).toBeNull()
+  })
+})
+
+describe('isUsableDataset — SUCCEEDED is not success', () => {
+  it('rejects an empty dataset — a private profile scrapes cleanly and produces nothing', async () => {
+    // Apify reports SUCCEEDED when the actor EXITED cleanly, including when it exited cleanly
+    // having found a private profile. This will be the #1 support ticket.
+    expect(isUsableDataset([])).toBe(false)
+  })
+
+  it('rejects a dataset whose first row is an error row', () => {
+    expect(isUsableDataset([{ error: 'not_found', errorDescription: 'The profile is private' }])).toBe(false)
+  })
+
+  it('accepts a dataset with real rows', () => {
+    expect(isUsableDataset([{ username: 'purehealthae' }])).toBe(true)
+  })
+})
+
+describe('schemas', () => {
+  it('parses a real-shaped Instagram profile', () => {
+    const parsed = instagramProfileSchema.parse({
+      username: 'purehealthae',
+      fullName: 'Pure Health',
+      biography: 'UAE health',
+      followersCount: 1000,
+      latestPosts: [{ displayUrl: 'https://scontent.cdninstagram.com/x.jpg?oe=1&oh=2', caption: 'hi' }],
+    })
+
+    expect(parsed.username).toBe('purehealthae')
+    expect(parsed.latestPosts?.[0].displayUrl).toContain('oe=')
+  })
+
+  it('fails loudly on a row that is not a profile at all', () => {
+    // Actor output is untyped by the client. Anything that slips through un-parsed travels all
+    // the way into the agent's system prompt.
+    expect(() => instagramProfileSchema.parse({ nonsense: true })).toThrow()
+  })
+})

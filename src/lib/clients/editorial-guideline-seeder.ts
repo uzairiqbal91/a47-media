@@ -4,6 +4,11 @@ import {
   parseAIResponse,
   wrapUserContent,
 } from '@/lib/ai'
+import {
+  applyResearchSections,
+  researchPromptBlock,
+  type BrandResearch,
+} from './guideline-research'
 import { CONFIG_SEEDER_PROMPT } from '@/lib/ai/config-seeder-prompt-loader'
 import { validateGuidelinePayload, type ValidatorTypeMismatch } from './editorial-guideline-validator'
 import type { EditorialGuidelinePayload } from './editorial-guideline-types'
@@ -73,6 +78,16 @@ export interface SeederParams {
   clientMetadata: unknown
   createdByUserId: string
   sections: ReadonlyArray<SectionDescriptor>
+  /**
+   * Brand research from the ingestion pipeline (U17). Optional: a guideline seeded with NO
+   * research still drafts from samples + interview, exactly as before — the research is a
+   * better starting point, not a prerequisite.
+   *
+   * It goes INTO the prompt (a voice section written in ignorance of the brand's actual tone is
+   * worse than useless) but §16–§19 are written deterministically from it AFTER the model, not
+   * copied by it. See `guideline-research.ts`.
+   */
+  research?: BrandResearch
 }
 
 export async function generateEditorialGuidelineDraft(
@@ -110,6 +125,12 @@ export async function generateEditorialGuidelineDraft(
     50_000,
   )
 
+  // Research is derived from third-party accounts and pages — untrusted at the root, even
+  // after the vision extractor scrubbed it. Wrapped, stripped, labelled as data.
+  const researchBlock = params.research
+    ? wrapUserContent('scraped_content', researchPromptBlock(params.research), 6_000)
+    : ''
+
   const userPrompt = `MASTER_HOUSE_LENS, REFERENCE_SAMPLES (as sample_inputs), INTERVIEW_TRANSCRIPTS (as lens_interview), and CLIENT_METADATA follow. SECTION_SPEC enumerates the exact field keys you must emit under each section.
 
 ${masterLensBlock}
@@ -119,7 +140,7 @@ ${sampleInputsBlock}
 ${lensInterviewBlock}
 
 ${clientMetadataBlock}
-
+${researchBlock ? `\n${researchBlock}\n` : ''}
 ${sectionSpecBlock}
 
 Now emit the editorial guideline as a single JSON object per OUTPUT_OVERRIDE. JSON only.`
@@ -146,8 +167,17 @@ Now emit the editorial guideline as a single JSON object per OUTPUT_OVERRIDE. JS
     }
   }
 
+  // ─── 3b. Overlay the research sections (U17) ───
+  //
+  // BEFORE validation, so the validator sees a complete payload — and AFTER the model, so it
+  // never gets to invent a palette it was literally shown. We already have this as structured
+  // data; asking a model to copy it back can only match or hallucinate.
+  const withResearch = params.research
+    ? applyResearchSections(parsed, params.research)
+    : parsed
+
   // ─── 4. Validate against U2 spec ───
-  const validation = validateGuidelinePayload(parsed, params.sections)
+  const validation = validateGuidelinePayload(withResearch, params.sections)
   if (!validation.valid) {
     return {
       status: 'validation_error',
@@ -157,7 +187,7 @@ Now emit the editorial guideline as a single JSON object per OUTPUT_OVERRIDE. JS
     }
   }
 
-  return { status: 'ok', payload: parsed }
+  return { status: 'ok', payload: withResearch }
 }
 
 /**

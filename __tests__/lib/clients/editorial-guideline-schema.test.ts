@@ -21,8 +21,11 @@ import type { StatusMarker } from '@/types/database'
 // ────────────────────────────────────────────────────────────
 
 describe('EDITORIAL_GUIDELINE_SECTION_SPEC — structure', () => {
-  it('covers 15 sections + 4 appendices (length === 19)', () => {
-    expect(EDITORIAL_GUIDELINE_SECTION_SPEC).toHaveLength(19)
+  it('covers 19 sections + 4 appendices (length === 23)', () => {
+    // 15 original + §16–§19, the brand-research sections (U17). Adding them cost NO migration:
+    // the spec is a ReadonlyArray in code and the payload is jsonb. That property is exactly
+    // why this document was worth reviving rather than replacing.
+    expect(EDITORIAL_GUIDELINE_SECTION_SPEC).toHaveLength(23)
   })
 
   it('has unique section IDs', () => {
@@ -30,14 +33,19 @@ describe('EDITORIAL_GUIDELINE_SECTION_SPEC — structure', () => {
     expect(new Set(ids).size).toBe(ids.length)
   })
 
-  it('contains section numbers 1 through 15 and appendices A through D', () => {
+  it('contains section numbers 1 through 19 and appendices A through D', () => {
     const numbers = EDITORIAL_GUIDELINE_SECTION_SPEC.map((s) => s.number)
-    for (let i = 1; i <= 15; i += 1) {
+    for (let i = 1; i <= 19; i += 1) {
       expect(numbers).toContain(String(i))
     }
     for (const letter of ['A', 'B', 'C', 'D']) {
       expect(numbers).toContain(letter)
     }
+  })
+
+  it('keeps the appendices last, so the rendered document still reads in order', () => {
+    const ids = EDITORIAL_GUIDELINE_SECTION_SPEC.map((s) => s.id)
+    expect(ids.indexOf('section_19')).toBeLessThan(ids.indexOf('appendix_a'))
   })
 
   it('has no field-key collisions across sections', () => {

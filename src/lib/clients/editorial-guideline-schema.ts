@@ -1137,9 +1137,179 @@ const APPENDIX_D: SectionDescriptor = {
   ],
 }
 
+
+// ────────────────────────────────────────────────────────────
+// §16–§19 — Brand research (U17)
+//
+// NO MIGRATION. The section spec is a ReadonlyArray in code and the payload is jsonb, so a new
+// section is a code change and nothing else. That property is why the guideline was worth
+// reviving rather than replacing.
+//
+// Everything the ingestion pipeline learns lands here with marker `INFERRED`, and
+// `transitionMarkerOnEdit()` flips a field to `confirmed by AM` the instant an operator touches
+// it. That is the whole "every AI-guessed field is marked and confirmable" requirement: not a
+// separate provenance system, just the marker that was already there.
+// ────────────────────────────────────────────────────────────
+
+/** §16 — what the brand LOOKS like. Seeded from the vision extractor over mirrored images. */
+const SECTION_16: SectionDescriptor = {
+  id: 'section_16',
+  number: '16',
+  title: 'Visual identity',
+  kind: 'editable',
+  fields: [
+    {
+      key: 'section_16.palette',
+      label: 'Palette',
+      control: 'multi_string_list',
+      helperText:
+        'Hex colours, most prominent first. Seeded from the brand\'s own stylesheet where we could read it, and from vision analysis of their posts where we could not.',
+      defaultMarker: 'INFERRED',
+    },
+    {
+      key: 'section_16.typography',
+      label: 'Typography',
+      control: 'multi_line_text',
+      helperText: 'Typefaces and how they are used — weights, serif/sans, character.',
+      defaultMarker: 'INFERRED',
+    },
+    {
+      key: 'section_16.composition',
+      label: 'Composition',
+      control: 'multi_line_text',
+      helperText: 'Framing, spacing, how subjects sit in frame.',
+      defaultMarker: 'INFERRED',
+    },
+    {
+      key: 'section_16.photography_style',
+      label: 'Photography style',
+      control: 'multi_line_text',
+      helperText: 'Lighting, colour grade, depth of field.',
+      defaultMarker: 'INFERRED',
+    },
+    {
+      key: 'section_16.mood',
+      label: 'Mood',
+      control: 'single_line_text',
+      helperText: 'Warm / clinical / premium / playful.',
+      defaultMarker: 'INFERRED',
+    },
+    {
+      key: 'section_16.recurring_subjects',
+      label: 'Recurring subjects',
+      control: 'multi_string_list',
+      helperText: 'What appears again and again: people, product, environment.',
+      defaultMarker: 'INFERRED',
+    },
+  ],
+}
+
+/** §17 — who else is in this space, and how this brand is not them. */
+const SECTION_17: SectionDescriptor = {
+  id: 'section_17',
+  number: '17',
+  title: 'Competitive landscape',
+  kind: 'editable',
+  fields: [
+    {
+      key: 'section_17.competitors',
+      label: 'Competitors',
+      control: 'multi_string_list',
+      helperText: 'Who the client is measured against, whether or not they would say so.',
+      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
+    },
+    {
+      key: 'section_17.differentiation',
+      label: 'Differentiation',
+      control: 'multi_line_text',
+      helperText: 'What this brand does that the others do not. Confirm this one with the client.',
+      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
+    },
+    {
+      key: 'section_17.category_conventions',
+      label: 'Category conventions to avoid',
+      control: 'multi_string_list',
+      helperText: 'The clichés of the category — the things everyone in it says.',
+      defaultMarker: 'INFERRED',
+    },
+  ],
+}
+
+/** §18 — who the content is actually for. */
+const SECTION_18: SectionDescriptor = {
+  id: 'section_18',
+  number: '18',
+  title: 'Audience research',
+  kind: 'editable',
+  fields: [
+    {
+      key: 'section_18.primary_audience',
+      label: 'Primary audience',
+      control: 'multi_line_text',
+      helperText: 'Who the brand is talking to, in their own terms.',
+      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
+    },
+    {
+      key: 'section_18.audience_signals',
+      label: 'Observed audience signals',
+      control: 'multi_string_list',
+      helperText: 'What the engagement data and comments actually show — not what the brand hopes.',
+      defaultMarker: 'INFERRED',
+    },
+    {
+      key: 'section_18.platform_mix',
+      label: 'Where the audience is',
+      control: 'multi_string_list',
+      helperText: 'Platforms, ranked by where this audience actually engages.',
+      defaultMarker: 'INFERRED',
+    },
+  ],
+}
+
 /**
- * Full spec — 15 sections + 4 appendices, in render order. Consumed by the
+ * §19 — where all of this came from.
+ *
+ * Read-only. An operator reading §16 and asking "how do you know that?" should not have to ask
+ * anyone. Research that cannot be traced is research that cannot be trusted, and this guideline
+ * is loaded into an agent's system prompt as ground truth.
+ */
+const SECTION_19: SectionDescriptor = {
+  id: 'section_19',
+  number: '19',
+  title: 'Source provenance',
+  kind: 'editable',
+  fields: [
+    {
+      key: 'section_19.sources',
+      label: 'Sources ingested',
+      control: 'multi_string_list',
+      helperText: 'Every account, channel and URL this research was drawn from.',
+      defaultMarker: 'DEFAULT_APPLIED',
+    },
+    {
+      key: 'section_19.ingested_at',
+      label: 'Ingested at',
+      control: 'single_line_text',
+      helperText: 'Brand accounts change. Research has a shelf life; this is when the clock started.',
+      defaultMarker: 'DEFAULT_APPLIED',
+    },
+    {
+      key: 'section_19.asset_count',
+      label: 'Reference images mirrored',
+      control: 'number',
+      helperText:
+        'Held in our own storage, not hotlinked — the origin CDN urls are signed and expire.',
+      defaultMarker: 'DEFAULT_APPLIED',
+    },
+  ],
+}
+
+/**
+ * Full spec — 19 sections + 4 appendices, in render order. Consumed by the
  * structured editor (U6), the validator (U3), and the markdown renderer (U3).
+ *
+ * §16–§19 are the brand-research sections (U17). Adding them cost NO migration: the spec is a
+ * ReadonlyArray in code and the payload is jsonb.
  */
 export const EDITORIAL_GUIDELINE_SECTION_SPEC: ReadonlyArray<SectionDescriptor> = [
   SECTION_1,
@@ -1157,6 +1327,10 @@ export const EDITORIAL_GUIDELINE_SECTION_SPEC: ReadonlyArray<SectionDescriptor> 
   SECTION_13,
   SECTION_14,
   SECTION_15,
+  SECTION_16,
+  SECTION_17,
+  SECTION_18,
+  SECTION_19,
   APPENDIX_A,
   APPENDIX_B,
   APPENDIX_C,

@@ -30,6 +30,8 @@
  *       current_payload, master_lens
  *   - transcript-extractor.ts (lens Q&A):
  *       transcript
+ *   - ingest/visual-identity.ts:
+ *       scraped_content
  *
  * Future-proofing: nonce-wrapping (sec-03 v2 alternative) would replace
  * the static strip list with a per-call random nonce in each wrap (e.g.
@@ -72,6 +74,11 @@ const STRIPPED_TAG_NAMES = [
   'client_metadata',
   'section_spec',
   'question_set',
+  // Brand-kit ingestion (U16). Scraped captions, bios and page copy are the most hostile text
+  // in this system — an attacker chooses them, and they end up in an Editorial Guideline that
+  // is loaded into the agent's system prompt as ground truth. A wrapper whose tag is NOT
+  // stripped can simply be closed and escaped from.
+  'scraped_content',
 ]
 
 /**

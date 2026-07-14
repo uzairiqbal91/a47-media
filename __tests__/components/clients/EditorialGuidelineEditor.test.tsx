@@ -44,7 +44,7 @@ afterEach(() => {
 })
 
 describe('<EditorialGuidelineEditor>', () => {
-  it('renders one accordion trigger per spec entry (19 total)', () => {
+  it('renders one accordion trigger per spec entry — including the four research sections', () => {
     render(
       <EditorialGuidelineEditor
         workspaceId="w1"
@@ -60,7 +60,8 @@ describe('<EditorialGuidelineEditor>', () => {
     // Plus any Add buttons inside expanded sections — but nothing is
     // expanded yet, so trigger count == spec length.
     expect(triggers.length).toBe(EDITORIAL_GUIDELINE_SECTION_SPEC.length)
-    expect(EDITORIAL_GUIDELINE_SECTION_SPEC.length).toBe(19)
+    // 15 original + §16–§19 (brand research, U17) + 4 appendices.
+    expect(EDITORIAL_GUIDELINE_SECTION_SPEC.length).toBe(23)
   })
 
   it('renders the section number + title in each trigger', () => {
