@@ -1,13 +1,12 @@
 /**
  * Builds the agent system prompt from workspace data.
  *
- * Assembles: House Lens identity, brand kit, brand docs (RAG),
- * recent content history, workspace config, custom instructions.
+ * Assembles: House Lens identity (the DEFINITIVE version), brand kit, recent content
+ * history, the workspace's tool policy, and operator custom instructions.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
-import { fetchBrandContext } from '@/lib/rag/brand-context'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import {
   firstOrSelf,
@@ -146,17 +145,16 @@ ${lensMarkdown}`)
 - Guidelines: ${kit.guidelines || 'Not set'}`)
   }
 
-  // 4. Brand documents (RAG context)
-  try {
-    const brandContext = await fetchBrandContext(workspace.name, userId)
-    if (brandContext) {
-      sections.push(`## Brand Knowledge
-
-${brandContext.slice(0, 2000)}`)
-    }
-  } catch {
-    // RAG failure is non-fatal
-  }
+  // 4. Brand documents — REMOVED.
+  //
+  // This was the leak. `fetchBrandContext(workspace.name, userId)` retrieved from an index
+  // keyed by the PUBLISHER, so it returned every document that human had ever uploaded — for
+  // every client they work on — and dropped them into THIS client's system prompt. It was
+  // survivable only while one operator ran one client. Cross-staff workspace access makes it
+  // a live cross-client brand leak: the agent for client A, briefed with client B's brand
+  // documents, in a system prompt it treats as ground truth.
+  //
+  // The Editorial Guideline replaces it, per workspace, in the brand kit work.
 
   // 5. Recent content history
   const { data: recentContent } = await client

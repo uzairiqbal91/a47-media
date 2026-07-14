@@ -21,7 +21,9 @@ npm run dev      # Dev server on :3000 — uses --webpack + 8GB heap (Turbopack 
 npm run build    # `prebuild` fetches manifest from GitHub first
 ```
 
-**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates`, `/dashboard/video-templates`, `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/ai-images`, `/dashboard/brand-rag`, `/dashboard/handbook`, `/mission-control`, `/w/[workspaceId]`, `/(marketing)`
+**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates`, `/dashboard/video-templates`, `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/ai-images`, `/dashboard/handbook`, `/mission-control`, `/w/[workspaceId]`, `/(marketing)`
+
+> **Brand RAG is GONE** (Jul 2026). `src/lib/rag/**`, the 10 `/api/rag/*` routes, `/api/search/brand`, the 8 `src/components/rag/*` components and the `document_chunks` table are all deleted. It leaked across clients: `searchBrandKnowledge` filtered `{ uid: userId }` — keyed to the **publisher**, not the workspace — so every document a staff member had ever uploaded, for *any* client, was pooled into one index and dropped into whichever client's system prompt was being built. `/dashboard/brand-rag` survives only as a redirect (bookmarked URL); its nav entry is removed. Two things were **relocated, not deleted** — do not re-delete them: `generateEmbeddings` → `src/lib/ai/embeddings.ts` (the feed-embed cron needs it, and **pgvector stays**: `feed_articles.embedding` + `feed_cluster_centroids.centroid` are live), and the SSRF guard → `src/lib/net/safe-fetch.ts` (`reels/from-url` fetches attacker-supplied URLs through it).
 
 **Default signup credits**: 30 (`src/lib/credits/constants.ts`).
 

@@ -19,7 +19,7 @@
 
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { RICH_IDEA_CHARS } from '@/types/story-studio'
-import { extractText } from '@/lib/rag/extractors'
+import { extractText } from '@/lib/net/extract-text'
 import { maxScriptChars, type ReelFormat } from '@/lib/ai/reel/reel-models'
 import { buildReelScriptPrompt, buildScriptProductCoherencePrompt } from '@/lib/ai/reel/prompts'
 

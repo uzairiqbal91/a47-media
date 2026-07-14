@@ -13,7 +13,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { generateEmbeddings } from '@/lib/rag/embeddings'
+import { generateEmbeddings } from '@/lib/ai/embeddings'
 
 export const maxDuration = 120
 

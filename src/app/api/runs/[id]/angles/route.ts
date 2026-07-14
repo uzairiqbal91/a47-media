@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse, GENERATE_ANGLES } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
-import { getOrCacheBrandContext } from '@/lib/rag/brand-context'
 
 /**
  * Generate story angles for a run
@@ -78,9 +77,14 @@ export async function POST(
       ? lensDataToMarkdown(lensVersion.json_payload)
       : '(No creator lens defined)'
 
-    // Fetch brand context (first call — fetches + caches on runs table)
-    const queryText = [article.title, article.summary].filter(Boolean).join(' ').slice(0, 500)
-    const brandContext = await getOrCacheBrandContext(supabase, runId, queryText, user.id)
+    // Brand RAG is gone. Its retrieval was scoped to a PUBLISHER, so every document a staff
+    // member had uploaded — for ANY client — was pooled into one index. Now that any staff
+    // member can act in any client workspace, that pool would bleed one client's brand into
+    // another's content.
+    //
+    // The `brandContext` seam stays. It is what the Editorial Guideline refills, per client,
+    // once the brand kit lands — tearing the plumbing out here would only mean rebuilding it.
+    const brandContext = ''
 
     const userPrompt = `
 Base Article:

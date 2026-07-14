@@ -1,0 +1,245 @@
+import { promises as dns } from 'node:dns'
+
+/**
+ * SSRF defence: never fetch a URL that resolves somewhere private.
+ *
+ * Relocated verbatim out of the Brand RAG directory, which is being torn down. This is the
+ * one thing in there that must NOT die with it — `reels/from-url` and the URL extractor both
+ * fetch attacker-supplied URLs, and this is what stops them reaching 169.254.169.254 (the
+ * cloud metadata endpoint), localhost, or an internal RFC1918 host.
+ *
+ * The important subtlety, and the reason `safeFetch` exists rather than a bare
+ * `validateExternalURL` + `fetch`: validating a hostname and THEN fetching it is a TOCTOU
+ * hole. A public hostname can resolve to a private address, and a public URL can 302 to one.
+ * So the check runs against the RESOLVED addresses, and again on every redirect hop.
+ * (See `docs/solutions/security-issues/ssrf-validate-then-fetch-dns-redirect-toctou.md`.)
+ */
+
+
+interface ExtractionResult {
+  text: string
+  metadata: Record<string, unknown>
+}
+
+export const MAX_URL_BODY_SIZE = 5 * 1024 * 1024 // 5 MB
+export const MAX_IMAGE_SIZE = 5 * 1024 * 1024 // 5 MB — cap image downloads
+
+const BLOCKED_SOCIAL_HOSTNAMES = ['tiktok.com']
+
+// Only Instagram and Facebook are supported for social extraction
+const SOCIAL_PLATFORMS: Record<string, string> = {
+  'instagram.com': 'Instagram',
+  'facebook.com': 'Facebook',
+  'fb.com': 'Facebook',
+}
+
+/** Block private/internal IPs to prevent SSRF */
+export function validateExternalURL(url: string): void {
+  const parsed = new URL(url)
+
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error('Only HTTP and HTTPS URLs are supported')
+  }
+
+  const hostname = parsed.hostname.toLowerCase()
+  const blockedPatterns = [
+    /^localhost$/,            // localhost
+    /^127\./,                 // IPv4 loopback
+    /^10\./,                  // RFC 1918 Class A
+    /^172\.(1[6-9]|2\d|3[01])\./, // RFC 1918 Class B
+    /^192\.168\./,            // RFC 1918 Class C
+    /^169\.254\./,            // Link-local
+    /^\[?::1\]?$/,            // IPv6 loopback
+    /^\[?::ffff:/i,           // IPv4-mapped IPv6
+    /^\[?fe80:/i,             // IPv6 link-local
+    /^\[?fc00:/i,             // IPv6 unique local
+    /^\[?fd[0-9a-f]{2}:/i,   // IPv6 unique local (fd00::/8)
+    /^\[?::(?:\]|$)/,         // IPv6 unspecified
+    /^0\./,                   // 0.0.0.0/8
+    /^0x/i,                   // Hex-encoded IP
+    /^\d+$/,                  // Decimal-encoded IP
+    /^metadata\./i,           // Cloud metadata endpoints
+  ]
+
+  if (blockedPatterns.some(p => p.test(hostname))) {
+    throw new Error('Internal or private URLs are not allowed')
+  }
+}
+
+/**
+ * True if a resolved IP address (from DNS) is in a private/loopback/link-local/reserved range.
+ * `validateExternalURL` only pattern-matches the literal hostname string, so a public hostname
+ * that DNS-resolves to a private IP (e.g. `attacker.com` → 127.0.0.1) slips past it — this is the
+ * check applied to the ACTUAL resolved addresses (issue #296). Malformed input fails closed (block).
+ */
+export function isPrivateIpAddress(ip: string): boolean {
+  const addr = ip.toLowerCase().trim()
+  // IPv4, or an IPv4-mapped IPv6 address (::ffff:127.0.0.1) → check the embedded v4.
+  const mapped = addr.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/)
+  const v4 = mapped ? mapped[1] : (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(addr) ? addr : null)
+  if (v4) {
+    const p = v4.split('.').map(Number)
+    if (p.length !== 4 || p.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true
+    const [a, b] = p
+    if (a === 10 || a === 127 || a === 0) return true          // private-A / loopback / "this host"
+    if (a === 169 && b === 254) return true                     // link-local (incl. cloud metadata)
+    if (a === 172 && b >= 16 && b <= 31) return true            // private-B
+    if (a === 192 && b === 168) return true                     // private-C
+    if (a === 100 && b >= 64 && b <= 127) return true           // CGNAT (100.64.0.0/10)
+    if (a >= 224) return true                                   // multicast / reserved
+    return false
+  }
+  // IPv6 (contains a colon): block loopback / unspecified / IPv4-mapped / link-local / ULA
+  // (fc00::/7 = fc/fd prefixes); a well-formed public IPv6 is allowed.
+  if (addr.includes(':')) {
+    if (addr === '::1' || addr === '::' || addr.startsWith('::ffff:')) return true
+    if (addr.startsWith('fe80:') || addr.startsWith('fc') || addr.startsWith('fd')) return true
+    return false
+  }
+  // Anything that is neither a well-formed IPv4 nor an IPv6 literal is not a resolvable public
+  // address — fail closed (block). isPrivateIpAddress only ever receives DNS-resolved IPs, so this
+  // is defense in depth against a malformed/garbage value slipping through as "allowed".
+  return true
+}
+
+/**
+ * Validate a URL string AND its DNS resolution before a server-side fetch. Combines the sync
+ * hostname-pattern check with a DNS lookup that rejects if ANY resolved address is private —
+ * closing the `public-hostname → private-IP` bypass that `validateExternalURL` alone misses.
+ */
+export async function assertUrlSafeToFetch(url: string): Promise<void> {
+  validateExternalURL(url)
+  const hostname = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  let addresses: { address: string }[]
+  try {
+    addresses = await dns.lookup(hostname, { all: true })
+  } catch {
+    throw new Error('Internal or private URLs are not allowed')
+  }
+  if (addresses.length === 0 || addresses.some((a) => isPrivateIpAddress(a.address))) {
+    throw new Error('Internal or private URLs are not allowed')
+  }
+}
+
+/** Cap on redirect hops a safe fetch will follow (each re-validated). */
+const MAX_SAFE_REDIRECTS = 8
+
+/**
+ * SSRF-safe replacement for a redirect-following `fetch` of a user-supplied URL. The default
+ * `fetch` follows redirects transparently, so a public URL that 302s to `http://169.254.169.254/…`
+ * defeats a validate-then-fetch guard (TOCTOU). This follows redirects MANUALLY, re-running the
+ * full URL+DNS safety check on every hop (issue #296).
+ *
+ * Residual (documented): between the DNS check and the socket connect, `fetch` re-resolves the
+ * hostname, leaving a narrow DNS-rebinding window. Fully closing it needs IP-pinned connections
+ * (breaks TLS SNI with plain fetch) and is out of scope here — this closes the redirect + resolved-
+ * IP bypasses, which are the reachable ones.
+ */
+export async function safeFetch(url: string, init: RequestInit): Promise<Response> {
+  let current = url
+  for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop++) {
+    await assertUrlSafeToFetch(current)
+    const res = await fetch(current, { ...init, redirect: 'manual' })
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location')
+      if (!location) return res
+      current = new URL(location, current).toString() // resolve relative redirects against the current URL
+      continue
+    }
+    return res
+  }
+  throw new Error('Too many redirects')
+}
+
+/**
+ * Detect if a URL belongs to a supported social media platform.
+ * Returns { platform, handle, isPost } or null.
+ */
+export function detectSocialPlatform(url: string): { platform: string; handle: string; isPost: boolean } | null {
+  try {
+    const parsed = new URL(url)
+    const hostname = parsed.hostname.toLowerCase().replace(/^www\./, '')
+    const platform = SOCIAL_PLATFORMS[hostname]
+    if (!platform) return null
+
+    const parts = parsed.pathname.split('/').filter(Boolean)
+    let handle = parts[0] || ''
+    if (handle.startsWith('@')) handle = handle.slice(1)
+
+    // Detect post/reel/video URLs vs profile URLs
+    const isPost = isSocialPostUrl(url, platform)
+
+    return { platform, handle: handle || parsed.hostname, isPost }
+  } catch {
+    return null
+  }
+}
+
+/** Returns true if this URL points to an individual post/reel/video (not a profile page) */
+function isSocialPostUrl(url: string, platform: string): boolean {
+  const pathname = new URL(url).pathname.toLowerCase()
+  const search = new URL(url).search.toLowerCase()
+
+  if (platform === 'Instagram') {
+    // /p/CODE/, /reel/CODE/, /tv/CODE/
+    return /\/(p|reel|tv)\/[^/]+/.test(pathname)
+  }
+  if (platform === 'Facebook') {
+    // /posts/, /videos/, /watch/, /reel/, /photo/, ?v=
+    return /\/(posts|videos|watch|reel|photo)/.test(pathname) || search.includes('v=')
+  }
+  return false
+}
+
+/**
+ * Blocks unsupported social platforms (e.g. TikTok).
+ * Instagram/Facebook are allowed — they are routed to extractSocialMedia().
+ */
+export function checkSocialMediaBlocklist(url: string): void {
+  try {
+    const hostname = new URL(url).hostname.toLowerCase().replace(/^www\./, '')
+    if (BLOCKED_SOCIAL_HOSTNAMES.some(h => hostname === h || hostname.endsWith('.' + h))) {
+      throw new Error(`${hostname} is not supported for brand knowledge extraction`)
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('not supported')) throw err
+    // Invalid URL — let downstream handle it
+  }
+}
+
+/**
+ * Download an image URL as base64 with SSRF validation and streaming size limit.
+ * Returns null on any failure (non-throwing for resilient extraction).
+ */
+export async function downloadImageAsBase64(imageUrl: string): Promise<{ base64: string; mime: string } | null> {
+  try {
+    // safeFetch re-validates the URL + DNS and re-checks every redirect hop (SSRF-safe).
+    const imgRes = await safeFetch(imageUrl, { signal: AbortSignal.timeout(12000) })
+    if (!imgRes.ok) return null
+    const reader = imgRes.body?.getReader()
+    if (!reader) return null
+    let totalSize = 0
+    const chunks: Uint8Array[] = []
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      totalSize += value.length
+      if (totalSize > MAX_IMAGE_SIZE) { reader.cancel(); return null }
+      chunks.push(value)
+    }
+    const base64 = Buffer.concat(chunks).toString('base64')
+    const mime = imgRes.headers.get('content-type')?.split(';')[0] || 'image/jpeg'
+    return { base64, mime }
+  } catch {
+    return null
+  }
+}
+
+/** Sanitize a social media handle to prevent prompt injection */
+export function sanitizeHandle(handle: string): string {
+  return handle.replace(/[^a-zA-Z0-9._]/g, '').slice(0, 30)
+}
+
+/**
+ * Extract text from various document types.
+ */

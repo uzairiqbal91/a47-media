@@ -8,7 +8,6 @@ export const ALLOWED_ROUTES_FOR_GATED_USERS = [
   '/dashboard/ai-images',
   '/dashboard/story-studio',
   '/dashboard/reels',
-  '/dashboard/brand-rag',
   '/dashboard/settings',
   '/dashboard/help',
 ]

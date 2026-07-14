@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter } from '@/lib/ai/openrouter'
-import { fetchBrandContext } from '@/lib/rag/brand-context'
 import { TEMPLATE_GENERATION_SYSTEM_PROMPT, buildTemplateGenerationUserPrompt } from '@/lib/ai/template-generation-prompt'
 import { extractFontsFromText } from '@/lib/brand/known-fonts'
 import {
@@ -44,17 +43,11 @@ export async function GET(req: NextRequest) {
     const guidelines = (brandKit?.guidelines as string) || ''
     const avatarUrl = (brandKit?.avatar_url as string) || ''
 
-    let ragContext = ''
-    try {
-      ragContext = await fetchBrandContext(
-        'brand visual identity colors fonts typography layout style logo',
-        user.id,
-        { matchCount: 10, matchThreshold: 0.25, maxContextChars: 4000, timeoutMs: 8000 }
-      )
-    } catch {
-      // RAG failure is non-critical
-    }
-
+    // Brand RAG is gone. Its retrieval pooled every document a *publisher* had uploaded,
+    // across every client they worked on — and now that any staff member can act in any
+    // client workspace, that pool would have bled one client's brand into another's
+    // templates. The brand kit's own colours and guidelines are the surviving source, and
+    // they are per-workspace by construction.
     const colors: string[] = []
     if (brandColors) {
       for (const [, value] of Object.entries(brandColors)) {
@@ -64,41 +57,26 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    let typographyDescription = ''
-    let fonts: string[] = []
-    if (ragContext) {
-      const hexMatches = ragContext.match(/#[0-9A-Fa-f]{6}\b/g)
+    // Guidelines are free text, so the same hex/font sniffing that ran over retrieved
+    // documents still earns its keep here.
+    const typographyDescription = ''
+    const fonts: string[] = guidelines ? extractFontsFromText(guidelines) : []
+    if (guidelines) {
+      const hexMatches = guidelines.match(/#[0-9A-Fa-f]{6}\b/g)
       if (hexMatches) {
         for (const hex of hexMatches) {
           if (!colors.includes(hex)) colors.push(hex)
         }
       }
-
-      fonts = extractFontsFromText(ragContext)
-
-      // Extract typography descriptions from the RAG visual-analysis JSON blob.
-      // One canonical regex — loose fallback patterns produced noisy matches.
-      const typoSnippets: string[] = []
-      for (const match of ragContext.matchAll(/"typography"\s*:\s*"([^"]+)"/gi)) {
-        const snippet = match[1]?.trim()
-        if (snippet && snippet.length > 10) typoSnippets.push(snippet)
-      }
-      for (const match of ragContext.matchAll(/"visual_identity"\s*:\s*"([^"]+)"/gi)) {
-        const snippet = match[1]?.trim()
-        if (snippet && snippet.length > 10) typoSnippets.push(snippet)
-      }
-      if (typoSnippets.length > 0) {
-        typographyDescription = typoSnippets.slice(0, 3).join('. ').slice(0, 500)
-      }
     }
 
-    const hasBrandKnowledge = colors.length > 0 || fonts.length > 0 || !!avatarUrl || !!guidelines || !!ragContext
+    const hasBrandKnowledge = colors.length > 0 || fonts.length > 0 || !!avatarUrl || !!guidelines
     if (!hasBrandKnowledge) {
       return NextResponse.json({ hasBrandKnowledge: false })
     }
 
     let layoutStyle = 'modern and clean'
-    const lowerRag = ragContext.toLowerCase()
+    const lowerRag = guidelines.toLowerCase()
     if (lowerRag.includes('minimalist')) layoutStyle = 'minimalist'
     else if (lowerRag.includes('bold') || lowerRag.includes('vibrant')) layoutStyle = 'bold and vibrant'
     else if (lowerRag.includes('elegant') || lowerRag.includes('luxury')) layoutStyle = 'elegant and sophisticated'

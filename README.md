@@ -31,7 +31,7 @@ src/
 ├── app/                    # Next.js 16 App Router
 │   ├── api/               # API routes (runs, search, figma, webhook, automations, ai-videos, ai-images, rag, help)
 │   ├── auth/              # Authentication pages
-│   └── dashboard/         # Main application pages (create, library, ai-videos, ai-images, brand-rag, handbook, templates, video-templates, ...)
+│   └── dashboard/         # Main application pages (create, library, ai-videos, ai-images, handbook, templates, video-templates, ...)
 ├── components/            # React components
 │   ├── wizard/            # 6-step content creation wizard (40/60 split layout)
 │   │   └── right-panels/  # Step-specific right panel views
@@ -138,7 +138,7 @@ See [CLAUDE.md](CLAUDE.md) for detailed setup and project-specific patterns.
 - Video Automation - VPS worker pipeline (TTS, HeyGen Engine IV talking head with OmniHuman fallback, FFmpeg, Remotion overlays, B-roll acquisition with YouTube/Pexels/T2I fallback chain)
 - AI Videos - Multi-provider T2V/I2V/R2V (Seedance 2.0, Wan 2.7, HappyHorse 1.0) with credit-based billing and webhook + polling reconciliation
 - AI Images - Multi-model T2I (Seedream, GPT Image 2 via OpenRouter) with reference uploads and aspect-ratio config
-- Brand RAG - Document ingest, vector storage, brand news discovery, and synthesis (`/dashboard/brand-rag`)
+- Brand Kit - Per-workspace brand voice and assets (`/w/[workspaceId]/brand`)
 - Internal Templates / Plugin Manifest - GitHub-driven manifest fetched at build, video command builder with dynamic pipeline flags, downloadable AE templates
 - Video Template Handbook - Auth-gated `/dashboard/handbook` rendering Usage Guide + Onboarding Handbook from the plugin repo
 - Keyword Web Search - Grok live search + deep research + summarization

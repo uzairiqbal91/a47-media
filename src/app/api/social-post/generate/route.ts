@@ -3,7 +3,6 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { LensData } from '@/components/lens/StructuredLensEditor'
-import { fetchBrandContext } from '@/lib/rag/brand-context'
 import { generateSingleImage, downloadAndReupload, isSeedreamConfigured } from '@/lib/ai/seedream'
 import { submitSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { STORAGE_BUCKET, isAllowedImageHost } from '@/lib/ai/ai-image-models'
@@ -443,11 +442,7 @@ export async function POST(request: NextRequest) {
           try {
             const [brandKitData, visualCtx] = await Promise.all([
               serviceClient.from('brand_kits').select('colors, guidelines').eq('publisher_id', user.id).single(),
-              fetchBrandContext(
-                'brand visual style imagery colors photography aesthetic design mood tone',
-                user.id,
-                { matchCount: 3, matchThreshold: 0.20, maxContextChars: 800 },
-              ),
+              Promise.resolve('') /* Brand RAG torn down — its index pooled a publisher's documents across every client. The Editorial Guideline refills this seam, per client. */,
             ])
             const parts: string[] = []
             if (brandKitData.data?.guidelines) parts.push(String(brandKitData.data.guidelines).slice(0, 200))
@@ -685,25 +680,13 @@ export async function POST(request: NextRequest) {
         .single(),
 
       // 4. RAG Brand Context — topic-relevant chunks from brand documents
-      fetchBrandContext(
-        `${platform} ${postType} social media post about: ${topic}`,
-        user.id,
-        { matchCount: 8, matchThreshold: 0.25, maxContextChars: 4000 },
-      ),
+      Promise.resolve('') /* Brand RAG torn down — its index pooled a publisher's documents across every client. The Editorial Guideline refills this seam, per client. */,
 
       // 5. RAG Visual Context — visual style, imagery, colors from brand documents
-      fetchBrandContext(
-        'brand visual style imagery colors photography aesthetic design mood tone visual identity',
-        user.id,
-        { matchCount: 5, matchThreshold: 0.20, maxContextChars: 2000 },
-      ),
+      Promise.resolve('') /* Brand RAG torn down — its index pooled a publisher's documents across every client. The Editorial Guideline refills this seam, per client. */,
 
       // 6. RAG Recreation Prompts — proven image/video generation prompts from brand content
-      fetchBrandContext(
-        'brand visual recreation prompt image video generation style photography aesthetic',
-        user.id,
-        { matchCount: 4, matchThreshold: 0.15, maxContextChars: 3000, metadataFilter: { stype: 'visual_prompt' } },
-      ),
+      Promise.resolve('') /* Brand RAG torn down — its index pooled a publisher's documents across every client. The Editorial Guideline refills this seam, per client. */,
     ])
 
     // Extract lens markdown

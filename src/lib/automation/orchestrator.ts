@@ -8,7 +8,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { selectArticle } from './article-selector'
-import { fetchBrandContext } from '@/lib/rag/brand-context'
 import {
   generateAnglesForRun,
   generateStoryboardForRun,
@@ -202,12 +201,11 @@ export async function prepareRun(
     throw new Error(`Failed to create run: ${runError?.message}`)
   }
 
-  // Fetch brand context
-  const brandQueryText = [article.title, article.summary].filter(Boolean).join(' ').slice(0, 500)
-  const brandContext = await fetchBrandContext(brandQueryText, publisherId)
-  if (brandContext) {
-    await client.from('runs').update({ brand_context_cache: brandContext }).eq('id', run.id)
-  }
+  // Brand RAG is gone — its index pooled a PUBLISHER's documents across every client they
+  // worked on, and any staff member can now act in any client workspace. `runs
+  // .brand_context_cache` is left in place, unwritten: it is the seam the Editorial
+  // Guideline refills, per client, once the brand kit lands.
+  const brandContext = ''
 
   return {
     runId: run.id,

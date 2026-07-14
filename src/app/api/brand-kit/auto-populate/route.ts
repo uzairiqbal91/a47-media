@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { fetchBrandContext } from '@/lib/rag/brand-context'
 import type { BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS } from '@/types/brand-kit'
 import { extractDocumentSignals } from '@/lib/brand/parseDocumentAnalysis'
@@ -42,16 +41,9 @@ export async function POST(req: Request) {
       .order('created_at', { ascending: false })
       .limit(20)
 
-    let ragContext = ''
-    try {
-      ragContext = await fetchBrandContext(
-        'brand visual identity colors fonts typography layout style logo guidelines tone personality',
-        user.id,
-        { matchCount: 15, matchThreshold: 0.20, maxContextChars: 6000, timeoutMs: 10000 },
-      )
-    } catch {
-      // Non-critical
-    }
+    // Brand RAG is gone — its retrieval pooled a publisher's documents across every client
+    // they worked on. `brand_documents` (the uploads themselves, and their extracted
+    // signals) survives and is what this route now reads.
 
     const extractedColors: string[] = []
     const guidelineParts: string[] = []
@@ -66,16 +58,15 @@ export async function POST(req: Request) {
       }
     }
 
-    if (ragContext) {
-      const hexMatches = ragContext.match(/#[0-9A-Fa-f]{6}\b/g)
-      if (hexMatches) {
-        for (const hex of hexMatches) {
-          if (!extractedColors.includes(hex)) extractedColors.push(hex)
-        }
+    const guidelineText = guidelineParts.join(' ')
+    const hexMatches = guidelineText.match(/#[0-9A-Fa-f]{6}\b/g)
+    if (hexMatches) {
+      for (const hex of hexMatches) {
+        if (!extractedColors.includes(hex)) extractedColors.push(hex)
       }
     }
 
-    const extractedFonts = ragContext ? extractFontsFromText(ragContext) : []
+    const extractedFonts = guidelineText ? extractFontsFromText(guidelineText) : []
 
     const { data: existingKit } = await supabase
       .from('brand_kits')
@@ -87,7 +78,7 @@ export async function POST(req: Request) {
 
     const hasData = extractedColors.length > 0 || guidelineParts.length > 0 || extractedFonts.length > 0
 
-    if (!hasData && !ragContext) {
+    if (!hasData) {
       return NextResponse.json({
         hasData: false,
         message: 'No brand knowledge found. Upload brand documents, social media posts, or website URLs to get started.',
@@ -130,7 +121,7 @@ export async function POST(req: Request) {
     }
 
     let layoutStyle = 'modern and clean'
-    const fullText = (guidelineParts.join(' ') + ' ' + ragContext).toLowerCase()
+    const fullText = guidelineText.toLowerCase()
     if (fullText.includes('minimalist')) layoutStyle = 'minimalist'
     else if (fullText.includes('bold') || fullText.includes('vibrant')) layoutStyle = 'bold and vibrant'
     else if (fullText.includes('elegant') || fullText.includes('luxury')) layoutStyle = 'elegant and sophisticated'

@@ -10,7 +10,7 @@ vi.mock('node:dns', () => {
   return { promises, default: { promises } }
 })
 
-import { isPrivateIpAddress, safeFetch, assertUrlSafeToFetch } from '@/lib/rag/extractors'
+import { isPrivateIpAddress, safeFetch, assertUrlSafeToFetch } from '@/lib/net/safe-fetch'
 
 const PUBLIC_IP = '93.184.216.34' // example.com
 function resolvesTo(map: Record<string, string>) {

@@ -42,7 +42,6 @@ import { selectArticle } from './article-selector'
 import { selectBestAngle } from './angle-selector'
 import { prepareRun, routeByFormat } from './orchestrator'
 import { CAROUSEL_FORMATS, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
-import { fetchBrandContext } from '@/lib/rag/brand-context'
 
 // Map spec_name to graphic_format identifier for AI
 const GRAPHIC_FORMAT_MAP: Record<string, string> = {

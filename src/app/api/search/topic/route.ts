@@ -7,7 +7,6 @@ import {
   TOPIC_RESEARCH_SYSTEM_PROMPT,
   TOPIC_SYNTHESIS_PROMPT,
 } from '@/lib/ai'
-import { fetchBrandContext } from '@/lib/rag'
 
 export const maxDuration = 120
 
@@ -54,7 +53,7 @@ export async function POST(request: NextRequest) {
         }
       ),
       // RAG brand knowledge (never throws)
-      fetchBrandContext(topic, user.id),
+      Promise.resolve('') /* Brand RAG torn down — its index pooled a publisher's documents across every client. The Editorial Guideline refills this seam, per client. */,
     ])
 
     // Parse web research results

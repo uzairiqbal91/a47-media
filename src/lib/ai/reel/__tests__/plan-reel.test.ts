@@ -7,10 +7,10 @@ vi.mock('@/lib/ai/openrouter', async () => {
   const actual = await vi.importActual<typeof import('@/lib/ai/openrouter')>('@/lib/ai/openrouter')
   return { ...actual, callOpenRouter: vi.fn() }
 })
-vi.mock('@/lib/rag/extractors', () => ({ extractText: vi.fn() }))
+vi.mock('@/lib/net/extract-text', () => ({ extractText: vi.fn() }))
 
 import { callOpenRouter } from '@/lib/ai/openrouter'
-import { extractText } from '@/lib/rag/extractors'
+import { extractText } from '@/lib/net/extract-text'
 import { planReelScript } from '@/lib/ai/reel/plan-reel'
 
 const mockCall = vi.mocked(callOpenRouter)

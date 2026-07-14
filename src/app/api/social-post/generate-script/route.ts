@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterVision, parseAIResponse } from '@/lib/ai/openrouter'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
-import { fetchBrandContext } from '@/lib/rag/brand-context'
 import type { LensData } from '@/components/lens/StructuredLensEditor'
 import type { SocialPlatform, SocialContentType } from '@/types/wizard'
 
@@ -66,24 +65,12 @@ export async function POST(request: NextRequest) {
         .eq('id', user.id)
         .single(),
 
-      fetchBrandContext(
-        `${platform} ${contentType === 'carousel' ? 'carousel post' : contentType === 'image' ? 'image post' : 'video reel'} about: ${topic}`,
-        user.id,
-        { matchCount: 6, matchThreshold: 0.25, maxContextChars: 3000 },
-      ),
+      Promise.resolve('') /* Brand RAG torn down — its index pooled a publisher's documents across every client. The Editorial Guideline refills this seam, per client. */,
 
-      fetchBrandContext(
-        'brand visual style imagery photography aesthetic model appearance fashion',
-        user.id,
-        { matchCount: 5, matchThreshold: 0.20, maxContextChars: 2000 },
-      ),
+      Promise.resolve('') /* Brand RAG torn down — its index pooled a publisher's documents across every client. The Editorial Guideline refills this seam, per client. */,
 
       // 6. RAG Recreation Prompts — proven image/video generation prompts from brand content
-      fetchBrandContext(
-        'brand visual recreation prompt image video generation style photography aesthetic',
-        user.id,
-        { matchCount: 4, matchThreshold: 0.15, maxContextChars: 3000, metadataFilter: { stype: 'visual_prompt' } },
-      ),
+      Promise.resolve('') /* Brand RAG torn down — its index pooled a publisher's documents across every client. The Editorial Guideline refills this seam, per client. */,
     ])
 
     // Extract lens markdown

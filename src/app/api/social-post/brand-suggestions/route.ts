@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { fetchBrandContext } from '@/lib/rag/brand-context'
 
 export interface BrandSuggestion {
   label: string
@@ -30,11 +29,7 @@ export async function GET() {
         .eq('id', user.id)
         .single(),
 
-      fetchBrandContext(
-        'brand visual style imagery photography environment setting location models people aesthetic mood lighting',
-        user.id,
-        { matchCount: 5, matchThreshold: 0.20, maxContextChars: 2000 },
-      ),
+      Promise.resolve('') /* Brand RAG torn down — its index pooled a publisher's documents across every client. The Editorial Guideline refills this seam, per client. */,
     ])
 
     const suggestions: BrandSuggestion[] = []
