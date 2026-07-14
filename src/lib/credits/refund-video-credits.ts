@@ -21,7 +21,11 @@ export async function refundVideoCredits(
       p_publisher_id: publisherId,
       p_amount: creditCost,
       p_description: `AI Video refund — ${reason} — ${creditCost} credits`,
-      p_related_id: jobId,
+      // `refund_credits` writes p_related_id into credit_transactions.related_run_id, which FKs
+      // to `runs`. An AI-video generation is NOT a run, so passing the gen id here violated the
+      // FK and made EVERY video refund silently fail (the { error } below was swallowed). Videos
+      // aren't part of the runs pipeline — leave the run link null; idempotency uses p_video_gen_id.
+      p_related_id: null,
       p_video_gen_id: jobId,
     })
 
