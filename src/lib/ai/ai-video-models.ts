@@ -157,6 +157,52 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  'gemini-omni-flash': {
+    label: 'Gemini Omni Flash',
+    provider: 'google' as const,
+    hidden: true as const, // un-hide after a live in-app test (matches seedance-2-0-fast precedent)
+    modelId: 'gemini-omni-flash-preview',
+    description: 'Google — ~10s clip with native audio, 720p',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500, // kept for shape parity; the google route never forwards it to Omni
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '9:16'] as const,
+        labels: ['16:9', '9:16'] as const,
+        default: '16:9',
+      },
+      duration: {
+        // Omni decides length (capped at 10s) — min===max renders a locked slider, no new UI code.
+        label: 'Duration',
+        type: 'range' as const,
+        min: 10,
+        max: 10,
+        step: 1,
+        default: 10,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        // Capped at 1 — one blocking Gemini call keeps worst-case latency well under maxDuration.
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+    },
+  },
   'happyhorse-1.0-t2v': {
     label: 'HappyHorse T2V',
     provider: 'dashscope' as const,
@@ -537,7 +583,9 @@ export function getModelProvider(modelId: string): Provider | undefined {
  * All models: duration × {720p:1, 1080p:2}
  * 1 credit = 1 second of 720p video, 2 credits = 1 second of 1080p video.
  */
-export function calculateVideoCreditCost(model: string, duration: number, resolution: string): number {
+export function calculateVideoCreditCost(_model: string, duration: number, resolution: string): number {
+  // Resolution-only, model-agnostic: 1 cr/s @ 720p, 2 cr/s @ 1080p. Gemini Omni is 720p
+  // → 1 cr/s (10 cr per 10s clip). Cost ~$0.10/s → ~59% margin at Starter ($0.25/cr).
   const is1080 = resolution === '1080P' || resolution === '1080p'
   const rate = is1080 ? 2 : 1
   return duration * rate

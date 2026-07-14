@@ -19,6 +19,7 @@ function providerColor(provider: string) {
   switch (provider) {
     case 'byteplus': return 'bg-blue-500/10 text-blue-600'
     case 'dashscope': return 'bg-editorial-callout text-editorial-teal'
+    case 'google': return 'bg-violet-500/10 text-violet-600' // Gemini's blue-purple brand; distinct from BytePlus blue
     default: return 'bg-muted text-muted-foreground'
   }
 }
@@ -27,6 +28,7 @@ function providerLabel(provider: string) {
   switch (provider) {
     case 'byteplus': return 'BytePlus'
     case 'dashscope': return 'DashScope'
+    case 'google': return 'Google'
     default: return provider
   }
 }

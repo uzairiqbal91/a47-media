@@ -11,7 +11,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+import { drainPendingJobs, recoverStuckGoogleJobs } from '@/lib/ai/drain-pending-jobs'
 
 export const maxDuration = 120
 
@@ -28,10 +28,15 @@ export async function GET(request: NextRequest) {
 
   const result = await drainPendingJobs(client)
 
-  console.log('[ai-video-queue] Cron drain complete:', result)
+  // Recovery leg for synchronous google (Gemini) rows the drain loop intentionally skips —
+  // fail + refund any that were orphaned 'pending' by a hard-killed request (never a live one).
+  const googleRecovery = await recoverStuckGoogleJobs(client)
+
+  console.log('[ai-video-queue] Cron drain complete:', { ...result, ...googleRecovery })
 
   return NextResponse.json({
     success: true,
     ...result,
+    googleRecovered: googleRecovery.recovered,
   })
 }
