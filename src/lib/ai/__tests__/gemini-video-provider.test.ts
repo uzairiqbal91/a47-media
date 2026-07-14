@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 // The function under test is pure and never calls it — mock the boundary so the import resolves.
 vi.mock('@/lib/storage/upload-video', () => ({ downloadAndUploadVideo: vi.fn(), uploadVideoToStorage: vi.fn() }))
 
-import { outputVideoSeconds, VIDEO_TOKENS_PER_SECOND } from '@/lib/ai/gemini-video-provider'
+import { outputVideoSeconds, reconcileGeminiCredit, GEMINI_MAX_DURATION_SECONDS, VIDEO_TOKENS_PER_SECOND } from '@/lib/ai/gemini-video-provider'
 
 /**
  * outputVideoSeconds is the billing-critical quantity: it derives the length we bill on
@@ -46,5 +46,46 @@ describe('outputVideoSeconds', () => {
     expect(outputVideoSeconds(usage(0))).toBeUndefined()
     expect(outputVideoSeconds(usage(-5000))).toBeUndefined()
     expect(outputVideoSeconds(usage('5792'))).toBeUndefined()
+  })
+})
+
+/**
+ * reconcileGeminiCredit turns the upfront 10-credit cap + the model's real output length into
+ * {creditCost, refund}. It is the exact money-moving math the route runs, so these tests pin
+ * the two properties that keep it safe: it NEVER underbills (missing output → full cap kept)
+ * and it NEVER mints credits (refund is clamped to [0, cap]). costFor models 720p @ 1cr/s.
+ */
+describe('reconcileGeminiCredit', () => {
+  const CAP = 10
+  const costPerSec = (sec: number) => sec // 720p Gemini = 1 credit / second
+
+  it('keeps the full cap and refunds nothing when output length is unknown', () => {
+    expect(reconcileGeminiCredit(CAP, undefined, costPerSec)).toEqual({ creditCost: CAP, refund: 0 })
+  })
+
+  it('is a no-op at the full 10s output (generate happy path)', () => {
+    expect(reconcileGeminiCredit(CAP, GEMINI_MAX_DURATION_SECONDS, costPerSec)).toEqual({ creditCost: 10, refund: 0 })
+  })
+
+  it('refunds the difference for a short edit (4s → net 4 credits, refund 6)', () => {
+    expect(reconcileGeminiCredit(CAP, 4, costPerSec)).toEqual({ creditCost: 4, refund: 6 })
+  })
+
+  it('clamps an over-cap output down to the 10s cap (no negative refund)', () => {
+    expect(reconcileGeminiCredit(CAP, 15, costPerSec)).toEqual({ creditCost: 10, refund: 0 })
+  })
+
+  it('clamps a sub-1s output up to 1s (bills at least one credit)', () => {
+    expect(reconcileGeminiCredit(CAP, 0.4, costPerSec)).toEqual({ creditCost: 1, refund: 9 })
+  })
+
+  it('never returns a negative refund even if the actual cost exceeds the charged cap', () => {
+    // Defensive: perVideoCost(5) < actual(10) → refund floored at 0, cost stays at the cap.
+    expect(reconcileGeminiCredit(5, 10, costPerSec)).toEqual({ creditCost: 5, refund: 0 })
+  })
+
+  it('keeps the full cap for non-finite output (NaN / Infinity — never underbills)', () => {
+    expect(reconcileGeminiCredit(CAP, Number.NaN, costPerSec)).toEqual({ creditCost: CAP, refund: 0 })
+    expect(reconcileGeminiCredit(CAP, Number.POSITIVE_INFINITY, costPerSec)).toEqual({ creditCost: CAP, refund: 0 })
   })
 })

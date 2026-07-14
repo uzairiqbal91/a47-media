@@ -6,7 +6,7 @@ import { Sparkles, Zap, X as XIcon, Volume2, Music, ChevronDown, Upload, Loader2
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { CAMERA_VOCAB } from '@/lib/ai/seedance-prompt-kit'
+import { CAMERA_VOCAB, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { cn } from '@/lib/utils'
 import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, isSeedance2, type ModelId } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
@@ -488,8 +488,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           <div className="flex items-center gap-2">
             {/* Camera-move picker — inserts a validated CAMERA_VOCAB move into the prompt. */}
             <Select value="" onValueChange={(key) => {
-              const move = CAMERA_VOCAB.find(m => m.key === key)
-              if (move) setPrompt(p => `${p.trim()}${p.trim() ? ' ' : ''}Camera: ${move.phrase}.`)
+              const phrase = cameraPhrase(key)
+              if (phrase) setPrompt(p => `${p.trim()}${p.trim() ? ' ' : ''}Camera: ${phrase}.`)
             }}>
               <SelectTrigger
                 aria-label="Insert a camera move"

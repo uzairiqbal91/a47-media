@@ -24,6 +24,20 @@ const POLL_ATTEMPTS = 20 // × 3s = 60s cap on the file-processing poll (usually
 const POLL_INTERVAL_MS = 3000
 const GENERATE_MAX_RETRIES = 2
 
+// The whole synchronous request must return BEFORE the route's maxDuration (300s) so a
+// Vercel hard-kill can never skip the caller's catch and strand the upfront credit charge.
+// The edit path's per-leg AbortSignal timeouts (fetch 60s + upload 120s + poll 60s +
+// interactions 110s + download) can sum well past 300s, so every leg is clamped to the
+// smaller of its own ceiling and the remaining overall budget — the function then aborts
+// cleanly into the failed+refund path instead of being killed mid-flight.
+const OVERALL_BUDGET_MS = 280_000
+
+/** Fires at the sooner of `legMs` from now or the overall deadline — so no single leg can
+ *  push total wall-time past OVERALL_BUDGET_MS. Never returns a non-positive timeout. */
+function budgetedSignal(deadline: number, legMs: number): AbortSignal {
+  return AbortSignal.timeout(Math.max(1_000, Math.min(legMs, deadline - Date.now())))
+}
+
 function isRetryableStatus(status: number): boolean {
   return status === 429 || status >= 500
 }
@@ -34,8 +48,8 @@ type InputPart =
   | { type: 'text'; text: string }
 
 /** Fetch a user's Supabase image and inline it as a base64 part (server-side; never exposes the URL to Google's client). */
-async function imagePartFromUrl(url: string): Promise<Extract<InputPart, { type: 'image' }>> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(30_000) })
+async function imagePartFromUrl(url: string, deadline: number): Promise<Extract<InputPart, { type: 'image' }>> {
+  const res = await fetch(url, { signal: budgetedSignal(deadline, 30_000) })
   if (!res.ok) throw new Error(`Failed to fetch input image (HTTP ${res.status})`)
   const mime = res.headers.get('content-type') || 'image/jpeg'
   const buf = Buffer.from(await res.arrayBuffer())
@@ -44,6 +58,33 @@ async function imagePartFromUrl(url: string): Promise<Extract<InputPart, { type:
 
 /** Video output tokens per second of 720p (probe-verified 2026-07-14: 57,920 tok = 10s). */
 export const VIDEO_TOKENS_PER_SECOND = 5792
+
+/** Max produced/billable clip length for Gemini Omni Flash (probe-verified ~10s). Single
+ *  source of truth for the cap that route.ts charges upfront and reconcile refunds down to. */
+export const GEMINI_MAX_DURATION_SECONDS = 10
+
+/**
+ * Reconcile the upfront credit cap down to the ACTUAL produced clip length. We charge the
+ * 10-credit cap upfront (never trusting the client's `duration`); after generation we refund
+ * the difference between the cap and what the model really produced (`outputSeconds`, from
+ * server-observed usage tokens). Pure + safe-by-default: a missing/non-finite `outputSeconds`
+ * keeps the full cap (never underbills), and the refund can never exceed the cap (never mints
+ * credits). `costFor(sec)` supplies the credit cost for a whole-second length — injected so
+ * this stays free of the model registry and is unit-testable in isolation.
+ */
+export function reconcileGeminiCredit(
+  perVideoCost: number,
+  outputSeconds: number | undefined,
+  costFor: (seconds: number) => number,
+): { creditCost: number; refund: number } {
+  if (typeof outputSeconds !== 'number' || !Number.isFinite(outputSeconds)) {
+    return { creditCost: perVideoCost, refund: 0 }
+  }
+  const billedSec = Math.min(Math.max(Math.round(outputSeconds), 1), GEMINI_MAX_DURATION_SECONDS)
+  const actualCost = costFor(billedSec)
+  const refund = Math.max(0, perVideoCost - actualCost)
+  return { creditCost: refund > 0 ? actualCost : perVideoCost, refund }
+}
 
 /**
  * Derive the ACTUAL produced clip length (whole seconds) from the response usage.
@@ -65,8 +106,8 @@ export function outputVideoSeconds(data: Record<string, unknown>): number | unde
  * finalize → poll until state ACTIVE. Videos are too big to inline as base64.
  * Server-side only — the user's video never reaches Google from the browser.
  */
-async function uploadVideoToGeminiFiles(url: string, key: string): Promise<string> {
-  const src = await fetch(url, { signal: AbortSignal.timeout(60_000) })
+async function uploadVideoToGeminiFiles(url: string, key: string, deadline: number): Promise<string> {
+  const src = await fetch(url, { signal: budgetedSignal(deadline, 60_000) })
   if (!src.ok) throw new Error(`Failed to fetch edit video (HTTP ${src.status})`)
   const mime = src.headers.get('content-type') || 'video/mp4'
   const bytes = Buffer.from(await src.arrayBuffer())
@@ -82,7 +123,7 @@ async function uploadVideoToGeminiFiles(url: string, key: string): Promise<strin
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ file: { display_name: 'edit-input' } }),
-    signal: AbortSignal.timeout(30_000),
+    signal: budgetedSignal(deadline, 30_000),
   })
   const uploadUrl = start.headers.get('x-goog-upload-url')
   if (!uploadUrl) {
@@ -95,26 +136,20 @@ async function uploadVideoToGeminiFiles(url: string, key: string): Promise<strin
     method: 'POST',
     headers: { 'X-Goog-Upload-Command': 'upload, finalize', 'X-Goog-Upload-Offset': '0', 'Content-Length': String(bytes.length) },
     body: bytes,
-    signal: AbortSignal.timeout(120_000),
+    signal: budgetedSignal(deadline, 120_000),
   })
   const file = ((await up.json().catch(() => ({}))) as { file?: { name?: string; uri?: string; state?: string } }).file
   if (!file?.name || !file?.uri) throw new Error('Gemini Files API upload returned no file')
 
-  // 3. poll until ACTIVE (file.name is like "files/abc")
-  let state = file.state
-  for (let i = 0; i < POLL_ATTEMPTS && state !== 'ACTIVE'; i++) {
-    await new Promise(r => setTimeout(r, POLL_INTERVAL_MS))
-    const g = await fetch(`${HOST}/v1beta/${file.name}?key=${key}`, { signal: AbortSignal.timeout(15_000) })
-    state = ((await g.json().catch(() => ({}))) as { state?: string }).state
-    if (state === 'FAILED') throw new Error('Gemini video file processing failed')
-  }
-  if (state !== 'ACTIVE') throw new Error('Gemini video file did not become ACTIVE within the poll window')
+  // 3. poll until ACTIVE — one shared check-first poll (file.name is like "files/abc";
+  //    `${BASE}/files/{id}` === `${HOST}/v1beta/files/{id}`, so pollFileActive covers both).
+  if (file.state !== 'ACTIVE') await pollFileActive(file.name.replace(/^files\//, ''), key, deadline)
   return file.uri
 }
 
-async function pollFileActive(fileId: string, key: string): Promise<void> {
+async function pollFileActive(fileId: string, key: string, deadline: number): Promise<void> {
   for (let i = 0; i < POLL_ATTEMPTS; i++) {
-    const res = await fetch(`${BASE}/files/${fileId}?key=${key}`, { signal: AbortSignal.timeout(15_000) })
+    const res = await fetch(`${BASE}/files/${fileId}?key=${key}`, { signal: budgetedSignal(deadline, 15_000) })
     const data = (await res.json().catch(() => ({}))) as { state?: string }
     if (data.state === 'ACTIVE') return
     if (data.state === 'FAILED') throw new Error('Gemini file processing failed')
@@ -138,6 +173,11 @@ export async function generateGeminiVideo(
   const key = process.env.GEMINI_API_KEY
   if (!key) throw new Error('GEMINI_API_KEY is not configured')
 
+  // The whole call must finish inside OVERALL_BUDGET_MS so it returns (success OR throw)
+  // before the route's maxDuration kills the function — every leg below clamps to what's
+  // left of this deadline. A blown budget throws, which the caller catches → failed+refund.
+  const deadline = Date.now() + OVERALL_BUDGET_MS
+
   // Build the request per task. EDIT (video-to-video): the uploaded clip goes to the
   // Files API, referenced as a video part; task='edit'; NO aspect_ratio (verified — the
   // API rejects it for edit; output ratio comes from the source). Otherwise text/image.
@@ -145,7 +185,7 @@ export async function generateGeminiVideo(
   const responseFormat: Record<string, unknown> = { type: 'video', delivery: 'uri' }
   let generationConfig: Record<string, unknown> | undefined
   if (opts.editVideoUrl) {
-    const fileUri = await uploadVideoToGeminiFiles(opts.editVideoUrl, key)
+    const fileUri = await uploadVideoToGeminiFiles(opts.editVideoUrl, key, deadline)
     input = [{ type: 'video', uri: fileUri }, { type: 'text', text: prompt }]
     generationConfig = { video_config: { task: 'edit' } }
   } else {
@@ -155,7 +195,7 @@ export async function generateGeminiVideo(
     if (imageUrls.length === 0) {
       input = prompt
     } else {
-      const imageParts = await Promise.all(imageUrls.map(imagePartFromUrl))
+      const imageParts = await Promise.all(imageUrls.map(u => imagePartFromUrl(u, deadline)))
       const text = opts.firstFrameUrl ? `<FIRST_FRAME> ${prompt}` : prompt
       input = [...imageParts, { type: 'text', text }]
     }
@@ -175,7 +215,7 @@ export async function generateGeminiVideo(
         response_format: responseFormat,
         ...(generationConfig ? { generation_config: generationConfig } : {}),
       }),
-      signal: AbortSignal.timeout(INTERACTIONS_TIMEOUT_MS),
+      signal: budgetedSignal(deadline, INTERACTIONS_TIMEOUT_MS),
     })
     if (res.ok) {
       data = (await res.json()) as Record<string, unknown>
@@ -204,7 +244,7 @@ export async function generateGeminiVideo(
   let downloadUrl: string
   if (videoPart.uri.includes('/files/') && !videoPart.uri.includes(':download')) {
     const fileId = videoPart.uri.split('/files/')[1].split(':')[0].split('?')[0]
-    await pollFileActive(fileId, key)
+    await pollFileActive(fileId, key, deadline)
     downloadUrl = `${BASE}/files/${fileId}:download?alt=media&key=${key}`
   } else {
     downloadUrl = `${videoPart.uri}${videoPart.uri.includes('?') ? '&' : '?'}key=${key}`
@@ -214,6 +254,10 @@ export async function generateGeminiVideo(
   if (!isAllowedVideoUrl(downloadUrl)) {
     throw new Error('Gemini download URL failed the SSRF allowlist check')
   }
+
+  // Don't start a fresh (large) download if we're already out of budget — fail cleanly
+  // into the caller's refund path rather than risk a platform kill mid-reupload.
+  if (Date.now() >= deadline) throw new Error('Gemini generation exceeded its time budget')
 
   // 5. download + reupload to Supabase — the key-bearing URL never leaves the server
   const result = await downloadAndUploadVideo({

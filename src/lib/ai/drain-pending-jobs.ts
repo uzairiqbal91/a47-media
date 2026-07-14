@@ -8,6 +8,10 @@
  *
  * CAS guard prevents double-submission when multiple drain calls run concurrently.
  * Provider-aware: dispatches to BytePlus (Seedance) or DashScope (Wan) based on row's provider column.
+ * NOTE: `google` (Gemini Omni Flash) is DELIBERATELY not drained here — it completes synchronously
+ * in-request with no submit/poll leg (see the google branch in api/ai-videos/route.ts). Its only
+ * failure mode is a hard-killed request leaving a stuck 'pending' row; `recoverStuckGoogleJobs`
+ * (below, cron-driven) is that row's recovery leg — fail + refund once it's provably orphaned.
  */
 
 import { SupabaseClient } from '@supabase/supabase-js'
@@ -24,6 +28,49 @@ export interface DrainResult {
   submitted: number
   failed: number
   skipped: number
+}
+
+// A google row is synchronous: generateGeminiVideo self-bounds to ~280s and the route's
+// maxDuration is 300s, so ANY google request is dead within ~5 min. A google row still
+// non-terminal after this TTL can therefore ONLY be a hard-killed request (never a
+// still-running one), making fail+refund unambiguously safe — no race with a late completion.
+const GOOGLE_STALE_MS = 10 * 60 * 1000
+
+/**
+ * Recovery leg for stranded synchronous `google` rows. The drain loop deliberately skips
+ * google (no submit/poll leg), so a request killed mid-flight (Vercel timeout, crash) would
+ * otherwise leave the row 'pending' with the upfront charge held until the user happens to
+ * POST again (the per-user inline cleanupStaleJobs). Runs every 60s from the ai-video-queue
+ * cron. CAS-claims each still-non-terminal row before refunding, so it can't race or double-refund.
+ */
+export async function recoverStuckGoogleJobs(serviceClient: SupabaseClient): Promise<{ recovered: number }> {
+  const cutoff = new Date(Date.now() - GOOGLE_STALE_MS).toISOString()
+  const { data: stuck } = await serviceClient
+    .from('ai_video_generations')
+    .select('id, publisher_id, credit_cost')
+    .eq('provider', 'google')
+    .in('status', ['pending', 'processing', 'downloading'])
+    .lt('created_at', cutoff)
+
+  if (!stuck || stuck.length === 0) return { recovered: 0 }
+
+  let recovered = 0
+  for (const row of stuck) {
+    // CAS: only act on a row still non-terminal, so a late completion write (or a second cron)
+    // can't be double-processed. maybeSingle() returns null when another writer already claimed it.
+    const { data: claimed } = await serviceClient
+      .from('ai_video_generations')
+      .update({ status: 'failed', error_message: 'Generation timed out — no result within the expected window' })
+      .eq('id', row.id)
+      .in('status', ['pending', 'processing', 'downloading'])
+      .select('id')
+      .maybeSingle()
+    if (!claimed) continue
+    // Idempotent per row (refund_credits one-shot); a no-op if the row was somehow already refunded.
+    await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'timed out')
+    recovered++
+  }
+  return { recovered }
 }
 
 // Max concurrent DashScope submissions per drain cycle to avoid rate limits

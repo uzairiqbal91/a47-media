@@ -9,9 +9,8 @@
  *      ai-video-providers.ts), and
  *   3. the validated camera-movement vocabulary.
  *
- * Phase 1 of docs/plans/2026-07-07-001-feat-seedance-prompt-consistency-camera-vocab-plan.md.
- * Story Studio still carries its own STYLE_NEGATIVES/MOTION_NEGATIVES today; Phase 2
- * wires each path to consume this module and retires the duplicates.
+ * docs/plans/2026-07-07-001-feat-seedance-prompt-consistency-camera-vocab-plan.md.
+ * Consumed by AI-Videos (submit + enhance), the shared drain worker, and Story Studio.
  */
 
 import type { VisualStyle } from '@/types/story-studio'
@@ -88,6 +87,19 @@ export function constraintTail(opts: { visualStyle?: VisualStyle | null; subject
 export function withConstraintTail(prompt: string, opts: { visualStyle?: VisualStyle | null; subject?: string | null; i2v?: boolean } = {}): string {
   if (/\bAvoid:/i.test(prompt)) return prompt
   return `${prompt.trim()} ${constraintTail(opts)}`
+}
+
+/**
+ * Fold a caller-supplied RAW negative prompt into the prompt as an inline `Avoid:` line.
+ * The single source of truth for the `Avoid:` convention on providers that have NO
+ * `negative_prompt` API field but do NOT want the kit's full anti-distortion tail —
+ * e.g. Gemini Omni Flash, which folds the user's own negative (Google's documented
+ * pattern). Returns the trimmed prompt unchanged when the negative is empty.
+ */
+export function foldNegativeIntoPrompt(prompt: string, rawNegative?: string | null): string {
+  const neg = rawNegative?.trim()
+  if (!neg) return prompt.trim()
+  return `${prompt.trim()}\n\nAvoid: ${neg}`
 }
 
 // ── 3. Camera-movement vocabulary ──────────────────────────────────
