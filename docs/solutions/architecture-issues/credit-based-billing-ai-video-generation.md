@@ -2,7 +2,7 @@
 title: "Credit-Based Billing for AI Video Generation"
 category: architecture-issues
 date: 2026-03-12
-last_updated: 2026-06-19
+last_updated: 2026-07-14
 tags: [credits, billing, postgres, rls, idempotency, refunds, ai-video, supabase]
 module: AI Videos, Credits
 symptom: "Rate limiting (10/hr) was too blunt; needed usage-based billing with credit deduction and failure refunds"
@@ -47,6 +47,8 @@ Shared helper `refundVideoCredits()` used across 4 call sites:
 - DELETE: user cancels in-progress generation
 - Stale cleanup: auto-fail rows stuck >30 min
 
+> ⚠️ **Update (2026-07-14):** this shared helper *silently failed on all of these call sites* from inception until PR #305. It passed the `ai_video_generations` id as `p_related_id`, which `refund_credits` inserts into `credit_transactions.related_run_id` (FK → `runs`); a video-gen id is not a run, so every refund hit the FK, rolled back, and was swallowed as `return false`. 616 charged-but-unrefunded failed rows / 6,065 credits / 108 users accrued before the fix (`p_related_id: null`) and backfill. The "refund on all failure paths" design above is correct; the helper implementing it was not. See [`../database-issues/refund-credits-related-run-id-fk-silent-video-refund-failure.md`](../database-issues/refund-credits-related-run-id-fk-silent-video-refund-failure.md).
+
 ### 4. TOCTOU Race Fix in Stale Cleanup
 
 `cleanupStaleJobs()` was vulnerable: SELECT stale rows → UPDATE to failed → but a concurrent poll could complete a video between SELECT and UPDATE. Fix: re-fetch rows after UPDATE to verify which actually transitioned to `failed`, then refund only those.
@@ -78,6 +80,7 @@ CHECK constraint: `balance <= 100000` prevents overflow from bugs or exploits.
 
 ## Related
 
+- [`../database-issues/refund-credits-related-run-id-fk-silent-video-refund-failure.md`](../database-issues/refund-credits-related-run-id-fk-silent-video-refund-failure.md) — the shared refund helper canonicalized here silently FK-failed on all 4 call sites until PR #305 (`related_run_id → runs` FK)
 - `docs/solutions/security-issues/video-generator-code-review-p1-p2-fixes.md` — Earlier P1/P2 fixes for the video generator
 - `docs/brainstorms/2026-03-12-ai-video-credits-system-brainstorm.md` — Original brainstorm
 - `docs/plans/2026-03-12-001-feat-ai-video-credits-system-plan.md` — Implementation plan
