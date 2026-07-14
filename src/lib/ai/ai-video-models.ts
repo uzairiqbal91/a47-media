@@ -162,7 +162,7 @@ export const AI_VIDEO_MODELS = {
     provider: 'google' as const,
     hidden: true as const, // un-hide after a live in-app test (matches seedance-2-0-fast precedent)
     modelId: 'gemini-omni-flash-preview',
-    description: 'Google — conversational, multimodal video generation',
+    description: 'Google — ~10s clip with native audio, 720p',
     maxPromptChars: 5000,
     maxNegativePromptChars: 500, // kept for shape parity; the google route never forwards it to Omni
     requiresImage: false as const,

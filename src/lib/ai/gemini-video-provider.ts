@@ -27,6 +27,17 @@ function isRetryableStatus(status: number): boolean {
   return status === 429 || status >= 500
 }
 
+type InputPart = { type: 'image'; data: string; mime_type: string } | { type: 'text'; text: string }
+
+/** Fetch a user's Supabase image and inline it as a base64 part (server-side; never exposes the URL to Google's client). */
+async function imagePartFromUrl(url: string): Promise<Extract<InputPart, { type: 'image' }>> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(30_000) })
+  if (!res.ok) throw new Error(`Failed to fetch input image (HTTP ${res.status})`)
+  const mime = res.headers.get('content-type') || 'image/jpeg'
+  const buf = Buffer.from(await res.arrayBuffer())
+  return { type: 'image', data: buf.toString('base64'), mime_type: mime }
+}
+
 async function pollFileActive(fileId: string, key: string): Promise<void> {
   for (let i = 0; i < POLL_ATTEMPTS; i++) {
     const res = await fetch(`${BASE}/files/${fileId}?key=${key}`, { signal: AbortSignal.timeout(15_000) })
@@ -40,10 +51,30 @@ async function pollFileActive(fileId: string, key: string): Promise<void> {
 
 export async function generateGeminiVideo(
   prompt: string,
-  opts: { ratio: string; publisherId: string; rowId: string; serviceClient: SupabaseClient },
+  opts: {
+    ratio: string
+    publisherId: string
+    rowId: string
+    serviceClient: SupabaseClient
+    firstFrameUrl?: string   // image_to_video — the video opens on this frame (<FIRST_FRAME>)
+    referenceUrls?: string[] // reference_to_video — subjects the model carries into the clip
+  },
 ): Promise<{ videoUrl: string; storagePath: string; storageProvider: StorageProvider }> {
   const key = process.env.GEMINI_API_KEY
   if (!key) throw new Error('GEMINI_API_KEY is not configured')
+
+  // Build the `input`: a plain string for text-to-video, or an array of image + text
+  // parts for image/reference-to-video. `<FIRST_FRAME>` tags the opening frame; refs
+  // are inferred from the image parts (task is auto-detected — no video_config needed).
+  const imageUrls = [...(opts.firstFrameUrl ? [opts.firstFrameUrl] : []), ...(opts.referenceUrls ?? [])]
+  let input: string | InputPart[]
+  if (imageUrls.length === 0) {
+    input = prompt
+  } else {
+    const imageParts = await Promise.all(imageUrls.map(imagePartFromUrl))
+    const text = opts.firstFrameUrl ? `<FIRST_FRAME> ${prompt}` : prompt
+    input = [...imageParts, { type: 'text', text }]
+  }
 
   // 1. synchronous generate (retry only transient 429/5xx, matching submitSeedance2Job)
   let data: Record<string, unknown> | null = null
@@ -54,7 +85,7 @@ export async function generateGeminiVideo(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: GEMINI_MODEL,
-        input: prompt,
+        input,
         response_format: { type: 'video', aspect_ratio: opts.ratio, delivery: 'uri' },
       }),
       signal: AbortSignal.timeout(INTERACTIONS_TIMEOUT_MS),

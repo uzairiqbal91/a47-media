@@ -40,6 +40,23 @@ function isValidFrameUrl(url: string | undefined, userId: string): boolean {
   return url.startsWith(`${FRAME_URL_PREFIX}${userId}/uploads/`) || isBytePlusCdnHost(url)
 }
 
+/**
+ * STRICT check that a URL is the user's OWN Supabase upload — parsed, not string-prefixed.
+ * A raw `startsWith` is bypassable: `.../{me}/uploads/../../{victim}/uploads/x` (or an encoded
+ * variant) passes the prefix but `fetch()` normalizes the traversal into another path. We parse,
+ * pin the exact origin, forbid userinfo/non-https, decode the path, and reject any `..`/`//`.
+ */
+function isOwnSupabaseUpload(url: string, userId: string): boolean {
+  let p: URL
+  try { p = new URL(url) } catch { return false }
+  if (p.protocol !== 'https:' || p.username || p.password) return false
+  try { if (p.origin !== new URL(FRAME_URL_PREFIX).origin) return false } catch { return false }
+  let decoded: string
+  try { decoded = decodeURIComponent(p.pathname) } catch { return false }
+  if (decoded.includes('..') || decoded.includes('//')) return false
+  return decoded.startsWith(`/storage/v1/object/public/ai_videos/${userId}/uploads/`)
+}
+
 // Auto-fail rows stuck in processing for >30 min (orphaned by crashes/timeouts)
 async function cleanupStaleJobs(
   userId: string,
@@ -246,6 +263,21 @@ export async function POST(req: NextRequest) {
       })
       const msg = `${parts.join(' and ')}. Please regenerate using Swap Frame.`
       return NextResponse.json({ error: msg }, { status: 410 })
+    }
+  }
+
+  // Validate Gemini attach images — must be the user's own Supabase uploads (before any charge)
+  if (provider === 'google') {
+    const attachUrls = [
+      ...(typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl ? [safeOptions.firstFrameUrl] : []),
+      ...(Array.isArray(safeOptions.referenceUrls)
+        ? (safeOptions.referenceUrls as unknown[]).filter((u): u is string => typeof u === 'string')
+        : []),
+    ]
+    for (const u of attachUrls) {
+      if (!isOwnSupabaseUpload(u, user.id)) {
+        return NextResponse.json({ error: 'Input images must be uploaded through the upload endpoint' }, { status: 400 })
+      }
     }
   }
 
@@ -607,14 +639,26 @@ export async function POST(req: NextRequest) {
     // Gemini Omni Flash is SYNCHRONOUS — generate + reupload to Supabase, then mark
     // completed HERE (no webhook/poll leg). The key-bearing Google URL never touches
     // the DB or client; reupload_status:'completed' tells the reupload cron to skip it.
+    // Omni has no negative-prompt API field — fold the user's negatives INTO the prompt
+    // as an embedded negation (Google's documented pattern), so the field isn't a no-op.
+    const geminiPrompt = negativePromptStr?.trim()
+      ? `${prompt.trim()}\n\nAvoid: ${negativePromptStr.trim()}`
+      : prompt.trim()
+    // Optional attach (validated above): starting frame → image_to_video, refs → reference_to_video
+    const geminiFirstFrame = (typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl) || undefined
+    const geminiReferenceUrls = Array.isArray(safeOptions.referenceUrls)
+      ? (safeOptions.referenceUrls as unknown[]).filter((u): u is string => typeof u === 'string')
+      : []
     await Promise.allSettled(
       rowIds.map(async (rowId) => {
         try {
-          const result = await generateGeminiVideo(prompt.trim(), {
+          const result = await generateGeminiVideo(geminiPrompt, {
             ratio: (providerOpts as { ratio: string }).ratio,
             publisherId: user.id,
             rowId,
             serviceClient,
+            firstFrameUrl: geminiFirstFrame,
+            referenceUrls: geminiReferenceUrls,
           })
           await serviceClient
             .from('ai_video_generations')

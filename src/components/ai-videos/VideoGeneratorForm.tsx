@@ -59,6 +59,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
   // R2V reference images (up to 5)
   const [r2vImageUrls, setR2vImageUrls] = useState<string[]>([])
+  // Gemini attach (optional): images sent as parts; Omni infers the task (matches Google's own UX)
+  const [geminiImageUrls, setGeminiImageUrls] = useState<string[]>([])
+  const [isUploadingGemini, setIsUploadingGemini] = useState(false)
   const [isUploadingR2v, setIsUploadingR2v] = useState(false)
 
   // Seedance 2.0 multimodal references
@@ -101,6 +104,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setLastFrameUrl(null)
     setI2vImageUrl(null)
     setR2vImageUrls([])
+    setGeminiImageUrls([])
     setS2Mode('none')
     setS2References([])
     setAudioUrl(null)
@@ -157,16 +161,17 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   }
 
   const isDashScopeModel = modelConfig.provider === 'dashscope'
+  const isGoogleModel = modelConfig.provider === 'google'
   const maxFileSizeMB = isDashScopeModel ? MAX_FILE_SIZE_MB_DASHSCOPE : MAX_FILE_SIZE_MB_BYTEPLUS
 
   // Multi-file upload handler for ImageDropZone (I2V + R2V)
-  async function handleMultiFileUpload(slot: 'i2v' | 'r2v', files: File[]) {
+  async function handleMultiFileUpload(slot: 'i2v' | 'r2v' | 'gimg', files: File[]) {
     for (const file of files) {
       await handleFrameUpload(slot, file)
     }
   }
 
-  async function handleFrameUpload(slot: 'first' | 'last' | 'i2v' | 'r2v', file: File) {
+  async function handleFrameUpload(slot: 'first' | 'last' | 'i2v' | 'r2v' | 'gimg', file: File) {
     if (file.size > maxFileSizeMB * 1024 * 1024) {
       const sizeMB = (file.size / (1024 * 1024)).toFixed(1)
       toast.error(`Image is too large (${sizeMB} MB). Maximum file size is ${maxFileSizeMB} MB.`)
@@ -182,6 +187,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     const setUploading = slot === 'first' ? setIsUploadingFirst
       : slot === 'last' ? setIsUploadingLast
       : slot === 'i2v' ? setIsUploadingI2v
+      : slot === 'gimg' ? setIsUploadingGemini
       : setIsUploadingR2v
     setUploading(true)
     try {
@@ -202,6 +208,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       else if (slot === 'last') setLastFrameUrl(url)
       else if (slot === 'i2v') setI2vImageUrl(url)
       else if (slot === 'r2v') setR2vImageUrls(prev => [...prev, url])
+      else if (slot === 'gimg') setGeminiImageUrls(prev => [...prev, url])
     } finally {
       setUploading(false)
     }
@@ -261,7 +268,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (isSubmitting || promptLength === 0 || promptLength > maxPromptChars) return
-    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingAudio) return
+    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingAudio || isUploadingGemini) return
 
     // I2V requires an image
     if (isI2V && !i2vImageUrl) {
@@ -303,6 +310,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       submitOptions.media = r2vImageUrls.map((url, i) => ({ type: 'image', url, name: `ref_${i + 1}.jpg` }))
     }
 
+    // Gemini attach (optional): images sent as parts; Omni infers the task
+    if (isGoogleModel && geminiImageUrls.length > 0) {
+      submitOptions.referenceUrls = geminiImageUrls
+    }
+
     // Audio (T2V + I2V)
     if (audioUrl && supportsAudio) {
       submitOptions.audioUrl = audioUrl
@@ -324,6 +336,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setLastFrameUrl(null)
     setI2vImageUrl(null)
     setR2vImageUrls([])
+    setGeminiImageUrls([])
     setS2Mode('none')
     setS2References([])
     setAudioUrl(null)
@@ -402,6 +415,16 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                 Prompt guide ↗
               </a>
             )}
+            {isGoogleModel && (
+              <a
+                href="https://ai.google.dev/gemini-api/docs/omni"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[10px] text-muted-foreground/50 hover:text-primary transition-colors"
+              >
+                Prompt guide ↗
+              </a>
+            )}
             {promptLength > 0 && (
               <span className={cn(
                 'text-xs tabular-nums',
@@ -423,6 +446,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           placeholder={
             isI2V ? 'The subject slowly turns to face the camera, hair blowing in the wind...'
             : isR2V ? 'The character walks through a neon-lit cyberpunk street at night...'
+            : isGoogleModel ? 'A cinematic aerial push-in over a newsroom at night, warm light, ambient hum — single unbroken shot...'
             : 'A cinematic aerial shot of a newsroom at night, warm lights glowing through glass windows...'
           }
           className={cn(
@@ -522,6 +546,24 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           </div>
         )}
 
+        {/* Gemini attach (optional): one image zone — Omni infers the task from what you add */}
+        {isGoogleModel && (
+          <div>
+            <label className="text-xs text-muted-foreground mb-2 block">
+              Add images <span className="text-muted-foreground/50">(optional)</span>
+            </label>
+            <ImageDropZone
+              urls={geminiImageUrls}
+              maxFiles={4}
+              isUploading={isUploadingGemini}
+              onUpload={(files) => handleMultiFileUpload('gimg', files)}
+              onClear={(i) => setGeminiImageUrls(prev => prev.filter((_, j) => j !== i))}
+              maxSizeMB={maxFileSizeMB}
+              helpText="Attach images to guide the video — Omni uses them as context/subjects."
+            />
+          </div>
+        )}
+
         {/* Seedance 2.0: Mode selector + references */}
         {isSeedance2Model && (
           <ReferenceUploadZone
@@ -570,13 +612,27 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           />
         )}
 
-        {/* Duration slider */}
-        {hasDuration && (
+        {/* Duration — Omni decides its own length (~10s), so show it as info, not a slider */}
+        {hasDuration && isGoogleModel && (
+          <div className="flex items-center justify-between">
+            <label className="text-xs text-muted-foreground">Duration</label>
+            <span className="text-xs text-muted-foreground">~10s (set by the model)</span>
+          </div>
+        )}
+        {hasDuration && !isGoogleModel && (
           <DurationSlider
             option={modelOptions.duration}
             value={durationSec}
             onChange={(v) => handleOptionChange('duration', v)}
           />
+        )}
+
+        {/* Omni always includes audio (no toggle) — say so, so users don't hunt for one */}
+        {isGoogleModel && (
+          <div className="flex items-center gap-2">
+            <Volume2 className="h-3.5 w-3.5 text-muted-foreground" />
+            <label className="text-xs text-muted-foreground">Audio generated automatically</label>
+          </div>
         )}
 
         {/* Output sound toggle */}
@@ -743,6 +799,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           </div>
         )}
 
+        {isGoogleModel && !isSubmitting && (
+          <p className="text-[10px] text-muted-foreground/70 mb-2 text-center">
+            Gemini generates in one pass — this takes ~30–40s. Keep this tab open.
+          </p>
+        )}
         {availableSlots === 0 && !isSubmitting && (
           <p className="text-xs text-amber-500 mb-2 text-center">All slots in use — wait for a video to finish.</p>
         )}
@@ -758,6 +819,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             isUploadingI2v ||
             isUploadingR2v ||
             isUploadingAudio ||
+            isUploadingGemini ||
             (isI2V && !i2vImageUrl) ||
             (isR2V && r2vImageUrls.length === 0) ||
             availableSlots === 0
@@ -767,7 +829,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           {isSubmitting ? (
             <>
               <Spinner className="h-4 w-4" />
-              Generating...
+              {isGoogleModel ? 'Generating (~30s)…' : 'Generating...'}
             </>
           ) : (
             <>
