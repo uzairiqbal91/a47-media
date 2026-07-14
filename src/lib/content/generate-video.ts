@@ -45,6 +45,7 @@ export async function generateVideo(ctx: ContentGenContext): Promise<NextRespons
     .from('content_outputs')
     .insert({
       run_id: runId,
+      client_workspace_id: run.client_workspace_id ?? null,
       content: { format: 'video', spec_name: format.spec_name, status: 'processing' },
       video_status: 'processing',
       video_progress: 0,

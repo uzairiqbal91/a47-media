@@ -10,7 +10,8 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { AGENT_TOOL_DEFINITIONS, executeAgentTool, type AgentToolName } from './agent-tools'
+import { executeAgentTool, type AgentToolName } from './agent-tools'
+import { loadEnabledTools, toolDefinitionsFor } from './tool-policy'
 import { buildAgentSystemPrompt } from './workspace-context'
 import type { OpenRouterChatResponse } from '@/lib/supabase/utils'
 
@@ -85,6 +86,11 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
     // Build system prompt
     writer.write({ type: 'status', message: 'Building workspace context...' })
     const systemPrompt = await buildAgentSystemPrompt(workspaceId, userId, serviceClient)
+
+    // Which tools may this workspace's agent call? Gated tools (publish_content) are
+    // absent unless a human turned them on. Keeping a disabled tool out of the model's
+    // context is the cheap half of the gate; executeAgentTool enforces the other half.
+    const toolDefinitions = toolDefinitionsFor(await loadEnabledTools(workspaceId, serviceClient))
 
     // Load most recent conversation history (windowed to last 20 messages)
     // Fetch descending (newest first), then reverse for chronological order
@@ -176,7 +182,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
         body: JSON.stringify({
           model: AGENT_MODEL,
           messages,
-          tools: AGENT_TOOL_DEFINITIONS,
+          tools: toolDefinitions,
           temperature: 0.7,
           max_tokens: 4096,
         }),

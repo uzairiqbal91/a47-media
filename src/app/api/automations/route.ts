@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import {
+  resolveWorkspaceActor,
+  workspaceActorErrorResponse,
+} from '@/lib/workspace/resolve-workspace-actor'
 import type { SelectionCriteria } from '@/types/database'
 
 const MAX_AUTOMATIONS = 4
@@ -17,18 +21,10 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const workspaceId = searchParams.get('workspace_id')
 
-    // If workspace_id provided, verify ownership
+    // If workspace_id provided, authorize the actor against it
     if (workspaceId) {
-      const { data: workspace } = await supabase
-        .from('client_workspaces')
-        .select('id')
-        .eq('id', workspaceId)
-        .eq('created_by', user.id)
-        .single()
-
-      if (!workspace) {
-        return NextResponse.json({ error: 'Workspace not found' }, { status: 404 })
-      }
+      const actor = await resolveWorkspaceActor(workspaceId, user.id)
+      if (!actor.ok) return workspaceActorErrorResponse(actor)
     }
 
     let query = supabase
@@ -182,20 +178,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Topic description must be 500 characters or less' }, { status: 400 })
     }
 
-    // If workspace_id provided, verify ownership
+    // If workspace_id provided, authorize the actor against it
     let clientWorkspaceId: string | null = null
     if (body.client_workspace_id) {
-      const { data: workspace } = await supabase
-        .from('client_workspaces')
-        .select('id')
-        .eq('id', body.client_workspace_id)
-        .eq('created_by', user.id)
-        .single()
-
-      if (!workspace) {
-        return NextResponse.json({ error: 'Workspace not found' }, { status: 404 })
-      }
-      clientWorkspaceId = body.client_workspace_id
+      const actor = await resolveWorkspaceActor(body.client_workspace_id, user.id)
+      if (!actor.ok) return workspaceActorErrorResponse(actor)
+      clientWorkspaceId = actor.workspaceId
     }
 
     // Create automation

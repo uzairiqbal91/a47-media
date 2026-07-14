@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { createWorkspaceScopedClient } from '@/lib/workspace/workspace-scoped-client'
+import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
 
@@ -20,7 +20,9 @@ export async function GET(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const { client } = await createWorkspaceScopedClient(workspaceId, user.id)
+    const actor = await resolveWorkspaceActor(workspaceId, user.id)
+    if (!actor.ok) return workspaceActorErrorResponse(actor)
+    const { client } = actor
 
     // Fetch workspace to get brand_kit_id
     const { data: workspace } = await client
@@ -75,7 +77,9 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const { client } = await createWorkspaceScopedClient(workspaceId, user.id)
+    const actor = await resolveWorkspaceActor(workspaceId, user.id)
+    if (!actor.ok) return workspaceActorErrorResponse(actor)
+    const { client } = actor
     const body: BrandKitUpdateRequest = await request.json()
 
     // Validate colors if provided

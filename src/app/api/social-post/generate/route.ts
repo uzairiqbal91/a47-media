@@ -6,6 +6,7 @@ import type { LensData } from '@/components/lens/StructuredLensEditor'
 import { generateSingleImage, downloadAndReupload, isSeedreamConfigured } from '@/lib/ai/seedream'
 import { submitSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { STORAGE_BUCKET, isAllowedImageHost } from '@/lib/ai/ai-image-models'
+import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import type { SocialPlatform, SocialContentType, VideoScript, ModelAppearance } from '@/types/wizard'
 
 export const maxDuration = 300
@@ -49,6 +50,8 @@ interface GenerateRequest {
   slideCount?: number
   carouselImageMode?: 'direct' | 'ai'
   carouselTextMode?: 'no_text' | 'with_text'
+  /** Bind the produced carousel to a client workspace. Omit for self-serve. */
+  clientWorkspaceId?: string
 }
 
 const PLATFORM_RULES: Partial<Record<SocialPlatform, string>> = {
@@ -325,10 +328,20 @@ export async function POST(request: NextRequest) {
     }
 
     const body: GenerateRequest = await request.json()
-    const { platform, postType, topic, lensId, contentType = 'image', creativeDirection, productImageUrls, videoScript, modelAppearance, templateId, slideCount = 5, carouselImageMode = 'direct', carouselTextMode = 'no_text' } = body
+    const { platform, postType, topic, lensId, contentType = 'image', creativeDirection, productImageUrls, videoScript, modelAppearance, templateId, slideCount = 5, carouselImageMode = 'direct', carouselTextMode = 'no_text', clientWorkspaceId: requestedWorkspaceId } = body
 
     if (!platform || !postType || !topic) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
+    }
+
+    // Bind the produced content to a client workspace when one is named. Omitting it is
+    // the self-serve case and stays null — not an error. A named workspace is authorized
+    // against the shared actor predicate before we let the caller write into it.
+    let clientWorkspaceId: string | null = null
+    if (requestedWorkspaceId) {
+      const actor = await resolveWorkspaceActor(requestedWorkspaceId, user.id)
+      if (!actor.ok) return workspaceActorErrorResponse(actor)
+      clientWorkspaceId = actor.workspaceId
     }
 
     // Input length validation (prevent cost amplification via massive prompts)
@@ -584,6 +597,7 @@ export async function POST(request: NextRequest) {
           .insert({
             publisher_id: user.id,
             status: 'completed',
+            client_workspace_id: clientWorkspaceId,
             ...(lensVersionId ? { lens_version_id: lensVersionId } : {}),
             ...(formatSpecId ? { format_spec_id: formatSpecId } : {}),
           })
@@ -599,6 +613,7 @@ export async function POST(request: NextRequest) {
           .from('content_outputs')
           .insert({
             run_id: run.id,
+            client_workspace_id: clientWorkspaceId,
             carousel_structure: carouselStructure,
             carousel_copy: carouselCopy,
             generated_image_urls: generatedImageUrls,

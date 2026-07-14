@@ -2,16 +2,25 @@
  * Agent tool definitions + executors.
  *
  * Each tool maps to existing pipeline/API functions.
- * Tool executors use createWorkspaceScopedClient (TRIAGE #288).
+ *
+ * Tool executors re-verify authorization on EVERY side-effecting call, through the one
+ * shared predicate (`resolveWorkspaceActor`: created_by = actor OR is_staff(actor)), and
+ * execute as the human who sent the message — never as the workspace creator, never as an
+ * anonymous service identity. Authorizing once at claim time would widen the revocation
+ * window from a single tool call to the whole turn.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { createWorkspaceScopedClient } from '@/lib/workspace/workspace-scoped-client'
+import {
+  resolveWorkspaceActor,
+  type WorkspaceActorSession,
+} from '@/lib/workspace/resolve-workspace-actor'
+import { assertToolEnabled } from './tool-policy'
+import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
 import { prepareRun, routeByFormat } from '@/lib/automation/orchestrator'
 import { scoreContent, determineReviewStatus } from './confidence-scorer'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
-import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { submitAvatarGeneration, AvatarSubmitError } from '@/lib/ai/avatar-submit'
 import { getPresetById } from '@/lib/ai/ai-avatar-models'
@@ -32,238 +41,14 @@ async function isRegulatedWorkspace(serviceClient: SupabaseClient, workspaceId: 
   return Boolean((data as { jurisdiction?: string } | null)?.jurisdiction)
 }
 
-// ─── Tool Definitions (OpenAI-compatible for OpenRouter) ───
+// ─── Tool Definitions ───
+//
+// The definitions themselves live in ./tool-definitions so tool-policy.ts can read the
+// canonical tool list without importing this module (which imports the policy back).
+// Re-exported here so existing importers keep their import path.
 
-export const AGENT_TOOL_DEFINITIONS = [
-  {
-    type: 'function' as const,
-    function: {
-      name: 'search_articles',
-      description: 'Search for trending articles relevant to this client. Returns a list of articles matching the criteria.',
-      parameters: {
-        type: 'object',
-        properties: {
-          keywords: { type: 'string', description: 'Search keywords or topic' },
-          recency_days: { type: 'number', description: 'How recent (in days) articles should be. Default 7.', default: 7 },
-        },
-        required: ['keywords'],
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'generate_full_pipeline',
-      description: 'Generate content from an article through the full pipeline: select angle, generate storyboard, generate content. Returns the generated content output.',
-      parameters: {
-        type: 'object',
-        properties: {
-          article_id: { type: 'string', description: 'The news_id of the article to use' },
-          format: {
-            type: 'string',
-            enum: ['carousel', 'video', 'text', 'audio', 'infographic'],
-            description: 'Content format to generate',
-          },
-        },
-        required: ['article_id', 'format'],
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'get_workspace_status',
-      description: 'Get current production status for this client workspace — counts of content by status, recent activity.',
-      parameters: { type: 'object', properties: {} },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'review_content',
-      description: 'Approve or reject a content output. Use after reviewing content in the feed.',
-      parameters: {
-        type: 'object',
-        properties: {
-          content_output_id: { type: 'string', description: 'The content output ID to review' },
-          action: { type: 'string', enum: ['approve', 'reject'], description: 'Whether to approve or reject' },
-          reason: { type: 'string', description: 'Reason for rejection (required when rejecting)' },
-        },
-        required: ['content_output_id', 'action'],
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'list_content_feed',
-      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status.',
-      parameters: {
-        type: 'object',
-        properties: {
-          status: { type: 'string', enum: ['all', 'draft', 'pending_review', 'approved', 'rejected', 'published'], description: 'Filter by review status. Default: all.' },
-          format: { type: 'string', enum: ['all', 'carousel', 'video', 'text', 'audio', 'infographic'], description: 'Filter by content format. Default: all.' },
-          limit: { type: 'number', description: 'Max items to return (1-10). Default: 10.' },
-        },
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'publish_content',
-      description: 'Publish approved content to social media platforms.',
-      parameters: {
-        type: 'object',
-        properties: {
-          content_output_id: { type: 'string', description: 'The content output ID to publish' },
-          platforms: {
-            type: 'array',
-            items: { type: 'string', enum: ['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'] },
-            description: 'Platforms to publish to',
-          },
-        },
-        required: ['content_output_id', 'platforms'],
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'get_video_assembly',
-      description: 'Get the scene breakdown for a video content output. Shows scenes with titles, durations, captions, and confidence scores.',
-      parameters: {
-        type: 'object',
-        properties: {
-          content_output_id: { type: 'string', description: 'The video content output ID' },
-        },
-        required: ['content_output_id'],
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'reorder_video_scenes',
-      description: 'Reorder scenes in a video. Provide the new order as an array of scene indices.',
-      parameters: {
-        type: 'object',
-        properties: {
-          content_output_id: { type: 'string', description: 'The video content output ID' },
-          order: {
-            type: 'array',
-            items: { type: 'number' },
-            description: 'New scene order as array of scene indices (e.g., [2, 0, 1, 3] to move scene 2 first)',
-          },
-        },
-        required: ['content_output_id', 'order'],
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'render_video',
-      description: 'Trigger a re-render of a video with the current scene order. Returns immediately — rendering happens in the background.',
-      parameters: {
-        type: 'object',
-        properties: {
-          content_output_id: { type: 'string', description: 'The video content output ID to re-render' },
-        },
-        required: ['content_output_id'],
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'generate_avatar',
-      description: 'Generate a 9:16 talking-avatar video from a short script, voiced by a chosen video voice. Use a curated preset avatar (avatarSource="preset", pass preset_id) or a previously AI-generated portrait owned by this user (avatarSource="generated", pass portrait_url). Returns immediately with {id, status:"processing"} — poll with get_avatar_status. NOTE: uploading a real person\'s photo is NOT available to the agent (it requires human consent attestation).',
-      parameters: {
-        type: 'object',
-        properties: {
-          avatar_source: { type: 'string', enum: ['preset', 'generated'], description: 'Avatar face source. "preset" = a curated stock avatar (pass preset_id). "generated" = an AI portrait this user already generated (pass portrait_url). "upload" is NOT allowed.' },
-          preset_id: { type: 'string', description: 'Required when avatar_source="preset" — the id of a curated preset avatar.' },
-          portrait_url: { type: 'string', description: 'Required when avatar_source="generated" — the public URL of a portrait this user generated.' },
-          script: { type: 'string', description: 'The spoken script (≤900 characters). Avatar length follows the narration length.' },
-          voice_slug: { type: 'string', description: 'The slug of an active video voice to narrate the script.' },
-        },
-        required: ['avatar_source', 'script', 'voice_slug'],
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'get_avatar_status',
-      description: 'Poll the status of an avatar generation by id. Returns the current state (pending/processing/downloading/completed/failed/cancelled), the video URL when completed, and any error.',
-      parameters: {
-        type: 'object',
-        properties: {
-          avatar_id: { type: 'string', description: 'The avatar generation id returned by generate_avatar' },
-        },
-        required: ['avatar_id'],
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'list_avatars',
-      description: 'List recent avatar generations for this client, newest first.',
-      parameters: {
-        type: 'object',
-        properties: {
-          limit: { type: 'number', description: 'Max items to return (1-20). Default 10.' },
-        },
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'delete_avatar',
-      description: 'Delete (or cancel, if still in progress) an avatar generation by id. Cancelling an in-progress render refunds its credits.',
-      parameters: {
-        type: 'object',
-        properties: {
-          avatar_id: { type: 'string', description: 'The avatar generation id to delete or cancel' },
-        },
-        required: ['avatar_id'],
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'complete_task',
-      description: 'Signal that the current task is complete. Call this when you have finished all requested work and provided a summary.',
-      parameters: {
-        type: 'object',
-        properties: {
-          summary: { type: 'string', description: 'Brief summary of what was accomplished' },
-        },
-        required: ['summary'],
-      },
-    },
-  },
-]
-
-export type AgentToolName =
-  | 'search_articles'
-  | 'generate_full_pipeline'
-  | 'get_workspace_status'
-  | 'review_content'
-  | 'list_content_feed'
-  | 'publish_content'
-  | 'get_video_assembly'
-  | 'reorder_video_scenes'
-  | 'render_video'
-  | 'generate_avatar'
-  | 'get_avatar_status'
-  | 'list_avatars'
-  | 'delete_avatar'
-  | 'complete_task'
+export { AGENT_TOOL_DEFINITIONS } from './tool-definitions'
+export type { AgentToolName } from './tool-definitions'
 
 // ─── Tool Executor ───
 
@@ -282,8 +67,24 @@ export async function executeAgentTool(
   serviceClient: SupabaseClient
 ): Promise<ToolExecutionResult> {
   try {
-    // Re-verify workspace ownership per tool call (Security Sentinel requirement)
-    const scoped = await createWorkspaceScopedClient(workspaceId, userId)
+    // Re-verify authorization per tool call. A staff flag revoked mid-turn must be
+    // refused at the next tool call, not at the next task.
+    const actor = await resolveWorkspaceActor(workspaceId, userId, serviceClient)
+    if (!actor.ok) {
+      return {
+        success: false,
+        error:
+          actor.reason === 'infra_error'
+            ? 'Workspace access check failed. Try again.'
+            : 'Workspace not found or access denied',
+      }
+    }
+    const scoped: WorkspaceActorSession = actor
+
+    // The real gate. Filtering the tool definitions only keeps a disabled tool out of
+    // the model's context — a model can still emit a call for a name it was never
+    // offered. Re-read per call so a tool disabled mid-turn is refused at the next call.
+    await assertToolEnabled(toolName, workspaceId, serviceClient)
 
     switch (toolName) {
       case 'search_articles':
@@ -384,7 +185,7 @@ async function executeGenerateFullPipeline(
   args: Record<string, unknown>,
   workspaceId: string,
   userId: string,
-  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>,
+  scoped: WorkspaceActorSession,
   serviceClient: SupabaseClient
 ): Promise<ToolExecutionResult> {
   const articleId = String(args.article_id)
@@ -474,18 +275,6 @@ async function executeGenerateFullPipeline(
     .eq('run_id', prepResult.runId)
     .eq('is_current', true)
 
-  // Enter the compliance gate — the SAME intake the HTTP content route runs (R1/KTD7). Without this
-  // an agent-generated regulated piece would never get a compliance_pieces row, so it would be
-  // invisible to the approval queue and unpublishable. Strict no-op for non-regulated workspaces.
-  // Best-effort: an intake failure must not fail the (already successful) generation.
-  let gatedForApproval = false
-  try {
-    const intake = await bindRunIntoComplianceGate(serviceClient, prepResult.runId, userId)
-    gatedForApproval = intake.created
-  } catch (e) {
-    console.error(`[agent] compliance intake failed for run ${prepResult.runId}:`, (e as Error).message)
-  }
-
   return {
     success: true,
     data: {
@@ -494,14 +283,16 @@ async function executeGenerateFullPipeline(
       reviewStatus,
       confidenceScore: scoring.score,
       article: prepResult.article.title,
-      // Surface gating to the agent so it knows regulated content awaits a human approval.
-      gatedForApproval,
+      // Compliance intake now happens inside routeByFormat, so the automation cron and the
+      // agent enter the gate through one code path. Calling it again here would return
+      // `already_bound` and tell the agent its regulated piece was NOT gated when it was.
+      gatedForApproval: contentResult.gatedForApproval,
     },
   }
 }
 
 async function executeGetWorkspaceStatus(
-  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>
+  scoped: WorkspaceActorSession
 ): Promise<ToolExecutionResult> {
   const { data: stats } = await scoped.client
     .from('workspace_content_stats')
@@ -544,7 +335,7 @@ async function executeGetWorkspaceStatus(
 async function executeReviewContent(
   args: Record<string, unknown>,
   userId: string,
-  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>,
+  scoped: WorkspaceActorSession,
   serviceClient: SupabaseClient
 ): Promise<ToolExecutionResult> {
   const contentOutputId = String(args.content_output_id)
@@ -613,7 +404,7 @@ async function executeReviewContent(
 
 async function executeListContentFeed(
   args: Record<string, unknown>,
-  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>
+  scoped: WorkspaceActorSession
 ): Promise<ToolExecutionResult> {
   const statusFilter = String(args.status || 'all')
   const formatFilter = String(args.format || 'all')
@@ -668,7 +459,7 @@ async function executeListContentFeed(
 async function executePublishContent(
   args: Record<string, unknown>,
   userId: string,
-  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>,
+  scoped: WorkspaceActorSession,
   serviceClient: SupabaseClient
 ): Promise<ToolExecutionResult> {
   const contentOutputId = String(args.content_output_id)
@@ -749,7 +540,7 @@ async function executePublishContent(
 
 async function executeGetVideoAssembly(
   args: Record<string, unknown>,
-  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>
+  scoped: WorkspaceActorSession
 ): Promise<ToolExecutionResult> {
   const contentOutputId = String(args.content_output_id)
 
@@ -812,7 +603,7 @@ async function executeGetVideoAssembly(
 
 async function executeReorderVideoScenes(
   args: Record<string, unknown>,
-  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>
+  scoped: WorkspaceActorSession
 ): Promise<ToolExecutionResult> {
   const contentOutputId = String(args.content_output_id)
   const order = args.order as number[] | undefined
@@ -867,7 +658,7 @@ async function executeReorderVideoScenes(
 
 async function executeRenderVideo(
   args: Record<string, unknown>,
-  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>,
+  scoped: WorkspaceActorSession,
   serviceClient: SupabaseClient
 ): Promise<ToolExecutionResult> {
   const contentOutputId = String(args.content_output_id)

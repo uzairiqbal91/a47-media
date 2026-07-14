@@ -278,6 +278,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
     .from('content_outputs')
     .insert({
       run_id: runId,
+      client_workspace_id: run.client_workspace_id ?? null,
       content: parsed,
       ...(isTextFormat ? { hero_image: { status: 'generating' } } : {}),
       version_number: nextRegularVersion,

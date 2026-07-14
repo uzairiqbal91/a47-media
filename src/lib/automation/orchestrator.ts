@@ -16,6 +16,7 @@ import {
   triggerN8nImageGeneration,
 } from './pipeline'
 import { selectBestAngle } from './angle-selector'
+import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
 
 // ─── Types ───
 
@@ -57,6 +58,8 @@ export interface RouteByFormatResult {
   isAudio: boolean
   contentData: Record<string, unknown>
   storyboardData: Record<string, unknown>
+  /** True when the piece entered the compliance gate and now awaits a human approval. */
+  gatedForApproval: boolean
 }
 
 // ─── prepareRun() ───
@@ -250,6 +253,33 @@ export async function routeByFormat(
   // Step 4: Generate content (sets status to 'completed' internally)
   const contentResult = await generateContentForRun(runId, client)
 
+  // Step 4b: Enter the compliance gate. Both callers of routeByFormat — the automation
+  // cron and the agent's generate_full_pipeline — go through here, so this is the one
+  // intake for both. (The 6-step wizard calls the generators directly and runs its own
+  // intake via intakeAfterGeneration; all three share bindRunIntoComplianceGate.)
+  //
+  // Without this, a regulated workspace's automation content resolves a jurisdiction,
+  // finds no compliance piece, and dies on the publish guard's fail-closed
+  // `no_compliance_piece` — landing U1 alone would take a working publish path and
+  // break it. Strict no-op for non-regulated runs.
+  //
+  // Best-effort, like the other two intake sites: the publish guard is fail-closed, so
+  // an unbound piece is merely unpublishable, and failing an already-successful
+  // generation over an intake blip is the worse outcome.
+  let gatedForApproval = false
+  try {
+    const intake = await bindRunIntoComplianceGate(client, runId, publisherId)
+    gatedForApproval = intake.created
+    if (intake.created) {
+      console.log(`[Orchestrator] bound run ${runId} into the compliance gate (draft)`)
+    }
+  } catch (intakeError) {
+    console.error(
+      `[Orchestrator] compliance intake failed for run ${runId}:`,
+      intakeError instanceof Error ? intakeError.message : intakeError
+    )
+  }
+
   // Step 5: Trigger n8n for carousel images
   if (contentResult.isCarousel && contentResult.data.carousel_structure) {
     const storyboard = storyboardResult.data
@@ -287,5 +317,6 @@ export async function routeByFormat(
     isAudio: contentResult.isAudio,
     contentData: contentResult.data,
     storyboardData: storyboardResult.data,
+    gatedForApproval,
   }
 }

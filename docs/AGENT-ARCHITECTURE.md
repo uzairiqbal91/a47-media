@@ -88,7 +88,9 @@ Built by `workspace-context.ts`:
 ## Security
 
 - **Workspace ID from URL** — never from LLM tool call output
-- **Per-tool ownership re-verification** — `createWorkspaceScopedClient()` called at start of `executeAgentTool()`
+- **Per-tool authorization re-verification** — `resolveWorkspaceActor()` (`created_by = actor OR is_staff(actor)`) runs at the start of *every* `executeAgentTool()` call, not once per turn: authorizing at claim time would widen the revocation window from one tool call to the whole turn plus queue latency
+- **The actor is the human who sent the message** (`agent_tasks.triggered_by`) — never the workspace creator, never an anonymous service identity
+- **Tool policy** — `agent_config.enabledTools` gates which tools exist for a workspace, and `publish_content` is **off by default** (`src/lib/agent/tool-policy.ts`). Enforced twice: the definitions sent to the model are filtered, *and* the executor re-checks, because a model can call a tool it was never offered
 - **Rate limiting** — max 3 concurrent tasks per workspace, 10K char message limit
 - **Error sanitization** — OpenRouter errors replaced with generic message; non-OpenRouter errors truncated to 200 chars
 

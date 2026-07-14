@@ -1,0 +1,166 @@
+/**
+ * U3 — the one predicate every workspace surface gates on.
+ *
+ * Authorization is `created_by = actor OR is_staff(actor)`. The workspace *layout* was
+ * already cross-staff, but three places still gated on `created_by = user.id`, so eight of
+ * ten staff could open a colleague's workspace and 404 the moment they used its chat: the
+ * list surface and the detail surface disagreed about who was allowed in.
+ *
+ * Both pre-existing wrappers end in a service-role client after a pre-flight predicate, so
+ * accepting either arm widens power by exactly zero — the workspace filter and the
+ * publisher filter remain the only real boundaries.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+vi.mock('@/lib/supabase/server', () => ({
+  createServiceClient: vi.fn(),
+}))
+
+import { createServiceClient } from '@/lib/supabase/server'
+import {
+  resolveWorkspaceActor,
+  workspaceActorErrorResponse,
+} from '@/lib/workspace/resolve-workspace-actor'
+
+const WORKSPACE_ID = '11111111-1111-1111-1111-111111111111'
+const CREATOR_ID = '22222222-2222-2222-2222-222222222222'
+const OTHER_STAFF_ID = '33333333-3333-3333-3333-333333333333'
+const OUTSIDER_ID = '44444444-4444-4444-4444-444444444444'
+
+type MockOpts = {
+  workspace?: Record<string, unknown> | null
+  workspaceError?: { code?: string; message?: string } | null
+  isStaff?: boolean | null
+  isStaffError?: { message: string } | null
+}
+
+/** Mirrors the helper's call chain: from().select().eq().is().single() and rpc('is_staff'). */
+function makeMockClient(opts: MockOpts) {
+  const workspace =
+    opts.workspace === undefined
+      ? { id: WORKSPACE_ID, name: 'Acme', slug: 'acme', created_by: CREATOR_ID, archived_at: null }
+      : opts.workspace
+
+  const single = vi.fn().mockResolvedValue({
+    data: workspace,
+    error: opts.workspaceError ?? (workspace ? null : { code: 'PGRST116', message: 'no rows' }),
+  })
+  const is = vi.fn().mockReturnValue({ single })
+  const eq = vi.fn().mockReturnValue({ is })
+  const select = vi.fn().mockReturnValue({ eq })
+  const from = vi.fn().mockReturnValue({ select })
+  const rpc = vi.fn().mockResolvedValue({
+    data: opts.isStaff ?? false,
+    error: opts.isStaffError ?? null,
+  })
+  return { from, rpc, _spies: { rpc, single } }
+}
+
+beforeEach(() => vi.clearAllMocks())
+
+describe('resolveWorkspaceActor', () => {
+  it('authorizes the creator without needing an is_staff round-trip', async () => {
+    const mock = makeMockClient({ isStaff: false })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const result = await resolveWorkspaceActor(WORKSPACE_ID, CREATOR_ID)
+
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.via).toBe('owner')
+      expect(result.actorUserId).toBe(CREATOR_ID)
+    }
+    expect(mock._spies.rpc).not.toHaveBeenCalled()
+  })
+
+  it('authorizes a non-creator staff member — this is the bug', async () => {
+    const mock = makeMockClient({ isStaff: true })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const result = await resolveWorkspaceActor(WORKSPACE_ID, OTHER_STAFF_ID)
+
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.via).toBe('staff')
+      // The actor is the human who sent the message, never the workspace creator.
+      expect(result.actorUserId).toBe(OTHER_STAFF_ID)
+      expect(result.workspace.created_by).toBe(CREATOR_ID)
+    }
+  })
+
+  it('rejects a non-staff non-creator', async () => {
+    const mock = makeMockClient({ isStaff: false })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const result = await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID)
+
+    expect(result).toEqual({ ok: false, reason: 'not_authorized' })
+  })
+
+  it('rejects an archived workspace for creator and staff alike', async () => {
+    // The helper filters `.is('archived_at', null)`, so an archived row comes back as
+    // PGRST116 — the same shape as "does not exist".
+    for (const actor of [CREATOR_ID, OTHER_STAFF_ID]) {
+      const mock = makeMockClient({ workspace: null, isStaff: true })
+      vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+      const result = await resolveWorkspaceActor(WORKSPACE_ID, actor)
+
+      expect(result).toEqual({ ok: false, reason: 'workspace_not_found' })
+    }
+  })
+
+  it('surfaces a failing is_staff RPC as infra, not as a permission denial', async () => {
+    const mock = makeMockClient({ isStaffError: { message: 'connection reset' } })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const result = await resolveWorkspaceActor(WORKSPACE_ID, OTHER_STAFF_ID)
+
+    expect(result).toMatchObject({ ok: false, reason: 'infra_error' })
+  })
+
+  it('surfaces a failing workspace lookup as infra, not as a permission denial', async () => {
+    const mock = makeMockClient({
+      workspace: null,
+      workspaceError: { code: '57014', message: 'statement timeout' },
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const result = await resolveWorkspaceActor(WORKSPACE_ID, CREATOR_ID)
+
+    expect(result).toMatchObject({ ok: false, reason: 'infra_error' })
+  })
+
+  it('accepts an injected client, so a tool executor can re-verify without a new connection', async () => {
+    const mock = makeMockClient({ isStaff: true })
+
+    const result = await resolveWorkspaceActor(
+      WORKSPACE_ID,
+      OTHER_STAFF_ID,
+      mock as never,
+    )
+
+    expect(result.ok).toBe(true)
+    expect(createServiceClient).not.toHaveBeenCalled()
+  })
+})
+
+describe('workspaceActorErrorResponse', () => {
+  it('collapses "not authorized" and "not found" to one 403 body, so ids stay un-enumerable', async () => {
+    const denied = workspaceActorErrorResponse({ ok: false, reason: 'not_authorized' })
+    const missing = workspaceActorErrorResponse({ ok: false, reason: 'workspace_not_found' })
+
+    expect(denied.status).toBe(403)
+    expect(missing.status).toBe(403)
+    expect(await denied.json()).toEqual(await missing.json())
+  })
+
+  it('maps an infra error to 500 — a transient DB failure is not a permission problem', async () => {
+    const res = workspaceActorErrorResponse({
+      ok: false,
+      reason: 'infra_error',
+      error: 'connection reset',
+    })
+    expect(res.status).toBe(500)
+  })
+})

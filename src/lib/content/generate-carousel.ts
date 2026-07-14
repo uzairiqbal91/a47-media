@@ -12,7 +12,7 @@ import type { ContentGenContext } from './types'
  * (2) standard path where the AI selects A47 templates then writes copy.
  */
 export async function generateCarousel(ctx: ContentGenContext): Promise<NextResponse> {
-  const { runId, supabase, serviceClient, user, news, format, storyboard, storyboardArtifact, lensMarkdown, brandContext, language = 'en', refundCredits } = ctx
+  const { runId, supabase, serviceClient, user, run, news, format, storyboard, storyboardArtifact, lensMarkdown, brandContext, language = 'en', refundCredits } = ctx
 
   // Language directive (U5 / KTD8). No-op for the default 'en'; instructs non-English copy for
   // later locales. Scoped to the spoken/visible copy — image prompts stay English by design.
@@ -271,6 +271,7 @@ IMPORTANT: Use the EXACT template IDs from the assignments. Field names must mat
       .from('content_outputs')
       .insert({
         run_id: runId,
+        client_workspace_id: run.client_workspace_id ?? null,
         carousel_structure: carouselStructure,
         carousel_copy: carouselCopy,
         content: 'CAROUSEL_FORMAT',
@@ -509,6 +510,7 @@ Generate the copy now.
     .from('content_outputs')
     .insert({
       run_id: runId,
+      client_workspace_id: run.client_workspace_id ?? null,
       carousel_structure: carouselStructure,
       carousel_copy: carouselCopy,
       content: 'CAROUSEL_FORMAT', // Placeholder - actual data in carousel_structure/carousel_copy columns

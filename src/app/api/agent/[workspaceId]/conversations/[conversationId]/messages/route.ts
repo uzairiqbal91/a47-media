@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { createWorkspaceScopedClient } from '@/lib/workspace/workspace-scoped-client'
+import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 
 /**
  * GET /api/agent/[workspaceId]/conversations/[conversationId]/messages
@@ -20,12 +20,9 @@ export async function GET(
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  let client
-  try {
-    ({ client } = await createWorkspaceScopedClient(workspaceId, user.id))
-  } catch {
-    return NextResponse.json({ error: 'Workspace not found' }, { status: 404 })
-  }
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  if (!actor.ok) return workspaceActorErrorResponse(actor)
+  const { client } = actor
 
   // Verify conversation belongs to workspace
   const { data: conv } = await client

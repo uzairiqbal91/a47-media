@@ -839,6 +839,11 @@ Transform this storyboard into publish-ready content that matches the creator's 
     }
   }
 
+  // Bind the output to the client workspace that commissioned the run. All three
+  // insertPayload branches above funnel through this one insert, so one assignment
+  // covers infographic, carousel and text/video alike.
+  insertPayload.client_workspace_id = run.client_workspace_id ?? null
+
   // Insert content output
   const { data: insertedRow, error: contentError } = await client
     .from('content_outputs')
@@ -1179,6 +1184,10 @@ export async function executeAutomation(
         videoTypeId: automation.video_type_id,
         automationId,
         selectionCriteria: automation.selection_criteria as Record<string, unknown>,
+        // Without this the run — and therefore every content_outputs row it produces —
+        // is orphaned from the client whose automation asked for it, and the workspace
+        // feed stays empty by construction.
+        clientWorkspaceId: automation.client_workspace_id ?? undefined,
       },
       client
     )

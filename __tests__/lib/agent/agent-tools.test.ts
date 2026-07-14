@@ -25,16 +25,22 @@ vi.mock('@/lib/ai/avatar-submit', async () => {
   }
 })
 
-// Workspace-scoped client (re-verifies ownership) — not exercised by avatar tools, but
-// executeAgentTool constructs one up front, so it must resolve.
-vi.mock('@/lib/workspace/workspace-scoped-client', () => ({
-  createWorkspaceScopedClient: vi.fn(async (workspaceId: string) => ({
+// The shared actor predicate (created_by = actor OR is_staff(actor)) — not exercised by the
+// avatar tools, but executeAgentTool re-verifies authorization before every tool call, so it
+// must resolve. Its own behaviour is covered in resolve-workspace-actor.test.ts.
+vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+  resolveWorkspaceActor: vi.fn(async (workspaceId: string, actorUserId: string) => ({
+    ok: true,
     workspaceId,
+    actorUserId,
+    via: 'owner',
+    workspace: { id: workspaceId, created_by: actorUserId },
     client: {},
   })),
 }))
 
 import { executeAgentTool, AGENT_TOOL_DEFINITIONS } from '@/lib/agent/agent-tools'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { buildAgentSystemPrompt } from '@/lib/agent/workspace-context'
 import { PRESET_AVATARS } from '@/lib/ai/ai-avatar-models'
 
@@ -46,10 +52,18 @@ const VALID_VOICE = 'narrator-en'
 /**
  * Minimal chainable Supabase mock. `voiceActive` controls whether the
  * video_voices lookup resolves an active voice; `avatarRow` is what
- * ai_avatar_generations selects return.
+ * ai_avatar_generations selects return; `agentConfig` is the workspace's tool policy,
+ * which `executeAgentTool` re-reads on every call to decide whether the tool is
+ * enabled at all (U1's gate).
  */
-function makeServiceClient(opts: { voiceActive?: boolean; avatarRow?: Record<string, unknown> | null } = {}) {
-  const { voiceActive = true, avatarRow = null } = opts
+function makeServiceClient(
+  opts: {
+    voiceActive?: boolean
+    avatarRow?: Record<string, unknown> | null
+    agentConfig?: Record<string, unknown>
+  } = {},
+) {
+  const { voiceActive = true, avatarRow = null, agentConfig = {} } = opts
   const calls: { table: string }[] = []
 
   return {
@@ -62,6 +76,12 @@ function makeServiceClient(opts: { voiceActive?: boolean; avatarRow?: Record<str
       builder.or = chain
       builder.order = chain
       builder.limit = chain
+      builder.single = () => {
+        if (table === 'client_workspaces') {
+          return Promise.resolve({ data: { agent_config: agentConfig }, error: null })
+        }
+        return Promise.resolve({ data: null, error: null })
+      }
       builder.maybeSingle = () => {
         if (table === 'video_voices') {
           return Promise.resolve({ data: voiceActive ? { slug: VALID_VOICE } : null, error: null })
@@ -261,5 +281,97 @@ describe('buildAgentSystemPrompt avatar capability', () => {
     expect(prompt).toMatch(/Avatar Studio/i)
     expect(prompt).toContain(PRESET_AVATARS[0].id)
     expect(prompt).toContain('vincent')
+  })
+})
+
+describe('tool policy gate (U1)', () => {
+  it('refuses publish_content by default, even when the model calls it unprompted', async () => {
+    // Filtering the definitions keeps the tool out of the model's context — but a model
+    // can emit a call for a name it was never offered, so the executor is the real gate.
+    const client = makeServiceClient()
+
+    const result = await executeAgentTool(
+      'publish_content',
+      { content_output_id: 'co-1', platforms: ['linkedin'] },
+      WORKSPACE_ID,
+      USER_ID,
+      client,
+    )
+
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/not enabled/i)
+  })
+
+  it('refuses a tool the operator left out of a non-empty allowlist', async () => {
+    const client = makeServiceClient({ agentConfig: { enabledTools: ['search_articles'] } })
+
+    const result = await executeAgentTool(
+      'review_content',
+      { content_output_id: 'co-1', action: 'approve' },
+      WORKSPACE_ID,
+      USER_ID,
+      client,
+    )
+
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/not enabled/i)
+  })
+
+  it('lets publish_content through once a human has enabled it', async () => {
+    const client = makeServiceClient({ agentConfig: { enabledTools: ['publish_content'] } })
+
+    const result = await executeAgentTool(
+      'publish_content',
+      { content_output_id: 'co-1', platforms: ['linkedin'] },
+      WORKSPACE_ID,
+      USER_ID,
+      client,
+    )
+
+    // It will still fail against this stub client — but on the publish path, not on the gate.
+    expect(result.error ?? '').not.toMatch(/not enabled/i)
+  })
+})
+
+describe('per-call authorization (U3)', () => {
+  it('re-verifies on every tool call, so a revoked staff flag is refused at the next call', async () => {
+    // Authorizing once at claim time would widen the revocation window from a single tool
+    // call to the whole turn plus queue latency. The first call is authorized; the flag is
+    // then revoked; the second call must be rejected.
+    const client = makeServiceClient()
+
+    vi.mocked(resolveWorkspaceActor)
+      .mockClear()
+      .mockResolvedValueOnce({
+        ok: true,
+        workspaceId: WORKSPACE_ID,
+        actorUserId: USER_ID,
+        via: 'staff',
+        workspace: { id: WORKSPACE_ID, created_by: 'someone-else' },
+        client: {},
+      } as never)
+      .mockResolvedValueOnce({ ok: false, reason: 'not_authorized' } as never)
+
+    const first = await executeAgentTool('get_workspace_status', {}, WORKSPACE_ID, USER_ID, client)
+    const second = await executeAgentTool('get_workspace_status', {}, WORKSPACE_ID, USER_ID, client)
+
+    expect(resolveWorkspaceActor).toHaveBeenCalledTimes(2)
+    expect(first.error ?? '').not.toMatch(/access denied/i)
+    expect(second.success).toBe(false)
+    expect(second.error).toMatch(/not found or access denied/i)
+  })
+
+  it('surfaces an infra failure as retryable, not as a permission denial', async () => {
+    const client = makeServiceClient()
+    vi.mocked(resolveWorkspaceActor).mockResolvedValueOnce({
+      ok: false,
+      reason: 'infra_error',
+      error: 'connection reset',
+    } as never)
+
+    const result = await executeAgentTool('get_workspace_status', {}, WORKSPACE_ID, USER_ID, client)
+
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/try again/i)
   })
 })

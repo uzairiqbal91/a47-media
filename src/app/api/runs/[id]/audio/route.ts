@@ -60,7 +60,7 @@ export async function POST(
     // Ownership check — verify the run belongs to this user
     const { data: runCheck } = await supabase
       .from('runs')
-      .select('publisher_id')
+      .select('publisher_id, client_workspace_id')
       .eq('id', runId)
       .single()
 
@@ -172,6 +172,9 @@ export async function POST(
       .from('content_outputs')
       .insert({
         run_id: runId,
+        // From the run, not from the row being copied: a pre-existing content_outputs row
+        // may predate this column being written and would propagate its NULL forward.
+        client_workspace_id: runCheck.client_workspace_id ?? null,
         content: contentOutput.content,
         infographic_image: contentOutput.infographic_image,
         carousel_structure: contentOutput.carousel_structure,

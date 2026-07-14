@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import {
+  resolveWorkspaceActor,
+  workspaceActorErrorResponse,
+} from '@/lib/workspace/resolve-workspace-actor'
 
 export const maxDuration = 30
 
@@ -33,17 +37,11 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'workspace_id is required' }, { status: 400 })
   }
 
-  // Verify workspace ownership (defense-in-depth alongside RLS)
-  const { data: workspace } = await supabase
-    .from('client_workspaces')
-    .select('id')
-    .eq('id', workspaceId)
-    .eq('created_by', user.id)
-    .single()
-
-  if (!workspace) {
-    return NextResponse.json({ error: 'Workspace not found' }, { status: 404 })
-  }
+  // Authorize the actor (defense-in-depth alongside RLS). The feed is the surface U1
+  // fills; gating it on the creator alone would have shown a colleague's client an empty
+  // feed forever — the same list-vs-detail disagreement this codebase has shipped before.
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  if (!actor.ok) return workspaceActorErrorResponse(actor)
 
   // Build query
   let query = supabase

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { createWorkspaceScopedClient } from '@/lib/workspace/workspace-scoped-client'
+import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { MAX_AVATAR_SIZE, ALLOWED_AVATAR_TYPES } from '@/types/brand-kit'
 
 export const maxDuration = 30
@@ -19,7 +19,9 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const { client } = await createWorkspaceScopedClient(workspaceId, user.id)
+    const actor = await resolveWorkspaceActor(workspaceId, user.id)
+    if (!actor.ok) return workspaceActorErrorResponse(actor)
+    const { client } = actor
 
     const formData = await request.formData()
     const file = formData.get('file') as File | null
@@ -153,7 +155,9 @@ export async function DELETE(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const { client } = await createWorkspaceScopedClient(workspaceId, user.id)
+    const actor = await resolveWorkspaceActor(workspaceId, user.id)
+    if (!actor.ok) return workspaceActorErrorResponse(actor)
+    const { client } = actor
 
     const { data: workspace } = await client
       .from('client_workspaces')

@@ -7,7 +7,7 @@ import type { ContentGenContext } from './types'
  * INFOGRAPHIC FORMAT: AI image generation (Gemini 3 Pro Image via OpenRouter).
  */
 export async function generateInfographic(ctx: ContentGenContext): Promise<NextResponse> {
-  const { runId, supabase, news, storyboard, storyboardArtifact, aspectRatio, refundCredits } = ctx
+  const { runId, supabase, run, news, storyboard, storyboardArtifact, aspectRatio, refundCredits } = ctx
 
   const graphicStructure = storyboard.graphic_structure
   if (!graphicStructure) {
@@ -104,6 +104,7 @@ export async function generateInfographic(ctx: ContentGenContext): Promise<NextR
     .from('content_outputs')
     .insert({
       run_id: runId,
+      client_workspace_id: run.client_workspace_id ?? null,
       content: 'INFOGRAPHIC_FORMAT',
       infographic_image: infographicImage,
       version_number: nextVersion,

@@ -1,23 +1,26 @@
 # Workspace Model — Schema, RLS & Migration
 
-**Last Updated: May 13, 2026**
+**Last Updated: July 14, 2026**
 
 ## Overview
 
 The workspace model transforms A47 from single-user SaaS into a multi-tenant agency platform. Each **client workspace** bundles a client's lens, brand kit, templates, social accounts, content library, and AI agent config under a single entity.
 
-## Two Ownership Models (PR #222, May 2026)
+## One Authorization Predicate (U3, July 2026 — supersedes the two-model split)
 
-Two access patterns now coexist on `client_workspaces`. Pick the right one for each new feature.
+**`created_by = actor OR is_staff(actor)`**, via `resolveWorkspaceActor(workspaceId, actorUserId)` in `src/lib/workspace/resolve-workspace-actor.ts`. Every workspace surface gates on it: chat, conversations, messages, the ContentFeed, automations, the brand kit, and the agent's tool executors.
 
-| Model | Use for | Helper | RLS pattern |
-|-------|---------|--------|-------------|
-| **Single-owner** (original) | Auto-created signup workspaces, agent tool executors, content-generation routes where one human owns the workspace | `createWorkspaceScopedClient(workspaceId, userId)` | `created_by = auth.uid()` |
-| **Cross-staff visible** (Clients section) | `/clients` surface, 5-step pipeline routes, editorial guideline routes, Mission Control filter | `createStaffWorkspaceSession(workspaceId, staffUserId)` from `src/lib/workspace/staff-workspace-client.ts` | `is_staff(auth.uid())` on the new Clients-section tables; `client_workspaces` itself has **only** the `created_by`-based SELECT policy (no cross-staff policy), so cross-staff reads **must** go through the service client after `is_staff()` verification — see the canonical list/open paths below |
+### What this replaced, and why
 
-**Why both:** the original model is correct for product surfaces where workspace ownership is the privacy boundary (your dashboard, your runs, your content). The new model is correct for the internal agency surface where any A47 staff member must be able to pick up any client without explicit per-workspace ACLs. Per-client ACLs are out of scope for v1 of the Clients section.
+Two access patterns used to coexist, and the rule was *"never collapse the two — agent tool executors still need the single-owner client even for staff-visible workspaces."* **That rule was the bug.** The `/w/[workspaceId]` layout was already cross-staff (owner fast-path, then an `is_staff()` fallback), so a staff member could open a colleague's workspace and then hit a 404 the instant they used its chat, listed its conversations, or read its feed — eight of ten staff, on every client workspace. The list surface and the detail surface disagreed about who was allowed in, which is the same class of bug this repo had already shipped once (see the solutions doc below).
 
-**Never collapse the two.** Agent tool executors still pass through `createWorkspaceScopedClient` even for cross-staff workspaces — the tool's privacy boundary is the human who triggered it, not workspace visibility.
+The old `createWorkspaceScopedClient` (single-owner, throws) is **deleted**. Collapsing the two widens power by exactly zero: both wrappers ended in a service-role client after a pre-flight predicate, so the **workspace filter and the publisher filter were always the only real boundaries** — and they still are.
+
+`createStaffWorkspaceSession` (`src/lib/workspace/staff-workspace-client.ts`) remains, for staff-**only** surfaces where the creator arm is deliberately *not* wanted. New RLS policies on Clients-section tables still check `is_staff(auth.uid())`.
+
+### The actor is the human, not the workspace creator
+
+An agent tool executor re-runs `resolveWorkspaceActor` on **every side-effecting tool call** — authorizing once at claim time widens the revocation window from a single tool call to the whole turn plus queue latency — and executes as **the human who sent the message** (`agent_tasks.triggered_by`). `runs.publisher_id`, `compliance_pieces.created_by` and `deduct_credits.p_user_id` all inherit that actor, and the compliance gate's separation-of-duties check is meaningless if the "creator" it compares against is not a real person.
 
 **Canonical cross-staff list/open paths.** Because `client_workspaces` carries only the single-owner SELECT policy, a user-bound query returns only the caller's *own* workspaces — it does **not** widen to all staff. Cross-staff visibility therefore lives entirely at the service-client boundary, and a list surface and its detail/open surface must use the **same** model (or the list shows entries that 404 on click):
 
@@ -122,7 +125,7 @@ CREATE POLICY "workspace_owner_all" ON agent_tasks
   );
 ```
 
-**Key rule**: When using `createServiceClient()` (bypasses RLS), always verify ownership first via `createWorkspaceScopedClient()`. Never pass raw service client to tool executors.
+**Key rule**: When using `createServiceClient()` (bypasses RLS), always authorize first via `resolveWorkspaceActor()`. Never pass a raw service client to a tool executor, and never gate a workspace surface on `created_by` alone.
 
 ## Workspace-Scoped Tables
 

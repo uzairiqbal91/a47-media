@@ -8,6 +8,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { resolveEnabledTools } from './tool-policy'
 import {
   firstOrSelf,
   type LensWithVersions,
@@ -20,6 +22,14 @@ export async function buildAgentSystemPrompt(
   userId: string,
   client: SupabaseClient
 ): Promise<string> {
+  // Authorize the actor before reading the workspace's brand data. This used to filter the
+  // fetch itself on `created_by = userId`, which is why a colleague's workspace briefed no
+  // agent: the row simply didn't come back. `created_by = actor OR is_staff(actor)`.
+  const actor = await resolveWorkspaceActor(workspaceId, userId, client)
+  if (!actor.ok) {
+    throw new Error('Workspace not found')
+  }
+
   // Fetch workspace with relations
   const { data: workspace } = await client
     .from('client_workspaces')
@@ -36,7 +46,6 @@ export async function buildAgentSystemPrompt(
       )
     `)
     .eq('id', workspaceId)
-    .eq('created_by', userId)
     .is('archived_at', null)
     .single()
 
@@ -56,11 +65,33 @@ export async function buildAgentSystemPrompt(
   const jurisdiction = (complianceCfg as { jurisdiction?: string } | null)?.jurisdiction ?? null
   const isRegulated = Boolean(jurisdiction)
 
-  const reviewPublishCapabilities = isRegulated
-    ? `- Generate content into the compliance gate for an independent human approval (you CANNOT approve regulated content yourself)
-- Once a piece is approved by a human compliance approver, publishing is gated and re-validated server-side`
-    : `- Approve or reject content (with reasons for rejection)
-- Publish approved content to social platforms (YouTube, TikTok, Facebook, Instagram, LinkedIn, X)`
+  // Describe only the capabilities this workspace actually grants. `publish_content` is
+  // off unless a human enabled it, and a prompt that advertises a tool the agent cannot
+  // call produces an agent that promises to publish and then fails — or worse, says it did.
+  const enabledTools = resolveEnabledTools(workspace.agent_config)
+  const canReview = enabledTools.has('review_content')
+  const canPublish = enabledTools.has('publish_content')
+
+  const capabilityLines: string[] = []
+  if (isRegulated) {
+    capabilityLines.push(
+      '- Generate content into the compliance gate for an independent human approval (you CANNOT approve regulated content yourself)'
+    )
+  } else if (canReview) {
+    capabilityLines.push('- Approve or reject content (with reasons for rejection)')
+  }
+  if (canPublish) {
+    capabilityLines.push(
+      isRegulated
+        ? '- Once a piece is approved by a human compliance approver, publishing is gated and re-validated server-side'
+        : '- Publish approved content to social platforms (YouTube, TikTok, Facebook, Instagram, LinkedIn, X)'
+    )
+  } else {
+    capabilityLines.push(
+      '- You CANNOT publish. Publishing for this workspace is a human action — hand approved content off to the operator, and never claim you posted anything.'
+    )
+  }
+  const reviewPublishCapabilities = capabilityLines.join('\n')
 
   const complianceRules = isRegulated
     ? `

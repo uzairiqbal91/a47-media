@@ -1,6 +1,10 @@
 import { NextRequest } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { runAgentLoop, type AgentSSEEvent } from '@/lib/agent/agent-loop'
+import {
+  resolveWorkspaceActor,
+  workspaceActorErrorResponse,
+} from '@/lib/workspace/resolve-workspace-actor'
 
 export const maxDuration = 300
 
@@ -49,22 +53,12 @@ export async function POST(
     })
   }
 
-  // Verify workspace ownership (explicit created_by check — don't rely solely on RLS
-  // since subsequent operations use service client which bypasses RLS)
-  const { data: workspace } = await supabase
-    .from('client_workspaces')
-    .select('id')
-    .eq('id', workspaceId)
-    .eq('created_by', user.id)
-    .is('archived_at', null)
-    .single()
-
-  if (!workspace) {
-    return new Response(JSON.stringify({ error: 'Workspace not found' }), {
-      status: 404,
-      headers: { 'Content-Type': 'application/json' },
-    })
-  }
+  // Authorize the actor explicitly — everything below this line runs on a service client,
+  // which bypasses RLS. `created_by = actor OR is_staff(actor)`: the workspace layout is
+  // already cross-staff, so gating the chat on the creator alone 404'd eight of ten staff
+  // on a workspace they could see.
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  if (!actor.ok) return workspaceActorErrorResponse(actor)
 
   const serviceClient = await createServiceClient()
 
@@ -120,7 +114,11 @@ export async function POST(
     conversationId = newConv.id
   }
 
-  // Create agent task (status: pending → processing)
+  // Create agent task (status: pending → processing).
+  // `triggered_by` is the actor — the human who sent this message, never the workspace
+  // creator. Every actor-scoped write downstream reads it (runs.publisher_id,
+  // compliance_pieces.created_by), and the compliance gate's separation-of-duties check
+  // needs it to be a real person, or "a different human approved this" means nothing.
   const { data: task, error: taskError } = await serviceClient
     .from('agent_tasks')
     .insert({

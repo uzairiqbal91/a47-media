@@ -205,6 +205,7 @@ export async function POST(
         .from('content_outputs')
         .insert({
           run_id: runId,
+          client_workspace_id: run.client_workspace_id ?? null,
           content: 'INFOGRAPHIC_FORMAT',
           infographic_image: infographicImage,
           version_number: nextVersion,
@@ -331,6 +332,7 @@ Apply this refinement to the content. Return the complete refined content in the
       .from('content_outputs')
       .insert({
         run_id: runId,
+        client_workspace_id: run.client_workspace_id ?? null,
         content: refined,
         audio_file: null,
         hero_image: currentContent.hero_image || null,

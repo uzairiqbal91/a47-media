@@ -1,0 +1,241 @@
+/**
+ * The agent's tool definitions — data only, no executors.
+ *
+ * Split out from `agent-tools.ts` so `tool-policy.ts` can read the canonical tool
+ * list without importing the executors, which import the policy back. Definitions
+ * are data, executors are behavior, and the policy that says which of them a
+ * workspace may call is a third thing; each sits below the next.
+ */
+
+// ─── Tool Definitions (OpenAI-compatible for OpenRouter) ───
+
+export const AGENT_TOOL_DEFINITIONS = [
+  {
+    type: 'function' as const,
+    function: {
+      name: 'search_articles',
+      description: 'Search for trending articles relevant to this client. Returns a list of articles matching the criteria.',
+      parameters: {
+        type: 'object',
+        properties: {
+          keywords: { type: 'string', description: 'Search keywords or topic' },
+          recency_days: { type: 'number', description: 'How recent (in days) articles should be. Default 7.', default: 7 },
+        },
+        required: ['keywords'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'generate_full_pipeline',
+      description: 'Generate content from an article through the full pipeline: select angle, generate storyboard, generate content. Returns the generated content output.',
+      parameters: {
+        type: 'object',
+        properties: {
+          article_id: { type: 'string', description: 'The news_id of the article to use' },
+          format: {
+            type: 'string',
+            enum: ['carousel', 'video', 'text', 'audio', 'infographic'],
+            description: 'Content format to generate',
+          },
+        },
+        required: ['article_id', 'format'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'get_workspace_status',
+      description: 'Get current production status for this client workspace — counts of content by status, recent activity.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'review_content',
+      description: 'Approve or reject a content output. Use after reviewing content in the feed.',
+      parameters: {
+        type: 'object',
+        properties: {
+          content_output_id: { type: 'string', description: 'The content output ID to review' },
+          action: { type: 'string', enum: ['approve', 'reject'], description: 'Whether to approve or reject' },
+          reason: { type: 'string', description: 'Reason for rejection (required when rejecting)' },
+        },
+        required: ['content_output_id', 'action'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'list_content_feed',
+      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status.',
+      parameters: {
+        type: 'object',
+        properties: {
+          status: { type: 'string', enum: ['all', 'draft', 'pending_review', 'approved', 'rejected', 'published'], description: 'Filter by review status. Default: all.' },
+          format: { type: 'string', enum: ['all', 'carousel', 'video', 'text', 'audio', 'infographic'], description: 'Filter by content format. Default: all.' },
+          limit: { type: 'number', description: 'Max items to return (1-10). Default: 10.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'publish_content',
+      description: 'Publish approved content to social media platforms.',
+      parameters: {
+        type: 'object',
+        properties: {
+          content_output_id: { type: 'string', description: 'The content output ID to publish' },
+          platforms: {
+            type: 'array',
+            items: { type: 'string', enum: ['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'] },
+            description: 'Platforms to publish to',
+          },
+        },
+        required: ['content_output_id', 'platforms'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'get_video_assembly',
+      description: 'Get the scene breakdown for a video content output. Shows scenes with titles, durations, captions, and confidence scores.',
+      parameters: {
+        type: 'object',
+        properties: {
+          content_output_id: { type: 'string', description: 'The video content output ID' },
+        },
+        required: ['content_output_id'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'reorder_video_scenes',
+      description: 'Reorder scenes in a video. Provide the new order as an array of scene indices.',
+      parameters: {
+        type: 'object',
+        properties: {
+          content_output_id: { type: 'string', description: 'The video content output ID' },
+          order: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'New scene order as array of scene indices (e.g., [2, 0, 1, 3] to move scene 2 first)',
+          },
+        },
+        required: ['content_output_id', 'order'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'render_video',
+      description: 'Trigger a re-render of a video with the current scene order. Returns immediately — rendering happens in the background.',
+      parameters: {
+        type: 'object',
+        properties: {
+          content_output_id: { type: 'string', description: 'The video content output ID to re-render' },
+        },
+        required: ['content_output_id'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'generate_avatar',
+      description: 'Generate a 9:16 talking-avatar video from a short script, voiced by a chosen video voice. Use a curated preset avatar (avatarSource="preset", pass preset_id) or a previously AI-generated portrait owned by this user (avatarSource="generated", pass portrait_url). Returns immediately with {id, status:"processing"} — poll with get_avatar_status. NOTE: uploading a real person\'s photo is NOT available to the agent (it requires human consent attestation).',
+      parameters: {
+        type: 'object',
+        properties: {
+          avatar_source: { type: 'string', enum: ['preset', 'generated'], description: 'Avatar face source. "preset" = a curated stock avatar (pass preset_id). "generated" = an AI portrait this user already generated (pass portrait_url). "upload" is NOT allowed.' },
+          preset_id: { type: 'string', description: 'Required when avatar_source="preset" — the id of a curated preset avatar.' },
+          portrait_url: { type: 'string', description: 'Required when avatar_source="generated" — the public URL of a portrait this user generated.' },
+          script: { type: 'string', description: 'The spoken script (≤900 characters). Avatar length follows the narration length.' },
+          voice_slug: { type: 'string', description: 'The slug of an active video voice to narrate the script.' },
+        },
+        required: ['avatar_source', 'script', 'voice_slug'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'get_avatar_status',
+      description: 'Poll the status of an avatar generation by id. Returns the current state (pending/processing/downloading/completed/failed/cancelled), the video URL when completed, and any error.',
+      parameters: {
+        type: 'object',
+        properties: {
+          avatar_id: { type: 'string', description: 'The avatar generation id returned by generate_avatar' },
+        },
+        required: ['avatar_id'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'list_avatars',
+      description: 'List recent avatar generations for this client, newest first.',
+      parameters: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number', description: 'Max items to return (1-20). Default 10.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'delete_avatar',
+      description: 'Delete (or cancel, if still in progress) an avatar generation by id. Cancelling an in-progress render refunds its credits.',
+      parameters: {
+        type: 'object',
+        properties: {
+          avatar_id: { type: 'string', description: 'The avatar generation id to delete or cancel' },
+        },
+        required: ['avatar_id'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'complete_task',
+      description: 'Signal that the current task is complete. Call this when you have finished all requested work and provided a summary.',
+      parameters: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string', description: 'Brief summary of what was accomplished' },
+        },
+        required: ['summary'],
+      },
+    },
+  },
+]
+
+export type AgentToolName =
+  | 'search_articles'
+  | 'generate_full_pipeline'
+  | 'get_workspace_status'
+  | 'review_content'
+  | 'list_content_feed'
+  | 'publish_content'
+  | 'get_video_assembly'
+  | 'reorder_video_scenes'
+  | 'render_video'
+  | 'generate_avatar'
+  | 'get_avatar_status'
+  | 'list_avatars'
+  | 'delete_avatar'
+  | 'complete_task'
