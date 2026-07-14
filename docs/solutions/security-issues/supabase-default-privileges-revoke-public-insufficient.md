@@ -1,6 +1,7 @@
 ---
 title: "REVOKE ... FROM PUBLIC is insufficient on Supabase: ALTER DEFAULT PRIVILEGES auto-grants EXECUTE to anon + authenticated"
 date: 2026-06-19
+last_updated: 2026-07-14
 category: security-issues
 module: database-migrations
 problem_type: security_issue
@@ -8,7 +9,7 @@ component: database
 symptoms:
   - "A SECURITY DEFINER function stays EXECUTE-able by `anon` and `authenticated` even after its migration runs `REVOKE EXECUTE ... FROM PUBLIC`"
   - "The blanket REVOKE probe reports the function with reason `explicit EXECUTE grant to authenticated/PUBLIC`; its `proacl` shows `anon=X/owner, authenticated=X/owner`"
-  - "Pre-existing functions (`deduct_credit`, `refund_credit`, `promote_master_to_definitive`, `replace_current_editorial_guideline_version`) are still callable by `authenticated` despite their migrations revoking only from PUBLIC"
+  - "Pre-existing functions (`deduct_credit`, `refund_credit`, `promote_master_to_definitive`, `replace_current_editorial_guideline_version`) were callable by `authenticated` despite their migrations revoking only from PUBLIC — all fixed 2026-06-23 (issue #270), re-verified clean 2026-07-14"
 root_cause: config_error
 resolution_type: config_change
 severity: critical
@@ -102,20 +103,27 @@ An empty result is a pass. Run it after migrations in CI (the fresh-replay workf
 - **Trigger functions:** add a comment that the REVOKE is safe (triggers don't check EXECUTE) so a future editor doesn't "fix" it back.
 - **`get_advisors(security)`** independently flags `*_security_definer_function_executable` — cross-check after DDL.
 
-### Pre-existing offenders surfaced (flagged for a separate sweep — NOT yet fixed)
+### Pre-existing offenders surfaced — ✅ ALL FIXED (issue #270, closed 2026-06-23)
 
-These followed the incomplete `FROM PUBLIC`-only pattern and remain `authenticated`-executable on prod:
+> **Status as of 2026-07-14: prod is clean.** Re-audited against live ACLs: **all 19 `SECURITY DEFINER` functions** in `public` are `service_role`-executable and **zero** are executable by `anon` or `authenticated`. Every function listed below was verified individually.
 
-- `deduct_credit`, `refund_credit` — take `p_publisher_id` → credit-forgery risk if called directly.
-- `promote_master_to_definitive` — takes `p_user_id` → audit-attribution-forgery risk.
-- `replace_current_editorial_guideline_version` — privilege-escalated write.
+These four followed the incomplete `FROM PUBLIC`-only pattern and *were* `authenticated`-executable on prod when this doc was written (2026-06-19). Issue #270 — *"[security][P1][pre-existing] Revoke authenticated EXECUTE on legacy SECURITY DEFINER RPCs"* — tracked the sweep and closed on 2026-06-23:
 
-All are invoked by the app via the service-role client, so legitimate paths are unaffected; the open `authenticated` grant should be revoked after confirming no authenticated caller depends on it.
+| Function | Was the risk | Now |
+|---|---|---|
+| `deduct_credit`, `refund_credit` | takes `p_publisher_id` → credit forgery if called directly | ✅ service_role only |
+| `promote_master_to_definitive` | takes `p_user_id` → audit-attribution forgery | ✅ service_role only |
+| `replace_current_editorial_guideline_version` | privilege-escalated write | ✅ service_role only |
+
+**The rule above is unchanged and still load-bearing** — this section records that the *specific* backlog it named is closed, not that the mechanism went away. `ALTER DEFAULT PRIVILEGES` still auto-grants `anon`/`authenticated` on every new function, and **`CREATE OR REPLACE` still silently re-applies those grants**, so any of these can regress the moment someone re-creates one without re-issuing the revoke. Keep `scripts/compliance/revoke-probe.sql` in CI.
+
+*(Verified 2026-07-14 while building the schema baseline — see [`../database-issues/supabase-schema-baseline-postgres-integration-test-harness.md`](../database-issues/supabase-schema-baseline-postgres-integration-test-harness.md), which reproduces this footgun in a real-Postgres harness so a test can enforce the rule instead of a probe script alone.)*
 
 ## Related Issues
 
 - [`security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md`](./security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md) — the specific `sec-new-01` exploit that motivated the general rule. Its Rule 1 revokes `FROM PUBLIC, authenticated` but **omits `anon`** and, more importantly, real migrations only wrote `FROM PUBLIC` — this doc is the corrected, general mechanism.
-- [`../architecture-issues/credit-based-billing-ai-video-generation.md`](../architecture-issues/credit-based-billing-ai-video-generation.md) — documents `REVOKE EXECUTE FROM PUBLIC` + `GRANT TO service_role` as the *correct* pattern; that is now **insufficient** (`anon`/`authenticated` retain their default-privilege grant). The `deduct_credit`/`refund_credit` functions are the likely prod offenders above — verify with the probe.
-- [`../architecture-decisions/atomic-credit-system-with-postgres-functions.md`](../architecture-decisions/atomic-credit-system-with-postgres-functions.md) — the foundational credit-function convention; same correction applies.
-- [`../integration-issues/supabase-advisory-lock-leak-postgrest-pgbouncer-row-lease-2026-05-12.md`](../integration-issues/supabase-advisory-lock-leak-postgrest-pgbouncer-row-lease-2026-05-12.md) — already revokes `FROM PUBLIC, authenticated` but still omits `anon` (lower priority — service-role-only lease fns).
+- [`../architecture-issues/credit-based-billing-ai-video-generation.md`](../architecture-issues/credit-based-billing-ai-video-generation.md) — documents `REVOKE EXECUTE FROM PUBLIC` + `GRANT TO service_role` as the *correct* pattern; that is **insufficient** on its own (`anon`/`authenticated` retain their default-privilege grant). Its `deduct_credit` / `refund_credit` functions **were** prod offenders and are **now fixed** (verified 2026-07-14).
+- [`../architecture-decisions/atomic-credit-system-with-postgres-functions.md`](../architecture-decisions/atomic-credit-system-with-postgres-functions.md) — the foundational credit-function convention; the same correction applies to any function it inspires.
+- [`../integration-issues/supabase-advisory-lock-leak-postgrest-pgbouncer-row-lease-2026-05-12.md`](../integration-issues/supabase-advisory-lock-leak-postgrest-pgbouncer-row-lease-2026-05-12.md) — its `try_acquire_api_lease` / `release_api_lease` shipped with a revoke that omitted `anon`. **Both are now `service_role`-only** (verified 2026-07-14).
+- [`../database-issues/supabase-schema-baseline-postgres-integration-test-harness.md`](../database-issues/supabase-schema-baseline-postgres-integration-test-harness.md) — the verified schema baseline **deliberately reproduces this footgun**, so a real-Postgres test can assert a function is un-executable as `authenticated` instead of relying on a probe script. Strip the `ALTER DEFAULT PRIVILEGES` lines from that baseline and such a test would pass locally and fail in prod.
 - First clean use of the corrected pattern: `supabase/migrations/20260619_001_create_compliance_workspace_foundation.sql`; corrective sweep: `supabase/migrations/20260619_005_revoke_compliance_definer_grants.sql`.

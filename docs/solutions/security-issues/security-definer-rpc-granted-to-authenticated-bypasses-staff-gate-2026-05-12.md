@@ -1,7 +1,7 @@
 ---
 title: SECURITY DEFINER RPC granted to authenticated bypasses staff gate and forges audit
 date: 2026-05-12
-last_updated: 2026-06-19
+last_updated: 2026-07-14
 category: security-issues
 module: lens-promotion
 problem_type: security_issue
@@ -65,7 +65,11 @@ That's the entire fix. The legitimate path — route verifies staff via `createS
 
 The `p_user_id` parameter stays in the signature. It's still needed: when the route calls the function via the service-role client, `auth.uid()` returns NULL inside the function (service_role contexts have no JWT subject), so the route must pass the end-user's identity explicitly for audit attribution. The fix is at the GRANT layer, not the signature.
 
-> ⚠️ **Update (2026-06-19):** the durable rule revokes `anon` too — `REVOKE EXECUTE ... FROM PUBLIC, anon, authenticated`. On Supabase, `ALTER DEFAULT PRIVILEGES` auto-grants `anon`+`authenticated` on every `CREATE FUNCTION`, so `REVOKE FROM PUBLIC` (or even `FROM PUBLIC, authenticated`) is insufficient, and a later `CREATE OR REPLACE` re-applies those default grants — re-apply the revoke after any re-create. A 2026-06-19 blanket probe found `promote_master_to_definitive` is `authenticated`+`anon`-executable **again** on prod. See [`./supabase-default-privileges-revoke-public-insufficient.md`](./supabase-default-privileges-revoke-public-insufficient.md).
+> ⚠️ **Update (2026-06-19):** the durable rule revokes `anon` too — `REVOKE EXECUTE ... FROM PUBLIC, anon, authenticated`. On Supabase, `ALTER DEFAULT PRIVILEGES` auto-grants `anon`+`authenticated` on every `CREATE FUNCTION`, so `REVOKE FROM PUBLIC` (or even `FROM PUBLIC, authenticated`) is insufficient, and **a later `CREATE OR REPLACE` re-applies those default grants** — re-apply the revoke after any re-create. See [`./supabase-default-privileges-revoke-public-insufficient.md`](./supabase-default-privileges-revoke-public-insufficient.md).
+>
+> A 2026-06-19 blanket probe found `promote_master_to_definitive` had become `authenticated`+`anon`-executable **again** on prod — a live demonstration of the `CREATE OR REPLACE` regression above.
+>
+> ✅ **Resolved (2026-06-23, issue #270).** Re-verified 2026-07-14: `promote_master_to_definitive` is `service_role`-only, and **all 19 `SECURITY DEFINER` functions in `public` are clean** — zero executable by `anon` or `authenticated`. **The regression vector has not gone away**, though: any `CREATE OR REPLACE` of this function silently re-opens it, which is exactly how it regressed the first time.
 
 ## Why This Works
 

@@ -25,7 +25,9 @@ The credit system (`credits` table, `credit_transactions`) existed but had no in
 
 Created `deduct_credits()` and `refund_credits()` as `SECURITY DEFINER` functions with `SET search_path = public` (CVE-2018-1058 prevention). Both use `REVOKE EXECUTE FROM PUBLIC` + `GRANT TO service_role`.
 
-> ⚠️ **Update (2026-06-19):** `REVOKE EXECUTE FROM PUBLIC` alone is **insufficient** on Supabase — `ALTER DEFAULT PRIVILEGES` auto-grants `anon`+`authenticated` EXECUTE on every new function, which a `FROM PUBLIC` revoke never removes. The durable rule is `REVOKE EXECUTE ... FROM PUBLIC, anon, authenticated; GRANT TO service_role`. A blanket probe confirmed `deduct_credit`/`refund_credit` are currently **`anon`+`authenticated`-executable on prod** and should be revoked. See [`../security-issues/supabase-default-privileges-revoke-public-insufficient.md`](../security-issues/supabase-default-privileges-revoke-public-insufficient.md).
+> ⚠️ **Update (2026-06-19):** `REVOKE EXECUTE FROM PUBLIC` alone is **insufficient** on Supabase — `ALTER DEFAULT PRIVILEGES` auto-grants `anon`+`authenticated` EXECUTE on every new function, which a `FROM PUBLIC` revoke never removes. The durable rule is `REVOKE EXECUTE ... FROM PUBLIC, anon, authenticated; GRANT TO service_role`, and **`CREATE OR REPLACE` silently re-applies the default grants** — re-issue the revoke after any re-create. See [`../security-issues/supabase-default-privileges-revoke-public-insufficient.md`](../security-issues/supabase-default-privileges-revoke-public-insufficient.md).
+>
+> ✅ **Resolved (2026-06-23, issue #270).** A 2026-06-19 probe had found `deduct_credit`/`refund_credit` `anon`+`authenticated`-executable on prod. Re-verified 2026-07-14: **both are `service_role`-only.** The rule above still applies to every new credit function — the regression vector (`CREATE OR REPLACE`) has not gone away.
 
 - **Deduction**: Atomic `UPDATE ... WHERE balance >= p_amount RETURNING` — fails with RAISE EXCEPTION if insufficient.
 - **Refund**: Idempotent via `p_video_gen_id` parameter — checks `credits_refunded` flag + updates balance in single transaction. Prevents double-refund on concurrent calls.
