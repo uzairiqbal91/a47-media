@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { listAccounts } from '@/lib/social/postforme-client'
+import { SOCIAL_CONNECTION_CONFLICT } from '@/lib/social/connection-scope'
 
 /**
  * GET /api/social/callback
@@ -64,7 +65,7 @@ export async function GET(req: NextRequest) {
             postforme_account_id: account.id,
             connected_at: new Date().toISOString(),
           },
-          { onConflict: 'publisher_id,platform' }
+          { onConflict: SOCIAL_CONNECTION_CONFLICT }
         )
     }
 

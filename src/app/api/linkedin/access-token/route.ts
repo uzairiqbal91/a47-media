@@ -2,6 +2,7 @@ import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { NextRequest, NextResponse } from "next/server"
 import { cookies } from "next/headers"
+import { SOCIAL_CONNECTION_CONFLICT } from "@/lib/social/connection-scope"
 
 export async function POST(req: NextRequest) {
   try {
@@ -98,7 +99,7 @@ export async function POST(req: NextRequest) {
           connected_at: new Date().toISOString(),
           expires_at: new Date(expires_at * 1000).toISOString(),
         },
-        { onConflict: "publisher_id,platform" }
+        { onConflict: SOCIAL_CONNECTION_CONFLICT }
       )
 
     cookieStore.set("linkedin_oauth_state", "", { maxAge: 0, path: "/" })
