@@ -284,6 +284,111 @@ describe('buildAgentSystemPrompt avatar capability', () => {
   })
 })
 
+describe('buildAgentSystemPrompt — brand context enrichment (Stage 1)', () => {
+  function clientWith(opts: {
+    guidelineApproved: boolean
+    guidelineMarkdown: string
+    recent: Array<{
+      review_status: string
+      content: unknown
+      rejection_reason?: string | null
+      regeneration_feedback?: string | null
+    }>
+  }): SupabaseClient {
+    return {
+      from(table: string) {
+        const b: Record<string, unknown> = {}
+        const chain = () => b
+        b.select = chain
+        b.eq = chain
+        b.is = chain
+        b.or = chain
+        b.order = chain
+        b.limit = () =>
+          Promise.resolve({
+            data: table === 'content_outputs' ? opts.recent : [],
+            error: null,
+          })
+        b.maybeSingle = () => {
+          if (table === 'editorial_guidelines') {
+            return Promise.resolve({ data: { id: 'eg-1' }, error: null })
+          }
+          if (table === 'editorial_guideline_versions') {
+            // The real query requires `is_approved = true`; an unapproved guideline therefore
+            // returns NO row. Model exactly that — it is the whole point of the guard.
+            return Promise.resolve({
+              data: opts.guidelineApproved ? { rendered_markdown: opts.guidelineMarkdown } : null,
+              error: null,
+            })
+          }
+          return Promise.resolve({ data: null, error: null }) // compliance_workspace_config, etc.
+        }
+        b.single = () => {
+          if (table === 'client_workspaces') {
+            return Promise.resolve({
+              data: {
+                id: 'ws-1',
+                name: 'berita ks',
+                slug: 'berita-ks',
+                created_by: USER_ID, // owner arm of resolveWorkspaceActor — no is_staff RPC needed
+                archived_at: null,
+                agent_config: null,
+                lens_id: null,
+                brand_kit_id: null,
+                lenses: null,
+                brand_kits: null,
+              },
+              error: null,
+            })
+          }
+          return Promise.resolve({ data: null, error: null })
+        }
+        return b
+      },
+    } as unknown as SupabaseClient
+  }
+
+  it('feeds an APPROVED editorial guideline into the prompt', async () => {
+    const client = clientWith({
+      guidelineApproved: true,
+      guidelineMarkdown: '## Voice\nPunchy, numbers-first, Malay headlines.',
+      recent: [],
+    })
+    const prompt = await buildAgentSystemPrompt('ws-1', USER_ID, client)
+    expect(prompt).toContain('Editorial Guideline')
+    expect(prompt).toContain('numbers-first, Malay headlines')
+  })
+
+  it('does NOT feed an UNAPPROVED guideline — never brief the agent with a draft', async () => {
+    const client = clientWith({
+      guidelineApproved: false,
+      guidelineMarkdown: 'DRAFT — do not use',
+      recent: [],
+    })
+    const prompt = await buildAgentSystemPrompt('ws-1', USER_ID, client)
+    expect(prompt).not.toContain('DRAFT — do not use')
+  })
+
+  it('surfaces past feedback so the agent learns from corrections', async () => {
+    const client = clientWith({
+      guidelineApproved: false,
+      guidelineMarkdown: '',
+      recent: [
+        {
+          review_status: 'rejected',
+          content: { content: 'A too-formal tweet about rates' },
+          rejection_reason: 'Too formal, and it buried the number',
+        },
+        { review_status: 'approved', content: { content: 'A punchy approved one' } },
+      ],
+    })
+    const prompt = await buildAgentSystemPrompt('ws-1', USER_ID, client)
+    expect(prompt).toMatch(/feedback/i)
+    expect(prompt).toContain('Too formal, and it buried the number')
+    expect(prompt).toContain('A too-formal tweet about rates')
+  })
+})
+
 describe('tool policy gate (U1)', () => {
   it('refuses publish_content by default, even when the model calls it unprompted', async () => {
     // Filtering the definitions keeps the tool out of the model's context — but a model

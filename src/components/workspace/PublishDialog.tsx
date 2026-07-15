@@ -48,28 +48,28 @@ export function PublishDialog({
   }
 
   const handlePublish = async () => {
-    if (selected.size === 0) return
     setSubmitting(true)
 
     try {
       const res = await fetch(`/api/content-feed/${contentOutputId}/publish`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        // Intended platforms travel for the record; a dry run posts to none of them yet.
         body: JSON.stringify({ platforms: Array.from(selected) }),
       })
 
+      const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        const data = await res.json()
-        toast.error(data.error || 'Failed to publish')
+        toast.error(data.error || 'Could not mark this published')
         return
       }
 
-      toast.success(`Published to ${selected.size} platform${selected.size > 1 ? 's' : ''}`)
+      toast.success(data.message || 'Marked published — nothing was posted live yet')
       onOpenChange(false)
       setSelected(new Set())
       onPublished()
     } catch {
-      toast.error('Failed to publish')
+      toast.error('Could not mark this published')
     } finally {
       setSubmitting(false)
     }
@@ -80,15 +80,16 @@ export function PublishDialog({
       <DialogContent className="sm:max-w-[400px]">
         <DialogHeader>
           <DialogTitle className="font-display text-lg">
-            Publish Content
+            Publish (internal)
           </DialogTitle>
           <DialogDescription className="text-[13px]">
-            Select platforms to publish this content to.
+            This marks the piece <strong>published in the Workbench</strong>. It does not post to a
+            live social account yet — that step is switched on per client, deliberately.
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-2 mt-2">
-          <Label className="text-[13px] font-medium">Platforms</Label>
+          <Label className="text-[13px] font-medium">Intended platforms (for the record)</Label>
           <div className="grid grid-cols-2 gap-2">
             {PLATFORMS.map((platform) => (
               <button
@@ -113,11 +114,11 @@ export function PublishDialog({
           </Button>
           <Button
             onClick={handlePublish}
-            disabled={selected.size === 0 || submitting}
+            disabled={submitting}
             className="text-[13px]"
           >
             {submitting && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
-            Publish to {selected.size || '...'} Platform{selected.size !== 1 ? 's' : ''}
+            Mark as Published
           </Button>
         </div>
       </DialogContent>

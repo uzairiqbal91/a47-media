@@ -17,6 +17,34 @@ import {
 } from '@/lib/supabase/utils'
 import { PRESET_AVATARS, isAvatarStudioEnabled } from '@/lib/ai/ai-avatar-models'
 
+interface RecentContentRow {
+  review_status: string | null
+  content: unknown
+  rejection_reason: string | null
+  regeneration_feedback: string | null
+}
+
+/**
+ * A short, single-line preview of a `content_outputs.content` jsonb, for the agent's history.
+ *
+ * `content` is our OWN generated output (not attacker input), shaped like
+ * `{ content: <text|object>, quality_checks, generation_meta }`. We only need a glance — a title
+ * or opening line — so the agent can recognise what it already made, not the whole body.
+ */
+function contentSnippet(content: unknown): string {
+  if (!content) return ''
+  let text = ''
+  if (typeof content === 'object' && content !== null && 'content' in content) {
+    const inner = (content as { content: unknown }).content
+    text = typeof inner === 'string' ? inner : JSON.stringify(inner)
+  } else if (typeof content === 'string') {
+    text = content
+  } else {
+    text = JSON.stringify(content)
+  }
+  return text.replace(/\s+/g, ' ').trim().slice(0, 120)
+}
+
 export async function buildAgentSystemPrompt(
   workspaceId: string,
   userId: string,
@@ -176,40 +204,76 @@ ${lensMarkdown}`)
 - Guidelines: ${kit.guidelines || 'Not set'}`)
   }
 
-  // 4. Brand documents — REMOVED.
+  // 4. Editorial Guideline — the client's rulebook, per workspace.
   //
-  // This was the leak. `fetchBrandContext(workspace.name, userId)` retrieved from an index
-  // keyed by the PUBLISHER, so it returned every document that human had ever uploaded — for
-  // every client they work on — and dropped them into THIS client's system prompt. It was
-  // survivable only while one operator ran one client. Cross-staff workspace access makes it
-  // a live cross-client brand leak: the agent for client A, briefed with client B's brand
-  // documents, in a system prompt it treats as ground truth.
+  // This is where the Brand RAG leak used to live: `fetchBrandContext(workspace.name, userId)`
+  // retrieved from an index keyed by the PUBLISHER, so it dropped every document that human had
+  // ever uploaded — across every client they work on — into THIS client's prompt. Deleted in the
+  // Brand RAG teardown.
   //
-  // The Editorial Guideline replaces it, per workspace, in the brand kit work.
+  // The Editorial Guideline is the per-client, staff-authored replacement: no cross-client
+  // surface, no retrieval, just this workspace's own rulebook. Feed only the CURRENT, APPROVED
+  // version — briefing the agent with an unapproved draft is the same mistake as briefing it with
+  // a draft House Lens (never a draft). Trusted content (staff-authored), so no delimiters; the
+  // guideline is the agent's single richest source of what "on-brand" means for this client.
+  const { data: egRow } = await client
+    .from('editorial_guidelines')
+    .select('id')
+    .eq('client_workspace_id', workspaceId)
+    .is('archived_at', null)
+    .maybeSingle()
 
-  // 5. Recent content history
+  if (egRow && (egRow as { id?: string }).id) {
+    const { data: egVersion } = await client
+      .from('editorial_guideline_versions')
+      .select('rendered_markdown')
+      .eq('editorial_guideline_id', (egRow as { id: string }).id)
+      .eq('is_current', true)
+      .eq('is_approved', true)
+      .is('archived_at', null)
+      .maybeSingle()
+    const md = (egVersion as { rendered_markdown?: string | null } | null)?.rendered_markdown?.trim()
+    if (md) {
+      sections.push(`## Editorial Guideline (this client's rulebook — follow it)
+
+${md}`)
+    }
+  }
+
+  // 5. Recent production AND the feedback on it — so the agent learns from corrections.
+  //
+  // The old version pushed only status COUNTS ("approved: 2, rejected: 1"), which told the agent
+  // nothing about WHY a piece was rejected. The value is in the correction: an operator who
+  // rejected a draft for "too formal, and it buried the number" is teaching the agent something,
+  // and it should see that before it writes the next piece. `content` is our own generated output
+  // and `rejection_reason` / `regeneration_feedback` are operator-authored on the agent's own
+  // workspace — no cross-tenant surface — so a short, bounded preview is safe to include.
   const { data: recentContent } = await client
     .from('content_outputs')
-    .select('id, review_status, created_at, confidence_score')
+    .select('id, review_status, created_at, content, rejection_reason, regeneration_feedback')
     .eq('client_workspace_id', workspaceId)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
-    .limit(10)
+    .limit(8)
 
   if (recentContent && recentContent.length > 0) {
-    const statusCounts = recentContent.reduce(
-      (acc, c) => {
-        const s = c.review_status || 'draft'
-        acc[s] = (acc[s] || 0) + 1
-        return acc
-      },
-      {} as Record<string, number>
-    )
+    const lines = (recentContent as RecentContentRow[]).map((c) => {
+      const status = c.review_status || 'draft'
+      const snippet = contentSnippet(c.content)
+      let line = `- [${status}]${snippet ? ` "${snippet}"` : ''}`
+      const feedback = (c.rejection_reason || c.regeneration_feedback || '').trim()
+      if (feedback) {
+        const verb = c.rejection_reason ? 'rejected' : 'change requested'
+        line += `\n    ↳ ${verb}: ${feedback.slice(0, 240)}`
+      }
+      return line
+    })
 
-    sections.push(`## Recent Production (last ${recentContent.length} items)
-${Object.entries(statusCounts)
-  .map(([s, c]) => `- ${s}: ${c}`)
-  .join('\n')}`)
+    sections.push(`## Recent production, and the feedback on it (last ${recentContent.length})
+
+Learn from the corrections below — do not repeat a mistake a human already flagged.
+
+${lines.join('\n')}`)
   }
 
   // 6. Custom instructions (operator-editable, with safety delimiters)

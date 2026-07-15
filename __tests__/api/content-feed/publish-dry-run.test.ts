@@ -1,0 +1,144 @@
+/**
+ * POST /api/content-feed/[id]/publish — the internal "dry run".
+ *
+ * The old route was broken three ways (see the route's docstring): it authorized with a bare
+ * workspace-exists check, it inserted `content_output_posts` rows the CHECK constraint rejects
+ * (500 every time), and it skipped the compliance gate. This pins the fixed behavior.
+ *
+ * The load-bearing assertions:
+ *   - it marks the piece published in OUR system and writes NO content_output_posts rows;
+ *   - a caller who may not act in the workspace is refused;
+ *   - the compliance chokepoint is enforced even though nothing is posted live.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextRequest } from 'next/server'
+
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: vi.fn(),
+  createServiceClient: vi.fn(),
+}))
+vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+  resolveWorkspaceActor: vi.fn(),
+}))
+vi.mock('@/lib/compliance/publish-guard', async (importOriginal) => {
+  // Keep the real PublishBlockedError + publishBlockedToHttp mapping; stub only the gate.
+  const actual = await importOriginal<typeof import('@/lib/compliance/publish-guard')>()
+  return { ...actual, assertPublishAllowed: vi.fn() }
+})
+
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { assertPublishAllowed, PublishBlockedError } from '@/lib/compliance/publish-guard'
+import { POST } from '@/app/api/content-feed/[id]/publish/route'
+
+const USER = 'user-1'
+const WS = 'ws-1'
+const CO = 'co-1'
+
+const getUser = vi.fn()
+
+// Records every table written to, so the test can prove content_output_posts is NEVER touched.
+const writes: Array<{ table: string; op: string; payload?: unknown }> = []
+
+function serviceDouble(reviewStatus: string, workspaceId: string | null) {
+  return {
+    from(table: string) {
+      const b: Record<string, unknown> = {}
+      b.select = () => b
+      b.eq = () => b
+      b.maybeSingle = () => Promise.resolve({ data: null, error: null })
+      b.single = () => {
+        if (table === 'content_outputs') {
+          return Promise.resolve({
+            data: { id: CO, review_status: reviewStatus, client_workspace_id: workspaceId },
+            error: null,
+          })
+        }
+        return Promise.resolve({ data: null, error: null })
+      }
+      b.update = (payload: unknown) => {
+        writes.push({ table, op: 'update', payload })
+        return { eq: () => Promise.resolve({ error: null }) }
+      }
+      b.insert = (payload: unknown) => {
+        writes.push({ table, op: 'insert', payload })
+        return Promise.resolve({ error: null })
+      }
+      b.upsert = (payload: unknown) => {
+        writes.push({ table, op: 'upsert', payload })
+        return Promise.resolve({ error: null })
+      }
+      return b
+    },
+  }
+}
+
+function req() {
+  return new NextRequest(`http://localhost/api/content-feed/${CO}/publish`, {
+    method: 'POST',
+    body: JSON.stringify({ platforms: ['linkedin'] }),
+  })
+}
+const params = Promise.resolve({ id: CO })
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  writes.length = 0
+  getUser.mockResolvedValue({ data: { user: { id: USER } } })
+  vi.mocked(createClient).mockResolvedValue({ auth: { getUser } } as never)
+  vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, workspaceId: WS } as never)
+  vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: false } as never)
+})
+
+describe('publish dry run', () => {
+  it('marks an approved piece published and writes NO content_output_posts', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('approved', WS) as never)
+
+    const res = await POST(req(), { params })
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({ published: 'internal' })
+
+    // The whole point: the piece is marked published, and NOTHING was written to the broken
+    // content_output_posts table.
+    expect(writes).toContainEqual(
+      expect.objectContaining({ table: 'content_outputs', op: 'update', payload: { review_status: 'published' } }),
+    )
+    expect(writes.some((w) => w.table === 'content_output_posts')).toBe(false)
+  })
+
+  it('refuses a caller who may not act in the workspace', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('approved', WS) as never)
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: false, reason: 'not_authorized' } as never)
+
+    const res = await POST(req(), { params })
+
+    expect(res.status).toBe(403)
+    expect(writes.length).toBe(0) // nothing written
+  })
+
+  it('refuses an unapproved piece', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('draft', WS) as never)
+
+    const res = await POST(req(), { params })
+
+    expect(res.status).toBe(400)
+    expect(writes.length).toBe(0)
+  })
+
+  it('enforces the compliance gate even for a dry run', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('approved', WS) as never)
+    // A regulated piece with no independent approval: the gate throws, and the route must NOT
+    // mark it published.
+    vi.mocked(assertPublishAllowed).mockRejectedValue(
+      new PublishBlockedError('not_approved', 'an independent approval is required'),
+    )
+
+    const res = await POST(req(), { params })
+
+    // publishBlockedToHttp maps a blocked piece to the app's existing 409; the behavioural point
+    // is that it is refused and the piece is NOT marked published.
+    expect(res.status).toBe(409)
+    expect(writes.some((w) => w.op === 'update')).toBe(false)
+  })
+})

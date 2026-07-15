@@ -1,103 +1,115 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
 /**
  * POST /api/content-feed/[id]/publish
  *
- * Schedule or publish content to social platforms.
- * Creates content_output_posts entries for each platform.
+ * INTERNAL publish — a dry run. It marks an APPROVED piece as `published` in the Workbench so the
+ * produce -> review -> publish loop can be exercised end to end, and it posts to NO real account.
  *
- * Body:
- *   platforms: string[] — platforms to publish to
- *   scheduled_at?: string — ISO datetime for scheduled publish (optional)
+ * ─── Why a dry run, deliberately ───
+ *
+ * The real social poster lives at `/api/social/post` and is wired only into the self-serve library.
+ * Pointing this client-surface button at it means connecting each client's OWN social accounts and
+ * treating every click as an irreversible outward post — a decision to make consciously, per client,
+ * not a default. Until that decision is made, this proves the loop without anything leaving the
+ * building.
+ *
+ * ─── What it fixes ───
+ *
+ * The previous version was broken three ways, any one of which stopped a clean run:
+ *   1. It authorized with a bare "does this workspace exist" check — so ANY signed-in user could
+ *      publish ANY client's content by id. Now it authorizes the actor on the workspace via
+ *      `resolveWorkspaceActor` (created_by = actor OR is_staff), the house predicate.
+ *   2. It inserted `content_output_posts` rows with status `'pending'`/`'scheduled'`, which the
+ *      CHECK constraint rejects (only `queued|uploading|completed|failed`) — so the upsert 500'd,
+ *      every time. Those rows are gone; a dry run writes none.
+ *   3. It skipped the compliance chokepoint entirely. Now it runs `assertPublishAllowed`: a
+ *      regulated piece marked "published" without an independent human approval is a false record,
+ *      dry run or not. It is a strict no-op for non-regulated content.
  */
 export async function POST(req: NextRequest, { params }: RouteParams) {
   const { id } = await params
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const body = await req.json()
-  const { platforms, scheduled_at } = body
+  // Service client for the reads/writes; authorization is done explicitly below, not via RLS.
+  const service = await createServiceClient()
 
-  if (!Array.isArray(platforms) || platforms.length === 0) {
-    return NextResponse.json({ error: 'platforms array is required' }, { status: 400 })
-  }
-
-  const validPlatforms = ['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x']
-  const invalid = platforms.filter((p: string) => !validPlatforms.includes(p))
-  if (invalid.length > 0) {
-    return NextResponse.json({ error: `Invalid platforms: ${invalid.join(', ')}` }, { status: 400 })
-  }
-
-  // Verify content output exists and is approved
-  const { data: contentOutput } = await supabase
+  const { data: contentOutput } = await service
     .from('content_outputs')
     .select('id, review_status, client_workspace_id')
     .eq('id', id)
     .single()
 
   if (!contentOutput) {
-    return NextResponse.json({ error: 'Content output not found' }, { status: 404 })
+    return NextResponse.json({ error: 'Content not found or access denied' }, { status: 403 })
+  }
+  const co = contentOutput as {
+    id: string
+    review_status: string | null
+    client_workspace_id: string | null
   }
 
-  if (contentOutput.review_status !== 'approved' && contentOutput.review_status !== 'published') {
-    return NextResponse.json({ error: 'Content must be approved before publishing' }, { status: 400 })
-  }
-
-  // Verify ownership — workspace check or fallback to run publisher_id
-  if (contentOutput.client_workspace_id) {
-    const { data: workspace } = await supabase
-      .from('client_workspaces')
-      .select('id')
-      .eq('id', contentOutput.client_workspace_id)
-      .single()
-
-    if (!workspace) {
-      return NextResponse.json({ error: 'Not authorized' }, { status: 403 })
+  // ─── Authorize on the workspace — the real boundary ───
+  if (co.client_workspace_id) {
+    const actor = await resolveWorkspaceActor(co.client_workspace_id, user.id, service)
+    // Collapse not-authorized and not-found to one 403 so ids stay un-enumerable.
+    if (!actor.ok) {
+      return NextResponse.json({ error: 'Content not found or access denied' }, { status: 403 })
     }
   } else {
-    // Pre-migration content: verify via run → publisher_id
-    const { data: run } = await supabase
+    // Legacy self-serve content (no workspace): fall back to publisher ownership via the run.
+    const { data: run } = await service
       .from('runs')
       .select('publisher_id')
-      .eq('id', contentOutput.id)
-      .single()
-
-    // If we can't verify ownership, block
-    if (!run || run.publisher_id !== user.id) {
-      return NextResponse.json({ error: 'Not authorized' }, { status: 403 })
+      .eq('id', co.id)
+      .maybeSingle()
+    if (!run || (run as { publisher_id?: string }).publisher_id !== user.id) {
+      return NextResponse.json({ error: 'Content not found or access denied' }, { status: 403 })
     }
   }
 
-  // Create content_output_posts entries (upsert to handle retries)
-  const posts = platforms.map((platform: string) => ({
-    content_output_id: id,
-    platform,
-    status: scheduled_at ? 'scheduled' : 'pending',
-    payload: scheduled_at ? { scheduled_at } : {},
-  }))
-
-  const { error: insertError } = await supabase
-    .from('content_output_posts')
-    .upsert(posts, { onConflict: 'content_output_id,platform' })
-
-  if (insertError) {
-    console.error('[content-feed/publish] Insert error:', insertError)
-    return NextResponse.json({ error: 'Failed to create publish entries' }, { status: 500 })
+  // The loop is draft -> (review) approved -> (publish) published. Idempotent on an already-published
+  // piece so a double-click is harmless.
+  if (co.review_status !== 'approved' && co.review_status !== 'published') {
+    return NextResponse.json(
+      { error: 'This content must be approved before it can be published.' },
+      { status: 400 },
+    )
   }
 
-  // Update review status to published
-  await supabase
+  // ─── The compliance chokepoint — enforced even for a dry run ───
+  try {
+    await assertPublishAllowed(service, co.id, user.id)
+  } catch (e) {
+    const mapped = publishBlockedToHttp(e)
+    if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
+    throw e
+  }
+
+  // Mark published INTERNALLY. No `content_output_posts` rows, no external post.
+  const { error: updateError } = await service
     .from('content_outputs')
     .update({ review_status: 'published' })
-    .eq('id', id)
+    .eq('id', co.id)
+
+  if (updateError) {
+    console.error('[content-feed/publish] update failed:', updateError.message)
+    return NextResponse.json({ error: 'Could not mark the content published.' }, { status: 500 })
+  }
 
   return NextResponse.json({
     success: true,
-    platforms,
-    scheduled: !!scheduled_at,
+    published: 'internal',
+    message:
+      'Marked published in the Workbench. Nothing was posted to a live social account (dry run).',
   })
 }
