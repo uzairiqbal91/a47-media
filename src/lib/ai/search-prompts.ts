@@ -7,7 +7,7 @@ import { sanitizeForPrompt } from './prompt-safety'
 
 /**
  * Grok Keyword Search — finds trending articles from last 48 hours.
- * Model: x-ai/grok-4.1-fast:online
+ * Model: x-ai/grok-4.3:online (GROK_SEARCH_MODEL)
  */
 export const SEARCH_SYSTEM_PROMPT = `You are a news research agent with live web and X/Twitter search capabilities.
 
@@ -35,7 +35,7 @@ Return ONLY the JSON array, no markdown wrapping.`
 /**
  * Deep Research Agent — produces Wikipedia-style Master Reference Article.
  * Adapted from n8n "Deep-research agent open router" node.
- * Model: x-ai/grok-4.1-fast:online
+ * Model: x-ai/grok-4.3:online (GROK_SEARCH_MODEL)
  */
 export const DEEP_RESEARCH_SYSTEM = `You are the A47 Lead Investigator. Your mission is to produce a clinical, Wikipedia-style Reference Article that serves as the 'Master Signal' for downstream AI agents.
 
@@ -83,7 +83,7 @@ Example:
 
 /**
  * Brand-Aligned Grok Search — finds brand-relevant trending articles.
- * Model: x-ai/grok-4.1-fast:online
+ * Model: x-ai/grok-4.3:online (GROK_SEARCH_MODEL)
  */
 export const BRAND_SEARCH_SYSTEM_PROMPT = `You are a brand-aligned news research agent with live web and X/Twitter search capabilities.
 
@@ -128,7 +128,7 @@ OUTPUT FORMAT (JSON only, no markdown wrapping):
  * Topic Research — finds authoritative sources about a user-supplied topic.
  * Unlike SEARCH_SYSTEM_PROMPT which targets 48-hour trending news,
  * this prompt seeks evergreen, factual, authoritative content.
- * Model: x-ai/grok-4.1-fast:online
+ * Model: x-ai/grok-4.3:online (GROK_SEARCH_MODEL)
  */
 export const TOPIC_RESEARCH_SYSTEM_PROMPT = `You are an expert research agent with live web and X/Twitter search capabilities.
 

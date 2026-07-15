@@ -3,6 +3,7 @@ import {
   callOpenRouter,
   parseAIResponse,
   sanitizeForPrompt,
+  GROK_SEARCH_MODEL,
   TOPIC_RESEARCH_SYSTEM_PROMPT,
   TOPIC_SYNTHESIS_PROMPT,
 } from '@/lib/ai'
@@ -20,8 +21,6 @@ import {
  * lands in `news` exactly like a scraped article (with `deep_research_article` for rich grounding and
  * a `sources` array for citations), so the existing generation pipeline consumes it unchanged.
  */
-
-const GROK_ONLINE_MODEL = 'x-ai/grok-4.1-fast:online'
 
 export interface ResearchedArticle {
   news_id: string
@@ -49,7 +48,7 @@ export async function researchTopicToArticle(params: {
   const webResearchResult = await callOpenRouter(
     TOPIC_RESEARCH_SYSTEM_PROMPT,
     `Research this topic thoroughly: ${topic}`,
-    { model: GROK_ONLINE_MODEL, temperature: 0.3, maxTokens: 4096 },
+    { model: GROK_SEARCH_MODEL, temperature: 0.3, maxTokens: 4096 },
   )
 
   const webSources = parseAIResponse(webResearchResult)

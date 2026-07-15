@@ -76,9 +76,9 @@ describe('researchTopicToArticle', () => {
     expect(result.article.summary).toContain('housing measures')
     expect(result.article.sources).toHaveLength(2)
 
-    // The FIRST OpenRouter call must be the live web search (Grok :online).
+    // The FIRST OpenRouter call must be the live web search (Grok :online, current model).
     expect(vi.mocked(callOpenRouter).mock.calls[0]?.[2]).toMatchObject({
-      model: 'x-ai/grok-4.1-fast:online',
+      model: 'x-ai/grok-4.3:online',
     })
     // Persisted as a web-sourced article the generation pipeline consumes, with rich grounding.
     expect(cap.insert).toMatchObject({

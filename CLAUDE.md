@@ -57,7 +57,7 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 
 ### AI Integration
 - **All AI via OpenRouter**: `callOpenRouter()` from `@/lib/ai` — no direct provider SDKs.
-- **Grok search**: Model MUST be `x-ai/grok-4.1-fast:online` (`:online` suffix required).
+- **Grok search**: Use `GROK_SEARCH_MODEL` from `@/lib/ai` (currently `x-ai/grok-4.3:online`; `:online` suffix required for live web search). Do NOT hardcode the model string — it was pinned to `x-ai/grok-4.1-fast:online` in five files, xAI deprecated that model (OpenRouter 404s it), and every search path broke silently. One constant now; bump it there.
 - **JSON extraction**: `parseAIResponse()` has fallback regex for `{...}` / `[...]`.
 - **Carousel maxTokens**: Must be 8192+ — at 4096, JSON truncation causes silent data loss via `jsonrepair`.
 - **Text limits**: Server-side enforcement via `enforceTextLimits()` in `src/lib/templates/enforceTextLimits.ts`.
@@ -234,7 +234,7 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 | Vision (docs/images) | Llama 4 Maverick via OpenRouter |
 | Vision (YouTube) | Llama 3.2 90B Vision via OpenRouter |
 | Vision (enhance-prompt) | Gemini 2.0 Flash via OpenRouter |
-| Search | Grok 4.1 Fast `:online` |
+| Search | Grok 4.3 `:online` (`GROK_SEARCH_MODEL`) |
 | Web search (enhance-prompt) | Perplexity Sonar via OpenRouter |
 | Topic classifier | Claude Haiku 4.5 via OpenRouter |
 | TTS (stock) | Qwen3-TTS-Instruct-Flash (DashScope) |

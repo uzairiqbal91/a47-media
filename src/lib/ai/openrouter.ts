@@ -8,6 +8,10 @@ export const YOUTUBE_VISION_MODEL = 'meta-llama/llama-3.2-90b-vision-instruct'
 export const GEMINI_FLASH_MODEL = 'google/gemini-2.0-flash-001'
 // For Perplexity web search pre-pass (enhance prompt context)
 export const PERPLEXITY_SONAR_MODEL = 'perplexity/sonar'
+// For Grok live web search (the `:online` suffix enables real-time search). This was pinned to
+// `x-ai/grok-4.1-fast:online` in five separate files; xAI deprecated that model (OpenRouter 404s it),
+// which silently broke every search path. Centralised here so the next model bump is one line.
+export const GROK_SEARCH_MODEL = 'x-ai/grok-4.3:online'
 // For lightweight classification (topic classifier gate)
 export const HAIKU_MODEL = 'anthropic/claude-haiku-4.5'
 const MAX_RETRIES = 3

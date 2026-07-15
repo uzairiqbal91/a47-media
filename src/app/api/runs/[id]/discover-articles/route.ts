@@ -2,9 +2,9 @@ export const maxDuration = 120
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { callOpenRouter, parseAIResponse, SEARCH_SYSTEM_PROMPT } from '@/lib/ai'
+import { callOpenRouter, parseAIResponse, SEARCH_SYSTEM_PROMPT, GROK_SEARCH_MODEL } from '@/lib/ai'
 
-const GROK_MODEL = 'x-ai/grok-4.1-fast:online'
+const GROK_MODEL = GROK_SEARCH_MODEL
 
 /**
  * POST /api/runs/[id]/discover-articles

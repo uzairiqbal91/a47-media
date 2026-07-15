@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, parseAIResponse, SEARCH_SYSTEM_PROMPT, sanitizeForPrompt } from '@/lib/ai'
+import { callOpenRouter, parseAIResponse, SEARCH_SYSTEM_PROMPT, sanitizeForPrompt, GROK_SEARCH_MODEL } from '@/lib/ai'
 
-const GROK_MODEL = 'x-ai/grok-4.1-fast:online'
+const GROK_MODEL = GROK_SEARCH_MODEL
 
 /**
  * Keyword search via Grok live search.

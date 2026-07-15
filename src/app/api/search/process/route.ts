@@ -6,9 +6,10 @@ import {
   DEEP_RESEARCH_SYSTEM,
   buildDeepResearchUser,
   SUMMARY_AGENT_SYSTEM,
+  GROK_SEARCH_MODEL,
 } from '@/lib/ai'
 
-const GROK_MODEL = 'x-ai/grok-4.1-fast:online'
+const GROK_MODEL = GROK_SEARCH_MODEL
 const SCRAPE_ENDPOINT = 'http://72.60.237.157:5002/scrape-images'
 
 /**
