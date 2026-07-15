@@ -142,11 +142,18 @@ export async function POST(
       }
       result = data
     } else {
-      // Create new brand kit and link to workspace
+      // Create new brand kit and link to workspace.
+      //
+      // A client brand kit is workspace-scoped, NOT publisher-scoped: it intentionally omits
+      // `publisher_id`. `brand_kits` still carries the legacy `UNIQUE(publisher_id)` from when a
+      // kit was one-per-user, and 15+ routes (social posting, carousels, figma) still read the
+      // legacy kit via `.eq('publisher_id', user.id).single()`. Stamping the operator's id here
+      // both collided with their personal kit (the 500 this fixes) and would make those `.single()`
+      // reads return two rows. Leaving it NULL keeps the client kit invisible to the legacy path;
+      // the workspace owns it (`client_workspace_id`), enforced one-per-client by a partial unique.
       const { data, error } = await client
         .from('brand_kits')
         .insert({
-          publisher_id: user.id,
           client_workspace_id: workspaceId,
           colors: body.colors || DEFAULT_BRAND_COLORS,
           templates: body.templates || [],

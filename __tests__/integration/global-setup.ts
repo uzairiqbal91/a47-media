@@ -68,6 +68,9 @@ const POST_BASELINE_MIGRATIONS: string[] = [
   // Stage 2b: adds brand_kits.visual_identity (additive, nullable). Keeps the scratch schema
   // matching prod even though no test queries the column yet.
   '20260715_brand_kit_visual_identity.sql',
+  // Run #1: publisher_id becomes nullable + a partial unique on client_workspace_id, so a brand kit
+  // can be per-CLIENT (publisher-less) instead of per-user. Matches prod after the collision fix.
+  '20260715_brand_kit_per_client_publisher_optional.sql',
 ]
 
 /** The scratch database. Dropped and rebuilt on every run — never point this at anything real. */

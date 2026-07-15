@@ -109,11 +109,12 @@ export async function POST(
         .update({ avatar_url: publicUrl.publicUrl, updated_at: new Date().toISOString() })
         .eq('id', workspace.brand_kit_id)
     } else {
-      // Create brand kit and link to workspace
+      // Create brand kit and link to workspace. Workspace-scoped, so no `publisher_id` — see the
+      // long note in ../route.ts: a client kit must stay invisible to the legacy
+      // `.eq('publisher_id', user.id).single()` readers, and NULL is what keeps it that way.
       const { data: newKit } = await client
         .from('brand_kits')
         .insert({
-          publisher_id: user.id,
           client_workspace_id: workspaceId,
           avatar_url: publicUrl.publicUrl,
         })
