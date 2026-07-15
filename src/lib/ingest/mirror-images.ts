@@ -37,8 +37,9 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 export interface MirrorInput {
   brandKitId: string
   clientWorkspaceId: string | null
-  ingestRunId: string
-  /** The origin URL. Signed, expiring, and never stored as the display URL. */
+  /** The scrape run this asset came from, or `null` for a direct staff upload (no ingest run). */
+  ingestRunId: string | null
+  /** The origin URL. Signed, expiring, and never stored as the display URL. Empty for an upload. */
   sourceUrl: string
   kind?: 'image' | 'logo' | 'video_thumbnail'
   caption?: string | null
@@ -142,9 +143,9 @@ export async function persistAsset(
   const { error } = await client.from('brand_kit_assets').insert({
     brand_kit_id: input.brandKitId,
     client_workspace_id: input.clientWorkspaceId,
-    ingest_run_id: input.ingestRunId,
+    ingest_run_id: input.ingestRunId, // null for a direct upload — `ingest_run_id IS NULL` = "uploaded"
     storage_path: asset.storagePath,
-    source_url: asset.sourceUrl, // provenance only — nothing renders from this
+    source_url: asset.sourceUrl || null, // provenance only — nothing renders from this; null for an upload
     kind: input.kind ?? 'image',
     sha1: asset.sha1,
     caption: input.caption ?? null,

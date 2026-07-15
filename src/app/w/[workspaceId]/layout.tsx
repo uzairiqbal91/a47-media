@@ -110,7 +110,9 @@ export default async function WorkspaceLayout({
               <div className="flex-1 flex overflow-hidden">
                 {/* ChatPanel persists across tab navigation (hidden via CSS when not on chat tab) */}
                 <ChatPanelWrapper workspaceId={workspaceId} />
-                <main className="flex-1 overflow-hidden">
+                {/* Scroll owner for document tabs (Brand, Automations, Config). Feed/Library pages fit
+                    with h-full and keep their own internal scroll, so they never double-scroll here. */}
+                <main className="flex-1 min-h-0 overflow-y-auto">
                   {children}
                 </main>
               </div>

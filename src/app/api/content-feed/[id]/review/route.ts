@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -51,17 +52,11 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ error: 'Content output not found' }, { status: 404 })
   }
 
-  // Verify ownership — workspace check or fallback to run publisher_id
+  // Verify authorization — created_by OR is_staff on the workspace (the canonical predicate), not a
+  // bare existence check. Falls back to the run publisher for pre-workspace content.
   if (contentOutput.client_workspace_id) {
-    const { data: workspace } = await supabase
-      .from('client_workspaces')
-      .select('id')
-      .eq('id', contentOutput.client_workspace_id)
-      .single()
-
-    if (!workspace) {
-      return NextResponse.json({ error: 'Not authorized for this workspace' }, { status: 403 })
-    }
+    const actor = await resolveWorkspaceActor(contentOutput.client_workspace_id, user.id)
+    if (!actor.ok) return workspaceActorErrorResponse(actor)
   } else {
     // Pre-migration content: verify via run publisher_id
     const run = Array.isArray(contentOutput.runs) ? contentOutput.runs[0] : contentOutput.runs

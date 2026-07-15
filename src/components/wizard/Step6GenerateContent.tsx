@@ -646,7 +646,7 @@ export function Step6GenerateContent({
   }
 
   const handleDone = () => {
-    router.push(`/dashboard/library`)
+    router.push('/mission-control')
   }
 
   const handleRegenerate = () => {

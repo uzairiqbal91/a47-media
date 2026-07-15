@@ -1,20 +1,31 @@
 'use client'
 
 /**
- * Client-side image preparation for user-uploaded avatar photos.
- * Center-crops to a vertical 9:16 frame and re-encodes as a downscaled JPEG so:
- *  - HeyGen Avatar IV gets a true 9:16 source and renders full-bleed vertical
- *    (a non-9:16 source is padded into the frame → looks "square"), matching
- *    the generated-portrait path; and
- *  - the upload stays well under Vercel's 4.5MB API body limit.
- * HEIC is rejected up front (most browsers can't decode it) so the user gets a
- * clear message.
+ * Client-side image preparation before upload. Re-encodes as a downscaled JPEG so the POST stays
+ * well under Vercel's 4.5MB API body limit, and (optionally) center-crops to a target aspect.
+ * HEIC is rejected up front (most browsers can't decode it) so the user gets a clear message.
+ *
+ * Two shapes, via `opts`:
+ *  - AVATAR uploads (default): center-crop to a vertical 9:16 frame so HeyGen Avatar IV gets a true
+ *    9:16 source and renders full-bleed vertical (a non-9:16 source is padded → looks "square").
+ *  - BRAND REFERENCE uploads (`{ cropAspect: null }`): PRESERVE the source aspect — a reference image
+ *    must keep its real composition; cropping it distorts what we're asking the model to echo.
  */
 
 const TARGET_BYTES = 1.5 * 1024 * 1024
-const TARGET_ASPECT = 9 / 16 // width / height — the avatar render frame
-const MAX_HEIGHT = 1280 // output long edge — plenty for a talking-head source
+const DEFAULT_CROP_ASPECT = 9 / 16 // width / height — the avatar render frame
+const DEFAULT_MAX_EDGE = 1280 // output long edge — plenty for a talking-head source
 const QUALITIES = [0.9, 0.8, 0.7, 0.6, 0.5]
+
+export interface CompressOptions {
+  /**
+   * Center-crop (cover) the source to this width/height ratio before encoding. `null` preserves the
+   * source aspect (no crop). Default `9/16` (the avatar frame).
+   */
+  cropAspect?: number | null
+  /** Longest output edge, in px (never upscales). Default `1280`. */
+  maxEdge?: number
+}
 
 /** True if the file is HEIC/HEIF (ISO-BMFF `ftyp` box with a HEIC brand). */
 export async function isHeicFile(file: File): Promise<boolean> {
@@ -29,26 +40,32 @@ export async function isHeicFile(file: File): Promise<boolean> {
  * ≤ MAX_DIMENSION and the file is ~≤ TARGET_BYTES. Throws if the browser can't
  * decode the file (e.g. HEIC) so callers can show a friendly message.
  */
-export async function compressToJpeg(file: File): Promise<Blob> {
+export async function compressToJpeg(file: File, opts: CompressOptions = {}): Promise<Blob> {
+  const { cropAspect = DEFAULT_CROP_ASPECT, maxEdge = DEFAULT_MAX_EDGE } = opts
   const bitmap = await loadBitmap(file)
   const sw = bitmap.width
   const sh = bitmap.height
 
-  // Center-crop the source to 9:16 (cover): keep full height and crop the
-  // sides if it's too wide, or keep full width and crop top/bottom if too tall.
+  // Source crop rectangle. With a target aspect, center-crop (cover) to it — keep full height and
+  // crop the sides if it's too wide, or keep full width and crop top/bottom if too tall. With
+  // `cropAspect: null`, take the whole frame (preserve the source aspect).
   let cropW = sw
   let cropH = sh
-  if (sw / sh > TARGET_ASPECT) {
-    cropW = Math.round(sh * TARGET_ASPECT)
-  } else {
-    cropH = Math.round(sw / TARGET_ASPECT)
+  if (cropAspect != null) {
+    if (sw / sh > cropAspect) {
+      cropW = Math.round(sh * cropAspect)
+    } else {
+      cropH = Math.round(sw / cropAspect)
+    }
   }
   const cropX = Math.round((sw - cropW) / 2)
   const cropY = Math.round((sh - cropH) / 2)
 
-  // Output a 9:16 canvas, capped at MAX_HEIGHT on the long edge.
-  const height = Math.min(cropH, MAX_HEIGHT)
-  const width = Math.round(height * TARGET_ASPECT)
+  // Downscale so the longest edge is <= maxEdge (never upscale). For the default 9:16 crop the long
+  // edge is the height, so this reproduces the old `min(cropH, 1280)` behavior exactly.
+  const scale = Math.min(1, maxEdge / Math.max(cropW, cropH))
+  const width = Math.max(1, Math.round(cropW * scale))
+  const height = Math.max(1, Math.round(cropH * scale))
 
   const canvas = document.createElement('canvas')
   canvas.width = width

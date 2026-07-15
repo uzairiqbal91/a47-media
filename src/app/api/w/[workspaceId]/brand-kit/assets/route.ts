@@ -1,10 +1,12 @@
+import { createHash } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
+import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
+import { MAX_AVATAR_SIZE, ALLOWED_AVATAR_TYPES } from '@/types/brand-kit'
 
 export const maxDuration = 30
 
@@ -42,7 +44,7 @@ export async function GET(
   const [{ data: assetRows }, { data: runRows }, { data: kitRow }] = await Promise.all([
     client
       .from('brand_kit_assets')
-      .select('id, storage_path, kind, source_url, width, height, created_at')
+      .select('id, storage_path, kind, source_url, ingest_run_id, width, height, created_at')
       .eq('client_workspace_id', workspaceId)
       .order('created_at', { ascending: false })
       .limit(40),
@@ -66,6 +68,7 @@ export async function GET(
     storage_path: string
     kind: string
     source_url: string | null
+    ingest_run_id: string | null
     width: number | null
     height: number | null
   }>
@@ -77,6 +80,7 @@ export async function GET(
     url: string
     kind: string
     sourceUrl: string | null
+    uploaded: boolean
     width: number | null
     height: number | null
   }> = []
@@ -98,6 +102,8 @@ export async function GET(
         url: urlByPath.get(a.storage_path) ?? '',
         kind: a.kind,
         sourceUrl: a.source_url,
+        // No ingest run ⇒ a staff member uploaded this directly (vs. the Instagram/YouTube scrape).
+        uploaded: a.ingest_run_id === null,
         width: a.width,
         height: a.height,
       }))
@@ -108,4 +114,134 @@ export async function GET(
     (kitRow as { visual_identity?: unknown } | null)?.visual_identity ?? null
 
   return NextResponse.json({ assets: signed, runs: runRows ?? [], visualIdentity })
+}
+
+const EXT_BY_TYPE: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+}
+
+/**
+ * POST /api/w/[workspaceId]/brand-kit/assets
+ *
+ * Direct staff upload of a brand REFERENCE image — the manual counterpart to the Instagram/YouTube
+ * scrape. The uploaded image lands in `brand_kit_assets` exactly like a mirrored one (same private
+ * bucket, same workspace-keyed path, same sha1 dedup), so it flows automatically into
+ * `loadClientImageBranding` (Seedream reference conditioning) and the gallery. It carries
+ * `ingest_run_id = NULL`, which is what marks it "uploaded" rather than "scraped".
+ *
+ * Auth + write model mirror the sibling avatar route: `resolveWorkspaceActor` (created_by OR is_staff)
+ * then all storage/DB writes go through the returned service-role client, since `brand_kit_assets` has
+ * a staff-only SELECT policy and no write policy by design.
+ */
+export async function POST(
+  request: NextRequest,
+  { params }: { params: Promise<{ workspaceId: string }> },
+) {
+  try {
+    const { workspaceId } = await params
+    const supabase = await createClient()
+    const {
+      data: { user },
+    } = await supabase.auth.getUser()
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+    const actor = await resolveWorkspaceActor(workspaceId, user.id)
+    if (!actor.ok) return workspaceActorErrorResponse(actor)
+    const { client } = actor // service client — authorization already done
+
+    const formData = await request.formData()
+    const file = formData.get('file') as File | null
+    if (!file) return NextResponse.json({ error: 'No file provided' }, { status: 400 })
+
+    if (file.size > MAX_AVATAR_SIZE) {
+      return NextResponse.json({ error: 'File must be under 10MB' }, { status: 400 })
+    }
+    if (!ALLOWED_AVATAR_TYPES.includes(file.type)) {
+      return NextResponse.json({ error: 'File must be PNG, JPEG, WebP, or GIF' }, { status: 400 })
+    }
+
+    // Validate file magic bytes (Content-Type is attacker-controlled) — same check as the avatar route.
+    const buffer = Buffer.from(await file.arrayBuffer())
+    const isPNG = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47
+    const isJPEG = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff
+    const isGIF = buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38
+    const isWebP =
+      buffer[0] === 0x52 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x46 &&
+      buffer[8] === 0x57 && buffer[9] === 0x45 && buffer[10] === 0x42 && buffer[11] === 0x50
+    if (!isPNG && !isJPEG && !isGIF && !isWebP) {
+      return NextResponse.json(
+        { error: 'File content does not match a supported image format' },
+        { status: 400 },
+      )
+    }
+    const ext = EXT_BY_TYPE[file.type] || 'png'
+
+    // Ensure the workspace has a brand kit (create-if-missing, mirroring the avatar route). A client
+    // kit intentionally omits `publisher_id` — NULL is what keeps it invisible to the 15 legacy
+    // `.eq('publisher_id', user.id).single()` readers (see the note in ../route.ts).
+    const { data: workspace } = await client
+      .from('client_workspaces')
+      .select('brand_kit_id')
+      .eq('id', workspaceId)
+      .single()
+
+    let brandKitId = workspace?.brand_kit_id as string | null | undefined
+    if (!brandKitId) {
+      const { data: newKit, error: kitError } = await client
+        .from('brand_kits')
+        .insert({ client_workspace_id: workspaceId })
+        .select('id')
+        .single()
+      if (kitError || !newKit) {
+        console.error('[brand-kit/assets] failed to create brand kit:', kitError?.message)
+        return NextResponse.json({ error: 'Failed to create brand kit' }, { status: 500 })
+      }
+      brandKitId = newKit.id
+      await client.from('client_workspaces').update({ brand_kit_id: brandKitId }).eq('id', workspaceId)
+    }
+    if (!brandKitId) {
+      return NextResponse.json({ error: 'Failed to prepare brand kit' }, { status: 500 })
+    }
+
+    // Content-addressed, workspace-keyed path (NEVER user-keyed — see the {userId} trap in
+    // mirror-images.ts). Re-uploading the same file is one asset (sha1 dedup in persistAsset).
+    const sha1 = createHash('sha1').update(buffer).digest('hex')
+    const storagePath = `${workspaceId}/${brandKitId}/${sha1}.${ext}`
+
+    const { error: uploadError } = await client.storage
+      .from(BRAND_KIT_BUCKET)
+      .upload(storagePath, buffer, { contentType: file.type, upsert: true })
+    if (uploadError) {
+      console.error('[brand-kit/assets] upload failed:', uploadError.message)
+      return NextResponse.json({ error: 'Failed to upload image' }, { status: 500 })
+    }
+
+    // One write path into brand_kit_assets — reuse the scrape's persister (sha1-dup `23505` swallow +
+    // the CDN-signature guard). `ingestRunId: null` + empty sourceUrl mark it as an upload.
+    try {
+      await persistAsset(
+        client,
+        {
+          brandKitId,
+          clientWorkspaceId: workspaceId,
+          ingestRunId: null,
+          sourceUrl: '',
+          kind: 'image',
+          caption: null,
+        },
+        { storagePath, sha1, sourceUrl: '' },
+      )
+    } catch (persistError) {
+      console.error('[brand-kit/assets] persist failed:', (persistError as Error).message)
+      return NextResponse.json({ error: 'Failed to save image' }, { status: 500 })
+    }
+
+    return NextResponse.json({ success: true })
+  } catch (error) {
+    console.error('Error in POST /api/w/[workspaceId]/brand-kit/assets:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
 }

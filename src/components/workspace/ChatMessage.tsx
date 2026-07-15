@@ -5,11 +5,11 @@ import {
   Check,
   Loader2,
   AlertCircle,
-  Wrench,
   ChevronDown,
   ChevronRight,
 } from 'lucide-react'
 import { useState } from 'react'
+import { TOOL_LABELS, type AgentToolName } from '@/lib/agent/tool-definitions'
 
 export interface ChatMessageData {
   id: string
@@ -105,7 +105,27 @@ function ToolCallMessage({
   metadata?: Record<string, unknown>
 }) {
   const [expanded, setExpanded] = useState(false)
-  const toolName = (metadata?.toolName as string) || 'tool'
+  const toolName = (metadata?.toolName as string) || ''
+
+  // Live stream sends "Calling <tool>" then overwrites to "<tool>: Done" / "<tool>: Failed"; history
+  // keeps "Calling <tool>" but is flagged `metadata.done` (a past turn is finished). Derive the state
+  // from either, and the label from the tool name (present on both paths) so the operator reads a
+  // plain phrase, never the raw tool name — and never a spinner that outlives the work.
+  const failed = /:\s*Failed\s*$/.test(content)
+  const done = /:\s*Done\s*$/.test(content) || metadata?.done === true
+  const running = !done && !failed
+
+  const base =
+    TOOL_LABELS[toolName as AgentToolName] ??
+    content.replace(/^Calling\s+/i, '').replace(/:\s*(Done|Failed)\s*$/i, '')
+  const label = running ? `${base}…` : base
+
+  const StateIcon = failed ? AlertCircle : done ? Check : Loader2
+  const iconClass = failed
+    ? 'text-destructive'
+    : done
+      ? 'text-teal-600'
+      : 'text-primary animate-spin'
 
   return (
     <div className="flex justify-start">
@@ -114,13 +134,14 @@ function ToolCallMessage({
         className="max-w-[85%] px-3.5 py-2 bg-muted/50 border border-black/10 rounded-xl text-xs text-left w-full"
       >
         <div className="flex items-center gap-2 text-muted-foreground">
-          <Wrench className="h-3.5 w-3.5 flex-shrink-0" />
-          <span className="font-medium">{content}</span>
-          {expanded ? (
-            <ChevronDown className="h-3 w-3 ml-auto" />
-          ) : (
-            <ChevronRight className="h-3 w-3 ml-auto" />
-          )}
+          <StateIcon className={cn('h-3.5 w-3.5 flex-shrink-0', iconClass)} />
+          <span className="font-medium">{label}</span>
+          {metadata?.args != null &&
+            (expanded ? (
+              <ChevronDown className="h-3 w-3 ml-auto" />
+            ) : (
+              <ChevronRight className="h-3 w-3 ml-auto" />
+            ))}
         </div>
         {expanded && metadata?.args != null && (
           <pre className="mt-2 text-[10px] text-muted-foreground bg-card rounded p-2 overflow-x-auto">

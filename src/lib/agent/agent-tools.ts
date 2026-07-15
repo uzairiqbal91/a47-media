@@ -65,7 +65,10 @@ export async function executeAgentTool(
   args: Record<string, unknown>,
   workspaceId: string,
   userId: string,
-  serviceClient: SupabaseClient
+  serviceClient: SupabaseClient,
+  /** The chat conversation driving this call — stamped on generated runs so the Chat+Feed panel can
+   *  scope to this session. Absent for non-chat callers. */
+  conversationId?: string | null
 ): Promise<ToolExecutionResult> {
   try {
     // Re-verify authorization per tool call. A staff flag revoked mid-turn must be
@@ -95,7 +98,7 @@ export async function executeAgentTool(
         return await executeSearchArticles(args, userId, serviceClient)
 
       case 'generate_full_pipeline':
-        return await executeGenerateFullPipeline(args, workspaceId, userId, scoped, serviceClient)
+        return await executeGenerateFullPipeline(args, workspaceId, userId, scoped, serviceClient, conversationId)
 
       case 'get_workspace_status':
         return await executeGetWorkspaceStatus(scoped)
@@ -222,7 +225,8 @@ async function executeGenerateFullPipeline(
   workspaceId: string,
   userId: string,
   scoped: WorkspaceActorSession,
-  serviceClient: SupabaseClient
+  serviceClient: SupabaseClient,
+  conversationId?: string | null
 ): Promise<ToolExecutionResult> {
   const articleId = String(args.article_id)
   const format = String(args.format).toLowerCase()
@@ -270,6 +274,7 @@ async function executeGenerateFullPipeline(
       formatSpecId: formatSpec.id,
       articleNewsId: articleId,
       clientWorkspaceId: workspaceId,
+      conversationId: conversationId ?? undefined,
     },
     serviceClient
   )

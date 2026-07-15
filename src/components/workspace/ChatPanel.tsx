@@ -21,12 +21,17 @@ interface DbMessage {
 }
 
 function mapDbMessage(m: DbMessage): ChatMessageData {
+  const messageType = m.message_type as ChatMessageData['messageType']
+  const metadata = m.metadata || undefined
   return {
     id: m.id,
     role: m.role === 'agent' ? 'agent' : m.role === 'user' ? 'user' : 'system',
-    messageType: m.message_type as ChatMessageData['messageType'],
+    messageType,
     content: m.content,
-    metadata: m.metadata || undefined,
+    // A tool_call loaded from history is a COMPLETED past action — flag it done so it never renders
+    // as a perpetual spinner after a page refresh (the persisted content is "Calling <tool>").
+    metadata:
+      messageType === 'tool_call' ? { ...(metadata ?? {}), done: true } : metadata,
   }
 }
 
@@ -42,8 +47,11 @@ function formatRelativeTime(dateStr: string): string {
   return new Date(dateStr).toLocaleDateString()
 }
 
+/** Tools whose completion produces a new feed item worth showing a "generating…" placeholder for. */
+const CONTENT_PRODUCING_TOOLS = new Set(['generate_full_pipeline', 'generate_avatar', 'render_video'])
+
 export function ChatPanel() {
-  const { workspace } = useWorkspace()
+  const { workspace, bumpFeedRefresh, setPendingGeneration, setActiveConversationId } = useWorkspace()
   const [messages, setMessages] = useState<ChatMessageData[]>([])
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
@@ -53,9 +61,16 @@ export function ChatPanel() {
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [loadingHistory, setLoadingHistory] = useState(true)
   const abortRef = useRef<AbortController | null>(null)
+  // toolCallIds of in-flight content-producing tools, so we can post a clear completion note on success.
+  const contentToolIdsRef = useRef<Set<string>>(new Set())
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
+
+  // Share the open conversation with the workspace so the Chat+Feed panel scopes to this session.
+  useEffect(() => {
+    setActiveConversationId(conversationId)
+  }, [conversationId, setActiveConversationId])
 
   // Auto-scroll only when new messages are added (not on content updates)
   const prevMessageCountRef = useRef(0)
@@ -298,6 +313,11 @@ export function ChatPanel() {
             }
 
             case 'tool_call_start':
+              // Show a "generating…" placeholder in the feed the moment a content-producing tool starts.
+              if (CONTENT_PRODUCING_TOOLS.has(event.toolName)) {
+                setPendingGeneration(true)
+                contentToolIdsRef.current.add(event.toolCallId)
+              }
               setMessages((prev) => [
                 ...prev,
                 {
@@ -310,19 +330,37 @@ export function ChatPanel() {
               ])
               break
 
-            case 'tool_call_result':
+            case 'tool_call_result': {
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === `tool-${event.toolCallId}`
                     ? {
                         ...m,
                         content: `${m.metadata?.toolName}: ${event.success ? 'Done' : 'Failed'}`,
-                        metadata: { ...m.metadata, result: event.result, success: event.success },
+                        metadata: { ...m.metadata, result: event.result, success: event.success, done: true },
                       }
                     : m
                 )
               )
+              // A content-producing tool just finished — post a clear, unmistakable completion note so
+              // the operator knows generation is DONE (not still running) and where to look.
+              if (contentToolIdsRef.current.has(event.toolCallId)) {
+                contentToolIdsRef.current.delete(event.toolCallId)
+                setPendingGeneration(false)
+                setMessages((prev) => [
+                  ...prev,
+                  {
+                    id: `done-${event.toolCallId}`,
+                    role: 'agent',
+                    messageType: 'text',
+                    content: event.success
+                      ? '✅ Content ready — it’s in the feed on the right. Click it to review.'
+                      : '⚠️ That content didn’t generate. You can ask me to try again.',
+                  },
+                ])
+              }
               break
+            }
 
             case 'error':
               setMessages((prev) => [
@@ -346,6 +384,10 @@ export function ChatPanel() {
               currentAgentMsgId = `agent-${Date.now()}`
               // Refresh conversation list (new conversation may have been created)
               refreshConversations()
+              // The turn is done — refetch the feed so any content the agent produced appears
+              // without a page refresh, and clear the "generating…" placeholder.
+              setPendingGeneration(false)
+              bumpFeedRefresh()
               break
           }
         }
@@ -364,9 +406,11 @@ export function ChatPanel() {
       }
     } finally {
       setStreaming(false)
+      setPendingGeneration(false) // never leave a stuck "generating…" placeholder on error/abort
+      contentToolIdsRef.current.clear()
       abortRef.current = null
     }
-  }, [input, streaming, workspace.id, conversationId, refreshConversations])
+  }, [input, streaming, workspace.id, conversationId, refreshConversations, setPendingGeneration, bumpFeedRefresh])
 
   const handleStop = useCallback(() => {
     abortRef.current?.abort()

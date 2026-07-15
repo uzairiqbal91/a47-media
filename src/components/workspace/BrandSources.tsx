@@ -1,11 +1,12 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
-import { Loader2, Images, Instagram, Youtube } from 'lucide-react'
+import { Loader2, Images, Instagram, Youtube, Upload } from 'lucide-react'
+import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
 
 /**
  * Brand Sources — the operator-facing trigger for brand-image ingestion.
@@ -25,6 +26,8 @@ interface Asset {
   url: string
   kind: string
   sourceUrl: string | null
+  /** True when a staff member uploaded this directly, false when it came from the scrape. */
+  uploaded: boolean
   width: number | null
   height: number | null
 }
@@ -78,9 +81,11 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [sourceType, setSourceType] = useState<'instagram' | 'youtube'>('instagram')
   const [sourceRef, setSourceRef] = useState('')
   const [triggering, setTriggering] = useState(false)
+  const [uploading, setUploading] = useState(false)
   const [assets, setAssets] = useState<Asset[]>([])
   const [runs, setRuns] = useState<IngestRun[]>([])
   const [identity, setIdentity] = useState<VisualIdentity | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -161,6 +166,46 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     }
   }
 
+  // Direct upload — the manual counterpart to the scrape, for references the scrape missed (a logo,
+  // a product shot, a client-supplied photo). Each file is compressed client-side (aspect PRESERVED —
+  // a reference must keep its real composition) to stay under Vercel's body limit, then POSTed to the
+  // same assets route; the server ensures the brand kit and writes `brand_kit_assets`.
+  async function uploadFiles(fileList: FileList | null) {
+    const files = fileList ? Array.from(fileList) : []
+    if (files.length === 0) return
+    setUploading(true)
+    let ok = 0
+    try {
+      for (const file of files) {
+        try {
+          if (await isHeicFile(file)) {
+            toast.error(`${file.name}: HEIC isn't supported — export it as JPEG or PNG first.`)
+            continue
+          }
+          const blob = await compressToJpeg(file, { cropAspect: null, maxEdge: 1536 })
+          const form = new FormData()
+          form.append('file', blob, 'reference.jpg')
+          const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, { method: 'POST', body: form })
+          if (res.ok) {
+            ok++
+          } else {
+            const data = await res.json().catch(() => ({}))
+            toast.error(data.error || `Could not upload ${file.name}`)
+          }
+        } catch {
+          toast.error(`Could not process ${file.name}`)
+        }
+      }
+      if (ok > 0) {
+        toast.success(`Uploaded ${ok} reference${ok === 1 ? '' : 's'}`)
+        refresh()
+      }
+    } finally {
+      setUploading(false)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
   const active = SOURCES.find((s) => s.id === sourceType) ?? SOURCES[0]
 
   return (
@@ -209,6 +254,34 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
             Add source
           </Button>
         </div>
+      </div>
+
+      {/* Or upload your own references — for images the scrape can't reach */}
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          hidden
+          onChange={(e) => uploadFiles(e.target.files)}
+        />
+        <Button
+          variant="outline"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={uploading}
+          className="text-[13px]"
+        >
+          {uploading ? (
+            <Loader2 className="h-4 w-4 animate-spin mr-1.5" />
+          ) : (
+            <Upload className="h-3.5 w-3.5 mr-1.5" />
+          )}
+          Upload references
+        </Button>
+        <span className="font-sans text-xs text-muted-foreground">
+          Add your own brand images the scrape can&apos;t reach.
+        </span>
       </div>
 
       {/* Recent scrape status */}
@@ -291,7 +364,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       {assets.length > 0 && (
         <div className="space-y-2">
           <p className="font-sans text-xs text-muted-foreground">
-            {assets.length} image{assets.length === 1 ? '' : 's'} mirrored
+            {assets.length} image{assets.length === 1 ? '' : 's'} in this client&apos;s brand kit
           </p>
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
             {assets.map((a) => (
@@ -301,10 +374,15 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                 target="_blank"
                 rel="noopener noreferrer"
                 className="relative aspect-square rounded-md border border-border overflow-hidden bg-muted hover:border-foreground/30 transition-colors"
-                title={a.kind}
+                title={a.uploaded ? 'Uploaded' : a.kind}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={a.url} alt={a.kind} loading="lazy" className="h-full w-full object-cover" />
+                {a.uploaded && (
+                  <span className="absolute top-1 left-1 rounded bg-black/60 px-1 py-0.5 text-[9px] font-medium text-white">
+                    Uploaded
+                  </span>
+                )}
               </a>
             ))}
           </div>

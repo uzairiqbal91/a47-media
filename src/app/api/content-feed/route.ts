@@ -30,6 +30,7 @@ export async function GET(req: NextRequest) {
   const workspaceId = searchParams.get('workspace_id')
   const status = searchParams.get('status')
   const format = searchParams.get('format')
+  const conversationId = searchParams.get('conversation_id')
   const cursor = searchParams.get('cursor')
   const limit = Math.min(parseInt(searchParams.get('limit') || '20', 10) || 20, 50)
 
@@ -62,6 +63,7 @@ export async function GET(req: NextRequest) {
       carousel_structure,
       carousel_copy,
       generated_image_urls,
+      infographic_image,
       audio_file,
       video_url,
       video_status,
@@ -90,6 +92,12 @@ export async function GET(req: NextRequest) {
   // Apply status filter
   if (status && status !== 'all') {
     query = query.eq('review_status', status)
+  }
+
+  // Chat-scoped feed: restrict to runs from one conversation. Validated as a UUID before it reaches
+  // the PostgREST embedded filter (injection guard). The Content Library tab omits this → all content.
+  if (conversationId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(conversationId)) {
+    query = query.eq('runs.conversation_id', conversationId)
   }
 
   // Apply cursor pagination (composite key: created_at DESC, id DESC)
@@ -136,12 +144,26 @@ export async function GET(req: NextRequest) {
     const formatSpec = Array.isArray(rawFormatSpec) ? rawFormatSpec[0] : rawFormatSpec
     const news = Array.isArray(rawNews) ? rawNews[0] : rawNews
 
+    // Real thumbnail: the actual produced image, in priority order (infographic → first carousel
+    // slide → completed hero → the source article image). Falls back to null → the card shows a
+    // format icon rather than a meaningless colour swatch.
+    const infographic = item.infographic_image as { image_url?: string } | null
+    const genUrls = (item.generated_image_urls as string[] | null) ?? []
+    const hero = item.hero_image as { status?: string; image_url?: string } | null
+    const thumbnailUrl =
+      infographic?.image_url ||
+      genUrls[0] ||
+      (hero?.status === 'completed' ? hero?.image_url : null) ||
+      news?.image_scrape_url ||
+      null
+
     return {
       id: item.id,
       runId: item.run_id,
       title: news?.title ?? 'Untitled',
       summary: news?.summary ?? '',
       imageUrl: news?.image_scrape_url ?? null,
+      thumbnailUrl,
       format: formatSpec?.spec_name ?? 'unknown',
       formatName: formatSpec?.spec_name ?? 'Unknown Format',
       reviewStatus: item.review_status ?? 'draft',

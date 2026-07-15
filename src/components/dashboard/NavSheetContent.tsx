@@ -8,7 +8,6 @@ import { Button } from '@/components/ui/button'
 import {
   Home,
   Plus,
-  Library,
   Eye,
   LayoutTemplate,
   Wand2,
@@ -26,7 +25,6 @@ import { ALLOWED_ROUTES_FOR_GATED_USERS } from '@/lib/constants/feature-gating'
 export const navItems = [
   { label: 'Dashboard', href: '/dashboard', icon: Home },
   { label: 'Create', href: '/dashboard/create', icon: Plus },
-  { label: 'My Library', href: '/dashboard/library', icon: Library },
   { label: 'House Lens', href: '/dashboard/lens', icon: Eye },
   { label: 'Templates', href: '/dashboard/templates', icon: LayoutTemplate },
   { label: 'Automations', href: '/dashboard/automations', icon: Wand2 },

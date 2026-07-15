@@ -1,0 +1,277 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import { ArrowLeft, Loader2, RefreshCw } from 'lucide-react'
+import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
+
+interface DetailSlide {
+  content?: { image_url?: string; headline?: string; body?: string } & Record<string, unknown>
+}
+
+interface ContentDetail {
+  id: string
+  title: string
+  summary: string
+  formatName: string
+  formatCategory: string
+  reviewStatus: string
+  rejectionReason: string | null
+  content: unknown
+  carouselCopy: { slides?: DetailSlide[]; caption?: string } | null
+  generatedImageUrls: string[]
+  infographicImage: { image_url?: string } | null
+  audioFile: { file_url?: string; mime_type?: string } | null
+  videoUrl: string | null
+  videoStatus: string | null
+}
+
+/** Pull readable paragraphs out of a text content_output's `content` jsonb (best-effort). */
+function readableText(content: unknown): string[] {
+  if (!content) return []
+  if (typeof content === 'string') return content.trim() ? [content] : []
+  if (typeof content === 'object') {
+    const obj = content as Record<string, unknown>
+    if (typeof obj.content === 'string') return [obj.content]
+    if (obj.content && typeof obj.content === 'object') return readableText(obj.content)
+    const out: string[] = []
+    for (const v of Object.values(obj)) {
+      if (typeof v === 'string' && v.trim()) out.push(v)
+    }
+    if (out.length) return out
+  }
+  return [JSON.stringify(content, null, 2)]
+}
+
+/**
+ * Inline content viewer — renders one piece wholesale inside the workspace feed (no navigation away).
+ * Carousels render per-slide with a "Regenerate" control (optionally with feedback on what to fix).
+ */
+export function ContentDetailPanel({
+  contentOutputId,
+  onClose,
+}: {
+  contentOutputId: string
+  onClose: () => void
+}) {
+  const [detail, setDetail] = useState<ContentDetail | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setError(null)
+    fetch(`/api/content-feed/${contentOutputId}/detail`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Failed to load content')
+        return res.json()
+      })
+      .then((data: ContentDetail) => {
+        if (!cancelled) setDetail(data)
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : 'Failed to load content')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [contentOutputId])
+
+  return (
+    <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex items-center gap-2 px-5 py-3 border-b border-black/10 flex-shrink-0">
+        <button
+          onClick={onClose}
+          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Back to feed
+        </button>
+        {detail && <span className="ml-2 font-display font-semibold text-sm truncate">{detail.title}</span>}
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+        {loading && (
+          <div className="flex items-center justify-center py-16">
+            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+          </div>
+        )}
+        {error && !loading && <div className="text-sm text-destructive py-8 text-center">{error}</div>}
+        {detail && !loading && <DetailBody detail={detail} />}
+      </div>
+    </div>
+  )
+}
+
+function DetailBody({ detail }: { detail: ContentDetail }) {
+  const caption = detail.carouselCopy?.caption?.trim()
+  const slides = detail.carouselCopy?.slides ?? []
+
+  // Carousel / graphic — per-slide, with a regenerate control on each slide.
+  const isCarousel = slides.length > 0 || detail.generatedImageUrls.length > 0
+  if (isCarousel) {
+    return (
+      <CarouselDetail
+        contentId={detail.id}
+        slides={slides}
+        fallbackUrls={detail.generatedImageUrls}
+        caption={caption}
+      />
+    )
+  }
+
+  if (detail.infographicImage?.image_url) {
+    return (
+      <div className="max-w-[520px] mx-auto">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={detail.infographicImage.image_url} alt={detail.title} className="w-full rounded-xl border border-black/10" />
+      </div>
+    )
+  }
+
+  if (detail.videoUrl) {
+    return (
+      <div className="max-w-[520px] mx-auto">
+        <video src={detail.videoUrl} controls className="w-full rounded-xl border border-black/10" />
+      </div>
+    )
+  }
+
+  return (
+    <div className="max-w-[640px] mx-auto space-y-3">
+      {detail.audioFile?.file_url && <audio src={detail.audioFile.file_url} controls className="w-full" />}
+      {readableText(detail.content).map((para, i) => (
+        <p key={i} className="text-[14px] leading-relaxed whitespace-pre-wrap text-foreground">
+          {para}
+        </p>
+      ))}
+    </div>
+  )
+}
+
+function CarouselDetail({
+  contentId,
+  slides,
+  fallbackUrls,
+  caption,
+}: {
+  contentId: string
+  slides: DetailSlide[]
+  fallbackUrls: string[]
+  caption?: string
+}) {
+  // Slides are the source of truth (they carry copy + the aligned image_url). Fall back to the flat
+  // generated_image_urls for older content that predates per-slide alignment.
+  const initial =
+    slides.length > 0
+      ? slides.map((s, i) => ({
+          image: (s.content?.image_url as string) || fallbackUrls[i] || '',
+          headline: (s.content?.headline as string) || '',
+        }))
+      : fallbackUrls.map((u) => ({ image: u, headline: '' }))
+
+  const [items, setItems] = useState(initial)
+  const [openIdx, setOpenIdx] = useState<number | null>(null)
+  const [feedback, setFeedback] = useState('')
+  const [busyIdx, setBusyIdx] = useState<number | null>(null)
+
+  async function regenerate(i: number) {
+    setBusyIdx(i)
+    try {
+      const res = await fetch(`/api/content-feed/${contentId}/regenerate-slide`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slideIndex: i, feedback: feedback.trim() || undefined }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.url) {
+        setItems((prev) => prev.map((it, idx) => (idx === i ? { ...it, image: data.url } : it)))
+        setOpenIdx(null)
+        setFeedback('')
+        toast.success(`Slide ${i + 1} regenerated`)
+      } else {
+        toast.error(data.error || 'Regeneration failed')
+      }
+    } catch {
+      toast.error('Regeneration failed')
+    } finally {
+      setBusyIdx(null)
+    }
+  }
+
+  return (
+    <div className="space-y-6 max-w-[520px] mx-auto">
+      {items.map((it, i) => (
+        <div key={i} className="space-y-2">
+          <div className="relative">
+            {it.image ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={it.image} alt={`Slide ${i + 1}`} className="w-full rounded-xl border border-black/10" />
+            ) : (
+              <div className="w-full aspect-[4/5] rounded-xl border border-black/10 bg-muted flex items-center justify-center text-xs text-muted-foreground">
+                Slide {i + 1} — no image
+              </div>
+            )}
+            {busyIdx === i && (
+              <div className="absolute inset-0 rounded-xl bg-black/40 flex items-center justify-center">
+                <Loader2 className="h-6 w-6 animate-spin text-white" />
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-muted-foreground">Slide {i + 1}</span>
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-[11px] h-7 px-2.5"
+              disabled={busyIdx !== null}
+              onClick={() => {
+                setOpenIdx(openIdx === i ? null : i)
+                setFeedback('')
+              }}
+            >
+              <RefreshCw className="h-3 w-3 mr-1" />
+              Regenerate
+            </Button>
+          </div>
+
+          {openIdx === i && (
+            <div className="rounded-lg border border-black/10 bg-muted/40 p-2.5 space-y-2">
+              <textarea
+                value={feedback}
+                onChange={(e) => setFeedback(e.target.value)}
+                placeholder="Optional: what should change about this slide? (e.g. 'too dark', 'show a market, not a street')"
+                rows={2}
+                maxLength={500}
+                className="w-full text-[13px] rounded-md border border-black/10 bg-background p-2 resize-none focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+              <div className="flex justify-end gap-2">
+                <Button size="sm" variant="ghost" className="text-[11px] h-7" onClick={() => setOpenIdx(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  className="text-[11px] h-7"
+                  disabled={busyIdx !== null}
+                  onClick={() => regenerate(i)}
+                >
+                  {busyIdx === i ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : null}
+                  Regenerate slide
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      ))}
+
+      {caption && (
+        <div className="text-[13px] whitespace-pre-wrap text-foreground bg-muted/40 rounded-xl p-4">{caption}</div>
+      )}
+    </div>
+  )
+}

@@ -13,10 +13,10 @@ import {
   generateStoryboardForRun,
   generateContentForRun,
   synthesizeAudioForRun,
-  triggerN8nImageGeneration,
 } from './pipeline'
 import { selectBestAngle } from './angle-selector'
 import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
+import { renderNativeGraphicForRun } from '@/lib/content/render-native-graphic'
 
 // ─── Types ───
 
@@ -34,6 +34,8 @@ export interface PrepareRunInput {
   articleTitle?: string
   /** Optional: workspace ID to scope the run */
   clientWorkspaceId?: string
+  /** Optional: the agent conversation that triggered this run (chat-scoped feed). */
+  conversationId?: string
 }
 
 export interface PrepareRunResult {
@@ -91,6 +93,7 @@ export async function prepareRun(
     articleNewsId,
     articleTitle: inputArticleTitle,
     clientWorkspaceId,
+    conversationId,
   } = input
 
   // If automation-scoped, clean up stale runs and check for in-progress
@@ -193,6 +196,7 @@ export async function prepareRun(
   if (automationId) runInsert.automation_id = automationId
   if (videoTypeId) runInsert.video_type_id = videoTypeId
   if (clientWorkspaceId) runInsert.client_workspace_id = clientWorkspaceId
+  if (conversationId) runInsert.conversation_id = conversationId
 
   const { data: run, error: runError } = await client
     .from('runs')
@@ -280,23 +284,26 @@ export async function routeByFormat(
     )
   }
 
-  // Step 5: Trigger n8n for carousel images
-  if (contentResult.isCarousel && contentResult.data.carousel_structure) {
-    const storyboard = storyboardResult.data
-    await triggerN8nImageGeneration({
-      runId,
-      newsId: '', // Fetched internally by triggerN8nImageGeneration
-      newsTitle: '',
-      formatSpecName: contentResult.format,
-      storyboard: storyboard.graphic_structure || storyboard,
-      narrativeStrategy: storyboard.narrative_strategy || [],
-      lensVersion: {
-        id: lensVersion.id,
-        versionNumber: lensVersion.version_number,
-        jsonPayload: lensVersion.json_payload,
-        lensName: lensVersion.lensName,
-      },
-    })
+  // Step 5: Render carousel imagery NATIVELY from the client's brand references (Seedream + a
+  // brand-derived text layer) — no Figma templates, no n8n. Runs inline because neither the cron nor
+  // the agent has a browser to poll on their behalf. Non-fatal: the copy + storyboard are already
+  // saved and the run is 'completed', so a render failure leaves publishable text with no imagery
+  // (re-render from the editor) rather than failing an otherwise-successful generation. Runs AFTER
+  // compliance intake, but onContentEdited() on a fresh draft is a no-op, so the order is safe.
+  if (contentResult.isCarousel) {
+    try {
+      const render = await renderNativeGraphicForRun(runId, client)
+      if (render.ok) {
+        console.log(`[Orchestrator] rendered ${render.rendered}/${render.total} native carousel slides for run ${runId}`)
+      } else if (!render.skipped) {
+        console.error(`[Orchestrator] native carousel render failed for run ${runId}: ${render.error}`)
+      }
+    } catch (renderError) {
+      console.error(
+        `[Orchestrator] native carousel render threw for run ${runId} (non-fatal):`,
+        renderError instanceof Error ? renderError.message : renderError
+      )
+    }
   }
 
   // Step 6: TTS for audio formats (non-fatal)

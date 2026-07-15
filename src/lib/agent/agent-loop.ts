@@ -281,7 +281,8 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
             toolArgs,
             workspaceId,
             userId,
-            serviceClient
+            serviceClient,
+            conversationId
           )
 
           writer.write({

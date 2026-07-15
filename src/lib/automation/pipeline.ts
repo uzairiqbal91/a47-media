@@ -18,8 +18,6 @@ import {
   GENERATE_ANGLES,
   GENERATE_STORYBOARD,
   GENERATE_CONTENT,
-  GENERATE_CAROUSEL_STRUCTURE_DYNAMIC,
-  GENERATE_CAROUSEL_COPY,
   GENERATE_INFOGRAPHIC_PROMPT,
   getTextFormatPrompt,
   getTextFormatMaxTokens,
@@ -29,7 +27,6 @@ import {
   buildHeroImagePrompt,
 } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
-import { getTemplatesForCarousel, formatTemplatesForPrompt, buildTemplateLimitsLookup, enforceTextLimits } from '@/lib/templates'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import {
@@ -43,14 +40,17 @@ import { selectBestAngle } from './angle-selector'
 import { prepareRun, routeByFormat } from './orchestrator'
 import { CAROUSEL_FORMATS, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 
-// Map spec_name to graphic_format identifier for AI
-const GRAPHIC_FORMAT_MAP: Record<string, string> = {
-  'Carousel 5': 'carousel_5',
-  'Carousel 7': 'carousel_7',
-  'Carousel 10': 'carousel_10',
-  'Quote Card': 'quote_card',
-  'Single-page carousel': 'single_page',
+// How many slides each carousel spec produces (native path — no templates to count).
+const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
+  'Carousel 5': 5,
+  'Carousel 7': 7,
+  'Carousel 10': 10,
+  'Quote Card': 1,
+  'Single-page carousel': 1,
 }
+
+/** System prompt for the template-free carousel copy pass (headline + body per slide + a caption). */
+const GENERATE_NATIVE_CAROUSEL_SYSTEM = `You write Instagram news carousels for a publisher. You are given an article, an approved storyboard, the brand's creator lens, and a target slide count. Write scannable, factual, on-brand slide copy. The imagery is generated separately — you only write the words. Return ONLY the requested JSON, no markdown.`
 
 export interface PipelineResult {
   data: any
@@ -460,139 +460,72 @@ export async function generateContentForRun(
       status: 'final',
     }
   } else if (isCarouselFormat) {
-    // CAROUSEL: Two-step generation (structure + copy)
-    const templates = await getTemplatesForCarousel()
-    const templateContext = formatTemplatesForPrompt(templates)
-    const graphicFormat = GRAPHIC_FORMAT_MAP[format.spec_name] || 'carousel_10'
-
-    // Step 1: Generate carousel structure
-    const structurePrompt = `
-Generate carousel content for this news article.
-
-## INPUTS
-**News Title:** ${news?.title || 'Untitled Article'}
-
-**Graphic Format:** ${graphicFormat}
-
-**News Article:**
-${news?.deep_research_article || news?.summary || '(No article content available)'}
-
-**Storyboard Context:**
-${JSON.stringify(storyboard, null, 2)}
-
-## CREATOR LENS
-${lensMarkdown}
-${brandContext ? `\n${brandContext}\n` : ''}
-## INSTRUCTIONS
-1. Analyze the article content, tone, and category
-2. Identify content signals (quotes, timeline, explainer content, etc.)
-3. Based on the graphic format, select the most appropriate template for each slide
-4. **COUNT YOUR WORDS! Each template has STRICT word limits.**
-5. Ensure template variety - don't repeat the same content template more than twice
-6. Return the structured JSON response
-
-Generate the carousel content now.
-`.trim()
-
-    const structureResponse = await callOpenRouter(
-      GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateContext),
-      structurePrompt,
-      { temperature: 0.7, maxTokens: 8192, responseFormat: { type: 'json_object' } }
-    )
-
-    const carouselStructure = parseAIResponse(structureResponse)
-    if (!carouselStructure) {
-      throw new Error('Failed to parse carousel structure: AI returned invalid JSON')
-    }
-    carouselStructure.news_id = news.id
-    carouselStructure.artifact_id = storyboardArtifact.id
-
-    // Step 2: Generate carousel copy
-    const assignedTemplateIds: string[] = Array.from(new Set(
-      (carouselStructure.slides || []).map((s: any) => s.template_id).filter(Boolean)
-    )) as string[]
-
-    const wordLimitsRef = assignedTemplateIds.map((tid: string) => {
-      const tpl = templates.find(t => t.id === tid)
-      if (!tpl) return `**${tid}**: (template not found in database)`
-      const fields = Object.entries(tpl.text_limits).map(([field, limit]) => {
-        const l = limit as { min: number; max: number; max_characters?: number }
-        const charNote = l.max_characters ? ` (max ${l.max_characters} chars)` : ''
-        return `  - ${field}: ${l.min}-${l.max} words${charNote}`
-      })
-      return `**${tid}**:\n${fields.join('\n')}`
-    }).join('\n\n')
+    // CAROUSEL (native): one copy pass — headline + body per slide + a post caption. NO Figma
+    // templates: renderNativeGraphicForRun (routeByFormat Step 5) generates each slide's imagery
+    // natively from the client's brand references, so there is no template selection or per-template
+    // word-limit machinery here.
+    const slideCount = CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7
 
     const copyPrompt = `
-Write copy for each slide based on this news article, storyboard, and template assignments.
+Write a ${slideCount}-slide Instagram news carousel from this article.
 
 ## NEWS ARTICLE
 **Title:** ${news?.title || 'Untitled Article'}
 
-**Content:**
 ${news?.deep_research_article || news?.summary || '(No article content available)'}
 
 ## APPROVED STORYBOARD
 ${JSON.stringify(storyboard, null, 2)}
 
-## CAROUSEL STRUCTURE (template assignments per slide)
-${JSON.stringify(carouselStructure, null, 2)}
-
-## EXACT WORD LIMITS PER TEMPLATE (from database — you MUST follow these)
-${wordLimitsRef}
-
-IMPORTANT: The word limits above are the EXACT requirements from the template database.
-Every field MUST hit its minimum word count. Under-filling looks broken on the rendered slide.
-
-## IMAGE URL
-${news?.image_scrape_url || '(No image available)'}
-
 ## CREATOR LENS
 ${lensMarkdown}
 ${brandContext ? `\n${brandContext}\n` : ''}
-## INSTRUCTIONS
-1. Read the article carefully
-2. Follow the storyboard's narrative strategy and slide direction
-3. For EVERY field in EVERY slide, check the EXACT WORD LIMITS section above and write copy that matches
-4. Tell a coherent story across all slides
-5. Extract actual quotes for quote templates
-6. Include word_counts in your output — verify each count matches the limits above
+## OUTPUT — return ONLY this JSON:
+{
+  "slides": [ { "headline": "3-8 word scannable hook", "body": "1-2 factual sentences, <= 160 chars" } ],
+  "caption": "post caption: a hook line, then 3-6 relevant hashtags"
+}
 
-## NOTES
-Do NOT include filler text like "..." or ".."
-Write complete, polished sentences
-Every piece of text should be publication-ready
-
-Generate the copy now.
+Rules:
+- EXACTLY ${slideCount} slide(s). Slide 1 is the hook; the final slide is a takeaway or call to action.
+- Headlines are short and punchy; bodies are plain, factual, on-brand. No markdown, no emojis in headlines.
+- Match the creator lens voice. Ground every claim in the article.
 `.trim()
 
-    const copyResponse = await callOpenRouter(GENERATE_CAROUSEL_COPY, copyPrompt, {
+    const copyResponse = await callOpenRouter(GENERATE_NATIVE_CAROUSEL_SYSTEM, copyPrompt, {
       temperature: 0.7,
-      maxTokens: 8192,
+      maxTokens: 6144,
       responseFormat: { type: 'json_object' },
     })
 
-    const carouselCopy = parseAIResponse(copyResponse)
-    if (!carouselCopy) {
+    const parsed = parseAIResponse(copyResponse)
+    if (!parsed || !Array.isArray(parsed.slides)) {
       throw new Error('Failed to parse carousel copy: AI returned invalid JSON')
     }
 
-    // Enforce text limits server-side (AI sometimes exceeds max_characters/max_words)
-    if (carouselCopy.slides) {
-      const templateLimitsLookup = buildTemplateLimitsLookup(templates)
-      const { slides: enforcedSlides, violations } = enforceTextLimits(carouselCopy, templateLimitsLookup)
-      if (violations.length > 0) {
-        console.warn('[Pipeline] Text limit violations enforced:', JSON.stringify(violations))
-      }
-      carouselCopy.slides = enforcedSlides
+    const slides = parsed.slides.slice(0, slideCount).map((s: any, i: number) => ({
+      position: i + 1,
+      content: {
+        headline: String(s.headline ?? '').slice(0, 120),
+        body: String(s.body ?? '').slice(0, 220),
+      },
+    }))
+
+    // `figma_template_mode: false` marks this as a native carousel — display/editor components must
+    // NOT assume template composition. The imagery lands in generated_image_urls at Step 5.
+    const carouselCopy = {
+      figma_template_mode: false,
+      slides,
+      caption: String(parsed.caption ?? '').slice(0, 2200),
+      news_id: news.id,
+      artifact_id: storyboardArtifact.id,
     }
-
-    carouselCopy.news_id = news.id
-    carouselCopy.artifact_id = storyboardArtifact.id
-
-    // NOTE: image_url for slides is injected by the n8n callback handler (/api/webhook/n8n-callback)
-    // which provides Seedream AI-generated URLs from Supabase storage (reachable from VPS).
-    // Do NOT inject news.image_scrape_url here — those are external URLs unreachable from VPS.
+    const carouselStructure = {
+      total_slides: slides.length,
+      figma_template_mode: false,
+      news_id: news.id,
+      artifact_id: storyboardArtifact.id,
+    }
 
     contentData = { carousel_structure: carouselStructure, carousel_copy: carouselCopy }
     insertPayload = {

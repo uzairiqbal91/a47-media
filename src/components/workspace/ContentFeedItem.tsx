@@ -2,7 +2,6 @@
 
 import React from 'react'
 import { cn } from '@/lib/utils'
-import { ConfidenceBadge } from './ConfidenceBadge'
 import { Button } from '@/components/ui/button'
 
 export interface FeedItem {
@@ -11,6 +10,7 @@ export interface FeedItem {
   title: string
   summary: string
   imageUrl: string | null
+  thumbnailUrl: string | null
   format: string
   formatName: string
   reviewStatus: string
@@ -32,6 +32,7 @@ interface ContentFeedItemProps {
   onApprove: (id: string) => void
   onReject: (id: string) => void
   onPublish?: (id: string) => void
+  onOpen: (id: string) => void
   isActioning?: boolean
 }
 
@@ -77,28 +78,18 @@ function timeAgo(dateStr: string): string {
   return `${days}d ago`
 }
 
-// Deterministic swatch color from format key
-const SWATCH_COLORS = [
-  'bg-primary',
-  'bg-editorial-teal',
-  'bg-teal-600',
-  'bg-amber-500',
-  'bg-secondary',
-]
-
 export const ContentFeedItem = React.memo(function ContentFeedItem({
   item,
   onApprove,
   onReject,
   onPublish,
+  onOpen,
   isActioning,
 }: ContentFeedItemProps) {
   const formatKey = getFormatKey(item.format)
   const badge = FORMAT_BADGES[formatKey] ?? FORMAT_BADGES.text
   const statusLabel = STATUS_LABELS[item.reviewStatus] ?? STATUS_LABELS.draft
   const borderStyle = BORDER_STYLES[item.reviewStatus] ?? ''
-
-  const swatchIndex = item.id.charCodeAt(0) % SWATCH_COLORS.length
 
   return (
     <div
@@ -107,16 +98,32 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         borderStyle
       )}
     >
-      {/* Thumbnail */}
-      <div
-        className={cn(
-          'w-20 h-20 rounded-lg flex-shrink-0',
-          SWATCH_COLORS[swatchIndex]
+      {/* Click the thumbnail or the text to open the piece inline (no navigation away). The action
+          buttons live outside this button so approving/rejecting never triggers the viewer. */}
+      <button
+        type="button"
+        onClick={() => onOpen(item.id)}
+        className="flex gap-4 items-start flex-1 min-w-0 text-left group"
+      >
+        {/* Thumbnail — the real produced image, or a neutral placeholder (never a random colour) */}
+        {item.thumbnailUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={item.thumbnailUrl}
+            alt=""
+            loading="lazy"
+            className="w-20 h-20 rounded-lg flex-shrink-0 object-cover border border-black/5"
+          />
+        ) : (
+          <div className="w-20 h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center">
+            <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide">
+              {badge.label}
+            </span>
+          </div>
         )}
-      />
 
-      {/* Content */}
-      <div className="flex-1 min-w-0">
+        {/* Content */}
+        <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2 mb-1">
           <span
             className={cn(
@@ -150,34 +157,17 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             ? `Rejected ${timeAgo(item.reviewedAt)}`
             : `Generated ${timeAgo(item.createdAt)}`}
         </div>
-      </div>
+        </div>
+      </button>
 
-      {/* Actions */}
+      {/* Actions — approve / reject / publish. Viewing the full piece is a click on the card body. */}
       <div className="flex flex-col items-end gap-2 flex-shrink-0">
-        <ConfidenceBadge
-          score={item.confidenceScore}
-          reviewStatus={item.reviewStatus}
-        />
         <div className={cn('text-[11px] font-medium', statusLabel.className)}>
-          {item.reviewStatus === 'approved' && item.confidenceScore && item.confidenceScore >= 85
-            ? 'Auto-approved'
-            : statusLabel.text}
+          {statusLabel.text}
         </div>
 
-        {/* Action buttons based on status. Preview is offered at EVERY status — you must be able to
-            read the full produced piece BEFORE approving/rejecting, not only after. It was
-            previously gated to approved/published, so a pending item had no way to view its
-            details. */}
         {item.reviewStatus === 'pending_review' && (
           <div className="flex gap-1.5">
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-[11px] h-7 px-3"
-              asChild
-            >
-              <a href={`/dashboard/history/${item.runId}`}>Preview</a>
-            </Button>
             <Button
               size="sm"
               className="text-[11px] h-7 px-3"
@@ -199,60 +189,25 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         )}
 
         {item.reviewStatus === 'draft' && (
-          <div className="flex gap-1.5">
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-[11px] h-7 px-3"
-              asChild
-            >
-              <a href={`/dashboard/history/${item.runId}`}>Preview</a>
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-[11px] h-7 px-3"
-              onClick={() => onApprove(item.id)}
-              disabled={isActioning}
-            >
-              Approve
-            </Button>
-          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            className="text-[11px] h-7 px-3"
+            onClick={() => onApprove(item.id)}
+            disabled={isActioning}
+          >
+            Approve
+          </Button>
         )}
 
-        {item.reviewStatus === 'approved' && (
-          <div className="flex gap-1.5">
-            {onPublish && (
-              <Button
-                size="sm"
-                className="text-[11px] h-7 px-3"
-                onClick={() => onPublish(item.id)}
-              >
-                Publish
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-[11px] h-7 px-3"
-              asChild
-            >
-              <a href={`/dashboard/history/${item.runId}`}>Preview</a>
-            </Button>
-          </div>
-        )}
-
-        {item.reviewStatus === 'published' && (
-          <div className="flex gap-1.5">
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-[11px] h-7 px-3"
-              asChild
-            >
-              <a href={`/dashboard/history/${item.runId}`}>Preview</a>
-            </Button>
-          </div>
+        {item.reviewStatus === 'approved' && onPublish && (
+          <Button
+            size="sm"
+            className="text-[11px] h-7 px-3"
+            onClick={() => onPublish(item.id)}
+          >
+            Publish
+          </Button>
         )}
       </div>
     </div>

@@ -55,7 +55,7 @@ export function ContentPipeline({ inProgressRuns, completedRuns }: ContentPipeli
         <h2 className="text-lg font-semibold text-foreground">Your Pipeline</h2>
         {completedRuns.length > 3 && (
           <Link
-            href="/dashboard/library?tab=generated"
+            href="/mission-control"
             className="text-sm text-brand hover:text-brand/80 font-medium transition-colors"
           >
             View all

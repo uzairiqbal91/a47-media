@@ -259,3 +259,26 @@ export type AgentToolName =
   | 'list_avatars'
   | 'delete_avatar'
   | 'complete_task'
+
+/**
+ * Short, human-readable phrases for each tool, shown in the chat instead of the raw tool name.
+ * Present-tense base phrases (no trailing punctuation) — the chat appends "…" while a call is
+ * in flight. Keep them plain-language: the operator should read what's happening, not an API name.
+ */
+export const TOOL_LABELS: Record<AgentToolName, string> = {
+  research_topic: 'Researching the topic',
+  search_articles: 'Searching the library',
+  generate_full_pipeline: 'Creating the content',
+  get_workspace_status: 'Checking status',
+  review_content: 'Updating review',
+  list_content_feed: 'Reading the content feed',
+  publish_content: 'Publishing',
+  get_video_assembly: 'Loading the video breakdown',
+  reorder_video_scenes: 'Reordering scenes',
+  render_video: 'Rendering the video',
+  generate_avatar: 'Creating the avatar video',
+  get_avatar_status: 'Checking the avatar',
+  list_avatars: 'Listing avatars',
+  delete_avatar: 'Deleting the avatar',
+  complete_task: 'Wrapping up',
+}

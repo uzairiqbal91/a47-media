@@ -69,7 +69,7 @@ export function TrendingSources({ articles, hasLens }: TrendingSourcesProps) {
             Search the Web
           </Link>
           <Link
-            href="/dashboard/library"
+            href="/mission-control"
             className="text-sm text-brand hover:text-brand/80 font-medium transition-colors"
           >
             View all

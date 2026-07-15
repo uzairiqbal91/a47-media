@@ -13,7 +13,7 @@ export default function WorkspaceLibraryPage() {
   const [formatFilter, setFormatFilter] = useState('all')
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden">
+    <div className="h-full flex flex-col overflow-hidden">
       <div className="px-5 py-4 border-b border-black/10 bg-card flex items-center gap-3 flex-shrink-0">
         <h3 className="font-display text-sm font-semibold mr-auto">
           Content Library

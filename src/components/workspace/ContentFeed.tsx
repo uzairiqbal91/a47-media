@@ -4,6 +4,7 @@ import { useState, useCallback, useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 import { useWorkspace } from './WorkspaceProvider'
 import { ContentFeedItem, type FeedItem } from './ContentFeedItem'
+import { ContentDetailPanel } from './ContentDetailPanel'
 import { RejectDialog } from './RejectDialog'
 import { PublishDialog } from './PublishDialog'
 import { Loader2 } from 'lucide-react'
@@ -11,10 +12,17 @@ import { Loader2 } from 'lucide-react'
 interface ContentFeedProps {
   statusFilter: string
   formatFilter: string
+  /**
+   * When provided (even as null), the feed is scoped to one chat conversation — the Chat+Feed panel
+   * passes the active conversation; a null value shows an empty feed (no conversation yet). Omit the
+   * prop entirely (Content Library tab) to show ALL workspace content.
+   */
+  conversationId?: string | null
 }
 
-export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
-  const { workspace } = useWorkspace()
+export function ContentFeed({ statusFilter, formatFilter, conversationId }: ContentFeedProps) {
+  const { workspace, feedRefreshKey, pendingGeneration } = useWorkspace()
+  const scoped = conversationId !== undefined
   const [items, setItems] = useState<FeedItem[]>([])
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -23,13 +31,19 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
   const [actioningId, setActioningId] = useState<string | null>(null)
   const [rejectingId, setRejectingId] = useState<string | null>(null)
   const [publishingId, setPublishingId] = useState<string | null>(null)
+  const [openId, setOpenId] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
   const fetchFeed = useCallback(
     async (cursor?: string) => {
+      // Chat-scoped feed with no conversation started yet → nothing to show.
+      if (scoped && !conversationId) {
+        return { items: [] as FeedItem[], nextCursor: null, hasMore: false }
+      }
       const params = new URLSearchParams({ workspace_id: workspace.id })
       if (statusFilter && statusFilter !== 'all') params.set('status', statusFilter)
       if (formatFilter && formatFilter !== 'all') params.set('format', formatFilter)
+      if (scoped && conversationId) params.set('conversation_id', conversationId)
       if (cursor) params.set('cursor', cursor)
 
       const res = await fetch(`/api/content-feed?${params}`)
@@ -38,7 +52,7 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
       }
       return res.json() as Promise<{ items: FeedItem[]; nextCursor: string | null; hasMore: boolean }>
     },
-    [workspace.id, statusFilter, formatFilter]
+    [workspace.id, statusFilter, formatFilter, scoped, conversationId]
   )
 
   // Initial load + reload on filter change
@@ -64,6 +78,26 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
       cancelled = true
     }
   }, [fetchFeed])
+
+  // Refetch from the top when the chat signals it finished a turn (feedRefreshKey bump), so
+  // agent-generated content appears without a manual page refresh. Skips the initial 0.
+  useEffect(() => {
+    if (feedRefreshKey === 0) return
+    let cancelled = false
+    fetchFeed()
+      .then((data) => {
+        if (cancelled) return
+        setItems(data.items)
+        setNextCursor(data.nextCursor)
+        setHasMore(data.hasMore)
+      })
+      .catch(() => {
+        /* transient — the next bump or filter change will retry */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [feedRefreshKey, fetchFeed])
 
   const loadMore = useCallback(async () => {
     if (!nextCursor || loadingMore) return
@@ -177,6 +211,12 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
     [rejectingId]
   )
 
+  // Inline click-to-view: a selected card opens the piece wholesale in its own container, right here
+  // in the feed area — no navigation to a separate library/history route.
+  if (openId) {
+    return <ContentDetailPanel contentOutputId={openId} onClose={() => setOpenId(null)} />
+  }
+
   if (loading) {
     return (
       <div className="flex-1 flex items-center justify-center">
@@ -185,7 +225,7 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
     )
   }
 
-  if (items.length === 0) {
+  if (items.length === 0 && !pendingGeneration) {
     return (
       <div className="flex-1 flex items-center justify-center p-8">
         <div className="text-center max-w-[280px]">
@@ -203,7 +243,21 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
 
   return (
     <>
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3">
+        {pendingGeneration && (
+          <div className="bg-card rounded-2xl border border-black/10 p-4 flex gap-4 items-center">
+            <div className="w-20 h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center">
+              <Loader2 className="h-5 w-5 animate-spin text-primary" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="font-display font-semibold text-sm mb-1">Creating content…</div>
+              <div className="text-xs text-muted-foreground">
+                The agent is producing a piece. It will appear here when it&apos;s ready.
+              </div>
+            </div>
+          </div>
+        )}
+
         {items.map((item) => (
           <ContentFeedItem
             key={item.id}
@@ -211,6 +265,7 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
             onApprove={handleApprove}
             onReject={handleReject}
             onPublish={handlePublish}
+            onOpen={setOpenId}
             isActioning={actioningId === item.id}
           />
         ))}

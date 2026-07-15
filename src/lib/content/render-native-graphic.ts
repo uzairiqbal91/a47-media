@@ -1,0 +1,290 @@
+/**
+ * Native carousel graphics — the replacement for the A47 Figma-template compositor
+ * (`render-figma-slides.ts`) on the agent/automation path.
+ *
+ * Each slide is generated NATIVELY: a full-bleed editorial image from Seedream, conditioned on the
+ * client's brand palette + reference photos (`loadClientImageBranding`), then the slide's headline/
+ * body/credit are drawn on top by a minimal brand-derived text layer (`overlaySlideText`). No Figma
+ * templates, no `composeSlideServer`. Output lands in `content_outputs.generated_image_urls` (a flat
+ * `string[]`), which the feed, publishing, and editors all duck-type on.
+ *
+ * One single-slide renderer (`renderNativeSlide`) is shared by the full-run render (agent/cron) and
+ * the per-slide regenerate route, with a small retry so a transient CDN/network blip doesn't drop a
+ * slide.
+ */
+
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { onContentEdited } from '@/lib/compliance/gate'
+import { callOpenRouter } from '@/lib/ai/openrouter'
+import { generateSingleImage } from '@/lib/ai/seedream'
+import { loadClientImageBranding } from '@/lib/content/client-image-branding'
+import { overlaySlideText, NATIVE_SLIDE_WIDTH, NATIVE_SLIDE_HEIGHT } from '@/lib/content/overlay-slide-text'
+import type { VisualIdentity } from '@/lib/ingest/visual-identity'
+
+/** Produces a TEXT-FREE editorial scene — the words are drawn by the overlay, never by the model. */
+const NATIVE_IMAGE_SYSTEM = `You are an image prompt generator for Seedream, a text-to-image model. You are given a news slide's headline, some context, and a brand's visual identity. Return ONE image prompt for a FULL-BLEED editorial background image that represents the story and matches the brand's look.
+
+ABSOLUTE RULE — NEVER REFUSE: always return a prompt. Any story, however sensitive, can be shown through abstract, symbolic, or atmospheric imagery — find that angle, never refuse.
+
+Rules:
+- Return ONLY the image prompt. No labels, no markdown, no quotes.
+- Describe a specific, full-frame scene: setting, lighting, composition, perspective, mood, colour grade.
+- Use the brand inputs (palette, photography style, mood) to shape the look.
+- The image MUST contain NO text, words, letters, numbers, logos, watermarks, or captions.
+- Do NOT name real people — describe them by role or appearance. No weapons, gore, or graphic content; for sensitive topics use symbolic/environmental imagery (courthouse, skyline, candles, empty street).
+- End with: editorial photography, high resolution, photojournalistic.
+- 1-3 sentences. No double quotes, em dashes, or smart quotes.`
+
+const SLIDE_RETRIES = 2 // total attempts = 1 + SLIDE_RETRIES; guards transient "fetch failed" CDN blips
+
+export interface RenderNativeGraphicResult {
+  ok: boolean
+  skipped?: boolean
+  rendered: number
+  total: number
+  imageUrls: string[]
+  error?: string
+}
+
+interface Slide {
+  position?: number
+  content?: { headline?: string; body?: string; credit?: string } & Record<string, unknown>
+}
+
+/** The per-run context every slide render needs — resolved once, reused across slides. */
+export interface NativeGraphicContext {
+  contentOutputId: string
+  /** The full carousel_copy object (mutated to stamp per-slide image_url, kept slide-aligned). */
+  carouselCopy: { slides?: Slide[] } & Record<string, unknown>
+  slides: Slide[]
+  brandContext: string
+  palette: string[]
+  credit: string
+  referenceImageUrls: string[]
+}
+
+function cleanPrompt(p: string): string {
+  return p
+    .replace(/\r?\n|\r/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/—/g, '-')
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+    .trim()
+}
+
+function buildBrandVoice(lensPayload: Record<string, unknown> | null | undefined): string {
+  if (!lensPayload) return ''
+  const parts: string[] = []
+  const p = lensPayload as Record<string, string>
+  if (p.tone_style) parts.push(`Tone style: ${p.tone_style}`)
+  if (p.brand_voice) parts.push(`Brand voice: ${p.brand_voice}`)
+  if (p.target_audience) parts.push(`Target audience: ${p.target_audience}`)
+  if (p.editorial_perspective) parts.push(`Editorial perspective: ${p.editorial_perspective}`)
+  return parts.join('\n')
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * Resolve the shared render context for a run: the slide copy, the brand-voice + palette directive,
+ * the client's reference images, the palette hexes (text-layer accent) and the masthead credit.
+ * Returns null when the run has no carousel copy to render.
+ */
+export async function loadNativeGraphicContext(
+  runId: string,
+  serviceClient: SupabaseClient,
+): Promise<NativeGraphicContext | null> {
+  const { data: co } = await serviceClient
+    .from('content_outputs')
+    .select('id, carousel_copy')
+    .eq('run_id', runId)
+    .eq('is_current', true)
+    .single()
+  const carouselCopy = (co?.carousel_copy ?? {}) as { slides?: Slide[] } & Record<string, unknown>
+  const slides = carouselCopy.slides ?? []
+  if (!co || !slides.length) return null
+
+  const { data: runData } = await serviceClient
+    .from('runs')
+    .select('client_workspace_id, lens_versions!runs_lens_version_id_fkey ( json_payload )')
+    .eq('id', runId)
+    .single()
+  const clientWorkspaceId =
+    (runData as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
+  const lensPayload = (runData as { lens_versions?: { json_payload?: Record<string, unknown> } } | null)
+    ?.lens_versions?.json_payload
+  let brandContext = buildBrandVoice(lensPayload)
+
+  const branding = await loadClientImageBranding(clientWorkspaceId, serviceClient)
+  if (branding.paletteDirective) {
+    brandContext = brandContext ? `${brandContext}\n${branding.paletteDirective}` : branding.paletteDirective
+  }
+
+  let palette: string[] = []
+  let credit = ''
+  if (clientWorkspaceId) {
+    const [{ data: kit }, { data: ws }] = await Promise.all([
+      serviceClient.from('brand_kits').select('visual_identity').eq('client_workspace_id', clientWorkspaceId).maybeSingle(),
+      serviceClient.from('client_workspaces').select('name').eq('id', clientWorkspaceId).maybeSingle(),
+    ])
+    palette = ((kit as { visual_identity?: VisualIdentity | null } | null)?.visual_identity?.palette ?? [])
+      .filter((c) => /^#[0-9a-fA-F]{6}$/.test(c))
+    credit = (ws as { name?: string | null } | null)?.name?.trim() ?? ''
+  }
+
+  return {
+    contentOutputId: co.id,
+    carouselCopy,
+    slides,
+    brandContext,
+    palette,
+    credit,
+    referenceImageUrls: branding.referenceImageUrls,
+  }
+}
+
+/**
+ * Persist rendered slide URLs: the compacted `generated_image_urls` (downstream-safe, no gaps) AND
+ * each slide's own `content.image_url` (slide-aligned, so a per-slide regenerate can target the right
+ * one). `urls[i]` aligns to `slides[i]`; empty entries are failed slides.
+ */
+export async function saveNativeSlideUrls(
+  contentOutputId: string,
+  carouselCopy: { slides?: Slide[] } & Record<string, unknown>,
+  urls: string[],
+  serviceClient: SupabaseClient,
+): Promise<void> {
+  const slides = carouselCopy.slides ?? []
+  for (let i = 0; i < slides.length; i++) {
+    if (urls[i]) {
+      slides[i].content = { ...(slides[i].content ?? {}), image_url: urls[i] }
+    }
+  }
+  await serviceClient
+    .from('content_outputs')
+    .update({ generated_image_urls: urls.filter(Boolean), carousel_copy: carouselCopy })
+    .eq('id', contentOutputId)
+}
+
+/**
+ * Render ONE native slide: image prompt → Seedream (brand refs) → text overlay → upload. Retries a
+ * transient failure a couple of times. `feedback` (optional) steers a regeneration away from what the
+ * operator disliked. Returns the public URL, or null if every attempt failed.
+ */
+export async function renderNativeSlide(params: {
+  runId: string
+  slideIndex: number
+  total: number
+  slide: Slide
+  ctx: Pick<NativeGraphicContext, 'brandContext' | 'palette' | 'credit' | 'referenceImageUrls'>
+  serviceClient: SupabaseClient
+  feedback?: string
+}): Promise<string | null> {
+  const { runId, slideIndex, total, slide, ctx, serviceClient, feedback } = params
+  const headline = (slide.content?.headline ?? '').toString()
+  const body = (slide.content?.body ?? '').toString()
+  const refs = ctx.referenceImageUrls.length ? ctx.referenceImageUrls : undefined
+  const feedbackLine = feedback?.trim()
+    ? `\n\nThe previous image was rejected for this reason — fix it: ${feedback.trim()}`
+    : ''
+
+  for (let attempt = 0; attempt <= SLIDE_RETRIES; attempt++) {
+    try {
+      let imagePrompt: string
+      try {
+        const userMsg = `${ctx.brandContext ? ctx.brandContext + '\n\n' : ''}Slide ${slideIndex + 1} of ${total}. Make each slide visually DISTINCT.\nHeadline: ${headline}\nContext: ${body}${feedbackLine}`
+        imagePrompt = cleanPrompt(await callOpenRouter(NATIVE_IMAGE_SYSTEM, userMsg, { temperature: 0.85, maxTokens: 200 }))
+      } catch {
+        imagePrompt = cleanPrompt(`${headline}. ${body}. Editorial photography, high resolution, photojournalistic, no text.`)
+      }
+
+      const { tempUrl } = await generateSingleImage(imagePrompt, '2K', false, undefined, refs)
+      const res = await fetch(tempUrl, { signal: AbortSignal.timeout(30_000) })
+      if (!res.ok) throw new Error(`image download failed: ${res.status}`)
+      const raw = Buffer.from(await res.arrayBuffer())
+      const composed = await overlaySlideText(raw, {
+        headline,
+        body,
+        credit: ctx.credit,
+        palette: ctx.palette,
+        width: NATIVE_SLIDE_WIDTH,
+        height: NATIVE_SLIDE_HEIGHT,
+      })
+
+      // Content-address by attempt so a regenerate/re-render doesn't collide with the prior file.
+      const path = `Graphic/${runId}/native-slide-${slideIndex + 1}-${Date.now()}.png`
+      const { error: upErr } = await serviceClient.storage.from('A47').upload(path, composed, {
+        contentType: 'image/png',
+        upsert: true,
+      })
+      if (upErr) throw new Error(`upload failed: ${upErr.message}`)
+      console.log(`[render-native-graphic] slide ${slideIndex + 1} done${attempt ? ` (attempt ${attempt + 1})` : ''}`)
+      return serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (attempt < SLIDE_RETRIES) {
+        console.warn(`[render-native-graphic] slide ${slideIndex + 1} attempt ${attempt + 1} failed (${msg}) — retrying`)
+        await sleep(800 * (attempt + 1))
+        continue
+      }
+      console.error(`[render-native-graphic] slide ${slideIndex + 1} failed after ${attempt + 1} attempts: ${msg}`)
+      return null
+    }
+  }
+  return null
+}
+
+export async function renderNativeGraphicForRun(
+  runId: string,
+  serviceClient: SupabaseClient,
+): Promise<RenderNativeGraphicResult> {
+  if (!process.env.OPENROUTER_API_KEY) {
+    return { ok: false, rendered: 0, total: 0, imageUrls: [], error: 'OpenRouter not configured' }
+  }
+
+  const ctx = await loadNativeGraphicContext(runId, serviceClient)
+  if (!ctx) {
+    return { ok: false, skipped: true, rendered: 0, total: 0, imageUrls: [], error: 'Not a carousel' }
+  }
+  const { contentOutputId, slides } = ctx
+  console.log(`[render-native-graphic] Rendering ${slides.length} native slides for run ${runId}`)
+  if (ctx.referenceImageUrls.length) {
+    console.log(`[render-native-graphic] Client brand look: ${ctx.referenceImageUrls.length} reference image(s) + palette directive`)
+  }
+
+  const urls: string[] = new Array(slides.length).fill('')
+  const BATCH = parseInt(process.env.FIGMA_IMAGE_BATCH_SIZE || '4')
+  for (let start = 0; start < slides.length; start += BATCH) {
+    const batch = Array.from({ length: Math.min(BATCH, slides.length - start) }, (_, k) => start + k)
+    await Promise.allSettled(
+      batch.map(async (i) => {
+        const url = await renderNativeSlide({ runId, slideIndex: i, total: slides.length, slide: slides[i], ctx, serviceClient })
+        if (url) urls[i] = url
+      }),
+    )
+    // Progressive save so slides surface as they land (aligned per-slide + compacted list).
+    if (urls.some(Boolean)) await saveNativeSlideUrls(contentOutputId, ctx.carouselCopy, urls, serviceClient)
+  }
+
+  const finalUrls = urls.filter(Boolean)
+  const rendered = finalUrls.length
+  console.log(`[render-native-graphic] ${rendered}/${slides.length} slides rendered`)
+
+  try {
+    await onContentEdited(serviceClient, contentOutputId, null)
+  } catch (e) {
+    console.error('[render-native-graphic] compliance onContentEdited failed:', (e as Error).message)
+  }
+
+  if (rendered === 0) {
+    return {
+      ok: false,
+      rendered,
+      total: slides.length,
+      imageUrls: [],
+      error: 'all slides failed to render — see the per-slide [render-native-graphic] errors (often an inactive image-provider API key)',
+    }
+  }
+  return { ok: true, rendered, total: slides.length, imageUrls: finalUrls }
+}
