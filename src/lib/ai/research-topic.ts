@@ -20,7 +20,24 @@ import {
  * so "find a trending story" came up empty; researching the topic on demand is the fix. The output
  * lands in `news` exactly like a scraped article (with `deep_research_article` for rich grounding and
  * a `sources` array for citations), so the existing generation pipeline consumes it unchanged.
+ *
+ * ─── Search backend: Tavily primary, Grok fallback ───
+ *
+ * Step 1 (find sources) runs on Tavily — a dedicated search API — when `TAVILY_API_KEY` is set, and
+ * falls back to Grok's `:online` plugin otherwise. An LLM's built-in search is convenient but brittle:
+ * xAI silently deprecated the pinned Grok model and every search path 404'd at once. Tavily is more
+ * predictable, and the fallback means the feature keeps working with no key and upgrades the moment
+ * one is added.
  */
+
+/** A web source in the shape the synthesis step consumes, from either backend. */
+interface WebSource {
+  title: string
+  url: string
+  summary?: string
+  source_name?: string
+  key_facts?: string[]
+}
 
 export interface ResearchedArticle {
   news_id: string
@@ -34,6 +51,66 @@ export type ResearchTopicResult =
   | { ok: true; article: ResearchedArticle }
   | { ok: false; error: string; status: number }
 
+const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
+
+/** A readable source name from a URL host (e.g. `https://www.reuters.com/…` → "reuters.com"). */
+function sourceNameFromUrl(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '')
+  } catch {
+    return 'Web'
+  }
+}
+
+/**
+ * Tavily search — the PRIMARY backend when `TAVILY_API_KEY` is set. Returns null when the key is
+ * absent OR the call fails, so the caller falls back to Grok. Never throws.
+ */
+async function tavilySearch(query: string): Promise<WebSource[] | null> {
+  const key = process.env.TAVILY_API_KEY
+  if (!key) return null
+  try {
+    const resp = await fetch(TAVILY_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        query,
+        search_depth: 'advanced',
+        max_results: 8,
+        topic: 'general',
+      }),
+    })
+    if (!resp.ok) return null
+    const data = (await resp.json()) as {
+      results?: Array<{ title?: string; url?: string; content?: string }>
+    }
+    const sources: WebSource[] = (data.results ?? [])
+      .filter((r) => r.url && r.title)
+      .map((r) => ({
+        title: r.title as string,
+        url: r.url as string,
+        summary: r.content ?? '',
+        source_name: sourceNameFromUrl(r.url as string),
+        key_facts: [],
+      }))
+    return sources.length > 0 ? sources : null
+  } catch {
+    return null
+  }
+}
+
+/** Grok `:online` web research fallback — parses the model's JSON source list. Null if unparseable. */
+async function grokSearch(topic: string): Promise<WebSource[] | null> {
+  const raw = await callOpenRouter(
+    TOPIC_RESEARCH_SYSTEM_PROMPT,
+    `Research this topic thoroughly: ${topic}`,
+    { model: GROK_SEARCH_MODEL, temperature: 0.3, maxTokens: 4096 },
+  )
+  const parsed = parseAIResponse(raw)
+  if (!parsed || !Array.isArray(parsed) || parsed.length === 0) return null
+  return parsed as WebSource[]
+}
+
 export async function researchTopicToArticle(params: {
   topic: string
   userId: string
@@ -44,15 +121,9 @@ export async function researchTopicToArticle(params: {
     return { ok: false, error: 'Topic must be at least 3 characters', status: 400 }
   }
 
-  // ── Step 1: live web research (Grok :online) ──
-  const webResearchResult = await callOpenRouter(
-    TOPIC_RESEARCH_SYSTEM_PROMPT,
-    `Research this topic thoroughly: ${topic}`,
-    { model: GROK_SEARCH_MODEL, temperature: 0.3, maxTokens: 4096 },
-  )
-
-  const webSources = parseAIResponse(webResearchResult)
-  if (!webSources || !Array.isArray(webSources) || webSources.length === 0) {
+  // ── Step 1: live web research — Tavily primary, Grok :online fallback ──
+  const webSources = (await tavilySearch(topic)) ?? (await grokSearch(topic))
+  if (!webSources || webSources.length === 0) {
     return {
       ok: false,
       error: 'Limited information found about this topic. Try a more specific description.',
@@ -67,7 +138,7 @@ Topic: ${topic}
 ## Web Research Results
 ${webSources
     .map(
-      (s: Record<string, unknown>, i: number) => `
+      (s, i) => `
 ### Source ${i + 1}: ${s.title || 'Untitled'}
 - Source: ${s.source_name || 'Unknown'}
 - URL: ${s.url || 'N/A'}
@@ -97,12 +168,12 @@ Synthesize the above into a structured reference article about "${topic}".
   const summary = overviewMatch ? overviewMatch[1].trim().slice(0, 300) : afterTitle.slice(0, 300)
 
   const sources = webSources
-    .filter((s: Record<string, unknown>) => s.url && s.title)
+    .filter((s) => s.url && s.title)
     .slice(0, 5)
-    .map((s: Record<string, unknown>) => ({
-      url: s.url as string,
-      title: s.title as string,
-      source_name: (s.source_name as string) || 'Web',
+    .map((s) => ({
+      url: s.url,
+      title: s.title,
+      source_name: s.source_name || sourceNameFromUrl(s.url),
     }))
 
   // ── Step 3: persist as a `news` source article ──

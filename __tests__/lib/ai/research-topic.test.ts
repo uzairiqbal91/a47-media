@@ -2,9 +2,9 @@
  * researchTopicToArticle — the web-search content-sourcing engine.
  *
  * A client's content should be sourced from the live web, not only the pre-indexed library (a local
- * brand has no wire there). This researches the topic via Grok :online, synthesizes a reference
- * article, and persists it to `news` so the existing generation pipeline consumes it unchanged.
- * Only the network call (callOpenRouter) is mocked; parsing/synthesis-extraction run for real.
+ * brand has no wire there). This researches the topic (Tavily primary, Grok :online fallback),
+ * synthesizes a reference article, and persists it to `news` so the existing generation pipeline
+ * consumes it unchanged. Network calls (callOpenRouter, fetch) are mocked; parsing runs for real.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -54,12 +54,15 @@ The 2026 budget introduces sweeping housing measures and a record allocation aim
 ## Details
 Key provisions include a RM100b allocation and targeted incentives.`
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  delete process.env.TAVILY_API_KEY // default: no Tavily key → the Grok fallback path
+})
 
-describe('researchTopicToArticle', () => {
+describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
   it('web-researches, synthesizes, and persists a source article', async () => {
     vi.mocked(callOpenRouter)
-      .mockResolvedValueOnce(RESEARCH_JSON) // step 1: live web research
+      .mockResolvedValueOnce(RESEARCH_JSON) // step 1: Grok web research (fallback)
       .mockResolvedValueOnce(SYNTH_MD) // step 2: synthesis
     const cap: { insert?: Record<string, unknown> } = {}
 
@@ -76,11 +79,10 @@ describe('researchTopicToArticle', () => {
     expect(result.article.summary).toContain('housing measures')
     expect(result.article.sources).toHaveLength(2)
 
-    // The FIRST OpenRouter call must be the live web search (Grok :online, current model).
+    // With no Tavily key, the FIRST OpenRouter call is the Grok :online web search (current model).
     expect(vi.mocked(callOpenRouter).mock.calls[0]?.[2]).toMatchObject({
       model: 'x-ai/grok-4.3:online',
     })
-    // Persisted as a web-sourced article the generation pipeline consumes, with rich grounding.
     expect(cap.insert).toMatchObject({
       source_type: 'user_topic',
       publisher_id: 'user-1',
@@ -111,5 +113,64 @@ describe('researchTopicToArticle', () => {
     if (result.ok) return
     expect(result.error).toMatch(/limited information/i)
     expect(cap.insert).toBeUndefined()
+  })
+})
+
+describe('researchTopicToArticle — Tavily primary (key set)', () => {
+  it('searches via Tavily and does NOT call Grok for research', async () => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        results: [
+          { title: 'BNM raises 2026 forecast', url: 'https://www.bnm.gov.my/x', content: 'Bank Negara raised the forecast to 4-5%.' },
+          { title: 'Reuters coverage', url: 'https://www.reuters.com/y', content: 'Analysts note resilience.' },
+        ],
+      }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    // Synthesis is the ONLY OpenRouter call now — Tavily supplied the sources.
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    const result = await researchTopicToArticle({
+      topic: "Malaysia's economic outlook 2026",
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+    })
+
+    expect(result.ok).toBe(true)
+    // Tavily endpoint hit with Bearer auth.
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.tavily.com/search',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer tvly-test' }),
+      }),
+    )
+    // Grok research was NOT used — callOpenRouter fired once, for synthesis only.
+    expect(callOpenRouter).toHaveBeenCalledTimes(1)
+    if (!result.ok) return
+    expect(result.article.sources[0].source_name).toBe('bnm.gov.my') // host, www-stripped
+
+    vi.unstubAllGlobals()
+  })
+
+  it('falls back to Grok when the Tavily call fails', async () => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, json: async () => ({}) })))
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON) // Grok fallback kicks in
+      .mockResolvedValueOnce(SYNTH_MD)
+
+    const result = await researchTopicToArticle({
+      topic: 'Malaysia Budget 2026',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+    })
+
+    expect(result.ok).toBe(true)
+    // Grok research + synthesis = two OpenRouter calls.
+    expect(callOpenRouter).toHaveBeenCalledTimes(2)
+    vi.unstubAllGlobals()
   })
 })
