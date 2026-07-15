@@ -164,9 +164,20 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             : statusLabel.text}
         </div>
 
-        {/* Action buttons based on status */}
+        {/* Action buttons based on status. Preview is offered at EVERY status — you must be able to
+            read the full produced piece BEFORE approving/rejecting, not only after. It was
+            previously gated to approved/published, so a pending item had no way to view its
+            details. */}
         {item.reviewStatus === 'pending_review' && (
           <div className="flex gap-1.5">
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-[11px] h-7 px-3"
+              asChild
+            >
+              <a href={`/dashboard/history/${item.runId}`}>Preview</a>
+            </Button>
             <Button
               size="sm"
               className="text-[11px] h-7 px-3"
@@ -189,6 +200,14 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
 
         {item.reviewStatus === 'draft' && (
           <div className="flex gap-1.5">
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-[11px] h-7 px-3"
+              asChild
+            >
+              <a href={`/dashboard/history/${item.runId}`}>Preview</a>
+            </Button>
             <Button
               size="sm"
               variant="outline"
