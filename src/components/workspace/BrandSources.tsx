@@ -1,0 +1,252 @@
+'use client'
+
+import { useState, useEffect, useCallback } from 'react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { toast } from 'sonner'
+import { Loader2, Images, Instagram, Youtube } from 'lucide-react'
+
+/**
+ * Brand Sources — the operator-facing trigger for brand-image ingestion.
+ *
+ * The scraper backend (Apify → mirror → private bucket) is already built, hardened, and deployed;
+ * what it never had was a way for a human to start it or see what it pulled in. This is that: paste
+ * a client's Instagram or YouTube, start the scrape, and watch their real imagery mirror in.
+ *
+ * It orchestrates two existing routes rather than adding new server logic: it ensures the client
+ * has a brand kit (creating a minimal one if not — assets need a parent), then POSTs to the
+ * hardened `/api/brand-kits/[id]/ingest`. Status + the mirrored gallery come from
+ * `/api/w/[id]/brand-kit/assets`, which signs the private-bucket URLs server-side.
+ */
+
+interface Asset {
+  id: string
+  url: string
+  kind: string
+  sourceUrl: string | null
+  width: number | null
+  height: number | null
+}
+
+interface IngestRun {
+  id: string
+  source_type: string
+  source_ref: string
+  status: string
+  item_count: number | null
+  failure_reason: string | null
+  created_at: string
+}
+
+const SOURCES = [
+  { id: 'instagram' as const, label: 'Instagram', Icon: Instagram, placeholder: '@handle or instagram.com/handle' },
+  { id: 'youtube' as const, label: 'YouTube', Icon: Youtube, placeholder: 'channel URL or @handle' },
+]
+
+function runLabel(r: IngestRun): { text: string; tone: 'busy' | 'ok' | 'bad' } {
+  switch (r.status) {
+    case 'running':
+    case 'ingesting':
+      return { text: `Scraping ${r.source_type} "${r.source_ref}"…`, tone: 'busy' }
+    case 'completed':
+      return { text: `${r.source_type} "${r.source_ref}" — ${r.item_count ?? 0} items`, tone: 'ok' }
+    case 'failed':
+      return {
+        text: `${r.source_type} "${r.source_ref}" — ${
+          r.failure_reason === 'private_or_unavailable'
+            ? 'that account is private or unreadable'
+            : 'could not read that source'
+        }`,
+        tone: 'bad',
+      }
+    default:
+      return { text: `${r.source_type} "${r.source_ref}" — ${r.status}`, tone: 'busy' }
+  }
+}
+
+export function BrandSources({ workspaceId }: { workspaceId: string }) {
+  const [sourceType, setSourceType] = useState<'instagram' | 'youtube'>('instagram')
+  const [sourceRef, setSourceRef] = useState('')
+  const [triggering, setTriggering] = useState(false)
+  const [assets, setAssets] = useState<Asset[]>([])
+  const [runs, setRuns] = useState<IngestRun[]>([])
+
+  const refresh = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`)
+      if (!res.ok) return
+      const data: { assets: Asset[]; runs: IngestRun[] } = await res.json()
+      setAssets(data.assets ?? [])
+      setRuns(data.runs ?? [])
+    } catch {
+      /* transient — the poll will try again */
+    }
+  }, [workspaceId])
+
+  useEffect(() => {
+    refresh()
+  }, [refresh])
+
+  // Poll while a scrape is in flight — the webhook completes it asynchronously.
+  const inProgress = runs.some((r) => r.status === 'running' || r.status === 'ingesting')
+  useEffect(() => {
+    if (!inProgress) return
+    const t = setInterval(refresh, 8000)
+    return () => clearInterval(t)
+  }, [inProgress, refresh])
+
+  async function ensureBrandKitId(): Promise<string | null> {
+    const existing = await fetch(`/api/w/${workspaceId}/brand-kit`)
+    if (existing.ok) {
+      const data = await existing.json()
+      if (data.brandKit?.id) return data.brandKit.id as string
+    }
+    // No kit yet — create a minimal one so the mirrored assets have a parent to hang off.
+    const created = await fetch(`/api/w/${workspaceId}/brand-kit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    if (created.ok) {
+      const data = await created.json()
+      return (data.brandKit?.id as string) ?? null
+    }
+    return null
+  }
+
+  async function addSource() {
+    const ref = sourceRef.trim()
+    if (!ref) return
+    setTriggering(true)
+    try {
+      const kitId = await ensureBrandKitId()
+      if (!kitId) {
+        toast.error('Could not prepare the brand kit for this client')
+        return
+      }
+      const res = await fetch(`/api/brand-kits/${kitId}/ingest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourceType, sourceRef: ref }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error(data.error || 'Could not start the scrape')
+        return
+      }
+      if (data.alreadyRunning) {
+        toast('A scrape is already running for this client — give it a minute.')
+      } else {
+        toast.success('Scrape started — pulling in their imagery. This can take a minute or two.')
+      }
+      setSourceRef('')
+      refresh()
+    } catch {
+      toast.error('Could not start the scrape')
+    } finally {
+      setTriggering(false)
+    }
+  }
+
+  const active = SOURCES.find((s) => s.id === sourceType) ?? SOURCES[0]
+
+  return (
+    <section className="space-y-4">
+      <div className="flex items-center gap-2">
+        <Images className="h-4 w-4 text-muted-foreground" />
+        <h3 className="font-display text-base font-semibold text-foreground">Brand Sources</h3>
+      </div>
+      <p className="font-sans text-sm text-muted-foreground">
+        Pull in a client&apos;s real imagery from their own channels. We mirror their posts into
+        private storage so the agent can learn their look.
+      </p>
+
+      {/* Source type + input */}
+      <div className="space-y-2">
+        <Label className="font-sans text-sm text-foreground">Add a source</Label>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-md border border-border overflow-hidden">
+            {SOURCES.map(({ id, label, Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setSourceType(id)}
+                className={`flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium transition-colors ${
+                  sourceType === id
+                    ? 'bg-primary/5 text-primary'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+              </button>
+            ))}
+          </div>
+          <Input
+            value={sourceRef}
+            onChange={(e) => setSourceRef(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !triggering) addSource()
+            }}
+            placeholder={active.placeholder}
+            className="font-sans text-sm h-10 flex-1 min-w-[200px]"
+          />
+          <Button onClick={addSource} disabled={triggering || !sourceRef.trim()} className="text-[13px]">
+            {triggering && <Loader2 className="h-4 w-4 animate-spin mr-1.5" />}
+            Add source
+          </Button>
+        </div>
+      </div>
+
+      {/* Recent scrape status */}
+      {runs.length > 0 && (
+        <div className="space-y-1.5">
+          {runs.slice(0, 4).map((r) => {
+            const { text, tone } = runLabel(r)
+            return (
+              <div key={r.id} className="flex items-center gap-2 font-sans text-[13px]">
+                {tone === 'busy' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground shrink-0" />
+                ) : (
+                  <span
+                    className={`h-2 w-2 rounded-full shrink-0 ${
+                      tone === 'ok' ? 'bg-emerald-500' : 'bg-destructive'
+                    }`}
+                  />
+                )}
+                <span className={tone === 'bad' ? 'text-destructive' : 'text-muted-foreground'}>
+                  {text}
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {/* Mirrored gallery */}
+      {assets.length > 0 && (
+        <div className="space-y-2">
+          <p className="font-sans text-xs text-muted-foreground">
+            {assets.length} image{assets.length === 1 ? '' : 's'} mirrored
+          </p>
+          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
+            {assets.map((a) => (
+              <a
+                key={a.id}
+                href={a.sourceUrl ?? a.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="relative aspect-square rounded-md border border-border overflow-hidden bg-muted hover:border-foreground/30 transition-colors"
+                title={a.kind}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={a.url} alt={a.kind} loading="lazy" className="h-full w-full object-cover" />
+              </a>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}

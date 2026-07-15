@@ -15,6 +15,7 @@ import {
   ALLOWED_AVATAR_TYPES,
 } from '@/types/brand-kit'
 import { Loader2, Upload, Trash2, Palette, FileText, User } from 'lucide-react'
+import { BrandSources } from '@/components/workspace/BrandSources'
 
 const COLOR_FIELDS: { key: keyof BrandColors; label: string }[] = [
   { key: 'primary', label: 'Primary' },
@@ -342,6 +343,11 @@ export default function WorkspaceBrandPage() {
           className="hidden"
         />
       </section>
+
+      <Separator />
+
+      {/* Brand Sources — scrape the client's own channels for their real imagery */}
+      <BrandSources workspaceId={workspace.id} />
 
       <Separator />
 

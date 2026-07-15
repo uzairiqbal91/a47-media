@@ -1,0 +1,134 @@
+/**
+ * GET /api/w/[workspaceId]/brand-kit/assets
+ *
+ * The display surface for mirrored brand imagery. The bucket is PRIVATE, so the load-bearing
+ * behaviours are: authorize the workspace (`resolveWorkspaceActor`) before reading anything, and
+ * hand back short-lived SIGNED urls minted server-side — never a raw storage path.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextRequest } from 'next/server'
+
+vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }))
+vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+  resolveWorkspaceActor: vi.fn(),
+  workspaceActorErrorResponse: vi.fn(
+    () => new Response(JSON.stringify({ error: 'denied' }), { status: 403 }),
+  ),
+}))
+
+import { createClient } from '@/lib/supabase/server'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { GET } from '@/app/api/w/[workspaceId]/brand-kit/assets/route'
+
+const WS = 'ws-1'
+const getUser = vi.fn()
+const createSignedUrls = vi.fn()
+
+function serviceClient(assetRows: unknown[], runRows: unknown[]) {
+  return {
+    from(table: string) {
+      const b: Record<string, unknown> = {}
+      const chain = () => b
+      b.select = chain
+      b.eq = chain
+      b.order = chain
+      b.limit = () =>
+        Promise.resolve({
+          data: table === 'brand_kit_assets' ? assetRows : runRows,
+          error: null,
+        })
+      return b
+    },
+    storage: {
+      from: () => ({ createSignedUrls }),
+    },
+  }
+}
+
+function req() {
+  return new NextRequest(`http://localhost/api/w/${WS}/brand-kit/assets`)
+}
+const params = Promise.resolve({ workspaceId: WS })
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  getUser.mockResolvedValue({ data: { user: { id: 'u1' } } })
+  vi.mocked(createClient).mockResolvedValue({ auth: { getUser } } as never)
+})
+
+describe('GET brand-kit assets', () => {
+  it('401s an unauthenticated caller', async () => {
+    getUser.mockResolvedValue({ data: { user: null } })
+    const res = await GET(req(), { params })
+    expect(res.status).toBe(401)
+    expect(resolveWorkspaceActor).not.toHaveBeenCalled()
+  })
+
+  it('403s a caller who may not act in the workspace — before any read', async () => {
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: false, reason: 'not_authorized' } as never)
+    const res = await GET(req(), { params })
+    expect(res.status).toBe(403)
+    expect(createSignedUrls).not.toHaveBeenCalled()
+  })
+
+  it('returns SIGNED urls (never raw paths) and the run status', async () => {
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: true,
+      client: serviceClient(
+        [{ id: 'a1', storage_path: 'ws-1/kit-1/abc.jpg', kind: 'image', source_url: 'https://ig/p', width: 1, height: 1 }],
+        [{ id: 'r1', source_type: 'instagram', source_ref: '@x', status: 'completed', item_count: 3, failure_reason: null, created_at: 't' }],
+      ),
+    } as never)
+    createSignedUrls.mockResolvedValue({
+      data: [{ path: 'ws-1/kit-1/abc.jpg', signedUrl: 'https://signed/abc?token=xyz', error: null }],
+      error: null,
+    })
+
+    const res = await GET(req(), { params })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+
+    expect(body.assets).toHaveLength(1)
+    expect(body.assets[0].url).toBe('https://signed/abc?token=xyz')
+    // The raw storage path must never reach the client.
+    expect(JSON.stringify(body)).not.toContain('ws-1/kit-1/abc.jpg')
+    expect(body.runs[0]).toMatchObject({ status: 'completed', item_count: 3 })
+  })
+
+  it('drops an asset whose url failed to sign rather than showing it broken', async () => {
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: true,
+      client: serviceClient(
+        [
+          { id: 'a1', storage_path: 'p1', kind: 'image', source_url: null, width: null, height: null },
+          { id: 'a2', storage_path: 'p2', kind: 'image', source_url: null, width: null, height: null },
+        ],
+        [],
+      ),
+    } as never)
+    createSignedUrls.mockResolvedValue({
+      data: [
+        { path: 'p1', signedUrl: 'https://signed/p1', error: null },
+        { path: 'p2', signedUrl: null, error: { message: 'not found' } },
+      ],
+      error: null,
+    })
+
+    const res = await GET(req(), { params })
+    const body = await res.json()
+    expect(body.assets).toHaveLength(1)
+    expect(body.assets[0].id).toBe('a1')
+  })
+
+  it('returns empty arrays when nothing has been scraped yet', async () => {
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: true,
+      client: serviceClient([], []),
+    } as never)
+
+    const res = await GET(req(), { params })
+    const body = await res.json()
+    expect(body).toEqual({ assets: [], runs: [] })
+    expect(createSignedUrls).not.toHaveBeenCalled() // no assets -> no signing round-trip
+  })
+})
