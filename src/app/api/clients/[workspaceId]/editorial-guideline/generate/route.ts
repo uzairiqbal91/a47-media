@@ -5,6 +5,7 @@ import {
   staffSessionErrorResponse,
 } from '@/lib/workspace/staff-workspace-client'
 import { generateEditorialGuidelineDraft } from '@/lib/clients/editorial-guideline-seeder'
+import { buildBrandResearchForWorkspace } from '@/lib/clients/build-brand-research'
 import {
   upsertEditorialGuideline,
   insertGuidelineVersion,
@@ -148,6 +149,11 @@ export async function POST(_req: NextRequest, { params }: Params) {
   //      The lock is released by withAdvisoryLock's finally even on
   //      throw, so a partial LLM failure doesn't strand the lock.
   const lockKey = hashLockKey(`${workspaceId}:editorial_guideline:generate`)
+  // Brand research from the scrape (Stage 2b): the stored visual identity + provenance. When
+  // present, the seeder drafts §16–§19 from it; when absent, it drafts from samples + interview
+  // exactly as before. `undefined` if no scrape has been read yet — never a hard dependency.
+  const research = await buildBrandResearchForWorkspace(session.client, workspaceId)
+
   const locked = await withAdvisoryLock(session.client, lockKey, async () => {
     // ─── Run the orchestrator ───
     const result = await generateEditorialGuidelineDraft(session.client, {
@@ -160,6 +166,7 @@ export async function POST(_req: NextRequest, { params }: Params) {
       },
       clientMetadata,
       createdByUserId: user.id,
+      research,
       sections: EDITORIAL_GUIDELINE_SECTION_SPEC,
     })
 
