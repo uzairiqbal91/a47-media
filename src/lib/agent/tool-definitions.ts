@@ -13,8 +13,27 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function' as const,
     function: {
+      name: 'research_topic',
+      description:
+        'Research a topic with LIVE WEB SEARCH and create a source article for content generation. This is your PRIMARY way to source content: it pulls current, real information from the open web (not the limited pre-indexed article library), so use it for any topic the operator names — including local, niche, or very recent stories the library would not have. Returns an article_id to pass to generate_full_pipeline.',
+      parameters: {
+        type: 'object',
+        properties: {
+          topic: {
+            type: 'string',
+            description:
+              'The specific topic, event, or question to research (3-200 characters). Be concrete — e.g. "Malaysia 2026 budget housing measures", not "trending news".',
+          },
+        },
+        required: ['topic'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
       name: 'search_articles',
-      description: 'Search for trending articles relevant to this client. Returns a list of articles matching the criteria.',
+      description: 'Search the pre-indexed article library for this client. NOTE: this library is a global editorial feed and is often missing local or very recent stories — for most requests prefer research_topic (live web search). Returns a list of matching articles.',
       parameters: {
         type: 'object',
         properties: {
@@ -225,6 +244,7 @@ export const AGENT_TOOL_DEFINITIONS = [
 ]
 
 export type AgentToolName =
+  | 'research_topic'
   | 'search_articles'
   | 'generate_full_pipeline'
   | 'get_workspace_status'

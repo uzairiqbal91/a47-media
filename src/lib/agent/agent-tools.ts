@@ -19,6 +19,7 @@ import { assertToolEnabled } from './tool-policy'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
 import { prepareRun, routeByFormat } from '@/lib/automation/orchestrator'
+import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { scoreContent, determineReviewStatus } from './confidence-scorer'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
@@ -87,6 +88,9 @@ export async function executeAgentTool(
     await assertToolEnabled(toolName, workspaceId, serviceClient)
 
     switch (toolName) {
+      case 'research_topic':
+        return await executeResearchTopic(args, userId, serviceClient)
+
       case 'search_articles':
         return await executeSearchArticles(args, userId, serviceClient)
 
@@ -141,6 +145,38 @@ export async function executeAgentTool(
 }
 
 // ─── Individual Tool Executors ───
+
+/**
+ * research_topic — the agent's PRIMARY content source. Live web search (Grok :online) of the
+ * operator's topic, synthesized into a `news` source article the generation pipeline consumes. This
+ * frees a client from our pre-indexed global library, which has no local wire for e.g. a Malaysian
+ * news brand. Returns an article_id to pass straight to generate_full_pipeline.
+ */
+async function executeResearchTopic(
+  args: Record<string, unknown>,
+  userId: string,
+  serviceClient: SupabaseClient
+): Promise<ToolExecutionResult> {
+  const topic = String(args.topic || '').trim()
+  if (topic.length < 3) {
+    return { success: false, error: 'Provide a topic of at least 3 characters to research.' }
+  }
+
+  const result = await researchTopicToArticle({ topic, userId, serviceClient })
+  if (!result.ok) {
+    return { success: false, error: result.error }
+  }
+
+  return {
+    success: true,
+    data: {
+      article_id: result.article.news_id,
+      title: result.article.title,
+      summary: result.article.summary,
+      source_count: result.article.sources.length,
+    },
+  }
+}
 
 async function executeSearchArticles(
   args: Record<string, unknown>,

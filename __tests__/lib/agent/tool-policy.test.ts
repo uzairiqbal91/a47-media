@@ -39,6 +39,7 @@ describe('resolveEnabledTools', () => {
     for (const config of [null, undefined, {}, { enabledTools: [] }, 'garbage']) {
       const enabled = resolveEnabledTools(config)
       expect(enabled.has('search_articles')).toBe(true)
+      expect(enabled.has('research_topic')).toBe(true) // the web-search source, on by default
       expect(enabled.has('publish_content')).toBe(false)
     }
   })
