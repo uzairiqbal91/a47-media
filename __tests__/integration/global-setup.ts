@@ -65,6 +65,9 @@ const POST_BASELINE_MIGRATIONS: string[] = [
   // the assertion that guards it ("no table in public grants TRUNCATE") would fail against a
   // schema that no longer matches prod.
   '20260715_revoke_truncate_public_grants.sql',
+  // Stage 2b: adds brand_kits.visual_identity (additive, nullable). Keeps the scratch schema
+  // matching prod even though no test queries the column yet.
+  '20260715_brand_kit_visual_identity.sql',
 ]
 
 /** The scratch database. Dropped and rebuilt on every run — never point this at anything real. */

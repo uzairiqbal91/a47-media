@@ -5,6 +5,7 @@ import { fetchDatasetItems, fetchRun } from '@/lib/ingest/apify'
 import { isUsableDataset } from '@/lib/ingest/schemas'
 import { collectImagesFromDataset } from '@/lib/ingest/collect-images'
 import { mirrorAll } from '@/lib/ingest/mirror-images'
+import { storeVisualIdentityFromIngest } from '@/lib/ingest/store-visual-identity'
 
 /**
  * POST /api/webhook/apify
@@ -117,6 +118,13 @@ export async function POST(req: NextRequest) {
         caption: img.caption,
       })),
     )
+
+    // Read the client's visual identity from what we just mirrored, and store it on the brand kit.
+    // Best-effort and non-throwing — it must not fail an ingest whose images are already in.
+    await storeVisualIdentityFromIngest(service, {
+      brandKitId: ingest.brand_kit_id,
+      ingestRunId: ingest.id,
+    })
 
     await service
       .from('brand_kit_ingest_runs')

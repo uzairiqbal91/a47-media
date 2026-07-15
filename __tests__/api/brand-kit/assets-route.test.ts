@@ -24,7 +24,7 @@ const WS = 'ws-1'
 const getUser = vi.fn()
 const createSignedUrls = vi.fn()
 
-function serviceClient(assetRows: unknown[], runRows: unknown[]) {
+function serviceClient(assetRows: unknown[], runRows: unknown[], visualIdentity: unknown = null) {
   return {
     from(table: string) {
       const b: Record<string, unknown> = {}
@@ -37,6 +37,8 @@ function serviceClient(assetRows: unknown[], runRows: unknown[]) {
           data: table === 'brand_kit_assets' ? assetRows : runRows,
           error: null,
         })
+      // The brand_kits visual-identity read (Stage 2b) uses maybeSingle().
+      b.maybeSingle = () => Promise.resolve({ data: { visual_identity: visualIdentity }, error: null })
       return b
     },
     storage: {
@@ -120,6 +122,17 @@ describe('GET brand-kit assets', () => {
     expect(body.assets[0].id).toBe('a1')
   })
 
+  it('returns the extracted visual identity when the brand kit has one', async () => {
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: true,
+      client: serviceClient([], [], { palette: ['#112233'], mood: 'warm, photojournalistic' }),
+    } as never)
+
+    const res = await GET(req(), { params })
+    const body = await res.json()
+    expect(body.visualIdentity).toMatchObject({ mood: 'warm, photojournalistic' })
+  })
+
   it('returns empty arrays when nothing has been scraped yet', async () => {
     vi.mocked(resolveWorkspaceActor).mockResolvedValue({
       ok: true,
@@ -128,7 +141,7 @@ describe('GET brand-kit assets', () => {
 
     const res = await GET(req(), { params })
     const body = await res.json()
-    expect(body).toEqual({ assets: [], runs: [] })
+    expect(body).toEqual({ assets: [], runs: [], visualIdentity: null })
     expect(createSignedUrls).not.toHaveBeenCalled() // no assets -> no signing round-trip
   })
 })

@@ -39,6 +39,15 @@ interface IngestRun {
   created_at: string
 }
 
+interface VisualIdentity {
+  palette?: string[]
+  typography?: string
+  composition?: string
+  mood?: string
+  subjects?: string[]
+  photography_style?: string
+}
+
 const SOURCES = [
   { id: 'instagram' as const, label: 'Instagram', Icon: Instagram, placeholder: '@handle or instagram.com/handle' },
   { id: 'youtube' as const, label: 'YouTube', Icon: Youtube, placeholder: 'channel URL or @handle' },
@@ -71,14 +80,17 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [triggering, setTriggering] = useState(false)
   const [assets, setAssets] = useState<Asset[]>([])
   const [runs, setRuns] = useState<IngestRun[]>([])
+  const [identity, setIdentity] = useState<VisualIdentity | null>(null)
 
   const refresh = useCallback(async () => {
     try {
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`)
       if (!res.ok) return
-      const data: { assets: Asset[]; runs: IngestRun[] } = await res.json()
+      const data: { assets: Asset[]; runs: IngestRun[]; visualIdentity: VisualIdentity | null } =
+        await res.json()
       setAssets(data.assets ?? [])
       setRuns(data.runs ?? [])
+      setIdentity(data.visualIdentity ?? null)
     } catch {
       /* transient — the poll will try again */
     }
@@ -223,6 +235,57 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
           })}
         </div>
       )}
+
+      {/* What we learned about their look — the extracted visual identity (Stage 2b) */}
+      {identity &&
+      (identity.palette?.length || identity.mood || identity.photography_style || identity.composition) ? (
+        <div className="rounded-lg border border-border bg-muted/30 p-4 space-y-2.5">
+          <p className="font-display text-sm font-semibold text-foreground">
+            What we learned about their look
+          </p>
+          {identity.palette && identity.palette.length > 0 && (
+            <div className="flex items-center gap-2">
+              <span className="font-sans text-xs text-muted-foreground w-24 shrink-0">Palette</span>
+              <div className="flex gap-1.5">
+                {identity.palette
+                  .filter((c) => /^#[0-9a-fA-F]{6}$/.test(c))
+                  .slice(0, 8)
+                  .map((c) => (
+                    <span
+                      key={c}
+                      className="h-5 w-5 rounded border border-black/10"
+                      style={{ backgroundColor: c }}
+                      title={c}
+                    />
+                  ))}
+              </div>
+            </div>
+          )}
+          {(
+            [
+              ['Mood', identity.mood],
+              ['Photography', identity.photography_style],
+              ['Composition', identity.composition],
+              ['Typography', identity.typography],
+            ] as const
+          ).map(([label, val]) =>
+            val ? (
+              <div key={label} className="flex gap-2">
+                <span className="font-sans text-xs text-muted-foreground w-24 shrink-0">{label}</span>
+                <span className="font-sans text-[13px] text-foreground">{val}</span>
+              </div>
+            ) : null,
+          )}
+          {identity.subjects && identity.subjects.length > 0 && (
+            <div className="flex gap-2">
+              <span className="font-sans text-xs text-muted-foreground w-24 shrink-0">Subjects</span>
+              <span className="font-sans text-[13px] text-foreground">
+                {identity.subjects.slice(0, 8).join(', ')}
+              </span>
+            </div>
+          )}
+        </div>
+      ) : null}
 
       {/* Mirrored gallery */}
       {assets.length > 0 && (

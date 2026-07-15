@@ -39,7 +39,7 @@ export async function GET(
   if (!actor.ok) return workspaceActorErrorResponse(actor)
   const { client } = actor // service client — authorization already done
 
-  const [{ data: assetRows }, { data: runRows }] = await Promise.all([
+  const [{ data: assetRows }, { data: runRows }, { data: kitRow }] = await Promise.all([
     client
       .from('brand_kit_assets')
       .select('id, storage_path, kind, source_url, width, height, created_at')
@@ -52,6 +52,13 @@ export async function GET(
       .eq('client_workspace_id', workspaceId)
       .order('created_at', { ascending: false })
       .limit(10),
+    // The visual identity read from the scrape (Stage 2b) — what the agent learns of the client's
+    // look. Null until a scrape has been read.
+    client
+      .from('brand_kits')
+      .select('visual_identity')
+      .eq('client_workspace_id', workspaceId)
+      .maybeSingle(),
   ])
 
   const assets = (assetRows ?? []) as Array<{
@@ -97,5 +104,8 @@ export async function GET(
       .filter((a) => a.url)
   }
 
-  return NextResponse.json({ assets: signed, runs: runRows ?? [] })
+  const visualIdentity =
+    (kitRow as { visual_identity?: unknown } | null)?.visual_identity ?? null
+
+  return NextResponse.json({ assets: signed, runs: runRows ?? [], visualIdentity })
 }

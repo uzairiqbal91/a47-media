@@ -4,6 +4,7 @@ import { fetchDatasetItems, fetchRun, isApifyConfigured } from '@/lib/ingest/api
 import { isUsableDataset } from '@/lib/ingest/schemas'
 import { collectImagesFromDataset } from '@/lib/ingest/collect-images'
 import { mirrorAll } from '@/lib/ingest/mirror-images'
+import { storeVisualIdentityFromIngest } from '@/lib/ingest/store-visual-identity'
 
 /**
  * GET /api/cron/ingest-reconcile
@@ -142,6 +143,13 @@ export async function GET(req: NextRequest) {
           caption: img.caption,
         })),
       )
+
+      // Same enrichment the webhook does — parity, via the one shared helper. A lost-webhook
+      // recovery must produce the same visual identity, or the reconciler is a second bug.
+      await storeVisualIdentityFromIngest(service, {
+        brandKitId: row.brand_kit_id,
+        ingestRunId: row.id,
+      })
 
       await service
         .from('brand_kit_ingest_runs')
