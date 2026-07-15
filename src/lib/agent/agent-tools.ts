@@ -197,13 +197,19 @@ async function executeGenerateFullPipeline(
     return { success: false, error: `Invalid format "${format}". Must be one of: ${VALID_FORMATS.join(', ')}` }
   }
 
-  // Look up format_spec_id from validated format name
+  // Look up the format spec by name. `format_specs` has NO `name` column (it is
+  // `id, format, spec_name, spec_details, is_active`), so the old `.select('id, name')` errored on
+  // every call — the agent could never generate ANY format. Select `id` only, matching the working
+  // automations/social-post lookups, and gate on is_active. The match is by spec_name substring so
+  // 'carousel' vs 'infographic' (both live under format='graphic') stay distinguishable; the coarse
+  // 'text' format resolves to the "Text Post" spec.
   const { data: formatSpec } = await serviceClient
     .from('format_specs')
-    .select('id, name')
+    .select('id')
+    .eq('is_active', true)
     .ilike('spec_name', `%${format}%`)
     .limit(1)
-    .single()
+    .maybeSingle()
 
   if (!formatSpec) {
     return { success: false, error: `Format "${format}" not found in database` }
