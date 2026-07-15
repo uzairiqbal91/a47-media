@@ -16,6 +16,7 @@ import {
   type BrandKitRow,
 } from '@/lib/supabase/utils'
 import { PRESET_AVATARS, isAvatarStudioEnabled } from '@/lib/ai/ai-avatar-models'
+import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 
 interface RecentContentRow {
   review_status: string | null
@@ -70,7 +71,7 @@ export async function buildAgentSystemPrompt(
         )
       ),
       brand_kits!client_workspaces_brand_kit_id_fkey (
-        id, colors, guidelines, avatar_url
+        id, colors, guidelines, avatar_url, visual_identity
       )
     `)
     .eq('id', workspaceId)
@@ -196,12 +197,36 @@ ${lensMarkdown}`)
     }
   }
 
-  // 3. Brand kit
-  const kit = firstOrSelf(workspace.brand_kits as BrandKitRow | BrandKitRow[] | null)
+  // 3. Brand kit — the legacy colors/guidelines fields, PLUS the visual identity the ingest
+  //    pipeline extracted from the client's own channels (Stage 2b). The visual identity is the
+  //    agent's most concrete picture of how this client's content actually LOOKS — palette,
+  //    photography, composition — so on-brand generation has something to match. It is
+  //    AI-derived from the client's own scraped imagery (not operator free-text), so every field
+  //    is length-capped before it enters the prompt.
+  const kit = firstOrSelf(workspace.brand_kits as BrandKitRow | BrandKitRow[] | null) as
+    | (BrandKitRow & { visual_identity?: VisualIdentity | null })
+    | null
   if (kit) {
     sections.push(`## Brand Kit
 - Colors: ${kit.colors ? JSON.stringify(kit.colors) : 'Not set'}
 - Guidelines: ${kit.guidelines || 'Not set'}`)
+
+    const vi = kit.visual_identity
+    const cap = (s: string, n = 300) => s.trim().slice(0, n)
+    if (vi) {
+      const viLines: string[] = []
+      if (vi.palette?.length) viLines.push(`- Palette: ${vi.palette.filter(Boolean).slice(0, 8).join(', ')}`)
+      if (vi.mood?.trim()) viLines.push(`- Mood: ${cap(vi.mood)}`)
+      if (vi.photography_style?.trim()) viLines.push(`- Photography: ${cap(vi.photography_style)}`)
+      if (vi.composition?.trim()) viLines.push(`- Composition: ${cap(vi.composition)}`)
+      if (vi.typography?.trim()) viLines.push(`- Typography: ${cap(vi.typography)}`)
+      if (vi.subjects?.length)
+        viLines.push(`- Recurring subjects: ${vi.subjects.filter(Boolean).slice(0, 10).map((s) => cap(s, 60)).join(', ')}`)
+      if (viLines.length > 0) {
+        sections.push(`## Visual Identity (learned from ${workspace.name}'s own channels — match this look)
+${viLines.join('\n')}`)
+      }
+    }
   }
 
   // 4. Editorial Guideline — the client's rulebook, per workspace.
