@@ -21,6 +21,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { onContentEdited } from '@/lib/compliance/gate'
 import { callOpenRouter } from '@/lib/ai/openrouter'
 import { generateSingleImage } from '@/lib/ai/seedream'
+import { loadClientImageBranding } from '@/lib/content/client-image-branding'
 import { mapDbToTemplate } from '@/lib/figma/types'
 import type { DbFigmaTemplate, DbFigmaTemplateLayer } from '@/lib/figma/types'
 import { resolveTemplates } from '@/lib/figma/template-resolver'
@@ -177,7 +178,7 @@ export async function POST(
     let brandContext = ''
     const { data: runData } = await serviceClient
       .from('runs')
-      .select('lens_versions!runs_lens_version_id_fkey ( json_payload )')
+      .select('client_workspace_id, lens_versions!runs_lens_version_id_fkey ( json_payload )')
       .eq('id', runId)
       .single()
 
@@ -194,6 +195,23 @@ export async function POST(
       console.log(`[render-figma-slides] Brand context loaded (${parts.length} fields): ${parts.map(p => p.split(':')[0]).join(', ')}`)
     } else {
       console.warn(`[render-figma-slides] No lens data found for run ${runId} — images will be generated without brand context`)
+    }
+
+    // 4c. Client brand LOOK — palette + the client's own scraped photos as reference images. This is
+    //     what makes the imagery match THIS client's visual identity rather than a generic style.
+    //     Empty for self-serve runs (no client workspace), so their output is unchanged.
+    const clientWorkspaceId =
+      (runData as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
+    const clientBranding = await loadClientImageBranding(clientWorkspaceId, serviceClient)
+    if (clientBranding.paletteDirective) {
+      brandContext = brandContext
+        ? `${brandContext}\n${clientBranding.paletteDirective}`
+        : clientBranding.paletteDirective
+    }
+    if (clientBranding.referenceImageUrls.length) {
+      console.log(
+        `[render-figma-slides] Client brand look: ${clientBranding.referenceImageUrls.length} reference image(s) + palette directive`,
+      )
     }
 
     // 5. Build per-layer image tasks (one task per image layer that needs generation)
@@ -308,7 +326,13 @@ export async function POST(
 
         try {
           console.log(`[render-figma-slides] Slide ${task.slideIdx + 1} layer "${task.inputName}": generating image via Seedream...`)
-          const { tempUrl } = await generateSingleImage(cleanPrompt, '2K', false)
+          const { tempUrl } = await generateSingleImage(
+            cleanPrompt,
+            '2K',
+            false,
+            undefined,
+            clientBranding.referenceImageUrls.length ? clientBranding.referenceImageUrls : undefined,
+          )
 
           // Download from temp CDN URL and re-upload to Supabase
           const imageRes = await fetch(tempUrl, { signal: AbortSignal.timeout(30_000) })
