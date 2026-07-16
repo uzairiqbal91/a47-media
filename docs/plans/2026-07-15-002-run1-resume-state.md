@@ -40,11 +40,25 @@ overhauled. What shipped (supersedes the old "Stage 3b/3c" plan below):
 > style refs. **The lever is reference QUALITY** → upload clean brand photos. The palette/style TEXT
 > directive carries most of the brand look today.
 
+**#340 — reference-quality ranking (MERGED).** `loadClientImageBranding` now selects refs by quality:
+operator UPLOADS preferred (use only those if any exist); otherwise scraped, with YouTube thumbnails
+ranked last. No migration. (Residual: busy *Instagram* posts aren't caught — needs per-image vision
+scoring at ingest.)
+
+**#341 — unified `loadBrandIdentity` read layer (MERGED, the #2 read half).** One
+`src/lib/brand/brand-identity.ts` → `loadBrandIdentity(workspaceId, serviceClient, { withImageBranding? })`
+is the single source both the agent prompt (`buildAgentSystemPrompt`) and the native-graphics path read
+(lens + brand kit + visual identity + editorial guideline + palette + masthead; image branding opt-in so
+the agent hot path never signs unused URLs). Pure refactor — **byte-for-byte identical prompt**; the
+render keeps the RUN-pinned lens for voice. Merged after a review-fix loop (F2 render-lens regression + F4
+wasted signing, both fixed & verified). Voice intentionally still deferred.
+
 ## Pending work — resume points
 
 ### 1. Native-graphics follow-ups  *(from #338)*
-- **Reference quality** (highest-value): prefer uploaded brand photos over scraped thumbnails; filter/skip
-  text-heavy or face-heavy scraped assets before feeding Seedream. This is what makes the brand look land.
+- **Reference quality — vision-scoring** (remaining after #340): #340 prefers uploads + de-ranks YouTube,
+  but busy *Instagram* posts (text/face-heavy) still slip through. Add a vision pass at ingest that tags
+  each `brand_kit_assets` row "usable as style ref" so busy scraped posts are filtered too.
 - **Infographic still on Gemini** (no refs) — swap to the native Seedream+refs path like carousels.
 - **Transient-failure telemetry / stronger retry** — the per-slide retry is best-effort; no metrics.
 - **Realtime for automation/background content** — the feed refresh is chat-driven; cron/automation
@@ -53,13 +67,18 @@ overhauled. What shipped (supersedes the old "Stage 3b/3c" plan below):
   tune to the brand once real uploads are in.
 
 ### 2. Consolidate the client "Brand Identity" + retire the legacy per-user brand kit  *(the north-star)*
-**Phase 1 (direct upload) SHIPPED in #338.** Remaining: a unified `loadBrandIdentity(workspaceId)` read
-layer (single source for the agent prompt + all generation paths — visual identity + assets + editorial
-guideline + lens + voice), and retire the legacy per-user `brand_kits` path (migrate its ~15
-`.eq('publisher_id', user.id).single()` readers: social posting ×5, figma, carousel `render-slide`
-— which also selects a non-existent `logo_url` — avatar, auto-populate, ownership checks, dashboard; +
-RLS rewrite). Includes the **voice re-key**: `resolveAutomationVoice` reads the cloned voice by
-`publisher_id`, so a client run uses whoever-triggered-it's personal voice, not the client's.
+**Phase 1 direct upload SHIPPED (#338). Read layer SHIPPED (#341).** Remaining = the WRITE/retirement
+half + voice:
+- **Retire the legacy per-user `brand_kits` path** — migrate its ~15 `.eq('publisher_id', user.id).single()`
+  readers (social posting ×5, figma, carousel `render-slide` — which also selects a non-existent
+  `logo_url` — avatar, auto-populate, the 2 workspace ownership checks, dashboard) + RLS rewrite. This is
+  the big, risky part (self-serve implications); needs its own plan.
+- **Voice re-key** (deferred from #341): `resolveAutomationVoice` reads the cloned voice by `publisher_id`,
+  so a client run uses whoever-triggered-it's personal voice, not the client's. Add a workspace-scoped
+  voice link (migration) + migrate the resolver, then fold `voice` into `loadBrandIdentity`.
+- **Lens-version filter** (found in #341 review, small): the `loadBrandIdentity`/`buildAgentSystemPrompt`
+  lens query has no `is_current`/`is_definitive` filter and no order → `firstOrSelf` picks an arbitrary
+  version (pre-existing; preserved for byte-for-byte). Fixing it changes the prompt, so it's its own PR.
 
 ### 3. Make the agent's article search robust
 `executeSearchArticles` does a literal `.ilike('title', '%keywords%')` — brittle. Options: treat
