@@ -17,9 +17,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { onContentEdited } from '@/lib/compliance/gate'
 import { callOpenRouter } from '@/lib/ai/openrouter'
 import { generateSingleImage } from '@/lib/ai/seedream'
-import { loadClientImageBranding } from '@/lib/content/client-image-branding'
+import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { overlaySlideText, NATIVE_SLIDE_WIDTH, NATIVE_SLIDE_HEIGHT } from '@/lib/content/overlay-slide-text'
-import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 
 /** Produces a TEXT-FREE editorial scene — the words are drawn by the overlay, never by the model. */
 const NATIVE_IMAGE_SYSTEM = `You are an image prompt generator for Seedream, a text-to-image model. You are given a news slide's headline, some context, and a brand's visual identity. Return ONE image prompt for a FULL-BLEED editorial background image that represents the story and matches the brand's look.
@@ -105,6 +104,11 @@ export async function loadNativeGraphicContext(
   const slides = carouselCopy.slides ?? []
   if (!co || !slides.length) return null
 
+  // Brand voice comes from the RUN's PINNED lens version — the exact lens the run was generated with.
+  // (The unified Brand Identity is workspace-keyed and its lens query is unordered, so it could resolve
+  // a different/draft version; the run's pinned version is the correct one for this piece.) Everything
+  // else — palette directive + the client's reference photos, palette hexes, masthead credit — comes
+  // from the shared Brand Identity, with image branding turned ON.
   const { data: runData } = await serviceClient
     .from('runs')
     .select('client_workspace_id, lens_versions!runs_lens_version_id_fkey ( json_payload )')
@@ -112,25 +116,13 @@ export async function loadNativeGraphicContext(
     .single()
   const clientWorkspaceId =
     (runData as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
-  const lensPayload = (runData as { lens_versions?: { json_payload?: Record<string, unknown> } } | null)
+  const runLensPayload = (runData as { lens_versions?: { json_payload?: Record<string, unknown> } } | null)
     ?.lens_versions?.json_payload
-  let brandContext = buildBrandVoice(lensPayload)
 
-  const branding = await loadClientImageBranding(clientWorkspaceId, serviceClient)
-  if (branding.paletteDirective) {
-    brandContext = brandContext ? `${brandContext}\n${branding.paletteDirective}` : branding.paletteDirective
-  }
-
-  let palette: string[] = []
-  let credit = ''
-  if (clientWorkspaceId) {
-    const [{ data: kit }, { data: ws }] = await Promise.all([
-      serviceClient.from('brand_kits').select('visual_identity').eq('client_workspace_id', clientWorkspaceId).maybeSingle(),
-      serviceClient.from('client_workspaces').select('name').eq('id', clientWorkspaceId).maybeSingle(),
-    ])
-    palette = ((kit as { visual_identity?: VisualIdentity | null } | null)?.visual_identity?.palette ?? [])
-      .filter((c) => /^#[0-9a-fA-F]{6}$/.test(c))
-    credit = (ws as { name?: string | null } | null)?.name?.trim() ?? ''
+  const brand = await loadBrandIdentity(clientWorkspaceId, serviceClient, { withImageBranding: true })
+  let brandContext = buildBrandVoice(runLensPayload)
+  if (brand.paletteDirective) {
+    brandContext = brandContext ? `${brandContext}\n${brand.paletteDirective}` : brand.paletteDirective
   }
 
   return {
@@ -138,9 +130,9 @@ export async function loadNativeGraphicContext(
     carouselCopy,
     slides,
     brandContext,
-    palette,
-    credit,
-    referenceImageUrls: branding.referenceImageUrls,
+    palette: brand.palette,
+    credit: brand.name,
+    referenceImageUrls: brand.referenceImageUrls,
   }
 }
 

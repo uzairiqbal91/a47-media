@@ -6,17 +6,11 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveEnabledTools } from './tool-policy'
-import {
-  firstOrSelf,
-  type LensWithVersions,
-  type BrandKitRow,
-} from '@/lib/supabase/utils'
+import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { PRESET_AVATARS, isAvatarStudioEnabled } from '@/lib/ai/ai-avatar-models'
-import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 
 interface RecentContentRow {
   review_status: string | null
@@ -59,28 +53,12 @@ export async function buildAgentSystemPrompt(
     throw new Error('Workspace not found')
   }
 
-  // Fetch workspace with relations
-  const { data: workspace } = await client
-    .from('client_workspaces')
-    .select(`
-      id, name, slug, agent_config, lens_id, brand_kit_id,
-      lenses!client_workspaces_lens_id_fkey (
-        id, name,
-        lens_versions!inner (
-          id, version_number, json_payload
-        )
-      ),
-      brand_kits!client_workspaces_brand_kit_id_fkey (
-        id, colors, guidelines, avatar_url, visual_identity
-      )
-    `)
-    .eq('id', workspaceId)
-    .is('archived_at', null)
-    .single()
-
-  if (!workspace) {
-    throw new Error('Workspace not found')
-  }
+  // The whole client Brand Identity from one shared read layer (lens + brand kit + visual identity +
+  // editorial guideline + image branding + masthead). resolveWorkspaceActor already validated the
+  // workspace exists and isn't archived, so `actor.workspace` supplies the non-brand fields
+  // (name, agent_config) without a second query.
+  const workspace = actor.workspace
+  const brand = await loadBrandIdentity(workspaceId, client)
 
   const sections: string[] = []
 
@@ -190,16 +168,11 @@ Available voice_slug values:
 ${voiceLines}`)
   }
 
-  // 2. House Lens (brand voice)
-  const lens = firstOrSelf(workspace.lenses as LensWithVersions | LensWithVersions[] | null)
-  if (lens) {
-    const version = firstOrSelf(lens.lens_versions)
-    if (version?.json_payload) {
-      const lensMarkdown = lensDataToMarkdown(version.json_payload as unknown as Parameters<typeof lensDataToMarkdown>[0])
-      sections.push(`## House Lens: ${lens.name}
+  // 2. House Lens (brand voice) — from the unified Brand Identity.
+  if (brand.lensMarkdown) {
+    sections.push(`## House Lens: ${brand.lensName}
 
-${lensMarkdown}`)
-    }
+${brand.lensMarkdown}`)
   }
 
   // 3. Brand kit — the legacy colors/guidelines fields, PLUS the visual identity the ingest
@@ -208,15 +181,12 @@ ${lensMarkdown}`)
   //    photography, composition — so on-brand generation has something to match. It is
   //    AI-derived from the client's own scraped imagery (not operator free-text), so every field
   //    is length-capped before it enters the prompt.
-  const kit = firstOrSelf(workspace.brand_kits as BrandKitRow | BrandKitRow[] | null) as
-    | (BrandKitRow & { visual_identity?: VisualIdentity | null })
-    | null
-  if (kit) {
+  if (brand.hasBrandKit) {
     sections.push(`## Brand Kit
-- Colors: ${kit.colors ? JSON.stringify(kit.colors) : 'Not set'}
-- Guidelines: ${kit.guidelines || 'Not set'}`)
+- Colors: ${brand.colors ? JSON.stringify(brand.colors) : 'Not set'}
+- Guidelines: ${brand.guidelines || 'Not set'}`)
 
-    const vi = kit.visual_identity
+    const vi = brand.visualIdentity
     const cap = (s: string, n = 300) => s.trim().slice(0, n)
     if (vi) {
       const viLines: string[] = []
@@ -234,40 +204,14 @@ ${viLines.join('\n')}`)
     }
   }
 
-  // 4. Editorial Guideline — the client's rulebook, per workspace.
-  //
-  // This is where the Brand RAG leak used to live: `fetchBrandContext(workspace.name, userId)`
-  // retrieved from an index keyed by the PUBLISHER, so it dropped every document that human had
-  // ever uploaded — across every client they work on — into THIS client's prompt. Deleted in the
-  // Brand RAG teardown.
-  //
-  // The Editorial Guideline is the per-client, staff-authored replacement: no cross-client
-  // surface, no retrieval, just this workspace's own rulebook. Feed only the CURRENT, APPROVED
-  // version — briefing the agent with an unapproved draft is the same mistake as briefing it with
-  // a draft House Lens (never a draft). Trusted content (staff-authored), so no delimiters; the
-  // guideline is the agent's single richest source of what "on-brand" means for this client.
-  const { data: egRow } = await client
-    .from('editorial_guidelines')
-    .select('id')
-    .eq('client_workspace_id', workspaceId)
-    .is('archived_at', null)
-    .maybeSingle()
+  // 4. Editorial Guideline — the client's rulebook, per workspace (current + approved, via the shared
+  //    Brand Identity read). This is where the Brand RAG leak used to live (an index keyed by the
+  //    PUBLISHER pooled every client's docs into one prompt); the per-client, staff-authored guideline
+  //    is the no-cross-client replacement. Only ever the CURRENT, APPROVED version — never a draft.
+  if (brand.editorialGuideline) {
+    sections.push(`## Editorial Guideline (this client's rulebook — follow it)
 
-  if (egRow && (egRow as { id?: string }).id) {
-    const { data: egVersion } = await client
-      .from('editorial_guideline_versions')
-      .select('rendered_markdown')
-      .eq('editorial_guideline_id', (egRow as { id: string }).id)
-      .eq('is_current', true)
-      .eq('is_approved', true)
-      .is('archived_at', null)
-      .maybeSingle()
-    const md = (egVersion as { rendered_markdown?: string | null } | null)?.rendered_markdown?.trim()
-    if (md) {
-      sections.push(`## Editorial Guideline (this client's rulebook — follow it)
-
-${md}`)
-    }
+${brand.editorialGuideline}`)
   }
 
   // 5. Recent production AND the feedback on it — so the agent learns from corrections.
