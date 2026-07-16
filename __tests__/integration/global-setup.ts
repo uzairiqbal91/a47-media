@@ -78,6 +78,16 @@ const POST_BASELINE_MIGRATIONS: string[] = [
   // O5: brand_research_runs table (staff-triggered deep-research ledger) with its full REVOKE/GRANT
   // footer. Registered so the scratch schema matches prod and the grant-footprint assertion holds.
   '20260716_brand_research_runs.sql',
+  // O1 follow-up: the BEFORE INSERT OR UPDATE trigger that stops a client forging the onboarding
+  // gate columns via direct PostgREST. Registered because the property it enforces is only
+  // observable against real Postgres — a mock would happily "block" nothing.
+  //
+  // The filename is `client_onboarding_status_block_writes` and NOT `block_...` so that it sorts
+  // AFTER `20260716_client_onboarding_status.sql`, which creates the columns its FK references.
+  // This array is hand-ordered, but the Supabase CLI replays supabase/migrations/ by FILENAME —
+  // a `block_*` name sorts first and would fail a fresh replay on "column onboarded_by does not
+  // exist". Keep the two orderings agreeing.
+  '20260716_client_onboarding_status_block_writes.sql',
 ]
 
 /** The scratch database. Dropped and rebuilt on every run — never point this at anything real. */
