@@ -66,12 +66,36 @@ workspace born `'onboarded'` with a forged approver. The underlying policy gap i
 
 ## Pending work — resume points
 
-### 0. 🔴 Live-client activation — the highest-value open action  → **#359**
+### 0. 🔴 Live-client activation — needs a VALIDATION PASS, not a click  → **#359**
 **The agent reads NO editorial guideline for any real client.** berita ks (v2), Myco Sports (v1) and
 South Era Network (v2) are all `is_current` but **unapproved** with `rendered_markdown = null`; only the
 `xyz` e2e throwaway is approved. `loadBrandIdentity` reads only the *current + approved* version, so the
-entire #354 payoff is inert until someone clicks Approve. Also: set berita ks `content_language='ms'`
-(null today → no Malay directive) and **archive `xyz`** (still active, cluttering the roster).
+entire #354 payoff is inert until someone approves.
+
+**DONE 2026-07-17:** berita ks `content_language='ms'`; `xyz` archived.
+
+> **⚠️ This was mis-scoped as "one click per client." It is not.** Prod audit 2026-07-17: **ZERO fields
+> carry `confirmed by AM` / `confirmed by interview` on ANY of the three guidelines** — every field is
+> machine-inferred, defaulted, or explicitly flagged unknown (berita ks: 44 `NEEDS_INTERVIEW` + 11
+> `INFERRED_NEEDS_VALIDATION`; Myco: 23 + 17; South Era: 28 + 13). Approving publishes all of it to the
+> agent as the client's rulebook, under a named human approver. Two fields found by inspection show why
+> this is not a rubber stamp:
+> - `section_17.differentiation` (berita ks) asserts a **"speed-first philosophy prioritizing breaking
+>   stories over complete accuracy"** — an inferred *value judgement* no newsroom would sign.
+> - `section_3.banned_beats` (berita ks) says Religion / Race / Royalty are avoided **"per client
+>   interview"** while carrying an `INFERRED_NEEDS_VALIDATION` marker on a guideline with zero
+>   interview-confirmed fields — **a fabricated provenance citation** (the content is likely right; 3R is
+>   standard Malaysian practice, which is probably how the model knew it). Isolated, not systemic.
+>
+> **The gate did its job — don't route around it.** Approve only via the UI (`POST …/approve` renders
+> `rendered_markdown` from `json_payload` at Step 2 and stamps the signed-in staff actor). A raw-SQL
+> approve is doubly wrong: it forges the approver attribution AND leaves `rendered_markdown` NULL, so
+> `loadBrandIdentity` returns null and the agent reads nothing while the row *looks* approved.
+>
+> **Path:** fix the two bad fields inline (an AM edit transitions the marker to `confirmed by AM`), spot-
+> check the other `INFERRED_NEEDS_VALIDATION` fields, then Approve per client. Deep research (O5) targets
+> §17/§18/§19 — it can re-source `competitors`/`differentiation` with citations, but a values claim needs
+> the client, not a search engine.
 
 ### 1. Native-graphics follow-ups  *(from #338)*
 - **Reference quality — vision-scoring** → **#345**. #340 prefers uploads + de-ranks YouTube, but busy
@@ -143,6 +167,7 @@ gate-column half, not the policy itself.
 
 ## How to resume
 Open a new session in this repo (memory `berita-ks-run-and-stage3` auto-loads). Point me at this file, or
-say **"continue the A47 workbench work"**. Start with **#359** — it's one click per client and it's what
-switches the whole #354 release on. Smallest next wins after that: #360 (chat polish) and #361 (gate
-fold-in).
+say **"continue the A47 workbench work"**. **#359** is what switches the #354 release on — but it needs a
+human validation pass over each guideline first (see §0; it is *not* a 3-click job, and it is not
+automatable: the whole point of the gate is that a person vouches for the content). Smallest next wins:
+#360 (chat polish) and #361 (gate fold-in).

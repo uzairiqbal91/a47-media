@@ -37,17 +37,30 @@ Implements the plan `docs/plans/2026-07-16-001-feat-client-onboarding-lifecycle-
    > the exact bug this release exists to prevent. If a client is ever wrongly locked, **fix that one row
    > by id; never sweep.**
 
-2. **Archive the `xyz` e2e throwaway** (`0e4d45e6-cb59-41d2-b2ba-c6d1320a3255`) — still open → **#359**.
-3. **Approve the live clients' guidelines** — still open, and the highest-value action left: berita ks /
-   Myco Sports / South Era Network are all unapproved, so the agent reads **no** editorial guideline for
-   any real client → **#359**.
+2. **Archive the `xyz` e2e throwaway** — **DONE 2026-07-17** (`0e4d45e6…`, `archived_at` set).
+   berita ks `content_language='ms'` — **DONE 2026-07-17** (the #356 trigger permits the service-role write).
+3. **Approve the live clients' guidelines** — still open, still the highest-value action left, and
+   **bigger than it looked** → **#359**. berita ks / Myco Sports / South Era Network are all unapproved,
+   so the agent reads **no** editorial guideline for any real client. But a prod audit (2026-07-17) found
+   **zero `confirmed by AM` / `confirmed by interview` fields on all three** — approving today would
+   publish ~122 unvalidated machine inferences per client to the agent under a named human approver.
+
+   > **The gate worked; this is it working.** Two berita ks fields prove the point: `section_17.
+   > differentiation` asserts a *"speed-first philosophy prioritizing breaking stories over complete
+   > accuracy"* (an inferred value judgement), and `section_3.banned_beats` cites *"per client interview"*
+   > under an `INFERRED_NEEDS_VALIDATION` marker on a guideline with no interview-confirmed fields
+   > (fabricated provenance; isolated, not systemic). **Approve via the UI only** — `approveCurrentVersion`
+   > renders `rendered_markdown` from `json_payload` and stamps the signed-in actor; a raw-SQL approve
+   > forges attribution *and* leaves `rendered_markdown` NULL (agent reads nothing, row looks approved).
+   > Full detail + path: `2026-07-15-002-run1-resume-state.md` §0.
 
 ## Pending work
 
 **Tracked as GitHub issues; the canonical queue is `2026-07-15-002-run1-resume-state.md`.** Kept here only
 as an index so this doc doesn't drift:
 
-- **#359** — approve the live clients' guidelines (+ berita ks `content_language='ms'`, archive `xyz`).
+- **#359** — approve the live clients' guidelines (needs a human validation pass first — see above).
+  ~~berita ks `content_language='ms'`~~ · ~~archive `xyz`~~ — both done 2026-07-17.
 - **#360** — chat polish: citation dates · reconcile-merge-not-replace · "Thinking…" auto-clear ·
   resumable mid-stream retry (today's retry is pre-token only).
 - **#361** — fold `requireOnboarded` into `resolveWorkspaceActor` (it's an opt-in second call today).
@@ -67,4 +80,5 @@ as an index so this doc doesn't drift:
 ## How to resume
 **Don't resume from this file — it's the record, not the queue.** Go to
 `docs/plans/2026-07-15-002-run1-resume-state.md` (the canonical handoff + pending list) and pick an issue.
-Start with **#359**: one click per client, and it's what actually switches this release on.
+**#359** is what actually switches this release on — but read its §0 first: it needs a human validation
+pass per client, not a click, and it cannot be scripted.
