@@ -11,7 +11,7 @@
 - ✅ Phase 3 (`bf08f5e6`) — motion board depicts the decided move.
 - ⏸️ Phase 4 (render-time consistency log) — deferred per recommendation. **Note this is why `camera_move` does not yet drive the render** (`submit-shot-render` still uses `video_prompt`); today the field's only consumer is the motion board.
 - 🔧 **Review follow-ups applied in PR #355** (see that PR's review commit): the restraint lever is word-boundary matched (`includes()` was negation-blind — "unrestrained" matched `restrain`); `allowedCameraKeys()` is now the single contract the prompt offers AND the route enforces (the route previously accepted the whole vocab, so an off-family `whip_pan` could persist on a grief beat — the audited bug); `cutRhythmRule`'s camera clause removed (the surviving 3rd voice).
-- ⏳ **Still pending Ken's manual run:** `20260716_extend_story_block_client_writes_camera_move.sql` — the trigger coverage this plan's Phase 0 scoped in (see the correction under Phase 0 below).
+- ✅ **Trigger coverage — APPLIED 2026-07-16 (Ken).** `20260716_extend_story_block_client_writes_camera_move.sql`, the coverage this plan's Phase 0 scoped in (see the correction under Phase 0 — the original instruction pointed at the wrong file). Probed live: forged `camera_move` UPDATE → 42501; the storyboard INSERT still succeeds; no existing protection dropped.
 
 ## Problem (from the path audit)
 

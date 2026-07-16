@@ -1,14 +1,28 @@
 -- Story Studio · Add `story_shots.camera_move` to the server-managed column guard.
 --
--- ⚠ NOT YET APPLIED — Ken runs this by hand in the Supabase SQL Editor (Story Studio
--- convention: story_* DDL is never applied via apply_migration/MCP). Until it runs, prod
--- keeps the gap this file closes. Do not mark it applied here without probing prod first;
--- a migration file in the repo and a migration applied to prod are separate facts.
+-- APPLIED TO PROD 2026-07-16 by Ken (Supabase SQL Editor — Story Studio convention:
+-- story_* DDL is never applied via apply_migration/MCP).
 --
--- Verify AFTER running (assert the guard, don't trust the apply's success response):
---   SELECT pg_get_functiondef(oid) LIKE '%camera_move%' AS covered
---     FROM pg_proc WHERE proname = 'story_studio_block_client_writes';
---   -- expect: covered = t
+-- Confirmed by probing prod, not by trusting the apply's success response — the failure
+-- this guard family exists to document is a DDL statement that reports success and
+-- changes nothing, which looks identical to one that worked. Structure:
+--   * pg_get_functiondef → contains camera_move ✓, and STILL contains end_keyframe_url /
+--     motion_board_url / copyright_refined / narration_status ✓ (no protection dropped —
+--     this file is a clause-by-clause superset of its predecessor)
+--   * SET search_path present ✓; no TG_OP branch ✓ (correct — UPDATE-only, see TRAP 2)
+--   * pg_trigger: story_shots_protect / story_scenes_protect / story_reference_assets_protect
+--     all still BEFORE UPDATE only, enabled — no INSERT bit ✓
+--   * has_function_privilege → authenticated=f, anon=f, service_role=t ✓ (the footer held;
+--     CREATE OR REPLACE re-triggers ALTER DEFAULT PRIVILEGES, so this needed asserting)
+--
+-- Behaviour, probed under a forged `authenticated` JWT claim inside an always-rolled-back
+-- DO block (a guard that has not been shown to fire is not known to guard anything):
+--   * forged UPDATE of camera_move        → BLOCKED, 42501 ✓
+--   * UPDATE of an unguarded column        → still writable ✓ (not a blanket reject)
+--   * INSERT writing camera_move as the user client → SUCCEEDS ✓  ← the TRAP 2 check:
+--     this is the storyboard route's exact path, and had it raised 42501, every
+--     storyboard generation for every user would be broken.
+--   Prod verified untouched afterwards (0 probe rows, 0 forged values, 163 shots).
 --
 -- ─── What this closes ───
 --
@@ -17,10 +31,10 @@
 -- bounding it to that beat's allowed set. No route lets a client set it — `patchSchema`
 -- in src/app/api/story-studio/shots/[id]/route.ts has no `cameraMove` field. But
 -- `story_shots_update` RLS is `USING (auth.uid() = publisher_id)` with no column
--- restriction and `authenticated` holds table-level UPDATE, so today a signed-in user can
--- PATCH any string into their own shot's camera_move over direct PostgREST, bypassing that
--- validation entirely. RLS confines it to the actor's own rows — this is own-row tampering
--- defence, not a cross-user fix — and impact today is low (the sole consumer,
+-- restriction and `authenticated` holds table-level UPDATE, so before this ran a signed-in
+-- user could PATCH any string into their own shot's camera_move over direct PostgREST,
+-- bypassing that validation entirely. RLS confines it to the actor's own rows — this is
+-- own-row tampering defence, not a cross-user fix — and impact was low (the sole consumer,
 -- generate-shot-motion-board.ts, reads it through cameraPhrase()'s strict CAMERA_VOCAB
 -- lookup, so an unrecognised string degrades to "omit the camera line" rather than
 -- injecting prompt text). It is the deferred Phase 4 (submit-shot-render reading
