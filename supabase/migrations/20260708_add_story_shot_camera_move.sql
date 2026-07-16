@@ -5,7 +5,24 @@
 -- parsing the videoPrompt (motion board + render), so no backfill is required.
 --
 -- MANUAL RUN ONLY — Ken applies this in the Supabase SQL Editor (never apply_migration).
--- LOAD-BEARING: the storyboard insert writes camera_move, so this must be applied
--- before the Phase 2 code runs live or storyboard generation 500s on the missing column.
+--
+-- APPLIED TO PROD 2026-07-13. Confirmed 2026-07-16 by querying prod directly rather than
+-- trusting the apply (hand-run DDL never reaches supabase_migrations.schema_migrations, so
+-- migration history is NOT a valid check here — only information_schema is):
+--   SELECT column_name, data_type, is_nullable FROM information_schema.columns
+--    WHERE table_schema='public' AND table_name='story_shots' AND column_name='camera_move';
+--   -- got: camera_move | text | YES ✓
+-- Corroborated by the prod pg_dump baseline (supabase/baseline/0001_public_schema.sql:3126,
+-- dumped 2026-07-14) and by 3 live rows written by this feature on 2026-07-13.
+--
+-- It was LOAD-BEARING: the storyboard insert writes camera_move unconditionally, so had the
+-- code shipped first, EVERY scene of EVERY storyboard would have failed the insert (42703)
+-- — the route returns HTTP 200 with per-scene `ok:false`, so it surfaces as "Failed to save
+-- shots" platform-wide rather than a crash. DDL-before-code was the correct order and was
+-- followed. Idempotent (IF NOT EXISTS), so re-running is a safe no-op.
+--
+-- Rollback: a code revert is safe with the column in place (nullable, no CHECK, no FK,
+-- nothing else references it) — populated rows sit inert. Dropping the column is never
+-- required.
 
 ALTER TABLE story_shots ADD COLUMN IF NOT EXISTS camera_move text;

@@ -3,7 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { buildStoryboardScenePrompts, roundShotTimecodes } from '@/lib/ai/story-studio/prompts'
 import { checkStoryLlmRateLimit } from '@/lib/story-studio/rate-limit'
-import { CAMERA_VOCAB } from '@/lib/ai/seedance-prompt-kit'
+import { allowedCameraKeys, resolveEchoedCameraMove } from '@/lib/story-studio/emotion'
 import {
   beatSheetSchema, storyboardSceneResponseSchema, MAX_SHOTS_PER_EPISODE,
   MAX_SHOTS_PER_SCENE, MAX_EPISODE_SECONDS, SHOT_DURATION_MIN, SHOT_DURATION_MAX,
@@ -183,6 +183,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         temperature: 0.7, maxTokens: 4096, timeout: 120_000, responseFormat: { type: 'json_object' },
       })
       const parsed = parseAIResponse(raw) as { shots?: Array<Record<string, unknown>> } | null
+      // The keys this beat's emotion actually offered — the enforcement half of the
+      // camera contract the prompt states in prose.
+      const allowedMoves = allowedCameraKeys(beat.mood, beat.emotionalIntensity, beat.valence)
       // clamp small LLM overshoots instead of failing the scene (provider-valid
       // range is 4–15s; a slightly long prompt is truncated, not rejected)
       if (parsed?.shots && Array.isArray(parsed.shots)) {
@@ -194,6 +197,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           // round any decimal timecodes to whole seconds (clean motion list) before clamping
           if (typeof shot.videoPrompt === 'string') shot.videoPrompt = roundShotTimecodes(shot.videoPrompt).slice(0, 4900)
           if (Array.isArray(shot.referenceNames)) shot.referenceNames = shot.referenceNames.slice(0, 4)
+          // Drop any camera echo this beat did not offer (see resolveEchoedCameraMove
+          // for what that rejects and why). DELETE, not set-to-null: the field is
+          // `.optional()`, so it must be ABSENT for the parse below to accept it — and
+          // this runs BEFORE safeParse so a rejected echo can never fail the scene.
+          if (shot.cameraMove !== undefined && resolveEchoedCameraMove(shot.cameraMove, allowedMoves) === null) {
+            console.warn(`[story-studio] scene ${scene.scene_number}: dropped off-contract cameraMove ${JSON.stringify(shot.cameraMove)} (offered: ${allowedMoves.join(', ') || 'none'})`)
+            delete shot.cameraMove
+          }
         }
         parsed.shots = parsed.shots.slice(0, MAX_SHOTS_PER_SCENE)
       }
@@ -274,8 +285,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         duration_sec: s.durationSec,
         image_prompt: s.imagePrompt,
         video_prompt: s.videoPrompt,
-        // the LLM's echoed camera key — only stored if it's a real vocab key (else null)
-        camera_move: (typeof s.cameraMove === 'string' && CAMERA_VOCAB.some(m => m.key === s.cameraMove)) ? s.cameraMove : null,
+        // the LLM's echoed camera key, already bounded to this beat's allowed set in
+        // generateForScene (anything else was dropped there) — so null means "no
+        // usable answer", and the motion board falls back to videoPrompt parsing.
+        camera_move: s.cameraMove ?? null,
         transition: (s.transition === 'continuous' || s.transition === 'match_cut') ? s.transition : 'cut',
         end_image_prompt: s.endImagePrompt ?? null,
       })))

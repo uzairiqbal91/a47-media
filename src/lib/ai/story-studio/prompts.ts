@@ -1,6 +1,6 @@
 import type { Beat, Brief, DramaSubgenre, StoryGenre, StoryLanguage, VisualStyle } from '@/types/story-studio'
 import { LANGUAGE_LABELS, MAX_EPISODE_SECONDS, MAX_SHOTS_PER_SCENE, BRIEF_LENGTH_SPEC, BRIEF_TONE_LABELS, BRIEF_ENDING_LABELS, isBuiltInSubgenre } from '@/types/story-studio'
-import { emotionWordsPerSec, densityGuidance, shotTempoGuidance, cameraGuidance, decideCameraMove } from '@/lib/story-studio/emotion'
+import { emotionWordsPerSec, densityGuidance, shotTempoGuidance, cameraGuidance, allowedCameraKeys } from '@/lib/story-studio/emotion'
 import { negativesList } from '@/lib/ai/seedance-prompt-kit'
 
 // Visual art-direction lock. Injected into EVERY reference-image + keyframe
@@ -479,10 +479,9 @@ export function buildStoryboardScenePrompts(
   // (decideCameraMove) gated by mood family+valence is the source of truth; the LLM
   // picks the specific key from the allowed set for scene fit + echoes it back.
   const camera = cameraGuidance(beat.mood, beat.emotionalIntensity, beat.valence)
-  const cameraDecision = decideCameraMove(beat.mood, beat.emotionalIntensity, beat.valence)
-  const cameraKeys = cameraDecision
-    ? Array.from(new Set([cameraDecision.key, ...cameraDecision.alternates, 'static']))
-    : []
+  // The same set the storyboard route enforces when persisting the echoed key —
+  // one function, so the offer and the acceptance cannot drift apart.
+  const cameraKeys = allowedCameraKeys(beat.mood, beat.emotionalIntensity, beat.valence)
   // Low-arousal beats must BREATHE: the universal "put a timecoded cut-list inside a
   // shot" encouragement below otherwise leaks montage into quiet beats (verified —
   // intensity ≤3 still produced cut-lists and ~7.8s shots, never the intended 10-15s
@@ -490,7 +489,10 @@ export function buildStoryboardScenePrompts(
   // moderate/high/peak bands keep the montage-positive guidance (they need it).
   const lowArousal = (beat.emotionalIntensity ?? 5) <= 3
   const cutRhythmRule = lowArousal
-    ? `This is a LOW-AROUSAL, slow-tempo scene — it must BREATHE. Do NOT use internal timecoded cut-lists or a montage feel here. Hold on long, still takes (10–15s) with a slow or static camera and let single moments play out; minimal cutting.`
+    // Cut rhythm + shot LENGTH only — no camera clause. This was the third camera
+    // voice (alongside cameraGuidance and shotTempoGuidance); the move is now
+    // decided once, by decideCameraMove, and stated in the CAMERA line below.
+    ? `This is a LOW-AROUSAL, slow-tempo scene — it must BREATHE. Do NOT use internal timecoded cut-lists or a montage feel here. Hold on long, uninterrupted takes (10–15s) and let single moments play out; minimal cutting.`
     : `Sub-4s clips are impossible, so fast pacing WITHIN one continuous moment goes inside that shot's videoPrompt as a SHORT timecoded micro-list — AT MOST ~3 cut-points, all of the SAME action in the SAME space. Use WHOLE-SECOND timecodes only (integers — 0s, 1s, 2s…), each segment ≥1s, never decimals, e.g.:
 "0–2s: close-up of hands on the desk; 2–3s: tighter on the pen; 3–5s: macro of the ink line…"
 This is for micro-pacing ONE moment — it is NOT for stringing the scene's separate beats together. Keep each shot to ONE coherent action in ONE space; the model renders a single clear moment far better than a whole scene crammed in. When a scene has several DISTINCT beats (a reaction, then a shove, then an object falling), give each beat its OWN shot — never fold them into one over-packed clip.`

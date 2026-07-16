@@ -103,10 +103,18 @@ export function foldNegativeIntoPrompt(prompt: string, rawNegative?: string | nu
 }
 
 // ── 3. Camera-movement vocabulary ──────────────────────────────────
-// The 10 terms probed live on Seedance 2.0 (2026-07-06/07), all confirmed by Ken
-// to render as intended — locked flat (no risk tiers). Sourced from the 46-move
-// library (aicameramovements.com); harvested as slot-in camera language, NOT the
-// site's standalone 5-field prompts. `intent` is the one-line narrative use.
+// 13 moves, and they do NOT share a provenance — do not read this list as uniformly
+// validated:
+//   • The 10 non-`slow_*` terms were probed live on Seedance 2.0 (2026-07-06/07), all
+//     confirmed by Ken to render as intended — locked flat (no risk tiers). Sourced from
+//     the 46-move library (aicameramovements.com); harvested as slot-in camera language,
+//     NOT the site's standalone 5-field prompts.
+//   • `slow_push_in` / `slow_pull_out` / `slow_drift` were added later (2026-07-08) so the
+//     low band could express "still but not frozen" for Story Studio's grief/tender beats,
+//     which `static` alone could not. They are NOT yet live-probed on Seedance 2.0 — worth
+//     a probe before they carry real traffic through the AI-Videos picker, which surfaces
+//     every entry here.
+// `intent` is the one-line narrative use.
 export type CameraIntensity = 'low' | 'med' | 'high'
 
 export interface CameraMove {

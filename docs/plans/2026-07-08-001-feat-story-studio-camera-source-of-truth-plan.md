@@ -2,14 +2,16 @@
 
 **Date:** 2026-07-08
 **Branch:** `feat/story-studio-camera-source-of-truth` (off the foundation `feat/seedance-prompt-kit`)
-**Status:** Phases 1–3 DONE + committed (33 tests, clean tsc). Phase 0 (DDL) PENDING Ken. Phase 4 DEFERRED. Commit-only; no push/PR until Ken asks.
+**Status:** Phases 0–3 DONE. Shipped as **PR #355**. Phase 4 DEFERRED.
 
 **Progress:**
-- ✅ Phase 1 (`adbc2216`) — vocab low-band moves + `decideCameraMove` + restraint lever + tests.
-- ✅ Phase 2 (`749b1aa6`) — storyboard tell-not-suggest, `cameraMove` in JSON schema, persist to `story_shots.camera_move`, migration `20260708` (unapplied).
-- ✅ Phase 3 (`e3da0ed9`) — motion board depicts the decided move.
-- ⏳ **Phase 0 (Ken):** run `20260708_add_story_shot_camera_move.sql` in Supabase SQL Editor BEFORE this code runs live — the storyboard insert writes `camera_move`, so generation 500s without the column.
-- ⏸️ Phase 4 (render-time consistency log) — deferred per recommendation.
+- ✅ **Phase 0 (Ken) — DDL APPLIED 2026-07-13.** `20260708_add_story_shot_camera_move.sql` ran in the Supabase SQL Editor. Re-verified against prod 2026-07-16 (`information_schema` → `camera_move | text | YES`; also in the 2026-07-14 `supabase/baseline` prod dump; 3 live rows). DDL landed before the code, which was the required order.
+- ✅ Phase 1 (`3f50cd22`) — vocab low-band moves + `decideCameraMove` + restraint lever + tests.
+- ✅ Phase 2 (`cbf8924e`) — storyboard tell-not-suggest, `cameraMove` in JSON schema, persist to `story_shots.camera_move`, migration `20260708`.
+- ✅ Phase 3 (`bf08f5e6`) — motion board depicts the decided move.
+- ⏸️ Phase 4 (render-time consistency log) — deferred per recommendation. **Note this is why `camera_move` does not yet drive the render** (`submit-shot-render` still uses `video_prompt`); today the field's only consumer is the motion board.
+- 🔧 **Review follow-ups applied in PR #355** (see that PR's review commit): the restraint lever is word-boundary matched (`includes()` was negation-blind — "unrestrained" matched `restrain`); `allowedCameraKeys()` is now the single contract the prompt offers AND the route enforces (the route previously accepted the whole vocab, so an off-family `whip_pan` could persist on a grief beat — the audited bug); `cutRhythmRule`'s camera clause removed (the surviving 3rd voice).
+- ⏳ **Still pending Ken's manual run:** `20260716_extend_story_block_client_writes_camera_move.sql` — the trigger coverage this plan's Phase 0 scoped in (see the correction under Phase 0 below).
 
 ## Problem (from the path audit)
 
@@ -48,7 +50,7 @@ Make **one** camera decision, from emotion + scene, in one place; record it on t
 - `slow_push_in` (low) — slow, smooth push toward the subject; intimacy/dread building.
 - `slow_pull_out` (low) — slow drift back; isolation/aftermath.
 - `slow_drift` (low) — a barely-perceptible slow pan/drift; keeps a still frame alive.
-These are Story-Studio-motivated but live in the shared kit, so the AI-Videos + reels camera dropdowns inherit them for free.
+These are Story-Studio-motivated but live in the shared kit, so the AI-Videos camera dropdown (`VideoGeneratorForm`, the ONLY CAMERA_VOCAB picker in the app) inherits them for free. NOTE: earlier drafts of this plan also claimed a reels picker — there is none.
 
 **D3 — Family → move map** (in `decideCameraMove`, gated by `moodFamily` first, arousal backbone as fallback):
 
@@ -66,7 +68,7 @@ The key insight encoded: **for still families, intensity scales stillness, not s
 
 **D4 — Backward compatible.** `story_shots.camera_move` is nullable. Legacy shots (null) fall back to today's behavior: motion board + render parse the `videoPrompt`. No backfill.
 
-**D5 — Story Studio only.** AI-Videos/reels already have the CAMERA_VOCAB dropdown; they're untouched except they gain the new low-band moves (D2). The decision function is Story-Studio-specific (it needs `moodFamily`, which is a story concept).
+**D5 — Story Studio only.** AI-Videos already has the CAMERA_VOCAB dropdown; it is untouched except that it gains the new low-band moves (D2). (Reels has NO camera picker — a claim in earlier drafts of this plan that it did was wrong; `VideoGeneratorForm` is the only consumer.) The decision function is Story-Studio-specific (it needs `moodFamily`, which is a story concept).
 
 ## Phases
 
@@ -74,8 +76,24 @@ The key insight encoded: **for still families, intensity scales stillness, not s
 ```sql
 ALTER TABLE story_shots ADD COLUMN camera_move text;
 ```
-Also add to `supabase/migrations/20260708_add_story_shot_camera_move.sql` (committed, not auto-applied) and extend `story_studio_block_client_writes` coverage (it's a server-managed column) — fold into the already-pending `20260623_extend_story_block_client_writes.sql` rather than a new trigger migration.
+Also add to `supabase/migrations/20260708_add_story_shot_camera_move.sql` (committed, not auto-applied) and extend `story_studio_block_client_writes` coverage (it's a server-managed column).
 → verify: `SELECT camera_move FROM story_shots LIMIT 1` returns without error.
+
+> **CORRECTION (2026-07-16, PR #355 review).** This section originally said to "fold into the
+> already-pending `20260623_extend_story_block_client_writes.sql` rather than a new trigger
+> migration." **That instruction is wrong and was acted on by five separate reviewers.**
+> `20260623` **is applied in prod** (verified via `pg_get_functiondef`; also visible in the
+> 2026-07-14 baseline dump) — editing it is a **silent no-op**: the file looks fixed, prod keeps
+> the gap, and `migrations-fresh-replay` self-skips so CI never catches it. The instruction came
+> from CLAUDE.md's then-stale "ready but unapplied" line, now corrected. A new server-managed
+> column needs a **NEW** migration that `CREATE OR REPLACE`s the whole function →
+> `20260716_extend_story_block_client_writes_camera_move.sql`.
+>
+> Two further constraints that file records in full: keep the guard **`BEFORE UPDATE` only**
+> (the storyboard route inserts shots through the *user's* RLS client and writes `camera_move`,
+> so an INSERT arm — copying the sibling `client_workspaces` guard's `INSERT OR UPDATE` shape —
+> raises 42501 on every generation), and re-assert the `REVOKE …/GRANT TO service_role` footer
+> on every `CREATE OR REPLACE`.
 
 ### Phase 1 — Vocab + the decider (pure, no DB) — foundation kit
 - `seedance-prompt-kit.ts`: add `slow_push_in` / `slow_pull_out` / `slow_drift` to `CAMERA_VOCAB` (low band). Update the kit test count (10 → 13) + the `cameraMovesFor('low')` assertion.
@@ -99,9 +117,9 @@ Also add to `supabase/migrations/20260708_add_story_shot_camera_move.sql` (commi
 ## Risk / scope
 - **DB column** — one nullable TEXT, manual DDL, coordinated with Ken. Low blast radius (nullable, fallback path intact).
 - **Prompt change** — the storyboard prompt is load-bearing and heavily tuned; the change is *narrowing* the camera guidance (one move vs a band), not restructuring. Keep the hard rules (`INTENTIONAL CAMERA`, `REAL-TIME MOTION`) verbatim.
-- **Shared vocab** — adding low-band moves is additive; existing keys unchanged, so AI-Videos/reels dropdowns don't break (they gain 3 options).
+- **Shared vocab** — adding low-band moves is additive; existing keys unchanged, so the AI-Videos dropdown does not break (it gains 3 options).
 - **Touch list:** `seedance-prompt-kit.ts` (+test), `emotion.ts` (+test), `prompts.ts` (storyboard + motion board builders), the two storyboard routes, `generate-shot-motion-board.ts`, `submit-shot-render.ts` (Phase 4). Story-Studio-scoped.
-- **Not in scope:** backfilling legacy shots; a seed/IP-Adapter hard-lock; changing `routeShot`/model selection; AI-Videos/reels camera behavior.
+- **Not in scope:** backfilling legacy shots; a seed/IP-Adapter hard-lock; changing `routeShot`/model selection; AI-Videos camera behavior.
 
 ## Open question for Ken
 - Phase 4 — worth building the consistency log now, or ship Phases 0–3 and add enforcement only if the field and the free text drift in practice? (Recommend: defer Phase 4.)
