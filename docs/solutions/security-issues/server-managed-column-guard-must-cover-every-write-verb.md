@@ -1,6 +1,7 @@
 ---
 title: "Server-managed column guard must cover every write verb: column REVOKE no-op, then UPDATE-only trigger left INSERT wide open"
 date: 2026-07-16
+last_updated: 2026-07-17
 category: security-issues
 module: client-workspaces-onboarding-gate
 problem_type: security_issue
@@ -236,15 +237,43 @@ door and it does not go through your routes. Before declaring a column server-ma
 was scoped to the verb the bug report mentioned. `FOR ALL` in the policy is the tell.
 
 **This trigger family has now been under-scoped at ship time on two separate features** (session
-history). No prior session records *why* the `story_studio_block_client_writes` precedent is
-`BEFORE UPDATE` only — the rationale simply is not written down, so the INSERT gap here was inherited
-by copying a shape without its reasoning, not by dismissing a known risk. Meanwhile CLAUDE.md already
-documents an analogous still-open gap on the precedent itself: `story_studio_block_client_writes`
-does not cover the newer server-managed columns (`end_keyframe_*`, `motion_board_*`,
-`copyright_refined`, `narration_*`), with fix SQL written but unapplied. When you borrow this
-pattern, re-derive its scope for **your** table — the precedent's verb coverage is a fact about
-*its* threat model, not a default. Here, the story tables have no reachable-by-strangers INSERT; on
-`client_workspaces`, INSERT is the *easier* door.
+history). At the time of writing, no prior session recorded *why* the
+`story_studio_block_client_writes` precedent is `BEFORE UPDATE` only — the rationale simply was not
+written down, so the INSERT gap here was inherited by copying a shape without its reasoning, not by
+dismissing a known risk. When you borrow this pattern, re-derive its scope for **your** table — the
+precedent's verb coverage is a fact about *its* threat model, not a default. Here, the story tables
+have no reachable-by-strangers INSERT; on `client_workspaces`, INSERT is the *easier* door.
+
+> **Update (2026-07-17).** Both halves of that paragraph have since been closed, and the way they
+> closed is worth more than the original claim.
+>
+> **The missing rationale is now written down** — in
+> `supabase/migrations/20260716_extend_story_block_client_writes_camera_move.sql`'s header and at
+> CLAUDE.md's trigger-gap bullet. It is stronger than "no stranger can INSERT": an INSERT arm on
+> `story_shots` is not merely *unnecessary*, it is **impossible**. The storyboard route inserts shots
+> through the **user's own RLS client** and writes the guarded column as it goes, so an INSERT arm
+> would raise 42501 on every storyboard generation, for every user. **The shape then travelled back
+> the other way**: reviewing the `camera_move` PR, five reviewer personas nearly copied *this doc's*
+> `BEFORE INSERT OR UPDATE` onto `story_shots`. So the same shape has now been copied twice between
+> these two tables and was wrong both times — too narrow here (a breach), too wide there (an outage).
+> That is the strongest possible confirmation of this section's own rule, and the reason it now says
+> *record the rationale*, not just *re-derive the scope*.
+>
+> Note also that identity is **not** the discriminator, tempting as it is: both tables are created
+> through the owner's own RLS client (`src/app/api/workspaces/route.ts:44` and the storyboard route
+> both call `createClient()`). What separates them is the **value** the legitimate creation writes —
+> here a fixed default (`'onboarding'`) a guard can name, there a real server-decided value nothing
+> can. That is why *this* table's narrow INSERT arm works and why no form of one transfers.
+>
+> **The "still-open gap" claim was already false when written.** It quoted a stale CLAUDE.md line
+> saying `20260623_extend_story_block_client_writes.sql` was "ready but unapplied". It was applied —
+> `end_keyframe_*`, `motion_board_*`, `copyright_refined` and `narration_*` have been covered in prod
+> throughout (verified via `pg_get_functiondef`; the line was corrected on `main`). That stale line
+> went on to mislead five reviewers into proposing a silent no-op — editing an already-applied
+> migration. Only `motion_board_status` remains uncovered.
+>
+> Full account, including the probe that proves both directions:
+> [`story-studio-camera-move-guard-stale-migration-claim-and-verb-copy-trap.md`](story-studio-camera-move-guard-stale-migration-claim-and-verb-copy-trap.md).
 
 **Guard tests must be mutation-tested — a guard test that passes proves nothing until you have shown
 it can fail.** Three traps hit in this session, all in `__tests__/integration/rls-smoke.test.ts`:
@@ -277,15 +306,26 @@ reject and breaks Add Client.
   one covers **function EXECUTE**, this one covers **table column writes**.
 - [`security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md`](security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md)
   — the narrower ancestor of the sec-new-01 rule ("assert the grant, not the policy").
+- [`story-studio-camera-move-guard-stale-migration-claim-and-verb-copy-trap.md`](story-studio-camera-move-guard-stale-migration-claim-and-verb-copy-trap.md)
+  — **read this one next.** The same family on `story_shots`, where the verb answer is the
+  **opposite** of this doc's, and copying this doc's shape would have taken storyboard generation
+  down for every user. It is the confirming counter-example to this doc's "re-derive the scope" rule,
+  it corrects the stale "unapplied" claim quoted above, and it extends "a REVOKE is a hypothesis
+  until a probe confirms it" to a doc's applied-state claim. Its probe-both-ways discipline (forged
+  write blocked **and** the real write path still succeeding) is the generalisation of this doc's
+  "keep the happy-path test next to the guard tests".
 
 **The trigger-not-grant pattern now has three instances in this repo** — worth recognising as the
 house idiom for a server-managed column:
 
-| Instance | Where |
-|---|---|
-| `prevent_self_update_is_staff` — only `service_role` may flip `publishers.is_staff` | `supabase/baseline/0001_public_schema.sql:667` |
-| `story_studio_block_client_writes` — server-managed `story_*` output columns | `supabase/migrations/20260612_create_story_studio_tables.sql`, extended `20260623_extend_story_block_client_writes.sql` |
-| `client_workspaces_block_client_writes` — the onboarding gate columns (this doc) | `supabase/migrations/20260716_client_onboarding_status_block_writes.sql` |
+| Instance | Verb scope | Where |
+|---|---|---|
+| `prevent_self_update_is_staff` — only `service_role` may flip `publishers.is_staff` | BEFORE UPDATE | `supabase/baseline/0001_public_schema.sql:667` (fn) / `:5707` (trigger) |
+| `story_studio_block_client_writes` — server-managed `story_*` output columns | **BEFORE UPDATE only** — an INSERT arm would break every storyboard generation (the route inserts via the user's RLS client) | `supabase/migrations/20260612_create_story_studio_tables.sql`, extended `20260623_extend_story_block_client_writes.sql`, then `20260716_extend_story_block_client_writes_camera_move.sql` |
+| `client_workspaces_block_client_writes` — the onboarding gate columns (this doc) | BEFORE INSERT OR UPDATE — INSERT is the easier door here, and the legitimate insert writes a fixed default a narrow arm can admit | `supabase/migrations/20260716_client_onboarding_status_block_writes.sql` |
+
+The verb-scope column is the point of the table: **it differs per instance, and every instance is
+right for its own table.** Read it before borrowing any of them.
 
 **GitHub:**
 
