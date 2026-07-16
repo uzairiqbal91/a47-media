@@ -7,7 +7,7 @@ Shared domain vocabulary for this project — entities, named processes, and sta
 ### Client workspace
 A staff-managed container for one client's brand setup, content, and agent configuration — the unit the Clients section and Mission Control are organized around. A Regulated workspace is a client workspace that additionally has a compliance jurisdiction configured.
 
-Ownership and visibility follow two models that must never be conflated: a workspace is single-owner for writes (only its creating staff member may mutate it), while reads widen to all staff through Cross-staff visibility. Loosening write-ownership to achieve visibility is the mistake the two-model split exists to prevent.
+Access follows a single predicate: a workspace may be acted on by its creator or by any staff member. Reads and writes use the same rule — an earlier model that kept writes creator-only while letting reads widen to all staff was the source of a recurring bug, because a surface that lists workspaces and a surface that opens them then disagree about who is allowed in (see Cross-staff visibility).
 
 ### Master Lens
 The brand-voice profile bound to a client workspace that governs how its content sounds. A workspace becomes production-eligible only once its Master Lens reaches the Definitive state; until then it has no lens or only draft versions.
@@ -19,7 +19,24 @@ The status of the Master Lens version promoted to a workspace's canonical, in-ef
 The staff cockpit that lists every client workspace whose Master Lens has reached the Definitive state, with per-workspace production stats. It is gated to Definitive clients; the broader Clients CRM lists all client workspaces regardless of lens status.
 
 ### Cross-staff visibility
-The rule that any staff member can see and open every client workspace regardless of who created it, even though each workspace stays single-owner for writes. Visibility is granted through a verified staff-only bypass, never by relaxing per-workspace ownership — reads widen to all staff while writes stay owner-scoped. A surface that lists workspaces and a surface that opens them must use this same model, or it will list workspaces it cannot open.
+The rule that any staff member can see, open, and act on every client workspace regardless of who created it. It is one half of the single access predicate, the other being the workspace's own creator.
+
+The rule it encodes is that a surface listing workspaces and a surface opening them must share one access model. Splitting them — letting reads widen to all staff while writes stayed creator-only — meant staff could open a colleague's workspace and be refused the instant they used it. That split has shipped as a bug more than once, which is why the two halves are now one predicate rather than two models to keep in sync.
+
+### Editorial guideline
+The approved brand document for a client workspace — simultaneously the client's profile and the thing whose approval unlocks the workspace. It is the only form of the brand voice the agent is given: an unapproved guideline reaches the agent as nothing at all, so a workspace with a drafted-but-unapproved guideline has an agent working blind.
+
+### Onboarding gate
+The rule that a client workspace stays locked to its onboarding flow — its chat, content and automation surfaces refusing to run — until its Editorial guideline is approved. Approving the guideline is what unlocks a gated workspace, and the same act records who approved it and when.
+
+The gate exists to make one state impossible: an unlocked workspace whose agent has no approved brand document. It therefore binds only workspaces that pass through onboarding — clients predating the gate were grandfathered unlocked, and a workspace created around an already-graduated brand voice is born unlocked rather than gated and then released.
+
+Its unlock status and approval attribution are Server-managed columns — a client able to set either could unlock their own workspace and forge the approval that authorized it, which is the gate's whole failure mode.
+
+### Server-managed column
+A field on a record that only the server may set, even where the client owns the record and may freely edit its other fields. Approval attribution, lifecycle status, and generated-asset state are the recurring examples.
+
+Enforcement belongs at the database boundary, as a rule that rejects the write unless the writer is the service identity. Two tempting alternatives do not work: revoking the client's privilege on the individual field silently does nothing while they hold a write grant over the whole record, and a check in the application route is bypassed entirely by a direct API call. The guard must cover every way in — a record *created* already carrying forged values is the same breach as one *edited* into that state, and creation is often the easier door.
 
 ## Compliance gate
 

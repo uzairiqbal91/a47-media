@@ -1,0 +1,305 @@
+---
+title: "Server-managed column guard must cover every write verb: column REVOKE no-op, then UPDATE-only trigger left INSERT wide open"
+date: 2026-07-16
+category: security-issues
+module: client-workspaces-onboarding-gate
+problem_type: security_issue
+component: database
+severity: critical
+symptoms:
+  - "PR #354's `REVOKE UPDATE (onboarding_status, onboarded_at, onboarded_by, content_language) ON public.client_workspaces FROM authenticated, anon;` is accepted by Postgres and changes nothing"
+  - "`has_column_privilege` still returns true for all four onboarding-gate columns after that migration runs, because `authenticated` holds TABLE-level UPDATE, which implies every column, and a column-level REVOKE only removes column-specific grants"
+  - "PR #356's fix (a `BEFORE UPDATE` trigger raising 42501 on a client write to the gate columns) is the correct mechanism but only guards one verb"
+  - "`client_workspaces`' only RLS policy, `owner_all FOR ALL TO authenticated USING (created_by = auth.uid() AND archived_at IS NULL) WITH CHECK (created_by = auth.uid())`, has no `is_staff` predicate, and `authenticated` holds a table-level INSERT grant"
+  - "Any signed-in non-staff user can INSERT a `client_workspaces` row directly via PostgREST already `onboarding_status = 'onboarded'` with a forged `onboarded_by`/`onboarded_at` and an unvalidated `content_language`, entirely bypassing the `is_staff` check that only exists in `POST /api/workspaces` \u2014 reproduced live against the integration database"
+root_cause: missing_validation
+resolution_type: migration
+related_components:
+  - database
+  - authentication
+  - "supabase/migrations/20260716_client_onboarding_status_block_writes.sql"
+tags:
+  - postgres-grants
+  - column-level-revoke
+  - rls-policy
+  - before-insert-trigger
+  - is-staff
+  - audit-forgery
+  - onboarding-gate
+  - server-managed-column
+---
+
+# Making a column server-managed on Supabase, and the two ways it silently fails
+
+## Problem
+
+The client onboarding lifecycle (#354) added four columns to `public.client_workspaces` that the
+server alone is supposed to own:
+
+- `onboarding_status` — the O6 hard gate. `'onboarded'` unlocks the workspace's Chat/Content/Automations tabs.
+- `onboarded_by` / `onboarded_at` — the approval audit trail. The approve route derives the approver
+  from the session server-side *precisely* so it cannot be forged.
+- `content_language` — reaches the agent's system prompt verbatim. `src/lib/agent/workspace-context.ts:151`
+  interpolates it into `Every piece you generate for this client … MUST be written in ${langName} (${contentLanguage})`.
+
+`client_workspaces` carries exactly one RLS policy:
+
+```sql
+owner_all  FOR ALL  TO authenticated
+  USING      (created_by = auth.uid() AND archived_at IS NULL)
+  WITH CHECK (created_by = auth.uid())
+```
+
+`FOR ALL` is column-blind, and `authenticated` holds a table-level GRANT. So the four new columns
+landed somewhere a signed-in user can write them directly over PostgREST — no route, no CAS, no
+guideline approval. Two successive attempts to close this both shipped believing they had.
+
+## Symptoms
+
+There is no stack trace here. Both failures are silent and green:
+
+- **#354**: `REVOKE UPDATE (onboarding_status, onboarded_at, onboarded_by, content_language) ON public.client_workspaces FROM authenticated, anon;`
+  ran clean and appeared in the migration ledger. Afterwards,
+  `has_column_privilege('authenticated', 'public.client_workspaces', 'onboarding_status', 'UPDATE')`
+  still returned `true` — for all four columns, on prod.
+- **#356, first draft**: the UPDATE path was genuinely closed (a faked `authenticated` JWT writing a
+  gate column got `ERROR 42501 column is server-managed`), and the test suite was green. The INSERT
+  path was wide open the whole time. Reproduced live against the integration database — the forged
+  INSERT succeeded and returned the forged values.
+- A guard test that passed with the trigger **physically disabled**.
+
+## What Didn't Work
+
+### Act 1 — the column REVOKE that revoked nothing (#354)
+
+```sql
+REVOKE UPDATE (onboarding_status, onboarded_at, onboarded_by, content_language)
+  ON public.client_workspaces FROM authenticated, anon;
+```
+
+Postgres **accepts this and revokes nothing**. `authenticated` holds *table-level* UPDATE, which
+implies every column; a column-level REVOKE only removes column-*specific* grants. There is no
+error, no warning, no privilege change. Applied to prod, verified after the fact: all four columns
+still writable.
+
+Making it "work" would mean dropping the table grant and re-granting UPDATE column-by-column — which
+buys a **worse** trap: column grants do not extend to columns added later, so the next
+`ALTER TABLE … ADD COLUMN` silently becomes un-writable by the owner UI, at some distance from this
+migration. Rejected.
+
+**The REVOKE was chosen after a safety check that asked the wrong question** (session history). The
+review that produced it verified carefully that *every legitimate writer is service-role* and
+concluded "the REVOKE breaks nothing." That check was about **not breaking legitimate writers** — it
+never asked *"does this REVOKE actually remove a privilege the role holds?"* Both questions need
+asking. A guard that breaks nothing **because it does nothing** passes the first and fails the second.
+
+### Act 2 — the trigger that guarded one verb (#356, first draft)
+
+Replaced with a `BEFORE UPDATE` trigger raising 42501 when the writer is a client. Right mechanism,
+half the coverage — because the reasoning stopped at UPDATE.
+
+`owner_all` is `FOR ALL`, so it covers INSERT; its `WITH CHECK` is `created_by = auth.uid()` with
+**no `is_staff` predicate**; and `authenticated`'s table GRANT includes INSERT. `is_staff` lives only
+in the route — `src/app/api/workspaces/route.ts:50` — and `/rest/v1/client_workspaces` does not go
+through routes. So any signed-in **non-staff** user could:
+
+```sql
+INSERT INTO client_workspaces (name, slug, created_by, onboarding_status, onboarded_by)
+  VALUES ('x', 'x', <own uid>, 'onboarded', <any staff uid>);
+```
+
+…producing a workspace **born already through the gate**, with forged approval attribution and an
+unvalidated `content_language` heading straight for the agent's system prompt. This is *strictly more
+reachable* than the UPDATE hole it was fixing: UPDATE needs a workspace you already own (staff-only
+today); INSERT needs only a signup.
+
+The migration's own header had argued the risk away — *"both insert paths are is_staff-gated."* True
+of the **routes**, false of the **database**. That is the same error as #354, one level over: #354
+reasoned about GRANTs and missed the POLICY; the first trigger reasoned about the POLICY on UPDATE
+and missed it on INSERT.
+
+## Solution
+
+`supabase/migrations/20260716_client_onboarding_status_block_writes.sql` — trigger on
+**`BEFORE INSERT OR UPDATE`**, branching on `TG_OP`. Abridged from lines 93-134 (the file's inline
+comments are elided here; read the file for the reasoning):
+
+```sql
+CREATE OR REPLACE FUNCTION public.client_workspaces_block_client_writes()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $function$
+BEGIN
+  IF auth.role() IS DISTINCT FROM 'service_role' AND auth.role() IS NOT NULL THEN
+    IF TG_OP = 'INSERT' THEN
+      IF NEW.onboarding_status IS DISTINCT FROM 'onboarding'
+        OR NEW.onboarded_at     IS NOT NULL
+        OR NEW.onboarded_by     IS NOT NULL
+        OR NEW.content_language IS NOT NULL
+      THEN
+        RAISE EXCEPTION 'column is server-managed' USING ERRCODE = '42501';
+      END IF;
+    ELSE
+      IF NEW.onboarding_status IS DISTINCT FROM OLD.onboarding_status
+        OR NEW.onboarded_at    IS DISTINCT FROM OLD.onboarded_at
+        OR NEW.onboarded_by    IS DISTINCT FROM OLD.onboarded_by
+        OR NEW.content_language IS DISTINCT FROM OLD.content_language
+      THEN
+        RAISE EXCEPTION 'column is server-managed' USING ERRCODE = '42501';
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+DROP TRIGGER IF EXISTS client_workspaces_block_client_writes_trg ON public.client_workspaces;
+CREATE TRIGGER client_workspaces_block_client_writes_trg
+  BEFORE INSERT OR UPDATE ON public.client_workspaces
+  FOR EACH ROW EXECUTE FUNCTION public.client_workspaces_block_client_writes();
+```
+
+Three details carry the design:
+
+**There is no `OLD` on an INSERT.** Referencing `OLD.col` in an INSERT trigger raises
+`record "old" is not assigned yet`, so the INSERT arm *cannot* reuse the `IS DISTINCT FROM OLD`
+comparison. It compares against the **server defaults** instead.
+
+**Compare-to-defaults, not blanket reject.** The legitimate Add Client path
+(`POST /api/workspaces`, `src/app/api/workspaces/route.ts:113-128`) inserts with a **user-scoped**
+client and explicitly sets `onboarding_status: 'onboarding'`. A blanket "clients may not INSERT this
+table" would break it. Comparing to defaults is a no-op for the legit insert and rejects a forged row.
+
+**`auth.role() IS NOT NULL` is the ops escape hatch.** A hand-run SQL Editor statement or a migration
+carries no JWT, so `auth.role()` is NULL and the write passes — the grandfather UPDATE and any future
+ops fix are unaffected. This is not a client-reachable bypass: `auth.role()` reads the *verified* JWT
+claim out of `request.jwt.claims`, which PostgREST always populates.
+
+#356 is merged (squash `d37977eb`, an ancestor of `main`). The migration reached prod in **two
+passes** — the `BEFORE UPDATE` form first, then this file as it now stands once review found the
+INSERT hole. Merging did not do that: migrations here are hand-run in the Supabase SQL Editor, so
+`main` and prod are independent facts. Both passes were confirmed by **querying prod's catalog
+directly** (`pg_get_triggerdef`, `has_function_privilege`, `pg_constraint`) rather than by trusting
+the apply's success response — which is the same discipline this whole doc argues for: pass 1's
+predecessor reported success and changed nothing.
+
+## Why This Works
+
+A **trigger** is the only mechanism here that is both actually enforced and column-scoped:
+
+| Mechanism | Verdict |
+|---|---|
+| Column REVOKE | Silently no-ops under a table-level grant. |
+| Drop table grant + per-column GRANT | Works, but new columns are silently un-writable forever after. |
+| Add `is_staff` to `owner_all` | The durable root-cause fix — but it is a *row*-level predicate, so it cannot distinguish `name` from `onboarding_status`, and it rewrites a pre-existing policy that also governs `name`/`slug`/`agent_config`. Deliberately deferred to its own pass with its own tests. |
+| BEFORE INSERT OR UPDATE trigger | Column-scoped, verb-complete, and it fires regardless of which client speaks to Postgres. |
+
+The trigger sits **below** PostgREST, so a route bypass gains nothing. RLS still confines everything
+to the actor's own row, so this is own-row tampering defence, not a cross-tenant fix — but own-row
+tampering is exactly the threat: `onboarding_status` on *your own* workspace is the O6 gate.
+
+The pattern is borrowed from `story_studio_block_client_writes`
+(`supabase/baseline/0001_public_schema.sql:1141`) — same `auth.role()` guard, same 42501, same
+`SECURITY DEFINER` + pinned `search_path`. **Note the precedent is `BEFORE UPDATE` only**
+(baseline:5616/5630/5644) — borrowed, not copied, because on *this* table INSERT is reachable by any
+signed-in user. Sibling `prevent_self_update_is_staff` (baseline:667) is the same shape again.
+
+## Prevention
+
+**This is the third variant of one failure family, not an isolated mistake** (session history). Three
+structurally identical REVOKE-inheritance bugs shipped in a **48-hour window**, each defeated by a
+different inheritance rule, each believed applied:
+
+| When | The REVOKE | Why it did nothing |
+|---|---|---|
+| 2026-07-14 | `REVOKE … FROM PUBLIC` on a `SECURITY DEFINER` function | `ALTER DEFAULT PRIVILEGES` re-grants `anon`/`authenticated` at CREATE time ([sibling doc](supabase-default-privileges-revoke-public-insufficient.md)) |
+| 2026-07-14 | A schema-level REVOKE from `agent_runtime_role`, in the unmerged PR #310 | The grant was held by the `PUBLIC` pseudo-role; a role-specific REVOKE does not touch it. *(Per session history — PR #310 is unmerged, so the offending statement is not in the tree; the role itself is, in `supabase/migrations/20260715_agent_runtime_schema.sql`.)* |
+| 2026-07-16 | `REVOKE UPDATE (cols) … FROM authenticated` (#354) | `authenticated` holds *table-level* UPDATE, which implies every column |
+
+Knowing the first two would **not** have caught the third — each is a different inheritance path. So
+the durable rule is not "memorise the gotchas," it is: **a REVOKE is a hypothesis until a probe
+confirms it.** Postgres reports success for a REVOKE that revokes nothing; there is no error to
+notice, and the migration ledger looks identical either way. That is the whole failure mode. Prefer a
+trigger (below) precisely because it sidesteps the entire grant-inheritance class rather than trying
+to out-reason it.
+
+**Do not reason about a Supabase table's write surface from GRANTs alone, or from routes at all.**
+Three independent layers decide it: the table GRANT, the RLS policy (check every verb `FOR ALL`
+implies), and any trigger. A route's `is_staff` check is not one of them — PostgREST is the fourth
+door and it does not go through your routes. Before declaring a column server-managed, assert it:
+`has_column_privilege(...)`, then an actual forged INSERT **and** UPDATE under a real
+`authenticated` JWT.
+
+**When you add a guard, enumerate the verbs.** The gate columns' INSERT hole existed because the fix
+was scoped to the verb the bug report mentioned. `FOR ALL` in the policy is the tell.
+
+**This trigger family has now been under-scoped at ship time on two separate features** (session
+history). No prior session records *why* the `story_studio_block_client_writes` precedent is
+`BEFORE UPDATE` only — the rationale simply is not written down, so the INSERT gap here was inherited
+by copying a shape without its reasoning, not by dismissing a known risk. Meanwhile CLAUDE.md already
+documents an analogous still-open gap on the precedent itself: `story_studio_block_client_writes`
+does not cover the newer server-managed columns (`end_keyframe_*`, `motion_board_*`,
+`copyright_refined`, `narration_*`), with fix SQL written but unapplied. When you borrow this
+pattern, re-derive its scope for **your** table — the precedent's verb coverage is a fact about
+*its* threat model, not a default. Here, the story tables have no reachable-by-strangers INSERT; on
+`client_workspaces`, INSERT is the *easier* door.
+
+**Guard tests must be mutation-tested — a guard test that passes proves nothing until you have shown
+it can fail.** Three traps hit in this session, all in `__tests__/integration/rls-smoke.test.ts`:
+
+1. **A post-hoc "and the row is still locked" re-read is vacuous.** `asRole` in
+   `__tests__/integration/db.ts:42` always `ROLLBACK`s (by design — a leaked row would make the next
+   run lie), so an admin re-read afterwards returns the *seeded* value whether the trigger blocked
+   the write or waved it through. That assertion passed with the trigger physically disabled. The
+   real assertion is the raised 42501 itself: `expect(pgErrorCode(err)).toBe('42501')`.
+2. **One test forging three columns at once means deleting any single clause from the guard leaves
+   the suite green.** One forged column per test. The `it.each` at rls-smoke:1134 pins each of the
+   four independently — `content_language` most of all, since its only other coverage is an UPDATE.
+3. **The correct failure signature for a guard test is the exploit.** Reverting the trigger to
+   `BEFORE UPDATE` made the INSERT test fail with `expected null not to be null` — i.e. *the forged
+   INSERT succeeded*. That is what a load-bearing guard test looks like when it goes red. If you
+   cannot make it go red that way, it is not guarding anything.
+
+**Keep the happy-path test next to the guard tests.** rls-smoke:1156 asserts a client can still
+INSERT a normal, locked workspace. Without it, the next person tightens the guard into a blanket
+reject and breaks Add Client.
+
+## Related Issues
+
+**Sibling learnings — the "Supabase's grant surface is not what it looks like" family:**
+
+- [`supabase-default-privileges-revoke-public-insufficient.md`](supabase-default-privileges-revoke-public-insufficient.md)
+  — the same shape one object-type over: `REVOKE … FROM PUBLIC` on a `SECURITY DEFINER` function is
+  defeated by `ALTER DEFAULT PRIVILEGES`. Source of the `REVOKE FROM PUBLIC, anon, authenticated` +
+  `GRANT TO service_role` footer this migration applies to its own trigger function. Read both: that
+  one covers **function EXECUTE**, this one covers **table column writes**.
+- [`security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md`](security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md)
+  — the narrower ancestor of the sec-new-01 rule ("assert the grant, not the policy").
+
+**The trigger-not-grant pattern now has three instances in this repo** — worth recognising as the
+house idiom for a server-managed column:
+
+| Instance | Where |
+|---|---|
+| `prevent_self_update_is_staff` — only `service_role` may flip `publishers.is_staff` | `supabase/baseline/0001_public_schema.sql:667` |
+| `story_studio_block_client_writes` — server-managed `story_*` output columns | `supabase/migrations/20260612_create_story_studio_tables.sql`, extended `20260623_extend_story_block_client_writes.sql` |
+| `client_workspaces_block_client_writes` — the onboarding gate columns (this doc) | `supabase/migrations/20260716_client_onboarding_status_block_writes.sql` |
+
+**GitHub:**
+
+- #354 — shipped the no-op column REVOKE.
+- #356 — replaced it with the trigger; review of that PR found the INSERT gap fixed here. Merged.
+- **#357 — open.** The root cause left standing: `client_workspaces.owner_all` has no `is_staff`
+  predicate, so a non-staff signup can still create a workspace — now only a *locked, unforged* one,
+  because of this trigger. Also tracks `agent_config`/`enabledTools` exposure under the same policy.
+- #315 — the migration fresh-replay CI job and its REVOKE probe self-skip green. Directly relevant:
+  it is why a migration whose filename sorted **before** the migration creating the column its FK
+  referenced was not caught by CI (fixed in #356 by renaming). A REVOKE probe that never runs cannot
+  catch a REVOKE that does nothing.
+- #270 — revoke `authenticated` EXECUTE on legacy `SECURITY DEFINER` RPCs.
+
+**Project rules this reinforces:** CLAUDE.md's *"check `is_staff(auth.uid())` in any new RLS policy
+on a Clients-section table"* — `client_workspaces` is the one Clients-section table that does not
+(#357). See also `docs/WORKSPACE-MODEL.md`.

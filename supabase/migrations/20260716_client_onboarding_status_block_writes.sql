@@ -1,17 +1,23 @@
 -- O1 follow-up · Stop a client forging the onboarding-lifecycle columns via direct PostgREST.
 --
--- PARTIALLY APPLIED TO PROD 2026-07-16, with Andre's explicit go-ahead to apply directly rather
--- than the usual hand-run (ledger: `client_workspaces_block_client_writes`). What is live in prod
--- is the BEFORE UPDATE form of this trigger, verified by probe: a faked `authenticated` JWT writing
--- a gate column is rejected 42501; the same JWT writing `name` still succeeds; direct SQL (no JWT)
--- still writes.
+-- APPLIED TO PROD 2026-07-16 (ledger: `client_workspaces_block_client_writes`), in two passes.
 --
--- ⚠ NEEDS RE-APPLY. Code review found the UPDATE-only form left the INSERT path wide open (see
--- "INSERT is part of the hole" below) — reproduced live: a non-staff user could INSERT a row born
--- already 'onboarded' with a forged approver. This file has since grown a BEFORE INSERT arm, so the
--- version here is AHEAD of prod. Re-run this whole file in the SQL Editor to converge. It is
--- idempotent (CREATE OR REPLACE + DROP TRIGGER IF EXISTS + a constraint-guarded DO block), so a
--- re-run is safe and is the intended way to apply it.
+-- Pass 1 applied the BEFORE UPDATE form. Code review then found that form left the INSERT path wide
+-- open (see "INSERT is part of the hole" below) — reproduced live: a non-staff user could INSERT a
+-- row born already 'onboarded' with a forged approver. Pass 2 applied this file as it now stands,
+-- with the BEFORE INSERT arm.
+--
+-- Prod and this file agree as of 2026-07-16, verified by querying prod directly rather than trusting
+-- the apply's success response — the failure mode this whole migration exists to document is a DDL
+-- statement that reports success and changes nothing (see "Why a trigger" below):
+--   * pg_get_triggerdef → `BEFORE INSERT OR UPDATE ON public.client_workspaces` ✓
+--   * function body carries the TG_OP='INSERT' arm and all four column clauses ✓
+--   * has_function_privilege: authenticated=f, anon=f, service_role=t ✓ (sec-new-01 footer)
+--   * client_workspaces_onboarded_by_fkey present ✓
+--   * all 11 live workspaces still `onboarded` — the apply locked nobody out ✓
+--
+-- The file is idempotent (CREATE OR REPLACE + DROP TRIGGER IF EXISTS + a constraint-guarded DO
+-- block), so re-running it is safe and is the intended way to apply it.
 --
 -- Rollback: `DROP TRIGGER client_workspaces_block_client_writes_trg ON public.client_workspaces;`
 -- restores the pre-migration behaviour (the gate columns become client-writable again — you are
