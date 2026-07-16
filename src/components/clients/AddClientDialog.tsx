@@ -27,7 +27,8 @@ import { generateSlug, isValidSlug } from '@/lib/workspace/workspace-types'
  *     so invalid characters can't make it to submission.
  *
  * Submit posts to `POST /api/workspaces` (staff-gated by U1). On 201 we route
- * to `/dashboard/clients/[id]` so the intake banner from U4 can pick up.
+ * to the onboarding flow (`/mission-control/onboard/[id]`) — a client's life begins in
+ * onboarding (O4). Callers can override the destination via `navigateTo`.
  *
  * The userEditedSlug flag is what stops the slug from snapping back to the
  * generated value once the AM has hand-tuned it — same UX the now-deleted
@@ -36,9 +37,11 @@ import { generateSlug, isValidSlug } from '@/lib/workspace/workspace-types'
 export interface AddClientDialogProps {
   open: boolean
   onClose: () => void
+  /** Where to route after a successful create. Defaults to the onboarding flow. */
+  navigateTo?: (workspaceId: string) => string
 }
 
-export function AddClientDialog({ open, onClose }: AddClientDialogProps) {
+export function AddClientDialog({ open, onClose, navigateTo }: AddClientDialogProps) {
   const router = useRouter()
   const [name, setName] = useState('')
   const [slug, setSlug] = useState('')
@@ -106,7 +109,7 @@ export function AddClientDialog({ open, onClose }: AddClientDialogProps) {
           return
         }
         onClose()
-        router.push(`/dashboard/clients/${id}`)
+        router.push(navigateTo ? navigateTo(id) : `/mission-control/onboard/${id}`)
         router.refresh()
         return
       }

@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
+import type { OnboardingStatus } from './workspace-types'
 
 /**
  * Creates a service client scoped for staff access to any workspace.
@@ -64,6 +65,9 @@ type WorkspaceRow = {
   created_at: string
   updated_at: string
   archived_at: string | null
+  // Onboarding lifecycle (O1) — selected above; lets staff routes gate on / read it.
+  onboarding_status: OnboardingStatus
+  content_language: string | null
 }
 
 /**
@@ -108,7 +112,7 @@ export async function createStaffWorkspaceSession(
   const { data: workspace, error } = await client
     .from('client_workspaces')
     .select(
-      'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, am_user_id, editorial_owner_name, interview_date, primary_beats, next_refresh_due, updated_by, version, created_at, updated_at, archived_at',
+      'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, am_user_id, editorial_owner_name, interview_date, primary_beats, next_refresh_due, updated_by, version, created_at, updated_at, archived_at, onboarding_status, content_language',
     )
     .eq('id', workspaceId)
     .is('archived_at', null)

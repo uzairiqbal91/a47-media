@@ -4,6 +4,7 @@ import {
   transitionMarkerOnEdit,
   type FieldDescriptor,
 } from './editorial-guideline-schema'
+import { renderGuidelineMarkdown } from './editorial-guideline-markdown-renderer'
 import type {
   EditorialGuidelineFieldValueWithMarker,
   EditorialGuidelinePayload,
@@ -251,7 +252,7 @@ export async function saveGuidelineInPlace(
   // ─── Step 1: read current row (for json_payload + markers) ───
   const { data: currentRow, error: readErr } = await client
     .from('editorial_guideline_versions')
-    .select('id, version, json_payload, is_current, editorial_guideline_id')
+    .select('id, version, json_payload, is_current, is_approved, editorial_guideline_id')
     .eq('id', versionId)
     .maybeSingle()
 
@@ -269,6 +270,7 @@ export async function saveGuidelineInPlace(
     version: number
     json_payload: Record<string, unknown>
     is_current: boolean
+    is_approved: boolean
     editorial_guideline_id: string
   }
 
@@ -386,12 +388,53 @@ export async function saveGuidelineInPlace(
   // recovery branch — same UX as a CAS miss, with `not_current` reported
   // when the row has been demoted.
   const nextVersion = expectedVersion + 1
+  // O2: render `rendered_markdown` on save so a DRAFT never carries the NULL a fresh insert ships
+  // with — that NULL is what kept `loadBrandIdentity` from ever feeding the agent.
+  //
+  // ─── But NEVER on an approved row (sec/correctness review, #354) ───
+  //
+  // `rendered_markdown` on an APPROVED row is the approval-time SNAPSHOT: it is the exact text
+  // `loadBrandIdentity` serves to the agent (brand-identity.ts filters `is_approved = true` and
+  // reads this column, nothing else). Writing it here would mean a 1Hz autosave silently
+  // republishes half-typed text to a live client's agent while `is_approved` still reads true —
+  // approval would stop being the gate on what the agent reads.
+  //
+  // Skipping it is only safe because re-approval publishes: `approveCurrentVersion` re-renders an
+  // approved row that has been edited since (`version > version_at_approval`) rather than
+  // short-circuiting on `is_approved` alone. That pairing is load-bearing in both directions — if
+  // this write comes back, approval stops gating; if re-approval stops re-rendering, edits can
+  // never reach the agent at all. The version bump here is what lights the UI's "Edited since
+  // approval — re-approve to update the agent" indicator, which is only honest if this write is
+  // skipped. The sibling brand-research merge follows the same rule. One rule, every site: the
+  // render mirrors the draft; only approval moves the approved snapshot.
+  //
+  // Guard the render like the sibling insert/merge sites do: json_payload is the source of truth,
+  // so a render throw (an unexpected value shape reaching the renderer) must NEVER fail the field
+  // save — that would silently lose the human's edit on a 1Hz autosave. Approve re-renders anyway.
+  //
+  // `=== false`, not `!is_approved`: the column is `boolean NOT NULL DEFAULT false`, so the two are
+  // identical for every row the DB can return — they differ only if `is_approved` goes missing from
+  // the Step-1 SELECT, which this unchecked `as {...}` cast would not catch. This repo has shipped
+  // exactly that drift before (a hand-rolled SELECT dropped a field, hidden by the cast). Under
+  // drift, `=== false` skips the render (a draft keeps its NULL until approve renders it — benign
+  // and self-healing) while `!is_approved` would publish unreviewed text to a live agent. Fail
+  // toward the harmless one.
+  const updateFields: Record<string, unknown> = { json_payload: nextPayload, version: nextVersion }
+  if (current.is_approved === false) {
+    try {
+      updateFields.rendered_markdown = renderGuidelineMarkdown(
+        nextPayload as unknown as EditorialGuidelinePayload,
+      )
+    } catch (err) {
+      console.warn(
+        '[editorial-guideline-saver] renderGuidelineMarkdown threw — saving payload without a fresh render',
+        { versionId, error: (err as Error).message },
+      )
+    }
+  }
   const { data: updatedRows, error: updateErr } = await client
     .from('editorial_guideline_versions')
-    .update({
-      json_payload: nextPayload,
-      version: nextVersion,
-    })
+    .update(updateFields)
     .eq('id', versionId)
     .eq('version', expectedVersion)
     .eq('is_current', true)

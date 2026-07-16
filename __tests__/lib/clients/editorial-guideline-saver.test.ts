@@ -3,7 +3,7 @@
  *
  * The saver:
  *   1. Reads the current row (id + version + json_payload + is_current
- *      + editorial_guideline_id)
+ *      + is_approved + editorial_guideline_id)
  *   2. Returns `not_current` if the row was demoted by a concurrent rollback (C-002)
  *   3. Merges the patch in, transitioning the marker for every touched field.
  *      Unknown field keys are dropped with a warning (C-010); top-level keys
@@ -45,7 +45,7 @@ const GUIDELINE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
  * Build a Supabase mock matching the saver's call chain (C-002 variant):
  *
  *   1. .from('editorial_guideline_versions')
- *        .select('id, version, json_payload, is_current, editorial_guideline_id')
+ *        .select('id, version, json_payload, is_current, is_approved, editorial_guideline_id')
  *        .eq('id', versionId)
  *        .maybeSingle()
  *
@@ -78,6 +78,9 @@ function buildClient(opts: {
     id: string
     version: number
     is_current: boolean
+    /** The saver renders `rendered_markdown` only for an unapproved draft — an approved row's
+     *  markdown is the snapshot the agent reads and only re-approval may move it. */
+    is_approved: boolean
     editorial_guideline_id: string
     json_payload: Record<string, unknown> | EditorialGuidelinePayload
   } | null
@@ -192,6 +195,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 3,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },
@@ -250,6 +256,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 1,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },
@@ -300,6 +309,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 1,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },
@@ -335,6 +347,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 1,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: {},
       },
@@ -375,6 +390,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 1,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: {},
       },
@@ -425,6 +443,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 1,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },
@@ -474,6 +495,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 1,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },
@@ -521,6 +545,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 1,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },
@@ -562,6 +589,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 5,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },
@@ -597,6 +627,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 7,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },
@@ -632,6 +665,7 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 3,
         is_current: false, // demoted
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: {},
       },
@@ -678,6 +712,7 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 3,
         is_current: true, // initially current
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },
@@ -731,6 +766,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 1,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },
@@ -811,6 +849,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 1,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },
@@ -877,6 +918,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 3,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },
@@ -936,6 +980,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 1,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },
@@ -998,6 +1045,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 1,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },
@@ -1032,6 +1082,69 @@ describe('saveGuidelineInPlace', () => {
     expect(fieldNew.marker).toBe('INFERRED')
   })
 
+  // ────────────────────────────────────────────────────────────
+  // O2: render rendered_markdown on every save
+  // ────────────────────────────────────────────────────────────
+
+  it('O2: writes a non-null rendered_markdown that reflects the merged payload', async () => {
+    // The agent reads only the approved version's rendered_markdown. Keeping the render in
+    // lock-step on every save means a fresh draft never ships the NULL it was inserted with,
+    // and an approved-then-edited row's render never lags its content.
+    const initialPayload: EditorialGuidelinePayload = {
+      schema_version: 1,
+      sections: {
+        section_3: {
+          fields: {
+            'section_3.primary_beats': fv(['Old Beat'], 'INFERRED'),
+          },
+        },
+      },
+      question_set: null,
+      transcript_draft: null,
+      last_extraction_at: null,
+    }
+
+    const { client, spies } = buildClient({
+      currentRow: {
+        id: VERSION_ID,
+        version: 1,
+        is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
+        editorial_guideline_id: GUIDELINE_ID,
+        json_payload: initialPayload,
+      },
+      casReturnRows: [{ version: 2, json_payload: initialPayload }],
+    })
+
+    await saveGuidelineInPlace(client, {
+      versionId: VERSION_ID,
+      jsonPayloadPatch: {
+        sections: {
+          section_3: {
+            fields: {
+              'section_3.primary_beats': fv(['Politics', 'Economy'], 'INFERRED'),
+            },
+          },
+        },
+      },
+      expectedVersion: 1,
+      editSource: 'am_inline',
+    })
+
+    const updateArg = spies.update.mock.calls[0][0] as {
+      rendered_markdown?: unknown
+    }
+    expect(typeof updateArg.rendered_markdown).toBe('string')
+    const md = updateArg.rendered_markdown as string
+    expect(md.trim().length).toBeGreaterThan(0)
+    // The render reflects the NEW values, not the pre-edit ones.
+    expect(md).toContain('Politics')
+    expect(md).toContain('Economy')
+    expect(md).not.toContain('Old Beat')
+  })
+
   it('sec-08: schema_version in the patch is recognized but dropped (read-only)', async () => {
     const initialPayload: EditorialGuidelinePayload = {
       schema_version: 1,
@@ -1047,6 +1160,9 @@ describe('saveGuidelineInPlace', () => {
         id: VERSION_ID,
         version: 1,
         is_current: true,
+        // An unapproved draft — the state the saver renders on save (an approved row keeps its
+        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
+        is_approved: false,
         editorial_guideline_id: GUIDELINE_ID,
         json_payload: initialPayload,
       },

@@ -44,6 +44,10 @@ function makeWorkspace(overrides: Partial<WorkspaceRow> = {}): WorkspaceRow {
     updated_by: null,
     version: 1,
     sample_inputs: [],
+    onboarding_status: 'onboarded',
+    onboarded_at: null,
+    onboarded_by: null,
+    content_language: null,
     ...overrides,
   }
 }

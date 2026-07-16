@@ -11,6 +11,10 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveEnabledTools } from './tool-policy'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { PRESET_AVATARS, isAvatarStudioEnabled } from '@/lib/ai/ai-avatar-models'
+// ONE shared code→label map, shared with the onboarding picker so the prompt name and the picker
+// option can never drift (O7). An unmapped code falls back to the raw code (still a valid, if
+// terse, instruction).
+import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
 
 interface RecentContentRow {
   review_status: string | null
@@ -131,9 +135,21 @@ ${complianceRules}
 ## Important rules:
 - Always use the client's brand voice when generating content
 - Never make up facts — ground every piece in the researched sources
+- When you present research findings in chat, CITE your sources: name the outlets and include their links from the research result's \`sources\`, and say the info is from live web research (recent). Never invent a source or a URL — only cite ones the research actually returned. This lets the operator trust and verify what you found.
 - If a requested topic seems off-brand for this client, briefly note that to the operator, but still produce what they asked — brand fit is advisory guidance, not a veto
 - When unsure about the request itself (not the brand fit), ask the operator for clarification before proceeding
 - Call complete_task when you've finished all requested work`)
+
+  // 1a. Content language (O7) — the language the agent WRITES this client's content in. Captured in
+  //     the onboarding Basics step. Grandfathered clients leave this null → no directive, agent
+  //     behaviour unchanged. Placed high in the prompt so it governs every generated piece.
+  const contentLanguage = workspace.content_language
+  if (contentLanguage && contentLanguage.trim()) {
+    const langName = CONTENT_LANGUAGE_NAMES[contentLanguage] ?? contentLanguage
+    sections.push(`## Content language — WRITE IN ${langName.toUpperCase()}
+
+Every piece you generate for this client — scripts, captions, headlines, body copy — MUST be written in ${langName} (${contentLanguage}). This is the client's audience language. Only write in another language if the operator explicitly asks for it for a specific piece.`)
+  }
 
   // 1b. Avatar Studio capability — tell the agent which preset avatars + voices it can
   // pick. The `upload` source (real-person photo) is deliberately NOT mentioned because

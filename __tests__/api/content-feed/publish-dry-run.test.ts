@@ -17,7 +17,9 @@ vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(),
   createServiceClient: vi.fn(),
 }))
-vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+vi.mock('@/lib/workspace/resolve-workspace-actor', async (importOriginal) => ({
+  // Keep the REAL requireOnboarded (+ error mapper); stub only the lookup.
+  ...(await importOriginal<typeof import('@/lib/workspace/resolve-workspace-actor')>()),
   resolveWorkspaceActor: vi.fn(),
 }))
 vi.mock('@/lib/compliance/publish-guard', async (importOriginal) => {
@@ -86,7 +88,12 @@ beforeEach(() => {
   writes.length = 0
   getUser.mockResolvedValue({ data: { user: { id: USER } } })
   vi.mocked(createClient).mockResolvedValue({ auth: { getUser } } as never)
-  vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, workspaceId: WS } as never)
+  // O6: the publish route reads actor.workspace.onboarding_status via requireOnboarded.
+  vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+    ok: true,
+    workspaceId: WS,
+    workspace: { onboarding_status: 'onboarded' },
+  } as never)
   vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: false } as never)
 })
 

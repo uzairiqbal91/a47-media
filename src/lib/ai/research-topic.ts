@@ -31,7 +31,7 @@ import {
  */
 
 /** A web source in the shape the synthesis step consumes, from either backend. */
-interface WebSource {
+export interface WebSource {
   title: string
   url: string
   summary?: string
@@ -109,6 +109,32 @@ async function grokSearch(topic: string): Promise<WebSource[] | null> {
   const parsed = parseAIResponse(raw)
   if (!parsed || !Array.isArray(parsed) || parsed.length === 0) return null
   return parsed as WebSource[]
+}
+
+/**
+ * The shared web-search primitive — Tavily primary, Grok `:online` fallback — WITHOUT the
+ * news-article persistence `researchTopicToArticle` layers on top. Brand deep-research (O5) reuses
+ * exactly this backend (the plan's "web via research_topic, Tavily + GROK_SEARCH_MODEL") to gather
+ * competitors / audience / positioning with citations, then merges the findings into the guideline
+ * instead of writing a `news` row. Never throws; returns [] when both backends come up empty.
+ */
+export async function searchWeb(query: string): Promise<WebSource[]> {
+  const q = sanitizeForPrompt(query, 200)
+  if (q.length < 3) return []
+  // `tavilySearch` swallows its own failures (→ null), but `grokSearch` calls the model unguarded,
+  // so a provider error there would escape and make the "Never throws" contract above a lie — and
+  // its caller (the brand deep-research sweep) would lose every source it had already gathered.
+  // Make the contract true here rather than inside `grokSearch`, which a pre-existing caller
+  // (`researchTopicToArticle`) relies on for its own error handling.
+  try {
+    const sources = (await tavilySearch(q)) ?? (await grokSearch(q))
+    return sources ?? []
+  } catch (err) {
+    console.warn('[searchWeb] both backends failed — returning no sources', {
+      error: (err as Error).message,
+    })
+    return []
+  }
 }
 
 export async function researchTopicToArticle(params: {

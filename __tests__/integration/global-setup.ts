@@ -71,6 +71,13 @@ const POST_BASELINE_MIGRATIONS: string[] = [
   // Run #1: publisher_id becomes nullable + a partial unique on client_workspace_id, so a brand kit
   // can be per-CLIENT (publisher-less) instead of per-user. Matches prod after the collision fix.
   '20260715_brand_kit_per_client_publisher_optional.sql',
+  // O1: client onboarding lifecycle columns (onboarding_status/onboarded_at/onboarded_by/
+  // content_language) + grandfather backfill. resolveWorkspaceActor now SELECTs onboarding_status
+  // and content_language, so the scratch schema must carry them or every actor lookup 42703s.
+  '20260716_client_onboarding_status.sql',
+  // O5: brand_research_runs table (staff-triggered deep-research ledger) with its full REVOKE/GRANT
+  // footer. Registered so the scratch schema matches prod and the grant-footprint assertion holds.
+  '20260716_brand_research_runs.sql',
 ]
 
 /** The scratch database. Dropped and rebuilt on every run — never point this at anything real. */

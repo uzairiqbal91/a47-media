@@ -30,7 +30,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }))
-vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+vi.mock('@/lib/workspace/resolve-workspace-actor', async (importOriginal) => ({
+  // Keep the REAL requireOnboarded; stub only the lookup + error mapper.
+  ...(await importOriginal<typeof import('@/lib/workspace/resolve-workspace-actor')>()),
   resolveWorkspaceActor: vi.fn(),
   workspaceActorErrorResponse: vi.fn(),
 }))
@@ -123,7 +125,10 @@ beforeEach(() => {
   vi.clearAllMocks()
   getUser.mockResolvedValue({ data: { user: { id: USER } } })
   vi.mocked(resolveWorkspaceActor).mockImplementation(
-    async (workspaceId: string) => ({ ok: true, workspaceId }) as never,
+    // O6: the route now reads actor.workspace.onboarding_status via requireOnboarded — an onboarded
+    // (or grandfathered) client passes the gate.
+    async (workspaceId: string) =>
+      ({ ok: true, workspaceId, workspace: { onboarding_status: 'onboarded' } }) as never,
   )
 })
 

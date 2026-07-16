@@ -117,6 +117,15 @@ export async function POST(req: NextRequest) {
       brand_kit_id: brand_kit_id || null,
       agent_config: agentConfig,
       created_by: user.id,
+      // Default the Account Manager to the creating staff member. The Master-Lens→Definitive
+      // promotion (a prerequisite for generating the editorial guideline) hard-requires a non-null
+      // am_user_id, and a name-only Add Client would otherwise leave it NULL and dead-end the
+      // onboarding flow. Staff can reassign the AM later.
+      am_user_id: user.id,
+      // O4: a client created via Add Client starts in onboarding and is locked to the onboarding
+      // flow until its editorial guideline is approved (the hard gate, O6). This is explicit even
+      // though the column defaults to 'onboarding' — the intent is load-bearing, not incidental.
+      onboarding_status: 'onboarding',
     })
     .select()
     .single()

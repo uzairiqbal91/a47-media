@@ -20,6 +20,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
+  requireOnboarded,
 } from '@/lib/workspace/resolve-workspace-actor'
 
 const WORKSPACE_ID = '11111111-1111-1111-1111-111111111111'
@@ -143,6 +144,30 @@ describe('resolveWorkspaceActor', () => {
     expect(result.ok).toBe(true)
     expect(createServiceClient).not.toHaveBeenCalled()
   })
+
+  it('carries onboarding_status + content_language on the resolved row, so the O6 gate reads them from the same lookup', async () => {
+    const mock = makeMockClient({
+      workspace: {
+        id: WORKSPACE_ID,
+        name: 'Acme',
+        slug: 'acme',
+        created_by: CREATOR_ID,
+        archived_at: null,
+        onboarding_status: 'onboarding',
+        content_language: 'ms',
+      },
+      isStaff: false,
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const result = await resolveWorkspaceActor(WORKSPACE_ID, CREATOR_ID)
+
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.workspace.onboarding_status).toBe('onboarding')
+      expect(result.workspace.content_language).toBe('ms')
+    }
+  })
 })
 
 describe('workspaceActorErrorResponse', () => {
@@ -162,5 +187,23 @@ describe('workspaceActorErrorResponse', () => {
       error: 'connection reset',
     })
     expect(res.status).toBe(500)
+  })
+})
+
+describe('requireOnboarded (O6 hard gate)', () => {
+  it('returns null for an onboarded workspace — the caller proceeds', () => {
+    expect(requireOnboarded({ onboarding_status: 'onboarded' })).toBeNull()
+  })
+
+  it('returns a 403 workspace_not_onboarded for a workspace still onboarding', async () => {
+    const res = requireOnboarded({ onboarding_status: 'onboarding' })
+    expect(res).not.toBeNull()
+    expect(res!.status).toBe(403)
+    const body = await res!.json()
+    // `code` is the machine token; `error` must stay the human sentence, because every caller
+    // renders `.error` straight to the operator.
+    expect(body.code).toBe('workspace_not_onboarded')
+    expect(body.error).toContain('still onboarding')
+    expect(body.error).not.toBe('workspace_not_onboarded')
   })
 })

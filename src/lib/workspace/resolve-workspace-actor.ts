@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
+import type { OnboardingStatus } from './workspace-types'
 
 /**
  * Resolves the human acting on a workspace, and whether they may.
@@ -58,10 +59,15 @@ export interface WorkspaceActorRow {
   brand_kit_id: string | null
   agent_config: unknown
   archived_at: string | null
+  // ─── Onboarding lifecycle (O1) ───
+  // Carried on the resolved actor so the O6 hard gate can decide, from the same lookup that
+  // already authorized the actor, whether the workspace's full surface is unlocked yet.
+  onboarding_status: OnboardingStatus
+  content_language: string | null
 }
 
 const WORKSPACE_COLUMNS =
-  'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, archived_at'
+  'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, archived_at, onboarding_status, content_language'
 
 /**
  * @returns
@@ -128,6 +134,39 @@ export async function resolveWorkspaceActor(
   }
 
   return { ok: true, workspace: row, client, workspaceId, actorUserId, via: 'staff' }
+}
+
+/**
+ * The O6 hard gate, server side. A workspace that has not completed onboarding (its editorial
+ * guideline is not yet approved) must not be DRIVEN — no agent turn, no generation, no publish, no
+ * automation — even by a crafted request that bypasses the UI redirect. Read surfaces (brand-doc,
+ * the onboarding flow's own reads) are NOT gated; only side-effecting routes call this.
+ *
+ * Grandfathered clients (incl. berita ks) were backfilled `onboarded`, so this is a no-op for
+ * every workspace that existed before the release — the gate applies only to NEW clients.
+ *
+ * @returns a 403 `NextResponse` when the workspace is still onboarding, or `null` when it is
+ *   onboarded (the caller proceeds).
+ */
+export function requireOnboarded(
+  workspace: Pick<WorkspaceActorRow, 'onboarding_status'>,
+): NextResponse | null {
+  if (workspace.onboarding_status !== 'onboarded') {
+    return NextResponse.json(
+      {
+        // `error` carries the human sentence, `code` the machine token — matching every sibling
+        // error in the four routes this is wired into. The four real callers (ChatPanel,
+        // PublishDialog, the automations wizard, Step1SelectArticle) all render `.error` directly
+        // and none read `.detail`, so putting the token in `error` showed a blocked operator the
+        // literal string "workspace_not_onboarded" instead of what to do about it.
+        error:
+          'This client is still onboarding. Approve its editorial guideline in Mission Control before generating, publishing, or automating.',
+        code: 'workspace_not_onboarded',
+      },
+      { status: 403 },
+    )
+  }
+  return null
 }
 
 /**

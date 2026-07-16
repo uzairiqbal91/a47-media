@@ -1,363 +1,199 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect } from 'react'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import type { OnboardingStatus } from '@/lib/workspace/workspace-types'
 import { Separator } from '@/components/ui/separator'
-import { toast } from 'sonner'
-import type { BrandKit, BrandColors } from '@/types/brand-kit'
-import {
-  DEFAULT_BRAND_COLORS,
-  MAX_GUIDELINES_LENGTH,
-  MAX_AVATAR_SIZE,
-  ALLOWED_AVATAR_TYPES,
-} from '@/types/brand-kit'
-import { Loader2, Upload, Trash2, Palette, FileText, User } from 'lucide-react'
+import { Loader2, Mic, BookOpen, Eye } from 'lucide-react'
 import { BrandSources } from '@/components/workspace/BrandSources'
+import { WorkspaceBrandGuideline } from '@/components/workspace/WorkspaceBrandGuideline'
+import { GuideRenderer } from '@/components/handbook/GuideRenderer'
+import type { EditorialGuidelineVersion } from '@/types/database'
+import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 
-const COLOR_FIELDS: { key: keyof BrandColors; label: string }[] = [
-  { key: 'primary', label: 'Primary' },
-  { key: 'secondary', label: 'Secondary' },
-  { key: 'accent', label: 'Accent' },
-  { key: 'background', label: 'Background' },
-  { key: 'text', label: 'Text' },
-]
+/**
+ * Workspace Brand tab — the canonical "everything the agent knows" surface.
+ *
+ * Voice (House Lens) + the 23-section Editorial Guideline (the agent's rulebook) + the Visual
+ * Identity learned from the client's own channels + the source scraper.
+ *
+ * The old manual Brand-Kit editors (colors, freeform guidelines, avatar) were retired: brand
+ * colours are derived from the scraped visual identity (which drives image generation), the
+ * guideline supersedes the freeform text, and the AI-avatar default was dropped. Generation is
+ * unaffected — `paletteDirective` reads `visual_identity.palette`, not the removed manual colors.
+ */
+
+interface BrandDoc {
+  identity: {
+    lensName: string | null
+    lensMarkdown: string | null
+    visualIdentity: VisualIdentity | null
+  }
+  onboardingStatus: OnboardingStatus
+  currentGuidelineVersion: EditorialGuidelineVersion | null
+  canApprove: boolean
+  currentUserDisplayName: string
+}
+
+/** One labelled fact for the Visual Identity summary. */
+function IdentityFact({ label, value }: { label: string; value: string }) {
+  if (!value?.trim()) return null
+  return (
+    <div className="space-y-0.5">
+      <p className="font-sans text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        {label}
+      </p>
+      <p className="font-sans text-sm text-foreground">{value}</p>
+    </div>
+  )
+}
 
 export default function WorkspaceBrandPage() {
   const { workspace } = useWorkspace()
+  const [brandDoc, setBrandDoc] = useState<BrandDoc | null>(null)
+  const [docLoading, setDocLoading] = useState(true)
 
-  const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [uploadingAvatar, setUploadingAvatar] = useState(false)
-  const [deletingAvatar, setDeletingAvatar] = useState(false)
-
-  const [colors, setColors] = useState<BrandColors>(DEFAULT_BRAND_COLORS)
-  const [guidelines, setGuidelines] = useState('')
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(null)
-
-  const fileInputRef = useRef<HTMLInputElement>(null)
-
-  // Fetch brand kit on mount
   useEffect(() => {
     let cancelled = false
-
-    async function fetchBrandKit() {
+    async function fetchBrandDoc() {
       try {
-        const res = await fetch(`/api/w/${workspace.id}/brand-kit`)
-        if (!res.ok) throw new Error('Failed to fetch brand kit')
-
-        const data: { success: boolean; brandKit: BrandKit | null } = await res.json()
-
-        if (cancelled) return
-
-        if (data.brandKit) {
-          setColors(data.brandKit.colors ?? DEFAULT_BRAND_COLORS)
-          setGuidelines(data.brandKit.guidelines ?? '')
-          setAvatarUrl(data.brandKit.avatar_url ?? null)
-        } else {
-          setColors(DEFAULT_BRAND_COLORS)
-          setGuidelines('')
-          setAvatarUrl(null)
-        }
+        const res = await fetch(`/api/w/${workspace.id}/brand-doc`)
+        if (!res.ok) throw new Error('Failed to fetch brand doc')
+        const data: BrandDoc = await res.json()
+        if (!cancelled) setBrandDoc(data)
       } catch (err) {
-        console.error('Error fetching brand kit:', err)
-        toast.error('Failed to load brand kit')
+        console.error('Error fetching brand doc:', err)
       } finally {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) setDocLoading(false)
       }
     }
-
-    fetchBrandKit()
+    fetchBrandDoc()
     return () => { cancelled = true }
   }, [workspace.id])
 
-  // Save colors + guidelines
-  const handleSave = useCallback(async () => {
-    setSaving(true)
-    try {
-      const res = await fetch(`/api/w/${workspace.id}/brand-kit`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ colors, guidelines }),
-      })
-
-      if (!res.ok) {
-        const data = await res.json()
-        throw new Error(data.error || 'Failed to save')
-      }
-
-      toast.success('Brand kit saved')
-    } catch (err: unknown) {
-      console.error('Error saving brand kit:', err)
-      toast.error(err instanceof Error ? err.message : 'Failed to save brand kit')
-    } finally {
-      setSaving(false)
-    }
-  }, [workspace.id, colors, guidelines])
-
-  // Upload avatar
-  const handleAvatarUpload = useCallback(async (file: File) => {
-    if (!ALLOWED_AVATAR_TYPES.includes(file.type)) {
-      toast.error('File must be PNG, JPEG, WebP, or GIF')
-      return
-    }
-    if (file.size > MAX_AVATAR_SIZE) {
-      toast.error('File must be under 10MB')
-      return
-    }
-
-    setUploadingAvatar(true)
-    try {
-      const formData = new FormData()
-      formData.append('file', file)
-
-      const res = await fetch(`/api/w/${workspace.id}/brand-kit/avatar`, {
-        method: 'POST',
-        body: formData,
-      })
-
-      if (!res.ok) {
-        const data = await res.json()
-        throw new Error(data.error || 'Failed to upload avatar')
-      }
-
-      const data: { success: boolean; avatar_url: string } = await res.json()
-      setAvatarUrl(data.avatar_url)
-      toast.success('Avatar uploaded')
-    } catch (err: unknown) {
-      console.error('Error uploading avatar:', err)
-      toast.error(err instanceof Error ? err.message : 'Failed to upload avatar')
-    } finally {
-      setUploadingAvatar(false)
-    }
-  }, [workspace.id])
-
-  // Delete avatar
-  const handleAvatarDelete = useCallback(async () => {
-    setDeletingAvatar(true)
-    try {
-      const res = await fetch(`/api/w/${workspace.id}/brand-kit/avatar`, {
-        method: 'DELETE',
-      })
-
-      if (!res.ok) {
-        const data = await res.json()
-        throw new Error(data.error || 'Failed to delete avatar')
-      }
-
-      setAvatarUrl(null)
-      if (fileInputRef.current) fileInputRef.current.value = ''
-      toast.success('Avatar removed')
-    } catch (err: unknown) {
-      console.error('Error deleting avatar:', err)
-      toast.error(err instanceof Error ? err.message : 'Failed to delete avatar')
-    } finally {
-      setDeletingAvatar(false)
-    }
-  }, [workspace.id])
-
-  // Color change handler
-  const handleColorChange = useCallback((key: keyof BrandColors, value: string) => {
-    setColors(prev => ({ ...prev, [key]: value }))
-  }, [])
-
-  // File input change
-  const handleFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (file) handleAvatarUpload(file)
-  }, [handleAvatarUpload])
-
-  // Drop handler
-  const handleDrop = useCallback((e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault()
-    const file = e.dataTransfer.files?.[0]
-    if (file) handleAvatarUpload(file)
-  }, [handleAvatarUpload])
-
-  const handleDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault()
-  }, [])
-
-  if (loading) {
-    return (
-      <div className="flex-1 flex items-center justify-center p-8">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
+  const identity = brandDoc?.identity
+  const visualIdentity = identity?.visualIdentity ?? null
+  const hasVisualIdentity =
+    !!visualIdentity &&
+    !!(
+      visualIdentity.mood ||
+      visualIdentity.typography ||
+      visualIdentity.composition ||
+      visualIdentity.photography_style ||
+      visualIdentity.subjects?.length ||
+      visualIdentity.palette?.length
     )
-  }
 
   return (
     <div className="flex-1 flex flex-col p-6 max-w-3xl space-y-8">
       <div>
-        <h2 className="font-display text-lg font-semibold text-foreground">
-          Brand Setup
-        </h2>
+        <h2 className="font-display text-lg font-semibold text-foreground">Brand</h2>
         <p className="font-sans text-sm text-muted-foreground mt-1">
-          Configure brand colors, guidelines, and avatar for content generation.
+          The canonical brand doc — everything the agent knows about this client, and the controls
+          to verify and correct it.
         </p>
       </div>
 
       <Separator />
 
-      {/* Brand Colors */}
+      {/* ─── Voice — the House Lens the agent writes in ─── */}
       <section className="space-y-4">
         <div className="flex items-center gap-2">
-          <Palette className="h-4 w-4 text-muted-foreground" />
+          <Mic className="h-4 w-4 text-muted-foreground" />
           <h3 className="font-display text-base font-semibold text-foreground">
-            Brand Colors
+            Voice{identity?.lensName ? ` — ${identity.lensName}` : ''}
           </h3>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {COLOR_FIELDS.map(({ key, label }) => (
-            <div key={key} className="space-y-2">
-              <Label
-                htmlFor={`color-${key}`}
-                className="font-sans text-sm text-foreground"
-              >
-                {label}
-              </Label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="color"
-                  id={`color-${key}`}
-                  value={colors[key]}
-                  onChange={e => handleColorChange(key, e.target.value)}
-                  className="h-10 w-12 rounded border border-border cursor-pointer bg-transparent p-0.5"
-                />
-                <Input
-                  value={colors[key]}
-                  onChange={e => {
-                    const v = e.target.value
-                    if (/^#[0-9A-Fa-f]{0,6}$/.test(v) || v === '') {
-                      handleColorChange(key, v)
-                    }
-                  }}
-                  onBlur={() => {
-                    if (!/^#[0-9A-Fa-f]{6}$/.test(colors[key])) {
-                      handleColorChange(key, DEFAULT_BRAND_COLORS[key])
-                    }
-                  }}
-                  placeholder="#000000"
-                  className="font-sans font-mono text-sm h-10"
-                  maxLength={7}
-                />
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <Separator />
-
-      {/* Brand Guidelines */}
-      <section className="space-y-4">
-        <div className="flex items-center gap-2">
-          <FileText className="h-4 w-4 text-muted-foreground" />
-          <h3 className="font-display text-base font-semibold text-foreground">
-            Brand Guidelines
-          </h3>
-        </div>
-        <div className="space-y-2">
-          <textarea
-            value={guidelines}
-            onChange={e => {
-              if (e.target.value.length <= MAX_GUIDELINES_LENGTH) {
-                setGuidelines(e.target.value)
-              }
-            }}
-            placeholder="Describe your brand voice, tone, style preferences, key messaging pillars, and any content rules..."
-            rows={6}
-            className="font-sans w-full rounded-md border border-border bg-card px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring resize-y"
-          />
-          <p className="font-sans text-xs text-muted-foreground text-right">
-            {guidelines.length}/{MAX_GUIDELINES_LENGTH}
+        {docLoading ? (
+          <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+        ) : identity?.lensMarkdown ? (
+          <div className="max-h-96 overflow-y-auto rounded-lg border border-border bg-card p-4">
+            <GuideRenderer markdown={identity.lensMarkdown} />
+          </div>
+        ) : (
+          <p className="font-sans text-sm text-muted-foreground">
+            No voice lens built yet. Add writing samples during onboarding to generate one.
           </p>
-        </div>
+        )}
       </section>
 
       <Separator />
 
-      {/* Brand Avatar */}
+      {/* ─── Editorial Guideline — the 23-section doc the agent reads ─── */}
       <section className="space-y-4">
         <div className="flex items-center gap-2">
-          <User className="h-4 w-4 text-muted-foreground" />
+          <BookOpen className="h-4 w-4 text-muted-foreground" />
           <h3 className="font-display text-base font-semibold text-foreground">
-            Brand Avatar
+            Editorial Guideline
           </h3>
         </div>
         <p className="font-sans text-sm text-muted-foreground">
-          Upload an AI avatar image for video generation. PNG, JPEG, WebP, or GIF up to 10MB.
+          Every section carries a status marker. Correcting a field confirms it; approving the
+          guideline is what the agent actually reads.
         </p>
-
-        {avatarUrl ? (
-          <div className="flex items-start gap-4">
-            <div className="relative h-32 w-32 rounded-lg border border-border overflow-hidden bg-muted">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={avatarUrl}
-                alt="Brand avatar"
-                className="h-full w-full object-cover"
-              />
-            </div>
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={handleAvatarDelete}
-              disabled={deletingAvatar}
-            >
-              {deletingAvatar ? (
-                <Loader2 className="h-4 w-4 animate-spin mr-1" />
-              ) : (
-                <Trash2 className="h-4 w-4 mr-1" />
-              )}
-              Remove
-            </Button>
-          </div>
+        {docLoading ? (
+          <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+        ) : brandDoc ? (
+          <WorkspaceBrandGuideline
+            workspaceId={workspace.id}
+            currentGuidelineVersion={brandDoc.currentGuidelineVersion}
+            canApprove={brandDoc.canApprove}
+            currentUserDisplayName={brandDoc.currentUserDisplayName}
+            onboardingStatus={brandDoc.onboardingStatus}
+          />
         ) : (
-          <div
-            onDrop={handleDrop}
-            onDragOver={handleDragOver}
-            onClick={() => fileInputRef.current?.click()}
-            className="flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-border bg-muted/50 p-8 cursor-pointer hover:border-foreground/30 transition-colors"
-          >
-            {uploadingAvatar ? (
-              <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-            ) : (
-              <>
-                <Upload className="h-8 w-8 text-muted-foreground" />
-                <p className="font-sans text-sm text-muted-foreground">
-                  Drop an image here or click to upload
-                </p>
-              </>
-            )}
-          </div>
+          <p className="font-sans text-sm text-muted-foreground">
+            Could not load the editorial guideline. Reload to try again.
+          </p>
         )}
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept={ALLOWED_AVATAR_TYPES.join(',')}
-          onChange={handleFileChange}
-          className="hidden"
-        />
       </section>
 
+      {/* ─── Visual Identity — what we learned from the client's real channels ─── */}
+      {hasVisualIdentity && visualIdentity && (
+        <>
+          <Separator />
+          <section className="space-y-4">
+            <div className="flex items-center gap-2">
+              <Eye className="h-4 w-4 text-muted-foreground" />
+              <h3 className="font-display text-base font-semibold text-foreground">
+                Visual Identity
+              </h3>
+            </div>
+            <p className="font-sans text-sm text-muted-foreground">
+              Extracted from the client&apos;s own channels — this is the brand colour + style source
+              that steers generated imagery.
+            </p>
+            {visualIdentity.palette?.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {visualIdentity.palette.map((hex) => (
+                  <div key={hex} className="flex items-center gap-1.5">
+                    <span
+                      className="h-6 w-6 rounded border border-border"
+                      style={{ backgroundColor: hex }}
+                    />
+                    <span className="font-mono text-xs text-muted-foreground">{hex}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <IdentityFact label="Mood" value={visualIdentity.mood} />
+              <IdentityFact label="Typography" value={visualIdentity.typography} />
+              <IdentityFact label="Composition" value={visualIdentity.composition} />
+              <IdentityFact label="Photography" value={visualIdentity.photography_style} />
+              <IdentityFact
+                label="Recurring subjects"
+                value={(visualIdentity.subjects ?? []).join(', ')}
+              />
+            </div>
+          </section>
+        </>
+      )}
+
       <Separator />
 
-      {/* Brand Sources — scrape the client's own channels for their real imagery */}
+      {/* Brand Sources — scrape the client's own channels for their real voice + imagery */}
       <BrandSources workspaceId={workspace.id} />
-
-      <Separator />
-
-      {/* Save Button */}
-      <div className="flex justify-end pb-8">
-        <Button onClick={handleSave} disabled={saving}>
-          {saving && <Loader2 className="h-4 w-4 animate-spin mr-2" />}
-          Save Brand Kit
-        </Button>
-      </div>
     </div>
   )
 }

@@ -62,6 +62,9 @@ function buildClient(opts: {
     json_payload: unknown
     is_current: boolean
     is_approved: boolean
+    /** Snapshot of `version` at the last approval. `version > version_at_approval` means the
+     *  guideline was edited since — a re-approve must then re-render, not short-circuit. */
+    version_at_approval?: number | null
   } | null
   casReturnRows: Array<Record<string, unknown>> | null
   /** Re-read result after a CAS miss. The parent guideline's now-current
@@ -220,12 +223,14 @@ describe('approveCurrentVersion', () => {
     )
   })
 
-  it('returns already_approved when the row is already is_approved=true', async () => {
+  it('returns already_approved when the row is approved AND unedited since approval', async () => {
     const { client, spies } = buildClient({
       readRow: {
         id: VERSION_ID,
         editorial_guideline_id: GUIDELINE_ID,
         version: 5,
+        // Untouched since it was approved at this exact version — nothing to publish.
+        version_at_approval: 5,
         json_payload: { schema_version: 1, sections: {}, question_set: null, transcript_draft: null, last_extraction_at: null },
         is_current: true,
         is_approved: true,
@@ -243,6 +248,126 @@ describe('approveCurrentVersion', () => {
 
     expect(result).toEqual({ status: 'already_approved' })
     expect(spies.update).not.toHaveBeenCalled()
+  })
+
+  /**
+   * Regression (round-2 review, PR #354). Approving is the ONE way content reaches the agent —
+   * `loadBrandIdentity` serves the approved row's `rendered_markdown` and nothing else may move it.
+   * So re-approve has to work on the second press as well as the first.
+   *
+   * It didn't: `already_approved` short-circuited on `is_approved` alone, returning before the
+   * render. That was survivable only while two other writers republished behind the gate (the saver
+   * rendered on every save; the research merge un-approved the row so the next Approve took the
+   * fresh path). With both closed, an approved-then-edited guideline could never reach the agent
+   * again — the "Edited since approval — re-approve to update the agent" badge stayed lit and its
+   * button did nothing.
+   */
+  it('re-approves an EDITED approved row: re-renders and re-stamps version_at_approval', async () => {
+    // Uses TINY_SECTIONS' one declared field, so the renderer actually emits it — the point of the
+    // test is that the EDITED text reaches rendered_markdown.
+    const editedPayload = {
+      schema_version: 1,
+      sections: {
+        section_demo: {
+          fields: { 'section_demo.text': { value: 'Politics desk', marker: 'confirmed by AM' } },
+        },
+      },
+      question_set: null,
+      transcript_draft: null,
+      last_extraction_at: null,
+    }
+    const { client, spies } = buildClient({
+      readRow: {
+        id: VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version: 7, // edited twice since the approval at v5
+        version_at_approval: 5,
+        json_payload: editedPayload,
+        is_current: true,
+        is_approved: true,
+      },
+      casReturnRows: [{ id: VERSION_ID, version: 8, version_number: 3 }],
+    })
+
+    const result = await approveCurrentVersion(client, {
+      versionId: VERSION_ID,
+      approverUserId: APPROVER_ID,
+      approverDisplayName: 'Andre',
+      expectedVersion: 7,
+      sections: TINY_SECTIONS,
+    })
+
+    expect(result.status).toBe('ok')
+    expect(spies.update).toHaveBeenCalled()
+    const updateArg = spies.update.mock.calls[0][0] as Record<string, unknown>
+    // The edited payload is rendered and published to the agent...
+    expect(typeof updateArg.rendered_markdown).toBe('string')
+    expect(updateArg.rendered_markdown).toContain('Politics desk')
+    // ...and version_at_approval is re-stamped to the post-bump version, which is what clears the
+    // "edited since approval" badge. Without this the badge stays lit after a successful re-approve.
+    expect(updateArg.version_at_approval).toBe(8)
+    expect(updateArg.is_approved).toBe(true)
+  })
+
+  /**
+   * The narrowed `already_approved` condition has exactly ONE behavioural delta: an approved row
+   * that has been edited AND demoted by a concurrent rollback used to return `already_approved`
+   * (200) and now reaches the `is_current` check → `not_current` (400). That is the honest answer —
+   * the row is not the current draft, so approving it must not publish — and the dialog already
+   * maps `not_current` to its reload path. Pinned so the delta can't drift back unnoticed.
+   */
+  it('an approved+edited row that was demoted by a rollback returns not_current, not already_approved', async () => {
+    const { client, spies } = buildClient({
+      readRow: {
+        id: VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version: 7,
+        version_at_approval: 5, // edited since approval...
+        json_payload: { schema_version: 1, sections: {}, question_set: null, transcript_draft: null, last_extraction_at: null },
+        is_current: false, // ...but a rollback demoted it
+        is_approved: true,
+      },
+      casReturnRows: [],
+    })
+
+    const result = await approveCurrentVersion(client, {
+      versionId: VERSION_ID,
+      approverUserId: APPROVER_ID,
+      approverDisplayName: 'Andre',
+      expectedVersion: 7,
+      sections: TINY_SECTIONS,
+    })
+
+    expect(result).toEqual({ status: 'not_current' })
+    // Critically: nothing is published from a non-current row.
+    expect(spies.update).not.toHaveBeenCalled()
+  })
+
+  it('treats an approved row with a null version_at_approval as edited (re-renders, converges)', async () => {
+    const { client, spies } = buildClient({
+      readRow: {
+        id: VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version: 5,
+        version_at_approval: null, // approved before the column existed
+        json_payload: { schema_version: 1, sections: {}, question_set: null, transcript_draft: null, last_extraction_at: null },
+        is_current: true,
+        is_approved: true,
+      },
+      casReturnRows: [{ id: VERSION_ID, version: 6, version_number: 2 }],
+    })
+
+    const result = await approveCurrentVersion(client, {
+      versionId: VERSION_ID,
+      approverUserId: APPROVER_ID,
+      approverDisplayName: 'Andre',
+      expectedVersion: 5,
+      sections: TINY_SECTIONS,
+    })
+
+    // Absent information → re-render. Stuck-forever is the unrecoverable direction.
+    expect(result.status).toBe('ok')
+    expect(spies.update).toHaveBeenCalled()
   })
 
   it('returns not_current when the target row is not the current draft', async () => {

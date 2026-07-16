@@ -1,0 +1,232 @@
+/**
+ * Regression (code review, PR #354) — the brand-research route's BACKGROUND half.
+ *
+ * The sibling `brand-research-route.test.ts` mocks `after()` to a no-op, so it only proves the
+ * synchronous contract (auth / 409 / 202). Everything consequential — the guideline merge and the
+ * run's terminal status — lives inside `after()` and was therefore untested. Two real bugs shipped
+ * in that blind spot; this file runs the captured `after()` callback for real.
+ *
+ * 1. Research must NOT un-approve a live client's guideline. The old code set `is_approved: false`
+ *    so unreviewed INFERRED content couldn't reach the agent — but `requireOnboarded` keys only on
+ *    `onboarding_status`, which the merge never touches. So an onboarded client (berita ks) stayed
+ *    unlocked with its agent running against NO approved guideline: the exact pre-release bug.
+ *    Correct behaviour: leave the approved snapshot alone. The agent keeps the last approved text;
+ *    the findings land in json_payload flagged for validation; the version bump lights the
+ *    "edited since approval" indicator.
+ *
+ * 2. A merge that never landed must not report success. `.update()` without `.select()` returns
+ *    `{ error: null }` for a 0-row match, so the CAS-miss branch was unreachable and a superseded
+ *    merge still told staff "completed — review the flagged §17/§18 fields" over nothing.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const afterMock = vi.fn()
+vi.mock('next/server', async () => {
+  const actual = await vi.importActual<typeof import('next/server')>('next/server')
+  return { ...actual, after: (fn: () => Promise<void>) => afterMock(fn) }
+})
+vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceClient: vi.fn() }))
+vi.mock('@/lib/workspace/staff-workspace-client', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/workspace/staff-workspace-client')>(
+    '@/lib/workspace/staff-workspace-client',
+  )
+  return { ...actual, createStaffWorkspaceSession: vi.fn() }
+})
+vi.mock('@/lib/clients/editorial-guideline-persistence', () => ({
+  getCurrentGuidelineVersion: vi.fn(),
+}))
+vi.mock('@/lib/clients/editorial-guideline-markdown-renderer', () => ({
+  renderGuidelineMarkdown: vi.fn(() => '# rendered'),
+}))
+vi.mock('@/lib/clients/guideline-research', () => ({
+  mergeDeepResearchIntoGuideline: vi.fn((payload) => ({ ...payload, merged: true })),
+}))
+vi.mock('@/lib/clients/brand-research-engine', () => ({
+  runBrandDeepResearch: vi.fn(async () => ({
+    findings: {},
+    sources: [{ url: 'https://x.test', title: 'X' }],
+    costUsd: 0.05,
+    searchesRun: 3,
+    capped: false,
+  })),
+}))
+// Run the locked body inline — the lock itself is exercised by its own unit tests.
+vi.mock('@/lib/api/advisory-lock', () => ({
+  hashLockKey: (s: string) => s,
+  withAdvisoryLock: vi.fn(async (_c: unknown, _k: unknown, fn: () => Promise<unknown>) => ({
+    acquired: true,
+    result: await fn(),
+  })),
+}))
+
+import { createClient } from '@/lib/supabase/server'
+import { createStaffWorkspaceSession } from '@/lib/workspace/staff-workspace-client'
+import { getCurrentGuidelineVersion } from '@/lib/clients/editorial-guideline-persistence'
+import { POST } from '@/app/api/clients/[workspaceId]/brand-research/route'
+
+const STAFF = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+const WS = '11111111-1111-1111-1111-111111111111'
+const getUser = vi.fn()
+
+interface Captured {
+  guidelineUpdate?: Record<string, unknown>
+  runUpdate?: Record<string, unknown>
+}
+
+/** @param casRows rows the guideline CAS update returns — [] simulates a concurrent-edit miss. */
+function makeClient(captured: Captured, casRows: Array<{ id: string }>) {
+  return {
+    from: (table: string) => {
+      if (table === 'brand_research_runs') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                gte: () => ({
+                  limit: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: null }) }),
+                }),
+              }),
+            }),
+          }),
+          insert: () => ({
+            select: () => ({ single: () => Promise.resolve({ data: { id: 'run-1' }, error: null }) }),
+          }),
+          update: (payload: Record<string, unknown>) => {
+            captured.runUpdate = payload
+            return { eq: () => Promise.resolve({ error: null }) }
+          },
+        }
+      }
+      if (table === 'brand_kit_ingest_runs') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                order: () => ({
+                  limit: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: null }) }),
+                }),
+              }),
+            }),
+          }),
+        }
+      }
+      if (table === 'editorial_guideline_versions') {
+        return {
+          update: (payload: Record<string, unknown>) => {
+            captured.guidelineUpdate = payload
+            return {
+              eq: () => ({
+                eq: () => ({
+                  eq: () => ({ select: () => Promise.resolve({ data: casRows, error: null }) }),
+                }),
+              }),
+            }
+          },
+        }
+      }
+      throw new Error(`unexpected from(${table})`)
+    },
+  }
+}
+
+const PARAMS = { params: Promise.resolve({ workspaceId: WS }) }
+const req = () =>
+  new NextRequest(`http://localhost/api/clients/${WS}/brand-research`, { method: 'POST' })
+
+/** Drive POST, then execute the `after()` callback the route registered. */
+async function runRouteAndBackgroundWork(captured: Captured, casRows: Array<{ id: string }>) {
+  const client = makeClient(captured, casRows)
+  vi.mocked(createStaffWorkspaceSession).mockResolvedValue({
+    ok: true,
+    workspace: { name: 'berita ks', primary_beats: ['politics'] } as never,
+    client: client as never,
+    workspaceId: WS,
+  })
+  const res = await POST(req(), PARAMS)
+  expect(res.status).toBe(202)
+  const backgroundFn = afterMock.mock.calls[0][0] as () => Promise<void>
+  await backgroundFn()
+}
+
+/** @param isApproved state of the guideline version the merge reads back. */
+function mockGuideline(isApproved: boolean) {
+  vi.mocked(getCurrentGuidelineVersion).mockResolvedValue({
+    id: 'v1',
+    version: 4,
+    is_approved: isApproved,
+    json_payload: { schema_version: 1, sections: {} },
+  } as never)
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  getUser.mockResolvedValue({ data: { user: { id: STAFF } } })
+  vi.mocked(createClient).mockResolvedValue({ auth: { getUser } } as never)
+})
+
+describe('brand-research background merge — never blinds a live client', () => {
+  it('does NOT un-approve, and does NOT touch the approved snapshot, on an approved guideline', async () => {
+    mockGuideline(true)
+    const captured: Captured = {}
+    await runRouteAndBackgroundWork(captured, [{ id: 'v1' }])
+
+    const update = captured.guidelineUpdate!
+    expect(update).toBeDefined()
+    // The findings land...
+    expect(update.json_payload).toBeDefined()
+    // ...and the version bump is what surfaces "edited since approval" to staff.
+    expect(update.version).toBe(5)
+    // ...but the agent keeps reading the approved text. These three are the finding.
+    expect('is_approved' in update).toBe(false)
+    expect('version_at_approval' in update).toBe(false)
+    expect('rendered_markdown' in update).toBe(false)
+  })
+
+  /**
+   * The merge must NOT stamp version_at_approval. That omission is load-bearing: leaving it behind
+   * while `version` bumps is exactly what lights "Edited since approval" and lets the subsequent
+   * re-approve publish the merged findings. A tidy-up that "kept it in sync" would freeze the agent
+   * at the pre-research text — with every other test still green.
+   */
+  it('leaves version_at_approval untouched, so the merge lights the re-approve prompt', async () => {
+    mockGuideline(true)
+    const captured: Captured = {}
+    await runRouteAndBackgroundWork(captured, [{ id: 'v1' }])
+
+    expect('version_at_approval' in captured.guidelineUpdate!).toBe(false)
+    // version bumps past the stored version_at_approval (4 -> 5 vs approved-at 4) => badge lights.
+    expect(captured.guidelineUpdate!.version).toBe(5)
+  })
+
+  it('DOES refresh the render on an unapproved draft (the normal onboarding path)', async () => {
+    mockGuideline(false)
+    const captured: Captured = {}
+    await runRouteAndBackgroundWork(captured, [{ id: 'v1' }])
+
+    expect(captured.guidelineUpdate!.rendered_markdown).toBe('# rendered')
+    expect('is_approved' in captured.guidelineUpdate!).toBe(false)
+  })
+
+  it('marks the run completed when the merge actually lands', async () => {
+    mockGuideline(false)
+    const captured: Captured = {}
+    await runRouteAndBackgroundWork(captured, [{ id: 'v1' }])
+
+    expect(captured.runUpdate!.status).toBe('completed')
+    expect(captured.runUpdate!.error).toBeNull()
+  })
+
+  it('marks the run FAILED (merge_superseded) when the CAS misses — never a silent success', async () => {
+    mockGuideline(false)
+    const captured: Captured = {}
+    // 0 rows updated = a human edited/approved mid-sweep. PostgREST reports no error for this,
+    // which is exactly why the old `if (error)` branch could never fire.
+    await runRouteAndBackgroundWork(captured, [])
+
+    expect(captured.runUpdate!.status).toBe('failed')
+    expect(captured.runUpdate!.error).toBe('merge_superseded')
+    // The spend still happened — record it either way.
+    expect(captured.runUpdate!.cost_usd).toBe(0.05)
+  })
+})

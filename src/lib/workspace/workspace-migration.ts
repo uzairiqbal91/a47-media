@@ -114,6 +114,10 @@ export async function migratePublisherToWorkspaces(
         lens_id: lens.id,
         created_by: publisherId,
         agent_config: {},
+        // This wraps an ALREADY-graduated lens — the workspace is live immediately, so it must NOT
+        // land behind the O6 onboarding gate (the column DEFAULT 'onboarding' would lock it, and the
+        // one-time grandfather backfill only covered rows present when the migration was applied).
+        onboarding_status: 'onboarded',
       })
       .select('id')
       .single()

@@ -240,7 +240,11 @@ export interface EditorialGuidelineVersion {
   // extraction-merge / rollback.
   version_number: number
   json_payload: EditorialGuidelinePayload
-  // Computed at Approve time; null on draft rows.
+  // The text the agent reads (loadBrandIdentity serves this, filtered on is_approved).
+  // On an APPROVED row it is the approval-time SNAPSHOT and only re-approval may change it —
+  // never an edit, or approval would stop gating what the agent sees. On a DRAFT it mirrors
+  // json_payload (refreshed on save) so the Brand tab and pre-approval consumers read real
+  // markdown instead of the NULL a fresh insert ships with. Null only before the first render.
   rendered_markdown: string | null
   is_current: boolean
   is_approved: boolean

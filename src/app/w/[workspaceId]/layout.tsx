@@ -79,6 +79,15 @@ export default async function WorkspaceLayout({
     notFound()
   }
 
+  // O6 hard gate (UI): a workspace still onboarding has no usable full surface yet — send every
+  // tab to the onboarding flow, which is where its guideline is built and approved. Approval flips
+  // it to 'onboarded' and this redirect stops firing. Grandfathered clients are 'onboarded' →
+  // unaffected. A legacy row read before O1's backfill lands would be null; treat only an explicit
+  // 'onboarding' as locked so a missing value never bricks a live workspace.
+  if ((workspace as { onboarding_status?: string }).onboarding_status === 'onboarding') {
+    redirect(`/mission-control/onboard/${workspaceId}`)
+  }
+
   const creditBalance = creditsResult
 
   const sidebarWorkspaces = sidebarRows.map((ws) => ({

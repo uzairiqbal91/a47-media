@@ -6,7 +6,7 @@ import type { LensData } from '@/components/lens/StructuredLensEditor'
 import { generateSingleImage, downloadAndReupload, isSeedreamConfigured } from '@/lib/ai/seedream'
 import { submitSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { STORAGE_BUCKET, isAllowedImageHost } from '@/lib/ai/ai-image-models'
-import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { resolveWorkspaceActor, workspaceActorErrorResponse, requireOnboarded } from '@/lib/workspace/resolve-workspace-actor'
 import type { SocialPlatform, SocialContentType, VideoScript, ModelAppearance } from '@/types/wizard'
 
 export const maxDuration = 300
@@ -341,6 +341,9 @@ export async function POST(request: NextRequest) {
     if (requestedWorkspaceId) {
       const actor = await resolveWorkspaceActor(requestedWorkspaceId, user.id)
       if (!actor.ok) return workspaceActorErrorResponse(actor)
+      // O6 hard gate: no content generation for a client still onboarding.
+      const gate = requireOnboarded(actor.workspace)
+      if (gate) return gate
       clientWorkspaceId = actor.workspaceId
     }
 

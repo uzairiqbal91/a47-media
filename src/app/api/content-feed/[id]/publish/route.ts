@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { resolveWorkspaceActor, requireOnboarded } from '@/lib/workspace/resolve-workspace-actor'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 
 type RouteParams = { params: Promise<{ id: string }> }
@@ -65,6 +65,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     if (!actor.ok) {
       return NextResponse.json({ error: 'Content not found or access denied' }, { status: 403 })
     }
+    // O6 hard gate: never publish for a client that is still onboarding.
+    const gate = requireOnboarded(actor.workspace)
+    if (gate) return gate
   } else {
     // Legacy self-serve content (no workspace): fall back to publisher ownership via the run.
     const { data: run } = await service

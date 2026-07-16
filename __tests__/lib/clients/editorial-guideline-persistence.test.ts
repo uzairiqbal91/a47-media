@@ -248,6 +248,70 @@ describe('insertGuidelineVersion', () => {
       }),
     ).rejects.toThrow(/simulated FK violation/)
   })
+
+  it('O2: renders rendered_markdown into the new row when the payload has sections', async () => {
+    // A freshly-inserted version ships NULL rendered_markdown (the RPC only takes the payload).
+    // For a real (sections-bearing) payload, insertGuidelineVersion renders + writes it so the
+    // agent-read invariant holds from creation.
+    const newRow = {
+      id: VERSION_ID,
+      version_number: 1,
+      version: 1,
+      is_current: true,
+      is_approved: false,
+      rendered_markdown: null as string | null,
+    }
+    const rpc = vi.fn().mockResolvedValue({ data: newRow, error: null })
+    const updateEq = vi.fn().mockResolvedValue({ error: null })
+    const update = vi.fn().mockReturnValue({ eq: updateEq })
+    const client = {
+      from: vi.fn().mockReturnValue({ update }),
+      rpc,
+    }
+
+    const payload = {
+      schema_version: 1,
+      sections: {
+        section_3: {
+          fields: {
+            'section_3.primary_beats': { value: ['Politics', 'Economy'], marker: 'INFERRED' },
+          },
+        },
+      },
+    }
+
+    const result = await insertGuidelineVersion(client as never, {
+      guidelineId: GUIDELINE_ID,
+      jsonPayload: payload,
+      createdByUserId: STAFF_USER_ID,
+    })
+
+    // The row is updated with a non-empty render reflecting the payload…
+    expect(update).toHaveBeenCalledTimes(1)
+    const updateArg = update.mock.calls[0][0] as { rendered_markdown?: unknown }
+    expect(typeof updateArg.rendered_markdown).toBe('string')
+    expect(updateArg.rendered_markdown as string).toContain('Politics')
+    expect(updateEq).toHaveBeenCalledWith('id', VERSION_ID)
+    // …and the returned row carries it (so callers don't re-read).
+    expect(typeof result.rendered_markdown).toBe('string')
+    expect(result.rendered_markdown as string).toContain('Economy')
+  })
+
+  it('O2: a payload with no sections is a no-op render (never touches the row)', async () => {
+    const newRow = { id: VERSION_ID, version_number: 1, version: 1 }
+    const rpc = vi.fn().mockResolvedValue({ data: newRow, error: null })
+    const update = vi.fn()
+    const client = { from: vi.fn().mockReturnValue({ update }), rpc }
+
+    await insertGuidelineVersion(client as never, {
+      guidelineId: GUIDELINE_ID,
+      jsonPayload: { schema_version: 1 },
+      createdByUserId: STAFF_USER_ID,
+    })
+
+    // No sections → nothing to render → the row is not updated (and the render never throws).
+    expect(update).not.toHaveBeenCalled()
+  })
 })
 
 // ────────────────────────────────────────────────────────────

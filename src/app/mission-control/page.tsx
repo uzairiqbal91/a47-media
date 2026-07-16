@@ -37,7 +37,7 @@ export default async function MissionControlPage() {
   const { data: rawWorkspaces } = await service
     .from('client_workspaces')
     .select(`
-      id, name, slug, lens_id,
+      id, name, slug, lens_id, onboarding_status, am_user_id, updated_at,
       lenses!client_workspaces_lens_id_fkey (id, name),
       workspace_content_stats (
         draft_count,
@@ -63,10 +63,51 @@ export default async function MissionControlPage() {
     (w) => w.lens_id && definitiveLensIds.has(w.lens_id as string)
   )
 
+  // The roster (O4) is the FULL client directory — onboarding AND live — unlike the scoreboard
+  // above, which is gated to Definitive-lens clients. Resolve AM display names in one batch.
+  const amIds = Array.from(
+    new Set(
+      workspaces
+        .map((w) => w.am_user_id as string | null)
+        .filter((id): id is string => !!id),
+    ),
+  )
+  const amNameById = new Map<string, string>()
+  if (amIds.length > 0) {
+    const { data: amPublishers } = await service
+      .from('publishers')
+      .select('id, name, display_name')
+      .in('id', amIds)
+    for (const p of amPublishers ?? []) {
+      const row = p as { id: string; name: string | null; display_name: string | null }
+      amNameById.set(row.id, row.display_name || row.name || 'Unknown')
+    }
+  }
+
+  const roster = workspaces.map((w) => {
+    const ws = w as {
+      id: string
+      name: string
+      onboarding_status?: string | null
+      am_user_id?: string | null
+      updated_at?: string | null
+    }
+    return {
+      id: ws.id,
+      name: ws.name,
+      // Legacy rows read before O1's backfill land could be null → treat as onboarded (grandfathered).
+      onboardingStatus: (ws.onboarding_status === 'onboarding' ? 'onboarding' : 'onboarded') as
+        | 'onboarding'
+        | 'onboarded',
+      amName: ws.am_user_id ? amNameById.get(ws.am_user_id) ?? null : null,
+      lastActivity: ws.updated_at ?? null,
+    }
+  })
+
   // The exception stream is NOT gated on the Definitive-lens filter above. That filter
   // answers "which clients are live enough to show a scoreboard for"; this answers "who
   // needs a human right now". A client mid-onboarding whose run just failed still needs one.
   const queue = await listExceptions(user.id)
 
-  return <MissionControlDashboard workspaces={filtered} queue={queue} />
+  return <MissionControlDashboard workspaces={filtered} queue={queue} roster={roster} />
 }

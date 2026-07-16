@@ -3,8 +3,8 @@
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
 import { ExceptionQueue } from './ExceptionQueue'
+import { ClientRoster, type RosterClient } from './ClientRoster'
 import type { ExceptionQueue as ExceptionQueueData } from '@/lib/mission-control/exceptions'
-import { Button } from '@/components/ui/button'
 import {
   BarChart3,
   AlertTriangle,
@@ -12,7 +12,6 @@ import {
   Send,
   Bot,
   ArrowRight,
-  UsersRound,
 } from 'lucide-react'
 
 interface WorkspaceStats {
@@ -34,6 +33,8 @@ interface MissionControlDashboardProps {
   workspaces: WorkspaceItem[]
   /** Everything awaiting a human, across every client. Rendered FIRST — see below. */
   queue?: ExceptionQueueData
+  /** The full client directory (onboarding + live) + the Add Client entry point (O4). */
+  roster?: RosterClient[]
 }
 
 function getStats(ws: WorkspaceItem): WorkspaceStats {
@@ -69,25 +70,9 @@ const AVATAR_COLORS = [
 export function MissionControlDashboard({
   workspaces,
   queue = { exceptions: [], total: 0 },
+  roster = [],
 }: MissionControlDashboardProps) {
-  if (workspaces.length === 0) {
-    return (
-      <div className="p-6 lg:p-8">
-        <div className="flex flex-col items-center justify-center text-center max-w-[400px] mx-auto py-12">
-          <UsersRound className="h-12 w-12 text-muted-foreground" />
-          <h2 className="font-display text-lg font-semibold mt-4">
-            No active clients yet
-          </h2>
-          <p className="text-sm text-muted-foreground mt-2">
-            Onboard a new client via /clients to graduate them here.
-          </p>
-          <Button asChild className="mt-4">
-            <Link href="/dashboard/clients">Go to Clients</Link>
-          </Button>
-        </div>
-      </div>
-    )
-  }
+  const hasActiveWorkspaces = workspaces.length > 0
 
   // Aggregate stats across all workspaces
   const totals = workspaces.reduce(
@@ -109,6 +94,9 @@ export function MissionControlDashboard({
 
   return (
     <div className="p-6 lg:p-8 space-y-6">
+      {/* O4: the client roster + Add Client entry point — the canonical directory. */}
+      <ClientRoster roster={roster} />
+
       {/*
         Exceptions first, above the numbers.
 
@@ -117,6 +105,8 @@ export function MissionControlDashboard({
       */}
       <ExceptionQueue exceptions={queue.exceptions} total={queue.total} />
 
+      {hasActiveWorkspaces ? (
+        <>
       {/* Stat Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
@@ -293,6 +283,15 @@ export function MissionControlDashboard({
               )
             })}
           </div>
+        </div>
+      )}
+        </>
+      ) : (
+        <div className="rounded-2xl border border-dashed border-black/10 p-8 text-center">
+          <p className="text-sm text-muted-foreground">
+            No clients are live yet. Onboard a client above and approve their guideline to see
+            their scoreboard here.
+          </p>
         </div>
       )}
     </div>

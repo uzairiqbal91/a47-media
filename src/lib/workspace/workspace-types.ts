@@ -16,6 +16,18 @@ export const agentConfigSchema = z.object({
 
 export type AgentConfig = z.infer<typeof agentConfigSchema>
 
+// ─── Onboarding lifecycle (O1) ───
+
+/**
+ * The client lifecycle states, mirroring the `onboarding_status` CHECK constraint.
+ *
+ * The one source for this union — the literal was hand-spelled at six sites (WorkspaceRow, both
+ * actor resolvers, the roster, the Brand tab), which is five chances for a future third state to
+ * be added in one place and silently missed in the others.
+ */
+export const ONBOARDING_STATUSES = ['onboarding', 'onboarded'] as const
+export type OnboardingStatus = (typeof ONBOARDING_STATUSES)[number]
+
 // ─── Workspace Row (matches DB schema) ───
 
 export interface WorkspaceRow {
@@ -40,6 +52,16 @@ export interface WorkspaceRow {
   // Draft writing samples for SampleStep — persisted so the AM does not
   // lose pasted content on page reload (2026-05-12).
   sample_inputs: string[]
+  // ─── Onboarding lifecycle (O1, 2026-07-16) ───
+  // 'onboarding' = locked to the onboarding flow; 'onboarded' = full surface unlocked.
+  // Approving the editorial guideline is the CAS that flips this and stamps onboarded_at/by.
+  // Existing clients (incl. berita ks) are grandfathered 'onboarded' by the migration.
+  onboarding_status: OnboardingStatus
+  onboarded_at: string | null
+  onboarded_by: string | null
+  // Content language (ISO code, e.g. 'ms', 'en'); captured in the onboarding basics step and
+  // injected into the agent prompt (O7). Grandfathered rows stay null (agent unchanged).
+  content_language: string | null
 }
 
 // ─── API Input Types ───

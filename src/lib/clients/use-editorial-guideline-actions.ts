@@ -172,6 +172,13 @@ export function useEditorialGuidelineActions({
         const body = (await res.json().catch(() => ({}))) as {
           error?: string
         }
+        if (res.status === 409 || body.error === 'generate_in_progress') {
+          // A generate is already running for this client (~90s). This is the common cause of a
+          // scary-looking 409: the operator clicked again (or refreshed + re-clicked) while the
+          // first run was still in flight. It is NOT a failure — the first run will land.
+          toast.info('Already generating this guideline (~90s). Hang tight — it will appear here when it lands.')
+          return
+        }
         if (body.error === 'no_definitive_master_lens') {
           toast.error('Master Lens must be Definitive before generating.')
           return
@@ -198,6 +205,10 @@ export function useEditorialGuidelineActions({
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as {
           error?: string
+        }
+        if (res.status === 409 || body.error === 'generate_in_progress') {
+          toast.info('Already regenerating this guideline (~90s). Hang tight — it will refresh here when it lands.')
+          return
         }
         toast.error(body.error ?? `Regeneration failed (${res.status})`)
         return

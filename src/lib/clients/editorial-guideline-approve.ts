@@ -21,7 +21,11 @@ import type { EditorialGuidelineVersion } from '@/types/database'
  *                          which may be on a DIFFERENT row than `versionId`
  *                          if a rollback raced (C-011). `currentVersionId`
  *                          surfaces that new row so the client can navigate.
- *   - `'already_approved'` idempotent — the row was already `is_approved=true`
+ *   - `'already_approved'` idempotent — the row is approved AND unedited since
+ *                          (`version === version_at_approval`), so there is
+ *                          nothing to publish. An approved row that HAS been
+ *                          edited is NOT this case: it re-renders and re-stamps,
+ *                          which is the only way edits reach the agent.
  *   - `'not_current'`      the target row isn't the current draft (rolled-back
  *                          or otherwise stale; protects against approving via
  *                          a hand-crafted versionId)
@@ -65,7 +69,7 @@ export async function approveCurrentVersion(
   const { data: row, error: readErr } = await client
     .from('editorial_guideline_versions')
     .select(
-      'id, editorial_guideline_id, version, json_payload, is_current, is_approved',
+      'id, editorial_guideline_id, version, json_payload, is_current, is_approved, version_at_approval',
     )
     .eq('id', versionId)
     .maybeSingle()
@@ -86,9 +90,31 @@ export async function approveCurrentVersion(
     json_payload: EditorialGuidelinePayload
     is_current: boolean
     is_approved: boolean
+    version_at_approval: number | null
   }
 
-  if (current.is_approved) {
+  // ─── Re-approval must actually re-approve (R18) ───
+  //
+  // `already_approved` used to short-circuit on `is_approved` alone, which made re-approving an
+  // EDITED guideline a silent no-op: no render, no re-stamp. That was survivable only because two
+  // other writers were quietly republishing behind the gate — the saver rendered on every save, and
+  // the research merge un-approved the row (demoting it to a draft, so the next Approve took the
+  // fresh path). With both closed, this short-circuit was the only remaining way to publish edits,
+  // and it did nothing: the agent would stay pinned to the FIRST approved text forever while the
+  // "Edited since approval — re-approve to update the agent" badge stayed lit and its button did
+  // nothing. Approving is the one intended way content reaches the agent, so it has to work on the
+  // second press as well as the first.
+  //
+  // A row is a true no-op only if it is approved AND untouched since that approval — exactly the
+  // condition the UI already renders (`version > version_at_approval` = edited).
+  // `== null` catches undefined, not just null. Not for legacy rows — `version_at_approval` shipped
+  // in this table's original CREATE and approve stamps it in the same UPDATE as `is_approved`, so no
+  // approved row can have it null (prod: 0 of 3). It guards SELECT drift: if this column ever fell
+  // out of the Step-1 read above, `version > undefined` is false → "unedited" → the silent no-op
+  // this guard exists to prevent. Absent information means re-render — the recoverable direction.
+  const approvedAtVersion = current.version_at_approval
+  const editedSinceApproval = approvedAtVersion == null || current.version > approvedAtVersion
+  if (current.is_approved && !editedSinceApproval) {
     return { status: 'already_approved' }
   }
   if (!current.is_current) {

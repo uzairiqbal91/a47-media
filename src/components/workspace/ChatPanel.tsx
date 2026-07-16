@@ -236,6 +236,9 @@ export function ChatPanel() {
       let currentAgentText = ''
       let currentAgentMsgId = `agent-${crypto.randomUUID()}`
       let textDeltaPending = false
+      // The conversation this turn belongs to — may be MINTED by the first status event for a new
+      // chat, so we track it locally (state is async) to reconcile against the DB on `done`.
+      let streamConversationId: string | null = conversationId
 
       while (true) {
         const { done, value } = await reader.read()
@@ -293,6 +296,7 @@ export function ChatPanel() {
               try {
                 const meta = JSON.parse(event.message)
                 if (meta.conversationId) {
+                  streamConversationId = meta.conversationId
                   setConversationId(meta.conversationId)
                   break
                 }
@@ -313,6 +317,11 @@ export function ChatPanel() {
             }
 
             case 'tool_call_start':
+              // A tool call ends the current assistant turn — start a FRESH bubble for whatever
+              // text comes after it, so a multi-step reply (e.g. "let me research…" → tool → the
+              // answer) renders as distinct messages instead of concatenating into one bubble.
+              currentAgentText = ''
+              currentAgentMsgId = `agent-${crypto.randomUUID()}`
               // Show a "generating…" placeholder in the feed the moment a content-producing tool starts.
               if (CONTENT_PRODUCING_TOOLS.has(event.toolName)) {
                 setPendingGeneration(true)
@@ -381,13 +390,27 @@ export function ChatPanel() {
             case 'done':
               // Reset for next message
               currentAgentText = ''
-              currentAgentMsgId = `agent-${Date.now()}`
+              currentAgentMsgId = `agent-${crypto.randomUUID()}`
               // Refresh conversation list (new conversation may have been created)
               refreshConversations()
               // The turn is done — refetch the feed so any content the agent produced appears
               // without a page refresh, and clear the "generating…" placeholder.
               setPendingGeneration(false)
               bumpFeedRefresh()
+              // Reconcile against the persisted messages. The agent loop writes every message
+              // (user/agent/tool_call) to the DB before `done`; re-reading them replaces the
+              // transient streamed bubbles with the authoritative set — so even if a mid-stream
+              // event was buffered or dropped, the reply is guaranteed to appear WITHOUT a manual
+              // page refresh (this is the structural fix for "only shows up after refresh").
+              if (streamConversationId) {
+                const convId = streamConversationId
+                fetch(`/api/agent/${workspace.id}/conversations/${convId}/messages`)
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then((data) => {
+                    if (data?.messages) setMessages(data.messages.map(mapDbMessage))
+                  })
+                  .catch(() => { /* keep the streamed messages on a failed reconcile */ })
+              }
               break
           }
         }

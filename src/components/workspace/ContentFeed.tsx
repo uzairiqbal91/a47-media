@@ -18,9 +18,11 @@ interface ContentFeedProps {
    * prop entirely (Content Library tab) to show ALL workspace content.
    */
   conversationId?: string | null
+  /** 'list' = vertical rows (default); 'grid' = a multi-column card grid (Content Library toggle). */
+  viewMode?: 'list' | 'grid'
 }
 
-export function ContentFeed({ statusFilter, formatFilter, conversationId }: ContentFeedProps) {
+export function ContentFeed({ statusFilter, formatFilter, conversationId, viewMode = 'list' }: ContentFeedProps) {
   const { workspace, feedRefreshKey, pendingGeneration } = useWorkspace()
   const scoped = conversationId !== undefined
   const [items, setItems] = useState<FeedItem[]>([])
@@ -243,9 +245,9 @@ export function ContentFeed({ statusFilter, formatFilter, conversationId }: Cont
 
   return (
     <>
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3">
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
         {pendingGeneration && (
-          <div className="bg-card rounded-2xl border border-black/10 p-4 flex gap-4 items-center">
+          <div className="bg-card rounded-2xl border border-black/10 p-4 flex gap-4 items-center mb-3">
             <div className="w-20 h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center">
               <Loader2 className="h-5 w-5 animate-spin text-primary" />
             </div>
@@ -258,17 +260,26 @@ export function ContentFeed({ statusFilter, formatFilter, conversationId }: Cont
           </div>
         )}
 
-        {items.map((item) => (
-          <ContentFeedItem
-            key={item.id}
-            item={item}
-            onApprove={handleApprove}
-            onReject={handleReject}
-            onPublish={handlePublish}
-            onOpen={setOpenId}
-            isActioning={actioningId === item.id}
-          />
-        ))}
+        <div
+          className={
+            viewMode === 'grid'
+              ? 'grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3'
+              : 'space-y-3'
+          }
+        >
+          {items.map((item) => (
+            <ContentFeedItem
+              key={item.id}
+              item={item}
+              onApprove={handleApprove}
+              onReject={handleReject}
+              onPublish={handlePublish}
+              onOpen={setOpenId}
+              isActioning={actioningId === item.id}
+              variant={viewMode}
+            />
+          ))}
+        </div>
 
         {loadingMore && (
           <div className="flex justify-center py-4">

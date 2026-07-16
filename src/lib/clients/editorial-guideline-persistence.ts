@@ -3,6 +3,8 @@ import type {
   EditorialGuideline,
   EditorialGuidelineVersion,
 } from '@/types/database'
+import { renderGuidelineMarkdown } from './editorial-guideline-markdown-renderer'
+import type { EditorialGuidelinePayload } from './editorial-guideline-types'
 
 /**
  * Editorial-guideline persistence helpers (U3).
@@ -131,6 +133,42 @@ export async function insertGuidelineVersion(
   }
 
   const inserted = (Array.isArray(rpcRow) ? rpcRow[0] : rpcRow) as GuidelineVersionRow
+
+  // O2: a freshly-inserted version ships with rendered_markdown = NULL (the
+  // `replace_current_editorial_guideline_version` RPC only takes the payload). Render it now so
+  // the invariant "the current version always carries fresh markdown" holds from creation — the
+  // saver keeps it in lock-step thereafter, and approval re-renders. Changing the RPC signature
+  // would be a SECURITY DEFINER migration; a post-insert UPDATE avoids that and covers every
+  // insert caller. Best-effort: a render failure must not fail the generate — the saver/approve
+  // paths will populate it on the next write. Only a payload with a `sections` object can render;
+  // a degenerate payload has nothing to render (and never reaches here in prod — generate always
+  // produces a validated payload).
+  const payload = jsonPayload as { sections?: unknown }
+  if (payload && typeof payload.sections === 'object' && payload.sections !== null) {
+    try {
+      const rendered = renderGuidelineMarkdown(
+        jsonPayload as unknown as EditorialGuidelinePayload,
+      )
+      const { error: renderErr } = await client
+        .from('editorial_guideline_versions')
+        .update({ rendered_markdown: rendered })
+        .eq('id', inserted.id)
+      if (renderErr) {
+        console.warn(
+          '[editorial-guideline-persistence] failed to write rendered_markdown on insert',
+          { versionId: inserted.id, error: renderErr.message },
+        )
+      } else {
+        inserted.rendered_markdown = rendered
+      }
+    } catch (err) {
+      console.warn(
+        '[editorial-guideline-persistence] renderGuidelineMarkdown threw on insert',
+        { versionId: inserted.id, error: (err as Error).message },
+      )
+    }
+  }
+
   return inserted
 }
 

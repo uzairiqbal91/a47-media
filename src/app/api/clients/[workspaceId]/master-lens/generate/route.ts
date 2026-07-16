@@ -5,6 +5,7 @@ import {
   staffSessionErrorResponse,
 } from '@/lib/workspace/staff-workspace-client'
 import { generateMasterLensForClient } from '@/lib/clients/master-lens-generator'
+import { markMasterDefinitive } from '@/lib/clients/master-lens-definitive'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
 
 /**
@@ -144,6 +145,41 @@ export async function POST(_req: NextRequest, { params }: Params) {
         },
         { status: 422 }
       )
+    }
+
+    // ─── Onboarding: collapse the lens under the hood ───
+    // For a client still onboarding, the operator should never touch the lens/Definitive gate —
+    // they only build & approve the Editorial Guideline. So auto-assign the AM (if unset; the
+    // Definitive RPC hard-requires it) and auto-promote this freshly-generated Master Lens to
+    // Definitive, which unlocks the guideline step. Best-effort: a promotion hiccup must not fail
+    // the generation — the manual /definitive route stays available, and the AM is now set.
+    if (session.workspace.onboarding_status === 'onboarding') {
+      try {
+        if (!workspace.am_user_id) {
+          await session.client
+            .from('client_workspaces')
+            .update({ am_user_id: user.id })
+            .eq('id', workspaceId)
+            .is('am_user_id', null)
+        }
+        const promo = await markMasterDefinitive(session.client, {
+          workspaceId,
+          lensId: result.lensId,
+          targetVersionId: result.versionId,
+          changedByUserId: user.id,
+        })
+        if (promo.status !== 'ok' && promo.status !== 'already_definitive') {
+          console.warn('[master-lens/generate] auto-promote to Definitive did not succeed', {
+            workspaceId,
+            status: promo.status,
+          })
+        }
+      } catch (err) {
+        console.warn('[master-lens/generate] auto-promote threw (non-fatal)', {
+          workspaceId,
+          error: (err as Error).message,
+        })
+      }
     }
 
     // B3 / api-002: new row creation returns 201 (matches editorial-guideline).

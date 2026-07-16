@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
+  requireOnboarded,
 } from '@/lib/workspace/resolve-workspace-actor'
 import type { SelectionCriteria } from '@/types/database'
 
@@ -184,6 +185,9 @@ export async function POST(request: NextRequest) {
     if (body.client_workspace_id) {
       const actor = await resolveWorkspaceActor(body.client_workspace_id, user.id)
       if (!actor.ok) return workspaceActorErrorResponse(actor)
+      // O6 hard gate: no automations for a client still onboarding.
+      const gate = requireOnboarded(actor.workspace)
+      if (gate) return gate
       clientWorkspaceId = actor.workspaceId
     }
 

@@ -34,6 +34,8 @@ interface ContentFeedItemProps {
   onPublish?: (id: string) => void
   onOpen: (id: string) => void
   isActioning?: boolean
+  /** 'list' = horizontal row (default); 'grid' = vertical card with the thumbnail on top. */
+  variant?: 'list' | 'grid'
 }
 
 const FORMAT_BADGES: Record<string, { label: string; className: string }> = {
@@ -78,6 +80,40 @@ function timeAgo(dateStr: string): string {
   return `${days}d ago`
 }
 
+/** Approve / reject / publish controls — shared by the list and grid layouts. */
+function ItemActions({
+  item,
+  onApprove,
+  onReject,
+  onPublish,
+  isActioning,
+}: Pick<ContentFeedItemProps, 'item' | 'onApprove' | 'onReject' | 'onPublish' | 'isActioning'>) {
+  return (
+    <>
+      {item.reviewStatus === 'pending_review' && (
+        <div className="flex gap-1.5">
+          <Button size="sm" className="text-[11px] h-7 px-3" onClick={() => onApprove(item.id)} disabled={isActioning}>
+            Approve
+          </Button>
+          <Button size="sm" variant="outline" className="text-[11px] h-7 px-3" onClick={() => onReject(item.id)} disabled={isActioning}>
+            Reject
+          </Button>
+        </div>
+      )}
+      {item.reviewStatus === 'draft' && (
+        <Button size="sm" variant="outline" className="text-[11px] h-7 px-3" onClick={() => onApprove(item.id)} disabled={isActioning}>
+          Approve
+        </Button>
+      )}
+      {item.reviewStatus === 'approved' && onPublish && (
+        <Button size="sm" className="text-[11px] h-7 px-3" onClick={() => onPublish(item.id)}>
+          Publish
+        </Button>
+      )}
+    </>
+  )
+}
+
 export const ContentFeedItem = React.memo(function ContentFeedItem({
   item,
   onApprove,
@@ -85,12 +121,61 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
   onPublish,
   onOpen,
   isActioning,
+  variant = 'list',
 }: ContentFeedItemProps) {
   const formatKey = getFormatKey(item.format)
   const badge = FORMAT_BADGES[formatKey] ?? FORMAT_BADGES.text
   const statusLabel = STATUS_LABELS[item.reviewStatus] ?? STATUS_LABELS.draft
   const borderStyle = BORDER_STYLES[item.reviewStatus] ?? ''
 
+  // ─── Grid variant — vertical card, thumbnail on top ───
+  if (variant === 'grid') {
+    return (
+      <div
+        className={cn(
+          'bg-card rounded-2xl border border-black/10 overflow-hidden flex flex-col transition-all hover:border-black/20',
+          borderStyle
+        )}
+      >
+        <button type="button" onClick={() => onOpen(item.id)} className="text-left group">
+          {item.thumbnailUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={item.thumbnailUrl} alt="" loading="lazy" className="w-full aspect-[4/3] object-cover" />
+          ) : (
+            <div className="w-full aspect-[4/3] bg-muted flex items-center justify-center">
+              <span className="text-[11px] font-medium text-muted-foreground uppercase tracking-wide">
+                {badge.label}
+              </span>
+            </div>
+          )}
+          <div className="p-3">
+            <div className="flex items-center gap-2 mb-1">
+              <span className={cn('inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold', badge.className)}>
+                {badge.label}
+              </span>
+              <span className={cn('font-display font-semibold text-sm truncate', item.reviewStatus === 'rejected' && 'line-through')}>
+                {item.title}
+              </span>
+            </div>
+            <div className="text-xs text-muted-foreground line-clamp-2">
+              {item.rejectionReason ? `Rejected — ${item.rejectionReason}` : item.summary || item.formatName}
+            </div>
+            <div className={cn('text-[11px] mt-1', item.reviewStatus === 'rejected' ? 'text-destructive' : 'text-muted-foreground')}>
+              {item.reviewStatus === 'rejected' && item.reviewedAt
+                ? `Rejected ${timeAgo(item.reviewedAt)}`
+                : `Generated ${timeAgo(item.createdAt)}`}
+            </div>
+          </div>
+        </button>
+        <div className="px-3 pb-3 mt-auto flex items-center justify-between gap-2">
+          <span className={cn('text-[11px] font-medium', statusLabel.className)}>{statusLabel.text}</span>
+          <ItemActions item={item} onApprove={onApprove} onReject={onReject} onPublish={onPublish} isActioning={isActioning} />
+        </div>
+      </div>
+    )
+  }
+
+  // ─── List variant — horizontal row (default) ───
   return (
     <div
       className={cn(
@@ -165,50 +250,13 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         <div className={cn('text-[11px] font-medium', statusLabel.className)}>
           {statusLabel.text}
         </div>
-
-        {item.reviewStatus === 'pending_review' && (
-          <div className="flex gap-1.5">
-            <Button
-              size="sm"
-              className="text-[11px] h-7 px-3"
-              onClick={() => onApprove(item.id)}
-              disabled={isActioning}
-            >
-              Approve
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-[11px] h-7 px-3"
-              onClick={() => onReject(item.id)}
-              disabled={isActioning}
-            >
-              Reject
-            </Button>
-          </div>
-        )}
-
-        {item.reviewStatus === 'draft' && (
-          <Button
-            size="sm"
-            variant="outline"
-            className="text-[11px] h-7 px-3"
-            onClick={() => onApprove(item.id)}
-            disabled={isActioning}
-          >
-            Approve
-          </Button>
-        )}
-
-        {item.reviewStatus === 'approved' && onPublish && (
-          <Button
-            size="sm"
-            className="text-[11px] h-7 px-3"
-            onClick={() => onPublish(item.id)}
-          >
-            Publish
-          </Button>
-        )}
+        <ItemActions
+          item={item}
+          onApprove={onApprove}
+          onReject={onReject}
+          onPublish={onPublish}
+          isActioning={isActioning}
+        />
       </div>
     </div>
   )

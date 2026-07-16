@@ -1,9 +1,12 @@
 import type {
   EditorialGuidelinePayload,
   EditorialGuidelineSectionValue,
+  StatusMarker,
 } from './editorial-guideline-types'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { WebsiteBrandSignal } from '@/lib/ingest/website'
+// Type-only — no runtime coupling to the engine's AI/search deps.
+import type { BrandResearchFindings, BrandResearchSource } from './brand-research-engine'
 
 /**
  * Brand research → the guideline's §16–§19.
@@ -137,6 +140,74 @@ export function applyResearchSections(
         'section_19.asset_count': applied(research.assetCount ?? 0),
       },
     },
+  }
+
+  return { ...payload, sections }
+}
+
+/**
+ * Merge a DEEP-RESEARCH pass (O5) into an EXISTING guideline's §17/§18/§19.
+ *
+ * Unlike `applyResearchSections` (which OVERWRITES §16–§19 at seed time, when nothing is
+ * confirmed yet), this runs against a live guideline a human may already have corrected. So it
+ * DIFFS ON THE STATUS MARKER: a field a human has confirmed (`confirmed by AM` / `confirmed by
+ * interview`) is NEVER overwritten — the research can only fill or refresh INFERRED / default /
+ * empty fields. Every value it does write lands as `INFERRED_NEEDS_VALIDATION` (competitors,
+ * differentiation, audience) or `INFERRED`, so it reads as "research — confirm me", not fact.
+ * §19 sources are UNIONed with whatever was already there (provenance accumulates).
+ *
+ * Empty findings never blank a field: a field is only touched when the research has something for
+ * it. This is safe to run repeatedly.
+ */
+const CONFIRMED_MARKERS: ReadonlySet<StatusMarker> = new Set([
+  'confirmed by AM',
+  'confirmed by interview',
+])
+
+export function mergeDeepResearchIntoGuideline(
+  payload: EditorialGuidelinePayload,
+  findings: BrandResearchFindings,
+  sources: BrandResearchSource[],
+): EditorialGuidelinePayload {
+  const sections: Record<string, EditorialGuidelineSectionValue> = { ...payload.sections }
+
+  const currentMarker = (key: string): StatusMarker | undefined =>
+    sections[sectionOf(key)]?.fields?.[key]?.marker as StatusMarker | undefined
+
+  const isConfirmed = (key: string): boolean => {
+    const m = currentMarker(key)
+    return m !== undefined && CONFIRMED_MARKERS.has(m)
+  }
+
+  const setField = (key: string, value: unknown, marker: StatusMarker) => {
+    if (isConfirmed(key)) return // never clobber a human-confirmed field
+    const sec = sectionOf(key)
+    const existingFields = sections[sec]?.fields ?? {}
+    sections[sec] = { fields: { ...existingFields, [key]: { value, marker } } }
+  }
+
+  // §17 — competitors / differentiation need a human's eye (NEEDS_VALIDATION); conventions inform.
+  if (findings.competitors.length)
+    setField('section_17.competitors', findings.competitors, 'INFERRED_NEEDS_VALIDATION')
+  if (findings.differentiation)
+    setField('section_17.differentiation', findings.differentiation, 'INFERRED_NEEDS_VALIDATION')
+  if (findings.categoryConventions.length)
+    setField('section_17.category_conventions', findings.categoryConventions, 'INFERRED')
+
+  // §18 — the audience claim is the highest-stakes inference → NEEDS_VALIDATION.
+  if (findings.primaryAudience)
+    setField('section_18.primary_audience', findings.primaryAudience, 'INFERRED_NEEDS_VALIDATION')
+  if (findings.audienceSignals.length)
+    setField('section_18.audience_signals', findings.audienceSignals, 'INFERRED')
+  if (findings.platformMix.length)
+    setField('section_18.platform_mix', findings.platformMix, 'INFERRED')
+
+  // §19 — provenance. Union the source URLs with whatever was already recorded.
+  if (sources.length) {
+    const existing = existingList(payload, 'section_19.sources')
+    const merged = Array.from(new Set([...existing, ...sources.map((s) => s.url)]))
+    setField('section_19.sources', merged, 'DEFAULT_APPLIED')
+    setField('section_19.ingested_at', new Date().toISOString(), 'DEFAULT_APPLIED')
   }
 
   return { ...payload, sections }

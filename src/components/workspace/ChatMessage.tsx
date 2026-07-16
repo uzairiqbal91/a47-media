@@ -7,9 +7,79 @@ import {
   AlertCircle,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
 } from 'lucide-react'
-import { useState } from 'react'
+import { memo, useState } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { TOOL_LABELS, type AgentToolName } from '@/lib/agent/tool-definitions'
+
+interface Source {
+  url: string
+  title: string
+  source_name?: string
+}
+
+/** Readable host for a citation chip (e.g. https://www.reuters.com/… → reuters.com). */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '')
+  } catch {
+    return 'link'
+  }
+}
+
+/** Compact GitHub-flavoured markdown for agent replies — links open in a new tab. */
+function MarkdownText({ content }: { content: string }) {
+  return (
+    <div
+      className={cn(
+        'text-[13px] leading-relaxed',
+        '[&_p]:my-1.5 first:[&_p]:mt-0 last:[&_p]:mb-0',
+        '[&_ul]:my-1.5 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-5',
+        '[&_li]:my-0.5',
+        '[&_h1]:text-sm [&_h1]:font-semibold [&_h1]:mt-2 [&_h2]:text-sm [&_h2]:font-semibold [&_h2]:mt-2 [&_h3]:font-semibold',
+        '[&_strong]:font-semibold',
+        '[&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2',
+        '[&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[12px]',
+        '[&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3',
+        '[&_pre_code]:bg-transparent [&_pre_code]:p-0',
+      )}
+    >
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          // Strip react-markdown's `node` prop so it isn't spread onto the DOM anchor.
+          a: ({ node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+        }}
+      >
+        {content}
+      </ReactMarkdown>
+    </div>
+  )
+}
+
+/** Clickable citation chips — the actual sources a research turn pulled from the live web. */
+function Citations({ sources }: { sources: Source[] }) {
+  if (!sources.length) return null
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {sources.slice(0, 8).map((s, i) => (
+        <a
+          key={`${s.url}-${i}`}
+          href={s.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={s.title}
+          className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+        >
+          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+          {s.source_name || hostOf(s.url)}
+        </a>
+      ))}
+    </div>
+  )
+}
 
 export interface ChatMessageData {
   id: string
@@ -24,7 +94,16 @@ interface ChatMessageProps {
   message: ChatMessageData
 }
 
-export function ChatMessage({ message }: ChatMessageProps) {
+/**
+ * Memoized: token-by-token streaming re-renders the whole list on every RAF flush (~60/s), and
+ * without a memo boundary each flush re-parses markdown through ReactMarkdown for EVERY prior
+ * message — up to the 200 a conversation can load — to redraw the one that changed.
+ *
+ * Default shallow comparison is correct here: ChatPanel's delta updater rebuilds only the
+ * streaming message's object (`updated[idx] = { ...updated[idx], content }`), so every other
+ * message keeps its reference and is correctly skipped.
+ */
+export const ChatMessage = memo(function ChatMessage({ message }: ChatMessageProps) {
   if (message.messageType === 'status') {
     return <StatusMessage content={message.content} />
   }
@@ -53,15 +132,16 @@ export function ChatMessage({ message }: ChatMessageProps) {
     )
   }
 
-  // Agent text message
+  // Agent text message — rendered as markdown (links, lists, bold, code) so it reads like a real
+  // assistant reply instead of a raw text blob.
   return (
     <div className="flex justify-start">
-      <div className="max-w-[85%] px-4 py-3 bg-card border border-black/10 rounded-2xl rounded-bl-sm text-[13px] leading-relaxed whitespace-pre-wrap">
-        {message.content}
+      <div className="max-w-[85%] px-4 py-3 bg-card border border-black/10 rounded-2xl rounded-bl-sm">
+        <MarkdownText content={message.content} />
       </div>
     </div>
   )
-}
+})
 
 function StatusMessage({ content }: { content: string }) {
   try {
@@ -127,11 +207,16 @@ function ToolCallMessage({
       ? 'text-teal-600'
       : 'text-primary animate-spin'
 
+  // Sources a research turn pulled from the live web (carried on the tool result). Rendered as
+  // clickable citation chips so the operator can see WHERE the info came from and verify it.
+  const result = metadata?.result as { sources?: Source[] } | undefined
+  const sources = Array.isArray(result?.sources) ? result!.sources! : []
+
   return (
-    <div className="flex justify-start">
+    <div className="flex w-full max-w-[85%] flex-col items-start justify-start">
       <button
         onClick={() => setExpanded(!expanded)}
-        className="max-w-[85%] px-3.5 py-2 bg-muted/50 border border-black/10 rounded-xl text-xs text-left w-full"
+        className="w-full px-3.5 py-2 bg-muted/50 border border-black/10 rounded-xl text-xs text-left"
       >
         <div className="flex items-center gap-2 text-muted-foreground">
           <StateIcon className={cn('h-3.5 w-3.5 flex-shrink-0', iconClass)} />
@@ -149,6 +234,7 @@ function ToolCallMessage({
           </pre>
         )}
       </button>
+      <Citations sources={sources} />
     </div>
   )
 }

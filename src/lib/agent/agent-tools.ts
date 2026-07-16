@@ -177,6 +177,11 @@ async function executeResearchTopic(
       title: result.article.title,
       summary: result.article.summary,
       source_count: result.article.sources.length,
+      // Carry the real cited sources through — NOT just the count. Two consumers need them:
+      // (1) the model's next turn, so it can cite real URLs instead of hallucinating them; and
+      // (2) the chat UI, which renders them as clickable citations under the reply. Each source is
+      // { url, title, source_name }.
+      sources: result.article.sources,
     },
   }
 }

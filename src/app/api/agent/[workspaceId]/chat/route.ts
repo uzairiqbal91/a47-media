@@ -4,9 +4,14 @@ import { runAgentLoop, type AgentSSEEvent } from '@/lib/agent/agent-loop'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
+  requireOnboarded,
 } from '@/lib/workspace/resolve-workspace-actor'
 
 export const maxDuration = 300
+// Force the streaming runtime — without this Next can optimize/buffer the response and the SSE
+// events don't flush live.
+export const dynamic = 'force-dynamic'
+export const runtime = 'nodejs'
 
 /**
  * POST /api/agent/[workspaceId]/chat
@@ -59,6 +64,11 @@ export async function POST(
   // on a workspace they could see.
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  // O6 hard gate: a workspace still onboarding cannot be driven by the agent, even by a crafted
+  // request that skips the UI redirect. Grandfathered clients are 'onboarded' → unaffected.
+  const onboardingGate = requireOnboarded(actor.workspace)
+  if (onboardingGate) return onboardingGate
 
   const serviceClient = await createServiceClient()
 
@@ -196,8 +206,13 @@ export async function POST(
   return new Response(stream, {
     headers: {
       'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
+      // `no-transform` stops proxies from gzip-buffering the stream; `X-Accel-Buffering: no`
+      // tells nginx/Vercel not to buffer it. Without these the whole event-stream is held until
+      // the stream closes, so live status/tool/token events never render — the reply only appears
+      // on a page refresh (which re-reads the persisted messages). This is the core fix.
+      'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
     },
   })
 }

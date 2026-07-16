@@ -53,7 +53,7 @@ interface VisualIdentity {
 
 const SOURCES = [
   { id: 'instagram' as const, label: 'Instagram', Icon: Instagram, placeholder: '@handle or instagram.com/handle' },
-  { id: 'youtube' as const, label: 'YouTube', Icon: Youtube, placeholder: 'channel URL or @handle' },
+  { id: 'youtube' as const, label: 'YouTube', Icon: Youtube, placeholder: 'youtube.com/@handle (recommended)' },
 ]
 
 function runLabel(r: IngestRun): { text: string; tone: 'busy' | 'ok' | 'bad' } {
@@ -67,7 +67,11 @@ function runLabel(r: IngestRun): { text: string; tone: 'busy' | 'ok' | 'bad' } {
       return {
         text: `${r.source_type} "${r.source_ref}" — ${
           r.failure_reason === 'private_or_unavailable'
-            ? 'that account is private or unreadable'
+            ? r.source_type === 'youtube'
+              // A /channel/UC… URL frequently returns nothing from the scraper even for a public
+              // channel; the youtube.com/@handle form is reliable (verified). Guide them there.
+              ? 'nothing readable — try the youtube.com/@handle URL instead of /channel/UC…'
+              : 'that account is private or unreadable'
             : 'could not read that source'
         }`,
         tone: 'bad',

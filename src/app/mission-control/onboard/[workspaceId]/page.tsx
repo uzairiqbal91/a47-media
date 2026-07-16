@@ -1,0 +1,131 @@
+import { redirect, notFound } from 'next/navigation'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
+import { getCurrentInterview } from '@/lib/clients/interview-persistence'
+import { loadCurrentEditorialGuideline } from '@/lib/clients/client-crud'
+import { loadComplianceConfig } from '@/lib/clients/compliance-config'
+import { OnboardingFlow } from '@/components/mission-control/OnboardingFlow'
+import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
+
+/**
+ * `/mission-control/onboard/[workspaceId]` — the client onboarding flow (O4).
+ *
+ * Staff-only. Fetches the SAME pipeline reads the (retiring) Clients detail page fetched — a move,
+ * not a rebuild — plus the onboarding-basics initial values (content_language + compliance config),
+ * and hands them to `OnboardingFlow`, which re-mounts `PipelineStepper` as the guideline spine.
+ */
+
+type Params = { params: Promise<{ workspaceId: string }> }
+
+export default async function OnboardClientPage({ params }: Params) {
+  const { workspaceId } = await params
+  const supabase = await createClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+  if (!user) {
+    redirect('/auth/login')
+  }
+
+  // Staff gate — reads `publishers.is_staff` (RLS allows self-read).
+  const { data: publisher } = await supabase
+    .from('publishers')
+    .select('is_staff')
+    .eq('id', user.id)
+    .single()
+  if (publisher?.is_staff !== true) {
+    redirect('/dashboard')
+  }
+
+  const service = await createServiceClient()
+  const { data: workspaceData } = await service
+    .from('client_workspaces')
+    .select('*')
+    .eq('id', workspaceId)
+    .is('archived_at', null)
+    .single()
+  if (!workspaceData) {
+    notFound()
+  }
+  const workspace = workspaceData as WorkspaceRow
+
+  const [sampleLens, qaLens, masterLens, interview, editorialGuidelineState, compliance] =
+    await Promise.all([
+      getCurrentLensVersion(service, { workspaceId, lensType: 'sample' }),
+      getCurrentLensVersion(service, { workspaceId, lensType: 'qa' }),
+      getCurrentLensVersion(service, { workspaceId, lensType: 'master' }),
+      getCurrentInterview(service, workspaceId),
+      loadCurrentEditorialGuideline(workspaceId, service),
+      loadComplianceConfig(service, workspaceId),
+    ])
+
+  // Master Lens Definitive lookup — Step 5 gate (R1) + stale-badge timestamp.
+  let masterLensDefinitiveSet = false
+  let masterLensDefinitiveAt: string | null = null
+  if (workspace.lens_id) {
+    const { data: definitiveRow } = await service
+      .from('lens_versions')
+      .select('created_at')
+      .eq('lens_id', workspace.lens_id)
+      .eq('lens_type', 'master')
+      .eq('is_current', true)
+      .eq('is_definitive', true)
+      .maybeSingle()
+    if (definitiveRow) {
+      masterLensDefinitiveSet = true
+      masterLensDefinitiveAt = (definitiveRow as { created_at?: string }).created_at ?? null
+    }
+  }
+
+  const sampleInputsUpdatedAt =
+    (workspace.sample_inputs?.length ?? 0) > 0 ? workspace.updated_at : null
+
+  // AM display name + current-user display name (Approve dialog + stale badge).
+  const publisherIds = [workspace.am_user_id, user.id].filter(
+    (id): id is string => !!id,
+  )
+  const { data: publishers } = await service
+    .from('publishers')
+    .select('id, name, display_name')
+    .in('id', publisherIds)
+  const publisherMap = new Map(
+    (publishers ?? []).map((p) => {
+      const row = p as { id: string; name: string | null; display_name: string | null }
+      return [row.id, row.display_name || row.name || 'Unknown']
+    }),
+  )
+  const amName = workspace.am_user_id ? publisherMap.get(workspace.am_user_id) ?? null : null
+  const currentUserDisplayName = publisherMap.get(user.id) ?? 'Unknown'
+
+  const regulated = Boolean(compliance.jurisdiction || compliance.regulator)
+
+  return (
+    <OnboardingFlow
+      workspaceName={workspace.name}
+      basics={{
+        workspaceId,
+        initialContentLanguage: workspace.content_language,
+        initialRegulated: regulated,
+        initialJurisdiction: compliance.jurisdiction,
+        initialRegulator: compliance.regulator,
+      }}
+      pipeline={{
+        workspaceId,
+        workspaceName: workspace.name,
+        amName,
+        sampleLens,
+        qaLens,
+        masterLens,
+        interview,
+        initialSampleInputs: workspace.sample_inputs ?? [],
+        currentGuidelineVersion: editorialGuidelineState?.currentVersion ?? null,
+        guidelineVersions: editorialGuidelineState?.versionHistory ?? [],
+        masterLensDefinitiveSet,
+        masterLensDefinitiveAt,
+        sampleInputsUpdatedAt,
+        currentUserId: user.id,
+        currentUserDisplayName,
+      }}
+    />
+  )
+}

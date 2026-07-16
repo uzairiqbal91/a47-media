@@ -7,7 +7,8 @@
  * never reach the POST body.
  *
  * fetch + next/navigation + sonner are mocked. The dialog calls
- * `POST /api/workspaces` and on 201 navigates to `/dashboard/clients/[id]`.
+ * `POST /api/workspaces` and on 201 navigates to the onboarding flow
+ * (`/mission-control/onboard/[id]`) — a client's life begins in onboarding (O4).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
@@ -142,7 +143,7 @@ describe('<AddClientDialog> submit', () => {
     await waitFor(() => {
       expect(onClose).toHaveBeenCalled()
       expect(routerSpy.push).toHaveBeenCalledWith(
-        '/dashboard/clients/workspace-42'
+        '/mission-control/onboard/workspace-42'
       )
       expect(routerSpy.refresh).toHaveBeenCalled()
     })
@@ -206,7 +207,7 @@ describe('<AddClientDialog> submit', () => {
     await waitFor(() => {
       expect(getFetchMock()).toHaveBeenCalledTimes(2)
       expect(routerSpy.push).toHaveBeenCalledWith(
-        '/dashboard/clients/workspace-9'
+        '/mission-control/onboard/workspace-9'
       )
     })
   })
