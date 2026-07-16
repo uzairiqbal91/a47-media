@@ -453,6 +453,15 @@ export const storyboardSceneResponseSchema = z.object({
     imagePrompt: z.string().min(1).max(950), // headroom under the 1000-char DB CHECK
     videoPrompt: z.string().min(1).max(4900), // headroom under the 5000-char DB CHECK; montage shot-lists run long
     referenceNames: z.array(z.string()).max(4),
+    // The camera key the LLM echoed. Deliberately a loose `z.string()`, NOT an enum:
+    // the real check is `allowedCameraKeys(beat)` in the storyboard route, which is
+    // per-BEAT (emotion decides the family) and so cannot be expressed here. The route
+    // drops anything off-contract BEFORE this parse runs, so by the time zod sees the
+    // field it is already a short vocab key — max(40) is a backstop, not the gate.
+    // Do NOT "tighten" this to a CAMERA_VOCAB enum: vocab-wide is exactly the check
+    // that let a grief beat persist `whip_pan`, and a stricter schema here would also
+    // turn a bad echo into a WHOLE-scene parse failure instead of a null.
+    cameraMove: z.string().max(40).optional(),
     // how this shot follows the previous one (continuity-aware storyboard, Stage 1)
     transition: z.enum(['continuous', 'cut', 'match_cut']).optional(),
     // STATIC closing-frame description (match_cut: the next shot echoes it). Optional.

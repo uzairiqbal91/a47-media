@@ -1,5 +1,5 @@
 import type { Beat, StoryValence, NarrationDensity } from '@/types/story-studio'
-import { cameraMovesFor, type CameraIntensity } from '@/lib/ai/seedance-prompt-kit'
+import { CAMERA_VOCAB } from '@/lib/ai/seedance-prompt-kit'
 
 // Emotion-layer helpers. Phase 1: a SOFT validator of the emotional curve — the
 // research-backed contrast rules (see docs/plans/2026-06-25-feat-story-studio-
@@ -102,27 +102,141 @@ export function shotTempoGuidance(mood?: string | null, intensity?: number | nul
   if (intensity == null && !mood) return ''
   const level = intensity ?? 5
   const moodNote = mood ? ` (mood: ${mood})` : ''
-  if (level <= 3) return `EMOTIONAL TEMPO${moodNote}: low arousal — favor LONG, lingering shots (10–15s), slow or static camera, held reaction moments; very few cuts. Let it breathe.`
-  if (level <= 6) return `EMOTIONAL TEMPO${moodNote}: moderate — shots ~5–8s, natural camera movement and cut rhythm.`
-  if (level <= 9) return `EMOTIONAL TEMPO${moodNote}: high arousal — SHORT shots (4–5s) and a fast internal cut-rhythm (timecoded cut-lists inside videoPrompt); urgent, mobile camera, hard cuts.`
+  // Camera MOVE is decided separately by decideCameraMove/cameraGuidance — this
+  // sets shot LENGTH + cut rhythm only, so the two never contradict each other.
+  if (level <= 3) return `EMOTIONAL TEMPO${moodNote}: low arousal — favor LONG, lingering shots (10–15s), held reaction moments; very few cuts. Let it breathe.`
+  if (level <= 6) return `EMOTIONAL TEMPO${moodNote}: moderate — shots ~5–8s, natural cut rhythm.`
+  if (level <= 9) return `EMOTIONAL TEMPO${moodNote}: high arousal — SHORT shots (4–5s) and a fast internal cut-rhythm (timecoded cut-lists inside videoPrompt); hard cuts.`
   return `EMOTIONAL TEMPO${moodNote}: peak — shortest shots (4s) with relentless rapid-montage cut-rhythm inside the videoPrompt; maximum urgency.`
 }
 
+/** The single camera decision for a beat: one primary move + same-family alternates.
+ *  Emotion decides the FAMILY/bounds (the source of truth); the caller lets the LLM
+ *  pick within {key} ∪ alternates ∪ 'static' for scene fit. See the plan
+ *  docs/plans/2026-07-08-001-feat-story-studio-camera-source-of-truth-plan.md. */
+export interface CameraDecision { key: string; alternates: string[]; phrase: string; effect: string }
+
+// Family → camera keys, gated by mood family FIRST then the arousal backbone. The
+// load-bearing rule: for STILL families (grief/tense/tender) intensity scales
+// STILLNESS, not speed — a grief 9 is more locked-off, never fast/aggressive.
+type CamFamily = ReturnType<typeof moodFamily>
+function pickCameraKeys(fam: CamFamily, a: Arousal, valence: StoryValence): [string, string[]] {
+  switch (fam) {
+    case 'grief':
+      return a === 'hi' ? ['static', ['slow_push_in', 'slow_pull_out']]
+        : a === 'lo' ? ['static', ['slow_push_in']]
+        : ['slow_push_in', ['static', 'slow_pull_out']]
+    case 'tense':
+      return ['static', ['slow_push_in']] // held tension — stillness at every intensity
+    case 'tender':
+      return a === 'lo' ? ['slow_drift', ['static', 'slow_push_in']]
+        : ['slow_push_in', ['slow_drift']]
+    case 'panic':
+      return a === 'hi' ? ['whip_pan', ['crash_zoom_in', 'low_tracking']]
+        : ['low_tracking', ['whip_pan']]
+    case 'triumph':
+      return a === 'lo' ? ['slow_push_in', ['orbit_cw']]
+        : a === 'hi' ? ['crane_up', ['orbit_cw', 'drone_push_in']]
+        : ['orbit_cw', ['crane_up', 'drone_push_in']]
+    case 'playful':
+      return a === 'lo' ? ['slow_drift', ['arc_right']]
+        : a === 'hi' ? ['tilt_shift', ['arc_right', 'crash_zoom_in']]
+        : ['arc_right', ['tilt_shift']]
+    default: // no distinct family — valence × arousal backbone
+      if (a === 'lo') return ['static', ['slow_push_in', 'slow_drift']]
+      if (a === 'hi') return valence === 'positive' ? ['orbit_cw', ['crane_up', 'low_tracking']]
+        : ['low_tracking', ['whip_pan', 'crash_zoom_in']]
+      return ['arc_right', ['orbit_cw', 'low_tracking']] // mid
+  }
+}
+
 /**
- * Which camera MOVE serves a beat's emotion — grounded in cinematography grammar
- * (docs/reference/camera-grammar.md). Camera AMPLIFIES the beat's mood, it does not
- * create it; speed/instability scales intensity, so one move can ride the curve.
- * Parallel to shotTempoGuidance (which sets shot LENGTH); this steers the MOVE.
+ * The SINGLE camera decider — emotion (mood family + valence + arousal) → one move.
+ * Grounded in cinematography grammar (docs/reference/camera-grammar.md): camera
+ * AMPLIFIES the beat's mood, it does not create it. Replaces the old intensity-only
+ * cameraGuidance branching, which mis-advised still-but-intense feelings (grief,
+ * restrained tension) toward fast/aggressive moves. Returns null on no signal.
  */
-export function cameraGuidance(mood?: string | null, intensity?: number | null): string {
-  if (intensity == null && !mood) return ''
-  const level = intensity ?? 5
+// RESTRAINT markers — a contained/held emotion keeps the camera STILL even when the
+// inner intensity is high (cinematography: suppressed energy reads as a held frame,
+// not a big move). So "simmering vindication" holds, where raw "triumph" can rise.
+// `withheld` is listed in full because the `\b` below (deliberately) stops `held`
+// from matching inside it.
+const RESTRAINT_MARKERS = ['simmer', 'seeth', 'quiet', 'cold', 'restrain', 'contain', 'controlled', 'suppress', 'held', 'withheld', 'muted', 'subdued', 'steely', 'icy', 'clench', 'brewing', 'understated', 'stoic', 'grim']
+// Anchored at a word START, never a bare substring. A plain `includes()` made the
+// lever negation-BLIND — every negated form contains its own antonym, so
+// "unrestrained"/"uncontrolled"/"uncontained" matched `restrain`/`controlled`/
+// `contain` and HELD the camera on the most explosive beats there are (the exact
+// bug class this decider exists to kill, sign-flipped). It also fired on unrelated
+// words: "spicy"→`icy`, "pilgrim"→`grim`, "scolding"→`cold`. `\b` fixes both at
+// once: no word boundary precedes the stem in `un`+stem, so the negated forms stop
+// matching, while "restrained"/"controlled"/"icy" still do. Suffixes stay free
+// (`simmer` matches "simmering"). NOTE: the mood is already lowercased by the
+// caller, so no `i` flag.
+const RESTRAINT_RE = new RegExp(`\\b(?:${RESTRAINT_MARKERS.join('|')})`)
+
+export function decideCameraMove(mood?: string | null, intensity?: number | null, valence?: StoryValence | null): CameraDecision | null {
+  if (intensity == null && !mood) return null
+  const m = (mood ?? '').toLowerCase()
+  const fam = moodFamily(m, valence)
+  // restraint pulls outward arousal DOWN to its calmest band — a held camera for a
+  // contained feeling — even at high inner intensity. Still families are unaffected.
+  const restrained = RESTRAINT_RE.test(m)
+  const a = restrained ? 'lo' : arousalOf(intensity ?? 5)
+  const [key, alternates] = pickCameraKeys(fam, a, valence ?? 'neutral')
+  const mv = CAMERA_VOCAB.find(m => m.key === key)
+  if (!mv) return null // keys are literals from the vocab — defensive only
+  return { key, alternates, phrase: mv.phrase, effect: mv.effect }
+}
+
+/**
+ * The EXACT key set a beat may legally resolve to: {key} ∪ alternates ∪ 'static'.
+ * Both sides of the LLM round-trip must read this one function — the storyboard
+ * prompt offers this set, and the route accepts only this set when persisting the
+ * echo. They were separate before: the prompt bounded the choice to the family, but
+ * the route re-checked against the WHOLE vocab, so a grief beat could persist
+ * `whip_pan` (the audited bug) whenever the model ignored the prose. A prompt is
+ * advice to a temp-0.7 model; this is the enforcement.
+ * Empty array = no signal, so no camera contract for this beat.
+ */
+export function allowedCameraKeys(mood?: string | null, intensity?: number | null, valence?: StoryValence | null): string[] {
+  const d = decideCameraMove(mood, intensity, valence)
+  return d ? Array.from(new Set([d.key, ...d.alternates, 'static'])) : []
+}
+
+/**
+ * The ENFORCEMENT half: the key to persist for an LLM echo, or null to reject it.
+ * `allowed` comes from `allowedCameraKeys` for the SAME beat that built the prompt.
+ *
+ * Rejects, in one predicate: an off-FAMILY key (a grief beat answering `whip_pan` —
+ * a legal vocab key, which is why a vocab-wide check waved it through), a
+ * hallucinated key, the 42–67-char phrase echoed instead of the key, and any
+ * non-string. Rejection is null, never a throw — a bad camera hint must not cost the
+ * scene. An empty `allowed` (no emotional signal) rejects everything: no contract,
+ * nothing to record.
+ *
+ * Lives here, not in the route, so it is unit-testable — a Next.js route file cannot
+ * safely export non-HTTP-verb helpers.
+ */
+export function resolveEchoedCameraMove(echo: unknown, allowed: string[]): string | null {
+  return typeof echo === 'string' && allowed.includes(echo) ? echo : null
+}
+
+/**
+ * Prose camera line for the storyboard prompt, derived from the single decision.
+ * Names the chosen move (the source of truth) + same-family alternates the LLM may
+ * pick for scene fit. Parallel to shotTempoGuidance (which sets shot LENGTH only).
+ */
+export function cameraGuidance(mood?: string | null, intensity?: number | null, valence?: StoryValence | null): string {
+  const decision = decideCameraMove(mood, intensity, valence)
+  if (!decision) return ''
   const moodNote = mood ? ` (mood: ${mood})` : ''
-  const list = (b: CameraIntensity) => cameraMovesFor(b).map(m => m.label.toLowerCase()).join(', ')
-  const principle = ' Pick ONE deliberate move per shot (or hold static); the move sets trajectory (toward / away / around / with the subject), any angle sets power (low = dominant, high = vulnerable). Camera must AMPLIFY the feeling, never fight it — no aimless floating or drifting.'
-  if (level <= 3) return `CAMERA${moodNote}: low arousal — keep the camera STILL or barely moving (static/locked-off, or one very slow, smooth drift or push). Never fast, shaky, or spinning.${principle}`
-  if (level <= 6) return `CAMERA${moodNote}: moderate — a measured, deliberate move. Suited: ${list('med')}.${principle}`
-  return `CAMERA${moodNote}: high arousal — the camera can be fast, unstable, or aggressive to match. Suited: ${list('high')}, or a FAST ${list('med')}. Reserve the biggest punctuation (crash zoom, whip pan, infinite zoom) for the single hottest moment.${principle}`
+  const altLabels = decision.alternates
+    .map(k => CAMERA_VOCAB.find(m => m.key === k)?.label.toLowerCase())
+    .filter(Boolean)
+    .join(' or ')
+  const principle = ' The move sets trajectory (toward / away / around / with the subject), any angle sets power (low = dominant, high = vulnerable). Camera must AMPLIFY the feeling, never fight it — no aimless floating or drifting.'
+  return `CAMERA${moodNote}: ${decision.phrase} — ${decision.effect}.${altLabels ? ` If the action suits it better, ${altLabels} also work; or hold static.` : ' Or hold static.'}${principle}`
 }
 
 /**

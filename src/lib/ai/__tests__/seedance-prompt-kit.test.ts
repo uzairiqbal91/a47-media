@@ -80,8 +80,8 @@ describe('withConstraintTail', () => {
 })
 
 describe('CAMERA_VOCAB', () => {
-  it('holds the 10 probe-validated moves, each with a phrase + intent', () => {
-    expect(CAMERA_VOCAB).toHaveLength(10)
+  it('holds the probe-validated moves plus the slow low-band additions, each with a phrase + intent', () => {
+    expect(CAMERA_VOCAB).toHaveLength(13)
     for (const m of CAMERA_VOCAB) {
       expect(m.key).toBeTruthy()
       expect(m.phrase).toBeTruthy()
@@ -106,5 +106,12 @@ describe('CAMERA_VOCAB', () => {
     expect(cameraMovesFor('low').every(m => m.intensity === 'low')).toBe(true)
     expect(cameraMovesFor('high').length).toBeGreaterThan(0)
     expect(cameraMovesFor('static' as never)).toEqual([])
+  })
+  it('the low band carries slow still-family moves, not just static', () => {
+    const lowKeys = cameraMovesFor('low').map(m => m.key)
+    expect(lowKeys).toContain('static')
+    expect(lowKeys).toContain('slow_push_in')
+    expect(lowKeys).toContain('slow_pull_out')
+    expect(lowKeys).toContain('slow_drift')
   })
 })

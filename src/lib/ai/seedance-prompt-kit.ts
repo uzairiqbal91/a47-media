@@ -103,10 +103,18 @@ export function foldNegativeIntoPrompt(prompt: string, rawNegative?: string | nu
 }
 
 // ── 3. Camera-movement vocabulary ──────────────────────────────────
-// The 10 terms probed live on Seedance 2.0 (2026-07-06/07), all confirmed by Ken
-// to render as intended — locked flat (no risk tiers). Sourced from the 46-move
-// library (aicameramovements.com); harvested as slot-in camera language, NOT the
-// site's standalone 5-field prompts. `intent` is the one-line narrative use.
+// 13 moves, and they do NOT share a provenance — do not read this list as uniformly
+// validated:
+//   • The 10 non-`slow_*` terms were probed live on Seedance 2.0 (2026-07-06/07), all
+//     confirmed by Ken to render as intended — locked flat (no risk tiers). Sourced from
+//     the 46-move library (aicameramovements.com); harvested as slot-in camera language,
+//     NOT the site's standalone 5-field prompts.
+//   • `slow_push_in` / `slow_pull_out` / `slow_drift` were added later (2026-07-08) so the
+//     low band could express "still but not frozen" for Story Studio's grief/tender beats,
+//     which `static` alone could not. They are NOT yet live-probed on Seedance 2.0 — worth
+//     a probe before they carry real traffic through the AI-Videos picker, which surfaces
+//     every entry here.
+// `intent` is the one-line narrative use.
 export type CameraIntensity = 'low' | 'med' | 'high'
 
 export interface CameraMove {
@@ -123,6 +131,9 @@ export interface CameraMove {
 
 export const CAMERA_VOCAB: CameraMove[] = [
   { key: 'static', label: 'Static', phrase: 'static locked-off shot, no camera movement', intent: 'Dialogue / presenter / product-on-table; safest against motion artifacts.', intensity: 'low', effect: 'stability & focus — lets the performance carry; stillness can hold tension' },
+  { key: 'slow_push_in', label: 'Slow push-in', phrase: 'a slow, almost imperceptible push in toward the subject', intent: 'Quiet emotional builds — grief, dread, tenderness, a dawning realization.', intensity: 'low', effect: 'intimacy & rising weight — draws the eye in without breaking stillness' },
+  { key: 'slow_pull_out', label: 'Slow pull-out', phrase: 'a slow, gentle pull back away from the subject', intent: 'Aftermath / isolation — leaving a character alone in the frame.', intensity: 'low', effect: 'isolation & release — the subject shrinks into their space' },
+  { key: 'slow_drift', label: 'Slow drift', phrase: 'a barely-perceptible slow drift, the frame almost still', intent: 'Held moments that must stay alive without moving — a reaction, a wistful beat.', intensity: 'low', effect: 'keeps a still frame breathing without adding energy' },
   { key: 'whip_pan', label: 'Whip pan', phrase: 'whip pan, a fast snap with brief motion blur landing on the subject', intent: 'High-energy transition or match-cut between two subjects/scenes.', intensity: 'high', effect: 'kinetic energy — a velocity transition between subjects/moments' },
   { key: 'crash_zoom_in', label: 'Crash zoom in', phrase: 'crash zoom in on the subject, a sudden dramatic punch-in', intent: 'Dramatic/comedic emphasis; short-form energy.', intensity: 'high', effect: 'jarring shock, comedy, or sudden realization — punctuation, use sparingly' },
   { key: 'low_tracking', label: 'Low tracking', phrase: 'low tracking shot near the ground following the subject', intent: 'Speed and dynamism — vehicles, feet, motion made to feel faster.', intensity: 'med', effect: 'immersion & momentum — motion made to feel urgent' },
