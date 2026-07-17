@@ -96,6 +96,9 @@ const POST_BASELINE_MIGRATIONS: string[] = [
   // UNIQUE (format, spec_name). Registered so runs.format_spec_id lookups against the scratch
   // DB see the same spec rows production has.
   '20260717_add_custom_text_freeform_spec.sql',
+  // #357: owner_all gains its is_staff() arm (applied to prod 2026-07-18). Registered so the
+  // rls-smoke staff-gate suite proves the same policy prod runs, not the baseline's open one.
+  '20260718_harden_client_workspaces_owner_all_staff_gate.sql',
 ]
 
 /** The scratch database. Dropped and rebuilt on every run — never point this at anything real. */
