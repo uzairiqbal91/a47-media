@@ -8,7 +8,9 @@ export const GENERATE_INFOGRAPHIC_PROMPT = (
   graphicStructure: GraphicStructure,
   articleTitle: string,
   articleSummary: string,
-  dimensions?: { width: number; height: number; label: string }
+  dimensions?: { width: number; height: number; label: string },
+  /** #369: the operator's free-form format/style request, when this is an agent free-form run. */
+  styleGuidance?: string
 ): string => {
   const w = dimensions?.width ?? 1080
   const h = dimensions?.height ?? 1920
@@ -31,7 +33,7 @@ export const GENERATE_INFOGRAPHIC_PROMPT = (
   const iconStyle = design_specs.icon_style || 'flat'
 
   return `Create a single infographic image (${w}x${h} pixels, ${ratioLabel} aspect ratio).
-
+${styleGuidance ? `\nREQUESTED STYLE (honor this): ${styleGuidance}\n` : ''}
 TOPIC: "${articleTitle}"
 SUMMARY: ${articleSummary}
 

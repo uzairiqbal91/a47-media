@@ -42,10 +42,15 @@ const USER = 'user-1'
 
 /**
  * Records the columns + eq filters used on `format_specs` and stubs the reads.
- * `.maybeSingle()` returns a spec id for format_specs and the workspace lens for
- * client_workspaces, so the tool reaches prepareRun.
+ * By default `.maybeSingle()` returns a spec id for format_specs and the
+ * workspace lens for client_workspaces, so the tool reaches prepareRun; pass
+ * `opts.resolveSpec` to answer each format_specs lookup by its own eq filters
+ * (exercises the preset-miss fallback and the missing-spec error paths).
  */
-function serviceClient(rec: { formatSpecSelect?: string; eqs?: Array<[string, unknown]> }) {
+function serviceClient(
+  rec: { formatSpecSelect?: string; eqs?: Array<[string, unknown]> },
+  opts: { resolveSpec?: (queryEqs: Array<[string, unknown]>) => { id: string } | null } = {},
+) {
   rec.eqs = []
   return {
     from(table: string) {
@@ -54,14 +59,29 @@ function serviceClient(rec: { formatSpecSelect?: string; eqs?: Array<[string, un
         if (table === 'format_specs') rec.formatSpecSelect = cols
         return b
       }
+      // Per-query eq filters, so a resolver can answer each format_specs
+      // lookup differently (exact-preset miss vs category fallback).
+      const queryEqs: Array<[string, unknown]> = []
       b.eq = (col: string, val: unknown) => {
-        if (table === 'format_specs') rec.eqs!.push([col, val])
+        if (table === 'format_specs') {
+          rec.eqs!.push([col, val])
+          queryEqs.push([col, val])
+        }
         return b
       }
       b.ilike = () => b
       b.limit = () => b
+      b.order = () => b
       b.maybeSingle = () =>
-        Promise.resolve({ data: table === 'format_specs' ? { id: 'fs-1' } : null, error: null })
+        Promise.resolve({
+          data:
+            table === 'format_specs'
+              ? opts.resolveSpec
+                ? opts.resolveSpec(queryEqs)
+                : { id: 'fs-1' }
+              : null,
+          error: null,
+        })
       b.single = () =>
         Promise.resolve({
           data: table === 'client_workspaces' ? { lens_id: 'lens-1', agent_config: {} } : null,
@@ -72,8 +92,14 @@ function serviceClient(rec: { formatSpecSelect?: string; eqs?: Array<[string, un
   } as unknown as SupabaseClient
 }
 
-function run(args: Record<string, unknown>, rec: { formatSpecSelect?: string; eqs?: Array<[string, unknown]> }) {
-  return executeAgentTool('generate_full_pipeline', args, WS, USER, serviceClient(rec), null)
+type SpecResolver = (queryEqs: Array<[string, unknown]>) => { id: string } | null
+
+function run(
+  args: Record<string, unknown>,
+  rec: { formatSpecSelect?: string; eqs?: Array<[string, unknown]> },
+  opts: { resolveSpec?: SpecResolver } = {},
+) {
+  return executeAgentTool('generate_full_pipeline', args, WS, USER, serviceClient(rec, opts), null)
 }
 
 describe('generate_full_pipeline — free-form format (#369)', () => {
@@ -113,17 +139,29 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
     expect(prepareRunMock).not.toHaveBeenCalled()
   })
 
-  it('media modality resolves a preset and carries NO free-form intent (unchanged pipeline)', async () => {
+  it('media anchors to a preset AND carries the free-form intent (Stage 2)', async () => {
     const rec: { formatSpecSelect?: string; eqs?: Array<[string, unknown]> } = {}
-    await run({ modality: 'carousel', format_description: 'a 7-slide explainer', target_slides: 7, article_id: 'a1' }, rec)
+    await run({ modality: 'carousel', format_description: 'a bold 6-slide explainer', target_slides: 6, article_id: 'a1' }, rec)
 
     expect(prepareRunMock).toHaveBeenCalledTimes(1)
     const arg = prepareRunMock.mock.calls[0][0] as { formatIntent?: unknown }
-    // Media stays legacy in Stage 1 — no intent stamped, so generateContentForRun
-    // runs the exact existing path.
-    expect(arg.formatIntent).toBeUndefined()
-    // Resolved the carousel preset by exact spec_name.
+    // The FK anchors to the nearest preset (right schema for free), and the
+    // free-form request rides in the intent (slide count + description).
+    expect(arg.formatIntent).toEqual({
+      modality: 'carousel',
+      description: 'a bold 6-slide explainer',
+      slides: 6,
+    })
+    // 6 slides → nearest preset is Carousel 7 (schema anchor; exact count from intent).
     expect(rec.eqs).toEqual(expect.arrayContaining([['spec_name', 'Carousel 7']]))
+  })
+
+  it('media carries a duration hint for audio/video', async () => {
+    const rec = {}
+    await run({ modality: 'audio', format_description: 'a calm 90-second reflection', target_seconds: 90, article_id: 'a1' }, rec)
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent?: { seconds?: number; modality?: string } }
+    expect(arg.formatIntent?.modality).toBe('audio')
+    expect(arg.formatIntent?.seconds).toBe(90)
   })
 
   it('maps the legacy "infographic" value to the image modality', async () => {
@@ -138,5 +176,73 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
     expect(result.success).toBe(false)
     expect(result.error).toMatch(/invalid modality/i)
     expect(prepareRunMock).not.toHaveBeenCalled()
+  })
+
+  it('preset miss falls back to a same-category spec — intent still stamped', async () => {
+    const rec: { eqs?: Array<[string, unknown]> } = {}
+    // Exact 'Carousel 7' lookup misses (renamed/retired); the category fallback hits.
+    const resolveSpec = (qs: Array<[string, unknown]>) =>
+      qs.some(([col]) => col === 'spec_name') ? null : { id: 'fs-fallback' }
+    await run({ modality: 'carousel', format_description: 'a bold explainer', article_id: 'a1' }, rec, { resolveSpec })
+
+    expect(prepareRunMock).toHaveBeenCalledTimes(1)
+    const arg = prepareRunMock.mock.calls[0][0] as { formatSpecId: string; formatIntent?: { modality?: string } }
+    expect(arg.formatSpecId).toBe('fs-fallback')
+    // The fallback anchor must not lose the free-form intent — generateContentForRun
+    // routes by intent.modality, keeping the run a carousel whatever spec anchors it.
+    expect(arg.formatIntent?.modality).toBe('carousel')
+    expect(rec.eqs).toEqual(expect.arrayContaining([['format', 'graphic']]))
+  })
+
+  it('returns the no-format-available error when preset AND fallback miss', async () => {
+    const result = await run(
+      { modality: 'video', format_description: 'a 30s teaser', article_id: 'a1' },
+      {},
+      { resolveSpec: () => null },
+    )
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/No video format is available/i)
+    expect(prepareRunMock).not.toHaveBeenCalled()
+  })
+
+  it('returns the seed-migration error when the Custom Text base spec is missing', async () => {
+    const result = await run(
+      { modality: 'text', format_description: 'a sonnet', article_id: 'a1' },
+      {},
+      { resolveSpec: () => null },
+    )
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/Custom Text seed migration/i)
+    expect(prepareRunMock).not.toHaveBeenCalled()
+  })
+
+  it('clamps oversized intake values before they reach metadata or prompts', async () => {
+    const rec = {}
+    await run(
+      {
+        modality: 'text',
+        format_description: 'x'.repeat(5000),
+        target_words: 50_000,
+        article_id: 'a1',
+      },
+      rec,
+    )
+    const arg = prepareRunMock.mock.calls[0][0] as {
+      formatIntent?: { description: string; words?: number }
+    }
+    // Description bounded (it is stamped into runs.metadata and replayed into
+    // prompts); words capped so the prompt's target never exceeds the token budget.
+    expect(arg.formatIntent?.description).toHaveLength(1000)
+    expect(arg.formatIntent?.words).toBe(9000)
+  })
+
+  it('clamps an absurd slide target at intake', async () => {
+    const rec = {}
+    await run(
+      { modality: 'carousel', format_description: 'mega deck', target_slides: 99, article_id: 'a1' },
+      rec,
+    )
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent?: { slides?: number } }
+    expect(arg.formatIntent?.slides).toBe(20)
   })
 })

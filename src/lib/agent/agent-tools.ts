@@ -24,6 +24,8 @@ import {
   presetSpecNameForMediaModality,
   categoryForModality,
   CUSTOM_TEXT_SPEC,
+  INTENT_BOUNDS,
+  clampIntentInt,
   type FormatIntent,
 } from '@/lib/content/format-intent'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
@@ -256,7 +258,13 @@ async function executeGenerateFullPipeline(
     }
   }
 
-  const formatDescription = String(args.format_description ?? '').trim()
+  // Bounded at intake: the description is stamped into runs.metadata and
+  // replayed into storyboard/content/image prompts, and an unbounded words
+  // target would instruct the model past getFreeformTextMaxTokens's 16384-token
+  // ceiling (silent jsonrepair truncation saved as 'final').
+  const formatDescription = String(args.format_description ?? '')
+    .trim()
+    .slice(0, INTENT_BOUNDS.descriptionMaxChars)
   if (!formatDescription) {
     return {
       success: false,
@@ -264,13 +272,9 @@ async function executeGenerateFullPipeline(
     }
   }
 
-  const toPosInt = (v: unknown): number | undefined => {
-    const n = typeof v === 'number' ? v : Number(v)
-    return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined
-  }
-  const targetWords = toPosInt(args.target_words)
-  const targetSlides = toPosInt(args.target_slides)
-  const targetSeconds = toPosInt(args.target_seconds)
+  const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
+  const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+  const targetSeconds = clampIntentInt(args.target_seconds, INTENT_BOUNDS.maxSeconds)
 
   // Resolve the format_spec_id FK + (for text) the free-form intent.
   //
@@ -320,6 +324,7 @@ async function executeGenerateFullPipeline(
         .select('id')
         .eq('is_active', true)
         .eq('format', categoryForModality(modality))
+        .order('spec_name')
         .limit(1)
         .maybeSingle()
       resolvedId = anySpec?.id
@@ -328,6 +333,17 @@ async function executeGenerateFullPipeline(
       return { success: false, error: `No ${modality} format is available to generate.` }
     }
     formatSpecId = resolvedId
+    // Stage 2: media is free-form too. The FK still anchors to the nearest
+    // preset — that gives the pipeline the right output SCHEMA (audio segments,
+    // graphic_structure, slide shape) for free — and the intent layers the
+    // operator's description + length on top as guidance. Carousel additionally
+    // honors an exact slide count.
+    formatIntent = {
+      modality,
+      description: formatDescription,
+      ...(targetSlides ? { slides: targetSlides } : {}),
+      ...(targetSeconds ? { seconds: targetSeconds } : {}),
+    }
   }
 
   // Get workspace lens

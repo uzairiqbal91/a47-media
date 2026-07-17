@@ -10,25 +10,23 @@
  * detection, or drops the free-form branch, this fails loudly.
  */
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-
-const PIPELINE = join(process.cwd(), 'src/lib/automation/pipeline.ts')
-
-function functionBody(source: string, name: string): string {
-  const start = source.indexOf(`export async function ${name}`)
-  if (start === -1) throw new Error(`function ${name} not found`)
-  const nextExport = source.indexOf('\nexport ', start + 1)
-  return source.slice(start, nextExport === -1 ? source.length : nextExport)
-}
+import { readPipelineSource, functionBody } from './pipeline-source'
 
 describe('generateContentForRun free-form guards (#369)', () => {
-  const src = readFileSync(PIPELINE, 'utf8')
+  const src = readPipelineSource()
   const body = functionBody(src, 'generateContentForRun')
 
-  it('reads the free-form intent off runs.metadata', () => {
-    expect(body).toMatch(/format_intent/)
+  it('reads the free-form intent through the validating accessor', () => {
+    // readFormatIntent is the ONE sanctioned metadata read: it validates the
+    // modality and clamps every numeric target (runs.metadata is client-writable
+    // under runs_update_own RLS). A raw cast here would trust tampered metadata.
+    expect(body).toMatch(/const intent = readFormatIntent\(run\.metadata\)/)
     expect(body).toMatch(/const m = intent\?\.modality/)
+  })
+
+  it('the storyboard builder reads intent through the same validating accessor', () => {
+    const storyboardBody = functionBody(src, 'generateStoryboardForRun')
+    expect(storyboardBody).toMatch(/const storyboardIntent = readFormatIntent\(run\.metadata\)/)
   })
 
   it('each modality flag is intent-guarded AND retains the legacy fallback', () => {
@@ -47,5 +45,31 @@ describe('generateContentForRun free-form guards (#369)', () => {
     expect(freeform).toBeLessThan(legacyText)
     // The free-form branch uses the free-form system prompt, not the spec table.
     expect(body).toMatch(/systemPrompt = GENERATE_FREEFORM_TEXT/)
+  })
+
+  it('carousel honors a free-form slide count, clamped, still falling back to the preset', () => {
+    // Stage 2: intent.slides overrides, but the legacy CAROUSEL_SLIDE_COUNTS
+    // fallback must remain for non-free-form runs — and the whole expression
+    // must pass through the 1-20 clamp (unit-tested in format-intent.test.ts).
+    expect(body).toMatch(/clampSlideCount\(intent\?\.slides \?\? CAROUSEL_SLIDE_COUNTS\[format\.spec_name\] \?\? 7\)/)
+  })
+
+  it('free-form text still grounds in the selected angle and storyboard outline', () => {
+    // The run pays for angle selection + an intent-aware storyboard before
+    // content; the free-form branch must feed them in as optional guidance
+    // (the requested format wins), not silently drop them.
+    const freeform = body.indexOf('if (intent && isTextFormat)')
+    const nextBranch = body.indexOf('} else if (audioPrompt && isAudioFormat)')
+    const freeformSlice = body.slice(freeform, nextBranch)
+    expect(freeformSlice).toContain('fetchSelectedAngleContext(client, runId, run.selected_angle_index)')
+    expect(freeformSlice).toContain('NARRATIVE OUTLINE')
+  })
+
+  it('layers free-form guidance into audio/video prompts without replacing their system prompt', () => {
+    // The intent style block is built once and injected; the audio/video SYSTEM
+    // prompts still come from the preset (guaranteeing the TTS/render schema).
+    expect(body).toMatch(/const intentStyleBlock = intent/)
+    // Audio branch still selects the preset's audio prompt (schema anchor).
+    expect(body).toMatch(/getAudioFormatPrompt\(format\.spec_name\)/)
   })
 })

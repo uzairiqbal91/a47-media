@@ -8,19 +8,24 @@
  * intent directly: a modality it infers (which machinery to run) plus a
  * free-form description of the format, honored verbatim by generation.
  *
- * ─── Stage 1 (this module's current reach): TEXT is free-form ───
+ * ─── How free-form works per modality ───
  *
- * Every concrete format an operator has asked for — a sonnet, a poem, a press
- * release, a "video script", a "Snapchat caption" — is a TEXT artifact, so the
- * text modality alone covers them. For text, the agent's `FormatIntent` rides
- * in `runs.metadata.format_intent` and the generator honors `description` +
- * `words` directly, bypassing the spec-name-keyed prompt table.
+ * TEXT is fully free-form: the intent's `description` + `words` drive a
+ * dedicated free-form prompt (GENERATE_FREEFORM_TEXT), bypassing the
+ * spec-name-keyed prompt table. Anchored to the reusable "Custom Text" base
+ * spec purely to satisfy the NOT-NULL FK.
  *
- * The other modalities (carousel / video / audio / image) are still selectable
- * by the agent but resolve to the nearest EXISTING preset spec and run their
- * current pipeline unchanged — freeing their structure is Stage 2. Keeping
- * `format_intent` unset on those runs means their path is byte-for-byte the
- * legacy one (see the additive `intent ? … : …` guards in pipeline.ts).
+ * MEDIA (carousel / video / audio / image) anchors the FK to the nearest
+ * EXISTING preset — which gives the pipeline the right OUTPUT SCHEMA for free
+ * (audio TTS segments, graphic_structure, slide shape; the preset's own prompt
+ * guarantees it) — and layers the intent's `description` on top as guidance,
+ * with carousel additionally honoring an exact `slides` count. So media output
+ * keeps the structure its renderer/TTS require while reflecting the operator's
+ * free-form request.
+ *
+ * Every guard in pipeline.ts is additive (`intent ? … : <legacy>`), so a run
+ * with no `format_intent` — every automation/wizard run — takes the exact
+ * legacy path.
  */
 
 export type ContentModality = 'text' | 'carousel' | 'video' | 'audio' | 'image'
@@ -62,10 +67,16 @@ export interface FormatIntent {
 export const CUSTOM_TEXT_SPEC = { format: 'text', specName: 'Custom Text' } as const
 
 /**
- * Stage-1 resolution of a non-text modality to an existing preset spec_name.
- * These are all live, is_active specs; the executor looks them up and falls
- * back to any active spec of the right category if one is renamed/retired.
- * When Stage 2 frees media, these runs will instead carry a `format_intent`.
+ * Resolve a non-text modality to an existing preset spec_name. All live,
+ * is_active specs; the executor looks them up and falls back to any active spec
+ * of the right category if one is renamed/retired.
+ *
+ * Media free-form (Stage 2) anchors to this preset AND carries a `format_intent`:
+ * the preset gives the pipeline the right OUTPUT SCHEMA for free (audio segment
+ * shape, graphic_structure, slide shape — the preset's own prompt guarantees
+ * it), while the intent layers the operator's free-form description + length on
+ * top. Only carousel needs a real numeric override (slide count); the rest is
+ * additional prompt guidance.
  */
 export function presetSpecNameForMediaModality(
   modality: Exclude<ContentModality, 'text'>,
@@ -88,10 +99,69 @@ export function presetSpecNameForMediaModality(
       if (s && s > 180) return 'Long-form video (> 3 min)'
       return '30-60 second video'
     }
-    case 'audio':
-      return 'Audio Short'
+    case 'audio': {
+      const s = hints.seconds
+      // 'Audio Short' hard-locks its script to 1-3 minutes (4096 tokens), so a
+      // longer request must anchor 'Audio Essay' (same script.segments schema,
+      // 16384-token budget) or the system prompt contradicts the duration hint.
+      return s && s > 180 ? 'Audio Essay' : 'Audio Short'
+    }
     case 'image':
       return 'Infographic'
+  }
+}
+
+/**
+ * Sanitation bounds for free-form intent values. Applied twice on purpose:
+ * at the executor's intake (agent-supplied args) AND at every pipeline read of
+ * `runs.metadata.format_intent` — metadata is client-writable under the
+ * `runs_update_own` RLS policy, so read-side sanitation is load-bearing.
+ */
+export const INTENT_BOUNDS = {
+  /** Longest honored format description; keeps prompts and metadata sane. */
+  descriptionMaxChars: 1000,
+  /** Keeps the words prompt line consistent with getFreeformTextMaxTokens's 16384-token cap. */
+  maxWords: 9000,
+  /** Matches the carousel render clamp. */
+  maxSlides: 20,
+  maxSeconds: 3600,
+} as const
+
+/** Positive-int coercion with an upper bound; undefined for anything else. */
+export function clampIntentInt(v: unknown, max: number): number | undefined {
+  const n = typeof v === 'number' ? v : Number(v)
+  if (!Number.isFinite(n) || n <= 0) return undefined
+  return Math.min(max, Math.round(n))
+}
+
+/** Final carousel slide count — the render pipeline's hard 1-20 band. */
+export function clampSlideCount(n: number | undefined): number {
+  return Math.max(1, Math.min(INTENT_BOUNDS.maxSlides, n ?? 7))
+}
+
+/**
+ * The one sanctioned way to read `format_intent` off `runs.metadata`.
+ * Validates the modality, requires a non-empty description, and clamps every
+ * numeric target — a malformed or tampered metadata value degrades to
+ * `undefined` (legacy path) or to sane bounds, never into a prompt verbatim.
+ */
+export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
+  const raw = (metadata as { format_intent?: Partial<FormatIntent> } | null | undefined)?.format_intent
+  if (!raw || !isContentModality(raw.modality)) return undefined
+  const description =
+    typeof raw.description === 'string'
+      ? raw.description.trim().slice(0, INTENT_BOUNDS.descriptionMaxChars)
+      : ''
+  if (!description) return undefined
+  const words = clampIntentInt(raw.words, INTENT_BOUNDS.maxWords)
+  const slides = clampIntentInt(raw.slides, INTENT_BOUNDS.maxSlides)
+  const seconds = clampIntentInt(raw.seconds, INTENT_BOUNDS.maxSeconds)
+  return {
+    modality: raw.modality,
+    description,
+    ...(words ? { words } : {}),
+    ...(slides ? { slides } : {}),
+    ...(seconds ? { seconds } : {}),
   }
 }
 
