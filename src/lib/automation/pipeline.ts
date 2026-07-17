@@ -800,13 +800,18 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // absent. This mirrors the text/audio path in generate-text-audio.ts, which
   // already flips before the hero. Compliance intake is unaffected — it runs in
   // routeByFormat AFTER this function returns, i.e. after completion either way.
-  await client
+  const { error: completionFlipError } = await client
     .from('runs')
     .update({
       status: 'completed',
       completed_at: new Date().toISOString(),
     })
     .eq('id', runId)
+  if (completionFlipError) {
+    // This flip is the sole completion signal — a silent failure here recreates
+    // the #368 stranded-run symptom with the content already saved.
+    console.error(`[generateContentForRun] Failed to mark run ${runId} completed:`, completionFlipError.message)
+  }
 
   // Generate hero image for text formats (best-effort, post-completion). Awaited so
   // it completes within the invocation's remaining budget on the happy path; a
