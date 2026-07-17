@@ -15,10 +15,11 @@
 -- shot.episode_id = scene.episode_id (0 mismatched, 0 orphan scenes), so the
 -- corrected predicate rejects zero legitimate rows and cannot break generation.
 --
--- STORY STUDIO DDL CONVENTION: this migration is HAND-RUN by Ken in the Supabase
--- SQL Editor — NOT applied via MCP. After applying, prove both ways in a rolled-back
--- transaction: a forged INSERT (shot.episode_id != its scene's episode_id) → 42501,
--- and a real storyboard INSERT (consistent episode_id) still succeeds.
+-- APPLIED to prod 2026-07-18 via MCP with explicit operator authorization
+-- (overriding the usual story_* hand-run convention for this one-line RLS fix).
+-- Proven both ways under forged JWT claims in rolled-back transactions:
+--   forged INSERT (shot.episode_id != its scene's episode_id) → 42501 (blocked),
+--   consistent INSERT (shot.episode_id = its scene's episode_id) → passes RLS.
 
 alter policy story_shots_insert on public.story_shots
   with check (
