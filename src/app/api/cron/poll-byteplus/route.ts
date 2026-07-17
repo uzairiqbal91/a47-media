@@ -17,6 +17,7 @@ import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 
 export const maxDuration = 120
 
@@ -34,7 +35,7 @@ export async function GET(request: NextRequest) {
   const cutoff = new Date(Date.now() - 30_000).toISOString()
   const { data: rows } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, model, provider, status, external_task_id, account_index, credit_cost')
+    .select('id, publisher_id, model, provider, status, external_task_id, account_index, credit_cost, client_workspace_id')
     .eq('provider', 'byteplus')
     .eq('status', 'processing')
     .not('external_task_id', 'is', null)
@@ -58,10 +59,22 @@ export async function GET(request: NextRequest) {
         completed++
       } else if (result.status === 'failed') {
         const errMsg = result.errorMessage || 'Generation failed'
-        await client.from('ai_video_generations')
+        const { data: claimedFail } = await client.from('ai_video_generations')
           .update({ status: 'failed', error_message: errMsg })
           .eq('id', row.id).eq('status', 'processing')
+          .select('id').maybeSingle()
         await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, errMsg)
+        // Reflect the failure into the workspace feed (agent single-scene generations only), but ONLY
+        // when THIS handler won the processing→failed CAS — a concurrent webhook racer that lost the
+        // CAS must not also backfill-create the (index-less) feed row. Else the clip sits 'processing'.
+        if (claimedFail && row.client_workspace_id) {
+          await syncGenerationFeedRow(client, {
+            table: 'ai_video_generations',
+            id: row.id as string,
+            workspaceId: row.client_workspace_id as string,
+            actorUserId: row.publisher_id as string,
+          }).catch((e) => console.warn('[poll-byteplus] feed sync (failed) miss', row.id, e instanceof Error ? e.message : e))
+        }
         failed++
       } else {
         pending++ // still running / unknown — leave it

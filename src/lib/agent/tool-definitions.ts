@@ -203,6 +203,26 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function' as const,
     function: {
+      name: 'generate_video',
+      description:
+        'Make a video for this client from chat. Reads the workspace Brand Kit video defaults (presenter, voice, style, aspect ratio, model) and routes automatically: a talking-head AVATAR clip when a presenter is configured and the script is short (≤900 chars, direct address), or a single SCENE clip for a short quick clip. Anything longer/non-trivial returns a "needs storyboard" signal instead of spending — it does NOT render a multi-scene video yet (that path is a review-gated follow-up). Defaults to 9:16 vertical unless overridden. Returns immediately; poll avatar/scene status separately.',
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'What the video is about — the subject/content. Required.' },
+          script: { type: 'string', description: 'Optional spoken script/narration. For the avatar route this is the words the presenter says (≤900 chars).' },
+          length_seconds: { type: 'number', description: 'Optional desired length in seconds. ≤10s can render as a single clip; longer routes to a storyboard.' },
+          format: { type: 'string', enum: ['auto', 'avatar', 'scene'], description: 'Optional route override. "auto" (default) decides for you; "avatar" forces the presenter path; "scene" forces scene-based.' },
+          use_avatar: { type: 'boolean', description: 'Optional explicit "use a presenter/avatar" request (chat override of the Brand Kit default).' },
+          aspect_ratio: { type: 'string', enum: ['9:16', '16:9', '1:1'], description: 'Optional aspect-ratio override of the Brand Kit default (9:16).' },
+        },
+        required: ['prompt'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
       name: 'generate_avatar',
       description: 'Generate a 9:16 talking-avatar video from a short script, voiced by a chosen video voice. Use a curated preset avatar (avatarSource="preset", pass preset_id) or a previously AI-generated portrait owned by this user (avatarSource="generated", pass portrait_url). Returns immediately with {id, status:"processing"} — poll with get_avatar_status. NOTE: uploading a real person\'s photo is NOT available to the agent (it requires human consent attestation).',
       parameters: {
@@ -286,6 +306,7 @@ export type AgentToolName =
   | 'get_video_assembly'
   | 'reorder_video_scenes'
   | 'render_video'
+  | 'generate_video'
   | 'generate_avatar'
   | 'get_avatar_status'
   | 'list_avatars'
@@ -308,6 +329,7 @@ export const TOOL_LABELS: Record<AgentToolName, string> = {
   get_video_assembly: 'Loading the video breakdown',
   reorder_video_scenes: 'Reordering scenes',
   render_video: 'Rendering the video',
+  generate_video: 'Making the video',
   generate_avatar: 'Creating the avatar video',
   get_avatar_status: 'Checking the avatar',
   list_avatars: 'Listing avatars',

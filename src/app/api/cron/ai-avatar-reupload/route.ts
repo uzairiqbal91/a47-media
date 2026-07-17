@@ -14,6 +14,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { pollAvatarStatus } from '@/lib/ai/heygen-avatar-provider'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
+import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 
 export const maxDuration = 120
 
@@ -36,7 +37,7 @@ export async function GET(request: NextRequest) {
   // ---- A. Drive completion / timeout for processing rows ----
   const { data: processing } = await sc
     .from('ai_avatar_generations')
-    .select('id, publisher_id, external_task_id, credits_charged, processing_started_at, thumbnail_url')
+    .select('id, publisher_id, external_task_id, credits_charged, processing_started_at, thumbnail_url, client_workspace_id')
     .eq('status', 'processing')
     .not('external_task_id', 'is', null)
     .order('updated_at', { ascending: true })
@@ -62,6 +63,15 @@ export async function GET(request: NextRequest) {
           .eq('id', row.id).eq('status', 'processing')
         // Refund reason is a fixed category (raw provider message stays on error_message).
         await refundAvatarCredits(sc, row.id, row.publisher_id, row.credits_charged, 'render failed')
+        // Reflect the failure into the workspace feed row, if this was an agent generation.
+        if (row.client_workspace_id) {
+          await syncGenerationFeedRow(sc, {
+            table: 'ai_avatar_generations',
+            id: row.id as string,
+            workspaceId: row.client_workspace_id as string,
+            actorUserId: row.publisher_id as string,
+          }).catch((e) => console.warn('[ai-avatar-reupload] feed sync (failed) miss', row.id, e instanceof Error ? e.message : e))
+        }
         failed++
       } else {
         // still processing — stale-timeout only if past the render clock
@@ -75,6 +85,16 @@ export async function GET(request: NextRequest) {
             .select('id').maybeSingle()
           if (timedOut) {
             await refundAvatarCredits(sc, row.id, row.publisher_id, row.credits_charged, 'render timed out')
+            // Reflect the timeout-failure into the workspace feed (agent generations only) — else a
+            // timed-out agent avatar sits at 'processing' in the feed forever.
+            if (row.client_workspace_id) {
+              await syncGenerationFeedRow(sc, {
+                table: 'ai_avatar_generations',
+                id: row.id as string,
+                workspaceId: row.client_workspace_id as string,
+                actorUserId: row.publisher_id as string,
+              }).catch((e) => console.warn('[ai-avatar-reupload] feed sync (timeout) miss', row.id, e instanceof Error ? e.message : e))
+            }
             failed++
           }
         }
@@ -97,7 +117,7 @@ export async function GET(request: NextRequest) {
 
   const { data: pending } = await sc
     .from('ai_avatar_generations')
-    .select('id, publisher_id, external_task_id, video_url')
+    .select('id, publisher_id, external_task_id, video_url, client_workspace_id')
     .eq('status', 'completed')
     .eq('reupload_status', 'pending')
     .order('completed_at', { ascending: true })
@@ -137,6 +157,17 @@ export async function GET(request: NextRequest) {
         storage_path: path,
         reupload_status: 'completed',
       }).eq('id', row.id)
+      // Sync the permanent URL + completed status into the workspace feed row (agent generations
+      // only). Best-effort — a feed miss must never fail the reupload; create-or-sync also backfills
+      // a feed row the inline bridge missed (so a charged clip can't be stranded out of the feed).
+      if (row.client_workspace_id) {
+        await syncGenerationFeedRow(sc, {
+          table: 'ai_avatar_generations',
+          id: row.id as string,
+          workspaceId: row.client_workspace_id as string,
+          actorUserId: row.publisher_id as string,
+        }).catch((e) => console.warn('[ai-avatar-reupload] feed sync (completed) miss', row.id, e instanceof Error ? e.message : e))
+      }
       reuploaded++
     } catch (err) {
       // Re-poll for a fresh CDN URL, then leave pending to retry next cycle.
@@ -254,7 +285,7 @@ export async function refundGivenUpReuploads(
     .update({ reupload_status: 'failed' })
     .eq('reupload_status', 'pending')
     .lt('completed_at', expiredBefore)
-    .select('id, publisher_id, credits_charged')
+    .select('id, publisher_id, credits_charged, client_workspace_id')
 
   const rows = flipped ?? []
   if (rows.length === 0) return { gaveUp: 0, refunded: 0 }
@@ -269,6 +300,18 @@ export async function refundGivenUpReuploads(
       '7-day CDN URL expiry give-up',
     )
     if (ok) refunded++
+    // The avatar render completed but the CDN video is gone and we've refunded — the deliverable is
+    // lost. Mark the agent feed row + its run terminally failed (markFailed) so it can't sit at
+    // 'processing' forever.
+    if (row.client_workspace_id) {
+      await syncGenerationFeedRow(sc, {
+        table: 'ai_avatar_generations',
+        id: row.id as string,
+        workspaceId: row.client_workspace_id as string,
+        actorUserId: row.publisher_id as string,
+        markFailed: true,
+      }).catch((e) => console.warn('[ai-avatar-reupload] feed sync (give-up) miss', row.id, e instanceof Error ? e.message : e))
+    }
   }
 
   console.log(

@@ -22,6 +22,7 @@ import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { firstOrSelf, type LensWithVersions, type BrandKitRow } from '@/lib/supabase/utils'
 import { loadClientImageBranding } from '@/lib/content/client-image-branding'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
+import { resolveVideoConfig, defaultVideoConfig, type VideoConfig } from './video-config'
 
 export interface BrandIdentity {
   workspaceId: string
@@ -48,6 +49,9 @@ export interface BrandIdentity {
   referenceImageUrls: string[]
   /** Brand palette hexes (the graphic text-layer accent). */
   palette: string[]
+  /** Per-workspace video defaults (presenter · voice · style · aspect · model). ALWAYS present:
+   *  unset fields resolve to native tooling defaults via {@link resolveVideoConfig}, never null. */
+  video: VideoConfig
 }
 
 function emptyIdentity(workspaceId: string): BrandIdentity {
@@ -65,6 +69,7 @@ function emptyIdentity(workspaceId: string): BrandIdentity {
     paletteDirective: '',
     referenceImageUrls: [],
     palette: [],
+    video: defaultVideoConfig(),
   }
 }
 
@@ -119,7 +124,7 @@ export async function loadBrandIdentity(
             lens_versions!inner ( id, version_number, json_payload )
           ),
           brand_kits!client_workspaces_brand_kit_id_fkey (
-            id, colors, guidelines, avatar_url, visual_identity
+            id, colors, guidelines, avatar_url, visual_identity, video_config
           )
         `)
         .eq('id', workspaceId)
@@ -143,7 +148,9 @@ export async function loadBrandIdentity(
       : null
 
     const kit = firstOrSelf(
-      (ws?.brand_kits ?? null) as (BrandKitRow & { visual_identity?: VisualIdentity | null }) | null,
+      (ws?.brand_kits ?? null) as
+        | (BrandKitRow & { visual_identity?: VisualIdentity | null; video_config?: unknown })
+        | null,
     )
     const visualIdentity = kit?.visual_identity ?? null
     const palette = (visualIdentity?.palette ?? []).filter((c) => /^#[0-9a-fA-F]{6}$/.test(c))
@@ -162,6 +169,7 @@ export async function loadBrandIdentity(
       paletteDirective: imageBranding.paletteDirective,
       referenceImageUrls: imageBranding.referenceImageUrls,
       palette,
+      video: resolveVideoConfig(kit?.video_config),
     }
   } catch {
     return emptyIdentity(workspaceId)

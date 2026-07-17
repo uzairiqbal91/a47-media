@@ -42,6 +42,9 @@ export interface BrandKit {
   guidelines?: string          // Optional brand guidelines text
   avatar_url?: string          // AI avatar image URL
   cloned_voice_id?: string | null  // FK to cloned_voices table
+  /** Serialized agent-native video defaults (jsonb). Shape owned by src/lib/brand/video-config.ts —
+   *  read through resolveVideoConfig(), which null-safely fills every field. */
+  video_config?: Record<string, unknown>
   created_at: string
   updated_at: string
 }
@@ -61,6 +64,8 @@ export interface BrandKitUpdateRequest {
   templates?: BrandKitTemplate[]
   guidelines?: string
   avatar_url?: string
+  /** Raw video defaults; the route canonicalizes via resolveVideoConfig → serializeVideoConfig. */
+  video_config?: unknown
 }
 
 export interface BrandKitResponse {

@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
+import { resolveVideoConfig, serializeVideoConfig } from '@/lib/brand/video-config'
 
 export const maxDuration = 30
 
@@ -82,6 +83,14 @@ export async function POST(
     const { client } = actor
     const body: BrandKitUpdateRequest = await request.json()
 
+    // Video config (agent-native video defaults). Canonicalize through resolve→serialize so a
+    // malformed field is dropped to its native default rather than persisted (and no raw voice id
+    // is ever stored — the picker sends a slug). `undefined` body means "leave unchanged".
+    const videoConfigProvided = body.video_config !== undefined
+    const videoConfigStored = videoConfigProvided
+      ? serializeVideoConfig(resolveVideoConfig(body.video_config))
+      : undefined
+
     // Validate colors if provided
     if (body.colors) {
       const hexRegex = /^#[0-9A-Fa-f]{6}$/
@@ -130,6 +139,7 @@ export async function POST(
           ...(body.templates !== undefined && { templates: body.templates }),
           ...(body.guidelines !== undefined && { guidelines: body.guidelines }),
           ...(body.avatar_url !== undefined && { avatar_url: body.avatar_url }),
+          ...(videoConfigProvided && { video_config: videoConfigStored }),
           updated_at: new Date().toISOString(),
         })
         .eq('id', workspace.brand_kit_id)
@@ -159,6 +169,7 @@ export async function POST(
           templates: body.templates || [],
           guidelines: body.guidelines || null,
           avatar_url: body.avatar_url || null,
+          ...(videoConfigProvided && { video_config: videoConfigStored }),
         })
         .select()
         .single()

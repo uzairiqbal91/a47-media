@@ -103,6 +103,12 @@ const POST_BASELINE_MIGRATIONS: string[] = [
   // 2026-07-18). Registered so the rls-smoke episode-consistency probe runs against the
   // corrected predicate, not the baseline's no-op one.
   '20260718_fix_story_shots_insert_episode_check.sql',
+  // #378: agent-native video (Phase 1a). Both additive columns, applied to prod 2026-07-18.
+  // Registered so the scratch schema carries brand_kits.video_config and
+  // ai_avatar_generations.client_workspace_id — the media-bridge + video-config paths read/write them
+  // (both depend only on baseline tables, so order among the 20260718_* entries is immaterial).
+  '20260718_add_brand_kit_video_config.sql',
+  '20260718_add_ai_avatar_workspace_id.sql',
 ]
 
 /** The scratch database. Dropped and rebuilt on every run — never point this at anything real. */

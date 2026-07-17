@@ -93,3 +93,36 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
+
+/**
+ * GET /api/video-voices — the active voices this user may narrate with (system voices +
+ * the user's own), as {slug, name, is_default} only.
+ *
+ * Voice-id security rule: the response NEVER includes `elevenlabs_voice_id` — the client picks a
+ * slug; the id is resolved server-side (`/api/video-voices/[slug]/resolve`, the avatar/agent submit
+ * path). Same slug→display contract the AI-Avatars picker uses.
+ */
+export async function GET() {
+  const supabase = await createClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+  if (!user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  const { data, error } = await supabase
+    .from('video_voices')
+    .select('slug, name, is_default')
+    .eq('status', 'active')
+    .or(`created_by.is.null,created_by.eq.${user.id}`)
+    .order('is_default', { ascending: false })
+    .order('name', { ascending: true })
+
+  if (error) {
+    console.error('[video-voices] GET error:', error)
+    return NextResponse.json({ error: 'Failed to list voices' }, { status: 500 })
+  }
+
+  return NextResponse.json({ voices: data ?? [] })
+}

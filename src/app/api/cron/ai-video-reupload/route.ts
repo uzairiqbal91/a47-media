@@ -11,6 +11,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { downloadAndUploadVideo, deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { pollWanJob } from '@/lib/ai/dashscope-video-provider'
+import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 
 export const maxDuration = 120
 
@@ -51,10 +52,24 @@ export async function GET(request: NextRequest) {
     .update({ reupload_status: 'failed' })
     .eq('reupload_status', 'pending')
     .lt('completed_at', reuploadCutoff)
-    .select('id')
+    .select('id, publisher_id, client_workspace_id')
 
   if (expiredRows?.length) {
     console.warn(`[reupload] expired: ${expiredRows.length} rows past ${MAX_REUPLOAD_AGE_MS / 3600000}h cutoff`)
+    // The render completed but the permanent-storage reupload gave up → the deliverable is lost.
+    // Mark the agent feed row + its anchor run terminally failed (markFailed) so it can't sit at
+    // 'processing' forever (the run was created 'processing' and only a sync advances it).
+    for (const ex of expiredRows) {
+      if (ex.client_workspace_id) {
+        await syncGenerationFeedRow(serviceClient, {
+          table: 'ai_video_generations',
+          id: ex.id as string,
+          workspaceId: ex.client_workspace_id as string,
+          actorUserId: ex.publisher_id as string,
+          markFailed: true,
+        }).catch((e) => console.warn('[reupload] feed sync (expired) miss', ex.id, e instanceof Error ? e.message : e))
+      }
+    }
   }
 
   // Find pending reuploads (FIFO by completion time)
@@ -63,7 +78,7 @@ export async function GET(request: NextRequest) {
 
   const { data: rows } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, provider_video_url, credit_cost, completed_at')
+    .select('id, publisher_id, provider_video_url, credit_cost, completed_at, client_workspace_id')
     .eq('reupload_status', 'pending')
     .order('completed_at', { ascending: true })
     .limit(BATCH_SIZE)
@@ -156,6 +171,18 @@ export async function GET(request: NextRequest) {
         console.warn(`[reupload] row ${row.id} deleted during upload, cleaning orphan`)
         await deleteVideoFromStorage(result.storagePath, result.storageProvider, serviceClient)
       } else {
+        // Sync the permanent URL + completed status into the workspace feed (agent single-scene
+        // generations only), AFTER confirming the row survived the upload — else a delete-during-
+        // upload race would write a 'completed' feed entry for storage we then delete. Best-effort;
+        // create-or-sync also backfills a feed row the inline bridge missed.
+        if (row.client_workspace_id) {
+          await syncGenerationFeedRow(serviceClient, {
+            table: 'ai_video_generations',
+            id: row.id as string,
+            workspaceId: row.client_workspace_id as string,
+            actorUserId: row.publisher_id as string,
+          }).catch((e) => console.warn('[reupload] feed sync miss', row.id, e instanceof Error ? e.message : e))
+        }
         processed++
       }
     } catch (error) {

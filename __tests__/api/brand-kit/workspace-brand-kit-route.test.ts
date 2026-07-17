@@ -21,7 +21,7 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
 
 import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
-import { POST } from '@/app/api/w/[workspaceId]/brand-kit/route'
+import { GET, POST } from '@/app/api/w/[workspaceId]/brand-kit/route'
 
 const WS = 'ws-1'
 const getUser = vi.fn()
@@ -53,10 +53,39 @@ function actorClient(captured: { insert?: Record<string, unknown> }) {
   }
 }
 
-function req() {
+/** A client whose workspace ALREADY has a kit, capturing the brand_kits.update payload. */
+function updateClient(captured: { update?: Record<string, unknown> }) {
+  return {
+    from(table: string) {
+      if (table === 'client_workspaces') {
+        const b: Record<string, unknown> = {}
+        b.select = () => b
+        b.eq = () => b
+        b.single = () => Promise.resolve({ data: { brand_kit_id: 'kit-1' }, error: null })
+        b.update = () => ({ eq: () => Promise.resolve({ data: null, error: null }) })
+        return b
+      }
+      // brand_kits
+      return {
+        update(payload: Record<string, unknown>) {
+          captured.update = payload
+          return {
+            eq: () => ({
+              select: () => ({
+                single: () => Promise.resolve({ data: { id: 'kit-1', ...payload }, error: null }),
+              }),
+            }),
+          }
+        },
+      }
+    },
+  }
+}
+
+function req(body: Record<string, unknown> = {}) {
   return new NextRequest(`http://localhost/api/w/${WS}/brand-kit`, {
     method: 'POST',
-    body: JSON.stringify({}),
+    body: JSON.stringify(body),
     headers: { 'content-type': 'application/json' },
   })
 }
@@ -66,6 +95,34 @@ beforeEach(() => {
   vi.clearAllMocks()
   getUser.mockResolvedValue({ data: { user: { id: 'operator-1' } } })
   vi.mocked(createClient).mockResolvedValue({ auth: { getUser } } as never)
+})
+
+/** A client whose workspace HAS a kit; brand_kits.select('*') returns it, incl. video_config. */
+function getClient(videoConfig: unknown) {
+  return {
+    from(table: string) {
+      const b: Record<string, unknown> = {}
+      b.select = () => b
+      b.eq = () => b
+      if (table === 'client_workspaces') {
+        b.single = () => Promise.resolve({ data: { brand_kit_id: 'kit-1' }, error: null })
+      } else {
+        b.single = () =>
+          Promise.resolve({ data: { id: 'kit-1', colors: null, templates: null, video_config: videoConfig }, error: null })
+      }
+      return b
+    },
+  }
+}
+
+describe('GET workspace brand-kit', () => {
+  it('returns video_config so the UI reads it from the same shape POST persists', async () => {
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: getClient({ aspectRatio: '16:9' }) } as never)
+    const res = await GET(req(), { params })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.brandKit.video_config).toEqual({ aspectRatio: '16:9' })
+  })
 })
 
 describe('POST workspace brand-kit', () => {
@@ -95,5 +152,65 @@ describe('POST workspace brand-kit', () => {
     // The mutation guard: a client kit must NOT carry publisher_id, or it collides with the
     // operator's personal kit and pollutes every legacy `.eq('publisher_id', user.id)` read.
     expect('publisher_id' in captured.insert!).toBe(false)
+  })
+
+  // ─── Video config (U1/U2) ───
+
+  it('persists a canonicalized video_config on UPDATE, dropping malformed fields', async () => {
+    const captured: { update?: Record<string, unknown> } = {}
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: updateClient(captured) } as never)
+
+    const res = await POST(
+      req({
+        video_config: {
+          presenterAvatarId: 'preset-anchor',
+          voiceSlug: 'ali',
+          visualStyle: 'anime',
+          aspectRatio: '9:16', // vertical default → omitted from stored object
+          preferredModel: 'vaporware-9000', // valid non-empty string → kept (free-form model id)
+          qualityTier: '8k', // bad enum → dropped
+        },
+      }),
+      { params },
+    )
+    expect(res.status).toBe(200)
+
+    expect(captured.update).toBeDefined()
+    expect(captured.update!.video_config).toEqual({
+      presenterAvatarId: 'preset-anchor',
+      voiceSlug: 'ali',
+      visualStyle: 'anime',
+      preferredModel: 'vaporware-9000',
+      // aspectRatio (vertical default) and qualityTier (bad enum) are both absent.
+    })
+  })
+
+  it('stores video_config on CREATE when the workspace has no kit yet', async () => {
+    const captured: { insert?: Record<string, unknown> } = {}
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: actorClient(captured) } as never)
+
+    const res = await POST(req({ video_config: { aspectRatio: '16:9' } }), { params })
+    expect(res.status).toBe(200)
+    expect(captured.insert!.video_config).toEqual({ aspectRatio: '16:9' })
+  })
+
+  it('leaves video_config untouched when the body omits it', async () => {
+    const captured: { update?: Record<string, unknown> } = {}
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: updateClient(captured) } as never)
+
+    const res = await POST(req({ guidelines: 'hi' }), { params })
+    expect(res.status).toBe(200)
+    expect(captured.update).toBeDefined()
+    expect('video_config' in captured.update!).toBe(false)
+  })
+
+  it('clears video_config to {} when an all-default config is sent', async () => {
+    const captured: { update?: Record<string, unknown> } = {}
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: updateClient(captured) } as never)
+
+    const res = await POST(req({ video_config: { aspectRatio: '9:16' } }), { params })
+    expect(res.status).toBe(200)
+    // aspectRatio 9:16 is the native default → serialized to an empty object (all fields unset).
+    expect(captured.update!.video_config).toEqual({})
   })
 })
