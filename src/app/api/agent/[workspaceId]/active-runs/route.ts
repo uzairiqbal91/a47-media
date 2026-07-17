@@ -24,13 +24,16 @@ export const maxDuration = 30
  *
  * ─── Why a freshness window, not just status='generating' ───
  *
- * Runs strand. There are live rows sitting at 'generating' for hours (the
- * automation path writes its content_output and then never flips the run —
- * see the `automation/execute` route). Treating bare status='generating' as
- * "in flight" would pin a permanent spinner on those workspaces. A run that
- * has not settled within RECENT_WINDOW is stranded, not running: the content
- * route caps at maxDuration=120 and the chat route at 300, so anything past
- * this window is never coming back on its own.
+ * Runs strand. There are live rows sitting at 'generating' for hours: the
+ * automation cron (`/api/cron/automation`, maxDuration=120) runs the text
+ * pipeline, which inserts the content_output and THEN awaits a 60-120s hero
+ * image before flipping the run to 'completed' (`generateContentForRun` in
+ * `src/lib/automation/pipeline.ts`). The function is killed mid-hero, leaving
+ * a finished content_output beside a run stuck at 'generating' forever.
+ * Treating bare status='generating' as "in flight" would pin a permanent
+ * spinner on those workspaces. A run that has not settled within RECENT_WINDOW
+ * is stranded, not running: the content route caps at maxDuration=120 and the
+ * chat route at 300, so anything past this window is never coming back.
  *
  * 200 -> `{ runs: [{ id, status, createdAt }] }` — runs started inside the
  *        window, whatever their status, so the caller can watch a `generating`
