@@ -7,6 +7,7 @@ import { Separator } from '@/components/ui/separator'
 import { Loader2, Mic, BookOpen, Eye } from 'lucide-react'
 import { BrandSources } from '@/components/workspace/BrandSources'
 import { WorkspaceBrandGuideline } from '@/components/workspace/WorkspaceBrandGuideline'
+import { VideoConfigSection } from '@/components/workspace/brand/VideoConfigSection'
 import { GuideRenderer } from '@/components/handbook/GuideRenderer'
 import type { EditorialGuidelineVersion } from '@/types/database'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
@@ -189,6 +190,11 @@ export default function WorkspaceBrandPage() {
           </section>
         </>
       )}
+
+      <Separator />
+
+      {/* ─── Video — the agent's native-video defaults (presenter · voice · style · aspect · model) ─── */}
+      <VideoConfigSection workspaceId={workspace.id} />
 
       <Separator />
 

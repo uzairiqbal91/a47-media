@@ -14,6 +14,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { pollAvatarStatus } from '@/lib/ai/heygen-avatar-provider'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
+import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 
 export const maxDuration = 120
 
@@ -36,7 +37,7 @@ export async function GET(request: NextRequest) {
   // ---- A. Drive completion / timeout for processing rows ----
   const { data: processing } = await sc
     .from('ai_avatar_generations')
-    .select('id, publisher_id, external_task_id, credits_charged, processing_started_at, thumbnail_url')
+    .select('id, publisher_id, external_task_id, credits_charged, processing_started_at, thumbnail_url, client_workspace_id')
     .eq('status', 'processing')
     .not('external_task_id', 'is', null)
     .order('updated_at', { ascending: true })
@@ -62,6 +63,14 @@ export async function GET(request: NextRequest) {
           .eq('id', row.id).eq('status', 'processing')
         // Refund reason is a fixed category (raw provider message stays on error_message).
         await refundAvatarCredits(sc, row.id, row.publisher_id, row.credits_charged, 'render failed')
+        // Reflect the failure into the workspace feed row, if this was an agent generation.
+        if (row.client_workspace_id) {
+          await syncGenerationFeedRow(sc, {
+            table: 'ai_avatar_generations',
+            id: row.id as string,
+            workspaceId: row.client_workspace_id as string,
+          }).catch(() => {})
+        }
         failed++
       } else {
         // still processing — stale-timeout only if past the render clock
@@ -97,7 +106,7 @@ export async function GET(request: NextRequest) {
 
   const { data: pending } = await sc
     .from('ai_avatar_generations')
-    .select('id, publisher_id, external_task_id, video_url')
+    .select('id, publisher_id, external_task_id, video_url, client_workspace_id')
     .eq('status', 'completed')
     .eq('reupload_status', 'pending')
     .order('completed_at', { ascending: true })
@@ -137,6 +146,15 @@ export async function GET(request: NextRequest) {
         storage_path: path,
         reupload_status: 'completed',
       }).eq('id', row.id)
+      // Sync the permanent URL + completed status into the workspace feed row (agent generations
+      // only). Best-effort — a feed miss must never fail the reupload.
+      if (row.client_workspace_id) {
+        await syncGenerationFeedRow(sc, {
+          table: 'ai_avatar_generations',
+          id: row.id as string,
+          workspaceId: row.client_workspace_id as string,
+        }).catch(() => {})
+      }
       reuploaded++
     } catch (err) {
       // Re-poll for a fresh CDN URL, then leave pending to retry next cycle.

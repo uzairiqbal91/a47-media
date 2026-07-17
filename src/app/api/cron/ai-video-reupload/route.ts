@@ -11,6 +11,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { downloadAndUploadVideo, deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { pollWanJob } from '@/lib/ai/dashscope-video-provider'
+import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 
 export const maxDuration = 120
 
@@ -63,7 +64,7 @@ export async function GET(request: NextRequest) {
 
   const { data: rows } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, provider_video_url, credit_cost, completed_at')
+    .select('id, publisher_id, provider_video_url, credit_cost, completed_at, client_workspace_id')
     .eq('reupload_status', 'pending')
     .order('completed_at', { ascending: true })
     .limit(BATCH_SIZE)
@@ -144,6 +145,16 @@ export async function GET(request: NextRequest) {
           reupload_completed_at: new Date().toISOString(),
         })
         .eq('id', row.id)
+
+      // Sync the permanent URL + completed status into the workspace feed row (agent single-scene
+      // generations only). Best-effort — a feed miss must never fail the reupload.
+      if (row.client_workspace_id) {
+        await syncGenerationFeedRow(serviceClient, {
+          table: 'ai_video_generations',
+          id: row.id as string,
+          workspaceId: row.client_workspace_id as string,
+        }).catch(() => {})
+      }
 
       // Verify row still exists (user may have deleted during upload)
       const { data: stillExists } = await serviceClient

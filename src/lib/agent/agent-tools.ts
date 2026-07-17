@@ -35,6 +35,11 @@ import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/pub
 import { submitAvatarGeneration, AvatarSubmitError } from '@/lib/ai/avatar-submit'
 import { getPresetById } from '@/lib/ai/ai-avatar-models'
 import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
+import { linkGenerationToWorkspace } from './media-bridge'
+import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { decideVideoRoute } from './video/route-video'
+import { submitSingleScene } from './video/submit-single-scene'
+import type { StoryAspectRatio } from '@/types/story-studio'
 
 /**
  * Is this a REGULATED client workspace (a configured compliance jurisdiction)? The agent must not
@@ -130,17 +135,20 @@ export async function executeAgentTool(
       case 'render_video':
         return await executeRenderVideo(args, scoped, serviceClient)
 
+      case 'generate_video':
+        return await executeGenerateVideo(args, userId, serviceClient, workspaceId, conversationId)
+
       case 'generate_avatar':
-        return await executeGenerateAvatar(args, userId, serviceClient)
+        return await executeGenerateAvatar(args, userId, serviceClient, workspaceId, conversationId)
 
       case 'get_avatar_status':
-        return await executeGetAvatarStatus(args, userId, serviceClient)
+        return await executeGetAvatarStatus(args, userId, serviceClient, workspaceId)
 
       case 'list_avatars':
-        return await executeListAvatars(args, userId, serviceClient)
+        return await executeListAvatars(args, userId, serviceClient, workspaceId)
 
       case 'delete_avatar':
-        return await executeDeleteAvatar(args, userId, serviceClient)
+        return await executeDeleteAvatar(args, userId, serviceClient, workspaceId)
 
       case 'complete_task':
         return { success: true, completed: true, data: { summary: args.summary } }
@@ -853,18 +861,110 @@ async function executeRenderVideo(
   }
 }
 
+// ─── Agent-native video (generate_video): routing + no-stitch paths (U4) ───
+//
+// Reads the workspace Brand Kit video config (via loadBrandIdentity), routes avatar vs single-scene
+// vs multi-scene on EXPLICIT request signals only (never post-storyboard "beats"), and lands the
+// result in the workspace feed via the media bridge. Multi-scene is deferred: it returns a
+// "needs storyboard" signal (no spend) — the review-gated storyboard/render path is a follow-up.
+async function executeGenerateVideo(
+  args: Record<string, unknown>,
+  userId: string,
+  serviceClient: SupabaseClient,
+  workspaceId: string,
+  conversationId?: string | null
+): Promise<ToolExecutionResult> {
+  const prompt = args.prompt != null ? String(args.prompt).trim() : ''
+  if (!prompt) return { success: false, error: 'prompt is required' }
+
+  const script = args.script != null ? String(args.script) : null
+  const requestedSeconds =
+    args.length_seconds != null && Number.isFinite(Number(args.length_seconds)) ? Number(args.length_seconds) : null
+  const explicitFormat =
+    args.format === 'avatar' || args.format === 'scene' || args.format === 'auto'
+      ? (args.format as 'auto' | 'avatar' | 'scene')
+      : 'auto'
+  const wantsAvatar = args.use_avatar === true
+
+  // Brand Kit video defaults (never throws; unset fields resolve to native defaults).
+  const identity = await loadBrandIdentity(workspaceId, serviceClient)
+  const video = identity.video
+  const aspectRatio: StoryAspectRatio =
+    args.aspect_ratio === '9:16' || args.aspect_ratio === '16:9' || args.aspect_ratio === '1:1'
+      ? (args.aspect_ratio as StoryAspectRatio)
+      : video.aspectRatio
+
+  const decision = decideVideoRoute({
+    videoConfig: { presenterAvatarId: video.presenterAvatarId, voiceSlug: video.voiceSlug },
+    script,
+    requestedSeconds,
+    explicitFormat,
+    wantsAvatar,
+  })
+
+  if (decision.route === 'multi_scene') {
+    // No spend: a non-trivial video needs a storyboard the operator reviews before the credit-
+    // expensive render. That review-gated path is the follow-up unit; signal it here.
+    return {
+      success: true,
+      data: {
+        route: 'multi_scene',
+        needsStoryboard: true,
+        reason: decision.reason,
+        message:
+          'This needs a multi-scene storyboard reviewed before rendering — nothing was generated or charged yet.',
+      },
+    }
+  }
+
+  if (decision.route === 'avatar') {
+    // Delegate to the avatar executor (reuses its validation + feed bridge). presenterAvatarId is a
+    // preset id, or a generated-portrait URL.
+    const presenterId = video.presenterAvatarId ?? ''
+    const isUrl = /^https?:\/\//i.test(presenterId)
+    const avatarArgs = isUrl
+      ? { avatar_source: 'generated', portrait_url: presenterId, script: script ?? '', voice_slug: video.voiceSlug ?? '' }
+      : { avatar_source: 'preset', preset_id: presenterId, script: script ?? '', voice_slug: video.voiceSlug ?? '' }
+    const res = await executeGenerateAvatar(avatarArgs, userId, serviceClient, workspaceId, conversationId)
+    if (!res.success) return res
+    return { success: true, data: { route: 'avatar', ...(res.data as Record<string, unknown>) } }
+  }
+
+  // single_scene: a self-contained Seedance clip (ambient audio), workspace-scoped in the feed.
+  const scene = await submitSingleScene({
+    serviceClient,
+    workspaceId,
+    actorUserId: userId,
+    prompt,
+    aspectRatio,
+    visualStyle: video.visualStyle,
+    durationSec: requestedSeconds ?? undefined,
+    conversationId,
+  })
+  if (scene.status !== 202) {
+    return { success: false, error: typeof scene.body.error === 'string' ? scene.body.error : 'Scene submission failed' }
+  }
+  return { success: true, data: { route: 'single_scene', ...scene.body } }
+}
+
 // ─── AI Avatar Tool Executors (talking-avatar video) ───
 //
-// Avatars are user-scoped (publisher_id), NOT workspace-scoped: they live in
-// ai_avatar_generations keyed on publisher_id and have SELECT-only RLS for
-// clients (all writes go through the service-role client). So these executors
-// pass the service client + the resolved userId and always filter by
-// publisher_id = userId — the same isolation the avatar REST routes enforce.
+// Avatars are user-scoped (publisher_id) at the storage layer: they live in
+// ai_avatar_generations keyed on publisher_id with SELECT-only RLS for clients (all writes go
+// through the service-role client). So these executors pass the service client + the resolved
+// userId and filter by publisher_id = userId — the same isolation the avatar REST routes enforce.
+//
+// U3 adds the WORKSPACE boundary on top: a generation the agent triggers is stamped with
+// `client_workspace_id` (via the media bridge) and every agent-reachable READ additionally filters
+// `client_workspace_id = workspaceId`, so a multi-workspace staff actor inside workspace A never
+// sees workspace B's generations (the cross-workspace read-isolation fix).
 
 async function executeGenerateAvatar(
   args: Record<string, unknown>,
   userId: string,
-  serviceClient: SupabaseClient
+  serviceClient: SupabaseClient,
+  workspaceId: string,
+  conversationId?: string | null
 ): Promise<ToolExecutionResult> {
   // Restrict to preset/generated. `upload` is consent-gated (real faces) and human-only
   // per CLAUDE.md — the agent must never be able to reach the upload path, so reject any
@@ -919,6 +1019,27 @@ async function executeGenerateAvatar(
       voiceSlug,
       // consent intentionally omitted — upload is unreachable from this surface.
     })
+
+    // Bridge the publisher-scoped generation into the workspace feed (stamp workspace id + create a
+    // content_outputs row). BEST-EFFORT: the paid avatar already succeeded, so a linking miss is
+    // logged, never surfaced as a tool failure. The reupload cron later syncs the completed URL.
+    try {
+      const link = await linkGenerationToWorkspace({
+        serviceClient,
+        workspaceId,
+        actorUserId: userId,
+        generationRef: { table: 'ai_avatar_generations', id: result.id },
+        modality: 'video',
+        conversationId,
+        title: 'Avatar video',
+      })
+      if (!link.linked) {
+        console.warn('[executeGenerateAvatar] feed link skipped:', link.reason)
+      }
+    } catch (bridgeErr) {
+      console.error('[executeGenerateAvatar] feed link failed:', bridgeErr instanceof Error ? bridgeErr.message : bridgeErr)
+    }
+
     return { success: true, data: { id: result.id, status: result.status } }
   } catch (err) {
     if (err instanceof AvatarSubmitError) {
@@ -931,16 +1052,20 @@ async function executeGenerateAvatar(
 async function executeGetAvatarStatus(
   args: Record<string, unknown>,
   userId: string,
-  serviceClient: SupabaseClient
+  serviceClient: SupabaseClient,
+  workspaceId: string
 ): Promise<ToolExecutionResult> {
   const avatarId = String(args.avatar_id || '')
   if (!avatarId) return { success: false, error: 'avatar_id is required' }
 
+  // publisher_id AND client_workspace_id: the agent may only see generations linked to THIS
+  // workspace, so a staff actor authorized for many workspaces can't read a sibling's row.
   const { data: row, error } = await serviceClient
     .from('ai_avatar_generations')
     .select('id, status, avatar_source, preset_id, voice_slug, video_url, thumbnail_url, final_duration_sec, error_code, error_message, created_at, completed_at')
     .eq('id', avatarId)
     .eq('publisher_id', userId)
+    .eq('client_workspace_id', workspaceId)
     .maybeSingle()
 
   if (error || !row) {
@@ -969,14 +1094,17 @@ async function executeGetAvatarStatus(
 async function executeListAvatars(
   args: Record<string, unknown>,
   userId: string,
-  serviceClient: SupabaseClient
+  serviceClient: SupabaseClient,
+  workspaceId: string
 ): Promise<ToolExecutionResult> {
   const limit = Math.min(Math.max(Number(args.limit) || 10, 1), 20)
 
+  // Workspace-scoped: only avatars the agent generated in THIS workspace (never a sibling's).
   const { data, error } = await serviceClient
     .from('ai_avatar_generations')
     .select('id, status, avatar_source, preset_id, voice_slug, video_url, thumbnail_url, created_at')
     .eq('publisher_id', userId)
+    .eq('client_workspace_id', workspaceId)
     .order('created_at', { ascending: false })
     .limit(limit)
 
@@ -1005,16 +1133,20 @@ async function executeListAvatars(
 async function executeDeleteAvatar(
   args: Record<string, unknown>,
   userId: string,
-  serviceClient: SupabaseClient
+  serviceClient: SupabaseClient,
+  workspaceId: string
 ): Promise<ToolExecutionResult> {
   const avatarId = String(args.avatar_id || '')
   if (!avatarId) return { success: false, error: 'avatar_id is required' }
 
+  // Workspace-scoped: the agent can only delete/cancel an avatar it generated in THIS workspace —
+  // a cross-workspace mutation is worse than a cross-workspace read, so it gets the same filter.
   const { data: row } = await serviceClient
     .from('ai_avatar_generations')
     .select('id, status, credits_charged')
     .eq('id', avatarId)
     .eq('publisher_id', userId)
+    .eq('client_workspace_id', workspaceId)
     .maybeSingle()
 
   if (!row) return { success: false, error: 'Avatar generation not found' }
@@ -1046,6 +1178,7 @@ async function executeDeleteAvatar(
     .delete()
     .eq('id', row.id)
     .eq('publisher_id', userId)
+    .eq('client_workspace_id', workspaceId)
 
   if (delErr) return { success: false, error: 'Failed to delete avatar' }
   return { success: true, data: { id: row.id, deleted: true } }
