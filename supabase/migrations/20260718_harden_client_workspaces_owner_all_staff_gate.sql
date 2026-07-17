@@ -19,6 +19,13 @@
 -- (rolled back): non-staff INSERT -> 42501; staff INSERT -> passes RLS.
 --
 -- APPLIED to prod 2026-07-18 via ALTER POLICY (atomic, no drop/recreate window).
+--
+-- Transitive scope: workspace_owner_all on agent_conversations / agent_messages /
+-- agent_tasks and workspace_owner_select on workspace_content_stats subquery
+-- client_workspaces, and policy subqueries run under the caller's own RLS — so those
+-- four tables inherit this staff requirement for user-JWT reads. No-op for today's
+-- rows (every creator is staff) and service-role surfaces are unaffected, but a
+-- demoted creator silently loses those surfaces too (pinned in rls-smoke.test.ts).
 
 alter policy owner_all on public.client_workspaces
   using (
