@@ -17,6 +17,7 @@ import {
 import { selectBestAngle } from './angle-selector'
 import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
 import { renderNativeGraphicForRun } from '@/lib/content/render-native-graphic'
+import type { FormatIntent } from '@/lib/content/format-intent'
 
 // ─── Types ───
 
@@ -24,6 +25,12 @@ export interface PrepareRunInput {
   publisherId: string
   lensId: string
   formatSpecId: string
+  /**
+   * #369: free-form format for agent runs. When present, it's stamped onto
+   * `runs.metadata.format_intent` and the generator honors it directly instead
+   * of the fixed spec. Absent for every automation/wizard run (unchanged path).
+   */
+  formatIntent?: FormatIntent
   videoTypeId?: string
   automationId?: string
   /** For article selection — selection criteria from automation or agent request */
@@ -87,6 +94,7 @@ export async function prepareRun(
     publisherId,
     lensId,
     formatSpecId,
+    formatIntent,
     videoTypeId,
     automationId,
     selectionCriteria,
@@ -197,6 +205,10 @@ export async function prepareRun(
   if (videoTypeId) runInsert.video_type_id = videoTypeId
   if (clientWorkspaceId) runInsert.client_workspace_id = clientWorkspaceId
   if (conversationId) runInsert.conversation_id = conversationId
+  // #369: stamp the free-form intent so generateContentForRun honors it. Only
+  // set for free-form runs; automation/wizard runs leave metadata at its '{}'
+  // default, which is exactly what keeps their generation path unchanged.
+  if (formatIntent) runInsert.metadata = { format_intent: formatIntent }
 
   const { data: run, error: runError } = await client
     .from('runs')

@@ -48,6 +48,8 @@ export {
   GENERATE_TWEET_THREAD,
   getTextFormatPrompt,
   getTextFormatMaxTokens,
+  GENERATE_FREEFORM_TEXT,
+  getFreeformTextMaxTokens,
 } from './text-prompts'
 
 // Audio format-specific prompts

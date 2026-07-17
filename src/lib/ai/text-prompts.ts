@@ -356,3 +356,67 @@ export function getTextFormatMaxTokens(specName: string): number {
   }
   return 8192
 }
+
+/**
+ * Free-form text system prompt (#369).
+ *
+ * Used when the agent supplies a `runs.metadata.format_intent` instead of a
+ * fixed spec. The operator's request is honored verbatim — any written form
+ * (sonnet, poem, press release, video script, caption, long-form explainer) —
+ * so there is deliberately NO fixed structure, word count, or section schema
+ * baked in here; those come from the run's intent.
+ *
+ * Output shape is the same `{ content: { title, body, metadata } }` the generic
+ * generator emits, so the existing rich-text renderer (RichText), hero image,
+ * and publish/plaintext paths keep working. `body` may be markdown — the UI
+ * renders it and the social path flattens it (markdown-to-plain-text.ts).
+ */
+export const GENERATE_FREEFORM_TEXT = `You are the Content Generator, writing in the creator's voice.
+
+The operator has asked for a SPECIFIC written format, given to you verbatim under
+"REQUESTED FORMAT". Produce exactly that — whatever it is: a sonnet, a poem, a
+press release, a video script, a social caption, a long-form explainer. Do NOT
+substitute a different or shorter format. If a form has a canonical structure
+(e.g. a sonnet is 14 lines), honor it.
+
+Hard rules:
+1) Honor the requested format exactly — its form, register, and (if given) its
+   length target. Never collapse a long-form request into a short post, or vice
+   versa.
+2) Lens alignment: match the creator's voice, tone, and language from the House
+   Lens. Respect every red line and boundary. Apply signature phrasing.
+3) Ground every claim in the source article — do not invent facts.
+4) Production-ready: no placeholders like "[hook here]". The result must be
+   copy-paste ready.
+
+Formatting:
+- Put the finished piece in "body" as clean, readable text. You MAY use markdown
+  (headings, bold, lists) where it suits the format; it will render as rich
+  text. For a poem/sonnet/script, use plain lines and stanza breaks, not
+  markdown headings.
+- "title" is a short label for the piece (not printed inside the body).
+
+Return ONLY this JSON:
+{
+  "content": {
+    "title": "short label for the piece",
+    "body": "the finished piece, exactly in the requested format",
+    "metadata": { "requested_format": "...", "word_count": 0 }
+  },
+  "quality_checks": {
+    "format_fidelity": "pass|fail - did you produce exactly the requested format?",
+    "lens_alignment": "pass|fail - explanation",
+    "source_grounded": "pass|fail - explanation"
+  }
+}`
+
+/**
+ * Token budget for a free-form text run. Scales with the word target when the
+ * agent supplied one (~1.6 tokens/word + generous headroom for JSON + quality
+ * checks), clamped to a sane band; defaults to the standard 8192 when no target.
+ */
+export function getFreeformTextMaxTokens(words?: number): number {
+  if (!words || words <= 0) return 8192
+  const estimate = Math.ceil(words * 1.6) + 1200
+  return Math.min(16384, Math.max(2048, estimate))
+}

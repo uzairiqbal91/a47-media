@@ -19,6 +19,13 @@ import { assertToolEnabled } from './tool-policy'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
 import { prepareRun, routeByFormat } from '@/lib/automation/orchestrator'
+import {
+  isContentModality,
+  presetSpecNameForMediaModality,
+  categoryForModality,
+  CUSTOM_TEXT_SPEC,
+  type FormatIntent,
+} from '@/lib/content/format-intent'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { scoreContent, determineReviewStatus } from './confidence-scorer'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
@@ -234,30 +241,93 @@ async function executeGenerateFullPipeline(
   conversationId?: string | null
 ): Promise<ToolExecutionResult> {
   const articleId = String(args.article_id)
-  const format = String(args.format).toLowerCase()
 
-  // Validate format against known enum (don't trust LLM adherence to schema)
-  const VALID_FORMATS = ['carousel', 'video', 'text', 'audio', 'infographic'] as const
-  if (!VALID_FORMATS.includes(format as typeof VALID_FORMATS[number])) {
-    return { success: false, error: `Invalid format "${format}". Must be one of: ${VALID_FORMATS.join(', ')}` }
+  // #369: free-form format. The agent infers a MODALITY (which machinery runs)
+  // and describes the exact format the operator asked for. We no longer match
+  // a free string against 22 fixed specs (which collapsed every text request to
+  // the 40-220 word "Text Post"). Backward-compat: older callers/tests may still
+  // pass `format` — treat it as the modality ('infographic' → 'image').
+  const rawModality = String(args.modality ?? args.format ?? '').toLowerCase()
+  const modality = rawModality === 'infographic' ? 'image' : rawModality
+  if (!isContentModality(modality)) {
+    return {
+      success: false,
+      error: `Invalid modality "${rawModality}". Must be one of: text, carousel, video, audio, image.`,
+    }
   }
 
-  // Look up the format spec by name. `format_specs` has NO `name` column (it is
-  // `id, format, spec_name, spec_details, is_active`), so the old `.select('id, name')` errored on
-  // every call — the agent could never generate ANY format. Select `id` only, matching the working
-  // automations/social-post lookups, and gate on is_active. The match is by spec_name substring so
-  // 'carousel' vs 'infographic' (both live under format='graphic') stay distinguishable; the coarse
-  // 'text' format resolves to the "Text Post" spec.
-  const { data: formatSpec } = await serviceClient
-    .from('format_specs')
-    .select('id')
-    .eq('is_active', true)
-    .ilike('spec_name', `%${format}%`)
-    .limit(1)
-    .maybeSingle()
+  const formatDescription = String(args.format_description ?? '').trim()
+  if (!formatDescription) {
+    return {
+      success: false,
+      error: 'format_description is required — describe the format the operator asked for (e.g. "a Shakespearean sonnet").',
+    }
+  }
 
-  if (!formatSpec) {
-    return { success: false, error: `Format "${format}" not found in database` }
+  const toPosInt = (v: unknown): number | undefined => {
+    const n = typeof v === 'number' ? v : Number(v)
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined
+  }
+  const targetWords = toPosInt(args.target_words)
+  const targetSlides = toPosInt(args.target_slides)
+  const targetSeconds = toPosInt(args.target_seconds)
+
+  // Resolve the format_spec_id FK + (for text) the free-form intent.
+  //
+  // TEXT is free-form (Stage 1): anchor the NOT-NULL FK to the reusable
+  // "Custom Text" base spec and carry the real format in runs.metadata via
+  // `formatIntent`. Generation honors `description` + `words` directly.
+  //
+  // Non-text modalities (Stage 1): resolve to the nearest EXISTING preset spec
+  // and set NO intent, so those pipelines run exactly as before. Freeing their
+  // structure is Stage 2.
+  let formatSpecId: string
+  let formatIntent: FormatIntent | undefined
+
+  if (modality === 'text') {
+    const { data: baseSpec } = await serviceClient
+      .from('format_specs')
+      .select('id')
+      .eq('format', CUSTOM_TEXT_SPEC.format)
+      .eq('spec_name', CUSTOM_TEXT_SPEC.specName)
+      .maybeSingle()
+    if (!baseSpec) {
+      return { success: false, error: 'Free-form text base spec is missing — run the Custom Text seed migration.' }
+    }
+    formatSpecId = baseSpec.id
+    formatIntent = {
+      modality,
+      description: formatDescription,
+      ...(targetWords ? { words: targetWords } : {}),
+    }
+  } else {
+    const presetName = presetSpecNameForMediaModality(modality, {
+      slides: targetSlides,
+      seconds: targetSeconds,
+    })
+    // Prefer the exact preset; fall back to any active spec of the same category
+    // so a renamed/retired preset never hard-fails the agent.
+    const { data: presetSpec } = await serviceClient
+      .from('format_specs')
+      .select('id')
+      .eq('is_active', true)
+      .eq('spec_name', presetName)
+      .maybeSingle()
+    let resolvedId = presetSpec?.id
+    if (!resolvedId) {
+      const { data: anySpec } = await serviceClient
+        .from('format_specs')
+        .select('id')
+        .eq('is_active', true)
+        .eq('format', categoryForModality(modality))
+        .limit(1)
+        .maybeSingle()
+      resolvedId = anySpec?.id
+    }
+    if (!resolvedId) {
+      return { success: false, error: `No ${modality} format is available to generate.` }
+    }
+    formatSpecId = resolvedId
   }
 
   // Get workspace lens
@@ -276,7 +346,8 @@ async function executeGenerateFullPipeline(
     {
       publisherId: userId,
       lensId: workspace.lens_id,
-      formatSpecId: formatSpec.id,
+      formatSpecId,
+      formatIntent,
       articleNewsId: articleId,
       clientWorkspaceId: workspaceId,
       conversationId: conversationId ?? undefined,
