@@ -99,10 +99,69 @@ export function presetSpecNameForMediaModality(
       if (s && s > 180) return 'Long-form video (> 3 min)'
       return '30-60 second video'
     }
-    case 'audio':
-      return 'Audio Short'
+    case 'audio': {
+      const s = hints.seconds
+      // 'Audio Short' hard-locks its script to 1-3 minutes (4096 tokens), so a
+      // longer request must anchor 'Audio Essay' (same script.segments schema,
+      // 16384-token budget) or the system prompt contradicts the duration hint.
+      return s && s > 180 ? 'Audio Essay' : 'Audio Short'
+    }
     case 'image':
       return 'Infographic'
+  }
+}
+
+/**
+ * Sanitation bounds for free-form intent values. Applied twice on purpose:
+ * at the executor's intake (agent-supplied args) AND at every pipeline read of
+ * `runs.metadata.format_intent` — metadata is client-writable under the
+ * `runs_update_own` RLS policy, so read-side sanitation is load-bearing.
+ */
+export const INTENT_BOUNDS = {
+  /** Longest honored format description; keeps prompts and metadata sane. */
+  descriptionMaxChars: 1000,
+  /** Keeps the words prompt line consistent with getFreeformTextMaxTokens's 16384-token cap. */
+  maxWords: 9000,
+  /** Matches the carousel render clamp. */
+  maxSlides: 20,
+  maxSeconds: 3600,
+} as const
+
+/** Positive-int coercion with an upper bound; undefined for anything else. */
+export function clampIntentInt(v: unknown, max: number): number | undefined {
+  const n = typeof v === 'number' ? v : Number(v)
+  if (!Number.isFinite(n) || n <= 0) return undefined
+  return Math.min(max, Math.round(n))
+}
+
+/** Final carousel slide count — the render pipeline's hard 1-20 band. */
+export function clampSlideCount(n: number | undefined): number {
+  return Math.max(1, Math.min(INTENT_BOUNDS.maxSlides, n ?? 7))
+}
+
+/**
+ * The one sanctioned way to read `format_intent` off `runs.metadata`.
+ * Validates the modality, requires a non-empty description, and clamps every
+ * numeric target — a malformed or tampered metadata value degrades to
+ * `undefined` (legacy path) or to sane bounds, never into a prompt verbatim.
+ */
+export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
+  const raw = (metadata as { format_intent?: Partial<FormatIntent> } | null | undefined)?.format_intent
+  if (!raw || !isContentModality(raw.modality)) return undefined
+  const description =
+    typeof raw.description === 'string'
+      ? raw.description.trim().slice(0, INTENT_BOUNDS.descriptionMaxChars)
+      : ''
+  if (!description) return undefined
+  const words = clampIntentInt(raw.words, INTENT_BOUNDS.maxWords)
+  const slides = clampIntentInt(raw.slides, INTENT_BOUNDS.maxSlides)
+  const seconds = clampIntentInt(raw.seconds, INTENT_BOUNDS.maxSeconds)
+  return {
+    modality: raw.modality,
+    description,
+    ...(words ? { words } : {}),
+    ...(slides ? { slides } : {}),
+    ...(seconds ? { seconds } : {}),
   }
 }
 

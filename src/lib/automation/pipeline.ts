@@ -41,7 +41,7 @@ import { selectArticle } from './article-selector'
 import { selectBestAngle } from './angle-selector'
 import { prepareRun, routeByFormat } from './orchestrator'
 import { CAROUSEL_FORMATS, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
-import { isContentModality, type FormatIntent } from '@/lib/content/format-intent'
+import { readFormatIntent, clampSlideCount } from '@/lib/content/format-intent'
 
 // How many slides each carousel spec produces (native path — no templates to count).
 const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
@@ -230,7 +230,9 @@ export async function generateStoryboardForRun(
   const formatType = format.format.toLowerCase()
   const specDetails = format.spec_details || {}
   // #369: a free-form run describes its own target; fall back to the spec.
-  const storyboardIntent = (run.metadata as { format_intent?: FormatIntent } | null)?.format_intent
+  // readFormatIntent validates + clamps — runs.metadata is client-writable
+  // (runs_update_own RLS), so this read must not trust the stored shape.
+  const storyboardIntent = readFormatIntent(run.metadata)
   const intentTarget = storyboardIntent
     ? [
         storyboardIntent.description,
@@ -334,6 +336,44 @@ export interface ContentResult {
  * Extracted from /api/runs/[id]/content/route.ts
  * Handles all format types: infographic, carousel, text/audio/video.
  */
+/**
+ * Build the "## SELECTED ANGLE" prompt section for a run, from the angles
+ * artifact. Shared by the legacy text branch and the free-form text branch so
+ * both ground generation in the operator-approved angle. Empty string when the
+ * run has no selected angle or the artifact is missing.
+ */
+async function fetchSelectedAngleContext(
+  client: SupabaseClient,
+  runId: string,
+  selectedAngleIndex: number | null | undefined,
+): Promise<string> {
+  if (selectedAngleIndex === null || selectedAngleIndex === undefined) return ''
+  const { data: anglesArtifact } = await client
+    .from('artifacts')
+    .select('content')
+    .eq('run_id', runId)
+    .eq('artifact_type', 'angles')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .single()
+
+  if (!anglesArtifact) return ''
+  const angles = anglesArtifact.content as any
+  const angleData = angles.angle_menu?.[selectedAngleIndex] || angles[selectedAngleIndex]
+  if (!angleData) return ''
+  return `
+## SELECTED ANGLE
+- **Angle Type**: ${angleData.angle_type || 'N/A'}
+- **Title**: ${angleData.angle_title || 'N/A'}
+- **Thesis**: ${angleData.one_sentence_thesis || 'N/A'}
+- **Key Focus**: ${(angleData.key_focus || []).join(', ')}
+- **Suggested Hook**: ${angleData.suggested_hook || 'N/A'}
+- **Key Quote**: ${angleData.key_quote || 'N/A'}
+- **Emotional Arc**: ${angleData.emotional_arc || 'N/A'}
+- **Supporting Evidence**: ${(angleData.explicit_support || []).join('; ')}
+`
+}
+
 export async function generateContentForRun(
   runId: string,
   client: SupabaseClient
@@ -387,12 +427,11 @@ export async function generateContentForRun(
   const brandContext = run.brand_context_cache || ''
 
   // #369: free-form intent, when the agent supplied one. Absent for every
-  // automation/wizard run and every Stage-1 media run, so the `else` arm of
-  // each guard below is the exact legacy expression — provably no behavior
-  // change for existing runs.
-  const rawIntent = (run.metadata as { format_intent?: FormatIntent } | null)?.format_intent
-  const intent =
-    rawIntent && isContentModality(rawIntent.modality) ? rawIntent : undefined
+  // automation/wizard run, so the `else` arm of each guard below is the exact
+  // legacy expression — provably no behavior change for existing runs.
+  // readFormatIntent validates the modality and clamps every numeric target
+  // (runs.metadata is client-writable under runs_update_own RLS).
+  const intent = readFormatIntent(run.metadata)
   const m = intent?.modality
 
   // When a modality is given, trust it (the agent inferred it) instead of
@@ -496,10 +535,7 @@ export async function generateContentForRun(
     // word-limit machinery here.
     // #369: a free-form carousel run can request an exact slide count; else the
     // preset's count (or 7). Clamp so a wild number can't blow up the render.
-    const slideCount = Math.max(
-      1,
-      Math.min(20, intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7),
-    )
+    const slideCount = clampSlideCount(intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7)
     // #369: the operator's free-form request, folded in as extra guidance on top
     // of the fixed carousel schema (the schema is non-negotiable — the native
     // renderer needs headline+body per slide).
@@ -533,7 +569,10 @@ Rules:
 
     const copyResponse = await callOpenRouter(GENERATE_NATIVE_CAROUSEL_SYSTEM, copyPrompt, {
       temperature: 0.7,
-      maxTokens: 6144,
+      // 8192+ per the documented carousel floor (CLAUDE.md): below it, JSON
+      // truncation is silently masked by jsonrepair. Free-form runs can now
+      // request up to 20 slides, widening the output this must cover.
+      maxTokens: 8192,
       responseFormat: { type: 'json_object' },
     })
 
@@ -615,6 +654,15 @@ Rules:
         ? `Target length: about ${intent.words} words.`
         : 'No fixed length — match what the requested format naturally calls for.'
 
+      // The run already paid for angle selection + an intent-aware storyboard
+      // (routeByFormat runs both before content) — feed them in as an optional
+      // narrative outline. The requested format always wins on any conflict.
+      const angleContext = await fetchSelectedAngleContext(client, runId, run.selected_angle_index)
+      const storyboardOutline = storyboard ? `
+## NARRATIVE OUTLINE (optional guidance — the REQUESTED FORMAT below always wins)
+${JSON.stringify(storyboard, null, 2)}
+` : ''
+
       userPrompt = `
 ## SOURCE ARTICLE
 **Title:** ${news?.title || 'Untitled Article'}
@@ -622,7 +670,8 @@ Rules:
 ${articleContent}
 
 ---
-
+${angleContext}
+${storyboardOutline}
 ## CREATOR LENS
 ${lensMarkdown}
 ${brandContext ? `\n${brandContext}\n` : ''}
@@ -634,7 +683,7 @@ ${lengthLine}
 
 ---
 
-Write the piece in EXACTLY the requested format, in the creator's voice, grounded in the source article. Return the JSON shape defined in your system prompt.
+Write the piece in EXACTLY the requested format, in the creator's voice, grounded in the source article. Use the selected angle and narrative outline as guidance where they help the requested format. Return the JSON shape defined in your system prompt.
 `.trim()
 
     } else if (audioPrompt && isAudioFormat) {
@@ -737,35 +786,7 @@ Using the storyboard as your narrative outline, produce a word-for-word broadcas
       const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
 
       // Fetch selected angle for context
-      let angleContext = ''
-      if (run.selected_angle_index !== null && run.selected_angle_index !== undefined) {
-        const { data: anglesArtifact } = await client
-          .from('artifacts')
-          .select('content')
-          .eq('run_id', runId)
-          .eq('artifact_type', 'angles')
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .single()
-
-        if (anglesArtifact) {
-          const angles = anglesArtifact.content as any
-          const angleData = angles.angle_menu?.[run.selected_angle_index] || angles[run.selected_angle_index]
-          if (angleData) {
-            angleContext = `
-## SELECTED ANGLE
-- **Angle Type**: ${angleData.angle_type || 'N/A'}
-- **Title**: ${angleData.angle_title || 'N/A'}
-- **Thesis**: ${angleData.one_sentence_thesis || 'N/A'}
-- **Key Focus**: ${(angleData.key_focus || []).join(', ')}
-- **Suggested Hook**: ${angleData.suggested_hook || 'N/A'}
-- **Key Quote**: ${angleData.key_quote || 'N/A'}
-- **Emotional Arc**: ${angleData.emotional_arc || 'N/A'}
-- **Supporting Evidence**: ${(angleData.explicit_support || []).join('; ')}
-`
-          }
-        }
-      }
+      const angleContext = await fetchSelectedAngleContext(client, runId, run.selected_angle_index)
 
       const storyboardContext = storyboard ? `
 ## STORYBOARD (approved outline)
