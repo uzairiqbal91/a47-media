@@ -13,6 +13,7 @@ import { BlogPostDisplay } from './BlogPostDisplay'
 import { LinkedInPostDisplay } from './LinkedInPostDisplay'
 import { NewsletterDisplay } from './NewsletterDisplay'
 import { TweetThreadDisplay } from './TweetThreadDisplay'
+import { RichText } from './RichText'
 
 interface FormatContentDisplayProps {
   content: any
@@ -65,16 +66,18 @@ export function FormatContentDisplay({ content, formatSpecName }: FormatContentD
 /**
  * Fallback renderer for old-format content (pre-structured output).
  * Handles { title, body, metadata } and other unknown shapes.
+ *
+ * The body is markdown (see `RichText`) — any text format not mapped in
+ * `TEXT_FORMAT_PROMPTS` falls back to the generic prompt, which emits
+ * `## headings` and `**bold**`. It renders as rich text, not as source.
+ * Only the last-resort `JSON.stringify` branch stays pre-formatted, since
+ * that's a debug dump of an unrecognised shape rather than prose.
  */
 function GenericTextDisplay({ content }: { content: any }) {
   if (typeof content === 'string') {
     return (
       <div className="bg-muted/50 rounded-xl p-8 border border">
-        <div className="prose prose-neutral max-w-none">
-          <div className="whitespace-pre-wrap text-foreground leading-relaxed">
-            {content}
-          </div>
-        </div>
+        <RichText>{content}</RichText>
       </div>
     )
   }
@@ -89,11 +92,13 @@ function GenericTextDisplay({ content }: { content: any }) {
           {inner.title}
         </h2>
       )}
-      <div className="prose prose-neutral max-w-none">
-        <div className="whitespace-pre-wrap text-foreground leading-relaxed">
-          {inner.body || JSON.stringify(content, null, 2)}
-        </div>
-      </div>
+      {typeof inner.body === 'string' ? (
+        <RichText>{inner.body}</RichText>
+      ) : (
+        <pre className="whitespace-pre-wrap text-xs text-muted-foreground">
+          {JSON.stringify(content, null, 2)}
+        </pre>
+      )}
       {inner.metadata && (
         <div className="mt-4 pt-4 border-t border flex items-center gap-4 text-xs text-muted-foreground">
           {inner.metadata.word_count && (

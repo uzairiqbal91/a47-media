@@ -1,0 +1,182 @@
+/**
+ * Tests for `useInFlightRunWatcher` — the recovery path for a generation that
+ * was already running when the page loaded.
+ *
+ * The bug it fixes: the feed only refetches when the chat's SSE stream emits
+ * `done`. Reloading mid-run kills that stream, so the content lands in the DB
+ * but the feed never updates and nothing notifies the operator.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { renderHook, waitFor } from '@testing-library/react'
+import { useInFlightRunWatcher } from '@/components/workspace/useInFlightRunWatcher'
+
+const { toastSpy } = vi.hoisted(() => ({
+  toastSpy: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
+}))
+vi.mock('sonner', () => ({ toast: toastSpy }))
+
+const WS = 'ws-1'
+
+/** Queue one `runs` payload per poll, in order. */
+function mockPolls(...payloads: Array<Array<{ id: string; status: string }>>) {
+  const fetchSpy = vi.fn()
+  payloads.forEach((runs) => {
+    fetchSpy.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        runs: runs.map((r) => ({ ...r, createdAt: new Date().toISOString() })),
+      }),
+    })
+  })
+  // Any further polls repeat the last payload.
+  const last = payloads[payloads.length - 1] ?? []
+  fetchSpy.mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      runs: last.map((r) => ({ ...r, createdAt: new Date().toISOString() })),
+    }),
+  })
+  vi.stubGlobal('fetch', fetchSpy)
+  return fetchSpy
+}
+
+function render(overrides: Partial<Parameters<typeof useInFlightRunWatcher>[0]> = {}) {
+  const onGenerationLanded = vi.fn()
+  const setPendingGeneration = vi.fn()
+  const utils = renderHook(() =>
+    useInFlightRunWatcher({
+      workspaceId: WS,
+      onGenerationLanded,
+      setPendingGeneration,
+      ...overrides,
+    }),
+  )
+  return { onGenerationLanded, setPendingGeneration, ...utils }
+}
+
+describe('useInFlightRunWatcher', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('refreshes the feed and notifies when an adopted run completes', async () => {
+    mockPolls(
+      [{ id: 'run-1', status: 'generating' }], // already in flight at mount
+      [{ id: 'run-1', status: 'completed' }],
+    )
+    const { onGenerationLanded, setPendingGeneration } = render()
+
+    await waitFor(() => expect(setPendingGeneration).toHaveBeenCalledWith(true))
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    await waitFor(() => expect(onGenerationLanded).toHaveBeenCalledTimes(1))
+    expect(toastSpy.success).toHaveBeenCalledWith("Content ready — it's in the feed.")
+    expect(setPendingGeneration).toHaveBeenLastCalledWith(false)
+  })
+
+  it('does nothing when no run is in flight at mount (the common case)', async () => {
+    const fetchSpy = mockPolls([{ id: 'run-1', status: 'completed' }])
+    const { onGenerationLanded, setPendingGeneration } = render()
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
+    await vi.advanceTimersByTimeAsync(20000)
+
+    // No adoption -> no spinner, no toast, and crucially no further polling.
+    expect(setPendingGeneration).not.toHaveBeenCalledWith(true)
+    expect(onGenerationLanded).not.toHaveBeenCalled()
+    expect(toastSpy.success).not.toHaveBeenCalled()
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not adopt a run that starts AFTER mount (chat stream owns it)', async () => {
+    // First poll is empty -> nothing adopted. A run appearing later must be
+    // ignored, or every live generation would double-notify alongside ChatPanel.
+    const fetchSpy = mockPolls([], [{ id: 'run-2', status: 'generating' }])
+    const { onGenerationLanded, setPendingGeneration } = render()
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
+    await vi.advanceTimersByTimeAsync(20000)
+
+    expect(setPendingGeneration).not.toHaveBeenCalledWith(true)
+    expect(onGenerationLanded).not.toHaveBeenCalled()
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('surfaces a failed run as an error, not a success', async () => {
+    mockPolls(
+      [{ id: 'run-1', status: 'generating' }],
+      [{ id: 'run-1', status: 'failed' }],
+    )
+    const { onGenerationLanded, setPendingGeneration } = render()
+
+    await waitFor(() => expect(setPendingGeneration).toHaveBeenCalledWith(true))
+    await vi.advanceTimersByTimeAsync(5000)
+
+    await waitFor(() => expect(toastSpy.error).toHaveBeenCalledTimes(1))
+    expect(toastSpy.success).not.toHaveBeenCalled()
+    expect(onGenerationLanded).not.toHaveBeenCalled()
+    expect(setPendingGeneration).toHaveBeenLastCalledWith(false)
+  })
+
+  it('reports a stranded run that ages out of the server window', async () => {
+    // The automation path writes its output then never flips the run; such rows
+    // fall out of the 30-min window. The spinner must not just vanish silently.
+    mockPolls([{ id: 'run-1', status: 'generating' }], [])
+    const { onGenerationLanded, setPendingGeneration } = render()
+
+    await waitFor(() => expect(setPendingGeneration).toHaveBeenCalledWith(true))
+    await vi.advanceTimersByTimeAsync(5000)
+
+    await waitFor(() =>
+      expect(toastSpy.error).toHaveBeenCalledWith(
+        'That generation stalled and never finished. You can ask the agent to try again.',
+      ),
+    )
+    expect(onGenerationLanded).not.toHaveBeenCalled()
+    expect(setPendingGeneration).toHaveBeenLastCalledWith(false)
+  })
+
+  it('treats the legacy `complete` spelling as terminal', async () => {
+    mockPolls(
+      [{ id: 'run-1', status: 'generating' }],
+      [{ id: 'run-1', status: 'complete' }],
+    )
+    const { onGenerationLanded } = render()
+
+    await vi.advanceTimersByTimeAsync(5000)
+    await waitFor(() => expect(onGenerationLanded).toHaveBeenCalledTimes(1))
+  })
+
+  it('keeps polling through a transient fetch failure', async () => {
+    const fetchSpy = vi.fn()
+    fetchSpy.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ runs: [{ id: 'run-1', status: 'generating', createdAt: '' }] }),
+    })
+    fetchSpy.mockRejectedValueOnce(new Error('network'))
+    fetchSpy.mockResolvedValue({
+      ok: true,
+      json: async () => ({ runs: [{ id: 'run-1', status: 'completed', createdAt: '' }] }),
+    })
+    vi.stubGlobal('fetch', fetchSpy)
+
+    const { onGenerationLanded } = render()
+    await vi.advanceTimersByTimeAsync(5000) // the failing poll
+    await vi.advanceTimersByTimeAsync(5000) // the recovery poll
+
+    await waitFor(() => expect(onGenerationLanded).toHaveBeenCalledTimes(1))
+  })
+
+  it('does not poll at all when disabled', async () => {
+    const fetchSpy = mockPolls([{ id: 'run-1', status: 'generating' }])
+    render({ enabled: false })
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+})

@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect, useCallback, useRef, createRef } from 'react'
-import { FormatContentDisplay, AudioPlayer } from '@/components/content-display'
+import { FormatContentDisplay, AudioPlayer, RichText } from '@/components/content-display'
 import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import { Pencil } from 'lucide-react'
@@ -627,17 +627,39 @@ export function FinalContentDisplay({
   }
 
   // D2) Legacy and non-text formats (video beats, audio segments, old text, etc.)
+  //
+  // The body may sit at the top level (legacy rows) OR nested under `content`
+  // — the generic text prompt emits `{ content: { title, body, metadata } }`.
+  // Only the top level was ever unwrapped, so a "Text Post" row matched no
+  // branch and fell through to the raw JSON dump below. Both shapes resolve
+  // here, and the body renders as rich text (it's markdown — see RichText).
+  const legacyTextBody: string | null =
+    typeof contentData === 'string'
+      ? contentData
+      : typeof contentData?.body === 'string'
+      ? contentData.body
+      : typeof contentData?.content?.body === 'string'
+      ? contentData.content.body
+      : null
+  const legacyTitle: string | undefined =
+    typeof contentData?.content?.title === 'string'
+      ? contentData.content.title
+      : undefined
+
   return (
     <div className="bg-muted/50 rounded-xl p-6 border">
       {!contentData && (
         <p className="text-muted-foreground">No content available</p>
       )}
 
-      {/* String content or body property */}
-      {contentData && (typeof contentData === 'string' || contentData.body) && (
-        <pre className="whitespace-pre-wrap font-sans text-foreground leading-relaxed">
-          {typeof contentData === 'string' ? contentData : contentData.body}
-        </pre>
+      {/* String content or body property (top-level or nested) */}
+      {legacyTextBody !== null && (
+        <>
+          {legacyTitle && (
+            <h3 className="text-lg font-bold text-foreground mb-4">{legacyTitle}</h3>
+          )}
+          <RichText>{legacyTextBody}</RichText>
+        </>
       )}
 
       {/* Graphic format - slides */}
@@ -739,7 +761,7 @@ export function FinalContentDisplay({
       {/* Fallback for unknown formats */}
       {contentData &&
        typeof contentData !== 'string' &&
-       !contentData.body &&
+       legacyTextBody === null &&
        !contentData.slides &&
        !contentData.beats &&
        !contentData.segments &&
