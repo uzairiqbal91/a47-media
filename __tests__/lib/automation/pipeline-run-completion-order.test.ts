@@ -17,9 +17,9 @@
  * Anchors are chosen to be unambiguous:
  *   - the RUN completion flip is the only thing carrying `completed_at`
  *     (the hero image's own status field uses `generated_at`);
- *   - the TEXT hero call is `callOpenRouterImageGen(prompt, '4:3')` — the
- *     infographic branch also calls callOpenRouterImageGen, but with a
- *     variable ratio, and that one legitimately precedes the content insert.
+ *   - the TEXT hero call is `renderHeroImageBytes(prompt)` (Seedream, #374) —
+ *     unique to the text-hero branch; the infographic branch still uses
+ *     callOpenRouterImageGen and legitimately precedes the content insert.
  */
 import { describe, it, expect } from 'vitest'
 import { readPipelineSource, functionBody } from './pipeline-source'
@@ -29,7 +29,7 @@ describe('generateContentForRun completion ordering (#368)', () => {
 
   const contentInsertIdx = body.indexOf('.insert(insertPayload)')
   const runFlipIdx = body.indexOf('completed_at: new Date().toISOString()')
-  const textHeroIdx = body.indexOf("callOpenRouterImageGen(prompt, '4:3')")
+  const textHeroIdx = body.indexOf('renderHeroImageBytes(prompt)')
 
   it('still contains the content insert, the run flip, and the text hero call', () => {
     expect(contentInsertIdx).toBeGreaterThan(-1)
