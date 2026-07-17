@@ -788,7 +788,34 @@ Transform this storyboard into publish-ready content that matches the creator's 
     throw new Error(`Failed to save content: ${contentError?.message}`)
   }
 
-  // Generate hero image for text formats (awaited — no timeout constraint in automation)
+  // Mark the run completed AS SOON AS the content_output is persisted — BEFORE the
+  // hero image. The hero call below takes 60-120s, and the automation cron runs
+  // under maxDuration=120 (`/api/cron/automation`); flipping the run after the
+  // hero meant a hero that ran past the budget got the whole function killed with
+  // the content saved but the run stuck at 'generating' forever (issue #368). The
+  // run's success does not depend on a decorative hero image, so completion must
+  // not either. The hero still runs, now genuinely post-completion: on the happy
+  // path (whole run < budget) it finishes and populates the row; on a timeout the
+  // run is already 'completed' and the content is reachable, with the hero merely
+  // absent. This mirrors the text/audio path in generate-text-audio.ts, which
+  // already flips before the hero. Compliance intake is unaffected — it runs in
+  // routeByFormat AFTER this function returns, i.e. after completion either way.
+  const { error: completionFlipError } = await client
+    .from('runs')
+    .update({
+      status: 'completed',
+      completed_at: new Date().toISOString(),
+    })
+    .eq('id', runId)
+  if (completionFlipError) {
+    // This flip is the sole completion signal — a silent failure here recreates
+    // the #368 stranded-run symptom with the content already saved.
+    console.error(`[generateContentForRun] Failed to mark run ${runId} completed:`, completionFlipError.message)
+  }
+
+  // Generate hero image for text formats (best-effort, post-completion). Awaited so
+  // it completes within the invocation's remaining budget on the happy path; a
+  // failure or a mid-hero kill can no longer strand the run (flipped above).
   if (isTextFormat && insertedRow.id) {
     try {
       const headline = contentData?.title || contentData?.headline || news?.title || 'Untitled'
@@ -848,15 +875,6 @@ Transform this storyboard into publish-ready content that matches the creator's 
       // Don't throw — text content was saved successfully
     }
   }
-
-  // Mark run as completed
-  await client
-    .from('runs')
-    .update({
-      status: 'completed',
-      completed_at: new Date().toISOString(),
-    })
-    .eq('id', runId)
 
   return {
     data: contentData,
