@@ -2,7 +2,7 @@
  * Automation pipeline — single source of truth for automated content generation.
  *
  * Contains both:
- *   - Pipeline functions (angles, storyboard, content, audio, n8n)
+ *   - Pipeline functions (angles, storyboard, content, audio, hero/graphic imagery)
  *   - Execution orchestrator (executeAutomation) used by cron + "Run Now"
  *
  * Called by:
@@ -28,6 +28,8 @@ import {
   getTTSInstructions,
   buildHeroImagePrompt,
 } from '@/lib/ai'
+import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
+import { renderHeroImageBytes } from '@/lib/content/hero-image'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
@@ -930,12 +932,8 @@ Transform this storyboard into publish-ready content that matches the creator's 
         lensMarkdown
       )
 
-      const { base64Data, mimeType } = await callOpenRouterImageGen(prompt, '4:3')
-      const imageBuffer = Buffer.from(base64Data, 'base64')
-      const imageBytes = new Uint8Array(imageBuffer)
-
-      const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
-      const storagePath = `${runId}/hero-v1.${ext}`
+      const { bytes: imageBytes, mimeType } = await renderHeroImageBytes(prompt)
+      const storagePath = `${runId}/hero-v1.png`
 
       const { error: uploadError } = await client.storage
         .from('hero-images')
@@ -955,7 +953,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
             image_url: urlData.publicUrl,
             storage_path: storagePath,
             prompt_used: prompt,
-            model: 'google/gemini-3-pro-image-preview',
+            model: SEEDREAM_MODEL,
             mime_type: mimeType,
             generated_at: new Date().toISOString(),
           },
@@ -1124,47 +1122,6 @@ export async function synthesizeAudioForRun(
   }
 
   return audioFileMetadata
-}
-
-// ============================================
-// N8N WEBHOOK (SERVER-SIDE DIRECT)
-// ============================================
-
-/**
- * Trigger n8n graphic generation webhook directly (server-side).
- * This bypasses the /api/webhook/n8n-images proxy since we're already on the server.
- * Fire-and-forget: does not wait for n8n response.
- */
-export async function triggerN8nImageGeneration(payload: {
-  runId: string
-  newsId: string
-  newsTitle: string
-  formatSpecName: string
-  storyboard: any
-  narrativeStrategy: string[]
-  lensVersion?: any
-}): Promise<void> {
-  const webhookUrl = process.env.N8N_GRAPHIC_WEBHOOK_URL
-  if (!webhookUrl) {
-    console.warn('[Pipeline] N8N_GRAPHIC_WEBHOOK_URL not set, skipping image generation')
-    return
-  }
-
-  const body = {
-    ...payload,
-    triggeredAt: new Date().toISOString(),
-  }
-
-  // Fire-and-forget
-  fetch(webhookUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  }).catch((err) => {
-    console.error('[Pipeline] n8n webhook fire-and-forget error:', err instanceof Error ? err.message : err)
-  })
-
-  console.log('[Pipeline] n8n webhook triggered for run:', payload.runId)
 }
 
 // ============================================

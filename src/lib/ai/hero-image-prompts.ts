@@ -2,7 +2,11 @@
  * Builds a prompt for generating an editorial illustration hero image
  * to accompany text-based content outputs.
  *
- * The image is abstract and magazine-style — no text overlay.
+ * Rendered by Seedream 5.0 (see `renderHeroImageBytes`) — a diffusion model, so the
+ * prompt is a concise, text-free scene description kept under Seedream's ~1000-char
+ * practical limit, NOT a long structured brief. The image is abstract and
+ * magazine-style with no text baked in (the native carousel path feeds Seedream the
+ * same way: a short scene prompt, no template text).
  */
 export function buildHeroImagePrompt(
   articleTitle: string,
@@ -14,31 +18,24 @@ export function buildHeroImagePrompt(
   const themesText = keyThemes.length > 0
     ? keyThemes.slice(0, 5).join(', ')
     : 'news, current events'
-
-  const lensHint = lensContext
-    ? `\nBRAND CONTEXT: ${lensContext}`
+  const topic = (generatedHeadline || articleTitle || 'Untitled').trim()
+  const summary = articleSummary.trim().slice(0, 260)
+  const lensHint = lensContext?.trim()
+    ? ` Brand mood: ${lensContext.trim().slice(0, 160)}.`
     : ''
 
-  return `Create a single editorial illustration image (2880x2160 pixels, 4:3 landscape aspect ratio).
+  const prompt =
+    `Abstract editorial illustration for a premium magazine feature. ` +
+    `Topic: ${topic}. Themes: ${themesText}.` +
+    (summary ? ` Context: ${summary}.` : '') +
+    ` Conceptual and evocative — capture the mood and themes, not a literal depiction. ` +
+    `Bold composition, strong visual hierarchy, a single clear focal point, a rich palette ` +
+    `appropriate to the subject, modern and sophisticated, publication-ready. ` +
+    `No text, words, letters, numbers, logos, watermarks, or typography anywhere in the image. ` +
+    `No photorealistic human faces (stylized or abstract figures are acceptable). ` +
+    `A single cohesive image, not a collage or grid.` +
+    lensHint
 
-TOPIC: "${articleTitle}"
-HEADLINE: "${generatedHeadline}"
-KEY THEMES: ${themesText}
-SUMMARY: ${articleSummary.slice(0, 500)}
-${lensHint}
-
-STYLE REQUIREMENTS:
-1. Abstract editorial illustration — like a premium magazine header or newspaper feature image
-2. Evocative and conceptual — capture the mood and themes, not a literal depiction
-3. Bold composition with strong visual hierarchy and a clear focal point
-4. Rich color palette appropriate to the subject matter
-5. Professional, publication-ready quality
-6. Modern and sophisticated aesthetic
-
-STRICT CONSTRAINTS:
-- Do NOT include any text, words, letters, numbers, logos, or typography in the image
-- Do NOT include watermarks, signatures, or branding elements
-- Do NOT include photo-realistic human faces (stylized/abstract figures are acceptable)
-- The image must work as a standalone visual — no dependency on surrounding text
-- Output a single cohesive image, not a collage or grid`
+  // Seedream's practical prompt limit is ~1000 chars; keep well under it.
+  return prompt.length > 980 ? prompt.slice(0, 980).trim() : prompt
 }

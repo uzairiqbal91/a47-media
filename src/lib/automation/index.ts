@@ -6,7 +6,6 @@ export {
   generateStoryboardForRun,
   generateContentForRun,
   synthesizeAudioForRun,
-  triggerN8nImageGeneration,
   executeAutomation,
   updateAutomationStats,
   createNotification,

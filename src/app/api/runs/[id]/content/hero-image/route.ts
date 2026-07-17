@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { onContentEdited } from '@/lib/compliance/gate'
-import { callOpenRouterImageGen, buildHeroImagePrompt } from '@/lib/ai'
+import { buildHeroImagePrompt } from '@/lib/ai'
+import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
+import { renderHeroImageBytes } from '@/lib/content/hero-image'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 
 /**
@@ -126,13 +128,9 @@ async function regenerateHeroImageBackground(
   prompt: string
 ): Promise<void> {
   try {
-    const { base64Data, mimeType } = await callOpenRouterImageGen(prompt, '4:3')
+    const { bytes: imageBytes, mimeType } = await renderHeroImageBytes(prompt)
 
-    const imageBuffer = Buffer.from(base64Data, 'base64')
-    const imageBytes = new Uint8Array(imageBuffer)
-
-    const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
-    const storagePath = `${runId}/hero-regen-${Date.now()}.${ext}`
+    const storagePath = `${runId}/hero-regen-${Date.now()}.png`
 
     const serviceClient = await createServiceClient()
 
@@ -164,7 +162,7 @@ async function regenerateHeroImageBackground(
           image_url: urlData.publicUrl,
           storage_path: storagePath,
           prompt_used: prompt,
-          model: 'google/gemini-3-pro-image-preview',
+          model: SEEDREAM_MODEL,
           mime_type: mimeType,
           generated_at: new Date().toISOString(),
         },
