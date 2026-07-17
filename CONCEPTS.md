@@ -168,6 +168,25 @@ A database function that runs with its owner's authority rather than the caller'
 
 Locking one down here takes more than the obvious revoke. This project auto-grants execute to the anonymous and signed-in roles whenever a function is created, so those grants are attached *directly* rather than inherited from the public pseudo-role — revoking the public role therefore changes nothing. The function is only closed by revoking from the anonymous and signed-in roles **by name** and granting solely to the service role, and **re-creating the function silently re-opens it**.
 
+## Content generation
+
+### Run
+One end-to-end generation job for a single piece of content: source article → angle selection → storyboard → content output → post-steps (rendering, audio synthesis, compliance intake). A run is marked completed as soon as its content output is saved — decorative post-steps such as the hero image must never gate completion, because an interrupted post-step would otherwise strand a finished piece invisibly.
+
+### Format spec
+A catalog entry describing one fixed output format — its category, name, and structural details. Every run anchors to exactly one format spec, and the spec's own prompt is what guarantees the output's structure (slide shape, audio segments, graphic structure).
+
+### Format intent
+The operator's free-form format request carried on a run: a modality, the request described verbatim, and optional length targets (words, slides, seconds). Generation honors it as guidance layered over the anchored format spec. It is absent on every automation and wizard run, which is what keeps their legacy path unchanged.
+
+Its values are bounded at intake and re-validated on every read — the stored copy is never trusted, and a malformed intent degrades the run to the legacy path rather than leaking into a prompt.
+
+### Modality
+Which generation machinery a free-form run uses: text, carousel, video, audio, or image. Distinct from the format spec's category (the catalog taxonomy) and from the requested format itself (a sonnet and a press release are both text). The agent infers it from the operator's request.
+
+### Preset anchor
+The pattern that keeps free-form runs renderable: a free-form run still anchors to the nearest preset format spec — chosen honoring the format intent's numeric hints — so the pipeline keeps the output structure its renderers require, while the intent overlays the operator's actual request as guidance. An anchor chosen blind to the intent's hints contradicts the very request it carries, which is the pattern's characteristic failure mode.
+
 ## Relationships
 
 - A **Schema baseline** must reproduce the auto-grant behaviour that governs every **SECURITY DEFINER function**, or tests written against it are theatre.
@@ -182,3 +201,4 @@ Locking one down here takes more than the obvious revoke. This project auto-gran
 - A **Shot** draws on the project's **Reference assets** and **Visual style**, and its approved **Keyframe** drives its video render; because reference assets and visual style are project-scoped, they span every **Episode** of a series.
 - A **Reel** is produced in one format — a presenter ad, a faceless cut, or a **Paper-explainer** — and every format is finished through a **Handover**.
 - A **Paper-explainer** owns one **Cut sheet**; a **Cut sheet** is an ordered, gap-free set of **Cuts**, each carrying exactly one **Tier**.
+- A **Run** anchors exactly one **Format spec**; a free-form run additionally carries a **Format intent**, whose **Modality** — not the anchored spec — decides which generation machinery runs (the **Preset anchor** pattern).
