@@ -1247,3 +1247,67 @@ describe('owner_all requires staff — the DB enforces what POST /api/workspaces
     expect(upd.rowCount).toBe(0)
   })
 })
+
+describe('story_shots_insert episode consistency — the self-comparison is gone (#365)', () => {
+  // Until 20260718_fix_story_shots_insert_episode_check, the WITH CHECK compared
+  // sc.episode_id to ITSELF (always true), so the policy's consistency arm enforced
+  // nothing. The composite FK (scene_id, episode_id) -> story_scenes (id, episode_id)
+  // meant there was never a live hole — but the policy now fails a forged insert at
+  // RLS (42501), and asserting that exact code (not the FK's 23503) is what pins the
+  // corrected predicate: if the self-comparison ever comes back, the FK still fires
+  // and this test goes red on the error code.
+  async function seedTwoEpisodes(db: Parameters<Parameters<typeof asAdmin>[0]>[0]) {
+    const userId = await seedUser(db)
+    const { rows: proj } = await db.query<{ id: string }>(
+      `INSERT INTO story_projects (publisher_id, name, genre, idea_text)
+         VALUES ($1, 'Probe', 'brand_story', 'a ten char idea for the rls probe') RETURNING id`,
+      [userId],
+    )
+    const ep = async (n: number) => {
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO story_episodes (project_id, publisher_id, episode_number)
+           VALUES ($1, $2, $3) RETURNING id`,
+        [proj[0].id, userId, n],
+      )
+      return rows[0].id
+    }
+    const epA = await ep(1)
+    const epB = await ep(2)
+    const { rows: scene } = await db.query<{ id: string }>(
+      `INSERT INTO story_scenes (episode_id, publisher_id, scene_number)
+         VALUES ($1, $2, 1) RETURNING id`,
+      [epA, userId],
+    )
+    return { userId, epA, epB, sceneA: scene[0].id }
+  }
+
+  it('rejects a shot claiming episode B while linking a scene of episode A — at RLS, 42501', async () => {
+    const { userId, epB, sceneA } = await asAdmin(seedTwoEpisodes)
+
+    const err = await asRole('authenticated', userId, (db) =>
+      db
+        .query(
+          `INSERT INTO story_shots (scene_id, episode_id, publisher_id, shot_number)
+             VALUES ($1, $2, $3, 1)`,
+          [sceneA, epB, userId],
+        )
+        .then(() => null)
+        .catch((e: unknown) => e),
+    )
+    expect(err).not.toBeNull()
+    expect(pgErrorCode(err)).toBe('42501')
+  })
+
+  it('still accepts a consistent shot — the storyboard route inserts exactly this shape', async () => {
+    const { userId, epA, sceneA } = await asAdmin(seedTwoEpisodes)
+
+    const res = await asRole('authenticated', userId, (db) =>
+      db.query(
+        `INSERT INTO story_shots (scene_id, episode_id, publisher_id, shot_number)
+           VALUES ($1, $2, $3, 1)`,
+        [sceneA, epA, userId],
+      ),
+    )
+    expect(res.rowCount).toBe(1)
+  })
+})

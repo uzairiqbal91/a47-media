@@ -5,9 +5,16 @@
 -- cross-check did NOTHING. The predicate was meant to assert that the shot's
 -- declared episode_id matches the episode_id of the scene it links to, i.e.
 -- `sc.episode_id = story_shots.episode_id`. Own-row confinement still held via
--- `auth.uid() = publisher_id` + `sc.publisher_id = auth.uid()` + `sc.id = scene_id`,
--- so this is an integrity bug (a user could insert a shot claiming episode Y while
--- linking a scene from episode X), not a cross-user leak.
+-- `auth.uid() = publisher_id` + `sc.publisher_id = auth.uid()` + `sc.id = scene_id`.
+--
+-- Blast radius (corrected during PR #376 review): there was NO live integrity hole.
+-- The composite FK story_shots_scene_id_episode_id_fkey — (scene_id, episode_id)
+-- REFERENCES story_scenes (id, episode_id), both columns NOT NULL — has enforced
+-- episode/scene consistency at the schema level since 20260612, on INSERT and UPDATE
+-- alike (which is also why story_shots_update needs no matching arm). A mismatched
+-- shot was always rejected with 23503. This fix aligns the POLICY with its stated
+-- intent — defense-in-depth, and a forged insert now fails at RLS (42501) before the
+-- FK — rather than closing an exploitable gap.
 --
 -- The storyboard route inserts shots via the USER's RLS client, so this policy is
 -- exercised by real generation — the fix must not reject legitimate inserts.

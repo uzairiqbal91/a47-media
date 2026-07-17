@@ -99,6 +99,10 @@ const POST_BASELINE_MIGRATIONS: string[] = [
   // #357: owner_all gains its is_staff() arm (applied to prod 2026-07-18). Registered so the
   // rls-smoke staff-gate suite proves the same policy prod runs, not the baseline's open one.
   '20260718_harden_client_workspaces_owner_all_staff_gate.sql',
+  // #365: story_shots_insert loses its always-true self-comparison (applied to prod
+  // 2026-07-18). Registered so the rls-smoke episode-consistency probe runs against the
+  // corrected predicate, not the baseline's no-op one.
+  '20260718_fix_story_shots_insert_episode_check.sql',
 ]
 
 /** The scratch database. Dropped and rebuilt on every run — never point this at anything real. */
