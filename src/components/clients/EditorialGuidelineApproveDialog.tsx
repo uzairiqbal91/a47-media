@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { CheckCircle2, Loader2 } from 'lucide-react'
+import { CheckCircle2, Loader2, HelpCircle, MessagesSquare, AlertTriangle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -12,15 +12,37 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import type { GuidelineMarkerSummary } from '@/lib/clients/editorial-guideline-markers'
 
 /**
  * Approval confirmation dialog for the editorial guideline (U7, R18).
  *
- * Approval is the gate that flips a draft version into the export
- * endpoint's response shape. Per the plan, unresolved markers do NOT block
- * approval — AM judgment is the gate. The dialog mirrors the
- * `DefinitiveConfirmDialog` shape: disabled-during-flight Approve button,
- * 409 stale handled with a reload-toast, idempotent on `already_approved`.
+ * This is the last screen between an AI-written document and a human's name on it. Approving
+ * renders `rendered_markdown` and switches the agent onto this guideline as the client's rulebook
+ * — and, for a workspace still `onboarding`, unlocks the whole workspace. The dialog mirrors the
+ * `DefinitiveConfirmDialog` shape: disabled-during-flight Approve button, 409 stale handled with a
+ * reload-toast, idempotent on `already_approved`.
+ *
+ * ─── Why the body shows a marker tally ───
+ *
+ * It used to say approval "will mark V{n} as the export endpoint's response" — describing a
+ * consumer that stopped being the point once the agent became the reader — followed by the
+ * reassurance "unresolved markers will not block approval." So the one screen whose job is to make
+ * an approver look told them what not to worry about, in terms of an endpoint they'd never heard
+ * of.
+ *
+ * It did not hold. All three live clients were approved-ready with ZERO human-confirmed fields:
+ * one guideline asserted a "speed-first philosophy prioritizing breaking stories over complete
+ * accuracy" (an AI value-judgement about a newsroom), another that "women readers are considered
+ * primarily for women-specific sports" (an AI rule about who to write for, inferred from what the
+ * client happened to cover). Both were caught by hand-auditing markers in SQL. Neither was
+ * something the approver would have chosen; both were one click from becoming standing
+ * instructions under a named human's approval.
+ *
+ * The policy is unchanged and correct — markers do NOT block approval, because NEEDS_INTERVIEW
+ * fields are legitimately unknown and would block forever. AM judgement is still the gate. But
+ * judgement needs the numbers, so the tally is what the body leads with, and `confirmed === 0`
+ * says so outright. Do not "simplify" this back to a reassurance.
  *
  * The actual POST to `.../approve` is delegated to the parent via the
  * `onApprove` callback so the parent can re-fetch the version list and
@@ -39,6 +61,12 @@ export interface EditorialGuidelineApproveDialogProps {
   currentVersionNumber: number
   expectedVersion: number
   versionId: string
+  /**
+   * Tally of what the approver is about to vouch for. REQUIRED — a new mount must decide where
+   * this comes from rather than silently dropping the one safeguard on this screen. Build it with
+   * `summarizeGuidelineMarkers(payload)` so the counts match the pills in the editor above.
+   */
+  markerSummary: GuidelineMarkerSummary
   onApprove: (input: {
     expectedVersion: number
     versionId: string
@@ -52,10 +80,11 @@ export function EditorialGuidelineApproveDialog({
   currentVersionNumber,
   expectedVersion,
   versionId,
+  markerSummary,
   onApprove,
 }: EditorialGuidelineApproveDialogProps) {
   const [isApproving, setIsApproving] = useState(false)
-  const nowIso = new Date().toISOString()
+  const nothingConfirmed = markerSummary.confirmed === 0
 
   async function handleApprove() {
     setIsApproving(true)
@@ -108,16 +137,60 @@ export function EditorialGuidelineApproveDialog({
           </DialogTitle>
           <DialogDescription className="pt-2 space-y-3 text-left">
             <span className="block text-sm text-foreground">
-              This will mark V{currentVersionNumber} as the export
-              endpoint&apos;s response. Approver:{' '}
+              This hands the guideline to the agent — from now on it writes by these rules. Your
+              name goes on it as the approver:{' '}
               <strong className="text-foreground">{approverName}</strong>.
             </span>
-            <span className="block text-xs text-muted-foreground font-mono">
-              Timestamp: {nowIso}
+
+            {/* What you're vouching for. Spans, not divs — DialogDescription renders a <p>. */}
+            <span className="block space-y-1.5 rounded-md border border-border bg-muted/40 p-3">
+              <span className="flex items-center gap-2 text-sm">
+                <CheckCircle2
+                  className="h-3.5 w-3.5 shrink-0 text-emerald-600"
+                  aria-hidden="true"
+                />
+                <span className="text-foreground">
+                  <strong className="text-foreground">{markerSummary.confirmed}</strong> confirmed
+                  by a human
+                </span>
+              </span>
+              <span className="flex items-center gap-2 text-sm">
+                <HelpCircle
+                  className="h-3.5 w-3.5 shrink-0 text-amber-600"
+                  aria-hidden="true"
+                />
+                <span className="text-foreground">
+                  <strong className="text-foreground">{markerSummary.needsValidation}</strong> still
+                  need validation — AI guesses you&apos;re vouching for
+                </span>
+              </span>
+              <span className="flex items-center gap-2 text-sm">
+                <MessagesSquare
+                  className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <span className="text-muted-foreground">
+                  {markerSummary.needsInterview} flagged for an interview — fine to leave, they read
+                  as unknown
+                </span>
+              </span>
             </span>
+
+            {nothingConfirmed && (
+              <span className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
+                <AlertTriangle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-amber-600"
+                  aria-hidden="true"
+                />
+                <span className="text-sm text-amber-800">
+                  No field here has been confirmed by a human yet — this guideline is entirely
+                  AI-written. Worth reading the amber fields before your name goes on it.
+                </span>
+              </span>
+            )}
+
             <span className="block text-sm text-muted-foreground">
-              Unresolved markers will not block approval — AM judgment is the
-              gate.
+              Unresolved markers don&apos;t block approval — your judgement is the gate.
             </span>
           </DialogDescription>
         </DialogHeader>

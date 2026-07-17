@@ -25,6 +25,7 @@ import { EditorialGuidelineProgressIndicator } from './EditorialGuidelineProgres
 import { EditorialGuidelineTranscriptInput } from './EditorialGuidelineTranscriptInput'
 import { EditorialGuidelineMergeDialog } from './EditorialGuidelineMergeDialog'
 import { EditorialGuidelineApproveDialog } from './EditorialGuidelineApproveDialog'
+import { summarizeGuidelineMarkers } from '@/lib/clients/editorial-guideline-markers'
 import { EditorialGuidelineRollbackDialog } from './EditorialGuidelineRollbackDialog'
 import type { EditorialGuidelineVersion } from '@/types/database'
 import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
@@ -418,6 +419,7 @@ export function EditorialGuidelineStep({
         currentVersionNumber={version.version_number}
         expectedVersion={version.version}
         versionId={version.id}
+        markerSummary={summarizeGuidelineMarkers(payload)}
         onApprove={actions.handleApprove}
       />
 

@@ -7,6 +7,7 @@ import { EditorialGuidelineEditor } from '@/components/clients/EditorialGuidelin
 import type { OnboardingStatus } from '@/lib/workspace/workspace-types'
 import { EditorialGuidelineApproveDialog } from '@/components/clients/EditorialGuidelineApproveDialog'
 import { BrandResearchPanel } from '@/components/clients/BrandResearchPanel'
+import { summarizeGuidelineMarkers } from '@/lib/clients/editorial-guideline-markers'
 import { useEditorialGuidelineActions } from '@/lib/clients/use-editorial-guideline-actions'
 import type { EditorialGuidelineVersion } from '@/types/database'
 import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
@@ -155,6 +156,7 @@ export function WorkspaceBrandGuideline({
         currentVersionNumber={version.version_number}
         expectedVersion={version.version}
         versionId={version.id}
+        markerSummary={summarizeGuidelineMarkers(payload)}
         onApprove={actions.handleApprove}
       />
     </div>

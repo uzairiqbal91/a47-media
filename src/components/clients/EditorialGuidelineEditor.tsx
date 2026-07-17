@@ -9,18 +9,14 @@ import {
 } from '@/components/ui/accordion'
 import { Badge } from '@/components/ui/badge'
 import { EditorialGuidelineFieldControl } from './EditorialGuidelineFieldControl'
-import {
-  EDITORIAL_GUIDELINE_SECTION_SPEC,
-  type FieldDescriptor,
-  type SectionDescriptor,
-} from '@/lib/clients/editorial-guideline-schema'
+import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
+import { resolveFieldMarker } from '@/lib/clients/editorial-guideline-markers'
 import type {
   EditorialGuidelineEditSource,
   EditorialGuidelineFieldValueWithMarker,
   EditorialGuidelinePayload,
   EditorialGuidelineSectionsPatch,
   EditorialGuidelineSectionValue,
-  StatusMarker,
 } from '@/lib/clients/editorial-guideline-types'
 
 // Re-exports retained for source-compatibility with consumers that
@@ -338,7 +334,7 @@ export function EditorialGuidelineEditor({
       const sectionValue = localPayload.sections[section.id]
       let count = 0
       for (const field of section.fields) {
-        const marker = resolveMarker(field, sectionValue)
+        const marker = resolveFieldMarker(field, sectionValue)
         if (marker === 'NEEDS_INTERVIEW') count += 1
       }
       counts[section.id] = count
@@ -380,7 +376,7 @@ export function EditorialGuidelineEditor({
                 {section.fields.map(field => {
                   const fieldValue =
                     sectionValue?.fields[field.key] ?? undefined
-                  const marker = resolveMarker(field, sectionValue)
+                  const marker = resolveFieldMarker(field, sectionValue)
                   return (
                     <EditorialGuidelineFieldControl
                       key={field.key}
@@ -415,23 +411,9 @@ export function EditorialGuidelineEditor({
 // Helpers
 // ────────────────────────────────────────────────────────────
 
-/**
- * Resolve the effective marker for a field, in priority order:
- *   1. `alwaysMarker` (sticky, e.g. §13 NEEDS_TECH).
- *   2. Saved marker on the payload (per-field, from server).
- *   3. `defaultMarker` from the spec.
- *   4. Final fallback: `'INFERRED'`.
- */
-function resolveMarker(
-  field: FieldDescriptor,
-  sectionValue: EditorialGuidelineSectionValue | undefined
-): StatusMarker {
-  if (field.alwaysMarker) return field.alwaysMarker
-  const fieldValue = sectionValue?.fields[field.key]
-  if (fieldValue?.marker) return fieldValue.marker
-  if (field.defaultMarker) return field.defaultMarker
-  return 'INFERRED'
-}
+// `resolveMarker` moved to `@/lib/clients/editorial-guideline-markers` as `resolveFieldMarker`.
+// The approve dialog has to count the same effective markers this editor renders as pills, and a
+// second copy of the resolution would drift from these pills — do NOT re-inline it here.
 
 /**
  * Helper for callers to build a save handler that POSTs to the

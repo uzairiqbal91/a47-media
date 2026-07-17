@@ -1,0 +1,112 @@
+import {
+  EDITORIAL_GUIDELINE_SECTION_SPEC,
+  type FieldDescriptor,
+} from './editorial-guideline-schema'
+import type {
+  EditorialGuidelinePayload,
+  EditorialGuidelineSectionValue,
+  StatusMarker,
+} from './editorial-guideline-types'
+
+/**
+ * Effective-marker resolution + whole-guideline marker tallies.
+ *
+ * A field's marker is not simply "what's on the payload" — a field the seeder never wrote has no
+ * marker at all, and the spec's `alwaysMarker` overrides whatever is stored. `resolveFieldMarker`
+ * is that resolution, and it lives here rather than inside the editor because the approve dialog
+ * has to count the SAME markers the editor renders as pills. Two independent counters would drift,
+ * and the one place that matters is the dialog telling an approver what they're about to vouch
+ * for — a tally that disagrees with the pills is worse than no tally.
+ *
+ * Counting straight off `json_payload` (as an ad-hoc SQL audit would) is exactly the drift this
+ * prevents: it misses spec defaults for never-written fields and ignores `alwaysMarker`.
+ */
+
+/**
+ * Resolve the effective marker for a field, in priority order:
+ *   1. `alwaysMarker` (sticky, e.g. §13 NEEDS_TECH).
+ *   2. Saved marker on the payload (per-field, from server).
+ *   3. `defaultMarker` from the spec.
+ *   4. Final fallback: `'INFERRED'`.
+ */
+export function resolveFieldMarker(
+  field: FieldDescriptor,
+  sectionValue: EditorialGuidelineSectionValue | undefined,
+): StatusMarker {
+  if (field.alwaysMarker) return field.alwaysMarker
+  const fieldValue = sectionValue?.fields[field.key]
+  if (fieldValue?.marker) return fieldValue.marker
+  if (field.defaultMarker) return field.defaultMarker
+  return 'INFERRED'
+}
+
+/**
+ * Whole-guideline tally, grouped by what an approver actually has to decide about.
+ *
+ * `confirmed` deliberately merges both confirmation markers ('confirmed by AM' + 'confirmed by
+ * interview') — the approver cares that a human vouched, not which route it came by.
+ */
+export interface GuidelineMarkerSummary {
+  /** A human vouched for it — by AM edit or interview. */
+  confirmed: number
+  /** AI guessed with low confidence. The field an approver most needs to look at. */
+  needsValidation: number
+  /** Honestly unknown until someone asks the client. Does NOT block approval. */
+  needsInterview: number
+  /** AI inferred from the client's own inputs. */
+  inferred: number
+  /** A standard A47 default was applied. */
+  defaultApplied: number
+  /** Handled offline by the technical team. */
+  needsTech: number
+  total: number
+}
+
+export function summarizeGuidelineMarkers(
+  payload: EditorialGuidelinePayload,
+  sections: ReadonlyArray<{
+    id: string
+    fields: ReadonlyArray<FieldDescriptor>
+  }> = EDITORIAL_GUIDELINE_SECTION_SPEC,
+): GuidelineMarkerSummary {
+  const summary: GuidelineMarkerSummary = {
+    confirmed: 0,
+    needsValidation: 0,
+    needsInterview: 0,
+    inferred: 0,
+    defaultApplied: 0,
+    needsTech: 0,
+    total: 0,
+  }
+
+  for (const section of sections) {
+    const sectionValue = payload?.sections?.[section.id]
+    for (const field of section.fields) {
+      const marker = resolveFieldMarker(field, sectionValue)
+      summary.total += 1
+      switch (marker) {
+        case 'confirmed by AM':
+        case 'confirmed by interview':
+          summary.confirmed += 1
+          break
+        case 'INFERRED_NEEDS_VALIDATION':
+          summary.needsValidation += 1
+          break
+        case 'NEEDS_INTERVIEW':
+          summary.needsInterview += 1
+          break
+        case 'INFERRED':
+          summary.inferred += 1
+          break
+        case 'DEFAULT_APPLIED':
+          summary.defaultApplied += 1
+          break
+        case 'NEEDS_TECH':
+          summary.needsTech += 1
+          break
+      }
+    }
+  }
+
+  return summary
+}
