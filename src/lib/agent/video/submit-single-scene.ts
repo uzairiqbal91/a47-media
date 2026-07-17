@@ -21,16 +21,23 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { autoModel } from '@/lib/story-studio/model-routing'
-import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
+import { calculateVideoCreditCost, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
 import { linkGenerationToWorkspace } from '@/lib/agent/media-bridge'
+import { SINGLE_CLIP_MAX_SECONDS } from './route-video'
 
 /** Origin marker on `ai_video_generations.source` (free-text; history queries filter on it). */
 export const AGENT_VIDEO_SOURCE = 'agent-video'
 
 const MIN_SCENE_SECONDS = 3
-const MAX_SCENE_SECONDS = 10
+// Duration clamp shares the router's single-clip ceiling (one source of truth for "10s").
+const MAX_SCENE_SECONDS = SINGLE_CLIP_MAX_SECONDS
 const DEFAULT_SCENE_SECONDS = 5
+
+// Per-user hourly ceiling on agent single-scene spend — a runaway-loop backstop on top of the
+// per-user advisory lock (which only serializes concurrency, it caps nothing). Mirrors the avatar
+// path's hourly guard; credits remain the primary limiter.
+const MAX_AGENT_SCENES_PER_HOUR = 30
 
 export interface SubmitSingleSceneInput {
   serviceClient: SupabaseClient
@@ -69,7 +76,11 @@ export async function submitSingleScene(input: SubmitSingleSceneInput): Promise<
   const model = autoModel({ hasCharacterReference: false, visualStyle })
   const route = {
     model,
-    provider: 'byteplus' as const,
+    // Derive the provider from the model registry rather than hardcoding 'byteplus': the drain
+    // dispatches purely on the `provider` column, so a future autoModel change that returns a
+    // non-BytePlus model must not silently mismatch the provider. (Face-less T2V is Seedance/BytePlus
+    // today; preferredModel/qualityTier are avatar/multi-scene concerns — see VideoConfigSection.)
+    provider: AI_VIDEO_MODELS[model].provider,
     creditCost: calculateVideoCreditCost(model, durationSec, '720p'),
     options: {
       ratio: aspectRatio,
@@ -82,6 +93,23 @@ export async function submitSingleScene(input: SubmitSingleSceneInput): Promise<
   }
 
   const locked = await withAdvisoryLock(serviceClient, hashLockKey(`agent-single-scene:${actorUserId}`), async () => {
+    // Per-user hourly cap, counted INSIDE the lock to close the TOCTOU (concurrent submits can't all
+    // read a below-limit count and proceed). Scoped to agent scenes via `source`, so it never throttles
+    // the operator's dashboard AI-Videos. Bounds a runaway agent loop's paid spend.
+    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+    const { count: recentCount } = await serviceClient
+      .from('ai_video_generations')
+      .select('id', { count: 'exact', head: true })
+      .eq('publisher_id', actorUserId)
+      .eq('source', AGENT_VIDEO_SOURCE)
+      .gte('created_at', oneHourAgo)
+    if ((recentCount ?? 0) >= MAX_AGENT_SCENES_PER_HOUR) {
+      return {
+        status: 429 as const,
+        body: { error: `Hourly limit reached (${MAX_AGENT_SCENES_PER_HOUR} agent videos/hour) — try again later.` },
+      }
+    }
+
     // Pending row FIRST → the charge is keyed to it, so a retry (new row) charges correctly while
     // replays of THIS row never double-charge (charge-once = the pending row + the per-user lock).
     const { data: genRow, error: insertError } = await serviceClient
@@ -108,6 +136,9 @@ export async function submitSingleScene(input: SubmitSingleSceneInput): Promise<
       p_amount: route.creditCost,
       p_description: `Agent video — single scene (${durationSec}s)`,
       p_related_id: null,
+      // Dedupe on the pending row id (parity with the avatar/reel paths): a same-row replay can
+      // never double-charge. A retry that creates a NEW row is a distinct charge by design.
+      p_dedupe_id: genRow.id,
     })
     if (deductError) {
       const insufficient = deductError.message?.includes('Insufficient credits')
@@ -122,8 +153,17 @@ export async function submitSingleScene(input: SubmitSingleSceneInput): Promise<
 
     // Hand to the existing queue machinery (global capacity, account pick, provider submit,
     // refund-on-failure keyed to the row). CAS pending→processing happens inside the drain,
-    // before the paid provider call.
-    await drainPendingJobs(serviceClient)
+    // before the paid provider call. BEST-EFFORT: the charge already committed and the pending row
+    // is a durable claim the ai-video-queue cron will drain, so a transient drain throw must NOT
+    // surface as a tool failure — that would prompt the agent to retry and double-charge (a new row).
+    try {
+      await drainPendingJobs(serviceClient)
+    } catch (drainErr) {
+      console.error(
+        '[submitSingleScene] inline drain failed (the ai-video-queue cron will retry the pending row):',
+        drainErr instanceof Error ? drainErr.message : drainErr,
+      )
+    }
 
     // Bridge into the workspace feed (best-effort; the paid clip already exists).
     try {

@@ -26,6 +26,7 @@ import {
   VIDEO_QUALITY_TIERS,
   type VideoConfig,
 } from '@/lib/brand/video-config'
+import type { StoryRenderModel } from '@/lib/story-studio/model-routing'
 
 /**
  * Brand tab · Video config — the operator sets the agent's native-video defaults (presenter, voice,
@@ -43,8 +44,9 @@ interface VoiceOption {
 }
 
 // Preferred-model choices (a picker, not the render truth — "Auto" passes no override and lets the
-// agent route per shot). Kept small + labelled; the agent's autoModel still decides on "Auto".
-const MODEL_OPTIONS: Array<{ value: string; label: string }> = [
+// agent route per shot). `value` is typed to StoryRenderModel so this hand-curated subset can't
+// drift to a non-existent model id without a compile error.
+const MODEL_OPTIONS: Array<{ value: StoryRenderModel; label: string }> = [
   { value: 'seedance-2-0', label: 'Seedance 2.0 (scene video)' },
   { value: 'happyhorse-1.1-r2v', label: 'HappyHorse (photoreal + character)' },
 ]
@@ -128,6 +130,11 @@ export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
       <p className="font-sans text-sm text-muted-foreground">
         Defaults the agent uses when it makes a video in this workspace. Anything left on
         &ldquo;Native default&rdquo; falls back to the tooling default.
+      </p>
+      <p className="font-sans text-xs text-muted-foreground">
+        Presenter, voice and aspect ratio apply now. Preferred model, quality tier and visual style
+        steer the presenter and multi-scene pipeline as it rolls out — quick single-scene clips use
+        the default engine for now.
       </p>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

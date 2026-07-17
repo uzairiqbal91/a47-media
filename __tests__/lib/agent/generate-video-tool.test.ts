@@ -43,7 +43,7 @@ function identity(video: Partial<VideoConfig>) {
 }
 
 /** Minimal service client: agent_config for the policy gate + an active voice for avatar validation. */
-function serviceClient() {
+function serviceClient(agentConfig: Record<string, unknown> = {}) {
   return {
     from() {
       const b: Record<string, unknown> = {}
@@ -53,7 +53,7 @@ function serviceClient() {
       b.or = chain
       b.order = chain
       b.limit = chain
-      b.single = async () => ({ data: { agent_config: {} }, error: null })
+      b.single = async () => ({ data: { agent_config: agentConfig }, error: null })
       b.maybeSingle = async () => ({ data: { slug: 'ali' }, error: null })
       return b
     },
@@ -146,5 +146,38 @@ describe('executeGenerateVideo routing', () => {
     const res = await executeAgentTool('generate_video', { prompt: 'A clip', length_seconds: 5 }, WS, USER, serviceClient())
     expect(res.success).toBe(false)
     expect(res.error).toMatch(/insufficient/i)
+  })
+
+  it('single_scene: forwards prompt, the chat aspect-ratio override, style and actor to the submitter', async () => {
+    loadBrandIdentityMock.mockResolvedValue(identity({ visualStyle: 'anime', aspectRatio: '9:16' }))
+    await executeAgentTool(
+      'generate_video',
+      { prompt: 'A neon skyline', length_seconds: 6, aspect_ratio: '16:9' },
+      WS,
+      USER,
+      serviceClient(),
+    )
+    expect(submitSingleSceneMock).toHaveBeenCalledTimes(1)
+    const arg = submitSingleSceneMock.mock.calls[0][0] as Record<string, unknown>
+    expect(arg.prompt).toBe('A neon skyline')
+    expect(arg.aspectRatio).toBe('16:9') // chat override beats the Brand Kit 9:16 default
+    expect(arg.visualStyle).toBe('anime')
+    expect(arg.workspaceId).toBe(WS)
+    expect(arg.actorUserId).toBe(USER) // executes as the human actor, not the workspace creator
+  })
+
+  it('avatar route is policy-gated: generate_video cannot reach generate_avatar when it is disabled', async () => {
+    // enabledTools allowlists generate_video but omits generate_avatar → the delegated avatar call
+    // must be refused (no HeyGen spend), not slip past the policy via the router.
+    loadBrandIdentityMock.mockResolvedValue(identity({ presenterAvatarId: PRESET, voiceSlug: 'ali' }))
+    const res = await executeAgentTool(
+      'generate_video',
+      { prompt: 'Weekly update', script: 'Here is your weekly update.' },
+      WS,
+      USER,
+      serviceClient({ enabledTools: ['generate_video'] }),
+    )
+    expect(res.success).toBe(false)
+    expect(submitAvatarMock).not.toHaveBeenCalled()
   })
 })

@@ -81,7 +81,7 @@ export async function POST(
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
     const { client } = actor
-    const body: BrandKitUpdateRequest & { video_config?: unknown } = await request.json()
+    const body: BrandKitUpdateRequest = await request.json()
 
     // Video config (agent-native video defaults). Canonicalize through resolve→serialize so a
     // malformed field is dropped to its native default rather than persisted (and no raw voice id
