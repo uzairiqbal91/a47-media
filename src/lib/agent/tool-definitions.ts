@@ -48,18 +48,50 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function' as const,
     function: {
       name: 'generate_full_pipeline',
-      description: 'Generate content from an article through the full pipeline: select angle, generate storyboard, generate content. Returns the generated content output.',
+      description:
+        'Generate content from an article through the full pipeline (select angle, storyboard, generate). ' +
+        'You choose the MODALITY (which machinery runs) and describe the exact format the operator asked for. ' +
+        'For text (modality "text") you are NOT limited to a fixed list — produce ANY written form the operator ' +
+        'wants: a Shakespearean sonnet, a poem, a press release, a video script, a Snapchat caption, a long-form ' +
+        'explainer, whatever they describe. Put their request verbatim in format_description. Use "carousel" for ' +
+        'multi-slide graphics, "image" for a single graphic/infographic, "video" for a video, "audio" for a ' +
+        'podcast/voice piece. When unsure, "text" is the default. Returns the generated content output.',
       parameters: {
         type: 'object',
         properties: {
           article_id: { type: 'string', description: 'The news_id of the article to use' },
-          format: {
+          modality: {
             type: 'string',
-            enum: ['carousel', 'video', 'text', 'audio', 'infographic'],
-            description: 'Content format to generate',
+            enum: ['text', 'carousel', 'video', 'audio', 'image'],
+            description:
+              'Which kind of content to produce — this selects the generation machinery, not the exact format. ' +
+              'A written script/caption/sonnet/article is "text". A slide deck is "carousel". A single graphic ' +
+              'is "image". Infer it from the operator\'s request.',
+          },
+          format_description: {
+            type: 'string',
+            description:
+              'The operator\'s desired format, in your words, as specifically as they expressed it — ' +
+              'e.g. "a Shakespearean sonnet about the news", "a punchy 3-line Snapchat caption", ' +
+              '"a formal press release", "a 60-second TikTok video script". For text this is honored directly; ' +
+              'do not flatten "long-form explainer" into "short post".',
+          },
+          target_words: {
+            type: 'number',
+            description:
+              'Optional approximate length in words for TEXT (e.g. 120 for a sonnet, 800 for a long-form post). ' +
+              'Omit if the operator gave no length cue and the format does not imply one.',
+          },
+          target_slides: {
+            type: 'number',
+            description: 'Optional slide count for a carousel (e.g. 5, 7, 10). Omit to let the pipeline default.',
+          },
+          target_seconds: {
+            type: 'number',
+            description: 'Optional duration in seconds for video or audio. Omit to let the pipeline default.',
           },
         },
-        required: ['article_id', 'format'],
+        required: ['article_id', 'modality', 'format_description'],
       },
     },
   },

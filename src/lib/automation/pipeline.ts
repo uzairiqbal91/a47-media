@@ -21,6 +21,8 @@ import {
   GENERATE_INFOGRAPHIC_PROMPT,
   getTextFormatPrompt,
   getTextFormatMaxTokens,
+  GENERATE_FREEFORM_TEXT,
+  getFreeformTextMaxTokens,
   getAudioFormatPrompt,
   getAudioFormatMaxTokens,
   getTTSInstructions,
@@ -39,6 +41,7 @@ import { selectArticle } from './article-selector'
 import { selectBestAngle } from './angle-selector'
 import { prepareRun, routeByFormat } from './orchestrator'
 import { CAROUSEL_FORMATS, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
+import { isContentModality, type FormatIntent } from '@/lib/content/format-intent'
 
 // How many slides each carousel spec produces (native path — no templates to count).
 const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
@@ -226,7 +229,13 @@ export async function generateStoryboardForRun(
   const brandContext = run.brand_context_cache || ''
   const formatType = format.format.toLowerCase()
   const specDetails = format.spec_details || {}
-  const targetLength = specDetails.duration || specDetails.length || specDetails.word_count || format.spec_name
+  // #369: a free-form run describes its own target; fall back to the spec.
+  const storyboardIntent = (run.metadata as { format_intent?: FormatIntent } | null)?.format_intent
+  const targetLength =
+    (storyboardIntent
+      ? `${storyboardIntent.description}${storyboardIntent.words ? ` (~${storyboardIntent.words} words)` : ''}`
+      : undefined) ||
+    specDetails.duration || specDetails.length || specDetails.word_count || format.spec_name
 
   const userPrompt = `
 Base Article:
@@ -370,15 +379,28 @@ export async function generateContentForRun(
 
   const brandContext = run.brand_context_cache || ''
 
-  const isInfographicFormat = format.spec_name === 'Infographic'
-  const isCarouselFormat = CAROUSEL_FORMATS.includes(format.spec_name)
-  const isAudioFormat = format.format === 'audio'
-  const isTextFormat = (format.format || '').toLowerCase() === 'text'
+  // #369: free-form intent, when the agent supplied one. Absent for every
+  // automation/wizard run and every Stage-1 media run, so the `else` arm of
+  // each guard below is the exact legacy expression — provably no behavior
+  // change for existing runs.
+  const rawIntent = (run.metadata as { format_intent?: FormatIntent } | null)?.format_intent
+  const intent =
+    rawIntent && isContentModality(rawIntent.modality) ? rawIntent : undefined
+  const m = intent?.modality
+
+  // When a modality is given, trust it (the agent inferred it) instead of
+  // re-deriving from spec_name strings. Legacy runs keep the string derivation.
+  const isInfographicFormat = m ? m === 'image'    : format.spec_name === 'Infographic'
+  const isCarouselFormat    = m ? m === 'carousel' : CAROUSEL_FORMATS.includes(format.spec_name)
+  const isAudioFormat       = m ? m === 'audio'    : format.format === 'audio'
+  const isTextFormat        = m ? m === 'text'     : (format.format || '').toLowerCase() === 'text'
 
   console.log(`[generateContentForRun] Format debug:`, {
     format_id: format.id,
     spec_name: format.spec_name,
     format_category: format.format,
+    freeform: !!intent,
+    modality: m ?? null,
     isAudioFormat,
     isCarouselFormat,
     isInfographicFormat,
@@ -556,7 +578,41 @@ Rules:
     let systemPrompt: string
     let maxTokens: number
 
-    if (audioPrompt && isAudioFormat) {
+    if (intent && isTextFormat) {
+      // FREE-FORM TEXT (#369): honor the operator's requested format verbatim
+      // (sonnet, press release, video script, caption, …) instead of matching a
+      // fixed spec. The description comes from runs.metadata.format_intent.
+      systemPrompt = GENERATE_FREEFORM_TEXT
+      maxTokens = getFreeformTextMaxTokens(intent.words)
+
+      const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
+      const lengthLine = intent.words
+        ? `Target length: about ${intent.words} words.`
+        : 'No fixed length — match what the requested format naturally calls for.'
+
+      userPrompt = `
+## SOURCE ARTICLE
+**Title:** ${news?.title || 'Untitled Article'}
+
+${articleContent}
+
+---
+
+## CREATOR LENS
+${lensMarkdown}
+${brandContext ? `\n${brandContext}\n` : ''}
+---
+
+## REQUESTED FORMAT
+${intent.description}
+${lengthLine}
+
+---
+
+Write the piece in EXACTLY the requested format, in the creator's voice, grounded in the source article. Return the JSON shape defined in your system prompt.
+`.trim()
+
+    } else if (audioPrompt && isAudioFormat) {
       // AUDIO FORMAT: Use format-specific audio prompt
       systemPrompt = audioPrompt
       maxTokens = getAudioFormatMaxTokens(format.spec_name)
