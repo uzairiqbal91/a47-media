@@ -88,6 +88,14 @@ const POST_BASELINE_MIGRATIONS: string[] = [
   // a `block_*` name sorts first and would fail a fresh replay on "column onboarded_by does not
   // exist". Keep the two orderings agreeing.
   '20260716_client_onboarding_status_block_writes.sql',
+  // Story Studio camera_move guard (applied to prod 2026-07-16 by Ken). Registered late —
+  // the scratch DB was missing it for two days, exactly the divergence this list's invariant
+  // ("every migration prod has run since the snapshot belongs here") exists to prevent.
+  '20260716_extend_story_block_client_writes_camera_move.sql',
+  // #369 free-form "Custom Text" base spec seed (applied to prod 2026-07-17). Idempotent via
+  // UNIQUE (format, spec_name). Registered so runs.format_spec_id lookups against the scratch
+  // DB see the same spec rows production has.
+  '20260717_add_custom_text_freeform_spec.sql',
 ]
 
 /** The scratch database. Dropped and rebuilt on every run — never point this at anything real. */
