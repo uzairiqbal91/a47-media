@@ -43,6 +43,12 @@ export interface EditorialGuidelineStaleInputBadgeProps {
    * orchestrates the actual POST + re-fetch.
    */
   isRegenerating: boolean
+  /**
+   * Disables the CTA without claiming a regenerate is running. Set when a
+   * sibling Generate is in flight — it hits the same per-workspace-serialised
+   * endpoint, so a click here would only earn a 409.
+   */
+  disabled?: boolean
   /** Click handler for the "Regenerate from current inputs" CTA. */
   onRegenerate: () => Promise<void>
 }
@@ -52,6 +58,7 @@ export function EditorialGuidelineStaleInputBadge({
   workspaceSampleInputsUpdatedAt,
   guidelineCreatedAt,
   isRegenerating,
+  disabled = false,
   onRegenerate,
 }: EditorialGuidelineStaleInputBadgeProps) {
   // useRef (not useState) so the dismiss flag survives parent re-renders
@@ -106,7 +113,7 @@ export function EditorialGuidelineStaleInputBadge({
         onClick={() => {
           void onRegenerate()
         }}
-        disabled={isRegenerating}
+        disabled={isRegenerating || disabled}
         className="flex-shrink-0 inline-flex items-center gap-2 rounded-md border border-amber-300 bg-amber-100/50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-amber-300"
         aria-label="Regenerate editorial guideline from current inputs"
       >

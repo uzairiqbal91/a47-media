@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import {
@@ -62,6 +62,12 @@ export interface EditorialGuidelineActionsState {
   isRegenerating: boolean
   isApproving: boolean
   isRollingBack: boolean
+  /**
+   * True while either Generate or Regenerate is in flight. Both POST the same
+   * per-workspace-serialised endpoint, so both CTAs disable on this rather than
+   * on their own flag — the individual flags still drive each one's own label.
+   */
+  isGenerateRunning: boolean
   isAnyOpRunning: boolean
   mergeDialogOverrides: FieldOverride[] | null
   approveOpen: boolean
@@ -124,6 +130,14 @@ export function useEditorialGuidelineActions({
   const [isGeneratingQuestions, setIsGeneratingQuestions] = useState(false)
   const [isExtracting, setIsExtracting] = useState(false)
   const [isRegenerating, setIsRegenerating] = useState(false)
+
+  // Generate and Regenerate POST the same endpoint, which serialises per
+  // workspace and 409s the loser. A ref — not the isGenerating/isRegenerating
+  // state — is what makes this a guard: setState is async, so two calls in one
+  // tick would both read `false` and both fire. The two overlap for real in one
+  // window: handleGenerate awaits refetchEverything (which sets `version`, and
+  // so mounts the Regenerate badge) before its finally clears isGenerating.
+  const generateInFlightRef = useRef(false)
   const [isApproving, setIsApproving] = useState(false)
   const [isRollingBack, setIsRollingBack] = useState(false)
 
@@ -162,6 +176,8 @@ export function useEditorialGuidelineActions({
 
   // ─── Action handlers ───
   const handleGenerate = useCallback(async () => {
+    if (generateInFlightRef.current) return
+    generateInFlightRef.current = true
     setIsGenerating(true)
     try {
       const res = await fetch(
@@ -191,11 +207,14 @@ export function useEditorialGuidelineActions({
     } catch (err) {
       toast.error((err as Error).message || 'Generation failed')
     } finally {
+      generateInFlightRef.current = false
       setIsGenerating(false)
     }
   }, [workspaceId, refetchEverything])
 
   const handleRegenerate = useCallback(async () => {
+    if (generateInFlightRef.current) return
+    generateInFlightRef.current = true
     setIsRegenerating(true)
     try {
       const res = await fetch(
@@ -218,6 +237,7 @@ export function useEditorialGuidelineActions({
     } catch (err) {
       toast.error((err as Error).message || 'Regeneration failed')
     } finally {
+      generateInFlightRef.current = false
       setIsRegenerating(false)
     }
   }, [workspaceId, refetchEverything])
@@ -578,11 +598,12 @@ export function useEditorialGuidelineActions({
     [workspaceId, version, refetchEverything],
   )
 
+  const isGenerateRunning = isGenerating || isRegenerating
+
   const isAnyOpRunning =
-    isGenerating ||
+    isGenerateRunning ||
     isGeneratingQuestions ||
     isExtracting ||
-    isRegenerating ||
     isApproving ||
     isRollingBack
 
@@ -596,6 +617,7 @@ export function useEditorialGuidelineActions({
       isRegenerating,
       isApproving,
       isRollingBack,
+      isGenerateRunning,
       isAnyOpRunning,
       mergeDialogOverrides,
       approveOpen,

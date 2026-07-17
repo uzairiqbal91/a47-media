@@ -104,6 +104,7 @@ export function EditorialGuidelineStep({
     isRegenerating,
     isApproving,
     isRollingBack,
+    isGenerateRunning,
     isAnyOpRunning,
     mergeDialogOverrides,
     approveOpen,
@@ -154,7 +155,7 @@ export function EditorialGuidelineStep({
           <Button
             type="button"
             onClick={actions.handleGenerate}
-            disabled={isGenerating}
+            disabled={isGenerateRunning}
             className="gap-2"
           >
             {isGenerating ? (
@@ -242,6 +243,7 @@ export function EditorialGuidelineStep({
         workspaceSampleInputsUpdatedAt={sampleInputsUpdatedAt}
         guidelineCreatedAt={version.created_at}
         isRegenerating={isRegenerating}
+        disabled={isGenerateRunning}
         onRegenerate={actions.handleRegenerate}
       />
 
