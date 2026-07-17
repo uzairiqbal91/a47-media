@@ -22,21 +22,10 @@
  *     variable ratio, and that one legitimately precedes the content insert.
  */
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-
-const PIPELINE = join(process.cwd(), 'src/lib/automation/pipeline.ts')
-
-/** Body of a top-level `export async function <name>`, up to the next top-level export. */
-function functionBody(source: string, name: string): string {
-  const start = source.indexOf(`export async function ${name}`)
-  if (start === -1) throw new Error(`function ${name} not found in pipeline.ts`)
-  const nextExport = source.indexOf('\nexport ', start + 1)
-  return source.slice(start, nextExport === -1 ? source.length : nextExport)
-}
+import { readPipelineSource, functionBody } from './pipeline-source'
 
 describe('generateContentForRun completion ordering (#368)', () => {
-  const body = functionBody(readFileSync(PIPELINE, 'utf8'), 'generateContentForRun')
+  const body = functionBody(readPipelineSource(), 'generateContentForRun')
 
   const contentInsertIdx = body.indexOf('.insert(insertPayload)')
   const runFlipIdx = body.indexOf('completed_at: new Date().toISOString()')

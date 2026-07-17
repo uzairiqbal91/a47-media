@@ -10,20 +10,10 @@
  * detection, or drops the free-form branch, this fails loudly.
  */
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-
-const PIPELINE = join(process.cwd(), 'src/lib/automation/pipeline.ts')
-
-function functionBody(source: string, name: string): string {
-  const start = source.indexOf(`export async function ${name}`)
-  if (start === -1) throw new Error(`function ${name} not found`)
-  const nextExport = source.indexOf('\nexport ', start + 1)
-  return source.slice(start, nextExport === -1 ? source.length : nextExport)
-}
+import { readPipelineSource, functionBody } from './pipeline-source'
 
 describe('generateContentForRun free-form guards (#369)', () => {
-  const src = readFileSync(PIPELINE, 'utf8')
+  const src = readPipelineSource()
   const body = functionBody(src, 'generateContentForRun')
 
   it('reads the free-form intent through the validating accessor', () => {
