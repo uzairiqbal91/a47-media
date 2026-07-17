@@ -2,7 +2,16 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { UserPlus, ArrowRight, CircleDashed, CheckCircle2 } from 'lucide-react'
+import { useRouter } from 'next/navigation'
+import { toast } from 'sonner'
+import {
+  UserPlus,
+  ArrowRight,
+  CircleDashed,
+  CheckCircle2,
+  Archive,
+  Loader2,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { OnboardingStatus } from '@/lib/workspace/workspace-types'
 import { Badge } from '@/components/ui/badge'
@@ -15,6 +24,24 @@ import { AddClientDialog } from '@/components/clients/AddClientDialog'
  * action that begins a client's life. A row links to where the client currently lives: an
  * onboarding client → the onboarding flow; a live (onboarded) client → its workspace. This is the
  * one canonical roster now that `/dashboard/clients` is retired into Mission Control (O6).
+ *
+ * ─── Archive + View archived live HERE, not on the retired index ───
+ *
+ * O6 retired `/dashboard/clients` to a redirect, which silently orphaned the two controls
+ * `ClientsIndexTable` owned: the per-row Archive button and the "View archived" link. The API
+ * routes and `/dashboard/clients/archived` all still worked — nothing called or linked to them, so
+ * archiving became impossible from the UI and the unarchive page was reachable only by typing its
+ * URL. Retiring a page moves its ACTIONS, not just its list; when this roster gains a row action,
+ * check the retired index for a sibling that never made the trip.
+ *
+ * ─── Why the card is a <div> with a stretched link, not a <Link> ───
+ *
+ * The Archive button has to sit inside the card, and interactive content nested in an <a> is
+ * invalid HTML that crashes hydration in Next 16 (CLAUDE.md / PR #218 — VoiceSelector hit this
+ * exact trap with a favourite icon inside a row button). So the card is a plain container, the
+ * client name carries a `before:absolute before:inset-0` overlay that makes the whole card
+ * clickable, and the action cluster sits at `z-10` above that overlay. Adding another row action?
+ * Put it in the same cluster — never inside the link.
  */
 
 export interface RosterClient {
@@ -39,21 +66,55 @@ function formatLastActivity(iso: string | null): string {
 }
 
 function RosterCard({ client }: { client: RosterClient }) {
+  const router = useRouter()
+  const [archiving, setArchiving] = useState(false)
   const onboarding = client.onboardingStatus === 'onboarding'
   const href = onboarding
     ? `/mission-control/onboard/${client.id}`
     : `/w/${client.id}`
 
+  async function handleArchive() {
+    if (
+      !window.confirm(
+        `Archive ${client.name}? They will be hidden from this roster and their workspace will become inaccessible. You can restore them from View archived.`,
+      )
+    ) {
+      return
+    }
+    setArchiving(true)
+    try {
+      const res = await fetch(`/api/clients/${client.id}/archive`, {
+        method: 'POST',
+      })
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string }
+        throw new Error(body?.error ?? `Archive failed (${res.status})`)
+      }
+      toast.success(`${client.name} archived.`)
+      // Re-run the server component so the row leaves the roster. Deliberately NOT an
+      // optimistic local filter: the row disappears only once the server confirms, so a
+      // failed archive can't look like it worked (the Story Studio landing-list lesson).
+      router.refresh()
+    } catch (err) {
+      toast.error((err as Error).message || 'Archive failed')
+      setArchiving(false)
+    }
+    // On success we leave `archiving` true — the row is about to unmount via refresh, and
+    // re-enabling the button first would let a double-click fire a second archive.
+  }
+
   return (
-    <Link
-      href={href}
-      className="group flex items-center justify-between gap-3 rounded-lg border border-border bg-card p-4 transition-colors hover:border-foreground/30"
-    >
+    <div className="group relative flex items-center justify-between gap-3 rounded-lg border border-border bg-card p-4 transition-colors hover:border-foreground/30">
       <div className="min-w-0 space-y-1">
         <div className="flex items-center gap-2">
-          <span className="truncate font-display text-sm font-semibold text-foreground">
+          {/* The stretched-link overlay: makes the whole card clickable without wrapping
+              the Archive button in an <a>. */}
+          <Link
+            href={href}
+            className="truncate font-display text-sm font-semibold text-foreground before:absolute before:inset-0 before:rounded-lg before:content-['']"
+          >
             {client.name}
-          </span>
+          </Link>
           {onboarding ? (
             <Badge
               variant="outline"
@@ -77,8 +138,30 @@ function RosterCard({ client }: { client: RosterClient }) {
           {formatLastActivity(client.lastActivity)}
         </p>
       </div>
-      <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
-    </Link>
+      {/* z-10 lifts the action cluster above the stretched-link overlay. */}
+      <div className="relative z-10 flex shrink-0 items-center gap-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={handleArchive}
+          disabled={archiving}
+          aria-label={`Archive ${client.name}`}
+          title="Archive"
+          className="h-8 w-8 text-muted-foreground hover:text-foreground"
+        >
+          {archiving ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Archive className="h-4 w-4" aria-hidden="true" />
+          )}
+        </Button>
+        <ArrowRight
+          className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
+          aria-hidden="true"
+        />
+      </div>
+    </div>
   )
 }
 
@@ -96,10 +179,18 @@ export function ClientRoster({ roster }: { roster: RosterClient[] }) {
               : `${roster.length} client${roster.length === 1 ? '' : 's'}`}
           </p>
         </div>
-        <Button onClick={() => setDialogOpen(true)} className="gap-2">
-          <UserPlus className="h-4 w-4" />
-          Add Client
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" asChild className="gap-2">
+            <Link href="/dashboard/clients/archived">
+              <Archive className="h-4 w-4" />
+              View archived
+            </Link>
+          </Button>
+          <Button onClick={() => setDialogOpen(true)} className="gap-2">
+            <UserPlus className="h-4 w-4" />
+            Add Client
+          </Button>
+        </div>
       </div>
 
       {roster.length > 0 && (
