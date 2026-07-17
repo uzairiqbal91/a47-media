@@ -22,14 +22,17 @@ const generateAnglesMock = vi.fn()
 const generateStoryboardMock = vi.fn()
 const generateContentMock = vi.fn()
 const synthesizeAudioMock = vi.fn()
-const triggerN8nMock = vi.fn()
+const renderNativeMock = vi.fn()
 
 vi.mock('@/lib/automation/pipeline', () => ({
   generateAnglesForRun: (...a: unknown[]) => generateAnglesMock(...a),
   generateStoryboardForRun: (...a: unknown[]) => generateStoryboardMock(...a),
   generateContentForRun: (...a: unknown[]) => generateContentMock(...a),
   synthesizeAudioForRun: (...a: unknown[]) => synthesizeAudioMock(...a),
-  triggerN8nImageGeneration: (...a: unknown[]) => triggerN8nMock(...a),
+}))
+
+vi.mock('@/lib/content/render-native-graphic', () => ({
+  renderNativeGraphicForRun: (...a: unknown[]) => renderNativeMock(...a),
 }))
 
 vi.mock('@/lib/automation/angle-selector', () => ({
@@ -101,7 +104,12 @@ describe('routeByFormat → compliance intake (U2)', () => {
     expect(result.gatedForApproval).toBe(false)
   })
 
-  it('binds intake before the n8n image trigger, so an image failure cannot skip the gate', async () => {
+  it('binds intake before the native carousel render, so a render failure cannot skip the gate', async () => {
+    // #374 replaced the throwing n8n trigger with renderNativeGraphicForRun, which
+    // routeByFormat deliberately treats as NON-fatal (copy + storyboard are already
+    // saved). The invariant that matters for the gate is ordering + resilience:
+    // intake binds before the render, and a render blow-up neither skips the gate
+    // nor fails the already-successful generation.
     bindMock.mockResolvedValue({ created: true })
     generateContentMock.mockResolvedValue({
       format: 'Social Carousel',
@@ -109,12 +117,15 @@ describe('routeByFormat → compliance intake (U2)', () => {
       isAudio: false,
       data: { carousel_structure: { slides: [] } },
     })
-    triggerN8nMock.mockRejectedValue(new Error('n8n down'))
+    renderNativeMock.mockRejectedValue(new Error('render down'))
 
-    await expect(
-      routeByFormat(RUN_ID, '', LENS_VERSION, PUBLISHER_ID, makeClient()),
-    ).rejects.toThrow('n8n down')
+    const result = await routeByFormat(RUN_ID, '', LENS_VERSION, PUBLISHER_ID, makeClient())
 
     expect(bindMock).toHaveBeenCalledTimes(1)
+    expect(renderNativeMock).toHaveBeenCalledTimes(1)
+    expect(bindMock.mock.invocationCallOrder[0]).toBeLessThan(
+      renderNativeMock.mock.invocationCallOrder[0],
+    )
+    expect(result.gatedForApproval).toBe(true)
   })
 })
