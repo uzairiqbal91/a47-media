@@ -22,6 +22,7 @@ export const PLATFORM_CONTENT_MATRIX: Record<PostContentKind, string[]> = {
 }
 
 import type { ContentOutputDetails } from '@/types/content-output'
+import { markdownToPlainText } from './markdown-to-plain-text'
 import {
   isBlogPostOutput,
   isLinkedInPostOutput,
@@ -77,14 +78,18 @@ export function extractBestText(details: ContentOutputDetailsLike | null | undef
         .join('\n\n')
     }
 
-    // Fallback for unrecognised structured content — duck-type common fields
+    // Fallback for unrecognised structured content — duck-type common fields.
+    // `body` here is the generic text prompt's MARKDOWN string, and this text
+    // goes straight to a LinkedIn/X composer, the clipboard, and a .txt
+    // download — none of which render markdown. Flatten it, or the post ships
+    // literal "##" and "**". The structured branches above are already plain.
     const inner = typeof (content as Record<string, unknown>)?.content === 'object'
       && (content as Record<string, unknown>).content !== null
       ? (content as Record<string, unknown>).content as Record<string, unknown>
       : content as Record<string, unknown>
 
     if (typeof inner?.full_text === 'string') return inner.full_text
-    if (typeof inner?.body === 'string') return inner.body as string
+    if (typeof inner?.body === 'string') return markdownToPlainText(inner.body)
     if (typeof inner?.text === 'string') return inner.text as string
 
     // Never fall back to JSON.stringify — raw JSON is not valid post text
