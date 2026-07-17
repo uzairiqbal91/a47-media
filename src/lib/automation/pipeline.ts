@@ -231,11 +231,18 @@ export async function generateStoryboardForRun(
   const specDetails = format.spec_details || {}
   // #369: a free-form run describes its own target; fall back to the spec.
   const storyboardIntent = (run.metadata as { format_intent?: FormatIntent } | null)?.format_intent
+  const intentTarget = storyboardIntent
+    ? [
+        storyboardIntent.description,
+        storyboardIntent.words ? `~${storyboardIntent.words} words` : null,
+        storyboardIntent.slides ? `${storyboardIntent.slides} slides` : null,
+        storyboardIntent.seconds ? `~${storyboardIntent.seconds}s` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : undefined
   const targetLength =
-    (storyboardIntent
-      ? `${storyboardIntent.description}${storyboardIntent.words ? ` (~${storyboardIntent.words} words)` : ''}`
-      : undefined) ||
-    specDetails.duration || specDetails.length || specDetails.word_count || format.spec_name
+    intentTarget || specDetails.duration || specDetails.length || specDetails.word_count || format.spec_name
 
   const userPrompt = `
 Base Article:
@@ -435,7 +442,8 @@ export async function generateContentForRun(
       graphicStructure,
       news?.title || 'Untitled Article',
       news?.summary || '',
-      dims ? { width: dims.width, height: dims.height, label: aspectRatio } : undefined
+      dims ? { width: dims.width, height: dims.height, label: aspectRatio } : undefined,
+      intent?.description, // #369: free-form style guidance for the image
     )
 
     const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(prompt, aspectRatio)
@@ -486,7 +494,16 @@ export async function generateContentForRun(
     // templates: renderNativeGraphicForRun (routeByFormat Step 5) generates each slide's imagery
     // natively from the client's brand references, so there is no template selection or per-template
     // word-limit machinery here.
-    const slideCount = CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7
+    // #369: a free-form carousel run can request an exact slide count; else the
+    // preset's count (or 7). Clamp so a wild number can't blow up the render.
+    const slideCount = Math.max(
+      1,
+      Math.min(20, intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7),
+    )
+    // #369: the operator's free-form request, folded in as extra guidance on top
+    // of the fixed carousel schema (the schema is non-negotiable — the native
+    // renderer needs headline+body per slide).
+    const carouselFormatGuidance = intent ? `## REQUESTED STYLE\n${intent.description}\n\n` : ''
 
     const copyPrompt = `
 Write a ${slideCount}-slide Instagram news carousel from this article.
@@ -502,7 +519,7 @@ ${JSON.stringify(storyboard, null, 2)}
 ## CREATOR LENS
 ${lensMarkdown}
 ${brandContext ? `\n${brandContext}\n` : ''}
-## OUTPUT — return ONLY this JSON:
+${carouselFormatGuidance}## OUTPUT — return ONLY this JSON:
 {
   "slides": [ { "headline": "3-8 word scannable hook", "body": "1-2 factual sentences, <= 160 chars" } ],
   "caption": "post caption: a hook line, then 3-6 relevant hashtags"
@@ -563,6 +580,14 @@ Rules:
     // TEXT / AUDIO / VIDEO: Format-specific branching (mirrors wizard route)
     const audioPrompt = isAudioFormat ? getAudioFormatPrompt(format.spec_name) : null
     const textPrompt = isTextFormat ? getTextFormatPrompt(format.spec_name) : null
+
+    // #369: for a free-form audio/video run the SYSTEM prompt still comes from
+    // the anchor preset (so the output schema TTS/render require is guaranteed);
+    // this block layers the operator's free-form request + duration as extra
+    // guidance in the user prompt. Empty for legacy runs.
+    const intentStyleBlock = intent
+      ? `\n## REQUESTED FORMAT & STYLE\n${intent.description}${intent.seconds ? ` (aim for about ${intent.seconds} seconds)` : ''}\n`
+      : ''
 
     console.log(`[generateContentForRun] Branch debug:`, {
       formatCategory: format.format,
@@ -697,10 +722,10 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 ## FORMAT SPECIFICATION
 Format: ${format.spec_name}
 ${JSON.stringify(format.spec_details, null, 2)}
-
+${intentStyleBlock}
 ---
 
-Using the storyboard as your narrative outline, produce a word-for-word broadcast script following the segment count and duration targets specified in your system prompt. Return structured JSON matching the schema defined in your system prompt.
+Using the storyboard as your narrative outline, produce a word-for-word broadcast script following the segment count and duration targets specified in your system prompt${intent ? ', adapted to the requested format & style above' : ''}. Return structured JSON matching the schema defined in your system prompt.
 `.trim()
       }
 
@@ -790,10 +815,10 @@ Output Format Specification:
 Format: ${format.spec_name}
 Category: ${format.format}
 Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
-
+${intentStyleBlock}
 ---
 
-Transform this storyboard into publish-ready content that matches the creator's voice and the specified format.
+Transform this storyboard into publish-ready content that matches the creator's voice and ${intent ? 'the requested format & style above' : 'the specified format'}.
 `.trim()
     }
 

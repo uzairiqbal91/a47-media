@@ -328,6 +328,17 @@ async function executeGenerateFullPipeline(
       return { success: false, error: `No ${modality} format is available to generate.` }
     }
     formatSpecId = resolvedId
+    // Stage 2: media is free-form too. The FK still anchors to the nearest
+    // preset — that gives the pipeline the right output SCHEMA (audio segments,
+    // graphic_structure, slide shape) for free — and the intent layers the
+    // operator's description + length on top as guidance. Carousel additionally
+    // honors an exact slide count.
+    formatIntent = {
+      modality,
+      description: formatDescription,
+      ...(targetSlides ? { slides: targetSlides } : {}),
+      ...(targetSeconds ? { seconds: targetSeconds } : {}),
+    }
   }
 
   // Get workspace lens

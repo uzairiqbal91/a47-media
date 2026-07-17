@@ -113,17 +113,29 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
     expect(prepareRunMock).not.toHaveBeenCalled()
   })
 
-  it('media modality resolves a preset and carries NO free-form intent (unchanged pipeline)', async () => {
+  it('media anchors to a preset AND carries the free-form intent (Stage 2)', async () => {
     const rec: { formatSpecSelect?: string; eqs?: Array<[string, unknown]> } = {}
-    await run({ modality: 'carousel', format_description: 'a 7-slide explainer', target_slides: 7, article_id: 'a1' }, rec)
+    await run({ modality: 'carousel', format_description: 'a bold 6-slide explainer', target_slides: 6, article_id: 'a1' }, rec)
 
     expect(prepareRunMock).toHaveBeenCalledTimes(1)
     const arg = prepareRunMock.mock.calls[0][0] as { formatIntent?: unknown }
-    // Media stays legacy in Stage 1 — no intent stamped, so generateContentForRun
-    // runs the exact existing path.
-    expect(arg.formatIntent).toBeUndefined()
-    // Resolved the carousel preset by exact spec_name.
+    // The FK anchors to the nearest preset (right schema for free), and the
+    // free-form request rides in the intent (slide count + description).
+    expect(arg.formatIntent).toEqual({
+      modality: 'carousel',
+      description: 'a bold 6-slide explainer',
+      slides: 6,
+    })
+    // 6 slides → nearest preset is Carousel 7 (schema anchor; exact count from intent).
     expect(rec.eqs).toEqual(expect.arrayContaining([['spec_name', 'Carousel 7']]))
+  })
+
+  it('media carries a duration hint for audio/video', async () => {
+    const rec = {}
+    await run({ modality: 'audio', format_description: 'a calm 90-second reflection', target_seconds: 90, article_id: 'a1' }, rec)
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent?: { seconds?: number; modality?: string } }
+    expect(arg.formatIntent?.modality).toBe('audio')
+    expect(arg.formatIntent?.seconds).toBe(90)
   })
 
   it('maps the legacy "infographic" value to the image modality', async () => {

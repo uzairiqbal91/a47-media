@@ -48,4 +48,18 @@ describe('generateContentForRun free-form guards (#369)', () => {
     // The free-form branch uses the free-form system prompt, not the spec table.
     expect(body).toMatch(/systemPrompt = GENERATE_FREEFORM_TEXT/)
   })
+
+  it('carousel honors a free-form slide count, still falling back to the preset', () => {
+    // Stage 2: intent.slides overrides, but the legacy CAROUSEL_SLIDE_COUNTS
+    // fallback must remain for non-free-form runs.
+    expect(body).toMatch(/intent\?\.slides \?\? CAROUSEL_SLIDE_COUNTS\[format\.spec_name\] \?\? 7/)
+  })
+
+  it('layers free-form guidance into audio/video prompts without replacing their system prompt', () => {
+    // The intent style block is built once and injected; the audio/video SYSTEM
+    // prompts still come from the preset (guaranteeing the TTS/render schema).
+    expect(body).toMatch(/const intentStyleBlock = intent/)
+    // Audio branch still selects the preset's audio prompt (schema anchor).
+    expect(body).toMatch(/getAudioFormatPrompt\(format\.spec_name\)/)
+  })
 })
