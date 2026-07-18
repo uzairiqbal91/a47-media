@@ -47,20 +47,38 @@ DROP TRIGGER IF EXISTS runs_storyboard_protect ON public.runs;
 CREATE TRIGGER runs_storyboard_protect BEFORE UPDATE ON public.runs
   FOR EACH ROW EXECUTE FUNCTION public.agent_video_block_client_writes();
 
--- ── Verify BOTH ways after applying (run in the SQL Editor; both DO blocks roll back) ──
+-- ── Verify BOTH ways after applying (run in the SQL Editor; the DO block rolls back) ──
 --
--- 1. A forged client (authenticated) UPDATE of runs.storyboard must raise 42501:
+-- CRITICAL: set ONLY request.jwt.claims (which auth.role() reads) — do NOT also `SET ROLE
+-- authenticated`. SET ROLE re-enables RLS on the session, and with no `sub` claim auth.uid() is
+-- NULL, so runs_update_own (auth.uid() = publisher_id) filters the target row to ZERO. A BEFORE
+-- UPDATE trigger never fires on a row the UPDATE didn't match, so a SET-ROLE probe reports the guard
+-- as broken ("guard did NOT fire") on a perfectly good guard — a FALSE NEGATIVE. Keeping the owner
+-- connection (no SET ROLE) bypasses RLS so the row is matched and the trigger actually runs.
+-- (If you must SET ROLE, also set a `sub` claim that owns the target row so RLS admits it.)
+-- See docs/solutions/database-issues/supabase-before-update-guard-verification-set-role-false-negative.md
+--
 --   DO $$
+--   DECLARE v_id uuid; v_role text; v_blocked boolean := false; v_service_ok boolean := false;
 --   BEGIN
---     PERFORM set_config('request.jwt.claims', json_build_object('role','authenticated')::text, true);
---     PERFORM set_config('role', 'authenticated', true);
---     BEGIN
---       UPDATE public.runs SET storyboard = '{"sections":[]}'::jsonb
---         WHERE id = (SELECT id FROM public.runs WHERE storyboard IS NOT NULL LIMIT 1);
---       RAISE EXCEPTION 'guard did NOT fire — storyboard write was allowed';
---     EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'OK: forged storyboard write blocked (42501)';
---     END;
---     RAISE EXCEPTION 'rollback';
---   END $$;
+--     SELECT id INTO v_id FROM public.runs WHERE storyboard IS NOT NULL LIMIT 1;
 --
--- 2. A service-role UPDATE of runs.storyboard must still SUCCEED (the render pipeline runs as service_role).
+--     -- Forged client write: auth.role()='authenticated' via the claim ONLY (owner bypasses RLS).
+--     PERFORM set_config('request.jwt.claims', '{"role":"authenticated"}', true);
+--     v_role := auth.role();  -- expect 'authenticated'
+--     BEGIN
+--       UPDATE public.runs SET storyboard = '{"sections":[{"title":"forged"}]}'::jsonb WHERE id = v_id;
+--     EXCEPTION WHEN insufficient_privilege THEN v_blocked := true;  -- expect: fires (42501)
+--     END;
+--
+--     -- Service-role path: no claims -> auth.role() NULL -> guard passes -> write must succeed.
+--     PERFORM set_config('request.jwt.claims', '', true);
+--     BEGIN
+--       UPDATE public.runs SET storyboard = '{"sections":[{"title":"service"}]}'::jsonb WHERE id = v_id;
+--       v_service_ok := true;
+--     EXCEPTION WHEN insufficient_privilege THEN v_service_ok := false;
+--     END;
+--
+--     -- Expect: auth_role=authenticated forged_blocked=t service_write_ok=t
+--     RAISE EXCEPTION 'PROBE(rolled back) auth_role=% forged_blocked=% service_write_ok=%', v_role, v_blocked, v_service_ok;
+--   END $$;

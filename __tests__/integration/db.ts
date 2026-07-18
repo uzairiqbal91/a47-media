@@ -38,6 +38,15 @@ export async function closePool(): Promise<void> {
  * Everything happens inside a transaction that is ALWAYS rolled back, so tests cannot see
  * each other's writes and the schema stays pristine. `SET LOCAL` is scoped to that
  * transaction, so the role never leaks back into the pool.
+ *
+ * ─── Testing a BEFORE UPDATE guard trigger through this helper: pass an OWNING userId ───
+ * `SET LOCAL ROLE ${role}` re-enables RLS. When asserting that a server-managed-column guard
+ * (story_studio_block_client_writes / agent_video_block_client_writes shape) BLOCKS a forged
+ * write, the forged UPDATE must still MATCH a row — a BEFORE UPDATE trigger never fires on a row
+ * RLS filtered out, so the guard reads as "not firing" when it simply never ran (a false
+ * negative). So pass a `userId` that OWNS the target row (auth.uid() = publisher_id), NOT `null`
+ * or a non-owner. See docs/solutions/database-issues/
+ * supabase-before-update-guard-verification-set-role-false-negative.md.
  */
 export async function asRole<T>(
   role: DbRole,
