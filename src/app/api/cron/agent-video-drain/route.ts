@@ -93,6 +93,7 @@ export async function GET(request: NextRequest) {
       workspaceId,
       contentOutputId: row.id,
       runId: row.run_id,
+      aspectRatio,
     })
 
     results.push({ contentOutputId: row.id, submitted: submit.submitted ?? 0, reconciled: reconcile.reconciled, rendered: reconcile.rendered })

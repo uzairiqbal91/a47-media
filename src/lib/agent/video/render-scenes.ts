@@ -33,19 +33,22 @@ import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate-image'
 import { bridgeImage } from '@/lib/story-studio/bucket-bridge'
 import { buildKeyframePrompt } from '@/lib/ai/story-studio/prompts'
-import { synthesizeSpeech } from '@/lib/ai/dashscope-tts'
 import { chunkTextForTTS, concatenateWavBuffers } from '@/lib/ai/audio-utils'
-import { narrationTone } from '@/lib/story-studio/generate-narration'
+import { ElevenLabsProvider } from '@/lib/ai/elevenlabs-tts'
+import { resolveVideoConfig } from '@/lib/brand/video-config'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { triggerStitch } from './stitch'
 import { AGENT_VIDEO_SOURCE } from './submit-single-scene'
 import type { StoryboardSection, SceneRenderStatus } from './build-storyboard'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
 
 /** Narration WAVs live in the same public bucket the clips reupload to. */
 const NARRATION_BUCKET = 'ai_videos'
-/** DashScope stock narrator (instruct-model, honors the tone `instructions`). */
-const NARRATION_VOICE = 'Vincent'
-const TTS_CHUNK_SIZE = 500
+/** Narration voiceover = the Brand Kit ElevenLabs voice (R2 — "narrated in the Brand Kit voice"), with
+ *  the workspace default `video_voices` row as the fallback. ElevenLabs handles much longer text than
+ *  DashScope, so narration is usually a single chunk. */
+const TTS_CHUNK_SIZE = 2000
+const elevenLabs = new ElevenLabsProvider()
 /** Scenes rendered per call — bounds request latency (keyframe gen is synchronous). The cron
  *  drains the rest across ticks, so a large storyboard still completes. */
 export const SCENES_PER_RENDER_CALL = 2
@@ -152,6 +155,10 @@ export async function renderApprovedScenes(params: {
         await serviceClient.from('content_outputs').update({ video_status: 'rendering' }).eq('id', co.id)
       }
 
+      // Resolve the narration voice ONCE for this render call: the Brand Kit's ElevenLabs voice, with
+      // the workspace default `video_voices` row as the fallback (null → scenes render silent).
+      const narrationVoiceId = await resolveNarrationVoiceId(serviceClient, workspaceId, actorUserId)
+
       let submitted = 0
       let failed = 0
       let stopForCredits = false
@@ -173,6 +180,7 @@ export async function renderApprovedScenes(params: {
           section: sections[i],
           aspectRatio,
           visualStyle,
+          narrationVoiceId,
           // Persist the generation-id link the instant the pending row exists (pre-charge), so a
           // crash leaves a linked-but-uncharged row (heal-able) — never an un-linked double-charge.
           onGenerationLinked: async (generationId) => {
@@ -228,6 +236,8 @@ async function submitScene(params: {
   section: StoryboardSection
   aspectRatio: StoryAspectRatio
   visualStyle: VisualStyle | null
+  /** The resolved ElevenLabs voice id for narration (null → silent scene). */
+  narrationVoiceId: string | null
   onGenerationLinked: (generationId: string) => Promise<void>
 }): Promise<SubmitSceneOutcome> {
   const { serviceClient, workspaceId, actorUserId, contentOutputId, sceneIndex, section, aspectRatio, visualStyle } = params
@@ -349,6 +359,7 @@ async function submitScene(params: {
     contentOutputId,
     sceneIndex,
     text: section.narration,
+    voiceId: params.narrationVoiceId,
   }).catch((e) => {
     console.error('[render-scenes] narration failed:', e instanceof Error ? e.message : e)
     return null
@@ -357,23 +368,26 @@ async function submitScene(params: {
   return { status: 'submitted', patch: { render_status: 'submitted', generation_id: genRow.id, narration_url: narrationUrl, error: null } }
 }
 
-/** TTS one scene's narration (chunked + concatenated) → upload WAV → public URL. Empty text → null. */
+/**
+ * TTS one scene's narration (ElevenLabs, chunked + concatenated) → upload WAV → public URL. Empty text
+ * or no resolved voice → null (silent scene). ElevenLabs returns a 24kHz/mono WAV compatible with the
+ * stitch worker (which resamples to the mix format).
+ */
 async function synthesizeSceneNarration(params: {
   serviceClient: SupabaseClient
   actorUserId: string
   contentOutputId: string
   sceneIndex: number
   text: string
+  voiceId: string | null
 }): Promise<string | null> {
   const text = params.text?.trim()
-  if (!text) return null
+  if (!text || !params.voiceId) return null
 
-  const instructions = narrationTone(undefined, null)
-  const chunks = chunkTextForTTS(text, TTS_CHUNK_SIZE)
+  const chunks = chunkTextForTTS(elevenLabs.prepareText(text), TTS_CHUNK_SIZE)
   const parts: ArrayBuffer[] = []
   for (const chunk of chunks) {
-    const { audioBuffer } = await synthesizeSpeech({ text: chunk, voice: NARRATION_VOICE, instructions })
-    parts.push(audioBuffer)
+    parts.push(await elevenLabs.synthesize(chunk, params.voiceId))
   }
   const wav = parts.length > 1 ? concatenateWavBuffers(parts) : parts[0]
 
@@ -383,6 +397,51 @@ async function synthesizeSceneNarration(params: {
     .upload(storagePath, Buffer.from(wav), { contentType: 'audio/wav', upsert: true })
   if (error) throw error
   return params.serviceClient.storage.from(NARRATION_BUCKET).getPublicUrl(storagePath).data.publicUrl
+}
+
+/**
+ * Resolve the narration voice: the Brand Kit video config's `voiceSlug` → its active `video_voices`
+ * ElevenLabs id, falling back to the workspace's default active voice. Returns null when there is no
+ * usable voice (scenes then render silent). Voice-id security: the raw `elevenlabs_voice_id` is only
+ * read server-side here, never surfaced to the client.
+ */
+async function resolveNarrationVoiceId(
+  serviceClient: SupabaseClient,
+  workspaceId: string,
+  actorUserId: string,
+): Promise<string | null> {
+  const { data: ws } = await serviceClient
+    .from('client_workspaces')
+    .select('brand_kit_id')
+    .eq('id', workspaceId)
+    .maybeSingle()
+  const brandKitId = (ws as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null
+
+  let voiceSlug: string | null = null
+  if (brandKitId) {
+    const { data: bk } = await serviceClient.from('brand_kits').select('video_config').eq('id', brandKitId).maybeSingle()
+    voiceSlug = resolveVideoConfig((bk as { video_config?: unknown } | null)?.video_config).voiceSlug
+  }
+
+  if (voiceSlug) {
+    const { data: v } = await serviceClient
+      .from('video_voices')
+      .select('elevenlabs_voice_id')
+      .eq('slug', voiceSlug)
+      .eq('status', 'active')
+      .or(`created_by.is.null,created_by.eq.${actorUserId}`)
+      .maybeSingle()
+    const id = (v as { elevenlabs_voice_id?: string } | null)?.elevenlabs_voice_id
+    if (id) return id
+  }
+
+  const { data: def } = await serviceClient
+    .from('video_voices')
+    .select('elevenlabs_voice_id')
+    .eq('status', 'active')
+    .eq('is_default', true)
+    .maybeSingle()
+  return (def as { elevenlabs_voice_id?: string } | null)?.elevenlabs_voice_id ?? null
 }
 
 // ─── Reconcile (drain cron) ───
@@ -403,16 +462,20 @@ export interface ReconcileResult {
  * Reconcile a rendering item's submitted scenes against their generation rows, RE-SYNCING the denorm
  * clip URL from the (possibly reuploaded, permanent) generation `video_url` on every pass — this is the
  * CDN-expiry re-sync rule (the section copy must follow the gen row from CDN → permanent Supabase URL).
- * When every scene is `completed`, flips the item to `rendered` (awaiting the U7 stitch). Serialized
- * with the same per-content-output lock so it never races {@link renderApprovedScenes}.
+ * When every scene is `completed` on a permanent URL, hands off to the U7 stitch worker (→ `stitching`,
+ * the worker flips it to `completed`); with no worker configured it flips to `rendered` (awaiting stitch).
+ * Serialized with the same per-content-output lock so it never races {@link renderApprovedScenes}.
  */
 export async function reconcileAgentVideoScenes(params: {
   serviceClient: SupabaseClient
   workspaceId: string
   contentOutputId: string
   runId: string
+  /** Aspect ratio for the stitch job (from the run's stored settings); defaults 9:16. */
+  aspectRatio?: string
 }): Promise<ReconcileResult> {
   const { serviceClient, workspaceId, contentOutputId, runId } = params
+  const aspectRatio = params.aspectRatio ?? '9:16'
 
   const locked = await withAdvisoryLock(
     serviceClient,
@@ -421,6 +484,20 @@ export async function reconcileAgentVideoScenes(params: {
       const { data: runData } = await serviceClient.from('runs').select('storyboard').eq('id', runId).maybeSingle()
       const sections = (runData as { storyboard?: { sections?: StoryboardSection[] } } | null)?.storyboard?.sections
       if (!Array.isArray(sections) || sections.length === 0) return { reconciled: 0, rendered: false }
+
+      // Idempotency guard: once the item has moved past `rendering` (a prior reconcile already handed it
+      // to the stitch worker → `stitching`, or it's `completed`/`failed`), NEVER re-trigger — that would
+      // race the worker's completion write and flap the status. The cron already filters to `rendering`,
+      // but guard here too so a direct or duplicate call is safe.
+      const { data: coStatus } = await serviceClient
+        .from('content_outputs')
+        .select('video_status')
+        .eq('id', contentOutputId)
+        .maybeSingle()
+      const currentStatus = (coStatus as { video_status?: string } | null)?.video_status
+      if (currentStatus && currentStatus !== 'rendering' && currentStatus !== 'storyboarding') {
+        return { reconciled: 0, rendered: currentStatus === 'completed' }
+      }
 
       let reconciled = 0
       let allSettled = true // every scene is terminal (completed OR failed) — none still queued/rendering
@@ -470,13 +547,26 @@ export async function reconcileAgentVideoScenes(params: {
       const terminal = allSettled && allCompletedPermanent
       let rendered = false
       if (terminal) {
-        const newStatus = anyCompleted ? 'rendered' : 'failed'
-        await serviceClient
-          .from('content_outputs')
-          .update({ video_status: newStatus })
-          .eq('id', contentOutputId)
-          .eq('client_workspace_id', workspaceId)
-        rendered = anyCompleted
+        if (anyCompleted) {
+          // U7: hand the fully-rendered, permanent scenes to the stitch worker (→ `stitching`; it flips
+          // to `completed`). If the worker is unconfigured or the handoff fails, `triggerStitch` leaves
+          // the item `rendered` — the pre-U7 terminal state (awaiting the local-ffmpeg handover).
+          const stitch = await triggerStitch({ serviceClient, workspaceId, contentOutputId, sections, aspectRatio })
+          if (!stitch.triggered) {
+            await serviceClient
+              .from('content_outputs')
+              .update({ video_status: 'rendered', video_stage: 'awaiting stitch' })
+              .eq('id', contentOutputId)
+              .eq('client_workspace_id', workspaceId)
+          }
+          rendered = true
+        } else {
+          await serviceClient
+            .from('content_outputs')
+            .update({ video_status: 'failed' })
+            .eq('id', contentOutputId)
+            .eq('client_workspace_id', workspaceId)
+        }
       }
       return { reconciled, rendered }
     },

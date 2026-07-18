@@ -23,6 +23,7 @@ const AGENT_VIDEO_MODULES = [
   'src/lib/agent/video/render-scenes.ts',
   'src/lib/agent/video/submit-single-scene.ts',
   'src/lib/agent/video/route-video.ts',
+  'src/lib/agent/video/stitch.ts',
   'src/lib/agent/media-bridge.ts',
   'src/app/api/cron/agent-video-drain/route.ts',
   'src/app/api/w/[workspaceId]/video/[id]/approve-render/route.ts',

@@ -27,9 +27,13 @@ vi.mock('@/lib/story-studio/model-routing', () => ({
 }))
 vi.mock('@/lib/ai/ai-video-models', () => ({ calculateVideoCreditCost: (_m: string, d: number) => d }))
 vi.mock('@/lib/ai/story-studio/prompts', () => ({ buildKeyframePrompt: (p: string) => p }))
-vi.mock('@/lib/ai/dashscope-tts', () => ({ synthesizeSpeech: vi.fn(async () => ({ audioBuffer: new ArrayBuffer(44), requestId: 'r' })) }))
 vi.mock('@/lib/ai/audio-utils', () => ({ chunkTextForTTS: (t: string) => [t], concatenateWavBuffers: (b: ArrayBuffer[]) => b[0] }))
-vi.mock('@/lib/story-studio/generate-narration', () => ({ narrationTone: () => 'tone' }))
+vi.mock('@/lib/ai/elevenlabs-tts', () => ({
+  ElevenLabsProvider: class {
+    prepareText = (t: string) => t
+    synthesize = async () => new ArrayBuffer(44)
+  },
+}))
 vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits: vi.fn(async () => true) }))
 
 import { renderApprovedScenes, reconcileAgentVideoScenes } from '@/lib/agent/video/render-scenes'
@@ -75,6 +79,9 @@ function makeClient(db: {
       if (op === 'update') { const g = db.gens[filters.id as string]; if (g) Object.assign(g, vals); return { data: null, error: null } }
       if (op === 'select') { void cols; void mode; return { data: db.gens[filters.id as string] ?? null, error: null } }
     }
+    // Narration voice resolution: no brand kit → falls back to the default active video_voice.
+    if (table === 'client_workspaces') return { data: { brand_kit_id: null }, error: null }
+    if (table === 'video_voices') return { data: { elevenlabs_voice_id: 'el-voice-1' }, error: null }
     return { data: null, error: null }
   }
   function builder(table: string) {
@@ -85,6 +92,7 @@ function makeClient(db: {
     b.update = (vals: Record<string, unknown>) => { state.op = 'update'; state.vals = vals; return b }
     b.eq = (col: string, val: unknown) => { state.filters[col] = val; return b }
     b.not = () => b
+    b.or = () => b
     b.order = () => b
     b.limit = () => b
     b.single = async () => resolve(state, 'single')
@@ -182,6 +190,16 @@ describe('renderApprovedScenes — approved render', () => {
 })
 
 describe('reconcileAgentVideoScenes — completion + CDN re-sync', () => {
+  it('is idempotent past rendering: a stitching item is left alone (no re-trigger flap)', async () => {
+    const db = freshDb({ video_status: 'stitching' })
+    db.run.storyboard.sections = db.run.storyboard.sections.map((s, i) => ({ ...s, render_status: 'completed', generation_id: `gen-${i}` }))
+    db.gens = { 'gen-0': { status: 'completed', video_url: 'https://perm/0.mp4', storage_path: 'p0' }, 'gen-1': { status: 'completed', video_url: 'https://perm/1.mp4', storage_path: 'p1' }, 'gen-2': { status: 'completed', video_url: 'https://perm/2.mp4', storage_path: 'p2' } }
+    const res = await reconcileAgentVideoScenes({ serviceClient: makeClient(db), workspaceId: WS, contentOutputId: CO, runId: RUN })
+    expect(res.reconciled).toBe(0) // returned early
+    expect(db.co.video_status).toBe('stitching') // NOT re-set / re-triggered
+  })
+
+
   it('syncs clip URLs, maps completed gens, and flips the item to rendered when all done', async () => {
     const db = freshDb({ video_status: 'rendering' })
     // All three scenes submitted with completed gens carrying permanent URLs.
