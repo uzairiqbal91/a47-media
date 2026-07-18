@@ -187,6 +187,11 @@ Which generation machinery a free-form run uses: text, carousel, video, audio, o
 ### Preset anchor
 The pattern that keeps free-form runs renderable: a free-form run still anchors to the nearest preset format spec — chosen honoring the format intent's numeric hints — so the pipeline keeps the output structure its renderers require, while the intent overlays the operator's actual request as guidance. An anchor chosen blind to the intent's hints contradicts the very request it carries, which is the pattern's characteristic failure mode.
 
+### Feed bridge
+The mechanism that surfaces a publisher-scoped media generation (an agent-made avatar or scene clip) inside a client workspace: it stamps the generation with the workspace and creates a workspace-scoped content-feed entry anchored to a lightweight run, so a generation that physically belongs to a publisher becomes attributable and visible to the workspace. It runs as the human actor and is best-effort — a linking miss is logged, never fatal to the already-paid generation.
+
+The feed entry and its anchor run must mirror the generation's real state across the *whole* lifecycle: a status is derived from the generation, never hardcoded, and every terminal transition — completed, failed, and a permanent-storage give-up (which resolves to failed) — re-syncs both. The reconcilers that finalize a generation outside its original request create-or-sync rather than update-only, so they heal a missed link instead of only patching an existing entry, and a charged generation can never be stranded out of the feed.
+
 ## Relationships
 
 - A **Schema baseline** must reproduce the auto-grant behaviour that governs every **SECURITY DEFINER function**, or tests written against it are theatre.
@@ -202,3 +207,4 @@ The pattern that keeps free-form runs renderable: a free-form run still anchors 
 - A **Reel** is produced in one format — a presenter ad, a faceless cut, or a **Paper-explainer** — and every format is finished through a **Handover**.
 - A **Paper-explainer** owns one **Cut sheet**; a **Cut sheet** is an ordered, gap-free set of **Cuts**, each carrying exactly one **Tier**.
 - A **Run** anchors exactly one **Format spec**; a free-form run additionally carries a **Format intent**, whose **Modality** — not the anchored spec — decides which generation machinery runs (the **Preset anchor** pattern).
+- An agent-triggered media generation is made workspace-visible by the **Feed bridge**, which anchors it to a lightweight **Run** whose status mirrors the generation's lifecycle.
