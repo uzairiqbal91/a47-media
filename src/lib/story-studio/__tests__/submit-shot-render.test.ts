@@ -42,6 +42,8 @@ interface ClientOpts {
   deductError?: string
   insertError?: string
   drainThrows?: boolean
+  /** The pre-charge video_generation_id link write fails. */
+  linkError?: boolean
 }
 
 // A chainable mock that dispatches by table + verb. Records the deduct/pending-insert order and
@@ -51,6 +53,8 @@ function makeClient(opts: ClientOpts = {}) {
   const rpcs: Array<{ fn: string; args: Record<string, unknown> }> = []
   const shotUpdates: Array<Record<string, unknown>> = []
   const genInserts: Array<Record<string, unknown>> = []
+  /** Coarse sequence of the money-relevant steps: 'link' (pre-charge claim) and 'deduct'. */
+  const seq: string[] = []
 
   const shot = {
     id: SHOT,
@@ -89,7 +93,10 @@ function makeClient(opts: ClientOpts = {}) {
     b.update = (payload: Record<string, unknown>) => {
       state.verb = 'update'
       state.payload = payload
-      if (table === 'story_shots') shotUpdates.push(payload)
+      if (table === 'story_shots') {
+        shotUpdates.push(payload)
+        if (payload.video_generation_id) seq.push('link')
+      }
       return b
     }
     b.eq = () => b
@@ -116,9 +123,13 @@ function makeClient(opts: ClientOpts = {}) {
     return { data: null, error: null }
   }
 
-  function resolveAwait(table: string, state: { verb: string; selectCalled: boolean }) {
+  function resolveAwait(table: string, state: { verb: string; payload?: Record<string, unknown>; selectCalled: boolean }) {
     // ai_video_generations active-slot count query
     if (table === 'ai_video_generations' && state.verb === 'select') return { count: 0, error: null }
+    // the pre-charge link write (the only story_shots update with a truthy video_generation_id)
+    if (table === 'story_shots' && state.verb === 'update' && state.payload?.video_generation_id && opts.linkError) {
+      return { error: { message: 'link write failed' } }
+    }
     return { error: null }
   }
 
@@ -127,7 +138,8 @@ function makeClient(opts: ClientOpts = {}) {
     rpc: (fn: string, args: Record<string, unknown>) => {
       rpcs.push({ fn, args })
       if (fn === 'deduct_credits') {
-        order.recordDeduct()
+        order.recordDeduct(args.p_dedupe_id as string | undefined)
+        seq.push('deduct')
         if (opts.drainThrows) {
           // deduct succeeds; drain will throw below.
           return Promise.resolve({ error: null })
@@ -138,7 +150,7 @@ function makeClient(opts: ClientOpts = {}) {
     },
   } as unknown as SupabaseClient
 
-  return { client, order, rpcs, shotUpdates, genInserts }
+  return { client, order, rpcs, shotUpdates, genInserts, seq }
 }
 
 beforeEach(() => vi.clearAllMocks())
@@ -192,6 +204,25 @@ describe('submitShotRender — deduct-first (#383)', () => {
     expect(res.status).toBe(502)
     expect(refundVideoCredits).toHaveBeenCalledTimes(1)
     expect(shotUpdates.some((u) => u.video_status === 'failed')).toBe(true)
+  })
+
+  it('pre-links the shot to the minted id BEFORE the charge (crash window stays traceable)', async () => {
+    const { client, rpcs, shotUpdates, seq } = makeClient()
+    await submitShotRender(client, USER, SHOT)
+    const deduct = rpcs.find((r) => r.fn === 'deduct_credits')
+    // The link write precedes the deduct, and carries the SAME id used as the dedupe key — so a
+    // crash after the charge leaves the dedupe id on the shot for the drain's crash-heal to refund.
+    expect(seq.indexOf('link')).toBeGreaterThanOrEqual(0)
+    expect(seq.indexOf('link')).toBeLessThan(seq.indexOf('deduct'))
+    expect(shotUpdates.some((u) => u.video_generation_id === deduct?.args.p_dedupe_id)).toBe(true)
+  })
+
+  it('pre-link write failure → 500, NO charge, no gen row', async () => {
+    const { client, rpcs, genInserts } = makeClient({ linkError: true })
+    const res = await submitShotRender(client, USER, SHOT)
+    expect(res.status).toBe(500)
+    expect(rpcs.find((r) => r.fn === 'deduct_credits')).toBeUndefined()
+    expect(genInserts.length).toBe(0)
   })
 
   it('ordering invariant: no pending insert before deduct_credits (#383 regression)', async () => {

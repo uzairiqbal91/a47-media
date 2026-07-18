@@ -58,6 +58,12 @@ export const SCENES_PER_RENDER_CALL = 2
  *  legitimate pre-link→insert gap or a transient gen-row read blip, short enough to unwedge promptly. */
 const HEAL_GRACE_MS = 5 * 60 * 1000
 
+/** Whole-second scene duration clamped to the renderable 4–10s band (shared by submit + the heal's
+ *  nominal refund cost so the two can't drift). */
+function clampSceneDurationSec(d: number | null | undefined): number {
+  return Math.min(Math.max(Math.round(d || 6), 4), 10)
+}
+
 export interface RenderApprovedScenesResult {
   ok: boolean
   /** True when refused because the item is not approved (R4) — NO deduct happened. */
@@ -205,7 +211,15 @@ export async function renderApprovedScenes(params: {
           onGenerationLinked: async (generationId) => {
             sections[i].generation_id = generationId
             sections[i].linked_at = new Date().toISOString()
-            await writeSections(serviceClient, run.id, sections)
+            const link = await writeSections(serviceClient, run.id, sections)
+            if (link.error) {
+              // The claim never became durable — undo the local link so the failure patch (and the
+              // next tick's re-read) see an unclaimed scene.
+              sections[i].generation_id = null
+              sections[i].linked_at = null
+              return false
+            }
+            return true
           },
         })
 
@@ -258,10 +272,11 @@ async function submitScene(params: {
   visualStyle: VisualStyle | null
   /** The resolved ElevenLabs voice id for narration (null → silent scene). */
   narrationVoiceId: string | null
-  onGenerationLinked: (generationId: string) => Promise<void>
+  /** Persists the section↔generation link; resolves false when the persist FAILED (do not charge). */
+  onGenerationLinked: (generationId: string) => Promise<boolean>
 }): Promise<SubmitSceneOutcome> {
   const { serviceClient, workspaceId, actorUserId, contentOutputId, sceneIndex, section, aspectRatio, visualStyle } = params
-  const durationSec = Math.min(Math.max(Math.round(section.duration || 6), 4), 10)
+  const durationSec = clampSceneDurationSec(section.duration)
 
   // 1. Keyframe (best-effort). generateStoryImage needs both an RLS client (concurrency count + insert)
   //    and a service client; the agent executes as the human via the SERVICE client only, so we pass it
@@ -336,8 +351,16 @@ async function submitScene(params: {
   const renderPrompt = section.image_prompt?.trim() || section.title || 'scene'
   const genId = crypto.randomUUID()
 
-  // Pre-link BEFORE the charge (KTD2 double-charge guard).
-  await params.onGenerationLinked(genId)
+  // Pre-link BEFORE the charge (KTD2 double-charge guard). If the link write did NOT persist,
+  // charging would be unsafe: a crash-resume would find an id-less 'submitted' section, reclaim it
+  // via needsSubmit() and charge a second time. Abort with the scene left reclaimable instead.
+  const linked = await params.onGenerationLinked(genId)
+  if (!linked) {
+    return {
+      status: 'failed',
+      patch: { render_status: 'queued', generation_id: null, linked_at: null, error: 'scene claim could not be persisted — will retry' },
+    }
+  }
 
   const { error: deductError } = await serviceClient.rpc('deduct_credits', {
     p_publisher_id: actorUserId,
@@ -544,11 +567,18 @@ export async function reconcileAgentVideoScenes(params: {
           if (s.render_status !== 'failed') allSettled = false
           continue
         }
-        const { data: gen } = await serviceClient
+        const { data: gen, error: genReadError } = await serviceClient
           .from('ai_video_generations')
           .select('status, video_url, storage_path')
           .eq('id', s.generation_id)
           .maybeSingle()
+        if (genReadError) {
+          // A FAILED read is NOT a missing row — every normal in-flight/completed scene has a stale
+          // linked_at, so treating a transient read blip as "row missing" would refund + requeue a
+          // LIVE render. Leave the scene untouched; the next pass re-reads.
+          allSettled = false
+          continue
+        }
         if (!gen) {
           // The section is linked to a gen row that doesn't exist → the process died between the
           // pre-link and the gen-row insert (the KTD2 crash window). After a grace window (never act
@@ -558,10 +588,12 @@ export async function reconcileAgentVideoScenes(params: {
           // wedging `rendering` forever. Legacy sections without `linked_at` can't be grace-bounded →
           // left as-is (unsettled) as before.
           const linkedMs = s.linked_at ? Date.parse(s.linked_at) : NaN
-          if (publisherId && !Number.isNaN(linkedMs) && Date.now() - linkedMs > HEAL_GRACE_MS) {
+          // Never heal a `completed` scene — its clip already exists; a refund + requeue there could
+          // only be the product of a state inconsistency, and re-rendering it would double-charge.
+          if (s.render_status !== 'completed' && publisherId && !Number.isNaN(linkedMs) && Date.now() - linkedMs > HEAL_GRACE_MS) {
             // Nominal cost (1cr/s @ 720p) — the refund no-ops without a row anyway; the value is only
             // used if a row unexpectedly exists.
-            const nominalCost = Math.min(Math.max(Math.round(s.duration || 6), 4), 10)
+            const nominalCost = clampSceneDurationSec(s.duration)
             await refundVideoCredits(serviceClient, s.generation_id, publisherId, nominalCost, 'agent scene gen row missing (crash heal)')
             s.render_status = 'queued'
             s.generation_id = null
