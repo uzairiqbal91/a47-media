@@ -35,6 +35,12 @@ app.get('/health', (_req, res) => res.json({ ok: true, service: 'stitch-worker' 
 // ── Sequential job queue (ffmpeg is memory-heavy — never run two at once on a small instance) ──
 let running = false
 const queue: Array<() => Promise<void>> = []
+// In-flight dedupe: the app's staleness watchdog re-POSTs a job it believes stranded, but under a
+// backlogged queue the original may simply not have run yet — accepting the duplicate would burn a
+// full second download+ffmpeg+upload cycle for the same output. Keyed by contentOutputId, cleared
+// when the job finishes (either way); the completion PATCH is CAS'd on `video_status=stitching`, so
+// re-running after a genuine crash is still safe.
+const inFlight = new Set<string>()
 async function pump() {
   if (running) return
   running = true
@@ -74,10 +80,17 @@ app.post('/stitch', async (req, res) => {
     return res.status(400).json({ error: 'a UUID contentOutputId and scenes[].clipUrl are required' })
   }
 
+  // Duplicate of a job already queued/running (watchdog re-POST under backlog) → acknowledge, don't re-queue.
+  if (inFlight.has(contentOutputId)) {
+    console.log(`[stitch] ${contentOutputId}: duplicate request deduped (already queued/running)`)
+    return res.status(202).json({ accepted: true, deduped: true, contentOutputId })
+  }
+  inFlight.add(contentOutputId)
+
   // Accept immediately; the feed polls content_outputs for completion.
   res.status(202).json({ accepted: true, contentOutputId, scenes: scenes.length, queued: queue.length + (running ? 1 : 0) })
 
-  queue.push(() => processJob(contentOutputId, aspectRatio, scenes))
+  queue.push(() => processJob(contentOutputId, aspectRatio, scenes).finally(() => inFlight.delete(contentOutputId)))
   void pump()
 })
 

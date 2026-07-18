@@ -1,0 +1,103 @@
+/**
+ * U8 (#369) — verify free-form format intent end-to-end.
+ *
+ * `generate_full_pipeline` no longer matches a free string against a fixed menu of format specs (which
+ * flattened every text request to the 40–220-word "Text Post"). It takes a `modality` (which machinery)
+ * + a free-form `format_description`, and for text anchors the FK to the reusable "Custom Text" base spec
+ * while carrying the real request as a `formatIntent` (description + words). These tests prove a
+ * "long-form post" reaches that free-form text path with its length honored, rather than being flattened.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+const prepareRunMock = vi.fn(async (..._a: unknown[]) => ({ skipped: true, reason: 'test-shortcircuit' }))
+vi.mock('@/lib/automation/orchestrator', () => ({
+  prepareRun: (...a: unknown[]) => prepareRunMock(...a),
+  routeByFormat: vi.fn(),
+}))
+vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
+  const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
+  return { ...actual, resolveWorkspaceActor: vi.fn() }
+})
+vi.mock('@/lib/agent/tool-policy', () => ({ assertToolEnabled: vi.fn(async () => {}) }))
+
+import { executeAgentTool, AGENT_TOOL_DEFINITIONS } from '@/lib/agent/agent-tools'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+
+const WS = 'ws-1'
+const USER = 'user-1'
+
+/** serviceClient: format_specs (Custom Text) → an id; client_workspaces → a lens. */
+function makeClient() {
+  const b: Record<string, unknown> = {}
+  let table = ''
+  b.from = (t: string) => { table = t; return b }
+  b.select = () => b
+  b.eq = () => b
+  b.order = () => b
+  b.limit = () => b
+  b.single = async () => (table === 'client_workspaces' ? { data: { lens_id: 'lens-1', agent_config: {} }, error: null } : { data: null, error: null })
+  b.maybeSingle = async () => (table === 'format_specs' ? { data: { id: 'custom-text-id' }, error: null } : { data: null, error: null })
+  return b as never
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: makeClient(), actorUserId: USER, workspaceId: WS } as never)
+})
+
+describe('#369 tool schema', () => {
+  it('generate_full_pipeline exposes a FREE-FORM format_description (no enum) + a modality machinery enum', () => {
+    const def = AGENT_TOOL_DEFINITIONS.find((d) => d.function.name === 'generate_full_pipeline')
+    expect(def).toBeTruthy()
+    const props = def!.function.parameters.properties as Record<string, { type: string; enum?: string[] }>
+    // The format is free-form text, NOT a fixed 5-enum.
+    expect(props.format_description.type).toBe('string')
+    expect(props.format_description.enum).toBeUndefined()
+    // modality selects the machinery, not the exact format.
+    expect(props.modality.enum).toEqual(['text', 'carousel', 'video', 'audio', 'image'])
+    expect((def!.function.parameters.required as string[])).toContain('format_description')
+  })
+})
+
+describe('#369 resolution — long-form text is honored, not flattened', () => {
+  it('a "long-form post" reaches the Custom Text base spec + a formatIntent carrying description + words', async () => {
+    const res = await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'text',
+        format_description: 'a long-form explainer post, in-depth',
+        target_words: 900,
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+    // We short-circuit at prepareRun, so success is false with the sentinel reason.
+    expect(res.success).toBe(false)
+    expect(res.error).toBe('test-shortcircuit')
+
+    // The resolved run carries the free-form intent, NOT a flattened short Text Post.
+    expect(prepareRunMock).toHaveBeenCalledTimes(1)
+    const arg = prepareRunMock.mock.calls[0][0] as { formatSpecId: string; formatIntent: Record<string, unknown> }
+    expect(arg.formatSpecId).toBe('custom-text-id') // the reusable free-form anchor
+    expect(arg.formatIntent).toMatchObject({
+      modality: 'text',
+      description: 'a long-form explainer post, in-depth',
+      words: 900, // length honored (not clamped to the 40–220-word Text Post)
+    })
+  })
+
+  it('rejects an unknown modality (machinery selector is validated)', async () => {
+    const res = await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'hologram', format_description: 'x' },
+      WS,
+      USER,
+      makeClient(),
+    )
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/Invalid modality/)
+    expect(prepareRunMock).not.toHaveBeenCalled()
+  })
+})

@@ -49,6 +49,18 @@ export type WorkspaceActorResult =
   | { ok: false; reason: 'not_authorized' }
   | { ok: false; reason: 'workspace_not_found' }
   | { ok: false; reason: 'infra_error'; error: string }
+  // #361 — the actor is authorized but the workspace is still onboarding, and the caller opted into the
+  // folded gate (`requireOnboarded`). Carries the workspace so {@link workspaceActorErrorResponse} can
+  // emit the same 403 the standalone {@link requireOnboarded} does.
+  | { ok: false; reason: 'not_onboarded'; workspace: WorkspaceActorRow }
+
+/** Options for {@link resolveWorkspaceActor}. */
+export interface ResolveWorkspaceActorOptions {
+  /** Fold the O6 onboarding gate into the resolve so a side-effecting route can't forget it (#361).
+   *  When true, an authorized actor on a not-yet-onboarded workspace resolves to
+   *  `{ ok: false, reason: 'not_onboarded' }` — defense-in-depth over the opt-in standalone call. */
+  requireOnboarded?: boolean
+}
 
 export interface WorkspaceActorRow {
   id: string
@@ -84,6 +96,7 @@ export async function resolveWorkspaceActor(
   workspaceId: string,
   actorUserId: string,
   injectedClient?: SupabaseClient,
+  options?: ResolveWorkspaceActorOptions,
 ): Promise<WorkspaceActorResult> {
   const client = injectedClient ?? (await createServiceClient())
 
@@ -115,25 +128,34 @@ export async function resolveWorkspaceActor(
 
   // Owner path first: it needs no RPC, and it is the common case for the
   // self-serve workspaces auto-created at signup.
+  let via: 'owner' | 'staff'
   if (row.created_by === actorUserId) {
-    return { ok: true, workspace: row, client, workspaceId, actorUserId, via: 'owner' }
-  }
-
-  const { data: staffCheck, error: rpcErr } = await client.rpc('is_staff', {
-    uid: actorUserId,
-  })
-  if (rpcErr) {
-    return {
-      ok: false,
-      reason: 'infra_error',
-      error: rpcErr.message ?? 'is_staff RPC failed',
+    via = 'owner'
+  } else {
+    const { data: staffCheck, error: rpcErr } = await client.rpc('is_staff', {
+      uid: actorUserId,
+    })
+    if (rpcErr) {
+      return {
+        ok: false,
+        reason: 'infra_error',
+        error: rpcErr.message ?? 'is_staff RPC failed',
+      }
     }
-  }
-  if (staffCheck !== true) {
-    return { ok: false, reason: 'not_authorized' }
+    if (staffCheck !== true) {
+      return { ok: false, reason: 'not_authorized' }
+    }
+    via = 'staff'
   }
 
-  return { ok: true, workspace: row, client, workspaceId, actorUserId, via: 'staff' }
+  // Folded O6 gate (#361): applied AFTER authorization (an unauthorized actor gets the same 403 either
+  // way — never told about onboarding state) and only when the caller opts in. Keeps the same semantics
+  // as the standalone requireOnboarded, just un-forgettable by a side-effecting route.
+  if (options?.requireOnboarded && row.onboarding_status !== 'onboarded') {
+    return { ok: false, reason: 'not_onboarded', workspace: row }
+  }
+
+  return { ok: true, workspace: row, client, workspaceId, actorUserId, via }
 }
 
 /**
@@ -186,6 +208,15 @@ export function workspaceActorErrorResponse(
     return NextResponse.json(
       { error: 'workspace_access_check_failed', detail: result.error },
       { status: 500 },
+    )
+  }
+  // #361 — the folded onboarding gate maps to the exact same 403 the standalone requireOnboarded emits
+  // (message + `code: 'workspace_not_onboarded'`), so a route using the folded call is indistinguishable
+  // from one that called requireOnboarded itself.
+  if (result.reason === 'not_onboarded') {
+    return requireOnboarded(result.workspace) ?? NextResponse.json(
+      { error: 'Workspace not found or access denied' },
+      { status: 403 },
     )
   }
   return NextResponse.json(

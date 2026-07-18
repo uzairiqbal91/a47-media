@@ -58,27 +58,23 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     client_workspace_id: string | null
   }
 
-  // ─── Authorize on the workspace — the real boundary ───
-  if (co.client_workspace_id) {
-    const actor = await resolveWorkspaceActor(co.client_workspace_id, user.id, service)
-    // Collapse not-authorized and not-found to one 403 so ids stay un-enumerable.
-    if (!actor.ok) {
-      return NextResponse.json({ error: 'Content not found or access denied' }, { status: 403 })
-    }
-    // O6 hard gate: never publish for a client that is still onboarding.
-    const gate = requireOnboarded(actor.workspace)
-    if (gate) return gate
-  } else {
-    // Legacy self-serve content (no workspace): fall back to publisher ownership via the run.
-    const { data: run } = await service
-      .from('runs')
-      .select('publisher_id')
-      .eq('id', co.id)
-      .maybeSingle()
-    if (!run || (run as { publisher_id?: string }).publisher_id !== user.id) {
-      return NextResponse.json({ error: 'Content not found or access denied' }, { status: 403 })
-    }
+  // ─── Authorize on the workspace — the real (and only) boundary ───
+  // Self-serve was retired in #354, so every publishable content_output has a workspace. The old
+  // `else` fallback looked up `runs.eq('id', co.id)` — a content_output id is never a run id, so it
+  // resolved null → always 403 (#350). It authorized nothing; workspace-less rows (all legacy drafts,
+  // none `approved`/`published` — verified in prod) were never publishable here. Reject them explicitly
+  // rather than fall through unauthorized.
+  if (!co.client_workspace_id) {
+    return NextResponse.json({ error: 'Content not found or access denied' }, { status: 403 })
   }
+  const actor = await resolveWorkspaceActor(co.client_workspace_id, user.id, service)
+  // Collapse not-authorized and not-found to one 403 so ids stay un-enumerable.
+  if (!actor.ok) {
+    return NextResponse.json({ error: 'Content not found or access denied' }, { status: 403 })
+  }
+  // O6 hard gate: never publish for a client that is still onboarding.
+  const gate = requireOnboarded(actor.workspace)
+  if (gate) return gate
 
   // The loop is draft -> (review) approved -> (publish) published. Idempotent on an already-published
   // piece so a double-click is harmless.

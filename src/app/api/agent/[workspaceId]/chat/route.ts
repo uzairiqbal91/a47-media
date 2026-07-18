@@ -4,7 +4,6 @@ import { runAgentLoop, type AgentSSEEvent } from '@/lib/agent/agent-loop'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
-  requireOnboarded,
 } from '@/lib/workspace/resolve-workspace-actor'
 
 export const maxDuration = 300
@@ -62,13 +61,11 @@ export async function POST(
   // which bypasses RLS. `created_by = actor OR is_staff(actor)`: the workspace layout is
   // already cross-staff, so gating the chat on the creator alone 404'd eight of ten staff
   // on a workspace they could see.
-  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  // O6 hard gate folded into the resolve (#361): a workspace still onboarding cannot be driven by the
+  // agent, even by a crafted request that skips the UI redirect. Grandfathered clients are 'onboarded' →
+  // unaffected. workspaceActorErrorResponse emits the onboarding 403 for `not_onboarded`.
+  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { requireOnboarded: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
-
-  // O6 hard gate: a workspace still onboarding cannot be driven by the agent, even by a crafted
-  // request that skips the UI redirect. Grandfathered clients are 'onboarded' → unaffected.
-  const onboardingGate = requireOnboarded(actor.workspace)
-  if (onboardingGate) return onboardingGate
 
   const serviceClient = await createServiceClient()
 

@@ -16,6 +16,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
 import { renderApprovedScenes, reconcileAgentVideoScenes } from '@/lib/agent/video/render-scenes'
+import { reclaimStalledStitches } from '@/lib/agent/video/stitch'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
 
 // Keyframe generation is synchronous (GPT Image 2) → give the tick room. Bounded work per tick keeps
@@ -50,6 +51,15 @@ export async function GET(request: NextRequest) {
   }
 
   const serviceClient = await createServiceClient()
+
+  // #380 — recover any storyboard stranded at `stitching` by a worker restart: revert it to `rendering`
+  // so the reconcile leg below re-triggers the stitch. Runs before the main sweep and never throws.
+  let stitchReverted = 0
+  try {
+    stitchReverted = (await reclaimStalledStitches(serviceClient)).reverted
+  } catch (err) {
+    console.error('[agent-video-drain] stitch watchdog failed:', err instanceof Error ? err.message : err)
+  }
 
   // Pick up APPROVED agent storyboards that are still rendering — OR that were approved via the generic
   // feed review button and are still `storyboarding` (so a render always starts once approved).
@@ -106,5 +116,5 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  return NextResponse.json({ processed: results.length, items: results })
+  return NextResponse.json({ processed: results.length, stitchReverted, items: results })
 }

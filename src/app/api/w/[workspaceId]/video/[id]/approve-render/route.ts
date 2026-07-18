@@ -43,7 +43,10 @@ export async function POST(_req: NextRequest, { params }: RouteParams) {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  // O6 folded gate (#361): rendering is paid generation — never drivable for a not-onboarded
+  // workspace, even by a crafted request (defence-in-depth; storyboards only originate via the
+  // already-gated chat today).
+  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { requireOnboarded: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
   const { client } = actor
 
@@ -60,12 +63,6 @@ export async function POST(_req: NextRequest, { params }: RouteParams) {
   if (kind !== AGENT_VIDEO_STORYBOARD_KIND) {
     return NextResponse.json({ error: 'This is not a multi-scene storyboard.' }, { status: 400 })
   }
-  // Reject re-approval once the item has left the review gate: 'rendering' (a render is already in
-  // flight — a second approve would race it), 'stitching' (the worker is combining — re-approval would
-  // pull it back into the cron's scope and fire a duplicate stitch), and 'rendered'/'completed' (done).
-  if (['rendering', 'stitching', 'rendered', 'completed'].includes(co.video_status ?? '')) {
-    return NextResponse.json({ error: 'This video is already rendering or has rendered.' }, { status: 409 })
-  }
 
   const run = (Array.isArray(co.runs) ? co.runs[0] : co.runs) as RunRow | null
   const sections = run?.storyboard?.sections
@@ -73,24 +70,42 @@ export async function POST(_req: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ error: 'No storyboard scenes to render' }, { status: 400 })
   }
 
-  // Approve. We DO NOT write the storyboard blob here: renderApprovedScenes owns every mutation of
-  // `runs.storyboard` under its per-content-output advisory lock and picks up not-yet-started
-  // (undefined) scenes via needsSubmit(), so pre-marking them 'queued' from here — an UNLOCKED
-  // read-modify-write — is redundant and would race the render loop's own generation_id writes,
-  // erasing a freshly-linked id and re-charging the scene. Set the content_outputs status only, then
-  // hand off; the cron resumes the rest under the same lock if this request dies.
-  const { error: approveError } = await client
-    .from('content_outputs')
-    .update({
-      review_status: 'approved',
-      reviewed_by: actor.actorUserId,
-      reviewed_at: new Date().toISOString(),
-      video_status: 'rendering',
-    })
-    .eq('id', co.id)
-    .eq('client_workspace_id', workspaceId)
-  if (approveError) {
-    return NextResponse.json({ error: 'Failed to approve storyboard' }, { status: 500 })
+  // #381 — a `rendered` item with ≥1 FAILED scene may be re-approved to retry JUST the failed scenes —
+  // but only while it is still `approved`: a `published` item must not silently re-render (and
+  // renderApprovedScenes would refuse it anyway, which used to leave the status flipped and the item
+  // wedged invisible to the cron). Every other post-gate state is still rejected: 'rendering' (a render
+  // is in flight — a second approve would race it), 'stitching' (the worker is combining — re-approval
+  // would fire a duplicate stitch), a CLEAN 'rendered' (nothing to retry), and 'completed' (done).
+  const status = co.video_status ?? ''
+  const hasFailedScene = sections.some((s) => s.render_status === 'failed')
+  const isRetry = status === 'rendered' && hasFailedScene && co.review_status === 'approved'
+  if (!isRetry && ['rendering', 'stitching', 'rendered', 'completed'].includes(status)) {
+    return NextResponse.json({ error: 'This video is already rendering or has rendered.' }, { status: 409 })
+  }
+
+  // Approve (fresh approvals only). We DO NOT write the storyboard blob here: renderApprovedScenes owns
+  // every mutation of `runs.storyboard` under its per-content-output advisory lock (including the #381
+  // failed-scene requeue) and picks up not-yet-started (undefined) scenes via needsSubmit(), so
+  // pre-marking them 'queued' from here — an UNLOCKED read-modify-write — is redundant and would race
+  // the render loop's own generation_id writes. On a RETRY we write NOTHING here: the item is already
+  // approved (audit preserved by omission), and renderApprovedScenes flips `video_status` to
+  // 'rendering' itself, under the lock, only after the requeue persisted — so a retry that never
+  // executes (lock refused, crash) leaves the item at `rendered` + failed scenes, still retryable,
+  // instead of wedged at 'rendering' where the cron's normal loop would converge it to terminal.
+  if (!isRetry) {
+    const { error: approveError } = await client
+      .from('content_outputs')
+      .update({
+        review_status: 'approved',
+        reviewed_by: actor.actorUserId,
+        reviewed_at: new Date().toISOString(),
+        video_status: 'rendering',
+      })
+      .eq('id', co.id)
+      .eq('client_workspace_id', workspaceId)
+    if (approveError) {
+      return NextResponse.json({ error: 'Failed to approve storyboard' }, { status: 500 })
+    }
   }
 
   const meta = run.metadata?.agent_video
@@ -101,19 +116,31 @@ export async function POST(_req: NextRequest, { params }: RouteParams) {
     contentOutputId: co.id,
     aspectRatio: (meta?.aspectRatio ?? '9:16') as StoryAspectRatio,
     visualStyle: (meta?.visualStyle ?? null) as VisualStyle | null,
+    retryFailed: isRetry,
   })
 
   // A refusal here would be a server bug (we just set approved) — surface it rather than lie.
   if (render.refused) {
     return NextResponse.json({ error: 'Render was refused after approval; please retry.' }, { status: 500 })
   }
+  // A retry that did not actually start (advisory lock held by a concurrent render/reconcile, requeue
+  // write failure) must NOT report success — nothing was requeued, and the button should be retried.
+  if (isRetry && !render.ok) {
+    return NextResponse.json(
+      { error: render.reason ?? 'Another render is in progress — try again shortly.' },
+      { status: 409 },
+    )
+  }
 
   return NextResponse.json({
     success: true,
     approved: true,
+    retry: isRetry,
     sceneCount: sections.length,
     submitted: render.submitted ?? 0,
     remaining: render.remaining ?? sections.length,
-    message: 'Approved. Rendering started — scenes will appear as they complete.',
+    message: isRetry
+      ? 'Retrying the failed scenes — they will re-render.'
+      : 'Approved. Rendering started — scenes will appear as they complete.',
   })
 }

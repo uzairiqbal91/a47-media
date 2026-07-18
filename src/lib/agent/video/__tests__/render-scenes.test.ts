@@ -298,6 +298,65 @@ describe('renderApprovedScenes — approved render', () => {
   })
 })
 
+describe('renderApprovedScenes — failed-scene retry (#381)', () => {
+  it('retryFailed requeues ONLY failed scenes and re-renders them; completed scenes untouched (no re-charge)', async () => {
+    const db = freshDb({ video_status: 'rendered' })
+    db.run.storyboard.sections = [
+      { ...db.run.storyboard.sections[0], render_status: 'completed', generation_id: 'gen-done', clip_url: 'https://perm/0.mp4' },
+      { ...db.run.storyboard.sections[1], render_status: 'failed', generation_id: null, error: 'insufficient credits' },
+      { ...db.run.storyboard.sections[2], render_status: 'completed', generation_id: 'gen-done-2', clip_url: 'https://perm/2.mp4' },
+    ]
+    db.gens = { 'gen-done': { status: 'completed' }, 'gen-done-2': { status: 'completed' } }
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, maxScenes: 5, retryFailed: true })
+    expect(res.ok).toBe(true)
+    expect(res.submitted).toBe(1) // only the failed scene re-submits
+    expect(db.deductCalls).toBe(1) // charged once, for the retried scene only
+    const secs = db.run.storyboard.sections
+    expect(secs[1].render_status).toBe('submitted') // failed → re-rendered
+    expect(secs[1].generation_id).toBeTruthy()
+    expect(secs[0].generation_id).toBe('gen-done') // completed scenes keep their gen row (no re-charge)
+    expect(secs[2].generation_id).toBe('gen-done-2')
+    expect(db.co.video_status).toBe('rendering')
+  })
+
+  it('without retryFailed, a rendered item is terminal (no requeue, no charge)', async () => {
+    const db = freshDb({ video_status: 'rendered' })
+    db.run.storyboard.sections = db.run.storyboard.sections.map((s) => ({ ...s, render_status: 'failed' as const, generation_id: null }))
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, maxScenes: 5 })
+    expect(res.rendered).toBe(true)
+    expect(res.submitted).toBe(0)
+    expect(db.deductCalls).toBe(0)
+  })
+
+  it('a completed (stitched) item never retries even with retryFailed', async () => {
+    const db = freshDb({ video_status: 'completed' })
+    db.run.storyboard.sections = db.run.storyboard.sections.map((s) => ({ ...s, render_status: 'failed' as const, generation_id: null }))
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, retryFailed: true })
+    expect(res.rendered).toBe(true)
+    expect(db.deductCalls).toBe(0)
+  })
+
+  it('a STITCHING item never retries (in-lock guard, not just the route pre-check)', async () => {
+    const db = freshDb({ video_status: 'stitching' })
+    db.run.storyboard.sections = db.run.storyboard.sections.map((s, i) => ({ ...s, render_status: i === 0 ? ('failed' as const) : ('completed' as const), generation_id: i === 0 ? null : `gen-${i}` }))
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, retryFailed: true })
+    expect(res.rendered).toBe(true)
+    expect(db.deductCalls).toBe(0)
+    expect(db.run.storyboard.sections[0].render_status).toBe('failed') // no requeue on a mid-stitch item
+  })
+
+  it('a failed requeue persist aborts the retry loudly — no in-memory-only retry', async () => {
+    const db = freshDb({ video_status: 'rendered' })
+    db.run.storyboard.sections = db.run.storyboard.sections.map((s) => ({ ...s, render_status: 'failed' as const, generation_id: null }))
+    db.runsUpdateFailAfter = 0 // the requeue write (first runs update) fails
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, retryFailed: true })
+    expect(res.ok).toBe(false)
+    expect(res.reason).toMatch(/requeue/)
+    expect(db.deductCalls).toBe(0)
+    expect(db.co.video_status).toBe('rendered') // untouched — still retryable
+  })
+})
+
 describe('reconcileAgentVideoScenes — completion + CDN re-sync', () => {
   it('is idempotent past rendering: a stitching item is left alone (no re-trigger flap)', async () => {
     const db = freshDb({ video_status: 'stitching' })
@@ -436,6 +495,34 @@ describe('reconcileAgentVideoScenes — completion + CDN re-sync', () => {
     expect(sec0.render_status).toBe('submitted') // untouched — waits for the grace to elapse
     expect(sec0.generation_id).toBe('gen-missing')
     expect(db.co.video_status).toBe('rendering')
+  })
+
+  it('holds a PARTIAL terminal item at rendered (no auto-stitch) so the failed-scene retry stays reachable', async () => {
+    process.env.VIDEO_STITCH_WORKER_URL = 'https://worker.example'
+    process.env.VIDEO_STITCH_WORKER_SECRET = 'sekret'
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const db = freshDb({ video_status: 'rendering' })
+      db.run.storyboard.sections = [
+        { ...db.run.storyboard.sections[0], render_status: 'completed', generation_id: 'gen-0', clip_url: 'https://perm/0.mp4' },
+        { ...db.run.storyboard.sections[1], render_status: 'failed', generation_id: null },
+        { ...db.run.storyboard.sections[2], render_status: 'completed', generation_id: 'gen-2', clip_url: 'https://perm/2.mp4' },
+      ]
+      db.gens = {
+        'gen-0': { status: 'completed', video_url: 'https://perm/0.mp4', storage_path: 'p0' },
+        'gen-2': { status: 'completed', video_url: 'https://perm/2.mp4', storage_path: 'p2' },
+      }
+      const res = await reconcileAgentVideoScenes({ serviceClient: makeClient(db), workspaceId: WS, contentOutputId: CO, runId: RUN })
+      expect(res.rendered).toBe(true)
+      expect(fetchMock).not.toHaveBeenCalled() // a partial item is NEVER auto-stitched (retry stays reachable)
+      expect(db.co.video_status).toBe('rendered')
+      expect((db.co as Record<string, unknown>).video_stage).toBe('awaiting retry or stitch')
+    } finally {
+      vi.unstubAllGlobals()
+      delete process.env.VIDEO_STITCH_WORKER_URL
+      delete process.env.VIDEO_STITCH_WORKER_SECRET
+    }
   })
 
   it('re-syncs the denorm clip URL when the gen row swaps CDN → permanent (does not flip early)', async () => {
