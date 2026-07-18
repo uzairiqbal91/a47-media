@@ -93,6 +93,18 @@ The reversal of a deduction — in full when a generation fails or is cancelled,
 ### Cap-and-reconcile
 The billing shape for a generation whose true cost is unknown until the provider responds: deduct the fixed maximum upfront (a full-length cap) so no client-supplied quantity can lower the charge, then issue a partial Credit refund down to the amount the provider reports it actually produced. Distinct from a failure refund — the trigger is success, and the reconciled amount is derived from a server-observed provider signal (e.g. output-token usage), never from request input. When that signal is absent the safe default is to keep the full cap, so a missing signal overbills rather than underbills.
 
+### Drain
+The recurring background pass that claims pending generation work and submits it to the paid provider. The drain trusts the pending state itself — it performs no charged-state check of its own — which is why work must never become drain-visible before its Credit deduction has committed (see Deduct-first). It claims each item with a compare-and-swap so a concurrent pass cannot submit the same work twice.
+
+### Deduct-first
+The mandatory ordering for paid generation work: mint the work's Dedupe id, durably link it to the parent record, commit the Credit deduction, and only then create the drain-visible pending work — so the Drain can never submit uncharged work (the Free-render window). The pre-charge link is load-bearing, not bookkeeping: it is what keeps a charge traceable if the process dies before the work record exists, letting a background heal find the landed charge by its Dedupe id and refund it exactly. A failure to persist the link aborts before any money moves; compensation errs toward the house keeping an extra charge, never toward a free render or a double refund.
+
+### Dedupe id
+The identifier minted before a Credit deduction that serves three roles at once: the charge's replay guard (a repeat charge with the same id is a no-op, not an error), the eventual work record's identity, and the durable trace that lets a heal find a charge whose work record was never created. A retry is a new Dedupe id — and therefore a distinct charge — by design; only a same-attempt replay dedupes.
+
+### Free-render window
+The failure class Deduct-first exists to close: any interval in which drain-visible pending work exists whose Credit deduction has not committed. Inside the window, a crash — or ordinary Drain timing — produces provider output the publisher was never charged for. Its mirror image, an interval where a charge committed but the work record does not yet exist, is deliberately preferred: it errs toward overcharge, which the heal can find (via the Dedupe id) and reverse.
+
 ## Story Studio
 
 ### Story project

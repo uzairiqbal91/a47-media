@@ -1,7 +1,7 @@
 ---
 title: deduct_credits dedupe id violated related_run_id FK — every charge masked as 402 + infinite client retry
 date: 2026-06-12
-last_updated: 2026-07-14
+last_updated: 2026-07-18
 category: database-issues
 tags:
   - credit-billing
@@ -67,8 +67,10 @@ failure branch didn't log.
 
 ## Fix
 
-1. **Stop passing `p_dedupe_id`** (code-only, immediate): charge-once
-   semantics were already guaranteed by the CAS claim
+1. **Stop passing `p_dedupe_id`** (code-only, immediate — **interim, superseded
+   2026-07-18**, see the Update at the bottom: with the dedicated `dedupe_id`
+   column live, `p_dedupe_id` is passed again everywhere and is now load-bearing):
+   charge-once semantics were already guaranteed by the CAS claim
    (`video_status queued→rendering ... .select()`) plus the per-user advisory
    lock; the dedupe was belt-and-braces.
 2. **Honest error handling**: log the real `deductError`, return 402 only
@@ -83,7 +85,7 @@ failure branch didn't log.
    of `related_run_id`.
 
 ```ts
-// render route — after (key parts)
+// render route — as of the 2026-06-12 interim fix (superseded — see Update 2026-07-18)
 const { error: deductError } = await serviceClient.rpc('deduct_credits', {
   p_publisher_id: user.id,
   p_amount: route.creditCost,
@@ -155,6 +157,24 @@ never was.)
 **Prevention:** two migrations must never `DROP`+`CREATE` the same DB object —
 lexical/date order is not a contract you should rely on. One file owns each
 object; make it drop all prior signatures; never assume apply order.
+
+## Update (2026-07-18): the dedicated-column path is now live and load-bearing — `p_dedupe_id` is passed again
+
+The "stop passing `p_dedupe_id`" step above was the interim fix for the
+FK-violating *old* function body. The step-4 migration
+(`20260612_credit_dedupe_column.sql`) is now the live design, re-verified against
+prod via `pg_get_functiondef` on 2026-07-18: `deduct_credits` checks and writes
+the dedicated, FK-free `credit_transactions.dedupe_id` column (a replay with the
+same id `RETURN`s -1, a no-op) and never touches `related_run_id` for dedupe.
+
+On the strength of that, PR #385 (deduct-first, issue #383) reintroduced
+`p_dedupe_id` at all three video-render sites — the pre-generated gen-row id is
+now the dedupe key, the row's identity, AND the durable trace that lets a
+crash-window heal find a landed charge whose gen row was never inserted. Do NOT
+read step 1 above as current guidance: removing `p_dedupe_id` today would break
+the charge-once replay guard and the crash-heal's transaction lookup. See
+[[deduct-first-billing-crash-window-heal-pre-link-dedupe-id]] for the full
+deduct-first pattern.
 
 ## Related
 
