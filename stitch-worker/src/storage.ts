@@ -6,9 +6,42 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { SUPABASE_URL, SUPABASE_SERVICE_KEY, OUTPUT_BUCKET } from './config.js'
 
-/** Download a public URL to a local file. */
+/** No fetch may hang forever — a stuck download/upload/PATCH would wedge the single-job queue. */
+const DOWNLOAD_TIMEOUT_MS = 120_000
+const UPLOAD_TIMEOUT_MS = 180_000
+const PATCH_TIMEOUT_MS = 30_000
+
+/** The only host the worker may download scene assets from — our own Supabase storage. */
+const SUPABASE_HOST = (() => {
+  try {
+    return new URL(SUPABASE_URL).hostname
+  } catch {
+    return ''
+  }
+})()
+
+/**
+ * Guard against SSRF: the caller supplies clip/narration URLs, so restrict downloads to https on our
+ * own Supabase host. Without this the shared bearer secret would be an internal-network fetch primitive
+ * (metadata endpoints, private services). Belt-and-suspenders alongside the app-side allowlist.
+ */
+function assertAllowedAssetUrl(url: string): void {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw new Error(`invalid asset url: ${url}`)
+  }
+  if (parsed.protocol !== 'https:') throw new Error(`asset url must be https: ${url}`)
+  if (!SUPABASE_HOST || parsed.hostname !== SUPABASE_HOST) {
+    throw new Error(`asset url host not allowed (expected ${SUPABASE_HOST}): ${parsed.hostname}`)
+  }
+}
+
+/** Download an allowlisted Supabase public URL to a local file (with a hard timeout). */
 export async function downloadTo(url: string, dest: string): Promise<void> {
-  const res = await fetch(url)
+  assertAllowedAssetUrl(url)
+  const res = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) })
   if (!res.ok) throw new Error(`download ${res.status} for ${url}`)
   writeFileSync(dest, Buffer.from(await res.arrayBuffer()))
 }
@@ -25,6 +58,7 @@ export async function uploadFinalVideo(localPath: string, contentOutputId: strin
       'x-upsert': 'true',
     },
     body: readFileSync(localPath),
+    signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
   })
   if (!res.ok) {
     throw new Error(`upload failed ${res.status}: ${(await res.text()).slice(0, 300)}`)
@@ -32,19 +66,30 @@ export async function uploadFinalVideo(localPath: string, contentOutputId: strin
   return `${SUPABASE_URL}/storage/v1/object/public/${OUTPUT_BUCKET}/${objectPath}`
 }
 
+/**
+ * PATCH the row, but ONLY while it is still `video_status=stitching` — the state precondition that
+ * (a) prevents this worker (holding a service-role key) from overwriting an arbitrary content_output
+ * chosen by caller-supplied id, and (b) stops a delayed/duplicate job from clobbering a newer status.
+ * Throws on a non-2xx response so completion/failure reporting can't be silently lost (which would
+ * strand the row at `stitching` forever).
+ */
 async function patchContentOutput(contentOutputId: string, data: Record<string, unknown>): Promise<void> {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/content_outputs?id=eq.${contentOutputId}`, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      apikey: SUPABASE_SERVICE_KEY,
-      Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
-      Prefer: 'return=minimal',
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/content_outputs?id=eq.${encodeURIComponent(contentOutputId)}&video_status=eq.stitching`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: SUPABASE_SERVICE_KEY,
+        Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify(data),
+      signal: AbortSignal.timeout(PATCH_TIMEOUT_MS),
     },
-    body: JSON.stringify(data),
-  })
+  )
   if (!res.ok) {
-    console.warn(`[storage] content_outputs PATCH ${res.status}:`, (await res.text()).slice(0, 300))
+    throw new Error(`content_outputs PATCH ${res.status}: ${(await res.text()).slice(0, 300)}`)
   }
 }
 

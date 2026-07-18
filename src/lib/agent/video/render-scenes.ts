@@ -96,9 +96,15 @@ function needsSubmit(s: StoryboardSection): boolean {
   return st === undefined || st === 'queued' || st === 'submitted'
 }
 
-/** Persist the whole (mutated) sections array back onto the run's storyboard, under the held lock. */
-async function writeSections(serviceClient: SupabaseClient, runId: string, sections: StoryboardSection[]): Promise<void> {
-  await serviceClient.from('runs').update({ storyboard: { sections } }).eq('id', runId)
+/**
+ * Persist the whole (mutated) sections array back onto the run's storyboard, under the held lock.
+ * Returns the write error (if any) rather than swallowing it — a silently-failed persist of the
+ * pre-claim or generation_id link would let the next tick re-submit and double-charge the scene.
+ */
+async function writeSections(serviceClient: SupabaseClient, runId: string, sections: StoryboardSection[]): Promise<{ error: unknown }> {
+  const { error } = await serviceClient.from('runs').update({ storyboard: { sections } }).eq('id', runId)
+  if (error) console.error('[render-scenes] writeSections failed:', (error as { message?: string })?.message ?? error)
+  return { error }
 }
 
 /**
@@ -166,10 +172,16 @@ export async function renderApprovedScenes(params: {
       for (let i = 0; i < sections.length && submitted < maxScenes; i++) {
         if (!needsSubmit(sections[i])) continue
 
-        // Pre-claim so a concurrent cron tick / crash-resume won't re-submit this scene.
+        // Pre-claim so a concurrent cron tick / crash-resume won't re-submit this scene. If the claim
+        // can't be persisted, DO NOT charge against it — roll the local state back and skip this scene
+        // (it stays needsSubmit and is retried next tick), so a write failure can't double-charge.
         sections[i].render_status = 'submitted'
         sections[i].error = null
-        await writeSections(serviceClient, run.id, sections)
+        const claim = await writeSections(serviceClient, run.id, sections)
+        if (claim.error) {
+          sections[i].render_status = undefined
+          continue
+        }
 
         const outcome = await submitScene({
           serviceClient,
@@ -254,7 +266,7 @@ async function submitScene(params: {
       userId: actorUserId,
       prompt: buildKeyframePrompt(section.image_prompt, visualStyle),
       description: 'Agent video keyframe',
-      aspectRatio: aspectRatio as never,
+      aspectRatio,
       supabase: serviceClient,
       serviceClient,
     })
@@ -505,7 +517,12 @@ export async function reconcileAgentVideoScenes(params: {
       let anyCompleted = false
       for (const s of sections) {
         if (!s.generation_id) {
-          allSettled = false // still to submit (queued / crashed pre-claim)
+          // A scene that failed at charge/insert time is patched { render_status: 'failed',
+          // generation_id: null }; needsSubmit() never re-submits a 'failed' scene, so it is TERMINAL
+          // by construction — treat it as settled, or the item wedges in 'rendering' forever and the
+          // oldest-first cron re-selects it every tick. Only a not-yet-charged scene
+          // (undefined/'queued'/'submitted' with no id) keeps the item un-settled.
+          if (s.render_status !== 'failed') allSettled = false
           continue
         }
         const { data: gen } = await serviceClient

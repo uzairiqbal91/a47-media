@@ -1,7 +1,9 @@
 /**
  * The combine (stitch) recipe — the SERVER-SIDE equivalent of the local-ffmpeg handover
- * (`src/lib/story-studio/build-handover.ts`), matched exactly so an auto-combined video looks identical
- * to what the handover command produces:
+ * (`src/lib/story-studio/build-handover.ts`). It matches the handover's editorial RECIPE (hard cuts,
+ * ducked ambient, held last frame, lead-in/tail) but normalizes to 30fps/720p to match the existing
+ * video worker's output target (so segments concat cleanly) — the handover renders at 24fps, so the two
+ * are not frame-identical; the visible result (cut rhythm, audio mix) is the same:
  *
  *  - **Hard cuts** between scenes (NEVER a cross-dissolve — blending different shots ghosts them);
  *    an optional dip-to-black is deferred (not needed for v1).

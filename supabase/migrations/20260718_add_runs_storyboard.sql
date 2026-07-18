@@ -1,8 +1,8 @@
 -- Agent-native video (Phase 1b · U5) — the multi-scene storyboard column on `runs`.
 --
--- PENDING PROD APPLICATION — operator-applied per repo convention (hand-run in the SQL Editor or via
--- MCP apply_migration with explicit go-ahead). This file is the record; update the header to
--- "APPLIED TO PROD <date>" once it lands.
+-- APPLIED TO PROD 2026-07-18 — verified present via information_schema.columns on public.runs
+-- (storyboard | jsonb | nullable). Hand-run DDL never lands in supabase_migrations.schema_migrations,
+-- so this header is the record; probe information_schema, not this file, for what prod actually has.
 --
 -- WHY THIS EXISTS: the agent's multi-scene video persists its scene plan into `runs.storyboard`
 -- (`.sections`) in the shape `get_video_assembly` / `reorder_video_scenes` (`src/lib/agent/agent-tools.ts`)

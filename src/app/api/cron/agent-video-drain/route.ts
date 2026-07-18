@@ -79,24 +79,31 @@ export async function GET(request: NextRequest) {
     const aspectRatio = (meta?.aspectRatio ?? '9:16') as StoryAspectRatio
     const visualStyle = (meta?.visualStyle ?? null) as VisualStyle | null
 
-    // Resume any still-queued scenes (bounded), then reconcile submitted ones + maybe flip to rendered.
-    const submit = await renderApprovedScenes({
-      serviceClient,
-      workspaceId,
-      actorUserId: run.publisher_id,
-      contentOutputId: row.id,
-      aspectRatio,
-      visualStyle,
-    })
-    const reconcile = await reconcileAgentVideoScenes({
-      serviceClient,
-      workspaceId,
-      contentOutputId: row.id,
-      runId: row.run_id,
-      aspectRatio,
-    })
+    // Isolate each item: one storyboard's render/reconcile throwing must not abort the batch or starve
+    // the newer rows behind it (they'd never be serviced on this or — being oldest-first — later ticks).
+    try {
+      // Resume any still-queued scenes (bounded), then reconcile submitted ones + maybe flip to rendered.
+      const submit = await renderApprovedScenes({
+        serviceClient,
+        workspaceId,
+        actorUserId: run.publisher_id,
+        contentOutputId: row.id,
+        aspectRatio,
+        visualStyle,
+      })
+      const reconcile = await reconcileAgentVideoScenes({
+        serviceClient,
+        workspaceId,
+        contentOutputId: row.id,
+        runId: row.run_id,
+        aspectRatio,
+      })
 
-    results.push({ contentOutputId: row.id, submitted: submit.submitted ?? 0, reconciled: reconcile.reconciled, rendered: reconcile.rendered })
+      results.push({ contentOutputId: row.id, submitted: submit.submitted ?? 0, reconciled: reconcile.reconciled, rendered: reconcile.rendered })
+    } catch (err) {
+      console.error(`[agent-video-drain] item ${row.id} failed:`, err instanceof Error ? err.message : err)
+      results.push({ contentOutputId: row.id, error: err instanceof Error ? err.message : 'unknown' })
+    }
   }
 
   return NextResponse.json({ processed: results.length, items: results })

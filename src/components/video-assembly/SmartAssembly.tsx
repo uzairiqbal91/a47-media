@@ -62,9 +62,11 @@ export function SmartAssembly({
 
   const isReviewable = reviewStatus !== 'approved' && reviewStatus !== 'published' && videoStatus === 'storyboarding'
   const isRendering = videoStatus === 'rendering'
+  const isStitching = videoStatus === 'stitching'
   const isRendered = videoStatus === 'rendered' || videoStatus === 'completed'
 
   const selectedScene = scenes[selectedIndex] ?? scenes[0]
+  const dirty = draftNarration !== (selectedScene?.narration ?? '') || draftPrompt !== (selectedScene?.imagePrompt ?? '')
 
   // Seed the drafts whenever the selected scene changes.
   useEffect(() => {
@@ -72,11 +74,15 @@ export function SmartAssembly({
     setDraftPrompt(selectedScene?.imagePrompt ?? '')
   }, [selectedIndex, selectedScene?.narration, selectedScene?.imagePrompt])
 
-  // Poll render progress while rendering.
+  // Poll render progress while a render or stitch is in flight (stops only at a terminal state).
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const pollInFlight = useRef(false)
   useEffect(() => {
-    if (!isRendering) return
+    if (!isRendering && !isStitching) return
     const tick = async () => {
+      // Skip if a prior request hasn't resolved — a slow response must not clobber fresher state.
+      if (pollInFlight.current) return
+      pollInFlight.current = true
       try {
         const res = await fetch(`/api/w/${workspaceId}/video/${contentOutputId}/status`)
         if (!res.ok) return
@@ -85,12 +91,14 @@ export function SmartAssembly({
         setReviewStatus(data.reviewStatus)
         setScenes((prev) =>
           prev.map((s, i) => {
-            const u = (data.scenes as Array<{ index: number; renderStatus: ReviewScene['renderStatus']; clipUrl: string | null }>).find((x) => x.index === i)
-            return u ? { ...s, renderStatus: u.renderStatus, clipUrl: u.clipUrl ?? s.clipUrl } : s
+            const u = (data.scenes as Array<{ index: number; renderStatus: ReviewScene['renderStatus']; clipUrl: string | null; narrationUrl?: string | null }>).find((x) => x.index === i)
+            return u ? { ...s, renderStatus: u.renderStatus, clipUrl: u.clipUrl ?? s.clipUrl, narrationUrl: u.narrationUrl ?? s.narrationUrl } : s
           }),
         )
       } catch {
         /* transient — keep polling */
+      } finally {
+        pollInFlight.current = false
       }
     }
     void tick()
@@ -98,16 +106,20 @@ export function SmartAssembly({
     return () => {
       if (pollRef.current) clearInterval(pollRef.current)
     }
-  }, [isRendering, workspaceId, contentOutputId])
+  }, [isRendering, isStitching, workspaceId, contentOutputId])
 
   const handleReorder = useCallback(
     (fromIndex: number, direction: 'left' | 'right') => {
-      if (!isReviewable || busy) return
+      if (!isReviewable || busy || saving) return
       const toIndex = direction === 'left' ? fromIndex - 1 : fromIndex + 1
       if (toIndex < 0 || toIndex >= scenes.length) return
 
       const newScenes = [...scenes]
       ;[newScenes[fromIndex], newScenes[toIndex]] = [newScenes[toIndex], newScenes[fromIndex]]
+      // Send each scene's CURRENT server index in its new visual order — the server applies
+      // `order.map(idx => sections[idx])`, so this must be the actual permutation, NOT [0..n-1]
+      // (which reindexing produces and which the server treats as a no-op, silently dropping the reorder).
+      const order = newScenes.map((s) => s.index)
       const reindexed = newScenes.map((s, i) => ({ ...s, index: i }))
       setScenes(reindexed)
       setSelectedIndex(toIndex)
@@ -115,14 +127,14 @@ export function SmartAssembly({
       fetch(`/api/w/${workspaceId}/video/${contentOutputId}/reorder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ order: reindexed.map((_, i) => i) }),
+        body: JSON.stringify({ order }),
       }).catch(() => toast.error('Failed to save scene order'))
     },
-    [scenes, isReviewable, busy, workspaceId, contentOutputId],
+    [scenes, isReviewable, busy, saving, workspaceId, contentOutputId],
   )
 
   const handleSaveScene = useCallback(async () => {
-    if (!isReviewable || saving) return
+    if (!isReviewable || saving || busy) return
     setSaving(true)
     try {
       const res = await fetch(`/api/w/${workspaceId}/video/${contentOutputId}/scene`, {
@@ -140,10 +152,15 @@ export function SmartAssembly({
     } finally {
       setSaving(false)
     }
-  }, [isReviewable, saving, workspaceId, contentOutputId, selectedIndex, draftNarration, draftPrompt])
+  }, [isReviewable, saving, busy, workspaceId, contentOutputId, selectedIndex, draftNarration, draftPrompt])
 
   const handleApproveRender = useCallback(async () => {
-    if (!isReviewable || busy) return
+    if (!isReviewable || busy || saving) return
+    // Approve renders against the SAVED prompts; unsaved draft edits would be silently lost.
+    if (dirty) {
+      toast.error('Save your scene edits before approving.')
+      return
+    }
     setBusy(true)
     try {
       const res = await fetch(`/api/w/${workspaceId}/video/${contentOutputId}/approve-render`, {
@@ -161,10 +178,9 @@ export function SmartAssembly({
     } finally {
       setBusy(false)
     }
-  }, [isReviewable, busy, workspaceId, contentOutputId])
+  }, [isReviewable, busy, saving, dirty, workspaceId, contentOutputId])
 
   const renderedCount = scenes.filter((s) => s.renderStatus === 'completed').length
-  const dirty = draftNarration !== (selectedScene?.narration ?? '') || draftPrompt !== (selectedScene?.imagePrompt ?? '')
 
   return (
     <div className="flex flex-col h-full">
@@ -176,11 +192,12 @@ export function SmartAssembly({
             {scenes.length} scenes · {formatDuration(totalDuration)}
             {isReviewable && <span className="ml-2 bg-amber-500/10 text-amber-600 font-semibold px-2 py-0.5 rounded">Review storyboard</span>}
             {isRendering && <span className="ml-2 bg-amber-500/10 text-amber-600 font-semibold px-2 py-0.5 rounded">Rendering {renderedCount}/{scenes.length}</span>}
+            {isStitching && <span className="ml-2 bg-amber-500/10 text-amber-600 font-semibold px-2 py-0.5 rounded">Stitching…</span>}
             {isRendered && <span className="ml-2 bg-teal-600/10 text-teal-600 font-semibold px-2 py-0.5 rounded">Rendered · awaiting stitch</span>}
           </div>
         </div>
         {isReviewable && (
-          <Button size="sm" className="text-[12px]" onClick={handleApproveRender} disabled={busy}>
+          <Button size="sm" className="text-[12px]" onClick={handleApproveRender} disabled={busy || saving}>
             {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Clapperboard className="h-3.5 w-3.5 mr-1.5" />}
             Approve &amp; render
           </Button>
@@ -272,15 +289,15 @@ export function SmartAssembly({
 
             {isReviewable && (
               <>
-                <Button variant="outline" className="w-full text-[12px]" onClick={handleSaveScene} disabled={saving || !dirty}>
+                <Button variant="outline" className="w-full text-[12px]" onClick={handleSaveScene} disabled={saving || busy || !dirty}>
                   {saving ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Check className="h-3.5 w-3.5 mr-1.5" />}
                   Save scene
                 </Button>
                 <div className="flex gap-2">
-                  <Button variant="outline" className="flex-1 text-[12px]" disabled={busy || selectedIndex === 0} onClick={() => handleReorder(selectedIndex, 'left')}>
+                  <Button variant="outline" className="flex-1 text-[12px]" disabled={busy || saving || selectedIndex === 0} onClick={() => handleReorder(selectedIndex, 'left')}>
                     <ChevronLeft className="h-3.5 w-3.5 mr-1" /> Move left
                   </Button>
-                  <Button variant="outline" className="flex-1 text-[12px]" disabled={busy || selectedIndex === scenes.length - 1} onClick={() => handleReorder(selectedIndex, 'right')}>
+                  <Button variant="outline" className="flex-1 text-[12px]" disabled={busy || saving || selectedIndex === scenes.length - 1} onClick={() => handleReorder(selectedIndex, 'right')}>
                     Move right <ChevronRight className="h-3.5 w-3.5 ml-1" />
                   </Button>
                 </div>
@@ -288,7 +305,7 @@ export function SmartAssembly({
             )}
 
             {selectedScene?.renderStatus === 'failed' && selectedScene && (
-              <p className="text-[11px] text-destructive">This scene failed to render. Re-approve to retry, or edit and regenerate.</p>
+              <p className="text-[11px] text-destructive">This scene was skipped after a failed render (any charge for it is refunded). The other scenes still combine into the final video.</p>
             )}
           </div>
         </div>

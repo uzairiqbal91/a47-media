@@ -3,8 +3,12 @@
  *
  * The review gate's terminal action: approve a multi-scene storyboard and start the credit-expensive
  * per-scene render. Sets `review_status='approved'` (+ reviewer audit) and `video_status='rendering'`,
- * marks every un-started scene `queued`, then renders a bounded first batch INLINE for immediate
- * progress; the `agent-video-drain` cron picks up the rest and reconciles completion.
+ * then renders a bounded first batch INLINE for immediate progress; the `agent-video-drain` cron picks
+ * up the rest and reconciles completion. It does NOT pre-mark scenes or otherwise write the storyboard
+ * blob — `renderApprovedScenes` owns every `runs.storyboard` mutation under its per-content-output
+ * advisory lock and submits not-yet-started (undefined) scenes via needsSubmit(), so an unlocked write
+ * from here would only race the render loop's generation_id writes. Re-approval is rejected once the
+ * item has left the gate ('rendering'/'stitching'/'rendered'/'completed').
  *
  * Server-side approval is the source of truth: `renderApprovedScenes` independently re-reads and refuses
  * anything not `approved` (defence in depth), so a caller can never render an un-reviewed storyboard.
@@ -56,8 +60,11 @@ export async function POST(_req: NextRequest, { params }: RouteParams) {
   if (kind !== AGENT_VIDEO_STORYBOARD_KIND) {
     return NextResponse.json({ error: 'This is not a multi-scene storyboard.' }, { status: 400 })
   }
-  if (co.video_status === 'rendered' || co.video_status === 'completed') {
-    return NextResponse.json({ error: 'This video has already rendered.' }, { status: 409 })
+  // Reject re-approval once the item has left the review gate: 'rendering' (a render is already in
+  // flight — a second approve would race it), 'stitching' (the worker is combining — re-approval would
+  // pull it back into the cron's scope and fire a duplicate stitch), and 'rendered'/'completed' (done).
+  if (['rendering', 'stitching', 'rendered', 'completed'].includes(co.video_status ?? '')) {
+    return NextResponse.json({ error: 'This video is already rendering or has rendered.' }, { status: 409 })
   }
 
   const run = (Array.isArray(co.runs) ? co.runs[0] : co.runs) as RunRow | null
@@ -66,13 +73,13 @@ export async function POST(_req: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ error: 'No storyboard scenes to render' }, { status: 400 })
   }
 
-  // Queue every not-yet-started scene, then approve. Order matters: mark queued + approve BEFORE the
-  // render so the render's own approval re-check passes and the cron can resume if this request dies.
-  const queued = sections.map((s) =>
-    s.render_status === undefined ? { ...s, render_status: 'queued' as const } : s,
-  )
-  await client.from('runs').update({ storyboard: { ...run.storyboard, sections: queued } }).eq('id', run.id)
-  await client
+  // Approve. We DO NOT write the storyboard blob here: renderApprovedScenes owns every mutation of
+  // `runs.storyboard` under its per-content-output advisory lock and picks up not-yet-started
+  // (undefined) scenes via needsSubmit(), so pre-marking them 'queued' from here — an UNLOCKED
+  // read-modify-write — is redundant and would race the render loop's own generation_id writes,
+  // erasing a freshly-linked id and re-charging the scene. Set the content_outputs status only, then
+  // hand off; the cron resumes the rest under the same lock if this request dies.
+  const { error: approveError } = await client
     .from('content_outputs')
     .update({
       review_status: 'approved',
@@ -82,6 +89,9 @@ export async function POST(_req: NextRequest, { params }: RouteParams) {
     })
     .eq('id', co.id)
     .eq('client_workspace_id', workspaceId)
+  if (approveError) {
+    return NextResponse.json({ error: 'Failed to approve storyboard' }, { status: 500 })
+  }
 
   const meta = run.metadata?.agent_video
   const render = await renderApprovedScenes({

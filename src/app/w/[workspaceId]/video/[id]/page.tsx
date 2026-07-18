@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { SmartAssembly } from '@/components/video-assembly/SmartAssembly'
 
 export default async function VideoAssemblyPage({
@@ -12,11 +13,16 @@ export default async function VideoAssemblyPage({
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth/login')
 
-  // Fetch assembly data via API
-  const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
+  // Read via the canonical owner-OR-staff gate (the same one the /scene, /approve-render and /status
+  // routes use), NOT the raw user RLS client. content_outputs_select_own is publisher_id=auth.uid()
+  // with no is_staff arm, so a staff member routed here from the (service-role-rendered) feed would
+  // 404 on their colleague's storyboard — the list-vs-detail access split the workspace rule forbids.
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  if (!actor.ok) notFound()
+  const { client } = actor
 
   // Fetch directly from DB instead of internal API call (Server Component)
-  const { data: contentOutput, error } = await supabase
+  const { data: contentOutput, error } = await client
     .from('content_outputs')
     .select(`
       id, content, video_url, video_status, review_status,

@@ -10,6 +10,7 @@ import express from 'express'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { timingSafeEqual } from 'node:crypto'
 import { assertConfig, STITCH_SECRET, PORT } from './config.js'
 import { stitchScenes, type StitchScene } from './stitch.js'
 import { downloadTo, uploadFinalVideo, reportCompletion, reportFailure } from './storage.js'
@@ -47,9 +48,19 @@ async function pump() {
   }
 }
 
+/** Constant-time bearer check — a plain `!==` leaks the secret one byte at a time via timing. */
+function authOk(header: string | undefined): boolean {
+  if (!header) return false
+  const expected = `Bearer ${STITCH_SECRET}`
+  const a = Buffer.from(header)
+  const b = Buffer.from(expected)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 app.post('/stitch', async (req, res) => {
-  const auth = req.headers.authorization
-  if (auth !== `Bearer ${STITCH_SECRET}`) {
+  if (!authOk(req.headers.authorization)) {
     return res.status(401).json({ error: 'unauthorized' })
   }
 
@@ -57,8 +68,10 @@ app.post('/stitch', async (req, res) => {
   const contentOutputId = typeof body?.contentOutputId === 'string' ? body.contentOutputId : ''
   const scenes = Array.isArray(body?.scenes) ? body.scenes : []
   const aspectRatio = typeof body?.aspectRatio === 'string' ? body.aspectRatio : '9:16'
-  if (!contentOutputId || scenes.length === 0 || !scenes.every((s) => typeof s?.clipUrl === 'string')) {
-    return res.status(400).json({ error: 'contentOutputId and scenes[].clipUrl are required' })
+  // contentOutputId flows into a temp-dir name, a storage object path, and a PostgREST filter — require
+  // a real UUID so it can't inject filter syntax or path segments even if the shared secret leaks.
+  if (!UUID_RE.test(contentOutputId) || scenes.length === 0 || !scenes.every((s) => typeof s?.clipUrl === 'string')) {
+    return res.status(400).json({ error: 'a UUID contentOutputId and scenes[].clipUrl are required' })
   }
 
   // Accept immediately; the feed polls content_outputs for completion.
@@ -92,7 +105,9 @@ async function processJob(contentOutputId: string, aspectRatio: string, scenes: 
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     console.error(`[stitch] ${contentOutputId}: FAILED — ${message}`)
-    await reportFailure(contentOutputId, message).catch(() => {})
+    await reportFailure(contentOutputId, message).catch((e) =>
+      console.error(`[stitch] ${contentOutputId}: could not report failure:`, e instanceof Error ? e.message : e),
+    )
   } finally {
     rmSync(work, { recursive: true, force: true })
   }

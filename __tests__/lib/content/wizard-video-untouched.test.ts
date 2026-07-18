@@ -17,8 +17,11 @@ const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8')
 
 const WIZARD_PATH = 'src/lib/content/generate-video.ts'
 
-// Every module that makes up the agent-native video path.
+// Every module that makes up the agent-native video path — INCLUDING the actual `generate_video`
+// dispatcher (`agent-tools.ts`) and the review-surface routes, or the guard misses the module a future
+// refactor is most likely to reroute through the legacy wizard generator.
 const AGENT_VIDEO_MODULES = [
+  'src/lib/agent/agent-tools.ts',
   'src/lib/agent/video/build-storyboard.ts',
   'src/lib/agent/video/render-scenes.ts',
   'src/lib/agent/video/submit-single-scene.ts',
@@ -27,6 +30,8 @@ const AGENT_VIDEO_MODULES = [
   'src/lib/agent/media-bridge.ts',
   'src/app/api/cron/agent-video-drain/route.ts',
   'src/app/api/w/[workspaceId]/video/[id]/approve-render/route.ts',
+  'src/app/api/w/[workspaceId]/video/[id]/scene/route.ts',
+  'src/app/api/w/[workspaceId]/video/[id]/status/route.ts',
 ]
 
 describe('wizard VPS video path is untouched (R7)', () => {

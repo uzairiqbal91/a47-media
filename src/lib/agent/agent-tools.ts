@@ -35,11 +35,12 @@ import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/pub
 import { submitAvatarGeneration, AvatarSubmitError } from '@/lib/ai/avatar-submit'
 import { getPresetById } from '@/lib/ai/ai-avatar-models'
 import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
-import { linkGenerationToWorkspace, createStoryboardFeedItem } from './media-bridge'
+import { linkGenerationToWorkspace, createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { decideVideoRoute } from './video/route-video'
 import { submitSingleScene } from './video/submit-single-scene'
 import { buildAgentStoryboard, StoryboardError } from './video/build-storyboard'
+import { isFullPermutation } from './video/permutation'
 import type { StoryAspectRatio } from '@/types/story-studio'
 
 /**
@@ -762,7 +763,7 @@ async function executeReorderVideoScenes(
 
   const { data: contentOutput } = await scoped.client
     .from('content_outputs')
-    .select('id, runs!inner(id, storyboard)')
+    .select('id, review_status, video_status, runs!inner(id, storyboard)')
     .eq('id', contentOutputId)
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
@@ -772,6 +773,12 @@ async function executeReorderVideoScenes(
     return { success: false, error: 'Video content output not found in this workspace' }
   }
 
+  // Reorder only BEFORE approval — after approval the scenes are rendering against their positions, and
+  // this whole-array rewrite would race the render loop's per-scene generation_id writes (charge state).
+  if (contentOutput.review_status === 'approved' || contentOutput.review_status === 'published') {
+    return { success: false, error: 'This storyboard is already approved and rendering; scene order is locked.' }
+  }
+
   const run = Array.isArray(contentOutput.runs) ? contentOutput.runs[0] : contentOutput.runs
   const storyboard = run?.storyboard as Record<string, unknown> | null
   if (!storyboard) {
@@ -779,6 +786,11 @@ async function executeReorderVideoScenes(
   }
 
   const sections = (storyboard.sections || (storyboard.graphic_structure as Record<string, unknown>)?.sections || []) as unknown[]
+  // `order` must be a full permutation of the existing indices — a subset or a duplicate would silently
+  // drop scenes (and their billing bookkeeping) or clone them.
+  if (!isFullPermutation(order, sections.length)) {
+    return { success: false, error: `order must be a permutation of 0..${sections.length - 1}` }
+  }
   const reordered = order.map((idx) => sections[idx]).filter(Boolean)
 
   const updatedStoryboard = {
@@ -813,7 +825,7 @@ async function executeRenderVideo(
 
   const { data: contentOutput } = await scoped.client
     .from('content_outputs')
-    .select('id, run_id, video_status')
+    .select('id, run_id, video_status, content')
     .eq('id', contentOutputId)
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
@@ -821,6 +833,13 @@ async function executeRenderVideo(
 
   if (!contentOutput) {
     return { success: false, error: 'Video content output not found in this workspace' }
+  }
+
+  // A multi-scene storyboard has its OWN review-gated render pipeline (approve-render → renderApprovedScenes).
+  // This legacy VPS-worker render path would flip it to 'rendering' outside that pipeline, stranding it
+  // (the drain cron only advances 'approved' storyboards). Refuse and point at the right flow.
+  if ((contentOutput.content as { kind?: string } | null)?.kind === AGENT_VIDEO_STORYBOARD_KIND) {
+    return { success: false, error: 'This is a multi-scene storyboard — approve it in its review surface to render; render_video does not apply.' }
   }
 
   if (contentOutput.video_status === 'rendering') {

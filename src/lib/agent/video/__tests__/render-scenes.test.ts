@@ -167,6 +167,17 @@ describe('renderApprovedScenes — approved render', () => {
     expect(db.run.storyboard.sections[0].generation_id).toBe('gen-existing')
   })
 
+  it('re-submits a crashed pre-claim (render_status=submitted but NO generation_id)', async () => {
+    // The process died between the pre-claim write and the gen-row insert — no charge happened, so the
+    // scene MUST be reclaimed (needsSubmit true) or it strands forever.
+    const db = freshDb()
+    db.run.storyboard.sections[0] = { ...db.run.storyboard.sections[0], render_status: 'submitted' } // no generation_id
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, maxScenes: 1 })
+    expect(res.submitted).toBe(1) // scene 0 reclaimed + submitted
+    expect(db.deductCalls).toBe(1)
+    expect(db.run.storyboard.sections[0].generation_id).toBeTruthy()
+  })
+
   it('keyframe failure falls back to text→video (scene still submits)', async () => {
     const db = freshDb()
     generateStoryImageMock.mockRejectedValue(new Error('image gen down'))
@@ -225,6 +236,34 @@ describe('reconcileAgentVideoScenes — completion + CDN re-sync', () => {
     expect(res.rendered).toBe(true) // ≥1 completed + all completed permanent → rendered (partial)
     expect(db.co.video_status).toBe('rendered')
     expect(db.run.storyboard.sections[1].render_status).toBe('failed')
+  })
+
+  it('terminalizes a CHARGE-failed scene (render_status=failed, NO generation_id) — never wedges rendering', async () => {
+    // A deduct/insert failure patches { render_status: 'failed', generation_id: null }. needsSubmit()
+    // never re-submits it, so it is terminal — reconcile must treat it as settled or the item wedges in
+    // 'rendering' forever and the oldest-first cron re-selects it every tick.
+    const db = freshDb({ video_status: 'rendering' })
+    db.run.storyboard.sections = [
+      { ...db.run.storyboard.sections[0], render_status: 'failed' }, // charge-failed → no generation_id
+      { ...db.run.storyboard.sections[1], render_status: 'submitted', generation_id: 'gen-1' },
+      { ...db.run.storyboard.sections[2], render_status: 'submitted', generation_id: 'gen-2' },
+    ]
+    db.gens = {
+      'gen-1': { status: 'completed', video_url: 'https://perm/1.mp4', storage_path: 'p1' },
+      'gen-2': { status: 'completed', video_url: 'https://perm/2.mp4', storage_path: 'p2' },
+    }
+    const res = await reconcileAgentVideoScenes({ serviceClient: makeClient(db), workspaceId: WS, contentOutputId: CO, runId: RUN })
+    expect(res.rendered).toBe(true)
+    expect(db.co.video_status).toBe('rendered') // NOT stuck at 'rendering'
+  })
+
+  it('flips to failed (not stuck) when EVERY scene failed at charge time (no generation_ids)', async () => {
+    const db = freshDb({ video_status: 'rendering' })
+    db.run.storyboard.sections = db.run.storyboard.sections.map((s) => ({ ...s, render_status: 'failed' as const }))
+    db.gens = {}
+    const res = await reconcileAgentVideoScenes({ serviceClient: makeClient(db), workspaceId: WS, contentOutputId: CO, runId: RUN })
+    expect(res.rendered).toBe(false)
+    expect(db.co.video_status).toBe('failed')
   })
 
   it('does not flip to terminal while a completed clip is still on the CDN (not permanent) even with a failure settled', async () => {

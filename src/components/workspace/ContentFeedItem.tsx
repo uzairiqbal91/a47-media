@@ -103,13 +103,15 @@ function ItemActions({
   // via the generic Approve button (which would mark it approved WITHOUT starting the render). Route the
   // operator there instead.
   if (item.kind === AGENT_VIDEO_STORYBOARD_KIND) {
-    const rendering = item.videoStatus === 'rendering' || item.videoStatus === 'rendered'
+    // Only a still-`storyboarding` item is in the review gate; once it is rendering / stitching /
+    // rendered / completed the surface is a video to open, not a storyboard to review.
+    const reviewable = item.videoStatus === 'storyboarding' || item.videoStatus == null
     return (
       <Link
         href={`/w/${workspaceId}/video/${item.id}`}
         className="inline-flex items-center h-7 px-3 text-[11px] font-semibold rounded bg-primary text-primary-foreground hover:opacity-90"
       >
-        {rendering ? 'Open video →' : 'Review storyboard →'}
+        {reviewable ? 'Review storyboard →' : 'Open video →'}
       </Link>
     )
   }
