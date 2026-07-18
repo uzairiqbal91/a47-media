@@ -30,10 +30,33 @@ export interface TriggerStitchResult {
  */
 export const STITCH_STALE_MS = 10 * 60 * 1000
 
-interface AgentVideoMeta {
+/**
+ * U12 — how stale the worker's `content_outputs.stitch_heartbeat_at` may be before the watchdog
+ * treats the job as dead. Applies ONLY once a heartbeat has been seen for the current job (column
+ * non-null); a heartbeat-less job (old worker build, or the pre-DDL window) falls back to the
+ * {@link STITCH_STALE_MS} `stitchStartedAt` rule. ~3 min = three missed 60s beats; NTP drift between
+ * Railway and Postgres is seconds against this threshold.
+ */
+export const STITCH_HEARTBEAT_STALE_MS = 3 * 60 * 1000
+
+/** R12 (U9) — durable provenance for an accepted-partial stitch, stamped under the advisory lock. */
+export interface PartialAcceptStamp {
+  /** Storyboard indexes of the failed scenes dropped from the final video — dropped for good. */
+  droppedIndexes: number[]
+  /** The human the accept is attributed to (route caller, or `agent_tasks.triggered_by`). */
+  acceptedBy: string
+  acceptedAt: string
+  /** How the accept arrived. The agent arm additionally records the task that carried the instruction. */
+  via: 'route' | 'agent'
+  /** `agent_tasks.id` when via='agent' — the auditable link back to the human chat instruction. */
+  agentTaskId?: string | null
+}
+
+export interface AgentVideoMeta {
   aspectRatio?: string | null
   visualStyle?: string | null
   stitchStartedAt?: string | null
+  partialAccept?: PartialAcceptStamp | null
 }
 
 /**
@@ -44,7 +67,7 @@ interface AgentVideoMeta {
  * output. Best-effort — a metadata write failure must not fail the stitch itself (it only affects the
  * staleness watchdog) — but it IS logged: a silently-unstamped stitch is invisible to the watchdog.
  */
-async function patchAgentVideoMeta(serviceClient: SupabaseClient, runId: string, patch: Partial<AgentVideoMeta>): Promise<void> {
+export async function patchAgentVideoMeta(serviceClient: SupabaseClient, runId: string, patch: Partial<AgentVideoMeta>): Promise<void> {
   const { data, error: readError } = await serviceClient.from('runs').select('metadata').eq('id', runId).maybeSingle()
   if (readError) {
     console.error(`[stitch] agent_video meta read failed for run ${runId}:`, readError.message)
@@ -64,6 +87,65 @@ async function markAwaitingStitch(serviceClient: SupabaseClient, workspaceId: st
     .update({ video_status: 'rendered', video_stage: 'awaiting stitch' })
     .eq('id', contentOutputId)
     .eq('client_workspace_id', workspaceId)
+}
+
+/**
+ * U12 — best-effort clear of `content_outputs.stitch_heartbeat_at`, run by every writer that stamps a
+ * new `stitchStartedAt` (triggerStitch, the accept-partial CAS, watchdog reclaim) so a re-stitch can
+ * never inherit a stale heartbeat from a previous job. A separate best-effort UPDATE (not folded into
+ * the status write) so the pre-DDL window — where the column does not exist yet and the write would
+ * 42703 — degrades to a no-op instead of failing the stitch dispatch.
+ */
+export async function clearStitchHeartbeat(serviceClient: SupabaseClient, contentOutputId: string): Promise<void> {
+  try {
+    const { error } = await serviceClient
+      .from('content_outputs')
+      .update({ stitch_heartbeat_at: null })
+      .eq('id', contentOutputId)
+    if (error && !isMissingHeartbeatColumn(error)) {
+      console.error(`[stitch] heartbeat clear failed for ${contentOutputId}:`, error.message)
+    }
+  } catch (err) {
+    console.error(`[stitch] heartbeat clear threw for ${contentOutputId}:`, err instanceof Error ? err.message : err)
+  }
+}
+
+/** PostgREST's "column does not exist" shapes (42703 / PGRST204) — the pre-DDL window. */
+function isMissingHeartbeatColumn(error: { code?: string; message?: string }): boolean {
+  return error.code === '42703' || error.code === 'PGRST204' || Boolean(error.message?.includes('stitch_heartbeat_at'))
+}
+
+/**
+ * POST one stitch job to the worker. Shared by {@link triggerStitch} (reconcile path) and the U9
+ * accept-partial chokepoint (which does its own CAS + provenance before dispatching). Never throws.
+ */
+export async function postStitchJob(params: {
+  contentOutputId: string
+  aspectRatio: string
+  sections: StoryboardSection[]
+}): Promise<TriggerStitchResult> {
+  const rawUrl = process.env.VIDEO_STITCH_WORKER_URL
+  const secret = process.env.VIDEO_STITCH_WORKER_SECRET
+  if (!rawUrl || !secret) return { triggered: false, reason: 'stitch worker not configured' }
+
+  // Only completed scenes, in order, with their (permanent) clip + narration URLs. A failed scene is
+  // skipped — the combined video is the scenes that rendered.
+  const scenes = params.sections
+    .filter((s) => s.render_status === 'completed' && s.clip_url)
+    .map((s) => ({ clipUrl: s.clip_url as string, narrationUrl: s.narration_url ?? null }))
+  if (scenes.length === 0) return { triggered: false, reason: 'no completed scenes to stitch' }
+
+  try {
+    const res = await fetch(`${rawUrl.replace(/\/+$/, '')}/stitch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
+      body: JSON.stringify({ contentOutputId: params.contentOutputId, aspectRatio: params.aspectRatio, scenes }),
+    })
+    if (!res.ok) return { triggered: false, reason: `stitch worker returned ${res.status}` }
+    return { triggered: true }
+  } catch (err) {
+    return { triggered: false, reason: err instanceof Error ? err.message : 'stitch request failed' }
+  }
 }
 
 /**
@@ -87,40 +169,29 @@ export async function triggerStitch(params: {
   const secret = process.env.VIDEO_STITCH_WORKER_SECRET
   if (!rawUrl || !secret) return { triggered: false, reason: 'stitch worker not configured' }
 
-  // Only completed scenes, in order, with their (permanent) clip + narration URLs. A failed scene is
-  // skipped — the combined video is the scenes that rendered.
-  const scenes = sections
-    .filter((s) => s.render_status === 'completed' && s.clip_url)
-    .map((s) => ({ clipUrl: s.clip_url as string, narrationUrl: s.narration_url ?? null }))
-  if (scenes.length === 0) return { triggered: false, reason: 'no completed scenes to stitch' }
+  const hasScenes = sections.some((s) => s.render_status === 'completed' && s.clip_url)
+  if (!hasScenes) return { triggered: false, reason: 'no completed scenes to stitch' }
 
   // Mark `stitching` BEFORE the POST so a concurrent reconcile can't double-trigger (the cron only
   // reconciles `rendering` items, so `stitching` takes it out of scope). Stamp the stitch-start time on
   // the run metadata (#380) so the watchdog can detect a worker that restarted mid-job — content_outputs
   // has no updated_at, and runs.metadata.agent_video already carries aspectRatio/visualStyle (merged, not
-  // clobbered).
+  // clobbered). The heartbeat column is nulled at the same boundary (U12) so a re-stitch can never
+  // inherit a stale heartbeat from a previous job — the fresh job starts in legacy (stitchStartedAt) mode
+  // until its own worker beats.
   await patchAgentVideoMeta(serviceClient, runId, { stitchStartedAt: new Date().toISOString() })
   await serviceClient
     .from('content_outputs')
     .update({ video_status: 'stitching', video_stage: 'stitching', video_progress: 90 })
     .eq('id', contentOutputId)
     .eq('client_workspace_id', workspaceId)
+  await clearStitchHeartbeat(serviceClient, contentOutputId)
 
-  try {
-    const res = await fetch(`${rawUrl.replace(/\/+$/, '')}/stitch`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
-      body: JSON.stringify({ contentOutputId, aspectRatio, scenes }),
-    })
-    if (!res.ok) {
-      await markAwaitingStitch(serviceClient, workspaceId, contentOutputId)
-      return { triggered: false, reason: `stitch worker returned ${res.status}` }
-    }
-    return { triggered: true }
-  } catch (err) {
+  const posted = await postStitchJob({ contentOutputId, aspectRatio, sections })
+  if (!posted.triggered) {
     await markAwaitingStitch(serviceClient, workspaceId, contentOutputId)
-    return { triggered: false, reason: err instanceof Error ? err.message : 'stitch request failed' }
   }
+  return posted
 }
 
 interface StitchingRun {
@@ -131,6 +202,7 @@ interface StitchingRow {
   id: string
   run_id: string
   client_workspace_id: string | null
+  stitch_heartbeat_at?: string | null
   runs: StitchingRun | StitchingRun[] | null
 }
 function firstStitchingRun(r: StitchingRow): StitchingRun | null {
@@ -142,35 +214,72 @@ export interface ReclaimStalledStitchesResult {
 }
 
 /**
- * #380 — staleness watchdog. Finds agent-video items stuck at `video_status='stitching'` whose
- * `runs.metadata.agent_video.stitchStartedAt` is older than {@link STITCH_STALE_MS} (a worker restart
- * between accepting the job and PATCHing `completed`) and reverts them to `rendering` so the reconcile
- * leg re-triggers the stitch next tick. The stale `stitchStartedAt` is cleared on revert so a re-stitch
- * stamps a fresh one (no immediate re-flap). Only agent-video storyboards are touched — Story Studio and
- * other `stitching` kinds are out of scope. Per-item isolation: one failure never aborts the sweep.
+ * Fetch the `stitching` candidates, preferring the heartbeat column. In the pre-DDL window the column
+ * does not exist and the SELECT would 42703 — retry without it, so the watchdog keeps running in
+ * legacy (stitchStartedAt-only) mode until the operator hand-runs the migration.
+ */
+async function fetchStitchingRows(
+  serviceClient: SupabaseClient,
+  limit: number,
+): Promise<{ rows: StitchingRow[]; heartbeatColumn: boolean }> {
+  const base = (cols: string) =>
+    serviceClient
+      .from('content_outputs')
+      .select(cols)
+      .eq('video_status', 'stitching')
+      .eq('content->>kind', AGENT_VIDEO_STORYBOARD_KIND)
+      .eq('is_current', true)
+      .limit(limit)
+
+  const withHb = await base('id, run_id, client_workspace_id, stitch_heartbeat_at, runs!inner(id, metadata)')
+  if (!withHb.error) return { rows: (withHb.data ?? []) as unknown as StitchingRow[], heartbeatColumn: true }
+  if (!isMissingHeartbeatColumn(withHb.error)) {
+    console.error('[reclaimStalledStitches] query failed:', withHb.error.message)
+    return { rows: [], heartbeatColumn: false }
+  }
+  const legacy = await base('id, run_id, client_workspace_id, runs!inner(id, metadata)')
+  if (legacy.error) {
+    console.error('[reclaimStalledStitches] query failed:', legacy.error.message)
+    return { rows: [], heartbeatColumn: false }
+  }
+  return { rows: (legacy.data ?? []) as unknown as StitchingRow[], heartbeatColumn: false }
+}
+
+/**
+ * #380 / U12 — TWO-MODE staleness watchdog for items stuck at `video_status='stitching'`.
+ *
+ *   - Heartbeat mode: once the worker has beaten for the current job (`stitch_heartbeat_at` non-null),
+ *     the item is reclaimed only when the beat is older than {@link STITCH_HEARTBEAT_STALE_MS} — a
+ *     slow-but-alive job (fresh beat, `stitchStartedAt` 15 min old) is NOT reverted, which kills the
+ *     silent duplicate-stitch cycle the old 10-minute rule produced on long jobs.
+ *   - Legacy mode: no heartbeat ever seen for this job (old worker build, pre-DDL window, or the job
+ *     died before its first beat) → the original `stitchStartedAt` > {@link STITCH_STALE_MS} rule.
+ *
+ * Reclaim reverts to `rendering` (the reconcile leg re-triggers the stitch next tick), clears the stale
+ * `stitchStartedAt` AND the stale heartbeat, so the re-stitch starts fresh in legacy mode. Only
+ * agent-video storyboards are touched. Per-item isolation: one failure never aborts the sweep.
  */
 export async function reclaimStalledStitches(serviceClient: SupabaseClient, limit = 20): Promise<ReclaimStalledStitchesResult> {
-  const { data, error } = await serviceClient
-    .from('content_outputs')
-    .select('id, run_id, client_workspace_id, runs!inner(id, metadata)')
-    .eq('video_status', 'stitching')
-    .eq('content->>kind', AGENT_VIDEO_STORYBOARD_KIND)
-    .eq('is_current', true)
-    .limit(limit)
-  if (error) {
-    console.error('[reclaimStalledStitches] query failed:', error.message)
-    return { reverted: 0 }
-  }
+  const { rows, heartbeatColumn } = await fetchStitchingRows(serviceClient, limit)
 
-  const cutoff = Date.now() - STITCH_STALE_MS
+  const startedCutoff = Date.now() - STITCH_STALE_MS
+  const heartbeatCutoff = Date.now() - STITCH_HEARTBEAT_STALE_MS
   let reverted = 0
-  for (const row of (data ?? []) as StitchingRow[]) {
+  for (const row of rows) {
     const run = firstStitchingRun(row)
-    const startedAt = run?.metadata?.agent_video?.stitchStartedAt
-    const startedMs = startedAt ? Date.parse(startedAt) : NaN
-    // Require a timestamp older than the window. A missing/unparseable timestamp is left alone (we can't
-    // bound its age); a fresh one is a still-running worker.
-    if (Number.isNaN(startedMs) || startedMs > cutoff) continue
+    const heartbeatAt = row.stitch_heartbeat_at ?? null
+    const heartbeatMs = heartbeatAt ? Date.parse(heartbeatAt) : NaN
+
+    if (!Number.isNaN(heartbeatMs)) {
+      // Heartbeat mode: a fresh beat = a live worker, regardless of how old stitchStartedAt is.
+      if (heartbeatMs > heartbeatCutoff) continue
+    } else {
+      // Legacy mode: bound the job's age by stitchStartedAt. A missing/unparseable timestamp is left
+      // alone (we can't bound its age); a fresh one is a still-running worker.
+      const startedAt = run?.metadata?.agent_video?.stitchStartedAt
+      const startedMs = startedAt ? Date.parse(startedAt) : NaN
+      if (Number.isNaN(startedMs) || startedMs > startedCutoff) continue
+    }
 
     try {
       // Take the SAME per-content-output lock the render/reconcile paths hold — this is what makes the
@@ -187,6 +296,9 @@ export async function reclaimStalledStitches(serviceClient: SupabaseClient, limi
           .maybeSingle()
         if (!claimed) return false // worker finished (or another sweep won) — nothing reverted
         if (run) await patchAgentVideoMeta(serviceClient, run.id, { stitchStartedAt: null })
+        // Clear the stale heartbeat too (only when the column exists) — a reclaimed job must never
+        // leave a beat behind for the NEXT job to be judged by.
+        if (heartbeatColumn) await clearStitchHeartbeat(serviceClient, row.id)
         return true
       })
       if (locked.acquired && locked.result === true) reverted++
@@ -195,4 +307,69 @@ export async function reclaimStalledStitches(serviceClient: SupabaseClient, limi
     }
   }
   return { reverted }
+}
+
+// ─── U8 — stitch-failure recovery ───
+
+export interface RecoverStitchFailuresResult {
+  recovered: number
+}
+
+/** The `video_stage` the U8 recovery rule stamps — SmartAssembly keys its retry-stitch affordance on it. */
+export const STITCH_FAILED_RETRYABLE_STAGE = 'stitch failed — retry available'
+
+/**
+ * U8 (R13) — `stitching → failed` is a dead-end only when nothing rendered. An item the WORKER failed
+ * (`video_stage` carries its `stitch failed:` prefix) that still has ≥1 completed scene with a clip is
+ * flipped back to `rendered` with {@link STITCH_FAILED_RETRYABLE_STAGE}, so the retry-stitch /
+ * accept-partial affordances (U9) can re-enter. All-scenes-render-failed items carry no such stage and
+ * keep `failed`. Idempotent across ticks: a recovered item is `rendered`, out of this query's scope.
+ */
+export async function recoverStitchFailures(serviceClient: SupabaseClient, limit = 20): Promise<RecoverStitchFailuresResult> {
+  const { data, error } = await serviceClient
+    .from('content_outputs')
+    .select('id, run_id, client_workspace_id, video_stage, runs!inner(id, storyboard)')
+    .eq('video_status', 'failed')
+    .like('video_stage', 'stitch failed:%')
+    .eq('content->>kind', AGENT_VIDEO_STORYBOARD_KIND)
+    .eq('is_current', true)
+    .limit(limit)
+  if (error) {
+    console.error('[recoverStitchFailures] query failed:', error.message)
+    return { recovered: 0 }
+  }
+
+  let recovered = 0
+  for (const row of (data ?? []) as unknown as Array<{
+    id: string
+    run_id: string
+    client_workspace_id: string | null
+    video_stage: string | null
+    runs: { id: string; storyboard: { sections?: StoryboardSection[] } | null } | Array<{ id: string; storyboard: { sections?: StoryboardSection[] } | null }> | null
+  }>) {
+    const run = Array.isArray(row.runs) ? row.runs[0] ?? null : row.runs
+    const sections = run?.storyboard?.sections
+    // The recovery precondition: completed clips exist to stitch. Without them the item is a true
+    // render failure and `failed` is the honest terminal state.
+    const hasClips = Array.isArray(sections) && sections.some((s) => s.render_status === 'completed' && s.clip_url)
+    if (!hasClips) continue
+
+    try {
+      const locked = await withAdvisoryLock(serviceClient, hashLockKey(`agent-video-render:${row.id}`), async () => {
+        const { data: claimed } = await serviceClient
+          .from('content_outputs')
+          .update({ video_status: 'rendered', video_stage: STITCH_FAILED_RETRYABLE_STAGE })
+          .eq('id', row.id)
+          .eq('video_status', 'failed') // CAS — never fight a concurrent transition
+          .like('video_stage', 'stitch failed:%')
+          .select('id')
+          .maybeSingle()
+        return Boolean(claimed)
+      })
+      if (locked.acquired && locked.result === true) recovered++
+    } catch (err) {
+      console.error(`[recoverStitchFailures] recovery failed for ${row.id}:`, err instanceof Error ? err.message : err)
+    }
+  }
+  return { recovered }
 }

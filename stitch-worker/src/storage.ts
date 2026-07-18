@@ -93,9 +93,46 @@ async function patchContentOutput(contentOutputId: string, data: Record<string, 
   }
 }
 
-/** Mark the feed item as the finished, playable combined video. */
+/**
+ * PATCH with the heartbeat column included, falling back to the same payload WITHOUT it when the
+ * column does not exist yet (the pre-DDL window: PostgREST rejects the unknown column with a 400
+ * PGRST204 naming it). The completion/failure report must never be lost to a missing optional
+ * column — a stranded `stitching` row is a far worse failure than a missing heartbeat clear.
+ */
+async function patchWithHeartbeatFallback(
+  contentOutputId: string,
+  data: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await patchContentOutput(contentOutputId, { ...data, stitch_heartbeat_at: null })
+    return
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    if (!message.includes('stitch_heartbeat_at')) throw err
+  }
+  await patchContentOutput(contentOutputId, data)
+}
+
+/**
+ * U12 — heartbeat: "this job is still alive". Best-effort BY DESIGN: a missing column (pre-DDL), a
+ * transient network error, or a row no longer `stitching` must never affect the job itself — the
+ * app-side watchdog simply falls back to its legacy stitchStartedAt rule when beats are absent.
+ * The `video_status=eq.stitching` filter in patchContentOutput means a beat for a finished/reclaimed
+ * job matches zero rows — a stale worker can never resurrect a heartbeat on a row it no longer owns.
+ */
+export async function reportHeartbeat(contentOutputId: string): Promise<void> {
+  try {
+    await patchContentOutput(contentOutputId, { stitch_heartbeat_at: new Date().toISOString() })
+  } catch (err) {
+    console.warn(
+      `[stitch] ${contentOutputId}: heartbeat skipped — ${err instanceof Error ? err.message.slice(0, 200) : err}`,
+    )
+  }
+}
+
+/** Mark the feed item as the finished, playable combined video (and clear the job's heartbeat). */
 export function reportCompletion(contentOutputId: string, videoUrl: string): Promise<void> {
-  return patchContentOutput(contentOutputId, {
+  return patchWithHeartbeatFallback(contentOutputId, {
     video_status: 'completed',
     video_url: videoUrl,
     video_progress: 100,
@@ -103,9 +140,9 @@ export function reportCompletion(contentOutputId: string, videoUrl: string): Pro
   })
 }
 
-/** Mark the combine as failed (feed shows failed; the app can retry). */
+/** Mark the combine as failed (feed shows failed; the app can retry). Clears the job's heartbeat. */
 export function reportFailure(contentOutputId: string, message: string): Promise<void> {
-  return patchContentOutput(contentOutputId, {
+  return patchWithHeartbeatFallback(contentOutputId, {
     video_status: 'failed',
     video_stage: `stitch failed: ${message.slice(0, 200)}`,
   })

@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
 import { assertConfig, STITCH_SECRET, PORT } from './config.js'
 import { stitchScenes, type StitchScene } from './stitch.js'
-import { downloadTo, uploadFinalVideo, reportCompletion, reportFailure } from './storage.js'
+import { downloadTo, uploadFinalVideo, reportCompletion, reportFailure, reportHeartbeat } from './storage.js'
 
 assertConfig()
 
@@ -94,9 +94,17 @@ app.post('/stitch', async (req, res) => {
   void pump()
 })
 
+/** U12 — beat every 60s while a job is actively processing (queued jobs do not beat — deferred). */
+const HEARTBEAT_INTERVAL_MS = 60_000
+
 async function processJob(contentOutputId: string, aspectRatio: string, scenes: SceneRequest[]): Promise<void> {
   const work = mkdtempSync(join(tmpdir(), `stitch-${contentOutputId}-`))
   console.log(`[stitch] ${contentOutputId}: ${scenes.length} scenes → ${work}`)
+  // Heartbeat while the job runs, so the app's watchdog can tell "slow but alive" from "restarted".
+  // Best-effort: reportHeartbeat swallows every error (missing column pre-DDL, transient network).
+  // First beat immediately — a long first download should already count as alive.
+  void reportHeartbeat(contentOutputId)
+  const heartbeat = setInterval(() => void reportHeartbeat(contentOutputId), HEARTBEAT_INTERVAL_MS)
   try {
     const local: StitchScene[] = []
     for (let i = 0; i < scenes.length; i++) {
@@ -122,6 +130,7 @@ async function processJob(contentOutputId: string, aspectRatio: string, scenes: 
       console.error(`[stitch] ${contentOutputId}: could not report failure:`, e instanceof Error ? e.message : e),
     )
   } finally {
+    clearInterval(heartbeat)
     rmSync(work, { recursive: true, force: true })
   }
 }

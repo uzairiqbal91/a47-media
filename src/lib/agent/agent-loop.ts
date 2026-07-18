@@ -472,7 +472,10 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
             workspaceId,
             userId,
             serviceClient,
-            conversationId
+            conversationId,
+            // Audit context: the task id links a provenance-stamping tool call (resolve_partial_video)
+            // back to the human instruction that triggered this turn (agent_tasks.triggered_by).
+            { agentTaskId: taskId }
           )
 
           writer.write({

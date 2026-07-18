@@ -11,7 +11,14 @@ vi.mock('@/lib/api/advisory-lock', () => ({
   withAdvisoryLock: async (_c: unknown, _k: unknown, work: () => Promise<unknown>) => ({ acquired: true, result: await work() }),
 }))
 
-import { triggerStitch, reclaimStalledStitches, STITCH_STALE_MS } from '@/lib/agent/video/stitch'
+import {
+  triggerStitch,
+  reclaimStalledStitches,
+  recoverStitchFailures,
+  STITCH_STALE_MS,
+  STITCH_HEARTBEAT_STALE_MS,
+  STITCH_FAILED_RETRYABLE_STAGE,
+} from '@/lib/agent/video/stitch'
 import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
 import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 
@@ -138,6 +145,7 @@ interface StitchRow {
   id: string
   run_id: string
   client_workspace_id: string | null
+  stitch_heartbeat_at?: string | null
   runs: { id: string; metadata: { agent_video?: Record<string, unknown> } | null }
 }
 
@@ -152,17 +160,21 @@ function watchdogClient(
     casMiss?: (id: unknown) => boolean
     /** The CAS revert THROWS for this content-output id (per-row isolation test). */
     revertThrows?: (id: unknown) => boolean
+    /** Pre-DDL: the heartbeat-including SELECT fails; the legacy-column retry succeeds. */
+    missingHeartbeatColumn?: boolean
   } = {},
 ) {
   const coUpdates: Array<{ vals: Record<string, unknown>; filters: Record<string, unknown> }> = []
   const runUpdates: Array<{ vals: Record<string, unknown>; filters: Record<string, unknown> }> = []
+  /** clearStitchHeartbeat's bare `update().eq()` awaits (no .select().maybeSingle()) land here. */
+  const hbClears: Array<{ vals: Record<string, unknown>; filters: Record<string, unknown> }> = []
   const selectFilters: Record<string, unknown> = {}
 
   function builder(table: string) {
-    const state = { table, op: 'select', vals: null as Record<string, unknown> | null, filters: {} as Record<string, unknown> }
+    const state = { table, op: 'select', cols: '', vals: null as Record<string, unknown> | null, filters: {} as Record<string, unknown> }
     const b: Record<string, unknown> = {}
     // NOTE: select() must not reset op — the CAS revert chain is .update().eq().eq().select('id').maybeSingle()
-    b.select = () => b
+    b.select = (cols?: string) => { if (state.op === 'select') state.cols = cols ?? ''; return b }
     b.update = (vals: Record<string, unknown>) => { state.op = 'update'; state.vals = vals; return b }
     b.eq = (col: string, val: unknown) => { state.filters[col] = val; if (state.op === 'select' && table === 'content_outputs') selectFilters[col] = val; return b }
     b.maybeSingle = async () => {
@@ -177,19 +189,23 @@ function watchdogClient(
       }
       return { data: null, error: null }
     }
-    b.limit = async () =>
-      table === 'content_outputs'
-        ? opts.queryError
-          ? { data: null, error: { message: 'db down' } }
-          : { data: rows, error: null }
-        : { data: null, error: null }
+    b.limit = async () => {
+      if (table !== 'content_outputs') return { data: null, error: null }
+      if (opts.queryError) return { data: null, error: { message: 'db down' } }
+      // Pre-DDL simulation: the heartbeat-including SELECT fails PGRST204-style; the legacy one works.
+      if (opts.missingHeartbeatColumn && state.cols.includes('stitch_heartbeat_at')) {
+        return { data: null, error: { code: 'PGRST204', message: "Could not find the 'stitch_heartbeat_at' column" } }
+      }
+      return { data: rows, error: null }
+    }
     b.then = (res: (v: unknown) => unknown) => {
       if (state.op === 'update' && table === 'runs') runUpdates.push({ vals: state.vals!, filters: state.filters })
+      if (state.op === 'update' && table === 'content_outputs') hbClears.push({ vals: state.vals!, filters: state.filters })
       return Promise.resolve({ error: null }).then(res)
     }
     return b
   }
-  return { client: { from: (t: string) => builder(t) } as never, coUpdates, runUpdates, selectFilters }
+  return { client: { from: (t: string) => builder(t) } as never, coUpdates, runUpdates, hbClears, selectFilters }
 }
 
 function stitchRow(id: string, stitchStartedAt: string | null | undefined): StitchRow {
@@ -267,5 +283,130 @@ describe('reclaimStalledStitches (#380 watchdog)', () => {
     const res = await reclaimStalledStitches(client)
     expect(res.reverted).toBe(1)
     expect(coUpdates.map((u) => u.filters.id)).toEqual(['c'])
+  })
+})
+
+// ─── U12 — TWO-MODE watchdog (heartbeat-aware) ───
+
+function heartbeatRow(id: string, heartbeatAt: string | null, stitchStartedAt: string | null): StitchRow {
+  return { ...stitchRow(id, stitchStartedAt), stitch_heartbeat_at: heartbeatAt }
+}
+
+const staleHb = () => new Date(Date.now() - STITCH_HEARTBEAT_STALE_MS - 30_000).toISOString()
+const freshHb = () => new Date(Date.now() - 45_000).toISOString()
+
+describe('reclaimStalledStitches (U12 two-mode)', () => {
+  it('a FRESH heartbeat protects a job whose stitchStartedAt is 15 min old (slow but alive)', async () => {
+    const fifteenMinAgo = new Date(Date.now() - 15 * 60_000).toISOString()
+    const { client, coUpdates } = watchdogClient([heartbeatRow('co-slow', freshHb(), fifteenMinAgo)])
+    const res = await reclaimStalledStitches(client)
+    expect(res.reverted).toBe(0)
+    expect(coUpdates).toHaveLength(0)
+  })
+
+  it('a STALE heartbeat reclaims the job AND clears the heartbeat', async () => {
+    const { client, coUpdates, hbClears } = watchdogClient([heartbeatRow('co-dead', staleHb(), freshTs())])
+    const res = await reclaimStalledStitches(client)
+    expect(res.reverted).toBe(1)
+    expect(coUpdates[0].vals).toMatchObject({ video_status: 'rendering' })
+    // the stale beat is cleared so the NEXT job is never judged by it
+    expect(hbClears.some((u) => u.vals.stitch_heartbeat_at === null && u.filters.id === 'co-dead')).toBe(true)
+  })
+
+  it('column null (no beat ever seen) → the legacy 10-minute stitchStartedAt rule applies', async () => {
+    const { client, coUpdates } = watchdogClient([
+      heartbeatRow('co-legacy-stale', null, staleTs()),
+      heartbeatRow('co-legacy-fresh', null, freshTs()),
+    ])
+    const res = await reclaimStalledStitches(client)
+    expect(res.reverted).toBe(1)
+    expect(coUpdates.map((u) => u.filters.id)).toEqual(['co-legacy-stale'])
+  })
+
+  it('pre-DDL (column missing): the SELECT falls back to legacy mode and the watchdog still works', async () => {
+    const { client, coUpdates, hbClears } = watchdogClient(
+      [stitchRow('co-stale', staleTs())],
+      { missingHeartbeatColumn: true },
+    )
+    const res = await reclaimStalledStitches(client)
+    expect(res.reverted).toBe(1)
+    expect(coUpdates[0].vals).toMatchObject({ video_status: 'rendering' })
+    // no heartbeat clear attempted against a column that does not exist
+    expect(hbClears).toHaveLength(0)
+  })
+})
+
+// ─── U8 — stitch-failure recovery ───
+
+interface FailedRow {
+  id: string
+  run_id: string
+  client_workspace_id: string | null
+  video_stage: string | null
+  runs: { id: string; storyboard: { sections?: StoryboardSection[] } | null }
+}
+
+function recoveryClient(rows: FailedRow[], opts: { casMiss?: boolean } = {}) {
+  const coUpdates: Array<{ vals: Record<string, unknown>; filters: Record<string, unknown> }> = []
+  const selectFilters: Record<string, unknown> = {}
+
+  function builder(table: string) {
+    const state = { op: 'select', filters: {} as Record<string, unknown>, vals: null as Record<string, unknown> | null }
+    const b: Record<string, unknown> = {}
+    b.select = () => b
+    b.update = (vals: Record<string, unknown>) => { state.op = 'update'; state.vals = vals; return b }
+    b.eq = (col: string, val: unknown) => { state.filters[col] = val; if (state.op === 'select' && table === 'content_outputs') selectFilters[col] = val; return b }
+    b.like = (col: string, val: unknown) => { state.filters[`like:${col}`] = val; if (state.op === 'select' && table === 'content_outputs') selectFilters[`like:${col}`] = val; return b }
+    b.maybeSingle = async () => {
+      if (state.op === 'update' && table === 'content_outputs') {
+        coUpdates.push({ vals: state.vals!, filters: state.filters })
+        return { data: opts.casMiss ? null : { id: state.filters.id }, error: null }
+      }
+      return { data: null, error: null }
+    }
+    b.limit = async () => (table === 'content_outputs' ? { data: rows, error: null } : { data: null, error: null })
+    b.then = (res: (v: unknown) => unknown) => Promise.resolve({ error: null }).then(res)
+    return b
+  }
+  return { client: { from: (t: string) => builder(t) } as never, coUpdates, selectFilters }
+}
+
+function failedRow(id: string, sections: StoryboardSection[]): FailedRow {
+  return {
+    id,
+    run_id: `run-${id}`,
+    client_workspace_id: 'ws-1',
+    video_stage: 'stitch failed: ffmpeg exited 1',
+    runs: { id: `run-${id}`, storyboard: { sections } },
+  }
+}
+
+describe('recoverStitchFailures (U8)', () => {
+  it('flips a stitch-failed item WITH completed clips back to rendered with the retryable stage, CAS-guarded', async () => {
+    const { client, coUpdates, selectFilters } = recoveryClient([failedRow('co-1', sections())])
+    const res = await recoverStitchFailures(client)
+    expect(res.recovered).toBe(1)
+    expect(coUpdates[0].vals).toEqual({ video_status: 'rendered', video_stage: STITCH_FAILED_RETRYABLE_STAGE })
+    // CAS: only a row still `failed` with the worker's stage prefix is recovered
+    expect(coUpdates[0].filters.video_status).toBe('failed')
+    expect(coUpdates[0].filters['like:video_stage']).toBe('stitch failed:%')
+    // the sweep itself is scoped to worker-failed agent storyboards
+    expect(selectFilters.video_status).toBe('failed')
+    expect(selectFilters['like:video_stage']).toBe('stitch failed:%')
+    expect(selectFilters['content->>kind']).toBe(AGENT_VIDEO_STORYBOARD_KIND)
+  })
+
+  it('leaves an item with NO completed clips failed (true render failure — recovery would be a lie)', async () => {
+    const allFailed = sections().map((s) => ({ ...s, render_status: 'failed' as const, clip_url: null }))
+    const { client, coUpdates } = recoveryClient([failedRow('co-none', allFailed)])
+    const res = await recoverStitchFailures(client)
+    expect(res.recovered).toBe(0)
+    expect(coUpdates).toHaveLength(0)
+  })
+
+  it('is idempotent across ticks: the CAS zero-match (already recovered) is not counted', async () => {
+    const { client } = recoveryClient([failedRow('co-again', sections())], { casMiss: true })
+    const res = await recoverStitchFailures(client)
+    expect(res.recovered).toBe(0)
   })
 })
