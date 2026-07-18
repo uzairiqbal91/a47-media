@@ -2,38 +2,65 @@
 
 *Snapshot: 2026-07-18. Supersedes `2026-07-17-001-priority-backlog.md`. Verified against `main` (code + prod) this session. Every item is a live GitHub issue unless marked otherwise.*
 
-**How to use:** this is "what to work on next." The strategic north star has shifted — see **§ The Transformation** — but the security and correctness debt is fixed first. Read alongside `2026-07-15-002-run1-resume-state.md` (canonical handoff detail).
+*Refreshed 2026-07-18 (later, this session): **Transformation Phase 1 — agent-native video — is DONE and live in prod** (code + migrations verified). The near-term queue now leads with the Phase-1 debt tail (#383/#380/#381/#382), not the P0 security block (all three P0s cleared earlier today).*
+
+*Refreshed 2026-07-18 (evening): **the Phase-1 debt tail is CLOSED.** PR #385 (deduct-first, #383) and PR #386 (#380/#381/#382/#369/#361/#350) are **MERGED to `main`**, each through a full multi-agent review → fix → verify loop (review fixes landed as `cbadb354` on #385 and `5d102993` on #386; details in `docs/plans/2026-07-18-003-fix-agent-video-phase1-closeout-plan.md`). The next build work is the P2 graphics gate / Phase 2 brand model — plus closing the now-fixed GitHub issues themselves (#383/#380/#381/#382/#369/#350/#361) if the merges didn't auto-close them.*
+
+**How to use:** this is "what to work on next." The strategic north star has shifted — see **§ The Transformation** — the P0 security block and Phase 1 (native video) are done; what remains is Phase 1's correctness/billing tail, then the graphics/brand/runtime phases and finally wizard retirement. Read alongside `2026-07-15-002-run1-resume-state.md` (canonical handoff detail).
 
 ---
 
-## What changed since the 2026-07-17 snapshot
+## What changed (this session, 2026-07-18 — later refresh)
 
-- **#357 — FIXED this session (PR #375).** `client_workspaces.owner_all` now gates on `is_staff()` in both `USING` and `WITH CHECK`. Applied to prod via `ALTER POLICY`; proven both ways under forged JWT claims (non-staff INSERT → `42501`; staff INSERT → passes, rolled back). All 14 rows had staff creators, so no row was orphaned. **This unblocks #362.**
-- **PR #310 — CLOSED (superseded by #316).** 187 files, `CONFLICTING`, 6 known P0s. Its one live-critical fix (social-posting `42P10`) already shipped independently as **#311** (`ff5a0f63` on `main`), so closing lost nothing. Durable-runtime work continues as landable slices under #316.
-- **#359 — CLOSED** (live-client guideline validation completed 2026-07-17). This was the "switch the #354 release on" item.
-- **#354 / #356 — MERGED** (onboarding lifecycle + gate-column write-block).
-- **#322 — CLOSED** (resolved Trigger deploy-collision incident).
-- **New direction:** retire the legacy create wizard in favour of **agentic-native content generation** for text / graphic / audio / video, via agent tools + external API/MCP connections. Scoped to the create wizard only (Story Studio / AI Videos / AI Images / Reels stay standalone for now). See **§ The Transformation**.
+**Transformation Phase 1 (agent-native video) shipped:**
+- **PR #378 (U1–U4, Phase 1a) + PR #379 (U5/U6/U7/U8, Phase 1b) — MERGED to `main`.** Brand-Kit Video config, workspace-scoping bridge, `generate_video` routing (avatar + scene), multi-scene storyboard → review-in-chat → per-scene render → **server-side stitch** (self-contained ffmpeg worker on Railway) → workspace feed, with a `CRON_SECRET`-gated `agent-video-drain` reconcile cron. PR #384 captured the SET-ROLE guard-verification caveat.
+- **All Phase-1 migrations applied to prod (probed live this session):** `runs.storyboard`, `content_outputs.video_status` (123 rows live), `brand_kits` video config, `ai_avatar_generations.client_workspace_id`, and the `agent_video_block_client_writes` trigger. **Verified live end-to-end in berita ks** (storyboard → 2-scene render + Malay ElevenLabs voiceover → auto-stitch → one 14s 9:16 MP4).
+- **#369 (free-form format intent) — DONE in code** (PR #373 merged; `generate_full_pipeline` now takes a `modality` selector + a free-form `format` string, so "long form post" reaches `Blog Post Long`). **Issue still open → verify & close.**
 
-**Triage result:** no open issue is secretly already solved — #350 and #346 re-confirmed present in code this session; the rest match the 2026-07-17 verification. Nothing else to close.
+**New debt the queue must absorb** — all deferred follow-ups from the PR #379 review (the Phase-1 tail):
+- **#383** — billing free-render window (row inserted `pending` before `deduct_credits`; the 60s drain can pick up an uncharged render). Systemic: agent video + Story Studio `submitShotRender`. **Money bug — top of the new work.**
+- **#380** — no `stitching` staleness watchdog → a stitch-worker restart strands a `content_outputs` row at `stitching` forever.
+- **#381** — no failed-scene retry affordance (the stall itself was fixed in review; a genuine retry is not built).
+- **#382** — the new agent-video routes (approve-render, cron, scene edit, reorder) have **zero tests**.
+- **#370** — retire `/dashboard/create` wizard **entirely** — now a concrete, data-backed issue (17 runs / 60d, only 1 non-staff). This is the Transformation's Phase 4.
+
+**Earlier this session (still current):**
+- **#357 — FIXED (PR #375).** `client_workspaces.owner_all` gates on `is_staff()` both ways; applied to prod; all 14 rows had staff creators. **Unblocks #362.**
+- **PR #310 — CLOSED** (superseded by #316; its one live-critical fix shipped as #311). **#359 — CLOSED.** **#354 / #356 — MERGED.** **#322 — CLOSED.**
+
+**Triage result:** no other open issue is secretly already solved — #350, #346, #349, #364 re-confirmed present in code. Only #369 is done-but-open.
+
+**Evening close-out (PRs #385 + #386, both MERGED to `main`):**
+- **#383 ✅ (PR #385)** — deduct-first at all three render sites (`submit-single-scene`, Story Studio `submitShotRender`, multi-scene `render-scenes`): `deduct_credits(p_dedupe_id=genId)` strictly precedes the drain-visible `pending` insert (prod `deduct_credits` verified live: dedupe on the FK-free `credit_transactions.dedupe_id`, replay → no-op). Review hardening on top: the shot site got a **pre-charge link + a dedupe-transaction-checked crash-heal in `drainStoryShots`** (refunds the exact landed amount for a charge whose gen row never got inserted), the reconcile heal distinguishes gen-row **read errors** from missing rows (a blip can no longer refund/requeue a live render), the KTD2 pre-link write is checked before charging, and the shared `_charge-order` harness is **per-id paired** (a multi-scene interleaving can't false-pass) with its own self-test.
+- **#380 ✅ (PR #386)** — `stitching` staleness watchdog: `stitchStartedAt` stamped in `runs.metadata.agent_video`, `reclaimStalledStitches` (advisory-locked per row, CAS-checked) reverts stale items to `rendering`; the Railway stitch worker also dedupes in-flight jobs by `contentOutputId` so a watchdog re-POST under backlog can't run a duplicate ffmpeg job.
+- **#381 ✅ (PR #386)** — failed-scene retry: re-approving a `rendered` item with ≥1 failed scene requeues ONLY the failed scenes under the render lock (completed scenes never re-charge); "Retry N failed scenes" button in SmartAssembly. Review hardening: the retry writes nothing pre-lock, a lock-refused retry 409s instead of falsely succeeding, `published` items can't retry-wedge, and a **partial terminal item is held at `rendered` (never auto-stitched)** so the retry stays reachable once the stitch worker goes live — "accept partial & stitch anyway" is a follow-up affordance.
+- **#382 ✅ (PR #386)** — route tests landed for approve-render (incl. the retry gate), the `agent-video-drain` cron (CRON_SECRET auth + watchdog leg), scene, and reorder.
+- **#369 ✅ verified (PR #386)** — `generate-pipeline-format-intent.test.ts` proves the free-form `format_description` + `modality` schema and that a long-form request reaches the Custom Text spec with words honored. **Close the GitHub issue with a pointer to PR #373.**
+- **#350 ✅ (PR #386)** — dead publish fallback deleted; independently verified against prod before merge: 0 of 1,519 workspace-less `content_outputs` are approved/published, so the explicit 403 cuts off nothing.
+- **#361 ✅ (PR #386)** — onboarding gate folded into `resolveWorkspaceActor({ requireOnboarded: true })`; chat, automations, social-post migrated, and the review extended it to approve-render/scene/reorder (defence-in-depth). The publish route deliberately keeps the standalone two-call form — folding it would collapse the onboarding 403 into its anti-enumeration 403.
+- **Review-surfaced follow-ups (small, not blocking):** an "accept partial & stitch anyway" affordance; a worker heartbeat (or tuned `STITCH_STALE_MS`) before heavy stitch traffic; `get_video_assembly` doesn't expose per-scene `render_status` to the agent (context-parity gap); the deduct-first core is triplicated across the three sites (extract-worthy in a calm follow-up); refund failures are log-only (no alerting).
 
 ---
 
 ## Near-term ordered queue
 
-### P0 — Security (do first, regardless of the transformation)
-1. **#357 — ✅ DONE this session** (PR #375, applied to prod). Left here for the record.
-2. **#351 — ✅ CLOSED 2026-07-18.** Both leaked secrets neutralized.
-   - **DB password (`AGENT_RUNTIME_DB_URL`)** — `agent_runtime_role` (0 active connections, runtime never deployed) set `NOLOGIN`; leaked password now inert. Reversible when #316 builds the runtime.
-   - **`TRIGGER_SECRET_KEY`** — regenerated by the operator in the Trigger.dev dashboard (A47 workbench project `proj_wmimxjbhngdsmpegozmx`, isolated — NewsroomOS unaffected). Leaked key no longer authenticates.
-3. **#365 — ✅ FIXED & APPLIED to prod (PR #376).** `sc.episode_id = sc.episode_id` (always true) → `sc.episode_id = story_shots.episode_id`. Applied via MCP (operator authorized). Proven both ways: forged episode-mismatch INSERT → `42501`; consistent INSERT → passes RLS. All 163 existing shots were already consistent (0 rejected).
+### P0 — Security (all cleared 2026-07-18)
+- **#357 ✅** (PR #375, prod) · **#351 ✅** (both leaked secrets neutralized) · **#365 ✅** (PR #376, prod, proven both ways). Left here for the record; nothing outstanding.
 
-### P1 — Correctness & hardening
-4. **#350 — content-feed publish dead fallback.** `src/app/api/content-feed/[id]/publish/route.ts:76` queries `runs.eq('id', co.id)` (should be `co.run_id`) → always null → always 403. Confirmed still present. The self-serve path was retired in #354, so **drop the dead fallback** rather than fix it. Pure code, ~15 min.
-5. **#361 — fold `requireOnboarded` into `resolveWorkspaceActor`.** Opt-in second call today; a future side-effecting route can forget the onboarding gate. Defense-in-depth refactor, contained.
-6. **#343 — voice re-key.** `resolveAutomationVoice` keys the cloned voice on `publisher_id` → a client run uses the triggerer's personal voice. Needs a workspace-scoped voice link (migration) → then fold `voice` into `loadBrandIdentity`. **Plan the migration first.**
-7. **#349 — robust article search + lens-version filter.** Literal `.ilike('title','%kw%')` is brittle; the lens query has no `is_current`/`is_definitive` filter → arbitrary version. Lower urgency now the agent prefers `research_topic`. Own PR (changes the prompt).
-8. **#364 — [Story Studio, IN SCOPE] `motion_board_status` not covered by `story_studio_block_client_writes`.** Client could forge it on own rows; RLS confines it (no cross-user leak, no billing impact). Low, but in scope.
+### P1 — Close out Phase 1 (agent-native video) — ✅ ALL DONE (PRs #385 + #386, merged 2026-07-18 evening)
+> The full tail shipped through review-fix-verify loops. See "Evening close-out" above for what each fix actually contains (the reviews added real hardening beyond the issue scopes).
+1. **#383 ✅** — deduct-first at all three sites + shot-site crash-heal + per-id charge-order harness (PR #385).
+2. **#380 ✅** — `stitching` watchdog (advisory-locked, CAS-checked) + worker in-flight dedupe (PR #386).
+3. **#382 ✅** — the four route-test suites landed (PR #386).
+4. **#381 ✅** — failed-scene retry, race-hardened; partial items held at `rendered` so retry survives worker enablement (PR #386).
+5. **#369 ✅ verified** — format-intent test landed (PR #386); **the GitHub issue still needs closing** (pointer: PR #373).
+
+### P1 — Correctness & hardening (pre-existing)
+6. **#350 ✅ DONE** (PR #386) — dead publish fallback deleted (prod-verified safe).
+7. **#361 ✅ DONE** (PR #386) — onboarding gate folded into the resolver; extended to the video routes in review.
+8. **#343 — voice re-key.** `resolveAutomationVoice` keys the cloned voice on `publisher_id` → a client run uses the triggerer's personal voice. Needs a workspace-scoped voice link (migration) → then fold `voice` into `loadBrandIdentity`. **Now doubly-motivated:** Phase 1's scene narration already uses the Brand-Kit ElevenLabs voice, so this is the last leak of publisher voice into client work. **Plan the migration first** (Transformation Phase 2).
+9. **#349 — robust article search + lens-version filter.** Literal `.ilike('title','%kw%')` is brittle; the lens query has no `is_current`/`is_definitive` filter → arbitrary version. Lower urgency now the agent prefers `research_topic`. Own PR (changes the prompt).
+10. **#364 — [Story Studio, IN SCOPE] `motion_board_status` not covered by `story_studio_block_client_writes`.** Client could forge it on own rows; RLS confines it (no cross-user leak, no billing impact). Low, but in scope.
 
 ### P2 — Product
 - **▶ GATE — validate native graphics with REAL uploaded brand photos** before #345–#347. Live A/B showed brand refs only weakly steer Seedream and scraped assets are poor style refs; **reference QUALITY is the lever.** Upload clean photos (Brand Sources upload shipped in #338) and judge the match first. *(Decision gate, not an issue.)*
@@ -42,8 +69,8 @@
 - **#347 — native graphics polish:** overlay typography (generic system fonts + scrim today) + transient-failure telemetry / stronger per-slide retry.
 - **#348 — feed realtime for automation/cron content** (feed refresh is chat-driven; add a `content_outputs` realtime publication).
 - **#360 — chat polish:** citation dates · reconcile-MERGE-not-replace · "Thinking…" auto-clear · resumable mid-stream retry (today's retry is pre-token only).
-- **#362 — client-reviewer tier** (a client approves their own guideline). `canApprove` already exists; **now UNBLOCKED** (#357 fixed). Approvals stay server-verified, never a client-held token.
-- **#315 — [CI] migration-replay + REVOKE probe self-skip** on a filename gate and report SUCCESS. #354's migrations, #356's trigger, and **this session's #357 migration** are not CI-verified. Rename the ~7 legacy migration filenames so the replay runs.
+- **#362 — client-reviewer tier** (a client approves their own guideline). `canApprove` already exists; **now UNBLOCKED** (#357 fixed). Approvals stay server-verified, never a client-held token. *(Also listed in sequencing #4 — small client-facing win.)*
+- **#315 — [CI] migration-replay + REVOKE probe self-skip** on a filename gate and report SUCCESS. #354's migrations, #356's trigger, this session's #357/#365 migrations, **and all six Phase-1 `20260718_*` migrations** are not CI-verified. Rename the ~7 legacy migration filenames so the replay runs.
 
 ### P3 — Big (plan-first) & optional
 - **#344 — retire the legacy per-user `brand_kits` path** + RLS rewrite (~15 `.eq('publisher_id', user.id).single()` readers). Big, risky (self-serve implications). **Own plan.** *This is a prerequisite for a clean agentic-native brand model — see Transformation Phase 2.*
@@ -83,7 +110,9 @@
 
 **Entry points to repoint (11 links to `/dashboard/create`):** main nav ("Create" in `NavSheetContent.tsx`), `not-found.tsx`, `OnboardingChecklist`, `ContentPipeline`, `TrendingSources`, `DashboardHeader`, `DashboardArticleCard`, article/history/lens detail pages, `useBackgroundJobPoller`. All must land on a workspace/agentic-create entry so retirement leaves no dead links.
 
-### Phase 1 — Agent-native video (the focus of the first build plan)
+### Phase 1 — Agent-native video ✅ DONE (shipped & live in prod, 2026-07-18)
+
+> **Status:** MERGED (PR #378 + #379) and verified live in berita ks. Migrations all applied to prod. **The debt tail (#383/#380/#381/#382 + #369 verification, plus filler #350/#361) is CLOSED — PRs #385 + #386 merged 2026-07-18 evening.** The refine/iterate loop below (`refine_content`) is the one un-started sub-item.
 
 > **Detailed implementation plan:** `docs/plans/2026-07-18-002-*` (created via /ce-plan). This backlog stays the living tracker; the plan carries the units of work.
 
@@ -128,16 +157,20 @@ Publisher-scoped ad-hoc creation has nowhere to go in the client-workspace model
 > stays fully live as the fallback until then. `src/lib/content/generate-video.ts` (the only VPS-worker
 > full-video generator) must not be deleted until the agent path is repointed at it and verified.
 
-**Dependency shape:** Phase 0 is DONE. Phase 1 (build) can start immediately on today's stack. Phases 1.5 and 3 (#316) can proceed in parallel as their own plans. **Phase 4 (delete) gates on Phases 1, 1.5, and 2 landing** — and the wizard's video path specifically gates on Phase 1 item 1 shipping and working.
+**Dependency shape:** Phases 0 and **1 are DONE — including the debt tail** (PRs #385 + #386 merged; only the GitHub-issue closes remain). Phases 1.5 and 3 (#316) can proceed in parallel as their own plans. Phase 2 (#343 → #344) is the next build phase. **Phase 4 (#370, delete) gates on Phases 1, 1.5, and 2 landing** — Phase 1's ship-and-work condition is now met, so the remaining gate is 1.5 (ad-hoc home) + 2 (brand model) + #370's own dogfood.
 
 ---
 
 ## Recommended sequencing (this + next sprint)
 
-1. **P0 security block — CLEARED ✅:** #357 applied (PR #375), #351 closed, #365 applied + verified (PR #376). All three P0s done this session.
-   **Transformation Phase 1 plan:** `docs/plans/2026-07-18-002-feat-agent-native-video-plan.md` (doc-reviewed; U0 spike already found the worker **already stitches multi-scene video** server-side — flagship risk largely retired).
-2. **P1 quick wins:** **#350** (delete dead fallback) and **#361** (gate fold-in) are contained; do them next. **#343** needs a migration — plan it as part of Transformation Phase 2.
-3. **Transformation Phase 1:** audit is done (see § The Transformation). Start with **video one-shot render** (biggest gap + highest regression risk — two divergent generators today), and land **#346** (native infographic) as the graphics down-payment. Fold audio-voice into **#343**.
-4. **#362** is now unblocked — a small, high-visibility client-facing win.
-5. **Parallel plans:** **#316** (durable runtime) and **#344** (brand-kit retirement) each get their own plan; both are Transformation prerequisites.
-6. **CI:** **#315** — rename legacy migrations so the replay actually runs; #357's migration especially wants coverage.
+Both the P0 security block **and** Transformation Phase 1 (agent-native video) are done and live. The through-line now: **finish Phase 1 properly → down-payment on graphics → unify the brand model → then retire the wizard.**
+
+1. **Close out Phase 1 first (this sprint). ✅ DONE** — shipped as PRs **#385** (#383) and **#386** (#380/#381/#382/#369/#350/#361), both merged 2026-07-18 evening after full review-fix-verify loops. Remaining bookkeeping: close the GitHub issues (#383/#380/#381/#382/#369/#350/#361) if not auto-closed.
+2. **P1 quick wins in parallel: ✅ DONE** — #350 and #361 rode in PR #386.
+3. **Graphics down-payment (#346):** native infographic on Seedream + brand refs, retiring the Gemini path. **Gate:** first validate native graphics against REAL uploaded brand photos (the ▶ decision gate under P2) — reference *quality* is the lever. Then #345/#347 follow.
+4. **#362** — client-reviewer tier — now unblocked (#357 fixed); small, high-visibility client win. Slot it whenever a client-facing surface is wanted.
+5. **Transformation Phase 2 (brand/data model):** **#343** (voice re-key — needs a migration; now the last publisher-voice leak since Phase 1 narration already reads the Brand-Kit voice) then **#344** (retire per-user `brand_kits`). Each gets its own plan. Prerequisite for a clean agentic brand model.
+6. **Transformation Phase 3 — #316 (durable runtime):** own plan, parallel track, on the isolated Trigger project. Foundational to a full multi-format turn + human-in-the-loop `publish_content`.
+7. **Transformation Phase 1.5 (#370 groundwork):** give ad-hoc/publisher-scoped creation a workspace home. **This gates wizard retirement** — do it before #370.
+8. **Transformation Phase 4 — #370 (retire the wizard):** flip the agent to default behind a flag, dogfood, then delete `/dashboard/create` + `src/components/wizard/**` + the orphaned `generate-video.ts`/`TemplateAssigner`/`render-figma-slides`. **Gates on Phases 1, 1.5, and 2 landing** — and the hard operator directive: do not touch the wizard's video path until the agent video path is proven (✅ now met, but keep the wizard live as fallback until #370's own dogfood clears).
+9. **CI: #315** — rename ~7 legacy migration filenames so the replay + REVOKE probe actually run; the Phase-1 and #357/#365 migrations especially want coverage.
