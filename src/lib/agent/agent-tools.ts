@@ -983,6 +983,11 @@ async function executeGenerateVideo(
   }
 
   if (decision.route === 'avatar') {
+    // The avatar route reaches executeGenerateAvatar DIRECTLY (not via the dispatcher), so re-assert
+    // the policy for the delegated capability: a workspace whose enabledTools allowlists
+    // generate_video but omits generate_avatar must not reach HeyGen through this path. Throws
+    // ToolNotEnabledError → outer catch → access-denied (same boundary the dispatcher enforces).
+    await assertToolEnabled('generate_avatar', workspaceId, serviceClient)
     // Delegate to the avatar executor (reuses its validation + feed bridge). presenterAvatarId is a
     // preset id, or a generated-portrait URL.
     const presenterId = video.presenterAvatarId ?? ''

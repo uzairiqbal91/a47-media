@@ -54,17 +54,17 @@ function toVideoStatus(status: unknown): 'processing' | 'completed' | 'failed' {
   return 'processing'
 }
 
-/** Read the minimal shared shape from either generation table. */
+/** Read the minimal shared shape from either generation table (status + completed URL). */
 async function readGenerationRow(
   serviceClient: SupabaseClient,
   ref: GenerationRef,
-): Promise<{ status: unknown; video_url: string | null; client_workspace_id: string | null } | null> {
+): Promise<{ status: unknown; video_url: string | null } | null> {
   const { data } = await serviceClient
     .from(ref.table)
-    .select('status, video_url, client_workspace_id')
+    .select('status, video_url')
     .eq('id', ref.id)
     .maybeSingle()
-  return (data as { status: unknown; video_url: string | null; client_workspace_id: string | null } | null) ?? null
+  return (data as { status: unknown; video_url: string | null } | null) ?? null
 }
 
 /** The existing bridge-written feed row for this generation, if any (idempotency key). */
@@ -79,6 +79,11 @@ async function findExistingFeedRow(
     .eq('client_workspace_id', workspaceId)
     .eq('content->>source_generation_id', genId)
     .eq('is_current', true)
+    // order+limit(1) so a rare duplicate (the check-then-insert has no supporting unique index yet —
+    // F-uniq) resolves to the oldest canonical row instead of making .maybeSingle() throw on >1,
+    // which would otherwise wedge every future sync for that generation.
+    .order('created_at', { ascending: true })
+    .limit(1)
     .maybeSingle()
   return (data as { id: string; run_id: string } | null) ?? null
 }
@@ -144,24 +149,34 @@ export async function linkGenerationToWorkspace(params: {
   const { serviceClient, workspaceId, actorUserId, generationRef, modality, conversationId, title } = params
   const genId = generationRef.id
 
-  // 1. Stamp the workspace id on the generation row (idempotent, best-effort).
-  await serviceClient
+  // 1. Stamp the workspace id on the generation row (idempotent, best-effort). A stamp miss leaves
+  //    the generation invisible to the workspace-scoped avatar executors (get/list/delete), so we
+  //    surface it rather than swallow the error — the feed row below still makes the item visible.
+  const { error: stampErr } = await serviceClient
     .from(generationRef.table)
     .update({ client_workspace_id: workspaceId })
     .eq('id', genId)
+  if (stampErr) {
+    console.warn(
+      `[media-bridge] failed to stamp client_workspace_id on ${generationRef.table}/${genId} — avatar executors won't see it:`,
+      stampErr.message,
+    )
+  }
 
   // 2. Read the generation's current state so the feed row reflects it.
   const gen = await readGenerationRow(serviceClient, generationRef)
   const videoStatus = toVideoStatus(gen?.status)
   const videoUrl = videoStatus === 'completed' ? gen?.video_url ?? null : null
 
-  // 3. Idempotency: reflect state into an existing feed row rather than duplicating it.
+  // 3. Idempotency: reflect state into an existing feed row rather than duplicating it — and keep the
+  //    anchor run's status in lockstep so the in-flight run watcher clears/fires correctly.
   const existing = await findExistingFeedRow(serviceClient, workspaceId, genId)
   if (existing) {
     await serviceClient
       .from('content_outputs')
       .update({ video_status: videoStatus, ...(videoUrl ? { video_url: videoUrl } : {}) })
       .eq('id', existing.id)
+    await serviceClient.from('runs').update({ status: videoStatus }).eq('id', existing.run_id)
     return { linked: true, created: false, contentOutputId: existing.id, runId: existing.run_id }
   }
 
@@ -181,7 +196,10 @@ export async function linkGenerationToWorkspace(params: {
       publisher_id: actorUserId,
       lens_version_id: lensVersionId,
       format_spec_id: formatSpecId,
-      status: 'completed',
+      // Track the real generation state, not a blanket 'completed': the in-flight run watcher keys
+      // its pending-indicator + completion-toast off runs.status ('processing' is in-flight;
+      // 'completed'/'failed' are terminal). Later transitions are kept in lockstep via the sync path.
+      status: videoStatus,
       client_workspace_id: workspaceId,
       ...(conversationId ? { conversation_id: conversationId } : {}),
       metadata: { agent_media: { table: generationRef.table, id: genId, modality } },
@@ -311,25 +329,56 @@ export async function createStoryboardFeedItem(params: {
 }
 
 /**
- * Update-only feed sync for reconcilers (e.g. the avatar reupload cron) that finalize a generation
- * OUTSIDE a request. Reflects the generation's latest status + (permanent) video_url into the
- * bridge-written feed row. No-op when no feed row exists (a non-agent generation, or one the bridge
- * never linked). Never creates a run — it only syncs what the bridge already created.
+ * Feed reconciler for jobs that finalize a generation OUTSIDE a request (the reupload/poll crons).
+ * Reflects the generation's latest status + (permanent) video_url into the bridge-written feed row,
+ * keeping the anchor run's status in lockstep so the in-flight watcher clears/fires correctly.
+ *
+ * CREATE-OR-SYNC: when no feed row exists yet AND the caller supplies `actorUserId`, it BACKFILLS the
+ * link (the inline bridge may have been missed — process death, a transient throw, or a then-degraded
+ * workspace), so a charged clip can't be permanently stranded out of the feed. Without an actor it
+ * stays a pure no-op (a non-agent generation, or one we can't attribute). Idempotency is check-then-
+ * act against the bridge's `source_generation_id` marker (a supporting partial-unique index is a
+ * follow-up); the reupload CAS already serializes a given row, and the inline link ran at submit.
  */
 export async function syncGenerationFeedRow(
   serviceClient: SupabaseClient,
-  ref: GenerationRef & { workspaceId: string },
-): Promise<{ synced: boolean }> {
+  ref: GenerationRef & {
+    workspaceId: string
+    actorUserId?: string
+    conversationId?: string | null
+    title?: string
+    /** Force the terminal 'failed' state even though the generation row still reads 'completed' —
+     *  for a reupload give-up/expiry, where the render succeeded but the deliverable is permanently
+     *  lost. Without this, the give-up leaves the run stuck at 'processing' forever. */
+    markFailed?: boolean
+  },
+): Promise<{ synced: boolean; created?: boolean }> {
   const existing = await findExistingFeedRow(serviceClient, ref.workspaceId, ref.id)
-  if (!existing) return { synced: false }
+  if (!existing) {
+    // Backfill leg: the inline link was missed. Create it now if we can attribute the actor. Both
+    // media tables (ai_avatar_generations / ai_video_generations) are the 'video' modality here.
+    // (A give-up on a never-linked generation is vanishingly rare; the backfill reflects gen.status.)
+    if (!ref.actorUserId) return { synced: false }
+    const link = await linkGenerationToWorkspace({
+      serviceClient,
+      workspaceId: ref.workspaceId,
+      actorUserId: ref.actorUserId,
+      generationRef: { table: ref.table, id: ref.id },
+      modality: 'video',
+      conversationId: ref.conversationId ?? null,
+      title: ref.title,
+    })
+    return { synced: link.linked, created: link.created }
+  }
 
   const gen = await readGenerationRow(serviceClient, ref)
-  const videoStatus = toVideoStatus(gen?.status)
+  const videoStatus = ref.markFailed ? 'failed' : toVideoStatus(gen?.status)
   const videoUrl = videoStatus === 'completed' ? gen?.video_url ?? null : null
 
   await serviceClient
     .from('content_outputs')
     .update({ video_status: videoStatus, ...(videoUrl ? { video_url: videoUrl } : {}) })
     .eq('id', existing.id)
+  await serviceClient.from('runs').update({ status: videoStatus }).eq('id', existing.run_id)
   return { synced: true }
 }

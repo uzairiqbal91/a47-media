@@ -21,7 +21,7 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
 
 import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
-import { POST } from '@/app/api/w/[workspaceId]/brand-kit/route'
+import { GET, POST } from '@/app/api/w/[workspaceId]/brand-kit/route'
 
 const WS = 'ws-1'
 const getUser = vi.fn()
@@ -95,6 +95,34 @@ beforeEach(() => {
   vi.clearAllMocks()
   getUser.mockResolvedValue({ data: { user: { id: 'operator-1' } } })
   vi.mocked(createClient).mockResolvedValue({ auth: { getUser } } as never)
+})
+
+/** A client whose workspace HAS a kit; brand_kits.select('*') returns it, incl. video_config. */
+function getClient(videoConfig: unknown) {
+  return {
+    from(table: string) {
+      const b: Record<string, unknown> = {}
+      b.select = () => b
+      b.eq = () => b
+      if (table === 'client_workspaces') {
+        b.single = () => Promise.resolve({ data: { brand_kit_id: 'kit-1' }, error: null })
+      } else {
+        b.single = () =>
+          Promise.resolve({ data: { id: 'kit-1', colors: null, templates: null, video_config: videoConfig }, error: null })
+      }
+      return b
+    },
+  }
+}
+
+describe('GET workspace brand-kit', () => {
+  it('returns video_config so the UI reads it from the same shape POST persists', async () => {
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: getClient({ aspectRatio: '16:9' }) } as never)
+    const res = await GET(req(), { params })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.brandKit.video_config).toEqual({ aspectRatio: '16:9' })
+  })
 })
 
 describe('POST workspace brand-kit', () => {

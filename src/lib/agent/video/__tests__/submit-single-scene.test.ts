@@ -20,7 +20,7 @@ import { submitSingleScene, AGENT_VIDEO_SOURCE } from '../submit-single-scene'
 const WS = 'ws-1'
 const ACTOR = 'actor-1'
 
-function makeClient(opts: { deductError?: string | null } = {}) {
+function makeClient(opts: { deductError?: string | null; recentCount?: number } = {}) {
   const inserts: Array<Record<string, unknown>> = []
   const updates: Array<Record<string, unknown>> = []
   const rpcs: Array<{ fn: string; args: Record<string, unknown> }> = []
@@ -28,6 +28,13 @@ function makeClient(opts: { deductError?: string | null } = {}) {
   const client = {
     from() {
       return {
+        // Hourly-cap count query: .select('id',{count}).eq().eq().gte() → { count }.
+        select() {
+          const b: Record<string, unknown> = {}
+          b.eq = () => b
+          b.gte = () => Promise.resolve({ count: opts.recentCount ?? 0, error: null })
+          return b
+        },
         insert(payload: Record<string, unknown>) {
           inserts.push(payload)
           return { select: () => ({ single: async () => ({ data: { id: 'gen-1' }, error: null }) }) }
@@ -142,5 +149,21 @@ describe('submitSingleScene', () => {
     })
     // credit_cost is duration-based at 720p (1cr/s) → clamped to 10.
     expect(inserts[0].credit_cost).toBe(10)
+  })
+
+  it('over the hourly cap → 429, nothing charged or submitted', async () => {
+    const { client, inserts, rpcs } = makeClient({ recentCount: 30 })
+    const res = await submitSingleScene({
+      serviceClient: client,
+      workspaceId: WS,
+      actorUserId: ACTOR,
+      prompt: 'A skyline',
+      aspectRatio: '9:16',
+      visualStyle: null,
+    })
+    expect(res.status).toBe(429)
+    expect(inserts.length).toBe(0)
+    expect(rpcs.find((r) => r.fn === 'deduct_credits')).toBeUndefined()
+    expect(drainPendingJobs).not.toHaveBeenCalled()
   })
 })

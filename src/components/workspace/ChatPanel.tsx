@@ -48,7 +48,7 @@ function formatRelativeTime(dateStr: string): string {
 }
 
 /** Tools whose completion produces a new feed item worth showing a "generating…" placeholder for. */
-const CONTENT_PRODUCING_TOOLS = new Set(['generate_full_pipeline', 'generate_avatar', 'render_video'])
+const CONTENT_PRODUCING_TOOLS = new Set(['generate_full_pipeline', 'generate_avatar', 'render_video', 'generate_video'])
 
 export function ChatPanel() {
   const { workspace, bumpFeedRefresh, setPendingGeneration, setActiveConversationId } = useWorkspace()

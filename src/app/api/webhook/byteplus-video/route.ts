@@ -13,6 +13,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 
 function safeCompare(a: string, b: string): boolean {
   if (a.length !== b.length) return false
@@ -64,7 +65,7 @@ export async function POST(req: NextRequest) {
   // 4. Look up DB row by external_task_id — only match rows still processing
   const { data: row } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, status, credit_cost')
+    .select('id, publisher_id, status, credit_cost, client_workspace_id')
     .eq('external_task_id', taskId)
     .eq('status', 'processing')
     .maybeSingle()
@@ -80,12 +81,25 @@ export async function POST(req: NextRequest) {
     const errBody = body.error && typeof body.error === 'object' ? body.error as Record<string, unknown> : null
     const reason = errBody?.message || errBody?.code || body.message || body.reason
     const errMsg = reason ? String(reason).slice(0, 200) : `Generation ${status}`
-    await serviceClient
+    const { data: claimedFail } = await serviceClient
       .from('ai_video_generations')
       .update({ status: 'failed', error_message: errMsg })
       .eq('id', row.id)
       .eq('status', 'processing')
+      .select('id')
+      .maybeSingle()
     await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, errMsg)
+    // Reflect the failure into the workspace feed (agent single-scene generations only), but ONLY
+    // when THIS handler won the processing→failed CAS — a concurrent poll racer that lost must not
+    // also backfill-create the (index-less) feed row. Else the clip sits 'processing'.
+    if (claimedFail && row.client_workspace_id) {
+      await syncGenerationFeedRow(serviceClient, {
+        table: 'ai_video_generations',
+        id: row.id as string,
+        workspaceId: row.client_workspace_id as string,
+        actorUserId: row.publisher_id as string,
+      }).catch(err => console.warn('[byteplus-webhook] feed sync (failed) miss', row.id, err instanceof Error ? err.message : err))
+    }
     // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
     drainPendingJobs(serviceClient).catch(err =>
       console.error('[byteplus-webhook] Background drain failed:', err)

@@ -103,13 +103,14 @@ describe('linkGenerationToWorkspace', () => {
     expect(res.contentOutputId).toBe('co-new')
     expect(res.runId).toBe('run-new')
 
-    // Run anchored to the human actor + workspace.
+    // Run anchored to the human actor + workspace, with run status tracking the generation state.
     const run = captured.inserts.runs?.[0]
     expect(run).toMatchObject({
       publisher_id: ACTOR,
       lens_version_id: 'lv-1',
       format_spec_id: 'fs-1',
       client_workspace_id: WS,
+      status: 'completed',
     })
 
     // Feed row carries the workspace id, the completed url, and the idempotency key.
@@ -147,6 +148,9 @@ describe('linkGenerationToWorkspace', () => {
     const co = captured.inserts.content_outputs?.[0]
     expect(co!.video_status).toBe('processing')
     expect('video_url' in co!).toBe(false)
+    // The anchor run tracks the same in-flight state (NOT a blanket 'completed'), so the in-flight
+    // watcher shows it pending rather than firing a premature completion toast.
+    expect(captured.inserts.runs?.[0]?.status).toBe('processing')
   })
 
   it('idempotent: an existing feed row is synced, not duplicated', async () => {
@@ -231,9 +235,52 @@ describe('syncGenerationFeedRow', () => {
     expect(res.synced).toBe(true)
     const upd = captured.updates.find((u) => u.table === 'content_outputs')
     expect(upd?.payload).toMatchObject({ video_status: 'completed', video_url: 'https://permanent/x.mp4' })
+    // The anchor run is advanced in lockstep so the in-flight watcher fires the completion.
+    const runUpd = captured.updates.find((u) => u.table === 'runs')
+    expect(runUpd?.payload).toMatchObject({ status: 'completed' })
   })
 
-  it('is a no-op when no feed row exists for the generation', async () => {
+  it('markFailed forces a terminal failed feed + run even when the generation still reads completed', async () => {
+    // The reupload give-up case: render succeeded but the deliverable is permanently lost, so the
+    // feed row + its anchor run must go terminal-failed rather than sit at 'processing' forever.
+    const { client, captured } = makeClient({
+      genRow: { status: 'completed', video_url: 'https://cdn/x.mp4', client_workspace_id: WS },
+      existingFeed: { id: 'co-1', run_id: 'run-1' },
+    })
+    const res = await syncGenerationFeedRow(client, {
+      table: 'ai_video_generations',
+      id: GEN,
+      workspaceId: WS,
+      markFailed: true,
+    })
+    expect(res.synced).toBe(true)
+    const co = captured.updates.find((u) => u.table === 'content_outputs')
+    expect(co?.payload).toMatchObject({ video_status: 'failed' })
+    expect('video_url' in co!.payload).toBe(false) // no url carried for a failed terminal
+    const runUpd = captured.updates.find((u) => u.table === 'runs')
+    expect(runUpd?.payload).toMatchObject({ status: 'failed' })
+  })
+
+  it('backfills a missing feed row when the actor is known (reconciler create-or-sync)', async () => {
+    const { client, captured } = makeClient({
+      genRow: { status: 'completed', video_url: 'https://permanent/x.mp4', client_workspace_id: WS },
+      existingFeed: null, // inline link was missed
+      lensId: 'lens-1',
+      lensVersionId: 'lv-1',
+      formatSpecId: 'fs-1',
+    })
+    const res = await syncGenerationFeedRow(client, {
+      table: 'ai_video_generations',
+      id: GEN,
+      workspaceId: WS,
+      actorUserId: ACTOR, // known actor → backfill instead of no-op
+    })
+    expect(res.synced).toBe(true)
+    expect(res.created).toBe(true)
+    expect(captured.inserts.content_outputs?.[0]).toMatchObject({ client_workspace_id: WS, video_status: 'completed' })
+  })
+
+  it('is a no-op when no feed row exists AND no actor is given (non-agent generation)', async () => {
     const { client, captured } = makeClient({
       genRow: { status: 'completed', video_url: 'https://permanent/x.mp4', client_workspace_id: WS },
       existingFeed: null,
@@ -241,5 +288,6 @@ describe('syncGenerationFeedRow', () => {
     const res = await syncGenerationFeedRow(client, { table: 'ai_avatar_generations', id: GEN, workspaceId: OTHER_WS })
     expect(res.synced).toBe(false)
     expect(captured.updates.find((u) => u.table === 'content_outputs')).toBeUndefined()
+    expect(captured.inserts.content_outputs).toBeUndefined()
   })
 })
