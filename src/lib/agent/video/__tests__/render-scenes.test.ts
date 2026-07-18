@@ -57,7 +57,7 @@ function sections(): StoryboardSection[] {
 /** Stateful fake Supabase client covering exactly the calls render-scenes makes. */
 function makeClient(db: {
   co: Record<string, unknown>
-  run: { id: string; publisher_id: string; storyboard: { sections: StoryboardSection[] } }
+  run: { id: string; publisher_id: string; storyboard: { sections: StoryboardSection[] }; metadata?: Record<string, unknown> | null }
   gens: Record<string, Record<string, unknown>>
   genSeq: number
   deduct: (args: Record<string, unknown>) => { data?: unknown; error: { message: string } | null }
@@ -80,13 +80,14 @@ function makeClient(db: {
       if (op === 'update') { Object.assign(db.co, vals) ; return { data: null, error: null } }
     }
     if (table === 'runs') {
-      if (op === 'select') return { data: { storyboard: db.run.storyboard, publisher_id: db.run.publisher_id }, error: null }
+      if (op === 'select') return { data: { storyboard: db.run.storyboard, publisher_id: db.run.publisher_id, metadata: db.run.metadata ?? null }, error: null }
       if (op === 'update') {
         db.runsUpdates = (db.runsUpdates ?? 0) + 1
         if (db.runsUpdateFailAfter !== undefined && db.runsUpdates > db.runsUpdateFailAfter) {
           return { data: null, error: { message: 'storyboard write failed' } }
         }
         if (vals?.storyboard) db.run.storyboard = vals.storyboard as { sections: StoryboardSection[] }
+        if (vals?.metadata) db.run.metadata = vals.metadata as Record<string, unknown>
         return { data: null, error: null }
       }
     }
@@ -137,7 +138,7 @@ function makeClient(db: {
 function freshDb(overrides: Partial<{ review_status: string; video_status: string }> = {}) {
   return {
     co: { id: CO, run_id: RUN, client_workspace_id: WS, review_status: overrides.review_status ?? 'approved', video_status: overrides.video_status ?? 'storyboarding', is_current: true, content: { kind: 'agent_video_storyboard' } },
-    run: { id: RUN, publisher_id: ACTOR, storyboard: { sections: sections() } },
+    run: { id: RUN, publisher_id: ACTOR, storyboard: { sections: sections() }, metadata: undefined as Record<string, unknown> | null | undefined },
     gens: {} as Record<string, Record<string, unknown>>,
     genSeq: 0,
     deductCalls: 0,
@@ -317,6 +318,26 @@ describe('renderApprovedScenes — failed-scene retry (#381)', () => {
     expect(secs[0].generation_id).toBe('gen-done') // completed scenes keep their gen row (no re-charge)
     expect(secs[2].generation_id).toBe('gen-done-2')
     expect(db.co.video_status).toBe('rendering')
+  })
+
+  it('review F2: a retry SUPERSEDES a prior accept — the partialAccept stamp is cleared under the lock', async () => {
+    const db = freshDb({ video_status: 'rendered' })
+    db.run.metadata = {
+      agent_video: {
+        aspectRatio: '9:16',
+        partialAccept: { droppedIndexes: [1], acceptedBy: 'human-1', acceptedAt: 'x', via: 'route' },
+      },
+    }
+    db.run.storyboard.sections = [
+      { ...db.run.storyboard.sections[0], render_status: 'completed', generation_id: 'gen-done', clip_url: 'https://perm/0.mp4' },
+      { ...db.run.storyboard.sections[1], render_status: 'failed', generation_id: null },
+    ]
+    db.gens = { 'gen-done': { status: 'completed' } }
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, maxScenes: 5, retryFailed: true })
+    expect(res.ok).toBe(true)
+    const agentVideo = (db.run.metadata as { agent_video: Record<string, unknown> }).agent_video
+    expect(agentVideo.partialAccept).toBeNull() // the operator chose to render the dropped scenes after all
+    expect(agentVideo.aspectRatio).toBe('9:16') // sibling keys survive the merge
   })
 
   it('without retryFailed, a rendered item is terminal (no requeue, no charge)', async () => {
@@ -518,6 +539,61 @@ describe('reconcileAgentVideoScenes — completion + CDN re-sync', () => {
       expect(fetchMock).not.toHaveBeenCalled() // a partial item is NEVER auto-stitched (retry stays reachable)
       expect(db.co.video_status).toBe('rendered')
       expect((db.co as Record<string, unknown>).video_stage).toBe('awaiting retry or stitch')
+    } finally {
+      vi.unstubAllGlobals()
+      delete process.env.VIDEO_STITCH_WORKER_URL
+      delete process.env.VIDEO_STITCH_WORKER_SECRET
+    }
+  })
+
+  it('review F3: a settled partial WITH a durable accept stamp RE-DISPATCHES the stitch instead of parking', async () => {
+    process.env.VIDEO_STITCH_WORKER_URL = 'https://worker.example'
+    process.env.VIDEO_STITCH_WORKER_SECRET = 'sekret'
+    const fetchMock = vi.fn(async () => new Response(null, { status: 202 }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      // The watchdog-reclaim shape: item back at `rendering`, scenes settle again, consent already given.
+      const db = freshDb({ video_status: 'rendering' })
+      ;(db.co as Record<string, unknown>).video_stage = 'stitch stalled — retrying'
+      db.run.metadata = {
+        agent_video: { partialAccept: { droppedIndexes: [1], acceptedBy: 'human-1', acceptedAt: 'x', via: 'route' } },
+      }
+      db.run.storyboard.sections = [
+        { ...db.run.storyboard.sections[0], render_status: 'completed', generation_id: 'gen-0', clip_url: 'https://perm/0.mp4' },
+        { ...db.run.storyboard.sections[1], render_status: 'failed', generation_id: null },
+      ]
+      db.gens = { 'gen-0': { status: 'completed', video_url: 'https://perm/0.mp4', storage_path: 'p0' } }
+      const res = await reconcileAgentVideoScenes({ serviceClient: makeClient(db), workspaceId: WS, contentOutputId: CO, runId: RUN })
+      expect(res.rendered).toBe(true)
+      expect(fetchMock).toHaveBeenCalledTimes(1) // consent is durable — the stitch re-enters
+      expect(db.co.video_status).toBe('stitching')
+    } finally {
+      vi.unstubAllGlobals()
+      delete process.env.VIDEO_STITCH_WORKER_URL
+      delete process.env.VIDEO_STITCH_WORKER_SECRET
+    }
+  })
+
+  it('review F3: after a REAL stitch failure the accepted partial does NOT auto-redispatch (manual retry only)', async () => {
+    process.env.VIDEO_STITCH_WORKER_URL = 'https://worker.example'
+    process.env.VIDEO_STITCH_WORKER_SECRET = 'sekret'
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const db = freshDb({ video_status: 'rendering' })
+      ;(db.co as Record<string, unknown>).video_stage = 'stitch failed: ffmpeg exited 1'
+      db.run.metadata = {
+        agent_video: { partialAccept: { droppedIndexes: [1], acceptedBy: 'human-1', acceptedAt: 'x', via: 'route' } },
+      }
+      db.run.storyboard.sections = [
+        { ...db.run.storyboard.sections[0], render_status: 'completed', generation_id: 'gen-0', clip_url: 'https://perm/0.mp4' },
+        { ...db.run.storyboard.sections[1], render_status: 'failed', generation_id: null },
+      ]
+      db.gens = { 'gen-0': { status: 'completed', video_url: 'https://perm/0.mp4', storage_path: 'p0' } }
+      const res = await reconcileAgentVideoScenes({ serviceClient: makeClient(db), workspaceId: WS, contentOutputId: CO, runId: RUN })
+      expect(res.rendered).toBe(true)
+      expect(fetchMock).not.toHaveBeenCalled() // no dispatch→fail→recover→dispatch loop
+      expect(db.co.video_status).toBe('rendered')
     } finally {
       vi.unstubAllGlobals()
       delete process.env.VIDEO_STITCH_WORKER_URL

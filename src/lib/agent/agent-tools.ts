@@ -43,7 +43,7 @@ import { buildAgentStoryboard, StoryboardError } from './video/build-storyboard'
 import { isFullPermutation } from './video/permutation'
 import { renderApprovedScenes } from './video/render-scenes'
 import { acceptPartialAndStitch } from './video/accept-partial'
-import { serializeVideoStatus } from './video/scene-status'
+import { serializeVideoStatus, deriveAssemblyState } from './video/scene-status'
 import type { AgentVideoMeta } from './video/stitch'
 import type { StoryboardSection } from './video/build-storyboard'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
@@ -740,24 +740,36 @@ async function executeGetVideoAssembly(
   const formatSpec = run ? (Array.isArray(run.format_specs) ? run.format_specs[0] : run.format_specs) : null
   const storyboard = run?.storyboard as Record<string, unknown> | null
 
-  // Extract scenes from storyboard (legacy graphic_structure fallback for pre-agent-video items).
-  const sections = (storyboard?.sections || (storyboard?.graphic_structure as Record<string, unknown>)?.sections || []) as Array<Record<string, unknown>>
+  // Extract scenes from storyboard. MODERN agent-video items carry `storyboard.sections` with real
+  // per-scene render state; LEGACY items only have `graphic_structure.sections` — an authoring
+  // artifact with NO render_status/clip_url, which must never be pushed through the per-scene
+  // render claims (review F8: every legacy scene would read as "pending" forever).
+  const modernSections = Array.isArray(storyboard?.sections) ? (storyboard!.sections as StoryboardSection[]) : null
+  const legacySections = ((storyboard?.graphic_structure as Record<string, unknown> | undefined)?.sections ?? []) as Array<Record<string, unknown>>
+  const sections = (modernSections ?? legacySections) as Array<Record<string, unknown>>
 
   const agentVideo = ((run?.metadata as { agent_video?: AgentVideoMeta } | null)?.agent_video ?? null)
-  // Coerce the legacy graphic_structure shape (heading/estimated_duration) onto the storyboard-section
-  // keys the serializer reads, so pre-agent-video items keep working through the shared path.
-  const coerced = sections.map((s, i) => ({
-    ...s,
-    title: (s.title || s.heading || `Scene ${i + 1}`) as string,
-    duration: (s.duration || s.estimated_duration || 12) as number,
-  })) as unknown as StoryboardSection[]
-  const status = serializeVideoStatus({
-    sections: coerced,
-    reviewStatus: (contentOutput as { review_status?: string | null }).review_status ?? null,
-    videoStatus: contentOutput.video_status,
-    videoStage: (contentOutput as { video_stage?: string | null }).video_stage ?? null,
-    partialAccept: agentVideo?.partialAccept ?? null,
-  })
+  const status = modernSections
+    ? serializeVideoStatus({
+        sections: modernSections,
+        reviewStatus: (contentOutput as { review_status?: string | null }).review_status ?? null,
+        videoStatus: contentOutput.video_status,
+        videoStage: (contentOutput as { video_stage?: string | null }).video_stage ?? null,
+        partialAccept: agentVideo?.partialAccept ?? null,
+      })
+    : {
+        // Legacy fallback: identity + assemblyState from video_status only — no per-scene render
+        // claims, no counts (there is no render truth to count).
+        reviewStatus: (contentOutput as { review_status?: string | null }).review_status ?? null,
+        videoStatus: contentOutput.video_status,
+        videoStage: (contentOutput as { video_stage?: string | null }).video_stage ?? null,
+        assemblyState: deriveAssemblyState({ videoStatus: contentOutput.video_status, failedCount: 0 }),
+        scenes: legacySections.map((s, i) => ({
+          index: i,
+          title: (s.title || s.heading || `Scene ${i + 1}`) as string,
+          duration: (s.duration || s.estimated_duration || 12) as number,
+        })),
+      }
 
   // Display extras the serializer deliberately does not carry (captions for the model's reasoning,
   // startTime/confidence for parity with the assembly route's display block).
@@ -1020,7 +1032,10 @@ async function executeResolvePartialVideo(
   const render = await renderApprovedScenes({
     serviceClient,
     workspaceId: scoped.workspaceId,
-    actorUserId: run.publisher_id,
+    // Review F6 — the agent-initiated retry is billed to the INSTRUCTING human (the executor's
+    // userId IS agent_tasks.triggered_by), never the run owner: a staffer's chat instruction must
+    // not spend a colleague's credits.
+    actorUserId: userId,
     contentOutputId,
     aspectRatio: (meta?.aspectRatio ?? '9:16') as StoryAspectRatio,
     visualStyle: (meta?.visualStyle ?? null) as VisualStyle | null,

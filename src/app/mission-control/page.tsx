@@ -108,10 +108,8 @@ export default async function MissionControlPage() {
   // The exception stream is NOT gated on the Definitive-lens filter above. That filter
   // answers "which clients are live enough to show a scoreboard for"; this answers "who
   // needs a human right now". A client mid-onboarding whose run just failed still needs one.
-  const queue = await listExceptions(user.id)
-
-  // U14 — platform-operational alerts (refund failures) for the separate ops panel.
-  const opsAlerts = await listOpsAlerts(user.id)
+  // The exception stream and the U14 ops-alerts panel are independent reads — load them together.
+  const [queue, opsAlerts] = await Promise.all([listExceptions(user.id), listOpsAlerts(user.id)])
 
   return <MissionControlDashboard workspaces={filtered} queue={queue} roster={roster} opsAlerts={opsAlerts} />
 }

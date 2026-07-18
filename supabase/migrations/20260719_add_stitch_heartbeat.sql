@@ -22,5 +22,16 @@
 ALTER TABLE public.content_outputs
   ADD COLUMN IF NOT EXISTS stitch_heartbeat_at timestamptz;
 
+-- F4 (review) — per-dispatch job identity. Every stitch dispatch mints a uuid, stamps it here, and
+-- sends it to the worker; the worker filters ALL its PATCHes (heartbeat, completion, failure) on
+-- `stitch_job_id=eq.<its id>`, so a ZOMBIE worker still processing a superseded job for the same
+-- content output matches zero rows — it can neither mask the new job's death with its heartbeat nor
+-- complete/fail a job that is no longer its own. Nulled on watchdog reclaim.
+ALTER TABLE public.content_outputs
+  ADD COLUMN IF NOT EXISTS stitch_job_id text;
+
 COMMENT ON COLUMN public.content_outputs.stitch_heartbeat_at IS
-  'Stitch-worker liveness beat for the CURRENT stitching job (U12). Written ~60s by the worker while video_status=stitching; nulled by every writer that stamps a new stitch (triggerStitch, accept-partial, watchdog reclaim) and by the worker''s completion/failure PATCH. NULL = no beat seen → the watchdog uses the legacy stitchStartedAt rule.';
+  'Stitch-worker liveness beat for the CURRENT stitching job (U12). Written ~60s by the worker while video_status=stitching (and stitch_job_id matches its dispatch); nulled by every writer that stamps a new stitch (triggerStitch, accept-partial, watchdog reclaim) and by the worker''s completion/failure PATCH. NULL = no beat seen → the watchdog uses the legacy stitchStartedAt rule.';
+
+COMMENT ON COLUMN public.content_outputs.stitch_job_id IS
+  'Identity of the CURRENT stitch dispatch (F4). Minted per dispatch, sent in the worker payload, and required in the worker''s PATCH filters so a superseded (zombie) job''s writes match zero rows. NULL = no live dispatch identity (pre-DDL era job, or reclaimed).';

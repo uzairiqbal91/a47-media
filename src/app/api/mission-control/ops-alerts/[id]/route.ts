@@ -26,19 +26,30 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
   const action = body.action === 'ack' || body.action === 'resolve' ? body.action : null
   if (!action) return NextResponse.json({ error: 'action must be "ack" or "resolve"' }, { status: 400 })
 
+  // Review F7 — status preconditions, CAS-style: ack only moves open→acked; resolve only moves
+  // open|acked→resolved. A request against a row in any other state matches zero rows and answers
+  // 409 with the row's current status, instead of silently rewriting history (e.g. an ack racing a
+  // resolve must not un-resolve the alert). ack also nulls resolved_* so the row can never carry a
+  // stale resolution while not resolved.
   const updates: Record<string, unknown> =
     action === 'ack'
-      ? { status: 'acked' }
+      ? { status: 'acked', resolved_by: null, resolved_at: null }
       : { status: 'resolved', resolved_by: user.id, resolved_at: new Date().toISOString() }
 
-  const { data: updated, error } = await service
-    .from('ops_alerts')
-    .update(updates)
-    .eq('id', id)
-    .select('id, status')
-    .maybeSingle()
+  let query = service.from('ops_alerts').update(updates).eq('id', id)
+  query = action === 'ack' ? query.eq('status', 'open') : query.in('status', ['open', 'acked'])
+
+  const { data: updated, error } = await query.select('id, status').maybeSingle()
   if (error) return NextResponse.json({ error: 'Failed to update alert' }, { status: 500 })
-  if (!updated) return NextResponse.json({ error: 'Alert not found' }, { status: 404 })
+  if (!updated) {
+    // Zero rows: either the alert is gone (404) or it is in a state the action does not apply to (409).
+    const { data: current } = await service.from('ops_alerts').select('id, status').eq('id', id).maybeSingle()
+    if (!current) return NextResponse.json({ error: 'Alert not found' }, { status: 404 })
+    return NextResponse.json(
+      { error: `Cannot ${action} an alert in status "${current.status}"`, status: current.status },
+      { status: 409 },
+    )
+  }
 
   return NextResponse.json({ success: true, id: updated.id, status: updated.status })
 }

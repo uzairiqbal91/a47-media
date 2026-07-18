@@ -97,6 +97,57 @@ describe('scene-status parity (status route ↔ get_video_assembly)', () => {
     expect(Object.keys(toolScene).sort()).toEqual(Object.keys(routeScene).sort())
   })
 
+  it('review F8: a LEGACY graphic_structure item makes NO per-scene render claims', async () => {
+    // Legacy authoring sections carry no render_status/clip_url — pushing them through the modern
+    // serializer would report every scene "pending" forever on a completed video.
+    const legacyRun = {
+      ...RUN,
+      storyboard: {
+        graphic_structure: {
+          sections: [
+            { heading: 'Intro', estimated_duration: 10 },
+            { heading: 'Body', estimated_duration: 20 },
+          ],
+        },
+      },
+      metadata: null,
+    }
+    const legacyCo = { ...CO_ROW, runs: legacyRun, video_status: 'completed', video_stage: null, content: { kind: 'video' } }
+    const client = (() => {
+      const b = (table: string) => ({
+        select: () => b(table),
+        eq: () => b(table),
+        maybeSingle: async () => ({ data: table === 'content_outputs' ? legacyCo : null, error: null }),
+        single: async () => {
+          if (table === 'content_outputs') return { data: legacyCo, error: null }
+          if (table === 'client_workspaces') return { data: { agent_config: {} }, error: null }
+          return { data: null, error: null }
+        },
+      })
+      return { from: (t: string) => b(t) } as unknown as SupabaseClient
+    })()
+    // The executor reads through the ACTOR's client — point it at the legacy fixture.
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: true,
+      client,
+      actorUserId: 'human-1',
+      workspaceId: WS,
+      via: 'owner',
+      workspace: { id: WS, created_by: 'human-1' },
+    } as never)
+
+    const toolRes = await executeAgentTool('get_video_assembly', { content_output_id: CO }, WS, 'human-1', client)
+    expect(toolRes.success).toBe(true)
+    const payload = toolRes.data as Record<string, unknown>
+    // assemblyState derives purely from video_status; no counts block, no false pending claims
+    expect(payload.assemblyState).toBe('completed')
+    expect(payload.counts).toBeUndefined()
+    const scenes = payload.scenes as Array<Record<string, unknown>>
+    expect(scenes).toHaveLength(2)
+    expect(scenes[0]).toEqual({ index: 0, title: 'Intro', duration: 10 })
+    expect(Object.keys(scenes[0])).not.toContain('renderStatus')
+  })
+
   it('both surfaces expose partial_held explicitly, the verbatim error, and the partialAccept marker', async () => {
     const routeRes = await statusGET({} as never, { params: Promise.resolve({ workspaceId: WS, id: CO }) })
     const routePayload = await (routeRes as Response).json()

@@ -41,19 +41,7 @@ export async function reportRefundFailure(
     // Dedupe-upsert without a custom RPC: try the increment first (the common steady-state for a
     // still-failing refund), insert when no row matched. The insert can lose a race to a concurrent
     // reporter — its unique-violation is retried once as an increment. Every arm is best-effort.
-    const { data: existing, error: readError } = await serviceClient
-      .from('ops_alerts')
-      .select('id, occurrence_count')
-      .eq('kind', REFUND_FAILURE_KIND)
-      .eq('dedupe_key', report.dedupeKey)
-      .maybeSingle()
-    if (readError) {
-      // Missing table (pre-DDL) lands here too — one log line, never a throw.
-      console.error('[reportRefundFailure] alert read failed (alert dropped):', readError.message)
-      return
-    }
-
-    if (existing) {
+    const bumpExisting = async (existing: { id: string; occurrence_count: number | null; status?: string | null }) => {
       const { error: updateError } = await serviceClient
         .from('ops_alerts')
         .update({
@@ -61,9 +49,32 @@ export async function reportRefundFailure(
           last_seen_at: nowIso,
           message: report.message,
           context: report.context ?? {},
+          // Review F1 — a RECURRENCE of a resolved failure is a live problem again: REOPEN it (an
+          // operator who resolved it believes it fixed; a quietly-incrementing resolved row is
+          // invisible). An 'acked' row stays acked — it is already in the actionable lane.
+          ...(existing.status === 'resolved' ? { status: 'open', resolved_by: null, resolved_at: null } : {}),
         })
         .eq('id', existing.id)
       if (updateError) console.error('[reportRefundFailure] alert update failed:', updateError.message)
+    }
+
+    const readExisting = () =>
+      serviceClient
+        .from('ops_alerts')
+        .select('id, occurrence_count, status')
+        .eq('kind', REFUND_FAILURE_KIND)
+        .eq('dedupe_key', report.dedupeKey)
+        .maybeSingle()
+
+    const { data: existing, error: readError } = await readExisting()
+    if (readError) {
+      // Missing table (pre-DDL) lands here too — one log line, never a throw.
+      console.error('[reportRefundFailure] alert read failed (alert dropped):', readError.message)
+      return
+    }
+
+    if (existing) {
+      await bumpExisting(existing)
       return
     }
 
@@ -74,14 +85,15 @@ export async function reportRefundFailure(
       context: report.context ?? {},
     })
     if (insertError) {
-      // Unique-violation = a concurrent reporter won the insert — fold into its row.
+      // Unique-violation = a concurrent reporter won the insert — re-read and fold into its row
+      // (through the same bump, so even a just-resolved row reopens correctly).
       if (insertError.code === '23505') {
-        const { error: retryError } = await serviceClient
-          .from('ops_alerts')
-          .update({ last_seen_at: nowIso })
-          .eq('kind', REFUND_FAILURE_KIND)
-          .eq('dedupe_key', report.dedupeKey)
-        if (retryError) console.error('[reportRefundFailure] alert race-retry failed:', retryError.message)
+        const { data: winner, error: retryError } = await readExisting()
+        if (retryError || !winner) {
+          console.error('[reportRefundFailure] alert race-retry failed:', retryError?.message ?? 'row vanished')
+        } else {
+          await bumpExisting(winner)
+        }
       } else {
         console.error('[reportRefundFailure] alert insert failed (alert dropped):', insertError.message)
       }

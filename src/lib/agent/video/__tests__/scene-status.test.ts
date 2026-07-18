@@ -63,6 +63,9 @@ describe('serializeVideoStatus', () => {
     const view = serializeVideoStatus({ sections: secs, reviewStatus: 'approved', videoStatus: 'rendered', videoStage: null })
     expect(view.scenes[0].renderStatus).toBe('completed')
     expect(view.scenes[0].clipReady).toBe(false)
+    // review F10 — counts mirror the accept-partial partition: a clipless-completed scene is NOT
+    // counted completed (it cannot be stitched); it reads as pending while its URL re-syncs.
+    expect(view.counts).toEqual({ completed: 0, failed: 1, pending: 2 })
   })
 
   it('carries the partialAccept marker when present', () => {

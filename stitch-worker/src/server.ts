@@ -25,6 +25,8 @@ interface StitchRequest {
   contentOutputId: string
   aspectRatio?: string
   scenes: SceneRequest[]
+  /** F4 — the per-dispatch job identity; threaded through every PATCH as an extra filter. */
+  stitchJobId?: string | null
 }
 
 const app = express()
@@ -74,6 +76,8 @@ app.post('/stitch', async (req, res) => {
   const contentOutputId = typeof body?.contentOutputId === 'string' ? body.contentOutputId : ''
   const scenes = Array.isArray(body?.scenes) ? body.scenes : []
   const aspectRatio = typeof body?.aspectRatio === 'string' ? body.aspectRatio : '9:16'
+  // Same UUID discipline as contentOutputId — it flows into a PostgREST filter.
+  const stitchJobId = typeof body?.stitchJobId === 'string' && UUID_RE.test(body.stitchJobId) ? body.stitchJobId : null
   // contentOutputId flows into a temp-dir name, a storage object path, and a PostgREST filter — require
   // a real UUID so it can't inject filter syntax or path segments even if the shared secret leaks.
   if (!UUID_RE.test(contentOutputId) || scenes.length === 0 || !scenes.every((s) => typeof s?.clipUrl === 'string')) {
@@ -90,21 +94,21 @@ app.post('/stitch', async (req, res) => {
   // Accept immediately; the feed polls content_outputs for completion.
   res.status(202).json({ accepted: true, contentOutputId, scenes: scenes.length, queued: queue.length + (running ? 1 : 0) })
 
-  queue.push(() => processJob(contentOutputId, aspectRatio, scenes).finally(() => inFlight.delete(contentOutputId)))
+  queue.push(() => processJob(contentOutputId, aspectRatio, scenes, stitchJobId).finally(() => inFlight.delete(contentOutputId)))
   void pump()
 })
 
 /** U12 — beat every 60s while a job is actively processing (queued jobs do not beat — deferred). */
 const HEARTBEAT_INTERVAL_MS = 60_000
 
-async function processJob(contentOutputId: string, aspectRatio: string, scenes: SceneRequest[]): Promise<void> {
+async function processJob(contentOutputId: string, aspectRatio: string, scenes: SceneRequest[], stitchJobId: string | null): Promise<void> {
   const work = mkdtempSync(join(tmpdir(), `stitch-${contentOutputId}-`))
-  console.log(`[stitch] ${contentOutputId}: ${scenes.length} scenes → ${work}`)
+  console.log(`[stitch] ${contentOutputId}: ${scenes.length} scenes → ${work}${stitchJobId ? ` (job ${stitchJobId})` : ''}`)
   // Heartbeat while the job runs, so the app's watchdog can tell "slow but alive" from "restarted".
   // Best-effort: reportHeartbeat swallows every error (missing column pre-DDL, transient network).
   // First beat immediately — a long first download should already count as alive.
-  void reportHeartbeat(contentOutputId)
-  const heartbeat = setInterval(() => void reportHeartbeat(contentOutputId), HEARTBEAT_INTERVAL_MS)
+  void reportHeartbeat(contentOutputId, stitchJobId)
+  const heartbeat = setInterval(() => void reportHeartbeat(contentOutputId, stitchJobId), HEARTBEAT_INTERVAL_MS)
   try {
     const local: StitchScene[] = []
     for (let i = 0; i < scenes.length; i++) {
@@ -121,12 +125,12 @@ async function processJob(contentOutputId: string, aspectRatio: string, scenes: 
     const outputPath = join(work, 'final.mp4')
     const { durationSec } = await stitchScenes({ scenes: local, aspectRatio, workDir: work, outputPath })
     const videoUrl = await uploadFinalVideo(outputPath, contentOutputId)
-    await reportCompletion(contentOutputId, videoUrl)
+    await reportCompletion(contentOutputId, videoUrl, stitchJobId)
     console.log(`[stitch] ${contentOutputId}: done ${durationSec.toFixed(1)}s → ${videoUrl}`)
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     console.error(`[stitch] ${contentOutputId}: FAILED — ${message}`)
-    await reportFailure(contentOutputId, message).catch((e) =>
+    await reportFailure(contentOutputId, message, stitchJobId).catch((e) =>
       console.error(`[stitch] ${contentOutputId}: could not report failure:`, e instanceof Error ? e.message : e),
     )
   } finally {

@@ -184,17 +184,29 @@ describe('acceptPartialAndStitch — accept_partial', () => {
     expect(res).toMatchObject({ ok: true, alreadyStitching: true })
   })
 
-  it('dispatch failure: reverts to rendered with the retryable stage; the consent stamp SURVIVES', async () => {
+  it('dispatch failure: reverts to rendered with the retryable stage + prior progress; the consent stamp SURVIVES', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('nope', { status: 503 })))
     const { client, coUpdates, metaWrites } = fakeClient({})
     const res = await acceptPartialAndStitch({ serviceClient: client, ...BASE })
     expect(res).toMatchObject({ ok: false, status: 502 })
     const revert = coUpdates[coUpdates.length - 1]
     expect(revert.vals).toMatchObject({ video_status: 'rendered', video_stage: STITCH_FAILED_RETRYABLE_STAGE })
+    // the pre-claim progress is restored — never leave a near-done 90 on a non-stitching item
+    expect(revert.vals.video_progress).not.toBe(90)
     expect(revert.filters.video_status).toBe('stitching') // CAS'd revert
     // provenance still stamped — a later retry_stitch redispatches without re-asking
     const stamped = (metaWrites[0].metadata as { agent_video: Record<string, unknown> }).agent_video
     expect(stamped.partialAccept).toBeTruthy()
+  })
+
+  it('review F10: a completed-but-CLIPLESS scene is counted as DROPPED, never silently vanished', async () => {
+    const secs = sections()
+    secs[2] = { ...secs[2], clip_url: null } // completed, no clip — will not be in the stitched video
+    const { client, metaWrites } = fakeClient({ sections: secs })
+    const res = await acceptPartialAndStitch({ serviceClient: client, ...BASE })
+    expect(res).toMatchObject({ ok: true, droppedIndexes: [1, 2], completedCount: 1 })
+    const stamped = (metaWrites[0].metadata as { agent_video: Record<string, unknown> }).agent_video
+    expect((stamped.partialAccept as { droppedIndexes: number[] }).droppedIndexes).toEqual([1, 2])
   })
 
   it('404 when the item is not in this workspace', async () => {

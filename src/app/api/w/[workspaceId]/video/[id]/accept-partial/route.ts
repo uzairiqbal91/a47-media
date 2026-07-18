@@ -27,8 +27,17 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { requireOnboarded: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
+  // Review F5 — an unknown action must never fall through to the destructive default: only the two
+  // exact values proceed (a missing action means the plain accept the button sends).
   const body = (await req.json().catch(() => ({}))) as { action?: unknown }
-  const mode: AcceptPartialMode = body.action === 'retry_stitch' ? 'retry_stitch' : 'accept_partial'
+  const action = body.action ?? 'accept_partial'
+  if (action !== 'accept_partial' && action !== 'retry_stitch') {
+    return NextResponse.json(
+      { error: 'action must be "accept_partial" or "retry_stitch"' },
+      { status: 400 },
+    )
+  }
+  const mode: AcceptPartialMode = action
 
   const result = await acceptPartialAndStitch({
     serviceClient: actor.client,

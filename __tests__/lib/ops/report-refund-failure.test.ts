@@ -14,7 +14,9 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
 
 interface AlertsState {
-  existing?: { id: string; occurrence_count: number } | null
+  existing?: { id: string; occurrence_count: number; status?: string } | null
+  /** When set, successive ops_alerts reads pop from this queue (race simulations). */
+  readQueue?: Array<{ id: string; occurrence_count: number; status?: string } | null>
   readError?: { message: string } | null
   insertError?: { code?: string; message: string } | null
 }
@@ -37,6 +39,7 @@ function fakeClient(
     b.maybeSingle = async () => {
       if (table !== 'ops_alerts') return { data: null, error: null }
       if (alerts.readError) return { data: null, error: alerts.readError }
+      if (alerts.readQueue) return { data: alerts.readQueue.shift() ?? null, error: null }
       return { data: alerts.existing ?? null, error: null }
     }
     b.then = (res: (v: unknown) => unknown) => {
@@ -74,18 +77,40 @@ describe('reportRefundFailure', () => {
   })
 
   it('a second identical failure INCREMENTS the deduped row — no new insert', async () => {
-    const { client, inserts, updates } = fakeClient({ existing: { id: 'alert-1', occurrence_count: 3 } })
+    const { client, inserts, updates } = fakeClient({ existing: { id: 'alert-1', occurrence_count: 3, status: 'open' } })
     await reportRefundFailure(client, { dedupeKey: 'gen-1', message: 'still failing' })
     expect(inserts).toHaveLength(0)
     expect(updates).toHaveLength(1)
     expect(updates[0].vals.occurrence_count).toBe(4)
     expect(updates[0].vals.last_seen_at).toBeTruthy()
+    // an OPEN row is not touched status-wise
+    expect(updates[0].vals.status).toBeUndefined()
   })
 
-  it('a lost insert race (23505) folds into the winner row instead of erroring', async () => {
-    const { client, updates } = fakeClient({ insertError: { code: '23505', message: 'duplicate key' } })
+  it('review F1: recurrence on a RESOLVED alert REOPENS it — status open, resolution attribution cleared', async () => {
+    const { client, updates } = fakeClient({ existing: { id: 'alert-1', occurrence_count: 7, status: 'resolved' } })
+    await reportRefundFailure(client, { dedupeKey: 'gen-1', message: 'it is back' })
+    expect(updates).toHaveLength(1)
+    expect(updates[0].vals).toMatchObject({ status: 'open', resolved_by: null, resolved_at: null, occurrence_count: 8 })
+  })
+
+  it('review F1: recurrence on an ACKED alert stays acked (already in the actionable lane)', async () => {
+    const { client, updates } = fakeClient({ existing: { id: 'alert-1', occurrence_count: 2, status: 'acked' } })
+    await reportRefundFailure(client, { dedupeKey: 'gen-1', message: 'still failing' })
+    expect(updates[0].vals.status).toBeUndefined()
+    expect(updates[0].vals.occurrence_count).toBe(3)
+  })
+
+  it('a lost insert race (23505) re-reads the winner and folds into its row (incl. reopen semantics)', async () => {
+    const { client, updates } = fakeClient({
+      insertError: { code: '23505', message: 'duplicate key' },
+      // first read: no row (so we insert); re-read after the conflict: the winner's row
+      readQueue: [null, { id: 'winner-1', occurrence_count: 1, status: 'open' }],
+    })
     await reportRefundFailure(client, { dedupeKey: 'gen-1', message: 'race' })
-    expect(updates.some((u) => u.filters.dedupe_key === 'gen-1')).toBe(true)
+    expect(updates).toHaveLength(1)
+    expect(updates[0].filters.id).toBe('winner-1')
+    expect(updates[0].vals.occurrence_count).toBe(2)
   })
 
   it('missing table (pre-DDL) → swallowed after a log line, never a throw', async () => {

@@ -72,22 +72,43 @@ export async function uploadFinalVideo(localPath: string, contentOutputId: strin
  * chosen by caller-supplied id, and (b) stops a delayed/duplicate job from clobbering a newer status.
  * Throws on a non-2xx response so completion/failure reporting can't be silently lost (which would
  * strand the row at `stitching` forever).
+ *
+ * F4 — when the dispatcher supplied a `stitchJobId`, it is an ADDITIONAL filter: a zombie worker
+ * still grinding a superseded job for the same content output matches zero rows (the row carries
+ * the NEW dispatch's id), so it can neither heartbeat, complete, nor fail the new job. Pre-DDL the
+ * filter column does not exist — PostgREST rejects the query naming it — so retry once without the
+ * job-id filter (the pre-DDL window keeps the old, id-free semantics).
  */
-async function patchContentOutput(contentOutputId: string, data: Record<string, unknown>): Promise<void> {
-  const res = await fetch(
-    `${SUPABASE_URL}/rest/v1/content_outputs?id=eq.${encodeURIComponent(contentOutputId)}&video_status=eq.stitching`,
-    {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: SUPABASE_SERVICE_KEY,
-        Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
-        Prefer: 'return=minimal',
+async function patchContentOutput(
+  contentOutputId: string,
+  data: Record<string, unknown>,
+  stitchJobId?: string | null,
+): Promise<void> {
+  const attempt = async (withJobFilter: boolean) => {
+    const jobFilter =
+      withJobFilter && stitchJobId ? `&stitch_job_id=eq.${encodeURIComponent(stitchJobId)}` : ''
+    return fetch(
+      `${SUPABASE_URL}/rest/v1/content_outputs?id=eq.${encodeURIComponent(contentOutputId)}&video_status=eq.stitching${jobFilter}`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: SUPABASE_SERVICE_KEY,
+          Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify(data),
+        signal: AbortSignal.timeout(PATCH_TIMEOUT_MS),
       },
-      body: JSON.stringify(data),
-      signal: AbortSignal.timeout(PATCH_TIMEOUT_MS),
-    },
-  )
+    )
+  }
+
+  let res = await attempt(true)
+  if (!res.ok && stitchJobId) {
+    const body = (await res.text()).slice(0, 300)
+    if (!body.includes('stitch_job_id')) throw new Error(`content_outputs PATCH ${res.status}: ${body}`)
+    res = await attempt(false) // pre-DDL: the filter column is missing — id-free semantics
+  }
   if (!res.ok) {
     throw new Error(`content_outputs PATCH ${res.status}: ${(await res.text()).slice(0, 300)}`)
   }
@@ -102,27 +123,29 @@ async function patchContentOutput(contentOutputId: string, data: Record<string, 
 async function patchWithHeartbeatFallback(
   contentOutputId: string,
   data: Record<string, unknown>,
+  stitchJobId?: string | null,
 ): Promise<void> {
   try {
-    await patchContentOutput(contentOutputId, { ...data, stitch_heartbeat_at: null })
+    await patchContentOutput(contentOutputId, { ...data, stitch_heartbeat_at: null }, stitchJobId)
     return
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     if (!message.includes('stitch_heartbeat_at')) throw err
   }
-  await patchContentOutput(contentOutputId, data)
+  await patchContentOutput(contentOutputId, data, stitchJobId)
 }
 
 /**
  * U12 — heartbeat: "this job is still alive". Best-effort BY DESIGN: a missing column (pre-DDL), a
  * transient network error, or a row no longer `stitching` must never affect the job itself — the
  * app-side watchdog simply falls back to its legacy stitchStartedAt rule when beats are absent.
- * The `video_status=eq.stitching` filter in patchContentOutput means a beat for a finished/reclaimed
- * job matches zero rows — a stale worker can never resurrect a heartbeat on a row it no longer owns.
+ * The `video_status=eq.stitching` (+ F4 `stitch_job_id`) filters in patchContentOutput mean a beat
+ * for a finished/reclaimed/superseded job matches zero rows — a stale worker can never resurrect a
+ * heartbeat on a job it no longer owns.
  */
-export async function reportHeartbeat(contentOutputId: string): Promise<void> {
+export async function reportHeartbeat(contentOutputId: string, stitchJobId?: string | null): Promise<void> {
   try {
-    await patchContentOutput(contentOutputId, { stitch_heartbeat_at: new Date().toISOString() })
+    await patchContentOutput(contentOutputId, { stitch_heartbeat_at: new Date().toISOString() }, stitchJobId)
   } catch (err) {
     console.warn(
       `[stitch] ${contentOutputId}: heartbeat skipped — ${err instanceof Error ? err.message.slice(0, 200) : err}`,
@@ -131,19 +154,27 @@ export async function reportHeartbeat(contentOutputId: string): Promise<void> {
 }
 
 /** Mark the feed item as the finished, playable combined video (and clear the job's heartbeat). */
-export function reportCompletion(contentOutputId: string, videoUrl: string): Promise<void> {
-  return patchWithHeartbeatFallback(contentOutputId, {
-    video_status: 'completed',
-    video_url: videoUrl,
-    video_progress: 100,
-    video_stage: 'stitched',
-  })
+export function reportCompletion(contentOutputId: string, videoUrl: string, stitchJobId?: string | null): Promise<void> {
+  return patchWithHeartbeatFallback(
+    contentOutputId,
+    {
+      video_status: 'completed',
+      video_url: videoUrl,
+      video_progress: 100,
+      video_stage: 'stitched',
+    },
+    stitchJobId,
+  )
 }
 
 /** Mark the combine as failed (feed shows failed; the app can retry). Clears the job's heartbeat. */
-export function reportFailure(contentOutputId: string, message: string): Promise<void> {
-  return patchWithHeartbeatFallback(contentOutputId, {
-    video_status: 'failed',
-    video_stage: `stitch failed: ${message.slice(0, 200)}`,
-  })
+export function reportFailure(contentOutputId: string, message: string, stitchJobId?: string | null): Promise<void> {
+  return patchWithHeartbeatFallback(
+    contentOutputId,
+    {
+      video_status: 'failed',
+      video_stage: `stitch failed: ${message.slice(0, 200)}`,
+    },
+    stitchJobId,
+  )
 }

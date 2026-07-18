@@ -86,7 +86,11 @@ export function serializeVideoStatus(params: {
     narrationUrl: s.narration_url ?? null,
   }))
 
-  const completed = scenes.filter((s) => s.renderStatus === 'completed').length
+  // Counts mirror the accept-partial partition (review F10): `completed` = scenes that will
+  // actually be in a stitched video (completed AND clip present). A completed-but-clipless scene is
+  // transient (its permanent URL is still being re-synced) and counts as pending — claiming it
+  // completed would overstate what a stitch/accept can deliver.
+  const completed = scenes.filter((s) => s.clipReady).length
   const failed = scenes.filter((s) => s.renderStatus === 'failed').length
   const pending = scenes.length - completed - failed
 

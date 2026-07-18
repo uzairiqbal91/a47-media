@@ -46,6 +46,9 @@ export function OpsAlertsPanel({ initial }: { initial: OpsAlertList }) {
       }
       setAlerts((prev) => prev.map((a) => (a.id === alert.id ? { ...a, status: data.status } : a)))
       toast.success(action === 'ack' ? 'Acknowledged' : 'Resolved')
+    } catch {
+      // A rejected fetch (offline, aborted) must surface, not vanish with the button stuck busy.
+      toast.error('Network error — the alert was not updated. Try again.')
     } finally {
       setBusyId(null)
     }

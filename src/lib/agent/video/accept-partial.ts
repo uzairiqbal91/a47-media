@@ -26,7 +26,7 @@ import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
 import {
   patchAgentVideoMeta,
   postStitchJob,
-  clearStitchHeartbeat,
+  stampStitchJob,
   STITCH_FAILED_RETRYABLE_STAGE,
   type AgentVideoMeta,
   type PartialAcceptStamp,
@@ -94,7 +94,7 @@ export async function acceptPartialAndStitch(params: {
       // Re-read FRESH under the lock — never trust the caller's view.
       const { data: coData } = await serviceClient
         .from('content_outputs')
-        .select('id, run_id, content, review_status, video_status, video_stage, runs!inner(id, metadata, storyboard)')
+        .select('id, run_id, content, review_status, video_status, video_stage, video_progress, runs!inner(id, metadata, storyboard)')
         .eq('id', contentOutputId)
         .eq('client_workspace_id', workspaceId)
         .eq('is_current', true)
@@ -128,10 +128,15 @@ export async function acceptPartialAndStitch(params: {
         return { ok: false, status: 409, reason: 'scenes are still rendering — wait for them to settle' }
       }
 
+      // Review F10 — the partition is based on WHAT WILL ACTUALLY BE STITCHED (postStitchJob sends
+      // completed scenes WITH a clip URL): a completed-but-clipless scene will not be in the final
+      // video, so it belongs in droppedIndexes — the provenance and the user-facing message must
+      // never claim a scene that silently vanished.
+      const stitched = sections.filter((s) => s.render_status === 'completed' && s.clip_url)
       const droppedIndexes = sections
-        .map((s, i) => (s.render_status === 'failed' ? i : -1))
+        .map((s, i) => (s.render_status === 'completed' && s.clip_url ? -1 : i))
         .filter((i) => i >= 0)
-      const completedCount = sections.filter((s) => s.render_status === 'completed' && s.clip_url).length
+      const completedCount = stitched.length
       if (completedCount === 0) {
         return { ok: false, status: 409, reason: 'no completed scenes to stitch' }
       }
@@ -169,6 +174,7 @@ export async function acceptPartialAndStitch(params: {
       }
 
       // CAS `rendered → stitching`. The loser of a double-click matches zero rows → idempotent no-op.
+      const priorProgress = (co as { video_progress?: number | null }).video_progress ?? null
       const { data: claimed } = await serviceClient
         .from('content_outputs')
         .update({ video_status: 'stitching', video_stage: 'stitching', video_progress: 90 })
@@ -180,17 +186,21 @@ export async function acceptPartialAndStitch(params: {
       if (!claimed) {
         return { ok: true, alreadyStitching: true, droppedIndexes, completedCount }
       }
-      // Same stamp-time heartbeat reset every stitching-writer performs (U12).
-      await clearStitchHeartbeat(serviceClient, co.id)
+      // Same stamp-time identity reset every stitching-writer performs (U12/F4): clear any stale
+      // heartbeat and mint this dispatch's job id, so a zombie worker on a superseded job can never
+      // beat/complete this one.
+      const jobId = crypto.randomUUID()
+      const stamped = await stampStitchJob(serviceClient, co.id, jobId)
 
       const aspectRatio = run.metadata?.agent_video?.aspectRatio ?? '9:16'
-      const posted = await postStitchJob({ contentOutputId: co.id, aspectRatio, sections })
+      const posted = await postStitchJob({ contentOutputId: co.id, aspectRatio, sections, stitchJobId: stamped ? jobId : null })
       if (!posted.triggered) {
-        // Revert to the retryable resting state. The provenance stamp stays — consent was given; a
-        // later retry_stitch re-dispatches without asking again.
+        // Revert to the retryable resting state, restoring the pre-claim progress (leaving 90 would
+        // show a near-done bar on an item that is not stitching). The provenance stamp stays —
+        // consent was given; a later retry_stitch re-dispatches without asking again.
         await serviceClient
           .from('content_outputs')
-          .update({ video_status: 'rendered', video_stage: STITCH_FAILED_RETRYABLE_STAGE })
+          .update({ video_status: 'rendered', video_stage: STITCH_FAILED_RETRYABLE_STAGE, video_progress: priorProgress })
           .eq('id', co.id)
           .eq('client_workspace_id', workspaceId)
           .eq('video_status', 'stitching')

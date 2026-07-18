@@ -133,12 +133,14 @@ describe('resolve_partial_video', () => {
     expect((res.data as Record<string, unknown>).droppedScenes).toBe(1)
   })
 
-  it('retry_failed → renderApprovedScenes with retryFailed=true, render attributed to the run owner, meta threaded', async () => {
+  it('review F6: retry_failed bills the INSTRUCTING human (triggered_by), never the run owner', async () => {
+    // The fixture's run owner is 'run-owner'; the chat was triggered by USER — a different staffer.
     const res = await executeAgentTool('resolve_partial_video', { content_output_id: CO, action: 'retry_failed', confirm: true }, WS, USER, stubClient(), null, CONTEXT)
     expect(res.success).toBe(true)
     const arg = renderMock.mock.calls[0][0] as Record<string, unknown>
     expect(arg.retryFailed).toBe(true)
-    expect(arg.actorUserId).toBe('run-owner')
+    expect(arg.actorUserId).toBe(USER) // deduct attribution = agent_tasks.triggered_by
+    expect(arg.actorUserId).not.toBe('run-owner')
     expect(arg.aspectRatio).toBe('16:9')
     expect(acceptMock).not.toHaveBeenCalled()
   })

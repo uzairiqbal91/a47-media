@@ -72,6 +72,14 @@ describe('POST accept-partial', () => {
     expect((acceptMock.mock.calls[0][0] as Record<string, unknown>).mode).toBe('retry_stitch')
   })
 
+  it('review F5: an UNKNOWN action is 400 — never the destructive default', async () => {
+    authorize()
+    const res = await POST(req({ action: 'accept_partail' }), ctx) // typo'd action
+    expect(res.status).toBe(400)
+    expect((await (res as Response).json()).error).toMatch(/accept_partial.*retry_stitch/)
+    expect(acceptMock).not.toHaveBeenCalled()
+  })
+
   it.each([
     [404, 'Video not found in this workspace'],
     [409, 'a render is in progress for this video — try again shortly'],

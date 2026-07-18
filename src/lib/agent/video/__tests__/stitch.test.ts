@@ -79,7 +79,7 @@ describe('triggerStitch', () => {
     expect(metaWrites).toHaveLength(0) // no stamp when we don't even attempt
   })
 
-  it('POSTs only the COMPLETED scenes, stamps stitchStartedAt, and marks the item stitching', async () => {
+  it('POSTs only the COMPLETED scenes, stamps stitchStartedAt + a job id, and marks the item stitching', async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 202 }))
     vi.stubGlobal('fetch', fetchMock)
     const { client, updates, metaWrites } = fakeClient({ aspectRatio: '9:16', visualStyle: 'cinematic' })
@@ -87,17 +87,22 @@ describe('triggerStitch', () => {
     expect(res.triggered).toBe(true)
     // marked stitching before the POST
     expect(updates[0]).toMatchObject({ video_status: 'stitching' })
+    // F4: the dispatch mints a job identity in the same reset that clears any stale heartbeat
+    const stamp = updates.find((u) => 'stitch_job_id' in u)!
+    expect(stamp.stitch_heartbeat_at).toBeNull()
+    expect(stamp.stitch_job_id).toMatch(/^[0-9a-f-]{36}$/)
     // stitch-start stamped WITHOUT clobbering sibling agent_video metadata (#380 / KTD4)
     const stamped = (metaWrites[0].metadata as { agent_video: Record<string, unknown> }).agent_video
     expect(stamped.stitchStartedAt).toBeTruthy()
     expect(stamped.aspectRatio).toBe('9:16')
     expect(stamped.visualStyle).toBe('cinematic')
-    // body carries the two completed scenes (the failed one is dropped), in order
+    // body carries the two completed scenes (the failed one is dropped), in order — and the job id
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toBe('https://worker.example/stitch')
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer sekret')
     const body = JSON.parse(init.body as string)
     expect(body.contentOutputId).toBe('co-1')
+    expect(body.stitchJobId).toBe(stamp.stitch_job_id)
     expect(body.scenes).toEqual([
       { clipUrl: 'https://perm/1.mp4', narrationUrl: 'https://perm/1.wav' },
       { clipUrl: 'https://perm/3.mp4', narrationUrl: null },
@@ -304,13 +309,14 @@ describe('reclaimStalledStitches (U12 two-mode)', () => {
     expect(coUpdates).toHaveLength(0)
   })
 
-  it('a STALE heartbeat reclaims the job AND clears the heartbeat', async () => {
+  it('a STALE heartbeat reclaims the job AND clears the heartbeat + job identity', async () => {
     const { client, coUpdates, hbClears } = watchdogClient([heartbeatRow('co-dead', staleHb(), freshTs())])
     const res = await reclaimStalledStitches(client)
     expect(res.reverted).toBe(1)
     expect(coUpdates[0].vals).toMatchObject({ video_status: 'rendering' })
-    // the stale beat is cleared so the NEXT job is never judged by it
-    expect(hbClears.some((u) => u.vals.stitch_heartbeat_at === null && u.filters.id === 'co-dead')).toBe(true)
+    // the stale beat AND the dispatch identity are cleared so the NEXT job is never judged/claimed by them
+    const clear = hbClears.find((u) => u.filters.id === 'co-dead')!
+    expect(clear.vals).toMatchObject({ stitch_heartbeat_at: null, stitch_job_id: null })
   })
 
   it('column null (no beat ever seen) → the legacy 10-minute stitchStartedAt rule applies', async () => {

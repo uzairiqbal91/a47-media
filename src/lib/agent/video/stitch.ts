@@ -90,29 +90,50 @@ async function markAwaitingStitch(serviceClient: SupabaseClient, workspaceId: st
 }
 
 /**
- * U12 — best-effort clear of `content_outputs.stitch_heartbeat_at`, run by every writer that stamps a
- * new `stitchStartedAt` (triggerStitch, the accept-partial CAS, watchdog reclaim) so a re-stitch can
- * never inherit a stale heartbeat from a previous job. A separate best-effort UPDATE (not folded into
- * the status write) so the pre-DDL window — where the column does not exist yet and the write would
- * 42703 — degrades to a no-op instead of failing the stitch dispatch.
+ * U12 + review F4 — best-effort reset of the per-dispatch stitch identity, run by every writer that
+ * stamps a new `stitchStartedAt` (triggerStitch, the accept-partial CAS, watchdog reclaim, the
+ * reconcile redispatch): clears any stale `stitch_heartbeat_at` AND stamps `stitch_job_id` (a fresh
+ * uuid per dispatch; null on reclaim). The job id is what stops a ZOMBIE worker — one still
+ * processing a superseded job for the same content output — from heartbeating/completing the NEW
+ * job: the worker filters every PATCH by `stitch_job_id=eq.<its own id>`, so a stale worker's
+ * writes match zero rows.
+ *
+ * A separate best-effort UPDATE (not folded into the status write) so the pre-DDL window — where
+ * the columns do not exist yet and the write would 42703 — degrades to a no-op instead of failing
+ * the dispatch. Returns whether the stamp landed: a dispatcher only sends the job id to the worker
+ * when it did (an unstamped row must not be filtered against an id it does not carry).
  */
-export async function clearStitchHeartbeat(serviceClient: SupabaseClient, contentOutputId: string): Promise<void> {
+export async function stampStitchJob(
+  serviceClient: SupabaseClient,
+  contentOutputId: string,
+  jobId: string | null,
+): Promise<boolean> {
   try {
     const { error } = await serviceClient
       .from('content_outputs')
-      .update({ stitch_heartbeat_at: null })
+      .update({ stitch_heartbeat_at: null, stitch_job_id: jobId })
       .eq('id', contentOutputId)
-    if (error && !isMissingHeartbeatColumn(error)) {
-      console.error(`[stitch] heartbeat clear failed for ${contentOutputId}:`, error.message)
+    if (error) {
+      if (!isMissingStitchColumn(error)) {
+        console.error(`[stitch] job stamp failed for ${contentOutputId}:`, error.message)
+      }
+      return false
     }
+    return true
   } catch (err) {
-    console.error(`[stitch] heartbeat clear threw for ${contentOutputId}:`, err instanceof Error ? err.message : err)
+    console.error(`[stitch] job stamp threw for ${contentOutputId}:`, err instanceof Error ? err.message : err)
+    return false
   }
 }
 
 /** PostgREST's "column does not exist" shapes (42703 / PGRST204) — the pre-DDL window. */
-function isMissingHeartbeatColumn(error: { code?: string; message?: string }): boolean {
-  return error.code === '42703' || error.code === 'PGRST204' || Boolean(error.message?.includes('stitch_heartbeat_at'))
+function isMissingStitchColumn(error: { code?: string; message?: string }): boolean {
+  return (
+    error.code === '42703' ||
+    error.code === 'PGRST204' ||
+    Boolean(error.message?.includes('stitch_heartbeat_at')) ||
+    Boolean(error.message?.includes('stitch_job_id'))
+  )
 }
 
 /**
@@ -123,6 +144,8 @@ export async function postStitchJob(params: {
   contentOutputId: string
   aspectRatio: string
   sections: StoryboardSection[]
+  /** The per-dispatch job identity (F4) — only sent when the stamp landed on the row. */
+  stitchJobId?: string | null
 }): Promise<TriggerStitchResult> {
   const rawUrl = process.env.VIDEO_STITCH_WORKER_URL
   const secret = process.env.VIDEO_STITCH_WORKER_SECRET
@@ -139,7 +162,12 @@ export async function postStitchJob(params: {
     const res = await fetch(`${rawUrl.replace(/\/+$/, '')}/stitch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
-      body: JSON.stringify({ contentOutputId: params.contentOutputId, aspectRatio: params.aspectRatio, scenes }),
+      body: JSON.stringify({
+        contentOutputId: params.contentOutputId,
+        aspectRatio: params.aspectRatio,
+        scenes,
+        stitchJobId: params.stitchJobId ?? null,
+      }),
     })
     if (!res.ok) return { triggered: false, reason: `stitch worker returned ${res.status}` }
     return { triggered: true }
@@ -185,9 +213,10 @@ export async function triggerStitch(params: {
     .update({ video_status: 'stitching', video_stage: 'stitching', video_progress: 90 })
     .eq('id', contentOutputId)
     .eq('client_workspace_id', workspaceId)
-  await clearStitchHeartbeat(serviceClient, contentOutputId)
+  const jobId = crypto.randomUUID()
+  const stamped = await stampStitchJob(serviceClient, contentOutputId, jobId)
 
-  const posted = await postStitchJob({ contentOutputId, aspectRatio, sections })
+  const posted = await postStitchJob({ contentOutputId, aspectRatio, sections, stitchJobId: stamped ? jobId : null })
   if (!posted.triggered) {
     await markAwaitingStitch(serviceClient, workspaceId, contentOutputId)
   }
@@ -233,7 +262,7 @@ async function fetchStitchingRows(
 
   const withHb = await base('id, run_id, client_workspace_id, stitch_heartbeat_at, runs!inner(id, metadata)')
   if (!withHb.error) return { rows: (withHb.data ?? []) as unknown as StitchingRow[], heartbeatColumn: true }
-  if (!isMissingHeartbeatColumn(withHb.error)) {
+  if (!isMissingStitchColumn(withHb.error)) {
     console.error('[reclaimStalledStitches] query failed:', withHb.error.message)
     return { rows: [], heartbeatColumn: false }
   }
@@ -296,9 +325,9 @@ export async function reclaimStalledStitches(serviceClient: SupabaseClient, limi
           .maybeSingle()
         if (!claimed) return false // worker finished (or another sweep won) — nothing reverted
         if (run) await patchAgentVideoMeta(serviceClient, run.id, { stitchStartedAt: null })
-        // Clear the stale heartbeat too (only when the column exists) — a reclaimed job must never
-        // leave a beat behind for the NEXT job to be judged by.
-        if (heartbeatColumn) await clearStitchHeartbeat(serviceClient, row.id)
+        // Clear the stale heartbeat AND the job id (only when the columns exist) — a reclaimed job
+        // must never leave a beat or an identity behind for the NEXT job to be judged/claimed by.
+        if (heartbeatColumn) await stampStitchJob(serviceClient, row.id, null)
         return true
       })
       if (locked.acquired && locked.result === true) reverted++

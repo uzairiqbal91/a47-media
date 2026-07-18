@@ -37,7 +37,7 @@ import { chunkTextForTTS, concatenateWavBuffers } from '@/lib/ai/audio-utils'
 import { ElevenLabsProvider } from '@/lib/ai/elevenlabs-tts'
 import { resolveVideoConfig } from '@/lib/brand/video-config'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
-import { triggerStitch } from './stitch'
+import { triggerStitch, patchAgentVideoMeta, type AgentVideoMeta } from './stitch'
 import { AGENT_VIDEO_SOURCE } from './submit-single-scene'
 import type { StoryboardSection, SceneRenderStatus } from './build-storyboard'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
@@ -197,6 +197,12 @@ export async function renderApprovedScenes(params: {
             // scenes would just re-settle). Fail loudly; the item stays `rendered` + retryable.
             return { ok: false, reason: 'failed to requeue the failed scenes — try again' }
           }
+          // Review F2 — an explicit retry of the failed scenes SUPERSEDES a prior accept-partial:
+          // the operator has chosen to render the dropped scenes after all, so the consent stamp
+          // must not survive (a stale stamp would let the reconcile auto-redispatch a stitch that
+          // no longer matches the operator's intent, and would mislabel the item as an accepted
+          // partial in every serializer). Cleared under this same advisory lock.
+          await patchAgentVideoMeta(serviceClient, run.id, { partialAccept: null })
         }
       }
 
@@ -567,9 +573,14 @@ export async function reconcileAgentVideoScenes(params: {
     serviceClient,
     hashLockKey(`agent-video-render:${contentOutputId}`),
     async (): Promise<ReconcileResult> => {
-      const { data: runData } = await serviceClient.from('runs').select('storyboard, publisher_id').eq('id', runId).maybeSingle()
+      const { data: runData } = await serviceClient
+        .from('runs')
+        .select('storyboard, publisher_id, metadata')
+        .eq('id', runId)
+        .maybeSingle()
       const sections = (runData as { storyboard?: { sections?: StoryboardSection[] } } | null)?.storyboard?.sections
       const publisherId = (runData as { publisher_id?: string } | null)?.publisher_id ?? null
+      const agentVideoMeta = ((runData as { metadata?: { agent_video?: AgentVideoMeta } } | null)?.metadata?.agent_video ?? null)
       if (!Array.isArray(sections) || sections.length === 0) return { reconciled: 0, rendered: false }
 
       // Idempotency guard: once the item has moved past `rendering` (a prior reconcile already handed it
@@ -578,10 +589,11 @@ export async function reconcileAgentVideoScenes(params: {
       // but guard here too so a direct or duplicate call is safe.
       const { data: coStatus } = await serviceClient
         .from('content_outputs')
-        .select('video_status')
+        .select('video_status, video_stage')
         .eq('id', contentOutputId)
         .maybeSingle()
       const currentStatus = (coStatus as { video_status?: string } | null)?.video_status
+      const currentStage = (coStatus as { video_stage?: string | null } | null)?.video_stage ?? null
       if (currentStatus && currentStatus !== 'rendering' && currentStatus !== 'storyboarding') {
         return { reconciled: 0, rendered: currentStatus === 'completed' }
       }
@@ -675,12 +687,20 @@ export async function reconcileAgentVideoScenes(params: {
           // reconcile) or takes the pre-U7 handover. An explicit "accept partial & stitch anyway"
           // affordance is a follow-up.
           const anyFailed = sections.some((s) => s.render_status === 'failed')
+          // Review F3 — a WATCHDOG-RECLAIMED accepted partial must not strand at `rendered`: the
+          // consent stamp is durable, so when the item settles with failures AND partialAccept
+          // exists, re-enter the stitch dispatch instead of parking. Deliberately NOT after a real
+          // stitch failure (`video_stage` 'stitch failed…') — that state stays a MANUAL retry, or a
+          // broken worker would loop dispatch→fail→recover→dispatch forever.
+          const acceptedPartial =
+            anyFailed && Boolean(agentVideoMeta?.partialAccept) && !(currentStage ?? '').startsWith('stitch failed')
           // U7: hand a CLEAN fully-rendered, permanent item to the stitch worker (→ `stitching`; it
           // flips to `completed`). If the worker is unconfigured or the handoff fails, `triggerStitch`
           // leaves the item `rendered` — the pre-U7 terminal state (awaiting the local-ffmpeg handover).
-          const stitch = anyFailed
-            ? { triggered: false as const, reason: 'partial render — held for failed-scene retry' }
-            : await triggerStitch({ serviceClient, workspaceId, contentOutputId, runId, sections, aspectRatio })
+          const stitch =
+            anyFailed && !acceptedPartial
+              ? { triggered: false as const, reason: 'partial render — held for failed-scene retry' }
+              : await triggerStitch({ serviceClient, workspaceId, contentOutputId, runId, sections, aspectRatio })
           if (!stitch.triggered) {
             await serviceClient
               .from('content_outputs')
