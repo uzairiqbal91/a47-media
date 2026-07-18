@@ -1,0 +1,487 @@
+/**
+ * U6 — multi-scene render orchestration for agent-native video.
+ *
+ * After the operator APPROVES a storyboard (U5), each scene is rendered into a real clip + a brand-voice
+ * narration WAV, landed in the workspace-scoped feed. This module is libraries-only reuse of the proven
+ * Story Studio / AI-Videos generation stack — NOT the `story_*` orchestration (which is episode-coupled):
+ *   keyframe  → `generateStoryImage` (GPT Image 2, best-effort; text→video fallback on failure)
+ *   clip      → `routeShot`/`autoModel` + the provider submit via `drainPendingJobs` (charge-once
+ *               `ai_video_generations` pending row + refund-on-failure)
+ *   narration → the `dashscope-tts` SUBSTRATE (`synthesizeSpeech` + `chunkTextForTTS`/
+ *               `concatenateWavBuffers` + `narrationTone`) — NOT `generateEpisodeNarration`.
+ *
+ * SECURITY (R4): {@link renderApprovedScenes} re-reads the `content_outputs` item and REFUSES unless it
+ * is `review_status='approved'` (server-side approval re-check — same rule as `publish_content`); a
+ * caller can never point it at an un-approved storyboard. Work is serialized per content-output with the
+ * row-lease advisory lock, and each scene is pre-claimed on `runs.storyboard.sections[i].render_status`
+ * BEFORE the paid provider call, so a crash-resume (the cron) never double-charges a scene.
+ *
+ * NARRATION VOICE (honest boundary): `synthesizeSpeech` is DashScope/Qwen (stock voices, e.g. Vincent).
+ * The Brand Kit `voiceSlug` (U1) resolves to an ElevenLabs id (`video_voices` is ElevenLabs-only) and
+ * drives the AVATAR path (Phase 1a); a provider-agnostic narration voice is a follow-up. Scene narration
+ * here uses a DashScope stock voice.
+ *
+ * FINAL STITCH IS U7 (DEFERRED): this unit ends at "every approved scene rendered + landed in the feed"
+ * (`content_outputs.video_status='rendered'`). The single concatenated/muxed 9:16 MP4 is U7.
+ */
+
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
+import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+import { autoModel, routeShot } from '@/lib/story-studio/model-routing'
+import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
+import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate-image'
+import { bridgeImage } from '@/lib/story-studio/bucket-bridge'
+import { buildKeyframePrompt } from '@/lib/ai/story-studio/prompts'
+import { synthesizeSpeech } from '@/lib/ai/dashscope-tts'
+import { chunkTextForTTS, concatenateWavBuffers } from '@/lib/ai/audio-utils'
+import { narrationTone } from '@/lib/story-studio/generate-narration'
+import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { AGENT_VIDEO_SOURCE } from './submit-single-scene'
+import type { StoryboardSection, SceneRenderStatus } from './build-storyboard'
+import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
+
+/** Narration WAVs live in the same public bucket the clips reupload to. */
+const NARRATION_BUCKET = 'ai_videos'
+/** DashScope stock narrator (instruct-model, honors the tone `instructions`). */
+const NARRATION_VOICE = 'Vincent'
+const TTS_CHUNK_SIZE = 500
+/** Scenes rendered per call — bounds request latency (keyframe gen is synchronous). The cron
+ *  drains the rest across ticks, so a large storyboard still completes. */
+export const SCENES_PER_RENDER_CALL = 2
+
+export interface RenderApprovedScenesResult {
+  ok: boolean
+  /** True when refused because the item is not approved (R4) — NO deduct happened. */
+  refused?: boolean
+  reason?: string
+  submitted?: number
+  failed?: number
+  remaining?: number
+  /** True when the item transitioned to `rendered` (all scenes done). */
+  rendered?: boolean
+}
+
+interface RunRow {
+  id: string
+  publisher_id: string
+  storyboard: { sections?: StoryboardSection[] } | null
+}
+
+interface ContentOutputRow {
+  id: string
+  run_id: string
+  review_status: string | null
+  video_status: string | null
+  runs: RunRow | RunRow[] | null
+}
+
+function firstRun(co: ContentOutputRow): RunRow | null {
+  return Array.isArray(co.runs) ? co.runs[0] ?? null : co.runs
+}
+
+/**
+ * A scene still needing submission. NEVER re-submits one that already carries a generation id — that is
+ * the charge-once guard (the id is written BEFORE the deduct, so a scene with an id was, or is about to
+ * be, charged). Besides fresh (`undefined`/`queued`) scenes this also reclaims a crashed pre-claim: a
+ * scene marked `submitted` but with NO generation id means the process died between the claim and the
+ * gen-row insert — no charge happened, so re-submitting is safe (and required, or it strands forever).
+ */
+function needsSubmit(s: StoryboardSection): boolean {
+  if (s.generation_id) return false
+  const st = s.render_status
+  return st === undefined || st === 'queued' || st === 'submitted'
+}
+
+/** Persist the whole (mutated) sections array back onto the run's storyboard, under the held lock. */
+async function writeSections(serviceClient: SupabaseClient, runId: string, sections: StoryboardSection[]): Promise<void> {
+  await serviceClient.from('runs').update({ storyboard: { sections } }).eq('id', runId)
+}
+
+/**
+ * Render up to {@link SCENES_PER_RENDER_CALL} not-yet-submitted scenes of an APPROVED storyboard.
+ * Idempotent + crash-safe: serialized per content-output, each scene pre-claimed before its paid call.
+ * Called inline by the approve route (immediate progress) and by the drain cron (resume/complete).
+ */
+export async function renderApprovedScenes(params: {
+  serviceClient: SupabaseClient
+  workspaceId: string
+  /** The human actor the run is attributed to (`runs.publisher_id`). */
+  actorUserId: string
+  contentOutputId: string
+  aspectRatio?: StoryAspectRatio
+  visualStyle?: VisualStyle | null
+  maxScenes?: number
+}): Promise<RenderApprovedScenesResult> {
+  const { serviceClient, workspaceId, actorUserId, contentOutputId } = params
+  const aspectRatio = params.aspectRatio ?? '9:16'
+  const visualStyle = params.visualStyle ?? null
+  const maxScenes = params.maxScenes ?? SCENES_PER_RENDER_CALL
+
+  const locked = await withAdvisoryLock(
+    serviceClient,
+    hashLockKey(`agent-video-render:${contentOutputId}`),
+    async (): Promise<RenderApprovedScenesResult> => {
+      // Re-read the item FRESH under the lock — never trust a caller-supplied "approved" flag.
+      const { data: coData } = await serviceClient
+        .from('content_outputs')
+        .select('id, run_id, review_status, video_status, runs!inner(id, publisher_id, storyboard)')
+        .eq('id', contentOutputId)
+        .eq('client_workspace_id', workspaceId)
+        .eq('is_current', true)
+        .maybeSingle()
+      const co = coData as ContentOutputRow | null
+      if (!co) return { ok: false, reason: 'content output not found in this workspace' }
+
+      // SERVER-SIDE APPROVAL RE-CHECK (R4) — the same gate `publish_content` applies.
+      if (co.review_status !== 'approved') {
+        return { ok: false, refused: true, reason: `not approved (review_status=${co.review_status ?? 'null'})` }
+      }
+      if (co.video_status === 'rendered' || co.video_status === 'completed') {
+        return { ok: true, submitted: 0, remaining: 0, rendered: true }
+      }
+
+      const run = firstRun(co)
+      const sections = run?.storyboard?.sections
+      if (!run || !Array.isArray(sections) || sections.length === 0) {
+        return { ok: false, reason: 'no storyboard scenes to render' }
+      }
+
+      // Mark the item rendering (once) so the feed reflects the transition immediately.
+      if (co.video_status !== 'rendering') {
+        await serviceClient.from('content_outputs').update({ video_status: 'rendering' }).eq('id', co.id)
+      }
+
+      let submitted = 0
+      let failed = 0
+      let stopForCredits = false
+
+      for (let i = 0; i < sections.length && submitted < maxScenes; i++) {
+        if (!needsSubmit(sections[i])) continue
+
+        // Pre-claim so a concurrent cron tick / crash-resume won't re-submit this scene.
+        sections[i].render_status = 'submitted'
+        sections[i].error = null
+        await writeSections(serviceClient, run.id, sections)
+
+        const outcome = await submitScene({
+          serviceClient,
+          workspaceId,
+          actorUserId,
+          contentOutputId,
+          sceneIndex: i,
+          section: sections[i],
+          aspectRatio,
+          visualStyle,
+          // Persist the generation-id link the instant the pending row exists (pre-charge), so a
+          // crash leaves a linked-but-uncharged row (heal-able) — never an un-linked double-charge.
+          onGenerationLinked: async (generationId) => {
+            sections[i].generation_id = generationId
+            await writeSections(serviceClient, run.id, sections)
+          },
+        })
+
+        sections[i] = { ...sections[i], ...outcome.patch }
+        await writeSections(serviceClient, run.id, sections)
+
+        if (outcome.status === 'submitted') submitted++
+        else {
+          failed++
+          if (outcome.insufficientCredits) {
+            stopForCredits = true
+            break
+          }
+        }
+      }
+
+      // Hand pending clips to the queue machinery (CAS pending→processing before the paid provider call).
+      if (submitted > 0) await drainPendingJobs(serviceClient)
+
+      const remaining = sections.filter(needsSubmit).length
+      return { ok: true, submitted, failed, remaining, reason: stopForCredits ? 'insufficient credits' : undefined }
+    },
+  )
+
+  if (!locked.acquired) {
+    return { ok: false, reason: 'another render is in progress for this video' }
+  }
+  return locked.result
+}
+
+interface SubmitSceneOutcome {
+  status: 'submitted' | 'failed'
+  insufficientCredits?: boolean
+  patch: Partial<StoryboardSection>
+}
+
+/**
+ * Submit ONE scene: (best-effort) keyframe → route → charge-once pending clip row → narration WAV.
+ * Never throws — returns a `patch` for the section (status + urls + error) so the batch continues even
+ * if this scene fails (failure isolation, plan R2 edge case).
+ */
+async function submitScene(params: {
+  serviceClient: SupabaseClient
+  workspaceId: string
+  actorUserId: string
+  contentOutputId: string
+  sceneIndex: number
+  section: StoryboardSection
+  aspectRatio: StoryAspectRatio
+  visualStyle: VisualStyle | null
+  onGenerationLinked: (generationId: string) => Promise<void>
+}): Promise<SubmitSceneOutcome> {
+  const { serviceClient, workspaceId, actorUserId, contentOutputId, sceneIndex, section, aspectRatio, visualStyle } = params
+  const durationSec = Math.min(Math.max(Math.round(section.duration || 6), 4), 10)
+
+  // 1. Keyframe (best-effort). generateStoryImage needs both an RLS client (concurrency count + insert)
+  //    and a service client; the agent executes as the human via the SERVICE client only, so we pass it
+  //    for both. publisher_id is set to the actor explicitly, so the concurrency count (by publisher_id)
+  //    stays accurate even though the insert runs service-role. A keyframe failure is non-fatal → the
+  //    scene falls back to text→video.
+  let keyframeUrl: string | null = null
+  try {
+    const image = await generateStoryImage({
+      userId: actorUserId,
+      prompt: buildKeyframePrompt(section.image_prompt, visualStyle),
+      description: 'Agent video keyframe',
+      aspectRatio: aspectRatio as never,
+      supabase: serviceClient,
+      serviceClient,
+    })
+    // Bridge to a provider-fetchable URL (raw ai-generated-images paths aren't reliably fetchable by
+    // the video providers — the same reason Story Studio bridges keyframes before routeShot).
+    try {
+      keyframeUrl = await bridgeImage(
+        serviceClient,
+        actorUserId,
+        image.storagePath,
+        `scene-${sceneIndex}.png`,
+        contentOutputId,
+      )
+    } catch {
+      keyframeUrl = image.imageUrl // fall back to the raw public URL rather than losing the keyframe
+    }
+  } catch (err) {
+    if (!(err instanceof StoryImageError)) {
+      console.error('[render-scenes] keyframe error:', err instanceof Error ? err.message : err)
+    }
+    keyframeUrl = null // text→video fallback
+  }
+
+  // 2. Route the clip. With a keyframe → i2v (keyframe rides as first_frame). Without → text→video
+  //    (autoModel + empty references, mirroring submit-single-scene). Narrated scenes render SILENT
+  //    (generate_audio:false) — the narration WAV is the audio track, muxed at stitch time (U7).
+  const route = keyframeUrl
+    ? routeShot({
+        durationSec,
+        keyframeUrl,
+        referenceUrls: [],
+        generateAudio: false,
+        aspectRatio,
+        hasCharacterReference: false,
+        visualStyle,
+      })
+    : (() => {
+        const model = autoModel({ hasCharacterReference: false, visualStyle })
+        return {
+          model,
+          provider: 'byteplus' as const,
+          creditCost: calculateVideoCreditCost(model, durationSec, '720p'),
+          options: {
+            ratio: aspectRatio,
+            duration: durationSec,
+            resolution: '720p',
+            generate_audio: false,
+            watermark: false,
+            references: [] as unknown[],
+          },
+        }
+      })()
+
+  // 3. Charge-once pending clip row (the claim), then deduct. Mirrors submit-single-scene /
+  //    submitShotRender: the pending row is the charge key; the drain refunds on provider failure.
+  const renderPrompt = section.image_prompt?.trim() || section.title || 'scene'
+  const { data: genRow, error: insertError } = await serviceClient
+    .from('ai_video_generations')
+    .insert({
+      publisher_id: actorUserId,
+      prompt: renderPrompt,
+      model: route.model,
+      provider: route.provider,
+      options: route.options,
+      status: 'pending',
+      credit_cost: route.creditCost,
+      source: AGENT_VIDEO_SOURCE,
+      client_workspace_id: workspaceId,
+    })
+    .select('id')
+    .single()
+  if (insertError || !genRow) {
+    return { status: 'failed', patch: { render_status: 'failed', error: `render job insert failed: ${insertError?.message ?? 'unknown'}` } }
+  }
+
+  // Link the generation id to the section BEFORE charging (heal-able crash window).
+  await params.onGenerationLinked(genRow.id)
+
+  const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+    p_publisher_id: actorUserId,
+    p_amount: route.creditCost,
+    p_description: `Agent video — scene ${sceneIndex + 1} (${durationSec}s)`,
+    p_related_id: null,
+  })
+  if (deductError) {
+    const insufficient = Boolean(deductError.message?.includes('Insufficient credits'))
+    await serviceClient
+      .from('ai_video_generations')
+      .update({ status: 'cancelled', error_message: deductError.message?.slice(0, 200) ?? 'charge failed' })
+      .eq('id', genRow.id)
+    return {
+      status: 'failed',
+      insufficientCredits: insufficient,
+      patch: { render_status: 'failed', generation_id: null, error: insufficient ? 'insufficient credits' : 'charge failed' },
+    }
+  }
+
+  // 4. Narration (best-effort). A synth failure keeps the scene (silent) rather than failing the render.
+  const narrationUrl = await synthesizeSceneNarration({
+    serviceClient,
+    actorUserId,
+    contentOutputId,
+    sceneIndex,
+    text: section.narration,
+  }).catch((e) => {
+    console.error('[render-scenes] narration failed:', e instanceof Error ? e.message : e)
+    return null
+  })
+
+  return { status: 'submitted', patch: { render_status: 'submitted', generation_id: genRow.id, narration_url: narrationUrl, error: null } }
+}
+
+/** TTS one scene's narration (chunked + concatenated) → upload WAV → public URL. Empty text → null. */
+async function synthesizeSceneNarration(params: {
+  serviceClient: SupabaseClient
+  actorUserId: string
+  contentOutputId: string
+  sceneIndex: number
+  text: string
+}): Promise<string | null> {
+  const text = params.text?.trim()
+  if (!text) return null
+
+  const instructions = narrationTone(undefined, null)
+  const chunks = chunkTextForTTS(text, TTS_CHUNK_SIZE)
+  const parts: ArrayBuffer[] = []
+  for (const chunk of chunks) {
+    const { audioBuffer } = await synthesizeSpeech({ text: chunk, voice: NARRATION_VOICE, instructions })
+    parts.push(audioBuffer)
+  }
+  const wav = parts.length > 1 ? concatenateWavBuffers(parts) : parts[0]
+
+  const storagePath = `${params.actorUserId}/agent-scene-narration/${params.contentOutputId}-${params.sceneIndex}.wav`
+  const { error } = await params.serviceClient.storage
+    .from(NARRATION_BUCKET)
+    .upload(storagePath, Buffer.from(wav), { contentType: 'audio/wav', upsert: true })
+  if (error) throw error
+  return params.serviceClient.storage.from(NARRATION_BUCKET).getPublicUrl(storagePath).data.publicUrl
+}
+
+// ─── Reconcile (drain cron) ───
+
+/** Map an `ai_video_generations.status` onto a scene render status. */
+function genStatusToScene(status: unknown): SceneRenderStatus {
+  if (status === 'completed') return 'completed'
+  if (status === 'failed' || status === 'cancelled') return 'failed'
+  return 'submitted'
+}
+
+export interface ReconcileResult {
+  reconciled: number
+  rendered: boolean
+}
+
+/**
+ * Reconcile a rendering item's submitted scenes against their generation rows, RE-SYNCING the denorm
+ * clip URL from the (possibly reuploaded, permanent) generation `video_url` on every pass — this is the
+ * CDN-expiry re-sync rule (the section copy must follow the gen row from CDN → permanent Supabase URL).
+ * When every scene is `completed`, flips the item to `rendered` (awaiting the U7 stitch). Serialized
+ * with the same per-content-output lock so it never races {@link renderApprovedScenes}.
+ */
+export async function reconcileAgentVideoScenes(params: {
+  serviceClient: SupabaseClient
+  workspaceId: string
+  contentOutputId: string
+  runId: string
+}): Promise<ReconcileResult> {
+  const { serviceClient, workspaceId, contentOutputId, runId } = params
+
+  const locked = await withAdvisoryLock(
+    serviceClient,
+    hashLockKey(`agent-video-render:${contentOutputId}`),
+    async (): Promise<ReconcileResult> => {
+      const { data: runData } = await serviceClient.from('runs').select('storyboard').eq('id', runId).maybeSingle()
+      const sections = (runData as { storyboard?: { sections?: StoryboardSection[] } } | null)?.storyboard?.sections
+      if (!Array.isArray(sections) || sections.length === 0) return { reconciled: 0, rendered: false }
+
+      let reconciled = 0
+      let allSettled = true // every scene is terminal (completed OR failed) — none still queued/rendering
+      let allCompletedPermanent = true // every COMPLETED scene is on a permanent (reuploaded) URL
+      let anyCompleted = false
+      for (const s of sections) {
+        if (!s.generation_id) {
+          allSettled = false // still to submit (queued / crashed pre-claim)
+          continue
+        }
+        const { data: gen } = await serviceClient
+          .from('ai_video_generations')
+          .select('status, video_url, storage_path')
+          .eq('id', s.generation_id)
+          .maybeSingle()
+        if (!gen) {
+          allSettled = false
+          continue
+        }
+        const mapped = genStatusToScene(gen.status)
+        // Re-sync the denorm clip URL from the gen row EVERY pass — INCLUDING an already-`completed`
+        // scene: the reupload cron swaps the gen's video_url from the provider CDN (expires ~24h) to the
+        // permanent Supabase URL AFTER completion, so a completed section that stopped following the gen
+        // row would strand on a dead CDN URL. This is the CDN-expiry re-sync rule.
+        if (gen.video_url && s.clip_url !== gen.video_url) {
+          s.clip_url = gen.video_url
+          reconciled++
+        }
+        if (s.render_status !== mapped) {
+          s.render_status = mapped
+          reconciled++
+        }
+        if (mapped === 'completed') {
+          anyCompleted = true
+          if (!gen.storage_path) allCompletedPermanent = false // still on the expiring CDN URL
+        } else if (mapped !== 'failed') {
+          allSettled = false // 'submitted' → still rendering
+        }
+      }
+      if (reconciled > 0) await writeSections(serviceClient, runId, sections)
+
+      // Terminal when EVERY scene has settled (a provider-moderation/failure on one scene must not strand
+      // the whole item in `rendering` forever) AND every COMPLETED clip is on a permanent URL (never flip
+      // while a clip is still on an expiring CDN URL — the cron ignores non-`rendering` items). At least
+      // one completed clip → `rendered` (awaiting the U7 stitch; a failed scene is shown per-section and
+      // is retryable). All scenes failed → `failed`.
+      const terminal = allSettled && allCompletedPermanent
+      let rendered = false
+      if (terminal) {
+        const newStatus = anyCompleted ? 'rendered' : 'failed'
+        await serviceClient
+          .from('content_outputs')
+          .update({ video_status: newStatus })
+          .eq('id', contentOutputId)
+          .eq('client_workspace_id', workspaceId)
+        rendered = anyCompleted
+      }
+      return { reconciled, rendered }
+    },
+  )
+
+  if (!locked.acquired) return { reconciled: 0, rendered: false }
+  return locked.result
+}

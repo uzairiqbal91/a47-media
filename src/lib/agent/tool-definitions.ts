@@ -205,7 +205,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     function: {
       name: 'generate_video',
       description:
-        'Make a video for this client from chat. Reads the workspace Brand Kit video defaults (presenter, voice, style, aspect ratio, model) and routes automatically: a talking-head AVATAR clip when a presenter is configured and the script is short (≤900 chars, direct address), or a single SCENE clip for a short quick clip. Anything longer/non-trivial returns a "needs storyboard" signal instead of spending — it does NOT render a multi-scene video yet (that path is a review-gated follow-up). Defaults to 9:16 vertical unless overridden. Returns immediately; poll avatar/scene status separately.',
+        'Make a video for this client from chat. Reads the workspace Brand Kit video defaults (presenter, voice, style, aspect ratio, model) and routes automatically: a talking-head AVATAR clip when a presenter is configured and the script is short (≤900 chars, direct address), or a single SCENE clip for a short quick clip. Anything longer/non-trivial generates a multi-scene STORYBOARD that appears in the feed for review — the operator edits/reorders scenes and approves before any render, so NOTHING is charged until approval (returns the storyboard content_output id and scene list). Defaults to 9:16 vertical unless overridden. Returns immediately; poll avatar/scene status separately.',
       parameters: {
         type: 'object',
         properties: {

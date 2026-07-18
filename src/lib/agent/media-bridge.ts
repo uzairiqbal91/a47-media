@@ -24,6 +24,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { categoryForModality, type ContentModality } from '@/lib/content/format-intent'
+import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 
 export type MediaGenerationTable = 'ai_avatar_generations' | 'ai_video_generations'
 
@@ -42,6 +43,9 @@ export interface LinkGenerationResult {
 
 /** Marker so `content_outputs` written by this bridge are identifiable + de-dupable. */
 export const AGENT_MEDIA_CONTENT_KIND = 'agent_media'
+
+/** Marker for the multi-scene storyboard feed item the agent creates for review (U5). */
+export const AGENT_VIDEO_STORYBOARD_KIND = 'agent_video_storyboard'
 
 /** Map a generation-row status onto the `content_outputs.video_status` the feed renders. */
 function toVideoStatus(status: unknown): 'processing' | 'completed' | 'failed' {
@@ -214,6 +218,96 @@ export async function linkGenerationToWorkspace(params: {
   }
 
   return { linked: true, created: true, contentOutputId: output.id, runId: run.id }
+}
+
+export interface CreateStoryboardResult {
+  ok: boolean
+  reason?: string
+  contentOutputId?: string
+  runId?: string
+}
+
+/**
+ * Create the multi-scene STORYBOARD feed item (U5): a lightweight `runs` row whose
+ * `storyboard.sections` holds the scene plan (the shape `get_video_assembly`/`reorder_video_scenes`
+ * parse) + its workspace-scoped `content_outputs` row in `review_status='pending_review'` /
+ * `video_status='storyboarding'`. This is the review gate (R4) — NO credits are spent and NO render
+ * fires; the render only runs after the operator approves.
+ *
+ * Reuses {@link resolveRunAnchors} so the run's NOT-NULL `lens_version_id`/`format_spec_id` come from
+ * the workspace's current lens + the active video format spec. Returns `{ ok: false, reason }` (never
+ * throws) when the workspace isn't set up for a run, so the caller surfaces a clear message.
+ */
+export async function createStoryboardFeedItem(params: {
+  serviceClient: SupabaseClient
+  workspaceId: string
+  /** The human actor (`agent_tasks.triggered_by`) — the run is attributed to them. */
+  actorUserId: string
+  sections: StoryboardSection[]
+  title: string
+  /** Aspect ratio + visual style the storyboard was built for — stored so the render (approve route
+   *  and the resume cron) uses the SAME settings, not a possibly-changed Brand Kit default. */
+  aspectRatio?: string | null
+  visualStyle?: string | null
+  /** Workspace content language for the `content_outputs.language` column (NOT NULL). */
+  language?: string | null
+  conversationId?: string | null
+}): Promise<CreateStoryboardResult> {
+  const { serviceClient, workspaceId, actorUserId, sections, title, aspectRatio, visualStyle, language, conversationId } = params
+
+  if (!sections.length) return { ok: false, reason: 'storyboard has no scenes' }
+
+  const { lensVersionId, formatSpecId } = await resolveRunAnchors(serviceClient, workspaceId, 'video')
+  if (!lensVersionId || !formatSpecId) {
+    return {
+      ok: false,
+      reason: !lensVersionId ? 'workspace has no current lens version' : 'no active video format spec',
+    }
+  }
+
+  const { data: run, error: runErr } = await serviceClient
+    .from('runs')
+    .insert({
+      publisher_id: actorUserId,
+      lens_version_id: lensVersionId,
+      format_spec_id: formatSpecId,
+      status: 'draft',
+      client_workspace_id: workspaceId,
+      ...(conversationId ? { conversation_id: conversationId } : {}),
+      storyboard: { sections },
+      metadata: { agent_video: { storyboard: true, aspectRatio: aspectRatio ?? null, visualStyle: visualStyle ?? null } },
+    })
+    .select('id')
+    .single()
+
+  if (runErr || !run) {
+    return { ok: false, reason: `failed to create run: ${runErr?.message ?? 'unknown'}` }
+  }
+
+  const { data: output, error: outErr } = await serviceClient
+    .from('content_outputs')
+    .insert({
+      run_id: run.id,
+      client_workspace_id: workspaceId,
+      content: {
+        kind: AGENT_VIDEO_STORYBOARD_KIND,
+        modality: 'video',
+        title,
+        scene_count: sections.length,
+      },
+      video_status: 'storyboarding',
+      review_status: 'pending_review',
+      ...(language ? { language } : {}),
+      is_current: true,
+    })
+    .select('id')
+    .single()
+
+  if (outErr || !output) {
+    return { ok: false, runId: run.id, reason: `failed to create content output: ${outErr?.message ?? 'unknown'}` }
+  }
+
+  return { ok: true, contentOutputId: output.id, runId: run.id }
 }
 
 /**

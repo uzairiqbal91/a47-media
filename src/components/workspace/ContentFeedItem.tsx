@@ -1,6 +1,7 @@
 'use client'
 
 import React from 'react'
+import Link from 'next/link'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 
@@ -25,10 +26,19 @@ export interface FeedItem {
   hasImages: boolean
   heroImage: Record<string, unknown> | null
   versionNumber: number
+  /** Feed content kind — `agent_video_storyboard` gets the multi-scene review affordance (U5). */
+  kind?: string | null
+  /** `content_outputs.video_status` — drives the storyboard review vs "open video" affordance. */
+  videoStatus?: string | null
 }
+
+/** Marker for the agent multi-scene storyboard (mirrors AGENT_VIDEO_STORYBOARD_KIND, kept as a literal
+ *  so this client component doesn't import the server media-bridge module). */
+const AGENT_VIDEO_STORYBOARD_KIND = 'agent_video_storyboard'
 
 interface ContentFeedItemProps {
   item: FeedItem
+  workspaceId: string
   onApprove: (id: string) => void
   onReject: (id: string) => void
   onPublish?: (id: string) => void
@@ -83,11 +93,26 @@ function timeAgo(dateStr: string): string {
 /** Approve / reject / publish controls — shared by the list and grid layouts. */
 function ItemActions({
   item,
+  workspaceId,
   onApprove,
   onReject,
   onPublish,
   isActioning,
-}: Pick<ContentFeedItemProps, 'item' | 'onApprove' | 'onReject' | 'onPublish' | 'isActioning'>) {
+}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'onApprove' | 'onReject' | 'onPublish' | 'isActioning'>) {
+  // A multi-scene storyboard is reviewed on its own surface (per-scene edit + approve-and-render), not
+  // via the generic Approve button (which would mark it approved WITHOUT starting the render). Route the
+  // operator there instead.
+  if (item.kind === AGENT_VIDEO_STORYBOARD_KIND) {
+    const rendering = item.videoStatus === 'rendering' || item.videoStatus === 'rendered'
+    return (
+      <Link
+        href={`/w/${workspaceId}/video/${item.id}`}
+        className="inline-flex items-center h-7 px-3 text-[11px] font-semibold rounded bg-primary text-primary-foreground hover:opacity-90"
+      >
+        {rendering ? 'Open video →' : 'Review storyboard →'}
+      </Link>
+    )
+  }
   return (
     <>
       {item.reviewStatus === 'pending_review' && (
@@ -116,6 +141,7 @@ function ItemActions({
 
 export const ContentFeedItem = React.memo(function ContentFeedItem({
   item,
+  workspaceId,
   onApprove,
   onReject,
   onPublish,
@@ -169,7 +195,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         </button>
         <div className="px-3 pb-3 mt-auto flex items-center justify-between gap-2">
           <span className={cn('text-[11px] font-medium', statusLabel.className)}>{statusLabel.text}</span>
-          <ItemActions item={item} onApprove={onApprove} onReject={onReject} onPublish={onPublish} isActioning={isActioning} />
+          <ItemActions item={item} workspaceId={workspaceId} onApprove={onApprove} onReject={onReject} onPublish={onPublish} isActioning={isActioning} />
         </div>
       </div>
     )
@@ -252,6 +278,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         </div>
         <ItemActions
           item={item}
+          workspaceId={workspaceId}
           onApprove={onApprove}
           onReject={onReject}
           onPublish={onPublish}

@@ -35,10 +35,11 @@ import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/pub
 import { submitAvatarGeneration, AvatarSubmitError } from '@/lib/ai/avatar-submit'
 import { getPresetById } from '@/lib/ai/ai-avatar-models'
 import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
-import { linkGenerationToWorkspace } from './media-bridge'
+import { linkGenerationToWorkspace, createStoryboardFeedItem } from './media-bridge'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { decideVideoRoute } from './video/route-video'
 import { submitSingleScene } from './video/submit-single-scene'
+import { buildAgentStoryboard, StoryboardError } from './video/build-storyboard'
 import type { StoryAspectRatio } from '@/types/story-studio'
 
 /**
@@ -136,7 +137,7 @@ export async function executeAgentTool(
         return await executeRenderVideo(args, scoped, serviceClient)
 
       case 'generate_video':
-        return await executeGenerateVideo(args, userId, serviceClient, workspaceId, conversationId)
+        return await executeGenerateVideo(args, userId, serviceClient, scoped, conversationId)
 
       case 'generate_avatar':
         return await executeGenerateAvatar(args, userId, serviceClient, workspaceId, conversationId)
@@ -861,19 +862,21 @@ async function executeRenderVideo(
   }
 }
 
-// ─── Agent-native video (generate_video): routing + no-stitch paths (U4) ───
+// ─── Agent-native video (generate_video): routing + no-stitch paths (U4) + multi-scene storyboard (U5) ───
 //
 // Reads the workspace Brand Kit video config (via loadBrandIdentity), routes avatar vs single-scene
 // vs multi-scene on EXPLICIT request signals only (never post-storyboard "beats"), and lands the
-// result in the workspace feed via the media bridge. Multi-scene is deferred: it returns a
-// "needs storyboard" signal (no spend) — the review-gated storyboard/render path is a follow-up.
+// result in the workspace feed via the media bridge. Multi-scene (U5) generates a reviewable
+// storyboard (NO spend, NO render) and stops for operator approval — the credit-expensive per-scene
+// render (U6) only fires after approval (R4).
 async function executeGenerateVideo(
   args: Record<string, unknown>,
   userId: string,
   serviceClient: SupabaseClient,
-  workspaceId: string,
+  scoped: WorkspaceActorSession,
   conversationId?: string | null
 ): Promise<ToolExecutionResult> {
+  const workspaceId = scoped.workspaceId
   const prompt = args.prompt != null ? String(args.prompt).trim() : ''
   if (!prompt) return { success: false, error: 'prompt is required' }
 
@@ -903,16 +906,59 @@ async function executeGenerateVideo(
   })
 
   if (decision.route === 'multi_scene') {
-    // No spend: a non-trivial video needs a storyboard the operator reviews before the credit-
-    // expensive render. That review-gated path is the follow-up unit; signal it here.
+    // U5: generate a storyboard the operator reviews BEFORE the credit-expensive render. This spends
+    // nothing and renders nothing — it persists a `pending_review` feed item and stops (R4).
+    const contentLanguage = scoped.workspace.content_language ?? 'en'
+    let sections
+    try {
+      const built = await buildAgentStoryboard({
+        prompt,
+        script,
+        requestedSeconds,
+        aspectRatio,
+        visualStyle: video.visualStyle,
+        contentLanguage,
+        brandContext: typeof identity.guidelines === 'string' ? identity.guidelines : null,
+      })
+      sections = built.sections
+    } catch (err) {
+      const message = err instanceof StoryboardError ? err.message : 'Failed to build a storyboard.'
+      return { success: false, error: message }
+    }
+
+    const persisted = await createStoryboardFeedItem({
+      serviceClient,
+      workspaceId,
+      actorUserId: userId,
+      sections,
+      title: prompt.slice(0, 80),
+      aspectRatio,
+      visualStyle: video.visualStyle,
+      language: contentLanguage,
+      conversationId,
+    })
+    if (!persisted.ok) {
+      return { success: false, error: `Storyboard could not be saved: ${persisted.reason ?? 'unknown'}` }
+    }
+
     return {
       success: true,
       data: {
         route: 'multi_scene',
-        needsStoryboard: true,
+        needsReview: true,
+        contentOutputId: persisted.contentOutputId,
+        sceneCount: sections.length,
         reason: decision.reason,
+        scenes: sections.map((s, i) => ({
+          index: i,
+          title: s.title,
+          durationSec: s.duration,
+          narration: s.narration,
+          imagePrompt: s.image_prompt,
+        })),
         message:
-          'This needs a multi-scene storyboard reviewed before rendering — nothing was generated or charged yet.',
+          `Storyboard ready for review: ${sections.length} scenes, nothing charged yet. ` +
+          `Review and edit the scenes, then approve to render.`,
       },
     }
   }

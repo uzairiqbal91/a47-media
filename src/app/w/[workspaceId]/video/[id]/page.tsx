@@ -19,7 +19,7 @@ export default async function VideoAssemblyPage({
   const { data: contentOutput, error } = await supabase
     .from('content_outputs')
     .select(`
-      id, content, video_url, video_status,
+      id, content, video_url, video_status, review_status,
       runs!inner (
         id, storyboard,
         news (title)
@@ -35,6 +35,7 @@ export default async function VideoAssemblyPage({
   const run = Array.isArray(contentOutput.runs) ? contentOutput.runs[0] : contentOutput.runs
   const news = Array.isArray(run?.news) ? run.news[0] : run?.news
   const storyboard = run?.storyboard as any
+  const contentTitle = (contentOutput.content as any)?.title as string | undefined
 
   // Extract scenes
   const sections = storyboard?.sections || storyboard?.graphic_structure?.sections || []
@@ -47,8 +48,12 @@ export default async function VideoAssemblyPage({
           title: section.title || section.heading || `Scene ${i + 1}`,
           duration,
           startTime: currentTime,
-          caption: section.script || section.narration || section.caption || '',
+          caption: section.narration || section.script || section.caption || '',
+          narration: section.narration || section.script || section.caption || '',
+          imagePrompt: section.image_prompt || '',
+          renderStatus: section.render_status || null,
           clipUrl: section.clip_url || null,
+          narrationUrl: section.narration_url || null,
           thumbnailUrl: section.thumbnail_url || null,
           confidence: section.confidence || null,
         }
@@ -61,7 +66,11 @@ export default async function VideoAssemblyPage({
         duration: 60,
         startTime: 0,
         caption: (contentOutput.content as any)?.script || '',
+        narration: '',
+        imagePrompt: '',
+        renderStatus: null,
         clipUrl: null,
+        narrationUrl: null,
         thumbnailUrl: null,
         confidence: null,
       }]
@@ -70,9 +79,11 @@ export default async function VideoAssemblyPage({
     <SmartAssembly
       contentOutputId={id}
       workspaceId={workspaceId}
-      title={news?.title ?? 'Untitled Video'}
+      title={contentTitle ?? news?.title ?? 'Untitled Video'}
       scenes={scenes}
       videoUrl={contentOutput.video_url}
+      videoStatus={contentOutput.video_status}
+      reviewStatus={contentOutput.review_status}
       totalDuration={currentTime || 60}
     />
   )

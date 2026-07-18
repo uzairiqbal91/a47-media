@@ -87,6 +87,12 @@
 
 > **Detailed implementation plan:** `docs/plans/2026-07-18-002-*` (created via /ce-plan). This backlog stays the living tracker; the plan carries the units of work.
 
+> **Progress (2026-07-18):**
+> - **U0 spike — DONE.** Worker already stitches multi-scene `runs.storyboard` server-side; only the external-clip ingestion contract is the residual U7 unknown.
+> - **U1–U4 (Phase 1a) — DONE.** PR #378, branch `feat/agent-native-video-phase1a`. Brand Kit Video config + UI, the workspace scoping bridge, and `generate_video` routing (avatar + single narrated scene, no-stitch). U1/U3 migrations applied to prod.
+> - **U5, U6, U8 (Phase 1b, minus U7) — BUILT,** branch `feat/agent-native-video-phase1b`. Multi-scene storyboard → review-in-chat (per-scene edit + reorder + approve) → per-scene render (keyframe + Seedance clip + DashScope narration) landing workspace-scoped in the feed; `agent-video-drain` cron (CRON_SECRET-gated) resumes + reconciles with CDN→permanent re-sync; server-side approval re-check before render; policy + wizard-untouched guards. Ends at `video_status='rendered'` (awaiting stitch). **New migration `20260718_add_runs_storyboard.sql` (adds `runs.storyboard jsonb`) — the column was absent in prod and the existing `get_video_assembly`/`reorder_video_scenes` tools already read it; operator-apply pending.**
+> - **U7 (server-side stitch) — DEFERRED.** Blocked on the external worker repo's clip-ingestion contract (absent from this workspace). The multi-scene item stops at "rendered, awaiting stitch."
+
 **Scope decisions (operator, 2026-07-18):**
 - **Re-architect onto AI video models — NOT the VPS presenter worker.** The agent's video is built on our existing AI-media surfaces, wrapped as **agent tools**: **AI Videos** (single-clip Seedance/Wan/HappyHorse), **Story Studio** (multi-scene narrated episodes + seam-stitching), **Reels** (UGC/faceless/paper-explainer), **AI Avatars** (HeyGen talking-avatar). **All four are confirmed on `main`** (CLAUDE.md's "branch-only" notes are stale — they've merged). The VPS-worker path stays wizard-only, legacy, until retirement.
 - **Both avatar-presenter AND scene-based, agent-routed** per story + Brand Kit config.
