@@ -31,6 +31,7 @@ import { INFOGRAPHIC_FIELD_PROMPT } from '@/lib/ai/infographic-prompts'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { generateSingleImage } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { escapeXml, wrapText, pickAccent } from '@/lib/content/overlay-slide-text'
 import { ASPECT_RATIO_DIMENSIONS } from '@/lib/wizard/format-config'
 import type { GraphicStructure } from '@/types/database'
 
@@ -70,24 +71,57 @@ export interface GenerateInfographicImageParams {
   uploadClient: SupabaseClient
   /** Full storage path inside the `infographics` bucket, e.g. `${runId}/v2.png`. */
   storagePath: string
-  /** #369 free-form style guidance (agent runs). */
+  /** #369 free-form style guidance (agent runs) / accumulated refine instructions. */
   styleGuidance?: string
 }
 
-/** The moderation-error family thrown by `generateSingleImage` as `Seedream API error 400: …`.
- *  BytePlus moderation codes all carry a "Sensitive"/"risk" marker (e.g.
- *  InputTextSensitiveContentDetected, OutputImageSensitiveContentDetected,
- *  InputImageSensitiveContentDetected); plain parameter errors do not. */
+/** The moderation-error family thrown by `generateSingleImage`. BytePlus moderation always
+ *  arrives as a 400 whose code carries a Sensitive/risk/IPInfringement marker
+ *  (InputTextSensitiveContentDetected, OutputImageSensitiveContentDetected, …); plain
+ *  parameter 400s do not. Both conjuncts are load-bearing: the 400 gate keeps 429/5xx
+ *  retryable faults out, the marker keeps InvalidParameter out. */
 export function isSeedreamModerationError(message: string): boolean {
-  return /sensitive|content.?risk|moderation|IPInfringement/i.test(message) && /400|Sensitive|risk/i.test(message)
+  return (
+    message.includes('Seedream API error 400') &&
+    /sensitive|risk|moderation|IPInfringement/i.test(message)
+  )
+}
+
+/** Hard deadline on one render. `generateSingleImage`'s own worst case (4 attempts × 90s
+ *  + backoff ≈ 370s) exceeds the routes' `maxDuration = 300` — without this, Vercel could
+ *  kill the function AFTER `deduct_credits` committed (the documented deduct-first crash
+ *  window) and no refund path would run. Timing out here throws, so callers refund. */
+const SEEDREAM_DEADLINE_MS = 240_000
+
+/** The `infographic_image` jsonb — one builder so the three write sites cannot drift.
+ *  `style_guidance` persists the ACCUMULATED refine instructions so a later refine can
+ *  re-apply them (each refine renders fresh from the storyboard; without this, accepted
+ *  earlier instructions would silently revert). */
+export function buildInfographicImageMetadata(
+  rendered: InfographicRenderSuccess,
+  extra: { newsId: string; artifactId: string | null; styleGuidance?: string | null },
+) {
+  return {
+    image_url: rendered.imageUrl,
+    storage_path: rendered.storagePath,
+    prompt_used: rendered.promptUsed,
+    model: rendered.model,
+    ref_tier: rendered.refTier,
+    style_guidance: extra.styleGuidance ?? null,
+    mime_type: rendered.mimeType,
+    generated_at: new Date().toISOString(),
+    news_id: extra.newsId,
+    artifact_id: extra.artifactId,
+    text_response: null,
+  }
 }
 
 /**
  * Render one infographic: brand load → field prompt → Seedream (refs) → text overlay → upload.
  *
  * Error contract (R8): moderation rejections return a typed `{ ok: false, kind: 'moderation' }`
- * result; EVERY other failure (generation, download, overlay, upload) THROWS so callers can
- * refund — the wizard's billing contract is refund-on-every-post-deduct-failure.
+ * result; EVERY other failure (generation, timeout, download, overlay, upload) THROWS so
+ * callers can refund — the wizard's billing contract is refund-on-every-post-deduct-failure.
  */
 export async function generateInfographicImage(
   params: GenerateInfographicImageParams,
@@ -111,13 +145,21 @@ export async function generateInfographicImage(
   let tempUrl: string
   try {
     // Probe-proven contract: exact pixel size string; refs via `image: [urls]`.
-    const result = await generateSingleImage(
-      prompt,
-      `${dims.width}x${dims.height}`,
-      false,
-      undefined,
-      brand.referenceImageUrls.length ? brand.referenceImageUrls : undefined,
-    )
+    const result = await Promise.race([
+      generateSingleImage(
+        prompt,
+        `${dims.width}x${dims.height}`,
+        false,
+        undefined,
+        brand.referenceImageUrls.length ? brand.referenceImageUrls : undefined,
+      ),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error('Seedream render exceeded the route deadline')),
+          SEEDREAM_DEADLINE_MS,
+        ).unref?.(),
+      ),
+    ])
     tempUrl = result.tempUrl
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
@@ -167,8 +209,6 @@ export async function generateInfographicImage(
 
 /* ═══════════════════ sharp-side typesetting (the Arm-B overlay) ═══════════════════ */
 
-const DEFAULT_ACCENT = '#B8451E'
-
 interface OverlayInfographicOptions {
   graphicStructure: GraphicStructure
   width: number
@@ -177,55 +217,182 @@ interface OverlayInfographicOptions {
   credit?: string
 }
 
-function escapeXml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;')
+interface LayoutText {
+  text: string
+  x: number
+  y: number
+  size: number
+  kind: 'title' | 'titleBody' | 'head' | 'body' | 'credit'
 }
 
-/** Rough word-wrap for SVG text (no text measuring in sharp) — same approach as
- *  `overlay-slide-text.ts`. `charFactor` ≈ avg glyph width / font size. */
-function wrapText(text: string, maxWidth: number, fontSize: number, charFactor: number): string[] {
-  const clean = text.trim().replace(/\s+/g, ' ')
-  if (!clean) return []
-  const charsPerLine = Math.max(1, Math.floor(maxWidth / (fontSize * charFactor)))
-  const words = clean.split(' ')
-  const lines: string[] = []
-  let current = ''
-  for (const word of words) {
-    const test = current ? `${current} ${word}` : word
-    if (test.length > charsPerLine && current) {
-      lines.push(current)
-      current = word
-    } else {
-      current = test
-    }
-  }
-  if (current) lines.push(current)
-  return lines
+interface LayoutCard {
+  x: number
+  y: number
+  w: number
+  h: number
+  texts: LayoutText[]
 }
 
-function pickAccent(palette: string[] | undefined): string {
-  for (const c of palette ?? []) {
-    if (/^#[0-9a-fA-F]{6}$/.test(c)) {
-      const r = parseInt(c.slice(1, 3), 16)
-      const g = parseInt(c.slice(3, 5), 16)
-      const b = parseInt(c.slice(5, 7), 16)
-      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-      if (lum > 40 && lum < 235) return c
-    }
-  }
-  return DEFAULT_ACCENT
+export interface InfographicLayout {
+  scale: number
+  titleTexts: LayoutText[]
+  accentBar: { x: number; y: number; w: number; h: number }
+  scrimBottom: number
+  cards: LayoutCard[]
+  creditText: LayoutText | null
+  /** Section names that could not be placed within the canvas — should be EMPTY for every
+   *  wizard ratio with typical storyboards; non-empty means the canvas is over-budget. */
+  droppedSections: string[]
 }
 
 /**
- * Typeset the whole infographic over the text-free field: first section as the title block,
- * remaining sections as translucent cards evenly stacked down the canvas, credit line at the
- * bottom. Deterministic layout — line counts are budgeted per section so dense storyboards
- * truncate gracefully instead of overflowing. Exported for tests.
+ * Deterministic full-canvas layout: first section as the title block, remaining sections as
+ * cards budgeted down the canvas, credit at the bottom. Pure — exported so the fit
+ * invariants (nothing overflows, nothing silently dropped at sane densities) are unit-testable
+ * across ALL wizard ratios, portrait and landscape.
+ *
+ * Type scale rides the SHORT edge (`min(width, height) / 1080`), not the width — width-based
+ * scaling made landscape titles consume most of a 2160px-tall canvas and dropped every card.
+ */
+export function computeInfographicLayout(
+  opts: Pick<OverlayInfographicOptions, 'graphicStructure' | 'width' | 'height' | 'credit'>,
+): InfographicLayout {
+  // Adaptive fit: dense storyboards (6+ sections with body text) legitimately exceed a
+  // 2160px-tall canvas at the base type scale — shrink the whole type ramp in steps and take
+  // the first scale where nothing drops. Dropping content is the LAST resort, not the first.
+  let layout = layoutAtScale(opts, 1)
+  for (const factor of [0.9, 0.8, 0.72, 0.65]) {
+    if (layout.droppedSections.length === 0) return layout
+    const smaller = layoutAtScale(opts, factor)
+    if (smaller.droppedSections.length < layout.droppedSections.length || smaller.droppedSections.length === 0) {
+      layout = smaller
+    }
+  }
+  return layout
+}
+
+function layoutAtScale(
+  opts: Pick<OverlayInfographicOptions, 'graphicStructure' | 'width' | 'height' | 'credit'>,
+  scaleFactor: number,
+): InfographicLayout {
+  const { width, height } = opts
+  const sections = opts.graphicStructure.slides_or_sections ?? []
+
+  const S = (Math.min(width, height) / 1080) * scaleFactor
+  const PAD = 64 * S
+  const innerW = width - PAD * 2
+  const TITLE_SIZE = 64 * S
+  const TITLE_BODY_SIZE = 30 * S
+  const HEAD_SIZE = 40 * S
+  const BODY_SIZE = 26 * S
+  const CREDIT_SIZE = 22 * S
+  const CARD_PAD = 28 * S
+  const CARD_GAP = 24 * S
+
+  const layout: InfographicLayout = {
+    scale: S,
+    titleTexts: [],
+    accentBar: { x: PAD, y: 0, w: 120 * S, h: 6 * S },
+    scrimBottom: 0,
+    cards: [],
+    creditText: null,
+    droppedSections: [],
+  }
+  if (sections.length === 0) return layout
+
+  const [title, ...rest] = sections
+
+  // ── title block
+  const titleLines = wrapText(title.headline ?? title.section_name ?? '', innerW, TITLE_SIZE, 0.56).slice(0, 3)
+  const titleBodyLines = wrapText(title.body_text ?? '', innerW, TITLE_BODY_SIZE, 0.5).slice(0, 3)
+  let y = PAD + TITLE_SIZE
+  for (const line of titleLines) {
+    layout.titleTexts.push({ text: line, x: PAD, y: Math.round(y), size: TITLE_SIZE, kind: 'title' })
+    y += TITLE_SIZE * 1.12
+  }
+  y += titleBodyLines.length ? 8 * S : 0
+  for (const line of titleBodyLines) {
+    layout.titleTexts.push({ text: line, x: PAD, y: Math.round(y), size: TITLE_BODY_SIZE, kind: 'titleBody' })
+    y += TITLE_BODY_SIZE * 1.35
+  }
+  layout.accentBar.y = Math.round(y + 10 * S)
+  const titleBottom = y + 26 * S
+  layout.scrimBottom = Math.round(titleBottom + 40 * S)
+
+  // ── credit (bottom, reserved before cards are budgeted)
+  const credit = opts.credit?.trim()
+  const creditH = credit ? CREDIT_SIZE * 1.4 + PAD : PAD
+  if (credit) {
+    layout.creditText = {
+      text: credit.toUpperCase(),
+      x: PAD,
+      y: Math.round(height - PAD * 0.6),
+      size: CREDIT_SIZE,
+      kind: 'credit',
+    }
+  }
+
+  // ── section cards, budgeted into [cardsTop, cardsBottom]
+  const cardsTop = titleBottom + CARD_GAP
+  const cardsBottom = height - creditH
+  const cardsAvail = cardsBottom - cardsTop
+  if (rest.length === 0) return layout
+  if (cardsAvail < HEAD_SIZE * 2) {
+    layout.droppedSections = rest.map((s) => s.section_name ?? s.headline ?? '?')
+    return layout
+  }
+
+  const perCard = cardsAvail / rest.length
+  const cardInnerW = innerW - CARD_PAD * 2
+  const maxBodyLines = Math.max(
+    0,
+    Math.floor((perCard - CARD_GAP - CARD_PAD * 2 - HEAD_SIZE * 1.2 * 2) / (BODY_SIZE * 1.35)),
+  )
+  let cy = cardsTop
+  for (const section of rest) {
+    let headLines = wrapText(section.headline ?? section.section_name ?? '', cardInnerW, HEAD_SIZE, 0.52).slice(0, 2)
+    let bodyLines = maxBodyLines > 0 ? wrapText(section.body_text ?? '', cardInnerW, BODY_SIZE, 0.5).slice(0, maxBodyLines) : []
+    const cardH = (head: string[], body: string[]) =>
+      CARD_PAD * 2 + head.length * HEAD_SIZE * 1.2 + (body.length ? 8 * S + body.length * BODY_SIZE * 1.35 : 0)
+
+    // Fit guard: shrink (drop body, then the second head line) rather than overflow the
+    // canvas; a section that cannot fit even as a one-line headline is DROPPED and reported,
+    // never painted past the bottom edge or over the credit.
+    let h = cardH(headLines, bodyLines)
+    if (cy + h > cardsBottom && bodyLines.length) {
+      bodyLines = []
+      h = cardH(headLines, bodyLines)
+    }
+    if (cy + h > cardsBottom && headLines.length > 1) {
+      headLines = headLines.slice(0, 1)
+      h = cardH(headLines, bodyLines)
+    }
+    if (cy + h > cardsBottom) {
+      layout.droppedSections.push(section.section_name ?? section.headline ?? '?')
+      continue
+    }
+
+    const texts: LayoutText[] = []
+    let ty = cy + CARD_PAD + HEAD_SIZE
+    for (const line of headLines) {
+      texts.push({ text: line, x: Math.round(PAD + CARD_PAD), y: Math.round(ty), size: HEAD_SIZE, kind: 'head' })
+      ty += HEAD_SIZE * 1.2
+    }
+    ty += bodyLines.length ? 8 * S : 0
+    for (const line of bodyLines) {
+      texts.push({ text: line, x: Math.round(PAD + CARD_PAD), y: Math.round(ty), size: BODY_SIZE, kind: 'body' })
+      ty += BODY_SIZE * 1.35
+    }
+    layout.cards.push({ x: PAD, y: Math.round(cy), w: Math.round(innerW), h: Math.round(h), texts })
+    cy += Math.max(h + CARD_GAP, perCard)
+  }
+
+  return layout
+}
+
+/**
+ * Typeset the whole infographic over the text-free field, from the pure layout above.
+ * Exported for tests.
  */
 export async function overlayInfographicText(
   imageBuffer: Buffer,
@@ -241,84 +408,43 @@ export async function overlayInfographicText(
     .toBuffer()
   if (sections.length === 0) return base
 
-  // All metrics scale off the canvas width (the probe dims are 2160-wide portrait / 2880+ landscape).
-  const S = width / 1080
-  const PAD = 64 * S
-  const innerW = width - PAD * 2
-  const TITLE_SIZE = 64 * S
-  const TITLE_BODY_SIZE = 30 * S
-  const HEAD_SIZE = 40 * S
-  const BODY_SIZE = 26 * S
-  const CREDIT_SIZE = 22 * S
-  const CARD_PAD = 28 * S
-  const CARD_GAP = 24 * S
-
-  const [title, ...rest] = sections
-  let svgParts: string[] = []
-
-  // ── title block (top, over a top-down scrim)
-  const titleLines = wrapText(title.headline ?? title.section_name ?? '', innerW, TITLE_SIZE, 0.56).slice(0, 3)
-  const titleBodyLines = wrapText(title.body_text ?? '', innerW, TITLE_BODY_SIZE, 0.5).slice(0, 3)
-  let y = PAD + TITLE_SIZE
-  const titleAttrs = `font-family="Georgia, 'DejaVu Serif', 'Times New Roman', serif" font-size="${TITLE_SIZE}" font-weight="800" fill="#FFFFFF"`
-  for (const line of titleLines) {
-    svgParts.push(`<text x="${PAD}" y="${Math.round(y)}" ${titleAttrs}>${escapeXml(line)}</text>`)
-    y += TITLE_SIZE * 1.12
-  }
-  y += titleBodyLines.length ? 8 * S : 0
-  const titleBodyAttrs = `font-family="'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif" font-size="${TITLE_BODY_SIZE}" font-weight="400" fill="#F2F2F2"`
-  for (const line of titleBodyLines) {
-    svgParts.push(`<text x="${PAD}" y="${Math.round(y)}" ${titleBodyAttrs}>${escapeXml(line)}</text>`)
-    y += TITLE_BODY_SIZE * 1.35
-  }
-  svgParts.push(`<rect x="${PAD}" y="${Math.round(y + 10 * S)}" width="${Math.round(120 * S)}" height="${Math.round(6 * S)}" fill="${accent}"/>`)
-  const titleBottom = y + 26 * S
-
-  // ── section cards, evenly budgeted over the remaining canvas
-  const creditH = opts.credit?.trim() ? CREDIT_SIZE * 1.4 + PAD : PAD
-  const cardsTop = titleBottom + CARD_GAP
-  const cardsAvail = height - cardsTop - creditH
-  const headAttrs = `font-family="'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif" font-size="${HEAD_SIZE}" font-weight="700" fill="#FFFFFF"`
-  const bodyAttrs = `font-family="'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif" font-size="${BODY_SIZE}" font-weight="400" fill="#EDEDED"`
-
-  if (rest.length > 0 && cardsAvail > HEAD_SIZE * 2) {
-    const perCard = cardsAvail / rest.length
-    const cardInnerW = innerW - CARD_PAD * 2
-    // Budget body lines so the card never overflows its slot.
-    const maxBodyLines = Math.max(
-      0,
-      Math.floor((perCard - CARD_GAP - CARD_PAD * 2 - HEAD_SIZE * 1.2 * 2) / (BODY_SIZE * 1.35)),
+  const layout = computeInfographicLayout(opts)
+  if (layout.droppedSections.length > 0) {
+    console.warn(
+      `[infographic-image] ${layout.droppedSections.length} section(s) did not fit the ${width}x${height} canvas: ${layout.droppedSections.join(', ')}`,
     )
-    let cy = cardsTop
-    for (const section of rest) {
-      const headLines = wrapText(section.headline ?? section.section_name ?? '', cardInnerW, HEAD_SIZE, 0.52).slice(0, 2)
-      const bodyLines = maxBodyLines > 0 ? wrapText(section.body_text ?? '', cardInnerW, BODY_SIZE, 0.5).slice(0, maxBodyLines) : []
-      const cardH =
-        CARD_PAD * 2 + headLines.length * HEAD_SIZE * 1.2 + (bodyLines.length ? 8 * S + bodyLines.length * BODY_SIZE * 1.35 : 0)
-      svgParts.push(
-        `<rect x="${PAD}" y="${Math.round(cy)}" width="${Math.round(innerW)}" height="${Math.round(cardH)}" rx="${Math.round(10 * S)}" fill="rgba(8,8,8,0.55)"/>`,
-      )
-      let ty = cy + CARD_PAD + HEAD_SIZE
-      for (const line of headLines) {
-        svgParts.push(`<text x="${Math.round(PAD + CARD_PAD)}" y="${Math.round(ty)}" ${headAttrs}>${escapeXml(line)}</text>`)
-        ty += HEAD_SIZE * 1.2
-      }
-      ty += bodyLines.length ? 8 * S : 0
-      for (const line of bodyLines) {
-        svgParts.push(`<text x="${Math.round(PAD + CARD_PAD)}" y="${Math.round(ty)}" ${bodyAttrs}>${escapeXml(line)}</text>`)
-        ty += BODY_SIZE * 1.35
-      }
-      cy += Math.max(cardH + CARD_GAP, perCard)
+  }
+
+  const S = layout.scale
+  const fontFor = (kind: LayoutText['kind']): string => {
+    switch (kind) {
+      case 'title':
+        return `font-family="Georgia, 'DejaVu Serif', 'Times New Roman', serif" font-weight="800" fill="#FFFFFF"`
+      case 'titleBody':
+        return `font-family="'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif" font-weight="400" fill="#F2F2F2"`
+      case 'head':
+        return `font-family="'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif" font-weight="700" fill="#FFFFFF"`
+      case 'body':
+        return `font-family="'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif" font-weight="400" fill="#EDEDED"`
+      case 'credit':
+        return `font-family="'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif" font-weight="700" letter-spacing="1.5" fill="${accent}"`
     }
   }
+  const textEl = (t: LayoutText) =>
+    `<text x="${t.x}" y="${t.y}" font-size="${t.size}" ${fontFor(t.kind)}>${escapeXml(t.text)}</text>`
 
-  // ── credit
-  if (opts.credit?.trim()) {
-    const creditAttrs = `font-family="'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif" font-size="${CREDIT_SIZE}" font-weight="700" letter-spacing="1.5" fill="${accent}"`
-    svgParts.push(
-      `<text x="${PAD}" y="${Math.round(height - PAD * 0.6)}" ${creditAttrs}>${escapeXml(opts.credit.trim().toUpperCase())}</text>`,
+  const parts: string[] = []
+  for (const t of layout.titleTexts) parts.push(textEl(t))
+  parts.push(
+    `<rect x="${Math.round(layout.accentBar.x)}" y="${layout.accentBar.y}" width="${Math.round(layout.accentBar.w)}" height="${Math.round(layout.accentBar.h)}" fill="${accent}"/>`,
+  )
+  for (const card of layout.cards) {
+    parts.push(
+      `<rect x="${Math.round(card.x)}" y="${card.y}" width="${card.w}" height="${card.h}" rx="${Math.round(10 * S)}" fill="rgba(8,8,8,0.55)"/>`,
     )
+    for (const t of card.texts) parts.push(textEl(t))
   }
+  if (layout.creditText) parts.push(textEl(layout.creditText))
 
   const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -327,8 +453,8 @@ export async function overlayInfographicText(
         <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
       </linearGradient>
     </defs>
-    <rect x="0" y="0" width="${width}" height="${Math.round(titleBottom + 40 * S)}" fill="url(#topscrim)"/>
-    ${svgParts.join('')}
+    <rect x="0" y="0" width="${width}" height="${layout.scrimBottom}" fill="url(#topscrim)"/>
+    ${parts.join('')}
   </svg>`
 
   return sharp(base)

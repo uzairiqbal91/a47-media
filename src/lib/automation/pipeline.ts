@@ -28,7 +28,7 @@ import {
 } from '@/lib/ai'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { renderHeroImageBytes } from '@/lib/content/hero-image'
-import { generateInfographicImage } from '@/lib/content/infographic-image'
+import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
@@ -496,18 +496,11 @@ export async function generateContentForRun(
       throw new Error(`Infographic moderation rejection: ${rendered.message}`)
     }
 
-    const infographicImage = {
-      image_url: rendered.imageUrl,
-      storage_path: rendered.storagePath,
-      prompt_used: rendered.promptUsed,
-      model: rendered.model,
-      ref_tier: rendered.refTier,
-      mime_type: rendered.mimeType,
-      generated_at: new Date().toISOString(),
-      news_id: news?.id || '',
-      artifact_id: storyboardArtifact.id,
-      text_response: null,
-    }
+    const infographicImage = buildInfographicImageMetadata(rendered, {
+      newsId: news?.id || '',
+      artifactId: storyboardArtifact.id,
+      styleGuidance: intent?.description ?? null,
+    })
 
     contentData = { infographic_image: infographicImage }
     insertPayload = {

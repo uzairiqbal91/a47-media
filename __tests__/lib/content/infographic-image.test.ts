@@ -25,6 +25,8 @@ vi.mock('@/lib/brand/brand-identity', () => ({
 import {
   generateInfographicImage,
   overlayInfographicText,
+  computeInfographicLayout,
+  buildInfographicImageMetadata,
   isSeedreamModerationError,
 } from '@/lib/content/infographic-image'
 
@@ -209,6 +211,97 @@ describe('isSeedreamModerationError', () => {
     ).toBe(true)
     expect(isSeedreamModerationError('Seedream API error 400: size invalid')).toBe(false)
     expect(isSeedreamModerationError('Seedream API error 429: rate limited')).toBe(false)
+  })
+})
+
+describe('computeInfographicLayout', () => {
+  // A realistic dense storyboard: 1 title + 6 sections with stat headlines and body text.
+  const dense = {
+    ...structure,
+    slides_or_sections: [
+      { section_name: 'Header', headline: 'Pakistan Remittances: The 2025 Breakdown', body_text: 'Workers abroad sent home a record $38.2 billion in fiscal 2025, up 11.4% year on year.' },
+      { section_name: 'Row1', headline: 'Saudi Arabia — $9.1B (23.8%)', body_text: 'Largest corridor; construction wages rose 6%.' },
+      { section_name: 'Row2', headline: 'UAE — $7.4B (19.4%)', body_text: 'Fintech apps now carry 31% of transfers.' },
+      { section_name: 'Row3', headline: 'United Kingdom — $4.9B (12.8%)', body_text: 'Sterling strength added roughly $310 million.' },
+      { section_name: 'Row4', headline: 'United States — $3.7B (9.7%)', body_text: 'Growth slowed to 2.1%.' },
+      { section_name: 'Row5', headline: 'Gulf others — $6.2B (16.2%)', body_text: 'Qatar grew fastest at 14%.' },
+      { section_name: 'Footnote', headline: 'Remaining corridors: $6.9B', body_text: 'Source: State Bank of Pakistan.' },
+    ],
+  } as GraphicStructure
+
+  const RATIOS: Array<[string, number, number]> = [
+    ['9:16', 2160, 3840],
+    ['1:1', 2160, 2160],
+    ['3:4', 2160, 2880],
+    ['4:3', 2880, 2160],
+    ['16:9', 3840, 2160],
+  ]
+
+  it.each(RATIOS)('fits every section within the canvas at %s (no drops, no overflow)', (_label, width, height) => {
+    const layout = computeInfographicLayout({ graphicStructure: dense, width, height, credit: 'Berita KS' })
+    expect(layout.droppedSections).toEqual([])
+    expect(layout.cards).toHaveLength(dense.slides_or_sections.length - 1)
+    for (const card of layout.cards) {
+      expect(card.y).toBeGreaterThan(0)
+      expect(card.y + card.h).toBeLessThanOrEqual(height)
+      for (const t of card.texts) {
+        expect(t.y).toBeLessThanOrEqual(height)
+        expect(t.y).toBeGreaterThanOrEqual(card.y)
+      }
+    }
+    // Cards start below the title block, and the credit sits below the last card.
+    const lastTitleY = Math.max(...layout.titleTexts.map((t) => t.y))
+    expect(layout.cards[0].y).toBeGreaterThan(lastTitleY)
+    if (layout.creditText) {
+      const lastCard = layout.cards[layout.cards.length - 1]
+      expect(layout.creditText.y).toBeGreaterThan(lastCard.y + lastCard.h)
+    }
+  })
+
+  it('scales type off the SHORT edge (with adaptive shrink) so landscape keeps every section', () => {
+    const portrait = computeInfographicLayout({ graphicStructure: dense, width: 2160, height: 3840 })
+    const landscape = computeInfographicLayout({ graphicStructure: dense, width: 3840, height: 2160 })
+    expect(portrait.droppedSections).toEqual([])
+    expect(landscape.droppedSections).toEqual([])
+    // Base ramp rides min(w,h)/1080 = 2 for both; landscape may shrink adaptively but never
+    // below the 0.65 floor, and must never scale off the 3840 width (which would be 3.56).
+    expect(landscape.scale).toBeLessThanOrEqual(portrait.scale)
+    expect(landscape.scale).toBeGreaterThanOrEqual(2 * 0.65)
+  })
+
+  it('reports (never silently paints past the edge) when the canvas is genuinely over budget', () => {
+    const tiny = computeInfographicLayout({ graphicStructure: dense, width: 540, height: 300 })
+    // Whatever fits, fits inside; the rest is reported.
+    for (const card of tiny.cards) expect(card.y + card.h).toBeLessThanOrEqual(300)
+    expect(tiny.cards.length + tiny.droppedSections.length).toBe(dense.slides_or_sections.length - 1)
+  })
+})
+
+describe('buildInfographicImageMetadata', () => {
+  it('produces the stable jsonb shape with provenance fields', () => {
+    const meta = buildInfographicImageMetadata(
+      {
+        ok: true,
+        imageUrl: 'https://sb.example/i.png',
+        storagePath: 'run-1/v2.png',
+        model: 'seedream-5-0-260128',
+        refTier: 'uploaded',
+        promptUsed: 'p',
+        mimeType: 'image/png',
+      },
+      { newsId: 'n-1', artifactId: 'a-1', styleGuidance: 'dark navy\nmore contrast' },
+    )
+    expect(meta).toMatchObject({
+      image_url: 'https://sb.example/i.png',
+      storage_path: 'run-1/v2.png',
+      model: 'seedream-5-0-260128',
+      ref_tier: 'uploaded',
+      style_guidance: 'dark navy\nmore contrast',
+      news_id: 'n-1',
+      artifact_id: 'a-1',
+      text_response: null,
+    })
+    expect(typeof meta.generated_at).toBe('string')
   })
 })
 

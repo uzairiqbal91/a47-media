@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
-import { generateInfographicImage } from '@/lib/content/infographic-image'
+import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
 import type { ContentGenContext } from './types'
 
 /**
@@ -65,19 +65,11 @@ export async function generateInfographic(ctx: ContentGenContext): Promise<NextR
     return NextResponse.json({ error: rendered.message }, { status: 422 })
   }
 
-  // Build infographic metadata (same jsonb shape as the Gemini era + ref_tier provenance).
-  const infographicImage = {
-    image_url: rendered.imageUrl,
-    storage_path: rendered.storagePath,
-    prompt_used: rendered.promptUsed,
-    model: rendered.model,
-    ref_tier: rendered.refTier,
-    mime_type: rendered.mimeType,
-    generated_at: new Date().toISOString(),
-    news_id: news?.id || '',
-    artifact_id: storyboardArtifact?.id || null,
-    text_response: null,
-  }
+  // Same jsonb shape as the Gemini era + ref_tier/style_guidance provenance (shared builder).
+  const infographicImage = buildInfographicImageMetadata(rendered, {
+    newsId: news?.id || '',
+    artifactId: storyboardArtifact?.id || null,
+  })
 
   // Mark existing versions as not current
   if (nextVersion > 1) {

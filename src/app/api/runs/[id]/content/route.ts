@@ -1,6 +1,8 @@
-// 300, not 120: the Seedream infographic path worst-cases at 90s-timeout × 3 retries (> 270s),
-// and a function killed after deduct_credits is the documented deduct-first crash window.
-// Same precedent as /api/ai-images (300 for Seedream-class latency).
+// 300, not 120 (same precedent as /api/ai-images for Seedream-class latency). The Seedream
+// call itself is capped at 240s inside the shared renderer (SEEDREAM_DEADLINE_MS) — its
+// uncapped worst case (4 attempts × 90s + backoff ≈ 370s) would let Vercel kill the function
+// AFTER deduct_credits committed, the documented deduct-first crash window; the in-renderer
+// deadline throws first so ctx.refundCredits always runs inside this budget.
 export const maxDuration = 300
 
 import { NextRequest, NextResponse } from 'next/server'
