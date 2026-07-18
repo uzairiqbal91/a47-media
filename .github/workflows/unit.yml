@@ -12,6 +12,9 @@ on:
     paths:
       - "src/**"
       - "__tests__/**"
+      # Several unit suites readFileSync migration SQL (is-staff, clients/schema) — SQL moves
+      # must re-run them.
+      - "supabase/**"
       - "package.json"
       - "package-lock.json"
       - "vitest.config.ts"
@@ -21,6 +24,11 @@ on:
     paths:
       - "src/**"
       - "__tests__/**"
+      - "supabase/**"
+      - "package.json"
+      - "package-lock.json"
+      - "vitest.config.ts"
+      - ".github/workflows/unit.yml"
 
 jobs:
   vitest:

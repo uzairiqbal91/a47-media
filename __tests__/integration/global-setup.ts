@@ -172,6 +172,16 @@ export default async function setup(): Promise<void> {
   if (migrations.length === 0) {
     throw new Error('supabase/migrations/ contains no .sql files — the tree is broken, not empty')
   }
+  // Date floor: the tree's contract is post-2026-07-14-baseline deltas ONLY. A stray
+  // pre-baseline filename (e.g. a regenerated dump defaulting into this directory) would be
+  // silently replayed onto a baseline that already contains it — fail loud instead. (The old
+  // curated list was inert to stray files; a glob is not, so the guard replaces the list.)
+  const strays = migrations.filter((f) => f < '20260714')
+  if (strays.length > 0) {
+    throw new Error(
+      `supabase/migrations/ contains pre-baseline filenames — move them to supabase/migrations-archive/: ${strays.join(', ')}`,
+    )
+  }
   for (const migration of migrations) {
     psql(url, ['-f', join(root, 'supabase/migrations', migration)])
   }

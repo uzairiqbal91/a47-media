@@ -1,12 +1,12 @@
 /**
  * Tests for the Clients-section schema migrations introduced in U2 + U4 + U5:
  *
- *   - supabase/migrations/20260511_extend_client_workspaces_for_clients_section.sql
- *   - supabase/migrations/20260511_create_client_interviews.sql
- *   - supabase/migrations/20260511_create_client_workspace_audit_log.sql
- *   - supabase/migrations/20260511_extend_lens_versions_for_clients_section.sql
- *   - supabase/migrations/20260511_link_lenses_to_client_workspaces.sql (U4)
- *   - supabase/migrations/20260512_delete_test_client_workspaces.sql (U5)
+ *   - supabase/migrations-archive/20260511_extend_client_workspaces_for_clients_section.sql
+ *   - supabase/migrations-archive/20260511_create_client_interviews.sql
+ *   - supabase/migrations-archive/20260511_create_client_workspace_audit_log.sql
+ *   - supabase/migrations-archive/20260511_extend_lens_versions_for_clients_section.sql
+ *   - supabase/migrations-archive/20260511_link_lenses_to_client_workspaces.sql (U4)
+ *   - supabase/migrations-archive/20260512_delete_test_client_workspaces.sql (U5)
  *
  * Tables, triggers, RLS policies and CHECK constraints all live in Postgres,
  * so meaningful behavioural assertions require a real Supabase test DB.
@@ -27,7 +27,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-const MIGRATIONS_DIR = path.resolve(__dirname, '../../../supabase/migrations');
+const MIGRATIONS_DIR = path.resolve(__dirname, '../../../supabase/migrations-archive');
 
 function readMigration(filename: string): string {
   return readFileSync(path.join(MIGRATIONS_DIR, filename), 'utf8');

@@ -12,5 +12,9 @@ not enforced yet.
 | `PREPARED_set_workspace_id_not_null.sql` | `GET /api/workspaces/cutover-status` shows zero NULL `client_workspace_id` rows on every table — see `docs/WORKSPACE-MODEL.md` ("Cutover Gate") |
 
 The operator hand-runs a prepared file in the Supabase SQL Editor when its
-gate is met, then moves it to `supabase/migrations-archive/` with an
-`APPLIED TO PROD <date>` header.
+gate is met, then renames it INTO `supabase/migrations/` under a timestamped
+name with an `APPLIED TO PROD <date>` header — once applied it is a
+post-baseline delta, and the replay tooling must apply it too or the test
+schemas silently diverge from prod (nullable where prod enforces NOT NULL).
+It moves to `supabase/migrations-archive/` only when a later baseline
+recapture absorbs it.

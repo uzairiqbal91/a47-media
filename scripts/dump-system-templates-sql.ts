@@ -107,7 +107,10 @@ async function main() {
   }
 
   const sql = lines.join('\n')
-  const outPath = process.argv[2] || 'supabase/migrations/20260331_rebuild_system_templates_data.sql'
+  // Default into the ARCHIVE: the original of this pre-baseline-dated file lives there now, and a
+  // stray copy in supabase/migrations/ would be replayed onto the baseline by CI + the integration
+  // harness (both glob that directory; both also hard-fail on any pre-20260714 filename).
+  const outPath = process.argv[2] || 'supabase/migrations-archive/20260331_rebuild_system_templates_data.sql'
   fs.writeFileSync(outPath, sql, 'utf-8')
   console.error(`Written ${(templates || []).length} templates, ${(layers || []).length} layers to ${outPath}`)
 }

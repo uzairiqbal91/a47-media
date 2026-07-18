@@ -37,6 +37,7 @@ on:
     paths:
       - "supabase/**"
       - "scripts/compliance/**"
+      - ".github/workflows/migrations-fresh-replay.yml"
 
 jobs:
   fresh-replay:
@@ -89,12 +90,28 @@ jobs:
           psql "$REPLAY_URL" -v ON_ERROR_STOP=1 -q -f supabase/baseline/0000_supabase_prelude.sql
           psql "$REPLAY_URL" -v ON_ERROR_STOP=1 -q -f supabase/baseline/0001_public_schema.sql
 
+      # The empty-set and stray-file guards mirror global-setup.ts. A bare `for f in $(ls …)`
+      # would silently iterate zero times on an empty/renamed directory (command substitution is
+      # exempt from `bash -e`) and report SUCCESS having applied nothing — the exact silent-pass
+      # class this workflow exists to kill.
       - name: Apply post-baseline migrations in filename order
         run: |
-          for f in $(ls supabase/migrations/*.sql | LC_ALL=C sort); do
+          shopt -s nullglob
+          files=(supabase/migrations/*.sql)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::supabase/migrations/ contains no .sql files — the tree is broken, not empty"
+            exit 1
+          fi
+          for f in $(printf '%s\n' "${files[@]}" | LC_ALL=C sort); do
+            base="$(basename "$f")"
+            if [[ "$base" < "20260714" ]]; then
+              echo "::error::pre-baseline filename in supabase/migrations/ — move it to supabase/migrations-archive/: $base"
+              exit 1
+            fi
             echo "── applying $f"
             psql "$REPLAY_URL" -v ON_ERROR_STOP=1 -q -f "$f"
           done
+          echo "Applied ${#files[@]} migrations."
 
       - name: Blanket REVOKE probe (AE15 / sec-new-01)
         run: |
