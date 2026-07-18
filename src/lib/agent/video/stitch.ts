@@ -16,6 +16,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { StoryboardSection } from './build-storyboard'
 import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
+import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 
 export interface TriggerStitchResult {
   triggered: boolean
@@ -37,16 +38,23 @@ interface AgentVideoMeta {
 
 /**
  * Merge a patch into `runs.metadata.agent_video` WITHOUT clobbering sibling keys (`aspectRatio`/
- * `visualStyle`). Read-modify-write is safe here: every call site holds the per-content-output reconcile
- * lock, and a run is 1:1 with its content output. Best-effort — a metadata write failure must not fail
- * the stitch itself (it only affects the staleness watchdog).
+ * `visualStyle`). Read-modify-write is safe ONLY under the per-content-output advisory lock
+ * (`agent-video-render:{contentOutputId}`) — triggerStitch is called from reconcileAgentVideoScenes
+ * (which holds it) and reclaimStalledStitches takes it per row itself; a run is 1:1 with its content
+ * output. Best-effort — a metadata write failure must not fail the stitch itself (it only affects the
+ * staleness watchdog) — but it IS logged: a silently-unstamped stitch is invisible to the watchdog.
  */
 async function patchAgentVideoMeta(serviceClient: SupabaseClient, runId: string, patch: Partial<AgentVideoMeta>): Promise<void> {
-  const { data } = await serviceClient.from('runs').select('metadata').eq('id', runId).maybeSingle()
+  const { data, error: readError } = await serviceClient.from('runs').select('metadata').eq('id', runId).maybeSingle()
+  if (readError) {
+    console.error(`[stitch] agent_video meta read failed for run ${runId}:`, readError.message)
+    return
+  }
   const metadata = ((data as { metadata?: Record<string, unknown> } | null)?.metadata ?? {}) as Record<string, unknown>
   const agentVideo = (metadata.agent_video ?? {}) as AgentVideoMeta
   const nextMeta = { ...metadata, agent_video: { ...agentVideo, ...patch } }
-  await serviceClient.from('runs').update({ metadata: nextMeta }).eq('id', runId)
+  const { error: writeError } = await serviceClient.from('runs').update({ metadata: nextMeta }).eq('id', runId)
+  if (writeError) console.error(`[stitch] agent_video meta write failed for run ${runId}:`, writeError.message)
 }
 
 /** Leave the item in the pre-U7 terminal state (scenes rendered; combine not done). */
@@ -165,13 +173,23 @@ export async function reclaimStalledStitches(serviceClient: SupabaseClient, limi
     if (Number.isNaN(startedMs) || startedMs > cutoff) continue
 
     try {
-      await serviceClient
-        .from('content_outputs')
-        .update({ video_status: 'rendering', video_stage: 'stitch stalled — retrying' })
-        .eq('id', row.id)
-        .eq('video_status', 'stitching') // CAS: don't fight a worker that just completed it
-      if (run) await patchAgentVideoMeta(serviceClient, run.id, { stitchStartedAt: null })
-      reverted++
+      // Take the SAME per-content-output lock the render/reconcile paths hold — this is what makes the
+      // revert + meta-clear atomic against a concurrent reconcile re-triggering the stitch (an unlocked
+      // clear could null a FRESH stamp the re-stitch just wrote, leaving a live stitch the watchdog can
+      // never reclaim). Contended → skip; someone is actively working the item.
+      const locked = await withAdvisoryLock(serviceClient, hashLockKey(`agent-video-render:${row.id}`), async () => {
+        const { data: claimed } = await serviceClient
+          .from('content_outputs')
+          .update({ video_status: 'rendering', video_stage: 'stitch stalled — retrying' })
+          .eq('id', row.id)
+          .eq('video_status', 'stitching') // CAS: don't fight a worker that just completed it
+          .select('id')
+          .maybeSingle()
+        if (!claimed) return false // worker finished (or another sweep won) — nothing reverted
+        if (run) await patchAgentVideoMeta(serviceClient, run.id, { stitchStartedAt: null })
+        return true
+      })
+      if (locked.acquired && locked.result === true) reverted++
     } catch (err) {
       console.error(`[reclaimStalledStitches] revert failed for ${row.id}:`, err instanceof Error ? err.message : err)
     }

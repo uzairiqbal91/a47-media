@@ -4,6 +4,13 @@
  * U5 (#380) — the stitch-start timestamp stamp + the staleness watchdog (`reclaimStalledStitches`).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+// The watchdog takes the per-content-output advisory lock around each revert; run the work inline.
+vi.mock('@/lib/api/advisory-lock', () => ({
+  hashLockKey: (k: string) => k,
+  withAdvisoryLock: async (_c: unknown, _k: unknown, work: () => Promise<unknown>) => ({ acquired: true, result: await work() }),
+}))
+
 import { triggerStitch, reclaimStalledStitches, STITCH_STALE_MS } from '@/lib/agent/video/stitch'
 import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
 import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
@@ -136,7 +143,17 @@ interface StitchRow {
 
 /** Builder mock for reclaimStalledStitches: the scoped SELECT resolves to `rows`, and content_outputs /
  *  runs updates are recorded with the filters they were called under. */
-function watchdogClient(rows: StitchRow[]) {
+function watchdogClient(
+  rows: StitchRow[],
+  opts: {
+    /** The initial scoped SELECT resolves an error (db down). */
+    queryError?: boolean
+    /** The CAS revert matches zero rows for this content-output id (worker completed just now). */
+    casMiss?: (id: unknown) => boolean
+    /** The CAS revert THROWS for this content-output id (per-row isolation test). */
+    revertThrows?: (id: unknown) => boolean
+  } = {},
+) {
   const coUpdates: Array<{ vals: Record<string, unknown>; filters: Record<string, unknown> }> = []
   const runUpdates: Array<{ vals: Record<string, unknown>; filters: Record<string, unknown> }> = []
   const selectFilters: Record<string, unknown> = {}
@@ -144,22 +161,30 @@ function watchdogClient(rows: StitchRow[]) {
   function builder(table: string) {
     const state = { table, op: 'select', vals: null as Record<string, unknown> | null, filters: {} as Record<string, unknown> }
     const b: Record<string, unknown> = {}
-    b.select = () => { state.op = 'select'; return b }
+    // NOTE: select() must not reset op — the CAS revert chain is .update().eq().eq().select('id').maybeSingle()
+    b.select = () => b
     b.update = (vals: Record<string, unknown>) => { state.op = 'update'; state.vals = vals; return b }
     b.eq = (col: string, val: unknown) => { state.filters[col] = val; if (state.op === 'select' && table === 'content_outputs') selectFilters[col] = val; return b }
     b.maybeSingle = async () => {
+      if (state.op === 'update' && table === 'content_outputs') {
+        if (opts.revertThrows?.(state.filters.id)) throw new Error('revert boom')
+        coUpdates.push({ vals: state.vals!, filters: state.filters })
+        return { data: opts.casMiss?.(state.filters.id) ? null : { id: state.filters.id }, error: null }
+      }
       if (table === 'runs') {
         const r = rows.find((x) => x.run_id === state.filters.id || x.runs.id === state.filters.id)
         return { data: { metadata: r?.runs.metadata ?? {} }, error: null }
       }
       return { data: null, error: null }
     }
-    b.limit = async () => (table === 'content_outputs' ? { data: rows, error: null } : { data: null, error: null })
+    b.limit = async () =>
+      table === 'content_outputs'
+        ? opts.queryError
+          ? { data: null, error: { message: 'db down' } }
+          : { data: rows, error: null }
+        : { data: null, error: null }
     b.then = (res: (v: unknown) => unknown) => {
-      if (state.op === 'update') {
-        if (table === 'content_outputs') coUpdates.push({ vals: state.vals!, filters: state.filters })
-        else if (table === 'runs') runUpdates.push({ vals: state.vals!, filters: state.filters })
-      }
+      if (state.op === 'update' && table === 'runs') runUpdates.push({ vals: state.vals!, filters: state.filters })
       return Promise.resolve({ error: null }).then(res)
     }
     return b
@@ -217,5 +242,30 @@ describe('reclaimStalledStitches (#380 watchdog)', () => {
     const res = await reclaimStalledStitches(client)
     expect(res.reverted).toBe(2)
     expect(coUpdates.map((u) => u.filters.id).sort()).toEqual(['a', 'c'])
+  })
+
+  it('a failed scoped SELECT → reverted 0, no throw, nothing touched', async () => {
+    const { client, coUpdates, runUpdates } = watchdogClient([stitchRow('co-stale', staleTs())], { queryError: true })
+    const res = await reclaimStalledStitches(client)
+    expect(res.reverted).toBe(0)
+    expect(coUpdates).toHaveLength(0)
+    expect(runUpdates).toHaveLength(0)
+  })
+
+  it('CAS zero-match (worker completed between SELECT and revert) → not counted, stamp NOT cleared', async () => {
+    const { client, runUpdates } = watchdogClient([stitchRow('co-done', staleTs())], { casMiss: () => true })
+    const res = await reclaimStalledStitches(client)
+    expect(res.reverted).toBe(0)
+    expect(runUpdates).toHaveLength(0) // the fresh completion's state is left alone
+  })
+
+  it('a per-row revert throw is isolated — the other stale row still reverts', async () => {
+    const { client, coUpdates } = watchdogClient(
+      [stitchRow('a', staleTs()), stitchRow('c', staleTs())],
+      { revertThrows: (id) => id === 'a' },
+    )
+    const res = await reclaimStalledStitches(client)
+    expect(res.reverted).toBe(1)
+    expect(coUpdates.map((u) => u.filters.id)).toEqual(['c'])
   })
 })

@@ -123,7 +123,7 @@ flowchart TD
 - **Goal:** Same fix in the Story Studio per-shot render (used by the interactive route AND the `story-shot-queue` cron).
 - **Tracks:** #383
 - **Dependencies:** U1 (mirror its shape).
-- **Files:** `src/lib/story-studio/submit-shot-render.ts`, new `src/lib/story-studio/__tests__/submit-shot-render.test.ts` (create if absent)
+- **Files:** `src/lib/story-studio/submit-shot-render.ts`, `__tests__/lib/story-studio/submit-shot-render.test.ts`
 - **Approach:** Keep the CAS shot-claim (`video_status → rendering`), the bucket-bridge/route/optimize steps, and the `try/catch` compensation. Move the charge ahead of the gen-row insert: pre-generate `genId`; `deduct_credits(p_dedupe_id:genId)` after routing but before the insert; insert with `id:genId, status:'pending'`; keep linking `story_shots.video_generation_id = genId`. On insert failure after deduct, refund + the existing shot compensation (`video_status:'none'`). Pass `p_dedupe_id:genId` (the file's stale comment about `related_run_id` conflates params — `p_dedupe_id` is FK-free; correct the comment). Preserve the outer `catch` refund (idempotent) for post-charge throws.
 - **Patterns to follow:** U1; the existing charge-fail and outer-catch compensation already in this file.
 - **Test scenarios:**
@@ -159,7 +159,7 @@ flowchart TD
 - **Files:** the three `__tests__` files above (extend), optional shared helper `src/lib/ai/__tests__/_charge-order.ts`
 - **Approach:** A reusable mock-Supabase order-recorder that fails the test if an `ai_video_generations` insert with `status:'pending'` is recorded before the `deduct_credits` RPC call, applied to all three sites. Documents the invariant so a future refactor can't silently reopen the window.
 - **Test scenarios:** covered by U1–U3; this unit is the shared harness + one explicit "ordering invariant" test per site.
-- **Verification:** `npx vitest run src/lib/agent/video src/lib/story-studio/__tests__/submit-shot-render.test.ts` green; manual read confirms no site inserts pending pre-charge.
+- **Verification:** `npx vitest run src/lib/agent/video __tests__/lib/story-studio/submit-shot-render.test.ts` green; manual read confirms no site inserts pending pre-charge.
 
 ### U5. #380 — `stitching` staleness watchdog
 

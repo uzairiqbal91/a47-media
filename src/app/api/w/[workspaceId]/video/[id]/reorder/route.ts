@@ -23,7 +23,8 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  // O6 folded gate (#361): storyboard edits feed a paid render — not drivable for a not-onboarded workspace.
+  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { requireOnboarded: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
   const { client } = actor
 

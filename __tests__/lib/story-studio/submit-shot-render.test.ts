@@ -61,7 +61,7 @@ import { createChargeOrderLog } from '@/lib/ai/__tests__/_charge-order'
 // ── minimal chainable Supabase mock ────────────────────────────────────────
 // Records story_shots updates so tests can assert the link / status writes.
 type Row = Record<string, unknown>
-function makeClient(opts: { linkError?: boolean } = {}) {
+function makeClient(opts: { linkError?: boolean; claimLost?: boolean; deductError?: string; insertError?: string } = {}) {
   const shotUpdates: Row[] = []
   const order = createChargeOrderLog()
   /** Coarse sequence of the money-relevant steps: 'link' (pre-charge claim) and 'deduct'. */
@@ -69,7 +69,7 @@ function makeClient(opts: { linkError?: boolean } = {}) {
   const deduct = vi.fn(async (args?: Row) => {
     order.recordDeduct(args?.p_dedupe_id as string | undefined)
     seq.push('deduct')
-    return { error: null as null | { message: string } }
+    return { error: opts.deductError ? { message: opts.deductError } : (null as null | { message: string }) }
   })
 
   const shot: Row = {
@@ -98,11 +98,15 @@ function makeClient(opts: { linkError?: boolean } = {}) {
     // awaiting the builder directly (e.g. the active-count head select)
     ;(chain as { then: unknown }).then = (res: (v: unknown) => unknown) => res(resolveList())
 
-    function resolve(): { data: Row | null; error: null } {
+    function resolve(): { data: Row | null; error: { message: string } | null } {
       if (table === 'story_shots' && state.op === 'select') return { data: shot, error: null }
       if (table === 'story_episodes') return { data: { story_projects: { generate_audio: true, aspect_ratio: '9:16' } }, error: null }
-      if (table === 'story_shots' && state.op === 'update') return { data: { id: 's1' }, error: null } // CAS claim ok
-      if (table === 'ai_video_generations' && state.op === 'insert') return { data: { id: (state.payload?.id as string) ?? 'gen1' }, error: null }
+      if (table === 'story_shots' && state.op === 'update') return { data: opts.claimLost ? null : { id: 's1' }, error: null } // CAS claim
+      if (table === 'ai_video_generations' && state.op === 'insert') {
+        return opts.insertError
+          ? { data: null, error: { message: opts.insertError } }
+          : { data: { id: (state.payload?.id as string) ?? 'gen1' }, error: null }
+      }
       return { data: { id: 's1' }, error: null }
     }
     function resolveList() {
@@ -199,5 +203,38 @@ describe('submitShotRender — credit safety', () => {
     expect(res.status).toBe(500)
     expect(deduct).not.toHaveBeenCalled()
     expect(order.entries.filter(e => e.type === 'pending-insert')).toHaveLength(0)
+  })
+
+  // ── #383 money-path regressions (ported from the consolidated src/lib test file) ──
+
+  it('CAS claim lost (already rendering) → 409, no charge, no insert', async () => {
+    const { client, deduct, order } = makeClient({ claimLost: true })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const res = await submitShotRender(client as any, 'u1', 's1')
+    expect(res.status).toBe(409)
+    expect(deduct).not.toHaveBeenCalled()
+    expect(order.entries.filter(e => e.type === 'pending-insert')).toHaveLength(0)
+  })
+
+  it('insufficient credits → 402, shot released, no refund, no pending insert', async () => {
+    const { client, shotUpdates, order } = makeClient({ deductError: 'Insufficient credits' })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const res = await submitShotRender(client as any, 'u1', 's1')
+    expect(res.status).toBe(402)
+    expect(order.entries.filter(e => e.type === 'pending-insert')).toHaveLength(0)
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+    expect(shotUpdates.some(u => u.video_status === 'none')).toBe(true)
+  })
+
+  it('insert failure after deduct → 500, refund keyed to the dedupe id, no drain', async () => {
+    const { client, deduct, shotUpdates } = makeClient({ insertError: 'duplicate key' })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const res = await submitShotRender(client as any, 'u1', 's1')
+    expect(res.status).toBe(500)
+    expect(refundVideoCredits).toHaveBeenCalledTimes(1)
+    const dedupeId = (deduct.mock.calls[0]?.[0] as Row | undefined)?.p_dedupe_id
+    expect(refundVideoCredits.mock.calls[0][1]).toBe(dedupeId)
+    expect(drainPendingJobs).not.toHaveBeenCalled()
+    expect(shotUpdates.some(u => u.video_status === 'none')).toBe(true)
   })
 })
