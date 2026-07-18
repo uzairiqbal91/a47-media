@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate-image'
 import { buildEndKeyframePrompt } from '@/lib/ai/story-studio/prompts'
 import type { VisualStyle } from '@/types/story-studio'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
 export const maxDuration = 300
 
@@ -110,7 +111,14 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
         p_related_id: null,
         p_video_gen_id: null,
       })
-      if (refundError) console.error('[story-studio] end-keyframe save-fail refund error:', refundError)
+      if (refundError) {
+        console.error('[story-studio] end-keyframe save-fail refund error:', refundError)
+        await reportRefundFailure(serviceClient, {
+          dedupeKey: result.rowId,
+          message: 'Story Studio ending-keyframe save-fail refund of 1 credit failed',
+          context: { rpc: 'refund_credits', publisherId: user.id, amount: 1, shotId: id, error: refundError.message },
+        })
+      }
       await serviceClient.from('story_shots').update({ end_keyframe_status: 'failed' }).eq('id', id)
       return NextResponse.json(
         { error: 'Generated the image but failed to attach it — credit refunded, please retry' },

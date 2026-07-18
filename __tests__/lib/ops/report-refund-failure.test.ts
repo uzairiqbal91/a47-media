@@ -1,0 +1,152 @@
+/**
+ * U13 (R16) — the refund-failure alert helper + its wiring into the refund helpers.
+ *
+ * The contract under test: alerts fire on RPC error and thrown error ONLY (never on the benign -1
+ * already-refunded sentinel, never on success); a still-firing failure increments ONE deduped row;
+ * and the alert write is best-effort — a missing table (pre-DDL) can never mask or break the money
+ * path's existing behavior (console.error + `false`).
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
+
+interface AlertsState {
+  existing?: { id: string; occurrence_count: number } | null
+  readError?: { message: string } | null
+  insertError?: { code?: string; message: string } | null
+}
+
+/** Chainable stub covering the helper's read → update|insert flow plus an rpc() knob. */
+function fakeClient(
+  alerts: AlertsState = {},
+  rpc: { data?: unknown; error?: { message: string } | null; throws?: boolean } = {},
+) {
+  const inserts: Array<Record<string, unknown>> = []
+  const updates: Array<{ vals: Record<string, unknown>; filters: Record<string, unknown> }> = []
+
+  function builder(table: string) {
+    const state = { op: 'select', vals: null as Record<string, unknown> | null, filters: {} as Record<string, unknown> }
+    const b: Record<string, unknown> = {}
+    b.select = () => b
+    b.update = (vals: Record<string, unknown>) => { state.op = 'update'; state.vals = vals; return b }
+    b.insert = (vals: Record<string, unknown>) => { state.op = 'insert'; state.vals = vals; return b }
+    b.eq = (col: string, val: unknown) => { state.filters[col] = val; return b }
+    b.maybeSingle = async () => {
+      if (table !== 'ops_alerts') return { data: null, error: null }
+      if (alerts.readError) return { data: null, error: alerts.readError }
+      return { data: alerts.existing ?? null, error: null }
+    }
+    b.then = (res: (v: unknown) => unknown) => {
+      if (state.op === 'insert') {
+        inserts.push(state.vals!)
+        return Promise.resolve({ error: alerts.insertError ?? null }).then(res)
+      }
+      if (state.op === 'update') updates.push({ vals: state.vals!, filters: state.filters })
+      return Promise.resolve({ error: null }).then(res)
+    }
+    return b
+  }
+
+  const client = {
+    from: (t: string) => builder(t),
+    rpc: vi.fn(async () => {
+      if (rpc.throws) throw new Error('network down')
+      return { data: rpc.data ?? null, error: rpc.error ?? null }
+    }),
+  } as unknown as SupabaseClient
+
+  return { client, inserts, updates }
+}
+
+beforeEach(() => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+})
+
+describe('reportRefundFailure', () => {
+  it('first failure inserts an open alert with kind + dedupe key + context', async () => {
+    const { client, inserts } = fakeClient()
+    await reportRefundFailure(client, { dedupeKey: 'gen-1', message: 'refund failed', context: { amount: 5 } })
+    expect(inserts).toHaveLength(1)
+    expect(inserts[0]).toMatchObject({ kind: 'refund_failure', dedupe_key: 'gen-1', message: 'refund failed', context: { amount: 5 } })
+  })
+
+  it('a second identical failure INCREMENTS the deduped row — no new insert', async () => {
+    const { client, inserts, updates } = fakeClient({ existing: { id: 'alert-1', occurrence_count: 3 } })
+    await reportRefundFailure(client, { dedupeKey: 'gen-1', message: 'still failing' })
+    expect(inserts).toHaveLength(0)
+    expect(updates).toHaveLength(1)
+    expect(updates[0].vals.occurrence_count).toBe(4)
+    expect(updates[0].vals.last_seen_at).toBeTruthy()
+  })
+
+  it('a lost insert race (23505) folds into the winner row instead of erroring', async () => {
+    const { client, updates } = fakeClient({ insertError: { code: '23505', message: 'duplicate key' } })
+    await reportRefundFailure(client, { dedupeKey: 'gen-1', message: 'race' })
+    expect(updates.some((u) => u.filters.dedupe_key === 'gen-1')).toBe(true)
+  })
+
+  it('missing table (pre-DDL) → swallowed after a log line, never a throw', async () => {
+    const { client } = fakeClient({ readError: { message: 'relation "public.ops_alerts" does not exist' } })
+    await expect(
+      reportRefundFailure(client, { dedupeKey: 'gen-1', message: 'refund failed' }),
+    ).resolves.toBeUndefined()
+  })
+})
+
+describe('refundVideoCredits wiring', () => {
+  it('RPC error → alert upserted AND the helper still returns false with its console.error', async () => {
+    const { client, inserts } = fakeClient({}, { error: { message: 'FK violation' } })
+    const ok = await refundVideoCredits(client, 'job-9', 'pub-1', 5, 'render failed')
+    expect(ok).toBe(false)
+    expect(console.error).toHaveBeenCalled()
+    expect(inserts).toHaveLength(1)
+    expect(inserts[0]).toMatchObject({ dedupe_key: 'job-9', kind: 'refund_failure' })
+    expect((inserts[0].context as Record<string, unknown>).error).toBe('FK violation')
+  })
+
+  it('thrown RPC → alert upserted, still returns false', async () => {
+    const { client, inserts } = fakeClient({}, { throws: true })
+    const ok = await refundVideoCredits(client, 'job-9', 'pub-1', 5, 'render failed')
+    expect(ok).toBe(false)
+    expect(inserts).toHaveLength(1)
+  })
+
+  it('-1 already-refunded sentinel → NO alert (benign idempotent no-op)', async () => {
+    const { client, inserts, updates } = fakeClient({}, { data: -1 })
+    const ok = await refundVideoCredits(client, 'job-9', 'pub-1', 5, 'race')
+    expect(ok).toBe(false)
+    expect(inserts).toHaveLength(0)
+    expect(updates).toHaveLength(0)
+  })
+
+  it('successful refund → NO alert', async () => {
+    const { client, inserts } = fakeClient({}, { data: 42 })
+    const ok = await refundVideoCredits(client, 'job-9', 'pub-1', 5, 'ok')
+    expect(ok).toBe(true)
+    expect(inserts).toHaveLength(0)
+  })
+
+  it('alert-write failure (missing table) leaves the refund path unaffected — still returns false, no throw', async () => {
+    const { client } = fakeClient(
+      { readError: { message: 'relation "public.ops_alerts" does not exist' } },
+      { error: { message: 'FK violation' } },
+    )
+    await expect(refundVideoCredits(client, 'job-9', 'pub-1', 5, 'render failed')).resolves.toBe(false)
+  })
+})
+
+describe('refundAvatarCredits wiring', () => {
+  it('RPC error → alert with the avatar table context; -1 → silent', async () => {
+    const failing = fakeClient({}, { error: { message: 'boom' } })
+    expect(await refundAvatarCredits(failing.client, 'gen-7', 'pub-1', 3, 'cancelled')).toBe(false)
+    expect(failing.inserts[0]).toMatchObject({ dedupe_key: 'gen-7' })
+    expect((failing.inserts[0].context as Record<string, unknown>).table).toBe('ai_avatar_generations')
+
+    const already = fakeClient({}, { data: -1 })
+    expect(await refundAvatarCredits(already.client, 'gen-7', 'pub-1', 3, 'race')).toBe(false)
+    expect(already.inserts).toHaveLength(0)
+  })
+})

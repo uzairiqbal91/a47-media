@@ -23,6 +23,7 @@ import type { GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
 import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '@/lib/ai/seedream'
 import { generateGptImage2 } from '@/lib/ai/gpt-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
 /**
  * Validate that a reference image URL comes from THIS project's Supabase storage
@@ -191,9 +192,21 @@ export async function POST(request: NextRequest) {
           p_related_id: null,
           p_video_gen_id: null,
         })
-        if (refundError) console.error('[AI Images] Refund after insert failure failed:', refundError)
+        if (refundError) {
+          console.error('[AI Images] Refund after insert failure failed:', refundError)
+          await reportRefundFailure(serviceClient, {
+            dedupeKey: crypto.randomUUID(), // no rows exist — each incident is its own alert
+            message: `AI Images refund of ${creditCost} credits after insert failure FAILED`,
+            context: { rpc: 'refund_credits', publisherId: user.id, amount: creditCost, error: refundError.message },
+          })
+        }
       } catch (err) {
         console.error('[AI Images] Refund after insert failure threw:', err)
+        await reportRefundFailure(serviceClient, {
+          dedupeKey: crypto.randomUUID(),
+          message: `AI Images refund of ${creditCost} credits after insert failure THREW`,
+          context: { rpc: 'refund_credits', publisherId: user.id, amount: creditCost, error: err instanceof Error ? err.message : String(err) },
+        })
       }
       return NextResponse.json({ error: 'Failed to create image records' }, { status: 500 })
     }
@@ -286,9 +299,21 @@ export async function POST(request: NextRequest) {
           p_related_id: null,
           p_video_gen_id: null,
         })
-        if (refundError) console.error('[AI Images] Refund for failed images failed:', refundError)
+        if (refundError) {
+          console.error('[AI Images] Refund for failed images failed:', refundError)
+          await reportRefundFailure(serviceClient, {
+            dedupeKey: insertedRows[0].id, // the batch's first row id — stable per request
+            message: `AI Images refund of ${failedCount} credit(s) for failed images FAILED`,
+            context: { rpc: 'refund_credits', publisherId: user.id, amount: failedCount, error: refundError.message },
+          })
+        }
       } catch (err) {
         console.error('[AI Images] Refund for failed images threw:', err)
+        await reportRefundFailure(serviceClient, {
+          dedupeKey: insertedRows[0].id,
+          message: `AI Images refund of ${failedCount} credit(s) for failed images THREW`,
+          context: { rpc: 'refund_credits', publisherId: user.id, amount: failedCount, error: err instanceof Error ? err.message : String(err) },
+        })
       }
     }
 

@@ -1,4 +1,5 @@
 import { SupabaseClient } from '@supabase/supabase-js'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
 /**
  * Refund credits for a failed/cancelled AI avatar generation.
@@ -35,13 +36,23 @@ export async function refundAvatarCredits(
       // .rpc() resolves { error } on a PG failure (it does not throw) — surface it
       // instead of silently returning success.
       console.error(`[refundAvatarCredits] refund_avatar_credits error for gen ${genId}:`, error)
+      await reportRefundFailure(serviceClient, {
+        dedupeKey: genId,
+        message: `AI Avatar refund of ${creditsCharged} credits failed — ${reason}`,
+        context: { table: 'ai_avatar_generations', rpc: 'refund_avatar_credits', publisherId, amount: creditsCharged, reason, error: error.message },
+      })
       return false
     }
-    // -1 sentinel = already refunded (idempotent, not an error)
+    // -1 sentinel = already refunded (idempotent, not an error — and never an alert)
     if (newBalance === -1) return false
     return true
   } catch (error) {
     console.error(`[refundAvatarCredits] Failed to refund ${creditsCharged} for gen ${genId} (threw):`, error)
+    await reportRefundFailure(serviceClient, {
+      dedupeKey: genId,
+      message: `AI Avatar refund of ${creditsCharged} credits threw — ${reason}`,
+      context: { table: 'ai_avatar_generations', rpc: 'refund_avatar_credits', publisherId, amount: creditsCharged, reason, error: error instanceof Error ? error.message : String(error) },
+    })
     return false
   }
 }

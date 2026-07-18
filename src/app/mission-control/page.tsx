@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import { MissionControlDashboard } from '@/components/mission-control/MissionControlDashboard'
 import { getDefinitiveLensIds } from '@/lib/clients/staff-client-list'
 import { listExceptions } from '@/lib/mission-control/exceptions'
+import { listOpsAlerts } from '@/lib/mission-control/ops-alerts'
 
 /**
  * Mission Control (U2): list is gated by Master-Lens Definitive state.
@@ -109,5 +110,8 @@ export default async function MissionControlPage() {
   // needs a human right now". A client mid-onboarding whose run just failed still needs one.
   const queue = await listExceptions(user.id)
 
-  return <MissionControlDashboard workspaces={filtered} queue={queue} roster={roster} />
+  // U14 — platform-operational alerts (refund failures) for the separate ops panel.
+  const opsAlerts = await listOpsAlerts(user.id)
+
+  return <MissionControlDashboard workspaces={filtered} queue={queue} roster={roster} opsAlerts={opsAlerts} />
 }
