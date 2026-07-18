@@ -9,18 +9,11 @@
 --
 -- Returns one row per offending object. EMPTY result = pass.
 --
--- ⚠️  THIS PROBE DOES NOT CURRENTLY RUN IN CI.
---
--- `migrations-fresh-replay.yml` gates every step on a naming check
--- (`ls supabase/migrations | grep -vE '^[0-9]{8}'`), and 7 files still fail it — 6 dash-dated
--- (`2026-02-12-automation-execution.sql` …) plus `PREPARED_set_workspace_id_not_null.sql`. The
--- gate emits `::warning::` and sets `skip=true`, so the replay AND this probe are skipped while
--- the job still reports SUCCESS. Verified on main: all three steps `skipped`, conclusion
--- `success`. This is a silent-pass guard, and it is the most likely reason the TRUNCATE grant
--- reached 80 tables unnoticed.
---
--- Rename those 7 files (and confirm the replay actually passes) to give this probe teeth. Until
--- then it is documentation, not enforcement.
+-- RUNS IN CI: `migrations-fresh-replay.yml` executes this probe against a fresh
+-- baseline-plus-deltas database on every PR touching `supabase/**` or `scripts/compliance/**`,
+-- and fails the job on any returned row. (Its previous filename gate — which skipped the probe
+-- while reporting SUCCESS — was removed by the 2026-07-19 restructure; the legacy dash-dated
+-- migrations it waited on are archived in `supabase/migrations-archive/`.)
 --
 -- ═══════════════════════════════════════════════════════════════════════════════════════════
 -- PART 1 — SECURITY DEFINER functions
