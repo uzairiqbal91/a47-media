@@ -20,6 +20,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { autoModel } from '@/lib/story-studio/model-routing'
 import { calculateVideoCreditCost, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
@@ -110,11 +111,45 @@ export async function submitSingleScene(input: SubmitSingleSceneInput): Promise<
       }
     }
 
-    // Pending row FIRST → the charge is keyed to it, so a retry (new row) charges correctly while
-    // replays of THIS row never double-charge (charge-once = the pending row + the per-user lock).
+    // DEDUCT-FIRST (#383 — close the free-render window). Pre-generate the gen-row id and CHARGE
+    // before the `pending` row exists, so the shared `drainPendingJobs` cron can never see (and submit
+    // to the paid provider) a row that hasn't been charged yet. `p_dedupe_id=genId` makes a same-attempt
+    // replay a no-op charge; a retry mints a new id (a distinct charge by design). Insufficient credits
+    // raise here with NO row created — nothing to clean up.
+    const genId = crypto.randomUUID()
+    let deductError: { message?: string } | null = null
+    try { // rpc-trycatch-ok: { error } is checked below; the catch handles a TRANSPORT throw only
+      const deductRes = await serviceClient.rpc('deduct_credits', {
+        p_publisher_id: actorUserId,
+        p_amount: route.creditCost,
+        p_description: `Agent video — single scene (${durationSec}s)`,
+        p_related_id: null,
+        p_dedupe_id: genId,
+      })
+      deductError = deductRes.error
+    } catch (deductThrow) {
+      // A transport-level throw is AMBIGUOUS — the charge may have committed server-side while the
+      // response was lost, and this genId (its dedupe key) is about to be discarded. Do NOT invite a
+      // retry (a fresh genId on retry would be a SECOND charge) and do not claim no credits were taken.
+      console.error('[submitSingleScene] deduct_credits threw (charge state unknown):', deductThrow)
+      return {
+        status: 500 as const,
+        body: { error: 'Charging was interrupted — do not retry immediately; check the credit history first' },
+      }
+    }
+    if (deductError) {
+      const insufficient = deductError.message?.includes('Insufficient credits')
+      return insufficient
+        ? { status: 402 as const, body: { error: `Insufficient credits — this clip needs ${route.creditCost}` } }
+        : { status: 500 as const, body: { error: 'Charging failed — no clip submitted, no credits taken' } }
+    }
+
+    // Charge committed → NOW insert the pending row with the pre-generated id. It only becomes
+    // drain-visible after the charge is durable, so the drain never renders an uncharged clip.
     const { data: genRow, error: insertError } = await serviceClient
       .from('ai_video_generations')
       .insert({
+        id: genId,
         publisher_id: actorUserId,
         prompt: cleanPrompt,
         model: route.model,
@@ -128,27 +163,11 @@ export async function submitSingleScene(input: SubmitSingleSceneInput): Promise<
       .select('id')
       .single()
     if (insertError || !genRow) {
+      // The charge landed but no row exists to submit. refundVideoCredits keys idempotency on the gen
+      // row (id=genId); with no such row it no-ops, so this compensation errs toward OVERCHARGE
+      // (house-safe — the operator-accepted #383 residual), never a free render.
+      await refundVideoCredits(serviceClient, genId, actorUserId, route.creditCost, 'render job insert failed')
       return { status: 500 as const, body: { error: `Failed to create render job: ${insertError?.message ?? 'unknown'}` } }
-    }
-
-    const { error: deductError } = await serviceClient.rpc('deduct_credits', {
-      p_publisher_id: actorUserId,
-      p_amount: route.creditCost,
-      p_description: `Agent video — single scene (${durationSec}s)`,
-      p_related_id: null,
-      // Dedupe on the pending row id (parity with the avatar/reel paths): a same-row replay can
-      // never double-charge. A retry that creates a NEW row is a distinct charge by design.
-      p_dedupe_id: genRow.id,
-    })
-    if (deductError) {
-      const insufficient = deductError.message?.includes('Insufficient credits')
-      await serviceClient
-        .from('ai_video_generations')
-        .update({ status: 'cancelled', error_message: deductError.message?.slice(0, 200) ?? 'charge failed' })
-        .eq('id', genRow.id)
-      return insufficient
-        ? { status: 402 as const, body: { error: `Insufficient credits — this clip needs ${route.creditCost}` } }
-        : { status: 500 as const, body: { error: 'Charging failed — no clip submitted, no credits taken' } }
     }
 
     // Hand to the existing queue machinery (global capacity, account pick, provider submit,

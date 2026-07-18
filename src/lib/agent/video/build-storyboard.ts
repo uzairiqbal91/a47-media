@@ -47,6 +47,9 @@ export interface StoryboardSection {
   render_status?: SceneRenderStatus
   /** The `ai_video_generations.id` of this scene's clip. */
   generation_id?: string | null
+  /** ISO timestamp stamped when `generation_id` is pre-linked (before the charge). Bounds the reconcile
+   *  heal's grace window: a section linked but with no gen row past the grace is a crash to recover. */
+  linked_at?: string | null
   /** Denorm clip URL — re-synced from the generation row after CDN→permanent reupload. */
   clip_url?: string | null
   /** Public URL of this scene's narration WAV. */

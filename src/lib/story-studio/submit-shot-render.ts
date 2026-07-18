@@ -203,11 +203,55 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
           : [{ label: 'keyframe', kind: 'first_frame' }, ...labeledRefs.slice(0, 4)]
       const renderPrompt = await optimizeRenderPrompt(route.model, shot.video_prompt!, imageRefs)
 
-      // pending generation row first → charge keyed to the row id, so a future
-      // retry (new row) charges correctly while replays of THIS row never double-charge
+      // DEDUCT-FIRST (#383 — close the free-render window). Pre-generate the gen-row id and CHARGE
+      // before the `pending` row exists, so the shared `drainPendingJobs` cron (which submits any
+      // `pending` row to the paid provider with no charged-state check) can never render an uncharged
+      // clip. `p_dedupe_id=genId` writes to the FK-FREE `credit_transactions.dedupe_id` column (NOT
+      // `related_run_id`, which FKs `runs`), so a pre-generated gen-row id is a valid dedupe key even
+      // before the row exists; it makes a same-attempt replay a no-op charge. Charge-once is still also
+      // guarded by the CAS shot-claim + the per-user advisory lock.
+      const genId = crypto.randomUUID()
+      generationRowId = genId
+      creditCost = route.creditCost
+
+      // PRE-LINK the shot to the minted id BEFORE the charge (mirrors render-scenes' KTD2 claim).
+      // If the process dies after the charge but before the insert, the shot then carries the dedupe
+      // id, so the drain's crash-heal can find the landed charge in credit_transactions
+      // (dedupe_id = genId) and refund it precisely. A failed link write aborts BEFORE any money moves.
+      const { error: linkError } = await serviceClient
+        .from('story_shots')
+        .update({ video_generation_id: genId })
+        .eq('id', shotId)
+      if (linkError) {
+        await serviceClient.from('story_shots').update({ video_status: 'none', video_generation_id: null }).eq('id', shotId)
+        return { status: 500, body: { error: 'Could not claim the shot — no credits taken, retry' } }
+      }
+
+      const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+        p_publisher_id: userId,
+        p_amount: route.creditCost,
+        p_description: `Story Studio shot render (${shot.duration_sec}s)`,
+        p_related_id: null,
+        p_dedupe_id: genId,
+      })
+      if (deductError) {
+        const insufficient = deductError.message?.includes('Insufficient credits')
+        console.error('[story-studio] deduct_credits failed:', deductError)
+        // No gen row exists yet and no charge landed — just release the shot claim so the loop
+        // doesn't retry forever.
+        await serviceClient.from('story_shots').update({ video_status: 'none', video_generation_id: null }).eq('id', shotId)
+        return insufficient
+          ? { status: 402, body: { error: `Insufficient credits — this shot needs ${route.creditCost}` } }
+          : { status: 500, body: { error: 'Charging failed — shot was not submitted, no credits taken' } }
+      }
+      charged = true
+
+      // Charge committed → NOW insert the pending row with the pre-generated id. It becomes
+      // drain-visible only after the charge is durable.
       const { data: genRow, error: insertError } = await serviceClient
         .from('ai_video_generations')
         .insert({
+          id: genId,
           publisher_id: userId,
           prompt: renderPrompt,
           model: route.model,
@@ -220,45 +264,23 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
         })
         .select('id')
         .single()
-      if (insertError || !genRow) throw new Error(`Failed to create render job: ${insertError?.message}`)
-      generationRowId = genRow.id
-      creditCost = route.creditCost
-
-      // Link the shot to its gen row BEFORE charging. A process kill in the
-      // charge/drain window then leaves a shot the drain RECONCILE pass can heal
-      // (it filters on a non-null video_generation_id); without this, a crash
-      // strands the shot in `rendering` forever with credits taken.
-      await serviceClient.from('story_shots').update({ video_generation_id: genRow.id }).eq('id', shotId)
-
-      // NOTE: p_dedupe_id intentionally NOT passed — related_run_id FKs runs(id),
-      // so a generation-row id violates it. Charge-once is guaranteed by the CAS
-      // claim + the per-user advisory lock.
-      const { error: deductError } = await serviceClient.rpc('deduct_credits', {
-        p_publisher_id: userId,
-        p_amount: route.creditCost,
-        p_description: `Story Studio shot render (${shot.duration_sec}s)`,
-        p_related_id: null,
-      })
-      if (deductError) {
-        const insufficient = deductError.message?.includes('Insufficient credits')
-        console.error('[story-studio] deduct_credits failed:', deductError)
-        await serviceClient.from('ai_video_generations')
-          .update({ status: 'cancelled', error_message: deductError.message?.slice(0, 200) ?? 'charge failed' })
-          .eq('id', genRow.id)
-        // terminal charge failure must NOT stay queued/rendering or the loop
-        // retries forever; clear the link so the cancelled row isn't reconciled
+      if (insertError || !genRow) {
+        // Charge landed but no row exists to submit. refundVideoCredits keys idempotency on the gen
+        // row (id=genId); with no such row it no-ops, so this errs toward OVERCHARGE (house-safe — the
+        // accepted #383 residual), never a free render. Release the shot claim.
+        await refundVideoCredits(serviceClient, genId, userId, route.creditCost, 'story shot render job insert failed')
         await serviceClient.from('story_shots').update({ video_status: 'none', video_generation_id: null }).eq('id', shotId)
-        return insufficient
-          ? { status: 402, body: { error: `Insufficient credits — this shot needs ${route.creditCost}` } }
-          : { status: 500, body: { error: 'Charging failed — shot was not submitted, no credits taken' } }
+        return { status: 500, body: { error: `Failed to create render job: ${insertError?.message}` } }
       }
-      charged = true
+
+      // (The shot was already pre-linked to genId above, so the drain RECONCILE pass — which filters
+      // on a non-null video_generation_id — covers a process kill anywhere from here on.)
 
       // hand to the existing queue machinery (global capacity, account pick,
       // provider submit, refund-on-failure keyed to the row)
       await drainPendingJobs(serviceClient)
 
-      return { status: 202, body: { shotId, generationId: genRow.id, creditCost: route.creditCost } }
+      return { status: 202, body: { shotId, generationId: genId, creditCost: route.creditCost } }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Submission failed'
       console.error(`[story-studio] shot render failed (${shotId}):`, message)

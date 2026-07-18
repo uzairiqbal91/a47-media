@@ -30,17 +30,25 @@ async function fetchGensByIds(
   columns: string,
   ids: string[],
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-): Promise<any[]> {
+): Promise<{ rows: any[]; readFailed: boolean }> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const out: any[] = []
+  const rows: any[] = []
+  // A failed chunk read makes every id in it LOOK missing — callers that act destructively on a
+  // missing row (the crash-heal below) MUST check readFailed and skip; a blip must never refund
+  // or reset live renders en masse.
+  let readFailed = false
   for (let i = 0; i < ids.length; i += IN_CHUNK) {
-    const { data } = await serviceClient
+    const { data, error } = await serviceClient
       .from('ai_video_generations')
       .select(columns)
       .in('id', ids.slice(i, i + IN_CHUNK))
-    if (data?.length) out.push(...data)
+    if (error) {
+      readFailed = true
+      continue
+    }
+    if (data?.length) rows.push(...data)
   }
-  return out
+  return { rows, readFailed }
 }
 
 export interface DrainResult { reconciled: number; submitted: number; reset: number; skipped: number; resynced: number; healed: number; staleImages: number; staleImageGens: number }
@@ -66,16 +74,58 @@ export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promi
   // failed shot (gen also failed) maps failed→failed and is skipped (no-op).
   const { data: toReconcile } = await serviceClient
     .from('story_shots')
-    .select('id, video_status, video_generation_id')
+    .select('id, publisher_id, video_status, video_generation_id, updated_at')
     .in('video_status', ['rendering', 'failed'])
     .not('video_generation_id', 'is', null)
     .limit(MAX_PER_RUN)
   if (toReconcile?.length) {
-    const gens = await fetchGensByIds(serviceClient, 'id, status, video_url, storage_path', toReconcile.map(s => s.video_generation_id))
+    const { rows: gens, readFailed } = await fetchGensByIds(serviceClient, 'id, status, video_url, storage_path', toReconcile.map(s => s.video_generation_id))
     const genById = new Map(gens.map(g => [g.id, g]))
     for (const shot of toReconcile) {
       const gen = genById.get(shot.video_generation_id)
-      if (!gen) continue
+      if (!gen) {
+        // Linked to a gen row that doesn't exist → the submit died between the pre-charge link and
+        // the row insert (the #383 deduct-first crash window). Heal only on a CLEAN read (see
+        // fetchGensByIds) and past the orphan age. CAS-claim the reset FIRST (exactly one healer —
+        // the link null-out means this branch can never run twice for the same id), then refund the
+        // landed charge, located PRECISELY by its dedupe id in credit_transactions, via
+        // refund_credits with p_video_gen_id null (there is no gen row to key on). A crash between
+        // the claim and the refund errs toward the accepted #383 overcharge residual — it can never
+        // over-refund. No transaction (death before the deduct) → nothing to refund.
+        if (readFailed || Date.parse(shot.updated_at) > Date.now() - ORPHAN_AGE_MS) continue
+        const { data: txn, error: txnReadError } = await serviceClient
+          .from('credit_transactions')
+          .select('amount')
+          .eq('dedupe_id', shot.video_generation_id)
+          .eq('type', 'deduction')
+          .maybeSingle()
+        if (txnReadError) continue // charge state unknown — retry next pass
+        const { data: claimedHeal } = await serviceClient
+          .from('story_shots')
+          .update({
+            video_status: 'failed',
+            video_generation_id: null,
+            error_message: 'Render was interrupted before it started — retry the shot',
+          })
+          .eq('id', shot.id)
+          .eq('video_status', shot.video_status)
+          .eq('video_generation_id', shot.video_generation_id) // CAS: lose to a concurrent submit/heal
+          .select('id')
+          .maybeSingle()
+        if (!claimedHeal) continue
+        if (txn) {
+          const { error: refundErr } = await serviceClient.rpc('refund_credits', {
+            p_publisher_id: shot.publisher_id,
+            p_amount: Math.abs(txn.amount),
+            p_description: 'Story Studio refund: render interrupted before job creation',
+            p_related_id: null,
+            p_video_gen_id: null,
+          })
+          if (refundErr) console.error('[story-studio] crash-heal refund error:', refundErr)
+        }
+        healed++
+        continue
+      }
       const mapped = GENERATION_TO_SHOT_STATUS[gen.status] // pending/processing/downloading→rendering
       if (mapped !== 'completed' && mapped !== 'failed') continue // still in flight
       if (mapped === shot.video_status) continue // no change (e.g. failed shot + failed gen)
@@ -137,7 +187,7 @@ export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promi
     .not('video_generation_id', 'is', null)
     .limit(MAX_PER_RUN)
   if (stranded?.length) {
-    const gens = await fetchGensByIds(serviceClient, 'id, video_url, storage_path', stranded.map(s => s.video_generation_id))
+    const { rows: gens } = await fetchGensByIds(serviceClient, 'id, video_url, storage_path', stranded.map(s => s.video_generation_id))
     const genById = new Map(gens.map(g => [g.id, g]))
     for (const shot of stranded) {
       const gen = genById.get(shot.video_generation_id)

@@ -36,8 +36,10 @@ vi.mock('@/lib/ai/elevenlabs-tts', () => ({
 }))
 vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits: vi.fn(async () => true) }))
 
+import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { renderApprovedScenes, reconcileAgentVideoScenes } from '@/lib/agent/video/render-scenes'
 import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
+import { createChargeOrderLog, type ChargeOrderLog } from '@/lib/ai/__tests__/_charge-order'
 
 const WS = 'ws-1'
 const ACTOR = 'user-1'
@@ -60,6 +62,13 @@ function makeClient(db: {
   genSeq: number
   deduct: (args: Record<string, unknown>) => { data?: unknown; error: { message: string } | null }
   deductCalls: number
+  order: ChargeOrderLog
+  insertError?: string
+  /** ai_video_generations SELECTs resolve { data: null, error } — the read-error (not missing-row) case. */
+  genReadError?: boolean
+  /** runs UPDATEs fail once more than this many have succeeded (0-based count of successful writes). */
+  runsUpdateFailAfter?: number
+  runsUpdates?: number
 }) {
   function resolve(state: { table: string; op: string; cols: string; vals: Record<string, unknown> | null; filters: Record<string, unknown> }, mode: 'single' | 'maybe' | 'await') {
     const { table, op, cols, vals, filters } = state
@@ -71,13 +80,31 @@ function makeClient(db: {
       if (op === 'update') { Object.assign(db.co, vals) ; return { data: null, error: null } }
     }
     if (table === 'runs') {
-      if (op === 'select') return { data: { storyboard: db.run.storyboard }, error: null }
-      if (op === 'update') { if (vals?.storyboard) db.run.storyboard = vals.storyboard as { sections: StoryboardSection[] }; return { data: null, error: null } }
+      if (op === 'select') return { data: { storyboard: db.run.storyboard, publisher_id: db.run.publisher_id }, error: null }
+      if (op === 'update') {
+        db.runsUpdates = (db.runsUpdates ?? 0) + 1
+        if (db.runsUpdateFailAfter !== undefined && db.runsUpdates > db.runsUpdateFailAfter) {
+          return { data: null, error: { message: 'storyboard write failed' } }
+        }
+        if (vals?.storyboard) db.run.storyboard = vals.storyboard as { sections: StoryboardSection[] }
+        return { data: null, error: null }
+      }
     }
     if (table === 'ai_video_generations') {
-      if (op === 'insert') { const id = `gen-${++db.genSeq}`; db.gens[id] = { id, status: 'pending', video_url: null, storage_path: null, ...vals }; return { data: { id }, error: null } }
+      if (op === 'insert') {
+        if (vals?.status === 'pending') db.order.recordPendingInsert(vals?.id as string | undefined)
+        if (db.insertError) return { data: null, error: { message: db.insertError } }
+        // Deduct-first uses a pre-generated id — honour it so the section link matches the row.
+        const id = (vals?.id as string) ?? `gen-${++db.genSeq}`
+        db.gens[id] = { id, status: 'pending', video_url: null, storage_path: null, ...vals }
+        return { data: { id }, error: null }
+      }
       if (op === 'update') { const g = db.gens[filters.id as string]; if (g) Object.assign(g, vals); return { data: null, error: null } }
-      if (op === 'select') { void cols; void mode; return { data: db.gens[filters.id as string] ?? null, error: null } }
+      if (op === 'select') {
+        void cols; void mode
+        if (db.genReadError) return { data: null, error: { message: 'gen read failed' } }
+        return { data: db.gens[filters.id as string] ?? null, error: null }
+      }
     }
     // Narration voice resolution: no brand kit → falls back to the default active video_voice.
     if (table === 'client_workspaces') return { data: { brand_kit_id: null }, error: null }
@@ -102,7 +129,7 @@ function makeClient(db: {
   }
   return {
     from: (t: string) => builder(t),
-    rpc: async (fn: string, args: Record<string, unknown>) => { if (fn === 'deduct_credits') { db.deductCalls++; return db.deduct(args) } return { data: null, error: null } },
+    rpc: async (fn: string, args: Record<string, unknown>) => { if (fn === 'deduct_credits') { db.deductCalls++; db.order.recordDeduct(args?.p_dedupe_id as string | undefined); return db.deduct(args) } return { data: null, error: null } },
     storage: { from: () => ({ upload: async () => ({ error: null }), getPublicUrl: (p: string) => ({ data: { publicUrl: `https://pub/${p}` } }) }) },
   } as never
 }
@@ -114,6 +141,11 @@ function freshDb(overrides: Partial<{ review_status: string; video_status: strin
     gens: {} as Record<string, Record<string, unknown>>,
     genSeq: 0,
     deductCalls: 0,
+    order: createChargeOrderLog(),
+    insertError: undefined as string | undefined,
+    genReadError: false,
+    runsUpdateFailAfter: undefined as number | undefined,
+    runsUpdates: 0,
     deduct: (() => ({ error: null })) as (args?: Record<string, unknown>) => { data?: unknown; error: { message: string } | null },
   }
 }
@@ -186,17 +218,83 @@ describe('renderApprovedScenes — approved render', () => {
     expect(db.deductCalls).toBe(1)
   })
 
-  it('insufficient credits stops the batch and marks the scene failed (no partial double-charge)', async () => {
+  it('insufficient credits stops the batch and marks the scene failed (deduct-first: no gen row)', async () => {
     const db = freshDb()
     db.deduct = () => ({ error: { message: 'Insufficient credits' } })
     const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, maxScenes: 3 })
     expect(res.submitted).toBe(0)
     expect(res.failed).toBe(1) // stopped after the first failed charge
     expect(db.deductCalls).toBe(1)
-    expect(db.run.storyboard.sections[0].render_status).toBe('failed')
-    // The cancelled gen row must not remain 'pending' (would be drained + charged).
-    const gen = Object.values(db.gens)[0]
-    expect(gen.status).toBe('cancelled')
+    const sec0 = db.run.storyboard.sections[0]
+    expect(sec0.render_status).toBe('failed')
+    // Deduct-first: the charge failed before any pending row was inserted → nothing to drain or charge.
+    expect(Object.keys(db.gens)).toHaveLength(0)
+    expect(sec0.generation_id).toBeNull()
+    expect(sec0.linked_at).toBeNull()
+  })
+
+  it('charges BEFORE inserting any pending row, dedupes on the pre-generated id (#383 ordering invariant)', async () => {
+    const db = freshDb()
+    await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, maxScenes: 1 })
+    db.order.assertChargeFirst()
+    expect(db.order.events[0]).toBe('deduct')
+    // The scene's gen row carries the same id used as the section link + dedupe key.
+    const sec0 = db.run.storyboard.sections[0]
+    expect(sec0.generation_id).toBeTruthy()
+    expect(db.gens[sec0.generation_id as string]).toBeTruthy()
+  })
+
+  it('insert fails after a successful charge → refund(genId), scene failed + unlinked, no free render', async () => {
+    // insertError applies to every insert, so all eligible scenes fail (submitted never reaches the cap).
+    const db = freshDb()
+    db.insertError = 'duplicate key'
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, maxScenes: 3 })
+    expect(res.submitted).toBe(0)
+    expect(res.failed).toBe(3)
+    expect(db.deductCalls).toBe(3) // each scene charged once...
+    expect(refundVideoCredits).toHaveBeenCalledTimes(3) // ...then refunded best-effort per scene
+    for (const sec of db.run.storyboard.sections) {
+      expect(sec.render_status).toBe('failed')
+      expect(sec.generation_id).toBeNull() // unlinked → terminal, never re-charged
+    }
+    expect(Object.keys(db.gens)).toHaveLength(0) // no pending row exists to drain
+    expect(drainMock).not.toHaveBeenCalled()
+  })
+
+  it('multi-scene batch: every scene\'s deduct precedes ITS OWN pending insert (per-id pairing)', async () => {
+    const db = freshDb()
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, maxScenes: 3 })
+    expect(res.submitted).toBe(3)
+    expect(db.deductCalls).toBe(3)
+    db.order.assertChargeFirst()
+    // Every insert carries an id and pairs with its own earlier deduct (not just the global first).
+    const inserts = db.order.entries.filter((e) => e.type === 'pending-insert')
+    expect(inserts).toHaveLength(3)
+    for (const ins of inserts) expect(ins.id).toBeTruthy()
+  })
+
+  it('pre-link persist failure → scene NOT charged, left reclaimable (KTD2 durability)', async () => {
+    const db = freshDb()
+    db.runsUpdateFailAfter = 1 // the pre-claim write succeeds; the pre-link write (and later ones) fail
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, maxScenes: 1 })
+    // The KTD2 claim never became durable, so NO money moved and NO drain-visible row exists.
+    expect(db.deductCalls).toBe(0)
+    expect(Object.keys(db.gens)).toHaveLength(0)
+    expect(res.submitted).toBe(0)
+  })
+
+  it('KTD2 reclaim safety: a scene pre-linked with genId is never re-submitted → exactly one charge', async () => {
+    // First pass submits scene 0 (pre-links generation_id BEFORE charging). A second pass must skip it.
+    const db = freshDb()
+    await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, maxScenes: 1 })
+    expect(db.deductCalls).toBe(1)
+    const linkedId = db.run.storyboard.sections[0].generation_id
+    expect(linkedId).toBeTruthy()
+    // Second pass over the SAME storyboard state — scene 0 is linked, so only scenes 1..N are eligible.
+    await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, maxScenes: 1 })
+    // scene 0 was not re-charged; its link is unchanged.
+    expect(db.run.storyboard.sections[0].generation_id).toBe(linkedId)
+    expect(db.gens[linkedId as string]).toBeTruthy()
   })
 })
 
@@ -276,6 +374,67 @@ describe('reconcileAgentVideoScenes — completion + CDN re-sync', () => {
     }
     const res = await reconcileAgentVideoScenes({ serviceClient: makeClient(db), workspaceId: WS, contentOutputId: CO, runId: RUN })
     expect(res.rendered).toBe(false)
+    expect(db.co.video_status).toBe('rendering')
+  })
+
+  it('HEALS a linked-but-rowless scene past the grace window → refund + reset to queued (U3)', async () => {
+    const db = freshDb({ video_status: 'rendering' })
+    const stale = new Date(Date.now() - 10 * 60 * 1000).toISOString() // older than HEAL_GRACE_MS (5 min)
+    db.run.storyboard.sections = [
+      { ...db.run.storyboard.sections[0], render_status: 'submitted', generation_id: 'gen-missing', linked_at: stale },
+      { ...db.run.storyboard.sections[1], render_status: 'submitted', generation_id: 'gen-1', linked_at: stale },
+      { ...db.run.storyboard.sections[2], render_status: 'submitted', generation_id: 'gen-2', linked_at: stale },
+    ]
+    db.gens = {
+      // gen-missing intentionally absent (crash between pre-link and insert)
+      'gen-1': { status: 'completed', video_url: 'https://perm/1.mp4', storage_path: 'p1' },
+      'gen-2': { status: 'completed', video_url: 'https://perm/2.mp4', storage_path: 'p2' },
+    }
+    const res = await reconcileAgentVideoScenes({ serviceClient: makeClient(db), workspaceId: WS, contentOutputId: CO, runId: RUN })
+    expect(refundVideoCredits).toHaveBeenCalledTimes(1) // best-effort (no-ops without a row)
+    const sec0 = db.run.storyboard.sections[0]
+    expect(sec0.render_status).toBe('queued') // reset to re-render
+    expect(sec0.generation_id).toBeNull()
+    expect(sec0.linked_at).toBeNull()
+    expect(res.rendered).toBe(false) // a re-queued scene is not terminal
+    expect(db.co.video_status).toBe('rendering') // item stays rendering; next tick re-submits
+  })
+
+  it('a FAILED gen-row read is NOT a missing row — no heal, no refund, scene untouched', async () => {
+    const db = freshDb({ video_status: 'rendering' })
+    const stale = new Date(Date.now() - 10 * 60 * 1000).toISOString() // past HEAL_GRACE_MS
+    db.run.storyboard.sections = db.run.storyboard.sections.map((s, i) => ({ ...s, render_status: 'submitted', generation_id: `gen-${i}`, linked_at: stale }))
+    db.gens = {
+      'gen-0': { status: 'processing', video_url: null, storage_path: null }, // rows EXIST…
+      'gen-1': { status: 'processing', video_url: null, storage_path: null },
+      'gen-2': { status: 'processing', video_url: null, storage_path: null },
+    }
+    db.genReadError = true // …but every read resolves { data: null, error } (transient blip)
+    const res = await reconcileAgentVideoScenes({ serviceClient: makeClient(db), workspaceId: WS, contentOutputId: CO, runId: RUN })
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+    const sec0 = db.run.storyboard.sections[0]
+    expect(sec0.render_status).toBe('submitted') // untouched — next pass re-reads
+    expect(sec0.generation_id).toBe('gen-0')
+    expect(res.rendered).toBe(false)
+  })
+
+  it('does NOT heal a linked-but-rowless scene inside the grace window (transient read blip)', async () => {
+    const db = freshDb({ video_status: 'rendering' })
+    const recent = new Date(Date.now() - 30 * 1000).toISOString() // well inside HEAL_GRACE_MS
+    db.run.storyboard.sections = [
+      { ...db.run.storyboard.sections[0], render_status: 'submitted', generation_id: 'gen-missing', linked_at: recent },
+      { ...db.run.storyboard.sections[1], render_status: 'submitted', generation_id: 'gen-1', linked_at: recent },
+      { ...db.run.storyboard.sections[2], render_status: 'submitted', generation_id: 'gen-2', linked_at: recent },
+    ]
+    db.gens = {
+      'gen-1': { status: 'completed', video_url: 'https://perm/1.mp4', storage_path: 'p1' },
+      'gen-2': { status: 'completed', video_url: 'https://perm/2.mp4', storage_path: 'p2' },
+    }
+    await reconcileAgentVideoScenes({ serviceClient: makeClient(db), workspaceId: WS, contentOutputId: CO, runId: RUN })
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+    const sec0 = db.run.storyboard.sections[0]
+    expect(sec0.render_status).toBe('submitted') // untouched — waits for the grace to elapse
+    expect(sec0.generation_id).toBe('gen-missing')
     expect(db.co.video_status).toBe('rendering')
   })
 
