@@ -47,6 +47,8 @@ export interface BrandIdentity {
   /** Quality-ranked signed reference-image URLs (uploads preferred). Populated only when
    *  `withImageBranding` is requested (signing is wasted work for the agent prompt). */
   referenceImageUrls: string[]
+  /** Provenance of `referenceImageUrls` (R10 metadata): 'uploaded' | 'scraped' | 'none'. */
+  referenceTier: 'uploaded' | 'scraped' | 'none'
   /** Brand palette hexes (the graphic text-layer accent). */
   palette: string[]
   /** Per-workspace video defaults (presenter · voice · style · aspect · model). ALWAYS present:
@@ -68,6 +70,7 @@ function emptyIdentity(workspaceId: string): BrandIdentity {
     editorialGuideline: null,
     paletteDirective: '',
     referenceImageUrls: [],
+    referenceTier: 'none',
     palette: [],
     video: defaultVideoConfig(),
   }
@@ -133,7 +136,11 @@ export async function loadBrandIdentity(
       loadApprovedEditorialGuideline(workspaceId, serviceClient),
       withImageBranding
         ? loadClientImageBranding(workspaceId, serviceClient)
-        : Promise.resolve({ paletteDirective: '', referenceImageUrls: [] as string[] }),
+        : Promise.resolve({
+            paletteDirective: '',
+            referenceImageUrls: [] as string[],
+            refTier: 'none' as const,
+          }),
     ])
 
     const ws = wsRes.data as
@@ -168,6 +175,7 @@ export async function loadBrandIdentity(
       editorialGuideline,
       paletteDirective: imageBranding.paletteDirective,
       referenceImageUrls: imageBranding.referenceImageUrls,
+      referenceTier: imageBranding.refTier,
       palette,
       video: resolveVideoConfig(kit?.video_config),
     }

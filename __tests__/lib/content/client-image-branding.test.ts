@@ -63,11 +63,12 @@ describe('loadClientImageBranding', () => {
     expect(res.paletteDirective).toContain('high-contrast')
     expect(res.referenceImageUrls).toHaveLength(2)
     expect(res.referenceImageUrls[0]).toMatch(/^https:\/\/sb\.example\/signed\//)
+    expect(res.refTier).toBe('uploaded') // mock rows have no ingest_run_id -> treated as operator uploads
   })
 
   it('returns empties for a workspace with no id (self-serve / legacy)', async () => {
     const res = await loadClientImageBranding(null, client({}))
-    expect(res).toEqual({ paletteDirective: '', referenceImageUrls: [] })
+    expect(res).toEqual({ paletteDirective: '', referenceImageUrls: [], refTier: 'none' })
   })
 
   it('returns empties when there is no visual identity and no assets', async () => {
@@ -78,6 +79,6 @@ describe('loadClientImageBranding', () => {
 
   it('never throws — a read failure degrades to empty branding', async () => {
     const res = await loadClientImageBranding('ws-1', client({ throwOn: 'brand_kits' }))
-    expect(res).toEqual({ paletteDirective: '', referenceImageUrls: [] })
+    expect(res).toEqual({ paletteDirective: '', referenceImageUrls: [], refTier: 'none' })
   })
 })

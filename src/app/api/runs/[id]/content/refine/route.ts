@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getContentCreditCost } from '@/lib/credits/content-costs'
-import { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from '@/lib/ai/openrouter'
+import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
+import { generateInfographicImage } from '@/lib/content/infographic-image'
 import { VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
+
+// 300, not the 60s default: the Seedream infographic path worst-cases at 90s-timeout × 3
+// retries, and a function killed after deduct_credits is the documented deduct-first crash
+// window. Same precedent as /api/ai-images.
+export const maxDuration = 300
 
 function getFormatConstraints(specName: string): string {
   const constraints: Record<string, string> = {
@@ -143,54 +149,73 @@ export async function POST(
 
     // Check if this is an infographic refinement
     if (currentContent.infographic_image) {
-      const originalPrompt = currentContent.infographic_image.prompt_used
-      const refinedPrompt = `${originalPrompt}\n\nAdditional instruction: ${sanitizedInstruction}`
+      // #346: refine renders through the shared native renderer (Seedream text-free field +
+      // sharp-typeset text). The instruction steers the VISUAL (styleGuidance); the words come
+      // from the storyboard's graphic_structure, typeset sharp-side. Legacy Gemini-era rows are
+      // handled identically — their stored `prompt_used` values flow through unchanged on the
+      // old version rows; only the NEW version records the new field prompt.
+      const { data: storyboardArtifact } = await supabase
+        .from('artifacts')
+        .select('id, content')
+        .eq('run_id', runId)
+        .eq('artifact_type', 'storyboard')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .single()
 
-      // Generate new image with refined prompt
-      const validRatio = aspectRatio && VALID_ASPECT_RATIOS.includes(aspectRatio) ? aspectRatio : '9:16'
-      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(refinedPrompt, validRatio)
-
-      // Convert base64 to Uint8Array
-      const imageBuffer = Buffer.from(base64Data, 'base64')
-      const imageBytes = new Uint8Array(imageBuffer)
-
-      // Get next version number
-      const nextVersion = currentContent.version_number + 1
-
-      // Upload to storage
-      const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
-      const storagePath = `${runId}/v${nextVersion}.${ext}`
-
-      const { error: uploadError } = await supabase.storage
-        .from('infographics')
-        .upload(storagePath, imageBytes, {
-          contentType: mimeType,
-          upsert: false,
-        })
-
-      if (uploadError) {
-        console.error('Failed to upload refined infographic:', uploadError)
-        return NextResponse.json(
-          { error: 'Failed to upload refined infographic. Please try again.' },
-          { status: 500 }
-        )
+      const graphicStructure = storyboardArtifact?.content?.graphic_structure
+      if (!graphicStructure) {
+        // Thrown (not returned) so the handler-wide catch refunds the deducted credits.
+        throw new Error('Storyboard graphic_structure not found for infographic refinement')
       }
 
-      // Get public URL
-      const { data: urlData } = supabase.storage
-        .from('infographics')
-        .getPublicUrl(storagePath)
+      const { data: newsRow } = currentContent.infographic_image.news_id
+        ? await supabase
+            .from('news')
+            .select('title, summary')
+            .eq('id', currentContent.infographic_image.news_id)
+            .maybeSingle()
+        : { data: null }
+
+      const validRatio = aspectRatio && VALID_ASPECT_RATIOS.includes(aspectRatio) ? aspectRatio : '9:16'
+      const nextVersion = currentContent.version_number + 1
+
+      const rendered = await generateInfographicImage({
+        graphicStructure,
+        newsTitle: newsRow?.title || 'Untitled Article',
+        newsSummary: newsRow?.summary || '',
+        ratio: validRatio,
+        clientWorkspaceId: run.client_workspace_id ?? null,
+        serviceClient,
+        // Refine uploads through the user's RLS client, as the pre-migration code did.
+        uploadClient: supabase,
+        storagePath: `${runId}/v${nextVersion}.png`,
+        styleGuidance: sanitizedInstruction,
+      })
+
+      if (!rendered.ok) {
+        // Moderation is an actionable client error (R8): refund the charge, tell the user why.
+        const { error: refundRpcError } = await serviceClient.rpc('refund_credits', {
+          p_publisher_id: refundPublisherId,
+          p_amount: refundAmount,
+          p_description: 'Infographic refinement moderation rejection — refund',
+        })
+        if (refundRpcError) console.error('[Refine Route] Failed to refund credits:', refundRpcError)
+        refundAmount = 0
+        return NextResponse.json({ error: rendered.message }, { status: 422 })
+      }
 
       const infographicImage = {
-        image_url: urlData.publicUrl,
-        storage_path: storagePath,
-        prompt_used: refinedPrompt,
-        model: 'google/gemini-3-pro-image-preview',
-        mime_type: mimeType,
+        image_url: rendered.imageUrl,
+        storage_path: rendered.storagePath,
+        prompt_used: rendered.promptUsed,
+        model: rendered.model,
+        ref_tier: rendered.refTier,
+        mime_type: rendered.mimeType,
         generated_at: new Date().toISOString(),
         news_id: currentContent.infographic_image.news_id,
         artifact_id: currentContent.infographic_image.artifact_id,
-        text_response: textResponse || null,
+        text_response: null,
       }
 
       // Mark current as not current

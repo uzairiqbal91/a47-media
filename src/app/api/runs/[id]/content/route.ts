@@ -1,4 +1,7 @@
-export const maxDuration = 120
+// 300, not 120: the Seedream infographic path worst-cases at 90s-timeout × 3 retries (> 270s),
+// and a function killed after deduct_credits is the documented deduct-first crash window.
+// Same precedent as /api/ai-images (300 for Seedream-class latency).
+export const maxDuration = 300
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'

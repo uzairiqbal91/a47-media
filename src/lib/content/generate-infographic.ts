@@ -1,13 +1,17 @@
 import { NextResponse } from 'next/server'
-import { callOpenRouterImageGen, GENERATE_INFOGRAPHIC_PROMPT } from '@/lib/ai'
-import { ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
+import { VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
+import { generateInfographicImage } from '@/lib/content/infographic-image'
 import type { ContentGenContext } from './types'
 
 /**
- * INFOGRAPHIC FORMAT: AI image generation (Gemini 3 Pro Image via OpenRouter).
+ * INFOGRAPHIC FORMAT — thin caller over the shared native renderer (#346,
+ * `src/lib/content/infographic-image.ts`: Seedream text-free field + sharp-typeset text,
+ * brand reference conditioning). This wrapper owns what is wizard-specific: version
+ * numbering, the `infographic_image` jsonb shape, run completion, and the billing
+ * contract — `ctx.refundCredits` fires on EVERY post-deduct failure path.
  */
 export async function generateInfographic(ctx: ContentGenContext): Promise<NextResponse> {
-  const { runId, supabase, run, news, storyboard, storyboardArtifact, aspectRatio, refundCredits } = ctx
+  const { runId, supabase, serviceClient, run, news, storyboard, storyboardArtifact, aspectRatio, refundCredits } = ctx
 
   const graphicStructure = storyboard.graphic_structure
   if (!graphicStructure) {
@@ -18,24 +22,7 @@ export async function generateInfographic(ctx: ContentGenContext): Promise<NextR
     )
   }
 
-  // Resolve dimensions from aspect ratio (shortest edge = 2160px)
   const ratioKey = aspectRatio && VALID_ASPECT_RATIOS.includes(aspectRatio) ? aspectRatio : '9:16'
-  const dims = ASPECT_RATIO_DIMENSIONS[ratioKey]
-
-  // Build the image generation prompt
-  const prompt = GENERATE_INFOGRAPHIC_PROMPT(
-    graphicStructure,
-    news?.title || 'Untitled Article',
-    news?.summary || '',
-    { width: dims.width, height: dims.height, label: ratioKey }
-  )
-
-  // Generate image via OpenRouter (Gemini 3 Pro Image)
-  const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(prompt, ratioKey)
-
-  // Convert base64 to Uint8Array for storage upload
-  const imageBuffer = Buffer.from(base64Data, 'base64')
-  const imageBytes = new Uint8Array(imageBuffer)
 
   // Determine next version number
   const { data: existingOutputs } = await supabase
@@ -49,45 +36,47 @@ export async function generateInfographic(ctx: ContentGenContext): Promise<NextR
     ? existingOutputs[0].version_number + 1
     : 1
 
-  // Determine file extension from mime type
-  const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
-  const storagePath = `${runId}/v${nextVersion}.${ext}`
-
-  // Upload to Supabase Storage
-  const { error: uploadError } = await supabase.storage
-    .from('infographics')
-    .upload(storagePath, imageBytes, {
-      contentType: mimeType,
-      upsert: false,
+  let rendered
+  try {
+    rendered = await generateInfographicImage({
+      graphicStructure,
+      newsTitle: news?.title || 'Untitled Article',
+      newsSummary: news?.summary || '',
+      ratio: ratioKey,
+      clientWorkspaceId: run.client_workspace_id ?? null,
+      serviceClient,
+      // The wizard uploads through the user's RLS client, exactly as the pre-migration
+      // implementation did (the storage policy expects the owner).
+      uploadClient: supabase,
+      storagePath: `${runId}/v${nextVersion}.png`,
     })
-
-  if (uploadError) {
-    console.error('Failed to upload infographic:', uploadError)
-    await refundCredits('infographic upload failed')
+  } catch (error) {
+    console.error('Failed to render infographic:', error)
+    await refundCredits('infographic generation failed')
     return NextResponse.json(
-      { error: 'Failed to upload infographic image. Please try again.' },
+      { error: 'Failed to generate infographic image. Please try again.' },
       { status: 500 }
     )
   }
 
-  // Get public URL
-  const { data: urlData } = supabase.storage
-    .from('infographics')
-    .getPublicUrl(storagePath)
+  if (!rendered.ok) {
+    // Moderation is an actionable client error, not a server fault (R8) — refund + 422.
+    await refundCredits('infographic moderation rejection')
+    return NextResponse.json({ error: rendered.message }, { status: 422 })
+  }
 
-  const imageUrl = urlData.publicUrl
-
-  // Build infographic metadata
+  // Build infographic metadata (same jsonb shape as the Gemini era + ref_tier provenance).
   const infographicImage = {
-    image_url: imageUrl,
-    storage_path: storagePath,
-    prompt_used: prompt,
-    model: 'google/gemini-3-pro-image-preview',
-    mime_type: mimeType,
+    image_url: rendered.imageUrl,
+    storage_path: rendered.storagePath,
+    prompt_used: rendered.promptUsed,
+    model: rendered.model,
+    ref_tier: rendered.refTier,
+    mime_type: rendered.mimeType,
     generated_at: new Date().toISOString(),
     news_id: news?.id || '',
     artifact_id: storyboardArtifact?.id || null,
-    text_response: textResponse || null,
+    text_response: null,
   }
 
   // Mark existing versions as not current

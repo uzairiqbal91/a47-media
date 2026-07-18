@@ -13,12 +13,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   callOpenRouter,
-  callOpenRouterImageGen,
   parseAIResponse,
   GENERATE_ANGLES,
   GENERATE_STORYBOARD,
   GENERATE_CONTENT,
-  GENERATE_INFOGRAPHIC_PROMPT,
   getTextFormatPrompt,
   getTextFormatMaxTokens,
   GENERATE_FREEFORM_TEXT,
@@ -30,6 +28,7 @@ import {
 } from '@/lib/ai'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { renderHeroImageBytes } from '@/lib/content/hero-image'
+import { generateInfographicImage } from '@/lib/content/infographic-image'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
@@ -42,7 +41,7 @@ import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-
 import { selectArticle } from './article-selector'
 import { selectBestAngle } from './angle-selector'
 import { prepareRun, routeByFormat } from './orchestrator'
-import { CAROUSEL_FORMATS, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
+import { CAROUSEL_FORMATS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 import { readFormatIntent, clampSlideCount } from '@/lib/content/format-intent'
 
 // How many slides each carousel spec produces (native path — no templates to count).
@@ -477,48 +476,37 @@ export async function generateContentForRun(
         aspectRatio = configuredRatio
       }
     }
-    const dims = ASPECT_RATIO_DIMENSIONS[aspectRatio]
-
-    const prompt = GENERATE_INFOGRAPHIC_PROMPT(
+    // #346: shared native renderer (Seedream text-free field + sharp-typeset text, brand refs).
+    // The pipeline runs service-role, so brand loading and the storage upload share `client`.
+    const rendered = await generateInfographicImage({
       graphicStructure,
-      news?.title || 'Untitled Article',
-      news?.summary || '',
-      dims ? { width: dims.width, height: dims.height, label: aspectRatio } : undefined,
-      intent?.description, // #369: free-form style guidance for the image
-    )
+      newsTitle: news?.title || 'Untitled Article',
+      newsSummary: news?.summary || '',
+      ratio: aspectRatio,
+      clientWorkspaceId: run.client_workspace_id ?? null,
+      serviceClient: client,
+      uploadClient: client,
+      storagePath: `${runId}/v1.png`,
+      styleGuidance: intent?.description, // #369: free-form style guidance for the image
+    })
 
-    const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(prompt, aspectRatio)
-    const imageBuffer = Buffer.from(base64Data, 'base64')
-    const imageBytes = new Uint8Array(imageBuffer)
-
-    const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
-    const storagePath = `${runId}/v1.${ext}`
-
-    const { error: uploadError } = await client.storage
-      .from('infographics')
-      .upload(storagePath, imageBytes, {
-        contentType: mimeType,
-        upsert: false,
-      })
-
-    if (uploadError) {
-      throw new Error(`Failed to upload infographic: ${uploadError.message}`)
+    if (!rendered.ok) {
+      // Moderation rejection: fail this run gracefully with the actionable message —
+      // automation error handling records it; there is no user to 4xx.
+      throw new Error(`Infographic moderation rejection: ${rendered.message}`)
     }
 
-    const { data: urlData } = client.storage
-      .from('infographics')
-      .getPublicUrl(storagePath)
-
     const infographicImage = {
-      image_url: urlData.publicUrl,
-      storage_path: storagePath,
-      prompt_used: prompt,
-      model: 'google/gemini-3-pro-image-preview',
-      mime_type: mimeType,
+      image_url: rendered.imageUrl,
+      storage_path: rendered.storagePath,
+      prompt_used: rendered.promptUsed,
+      model: rendered.model,
+      ref_tier: rendered.refTier,
+      mime_type: rendered.mimeType,
       generated_at: new Date().toISOString(),
       news_id: news?.id || '',
       artifact_id: storyboardArtifact.id,
-      text_response: textResponse || null,
+      text_response: null,
     }
 
     contentData = { infographic_image: infographicImage }

@@ -25,6 +25,9 @@ import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 export interface ClientImageBranding {
   paletteDirective: string
   referenceImageUrls: string[]
+  /** Which reference population `referenceImageUrls` came from — provenance for generation
+   *  metadata (R10): operator uploads, scraped assets, or none at all. */
+  refTier: 'uploaded' | 'scraped' | 'none'
 }
 
 /** Enough to steer style; more just slows Seedream (each ref adds fetch + conditioning time). */
@@ -35,7 +38,7 @@ export async function loadClientImageBranding(
   clientWorkspaceId: string | null | undefined,
   serviceClient: SupabaseClient,
 ): Promise<ClientImageBranding> {
-  const empty: ClientImageBranding = { paletteDirective: '', referenceImageUrls: [] }
+  const empty: ClientImageBranding = { paletteDirective: '', referenceImageUrls: [], refTier: 'none' }
   if (!clientWorkspaceId) return empty
 
   try {
@@ -107,7 +110,9 @@ export async function loadClientImageBranding(
         .filter((u): u is string => Boolean(u))
     }
 
-    return { paletteDirective: buildPaletteDirective(vi), referenceImageUrls }
+    const refTier: ClientImageBranding['refTier'] =
+      referenceImageUrls.length === 0 ? 'none' : uploaded.length > 0 ? 'uploaded' : 'scraped'
+    return { paletteDirective: buildPaletteDirective(vi), referenceImageUrls, refTier }
   } catch {
     return empty
   }

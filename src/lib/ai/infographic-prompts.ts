@@ -1,6 +1,57 @@
 import type { GraphicStructure } from '@/types/database'
 
 /**
+ * Arm-B (probe-decided, 2026-07-19) infographic FIELD prompt: Seedream renders a text-free branded
+ * visual field and the section text is drawn sharp-side by the overlay in
+ * `src/lib/content/infographic-image.ts` — "the words are drawn by the overlay, never by the model"
+ * (the `render-native-graphic.ts` philosophy). The live probe (scripts/probe-seedream-infographic.ts)
+ * failed Arm A on 2 of 3 text densities: headline misspellings ("Capulal") and body pseudo-text with
+ * a wrong digit ("2.1%" → "21%").
+ *
+ * Palette precedence (R7): when the client has a brand kit, `paletteDirective` REPLACES the
+ * storyboard's AI-invented `design_specs.color_palette` — the brand's real look wins over what the
+ * storyboard model made up. Seedream 5.0 has no working `negative_prompt`, so stray-text suppression
+ * rides in the positive prompt.
+ */
+export const INFOGRAPHIC_FIELD_PROMPT = (
+  graphicStructure: GraphicStructure,
+  articleTitle: string,
+  articleSummary: string,
+  ratioLabel: string,
+  /** Brand palette directive from `loadClientImageBranding` — takes precedence when non-empty. */
+  paletteDirective?: string,
+  /** #369: the operator's free-form format/style request, when this is an agent free-form run. */
+  styleGuidance?: string
+): string => {
+  const { visual_hierarchy, slides_or_sections, design_specs } = graphicStructure
+
+  const motifs = slides_or_sections
+    .map((s) => s.visual_description?.trim())
+    .filter((v): v is string => Boolean(v))
+    .slice(0, 6)
+
+  const paletteLine = paletteDirective?.trim()
+    ? paletteDirective.trim()
+    : `Color palette: ${design_specs.color_palette?.join(', ') || '#1a1a2e, #e94560, #ffffff'}.`
+
+  return `Design a single vertical editorial infographic BACKGROUND field (${ratioLabel} aspect ratio) for a news graphic about: "${articleTitle}". ${articleSummary}
+${styleGuidance ? `\nREQUESTED STYLE (honor this): ${styleGuidance}\n` : ''}
+COMPOSITION:
+- Entry point: ${visual_hierarchy.entry_point}
+- Primary focal point: ${visual_hierarchy.primary_focal_point}
+- Flow direction: ${visual_hierarchy.flow_direction}
+- Structure the canvas as ${Math.max(slides_or_sections.length, 2)} distinct stacked horizontal zones separated by subtle dividers, each zone a calm area of low visual complexity so text can be printed over it later.
+${motifs.length ? `- Zone motifs, in order: ${motifs.join('; ')}.` : ''}
+
+DESIGN:
+- ${paletteLine}
+- ${design_specs.icon_style || 'flat'} illustrative motifs and abstract shapes only.
+- Clean, professional, publication-ready editorial design with generous breathing room.
+
+ABSOLUTE RULE: the image must contain NO text of any kind — no words, letters, numbers, digits, typography, labels, captions, logos, watermarks, or UI elements. Purely abstract visual zones, icons and shapes. All wording is printed later by a separate typesetting step.`
+}
+
+/**
  * Generates a prompt for AI image generation of an infographic.
  * Takes the approved storyboard's graphic_structure and article context.
  */
