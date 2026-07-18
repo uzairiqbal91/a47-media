@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { SmartAssembly } from '@/components/video-assembly/SmartAssembly'
 
 export default async function VideoAssemblyPage({
@@ -12,14 +13,19 @@ export default async function VideoAssemblyPage({
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth/login')
 
-  // Fetch assembly data via API
-  const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
+  // Read via the canonical owner-OR-staff gate (the same one the /scene, /approve-render and /status
+  // routes use), NOT the raw user RLS client. content_outputs_select_own is publisher_id=auth.uid()
+  // with no is_staff arm, so a staff member routed here from the (service-role-rendered) feed would
+  // 404 on their colleague's storyboard — the list-vs-detail access split the workspace rule forbids.
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  if (!actor.ok) notFound()
+  const { client } = actor
 
   // Fetch directly from DB instead of internal API call (Server Component)
-  const { data: contentOutput, error } = await supabase
+  const { data: contentOutput, error } = await client
     .from('content_outputs')
     .select(`
-      id, content, video_url, video_status,
+      id, content, video_url, video_status, review_status,
       runs!inner (
         id, storyboard,
         news (title)
@@ -35,6 +41,7 @@ export default async function VideoAssemblyPage({
   const run = Array.isArray(contentOutput.runs) ? contentOutput.runs[0] : contentOutput.runs
   const news = Array.isArray(run?.news) ? run.news[0] : run?.news
   const storyboard = run?.storyboard as any
+  const contentTitle = (contentOutput.content as any)?.title as string | undefined
 
   // Extract scenes
   const sections = storyboard?.sections || storyboard?.graphic_structure?.sections || []
@@ -47,8 +54,12 @@ export default async function VideoAssemblyPage({
           title: section.title || section.heading || `Scene ${i + 1}`,
           duration,
           startTime: currentTime,
-          caption: section.script || section.narration || section.caption || '',
+          caption: section.narration || section.script || section.caption || '',
+          narration: section.narration || section.script || section.caption || '',
+          imagePrompt: section.image_prompt || '',
+          renderStatus: section.render_status || null,
           clipUrl: section.clip_url || null,
+          narrationUrl: section.narration_url || null,
           thumbnailUrl: section.thumbnail_url || null,
           confidence: section.confidence || null,
         }
@@ -61,7 +72,11 @@ export default async function VideoAssemblyPage({
         duration: 60,
         startTime: 0,
         caption: (contentOutput.content as any)?.script || '',
+        narration: '',
+        imagePrompt: '',
+        renderStatus: null,
         clipUrl: null,
+        narrationUrl: null,
         thumbnailUrl: null,
         confidence: null,
       }]
@@ -70,9 +85,11 @@ export default async function VideoAssemblyPage({
     <SmartAssembly
       contentOutputId={id}
       workspaceId={workspaceId}
-      title={news?.title ?? 'Untitled Video'}
+      title={contentTitle ?? news?.title ?? 'Untitled Video'}
       scenes={scenes}
       videoUrl={contentOutput.video_url}
+      videoStatus={contentOutput.video_status}
+      reviewStatus={contentOutput.review_status}
       totalDuration={currentTime || 60}
     />
   )

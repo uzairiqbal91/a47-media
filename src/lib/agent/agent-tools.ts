@@ -35,10 +35,12 @@ import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/pub
 import { submitAvatarGeneration, AvatarSubmitError } from '@/lib/ai/avatar-submit'
 import { getPresetById } from '@/lib/ai/ai-avatar-models'
 import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
-import { linkGenerationToWorkspace } from './media-bridge'
+import { linkGenerationToWorkspace, createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { decideVideoRoute } from './video/route-video'
 import { submitSingleScene } from './video/submit-single-scene'
+import { buildAgentStoryboard, StoryboardError } from './video/build-storyboard'
+import { isFullPermutation } from './video/permutation'
 import type { StoryAspectRatio } from '@/types/story-studio'
 
 /**
@@ -136,7 +138,7 @@ export async function executeAgentTool(
         return await executeRenderVideo(args, scoped, serviceClient)
 
       case 'generate_video':
-        return await executeGenerateVideo(args, userId, serviceClient, workspaceId, conversationId)
+        return await executeGenerateVideo(args, userId, serviceClient, scoped, conversationId)
 
       case 'generate_avatar':
         return await executeGenerateAvatar(args, userId, serviceClient, workspaceId, conversationId)
@@ -761,7 +763,7 @@ async function executeReorderVideoScenes(
 
   const { data: contentOutput } = await scoped.client
     .from('content_outputs')
-    .select('id, runs!inner(id, storyboard)')
+    .select('id, review_status, video_status, runs!inner(id, storyboard)')
     .eq('id', contentOutputId)
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
@@ -771,6 +773,12 @@ async function executeReorderVideoScenes(
     return { success: false, error: 'Video content output not found in this workspace' }
   }
 
+  // Reorder only BEFORE approval — after approval the scenes are rendering against their positions, and
+  // this whole-array rewrite would race the render loop's per-scene generation_id writes (charge state).
+  if (contentOutput.review_status === 'approved' || contentOutput.review_status === 'published') {
+    return { success: false, error: 'This storyboard is already approved and rendering; scene order is locked.' }
+  }
+
   const run = Array.isArray(contentOutput.runs) ? contentOutput.runs[0] : contentOutput.runs
   const storyboard = run?.storyboard as Record<string, unknown> | null
   if (!storyboard) {
@@ -778,6 +786,11 @@ async function executeReorderVideoScenes(
   }
 
   const sections = (storyboard.sections || (storyboard.graphic_structure as Record<string, unknown>)?.sections || []) as unknown[]
+  // `order` must be a full permutation of the existing indices — a subset or a duplicate would silently
+  // drop scenes (and their billing bookkeeping) or clone them.
+  if (!isFullPermutation(order, sections.length)) {
+    return { success: false, error: `order must be a permutation of 0..${sections.length - 1}` }
+  }
   const reordered = order.map((idx) => sections[idx]).filter(Boolean)
 
   const updatedStoryboard = {
@@ -812,7 +825,7 @@ async function executeRenderVideo(
 
   const { data: contentOutput } = await scoped.client
     .from('content_outputs')
-    .select('id, run_id, video_status')
+    .select('id, run_id, video_status, content')
     .eq('id', contentOutputId)
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
@@ -820,6 +833,13 @@ async function executeRenderVideo(
 
   if (!contentOutput) {
     return { success: false, error: 'Video content output not found in this workspace' }
+  }
+
+  // A multi-scene storyboard has its OWN review-gated render pipeline (approve-render → renderApprovedScenes).
+  // This legacy VPS-worker render path would flip it to 'rendering' outside that pipeline, stranding it
+  // (the drain cron only advances 'approved' storyboards). Refuse and point at the right flow.
+  if ((contentOutput.content as { kind?: string } | null)?.kind === AGENT_VIDEO_STORYBOARD_KIND) {
+    return { success: false, error: 'This is a multi-scene storyboard — approve it in its review surface to render; render_video does not apply.' }
   }
 
   if (contentOutput.video_status === 'rendering') {
@@ -861,19 +881,21 @@ async function executeRenderVideo(
   }
 }
 
-// ─── Agent-native video (generate_video): routing + no-stitch paths (U4) ───
+// ─── Agent-native video (generate_video): routing + no-stitch paths (U4) + multi-scene storyboard (U5) ───
 //
 // Reads the workspace Brand Kit video config (via loadBrandIdentity), routes avatar vs single-scene
 // vs multi-scene on EXPLICIT request signals only (never post-storyboard "beats"), and lands the
-// result in the workspace feed via the media bridge. Multi-scene is deferred: it returns a
-// "needs storyboard" signal (no spend) — the review-gated storyboard/render path is a follow-up.
+// result in the workspace feed via the media bridge. Multi-scene (U5) generates a reviewable
+// storyboard (NO spend, NO render) and stops for operator approval — the credit-expensive per-scene
+// render (U6) only fires after approval (R4).
 async function executeGenerateVideo(
   args: Record<string, unknown>,
   userId: string,
   serviceClient: SupabaseClient,
-  workspaceId: string,
+  scoped: WorkspaceActorSession,
   conversationId?: string | null
 ): Promise<ToolExecutionResult> {
+  const workspaceId = scoped.workspaceId
   const prompt = args.prompt != null ? String(args.prompt).trim() : ''
   if (!prompt) return { success: false, error: 'prompt is required' }
 
@@ -903,16 +925,59 @@ async function executeGenerateVideo(
   })
 
   if (decision.route === 'multi_scene') {
-    // No spend: a non-trivial video needs a storyboard the operator reviews before the credit-
-    // expensive render. That review-gated path is the follow-up unit; signal it here.
+    // U5: generate a storyboard the operator reviews BEFORE the credit-expensive render. This spends
+    // nothing and renders nothing — it persists a `pending_review` feed item and stops (R4).
+    const contentLanguage = scoped.workspace.content_language ?? 'en'
+    let sections
+    try {
+      const built = await buildAgentStoryboard({
+        prompt,
+        script,
+        requestedSeconds,
+        aspectRatio,
+        visualStyle: video.visualStyle,
+        contentLanguage,
+        brandContext: typeof identity.guidelines === 'string' ? identity.guidelines : null,
+      })
+      sections = built.sections
+    } catch (err) {
+      const message = err instanceof StoryboardError ? err.message : 'Failed to build a storyboard.'
+      return { success: false, error: message }
+    }
+
+    const persisted = await createStoryboardFeedItem({
+      serviceClient,
+      workspaceId,
+      actorUserId: userId,
+      sections,
+      title: prompt.slice(0, 80),
+      aspectRatio,
+      visualStyle: video.visualStyle,
+      language: contentLanguage,
+      conversationId,
+    })
+    if (!persisted.ok) {
+      return { success: false, error: `Storyboard could not be saved: ${persisted.reason ?? 'unknown'}` }
+    }
+
     return {
       success: true,
       data: {
         route: 'multi_scene',
-        needsStoryboard: true,
+        needsReview: true,
+        contentOutputId: persisted.contentOutputId,
+        sceneCount: sections.length,
         reason: decision.reason,
+        scenes: sections.map((s, i) => ({
+          index: i,
+          title: s.title,
+          durationSec: s.duration,
+          narration: s.narration,
+          imagePrompt: s.image_prompt,
+        })),
         message:
-          'This needs a multi-scene storyboard reviewed before rendering — nothing was generated or charged yet.',
+          `Storyboard ready for review: ${sections.length} scenes, nothing charged yet. ` +
+          `Review and edit the scenes, then approve to render.`,
       },
     }
   }

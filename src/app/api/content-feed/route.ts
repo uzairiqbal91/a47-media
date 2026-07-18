@@ -157,10 +157,12 @@ export async function GET(req: NextRequest) {
       news?.image_scrape_url ||
       null
 
+    const content = item.content as { title?: string; kind?: string } | null
+
     return {
       id: item.id,
       runId: item.run_id,
-      title: news?.title ?? 'Untitled',
+      title: news?.title ?? content?.title ?? 'Untitled',
       summary: news?.summary ?? '',
       imageUrl: news?.image_scrape_url ?? null,
       thumbnailUrl,
@@ -178,6 +180,9 @@ export async function GET(req: NextRequest) {
       hasImages: !!(item.generated_image_urls && Array.isArray(item.generated_image_urls) && item.generated_image_urls.length > 0),
       heroImage: item.hero_image,
       versionNumber: item.version_number,
+      // Agent multi-scene video (U5): the review surface links off `kind` + `videoStatus`.
+      videoStatus: item.video_status ?? null,
+      kind: content?.kind ?? null,
     }
   })
 

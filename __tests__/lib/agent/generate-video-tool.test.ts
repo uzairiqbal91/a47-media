@@ -28,8 +28,18 @@ vi.mock('@/lib/agent/video/submit-single-scene', () => ({
   AGENT_VIDEO_SOURCE: 'agent-video',
   submitSingleScene: (...a: unknown[]) => submitSingleSceneMock(...a),
 }))
-// Avatar route calls the bridge; keep it a no-op here.
-vi.mock('@/lib/agent/media-bridge', () => ({ linkGenerationToWorkspace: vi.fn(async () => ({ linked: true })) }))
+// Multi-scene route builds a storyboard then persists it; mock both (no LLM call, no DB).
+const buildStoryboardMock = vi.fn()
+vi.mock('@/lib/agent/video/build-storyboard', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/agent/video/build-storyboard')>('@/lib/agent/video/build-storyboard')
+  return { ...actual, buildAgentStoryboard: (...a: unknown[]) => buildStoryboardMock(...a) }
+})
+const createStoryboardFeedItemMock = vi.fn()
+// Avatar route calls linkGenerationToWorkspace; multi-scene calls createStoryboardFeedItem.
+vi.mock('@/lib/agent/media-bridge', () => ({
+  linkGenerationToWorkspace: vi.fn(async () => ({ linked: true })),
+  createStoryboardFeedItem: (...a: unknown[]) => createStoryboardFeedItemMock(...a),
+}))
 
 import { executeAgentTool, AGENT_TOOL_DEFINITIONS } from '@/lib/agent/agent-tools'
 import { resolveEnabledTools } from '@/lib/agent/tool-policy'
@@ -64,6 +74,13 @@ beforeEach(() => {
   vi.clearAllMocks()
   submitAvatarMock.mockResolvedValue({ id: 'avatar-1', status: 'processing' })
   submitSingleSceneMock.mockResolvedValue({ status: 202, body: { generationId: 'gen-1', creditCost: 5, durationSec: 5 } })
+  buildStoryboardMock.mockResolvedValue({
+    sections: [
+      { title: 'Scene 1', duration: 6, narration: 'Line one.', image_prompt: 'A city skyline at dawn.' },
+      { title: 'Scene 2', duration: 6, narration: 'Line two.', image_prompt: 'A close-up of a coffee cup.' },
+    ],
+  })
+  createStoryboardFeedItemMock.mockResolvedValue({ ok: true, contentOutputId: 'co-1', runId: 'run-1' })
 })
 
 describe('generate_video tool registration', () => {
@@ -107,15 +124,30 @@ describe('executeGenerateVideo routing', () => {
     expect(submitAvatarMock).not.toHaveBeenCalled()
   })
 
-  it('multi_scene: non-trivial → needs-storyboard signal, NO spend', async () => {
+  it('multi_scene: non-trivial → reviewable storyboard persisted, NO render/spend', async () => {
     loadBrandIdentityMock.mockResolvedValue(identity({}))
     const res = await executeAgentTool('generate_video', { prompt: 'A 45-second brand film', length_seconds: 45 }, WS, USER, serviceClient())
     expect(res.success).toBe(true)
     const data = res.data as Record<string, unknown>
     expect(data.route).toBe('multi_scene')
-    expect(data.needsStoryboard).toBe(true)
+    expect(data.needsReview).toBe(true)
+    expect(data.contentOutputId).toBe('co-1')
+    expect(data.sceneCount).toBe(2)
+    // A storyboard is generated + persisted, but NO paid render/avatar/scene fires.
+    expect(buildStoryboardMock).toHaveBeenCalledTimes(1)
+    expect(createStoryboardFeedItemMock).toHaveBeenCalledTimes(1)
     expect(submitAvatarMock).not.toHaveBeenCalled()
     expect(submitSingleSceneMock).not.toHaveBeenCalled()
+  })
+
+  it('multi_scene: a storyboard build failure surfaces an error and persists nothing', async () => {
+    loadBrandIdentityMock.mockResolvedValue(identity({}))
+    const { StoryboardError } = await vi.importActual<typeof import('@/lib/agent/video/build-storyboard')>('@/lib/agent/video/build-storyboard')
+    buildStoryboardMock.mockRejectedValueOnce(new StoryboardError('Failed to generate a storyboard: malformed storyboard JSON'))
+    const res = await executeAgentTool('generate_video', { prompt: 'A 45-second brand film', length_seconds: 45 }, WS, USER, serviceClient())
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/storyboard/i)
+    expect(createStoryboardFeedItemMock).not.toHaveBeenCalled()
   })
 
   it('a script over the HeyGen cap does NOT route to avatar (no HeyGen spend)', async () => {

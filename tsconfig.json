@@ -39,6 +39,7 @@
     "node_modules",
     "design-ref",
     "worker",
+    "stitch-worker",
     "remotion",
     "hyperframes"
   ]

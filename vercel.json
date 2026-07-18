@@ -33,6 +33,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/agent-video-drain",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/poll-postforme-posts",
       "schedule": "* * * * *"
     },

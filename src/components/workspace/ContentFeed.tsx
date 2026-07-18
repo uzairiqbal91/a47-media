@@ -271,6 +271,7 @@ export function ContentFeed({ statusFilter, formatFilter, conversationId, viewMo
             <ContentFeedItem
               key={item.id}
               item={item}
+              workspaceId={workspace.id}
               onApprove={handleApprove}
               onReject={handleReject}
               onPublish={handlePublish}

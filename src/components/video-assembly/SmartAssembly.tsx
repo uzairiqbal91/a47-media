@@ -5,22 +5,24 @@ import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { SceneCard, type SceneData } from './SceneCard'
 import { Button } from '@/components/ui/button'
-import {
-  Play,
-  RefreshCw,
-  ChevronLeft,
-  ChevronRight,
-  Loader2,
-} from 'lucide-react'
+import { Play, ChevronLeft, ChevronRight, Loader2, Check, CheckCircle2, AlertCircle, Clapperboard } from 'lucide-react'
 
-type AssemblyState = 'IDLE' | 'RENDERING'
+/** A review scene = the SceneCard data + the editable prompt/narration + render state. */
+export interface ReviewScene extends SceneData {
+  narration: string
+  imagePrompt: string
+  renderStatus: 'queued' | 'submitted' | 'completed' | 'failed' | null
+  narrationUrl: string | null
+}
 
 interface SmartAssemblyProps {
   contentOutputId: string
   workspaceId: string
   title: string
-  scenes: SceneData[]
+  scenes: ReviewScene[]
   videoUrl: string | null
+  videoStatus: string | null
+  reviewStatus: string | null
   totalDuration: number
 }
 
@@ -30,231 +32,281 @@ function formatDuration(seconds: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
+const RENDER_BADGE: Record<string, { label: string; className: string }> = {
+  queued: { label: 'Queued', className: 'bg-muted text-muted-foreground' },
+  submitted: { label: 'Rendering', className: 'bg-amber-500/10 text-amber-600' },
+  completed: { label: 'Rendered', className: 'bg-teal-600/10 text-teal-600' },
+  failed: { label: 'Failed', className: 'bg-destructive/10 text-destructive' },
+}
+
 export function SmartAssembly({
   contentOutputId,
   workspaceId,
   title,
   scenes: initialScenes,
   videoUrl,
+  videoStatus: initialVideoStatus,
+  reviewStatus: initialReviewStatus,
   totalDuration,
 }: SmartAssemblyProps) {
   const [scenes, setScenes] = useState(initialScenes)
   const [selectedIndex, setSelectedIndex] = useState(0)
-  const [state, setState] = useState<AssemblyState>('IDLE')
-  const renderTimeoutRef = useRef<NodeJS.Timeout>(null)
+  const [videoStatus, setVideoStatus] = useState(initialVideoStatus)
+  const [reviewStatus, setReviewStatus] = useState(initialReviewStatus)
+  const [busy, setBusy] = useState(false)
 
-  // Cleanup render timeout on unmount
-  useEffect(() => {
-    return () => {
-      if (renderTimeoutRef.current) clearTimeout(renderTimeoutRef.current)
-    }
-  }, [])
+  // Editable drafts for the selected scene (pre-approval only).
+  const [draftNarration, setDraftNarration] = useState('')
+  const [draftPrompt, setDraftPrompt] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  const isReviewable = reviewStatus !== 'approved' && reviewStatus !== 'published' && videoStatus === 'storyboarding'
+  const isRendering = videoStatus === 'rendering'
+  const isStitching = videoStatus === 'stitching'
+  const isRendered = videoStatus === 'rendered' || videoStatus === 'completed'
 
   const selectedScene = scenes[selectedIndex] ?? scenes[0]
+  const dirty = draftNarration !== (selectedScene?.narration ?? '') || draftPrompt !== (selectedScene?.imagePrompt ?? '')
+
+  // Seed the drafts whenever the selected scene changes.
+  useEffect(() => {
+    setDraftNarration(selectedScene?.narration ?? '')
+    setDraftPrompt(selectedScene?.imagePrompt ?? '')
+  }, [selectedIndex, selectedScene?.narration, selectedScene?.imagePrompt])
+
+  // Poll render progress while a render or stitch is in flight (stops only at a terminal state).
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const pollInFlight = useRef(false)
+  useEffect(() => {
+    if (!isRendering && !isStitching) return
+    const tick = async () => {
+      // Skip if a prior request hasn't resolved — a slow response must not clobber fresher state.
+      if (pollInFlight.current) return
+      pollInFlight.current = true
+      try {
+        const res = await fetch(`/api/w/${workspaceId}/video/${contentOutputId}/status`)
+        if (!res.ok) return
+        const data = await res.json()
+        setVideoStatus(data.videoStatus)
+        setReviewStatus(data.reviewStatus)
+        setScenes((prev) =>
+          prev.map((s, i) => {
+            const u = (data.scenes as Array<{ index: number; renderStatus: ReviewScene['renderStatus']; clipUrl: string | null; narrationUrl?: string | null }>).find((x) => x.index === i)
+            return u ? { ...s, renderStatus: u.renderStatus, clipUrl: u.clipUrl ?? s.clipUrl, narrationUrl: u.narrationUrl ?? s.narrationUrl } : s
+          }),
+        )
+      } catch {
+        /* transient — keep polling */
+      } finally {
+        pollInFlight.current = false
+      }
+    }
+    void tick()
+    pollRef.current = setInterval(tick, 8000)
+    return () => {
+      if (pollRef.current) clearInterval(pollRef.current)
+    }
+  }, [isRendering, isStitching, workspaceId, contentOutputId])
 
   const handleReorder = useCallback(
     (fromIndex: number, direction: 'left' | 'right') => {
-      if (state !== 'IDLE') return
+      if (!isReviewable || busy || saving) return
       const toIndex = direction === 'left' ? fromIndex - 1 : fromIndex + 1
       if (toIndex < 0 || toIndex >= scenes.length) return
 
       const newScenes = [...scenes]
-      const temp = newScenes[fromIndex]
-      newScenes[fromIndex] = newScenes[toIndex]
-      newScenes[toIndex] = temp
-
-      // Re-index
+      ;[newScenes[fromIndex], newScenes[toIndex]] = [newScenes[toIndex], newScenes[fromIndex]]
+      // Send each scene's CURRENT server index in its new visual order — the server applies
+      // `order.map(idx => sections[idx])`, so this must be the actual permutation, NOT [0..n-1]
+      // (which reindexing produces and which the server treats as a no-op, silently dropping the reorder).
+      const order = newScenes.map((s) => s.index)
       const reindexed = newScenes.map((s, i) => ({ ...s, index: i }))
       setScenes(reindexed)
       setSelectedIndex(toIndex)
 
-      // Persist order
       fetch(`/api/w/${workspaceId}/video/${contentOutputId}/reorder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ order: reindexed.map((_, i) => i) }),
+        body: JSON.stringify({ order }),
       }).catch(() => toast.error('Failed to save scene order'))
     },
-    [scenes, state, workspaceId, contentOutputId]
+    [scenes, isReviewable, busy, saving, workspaceId, contentOutputId],
   )
 
-  const handleRender = useCallback(async () => {
-    if (state !== 'IDLE') return
-    setState('RENDERING')
-
+  const handleSaveScene = useCallback(async () => {
+    if (!isReviewable || saving || busy) return
+    setSaving(true)
     try {
-      const res = await fetch(`/api/w/${workspaceId}/video/${contentOutputId}/render`, {
+      const res = await fetch(`/api/w/${workspaceId}/video/${contentOutputId}/scene`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ index: selectedIndex, narration: draftNarration, image_prompt: draftPrompt }),
+      })
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}))
+        toast.error(d.error || 'Failed to save scene')
+        return
+      }
+      setScenes((prev) => prev.map((s, i) => (i === selectedIndex ? { ...s, narration: draftNarration, caption: draftNarration, imagePrompt: draftPrompt } : s)))
+      toast.success(`Scene ${selectedIndex + 1} saved`)
+    } finally {
+      setSaving(false)
+    }
+  }, [isReviewable, saving, busy, workspaceId, contentOutputId, selectedIndex, draftNarration, draftPrompt])
+
+  const handleApproveRender = useCallback(async () => {
+    if (!isReviewable || busy || saving) return
+    // Approve renders against the SAVED prompts; unsaved draft edits would be silently lost.
+    if (dirty) {
+      toast.error('Save your scene edits before approving.')
+      return
+    }
+    setBusy(true)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/video/${contentOutputId}/approve-render`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
       })
-
+      const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        const data = await res.json()
         toast.error(data.error || 'Failed to start render')
-        setState('IDLE')
         return
       }
-
-      toast.success('Re-render started. This may take a few minutes.')
-      // Reset state after a timeout — polling for actual completion would be better
-      // but for V1 this prevents permanent UI lock
-      renderTimeoutRef.current = setTimeout(() => setState('IDLE'), 60_000)
-    } catch {
-      toast.error('Failed to start render')
-      setState('IDLE')
+      toast.success(data.message || 'Approved — rendering started.')
+      setReviewStatus('approved')
+      setVideoStatus('rendering')
+    } finally {
+      setBusy(false)
     }
-  }, [state, workspaceId, contentOutputId])
+  }, [isReviewable, busy, saving, dirty, workspaceId, contentOutputId])
+
+  const renderedCount = scenes.filter((s) => s.renderStatus === 'completed').length
 
   return (
     <div className="flex flex-col h-full">
       {/* Top bar */}
       <div className="px-6 py-3 bg-card border-b border-black/10 flex items-center gap-4 flex-shrink-0">
-        <div className="flex-1">
-          <span className="text-[13px] font-semibold">
-            🎬 {scenes.length} scenes · {formatDuration(totalDuration)} duration
-          </span>
-          <span className="ml-3 bg-amber-500/10 text-amber-600 text-[11px] font-semibold px-2.5 py-0.5 rounded">
-            Ready for Review
-          </span>
+        <div className="flex-1 min-w-0">
+          <div className="text-[13px] font-semibold truncate">🎬 {title}</div>
+          <div className="text-[11px] text-muted-foreground">
+            {scenes.length} scenes · {formatDuration(totalDuration)}
+            {isReviewable && <span className="ml-2 bg-amber-500/10 text-amber-600 font-semibold px-2 py-0.5 rounded">Review storyboard</span>}
+            {isRendering && <span className="ml-2 bg-amber-500/10 text-amber-600 font-semibold px-2 py-0.5 rounded">Rendering {renderedCount}/{scenes.length}</span>}
+            {isStitching && <span className="ml-2 bg-amber-500/10 text-amber-600 font-semibold px-2 py-0.5 rounded">Stitching…</span>}
+            {isRendered && <span className="ml-2 bg-teal-600/10 text-teal-600 font-semibold px-2 py-0.5 rounded">Rendered · awaiting stitch</span>}
+          </div>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="text-[12px]"
-          onClick={handleRender}
-          disabled={state !== 'IDLE'}
-        >
-          {state === 'RENDERING' ? (
-            <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-          ) : (
-            <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
-          )}
-          Re-render All
-        </Button>
-        {/* Export ZIP and Approve & Publish — deferred to post-V1 */}
+        {isReviewable && (
+          <Button size="sm" className="text-[12px]" onClick={handleApproveRender} disabled={busy || saving}>
+            {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Clapperboard className="h-3.5 w-3.5 mr-1.5" />}
+            Approve &amp; render
+          </Button>
+        )}
+        {isRendering && (
+          <span className="flex items-center text-[12px] text-amber-600 font-semibold">
+            <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> Rendering scenes…
+          </span>
+        )}
       </div>
 
-      {/* Scene strip (horizontal scroll) */}
+      {/* Scene strip */}
       <div className="px-6 py-4 bg-background border-b border-black/10 overflow-x-auto flex-shrink-0">
         <div className="flex gap-3">
           {scenes.map((scene) => (
-            <SceneCard
-              key={scene.index}
-              scene={scene}
-              isSelected={selectedIndex === scene.index}
-              onSelect={setSelectedIndex}
-              disabled={state !== 'IDLE'}
-            />
+            <div key={scene.index} className="relative">
+              <SceneCard scene={scene} isSelected={selectedIndex === scene.index} onSelect={setSelectedIndex} disabled={busy} />
+              {scene.renderStatus && RENDER_BADGE[scene.renderStatus] && (
+                <span className={cn('absolute top-1 right-1 text-[10px] font-semibold px-1.5 py-0.5 rounded', RENDER_BADGE[scene.renderStatus].className)}>
+                  {RENDER_BADGE[scene.renderStatus].label}
+                </span>
+              )}
+            </div>
           ))}
         </div>
       </div>
 
-      {/* Preview + Detail split */}
+      {/* Preview + detail */}
       <div className="flex-1 flex overflow-hidden">
-        {/* Video preview area */}
         <div className="flex-1 bg-black/95 flex flex-col items-center justify-center p-6">
           <div className="w-full max-w-[500px] aspect-[9/16] bg-black rounded-lg flex items-center justify-center mb-4">
-            {videoUrl ? (
-              <video
-                src={videoUrl}
-                className="w-full h-full rounded-lg object-contain"
-                controls
-              />
+            {selectedScene?.clipUrl ? (
+              <video key={selectedScene.clipUrl} src={selectedScene.clipUrl} className="w-full h-full rounded-lg object-contain" controls />
+            ) : videoUrl ? (
+              <video src={videoUrl} className="w-full h-full rounded-lg object-contain" controls />
             ) : (
               <div className="text-white/50 text-center">
                 <Play className="h-12 w-12 mx-auto mb-2 opacity-50" />
-                <p className="text-sm">Preview not available</p>
+                <p className="text-sm">{isReviewable ? 'Preview after rendering' : 'Rendering…'}</p>
               </div>
             )}
           </div>
-          <div className="flex items-center gap-3 text-white/70 text-xs">
-            <span>{formatDuration(selectedScene?.startTime ?? 0)}</span>
-            <div className="w-48 h-1 bg-white/20 rounded-full">
-              <div
-                className="h-full bg-primary rounded-full"
-                style={{
-                  width: `${totalDuration > 0 ? ((selectedScene?.startTime ?? 0) / totalDuration) * 100 : 0}%`,
-                }}
-              />
-            </div>
-            <span>{formatDuration(totalDuration)}</span>
-          </div>
+          {selectedScene?.narrationUrl && (
+            <audio key={selectedScene.narrationUrl} src={selectedScene.narrationUrl} controls className="w-full max-w-[500px]" />
+          )}
         </div>
 
         {/* Detail panel */}
-        <div className="w-[320px] bg-card border-l border-black/10 overflow-y-auto p-5 flex-shrink-0">
-          <h3 className="font-display font-semibold text-base mb-4">
-            Scene {(selectedScene?.index ?? 0) + 1}: {selectedScene?.title}
-          </h3>
+        <div className="w-[340px] bg-card border-l border-black/10 overflow-y-auto p-5 flex-shrink-0">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="font-display font-semibold text-base">
+              Scene {(selectedScene?.index ?? 0) + 1}: {selectedScene?.title}
+            </h3>
+            {selectedScene?.renderStatus && RENDER_BADGE[selectedScene.renderStatus] && (
+              <span className={cn('text-[11px] font-semibold px-2 py-0.5 rounded inline-flex items-center gap-1', RENDER_BADGE[selectedScene.renderStatus].className)}>
+                {selectedScene.renderStatus === 'completed' ? <CheckCircle2 className="h-3 w-3" /> : selectedScene.renderStatus === 'failed' ? <AlertCircle className="h-3 w-3" /> : null}
+                {RENDER_BADGE[selectedScene.renderStatus].label}
+              </span>
+            )}
+          </div>
 
           <div className="space-y-4">
             <div>
-              <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide mb-1">
-                Duration
-              </div>
-              <div className="text-[13px]">
-                {formatDuration(selectedScene?.startTime ?? 0)} —{' '}
-                {formatDuration((selectedScene?.startTime ?? 0) + (selectedScene?.duration ?? 0))}{' '}
-                ({selectedScene?.duration}s)
-              </div>
+              <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide mb-1">Duration</div>
+              <div className="text-[13px]">{selectedScene?.duration}s</div>
             </div>
 
-            {selectedScene?.confidence != null && (
-              <div>
-                <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide mb-1">
-                  Confidence
-                </div>
-                <span
-                  className={cn(
-                    'text-[11px] font-semibold px-2.5 py-0.5 rounded',
-                    selectedScene.confidence >= 85
-                      ? 'bg-teal-600/10 text-teal-600'
-                      : selectedScene.confidence >= 60
-                        ? 'bg-amber-500/10 text-amber-600'
-                        : 'bg-destructive/10 text-destructive'
-                  )}
-                >
-                  {Math.round(selectedScene.confidence)}%
-                </span>
-              </div>
-            )}
-
             <div>
-              <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide mb-1">
-                Caption
-              </div>
+              <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide mb-1">Narration</div>
               <textarea
-                value={selectedScene?.caption ?? ''}
-                readOnly
-                className="w-full border border-black/10 rounded-lg p-3 text-[12px] font-sans resize-none h-20 bg-muted/30"
+                value={draftNarration}
+                onChange={(e) => setDraftNarration(e.target.value)}
+                readOnly={!isReviewable}
+                placeholder="Spoken narration for this scene"
+                className={cn('w-full border border-black/10 rounded-lg p-3 text-[12px] resize-none h-24', isReviewable ? 'bg-background' : 'bg-muted/30')}
               />
             </div>
 
-            <div className="space-y-2 pt-2">
-              {/* Regenerate Scene and Swap with Upload — deferred to post-V1 */}
-
-              {/* Reorder controls */}
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  className="flex-1 text-[12px]"
-                  disabled={state !== 'IDLE' || selectedIndex === 0}
-                  onClick={() => handleReorder(selectedIndex, 'left')}
-                >
-                  <ChevronLeft className="h-3.5 w-3.5 mr-1" />
-                  Move Left
-                </Button>
-                <Button
-                  variant="outline"
-                  className="flex-1 text-[12px]"
-                  disabled={state !== 'IDLE' || selectedIndex === scenes.length - 1}
-                  onClick={() => handleReorder(selectedIndex, 'right')}
-                >
-                  Move Right
-                  <ChevronRight className="h-3.5 w-3.5 ml-1" />
-                </Button>
-              </div>
+            <div>
+              <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide mb-1">Image prompt</div>
+              <textarea
+                value={draftPrompt}
+                onChange={(e) => setDraftPrompt(e.target.value)}
+                readOnly={!isReviewable}
+                placeholder="The still-frame the scene animates from"
+                className={cn('w-full border border-black/10 rounded-lg p-3 text-[12px] resize-none h-24', isReviewable ? 'bg-background' : 'bg-muted/30')}
+              />
             </div>
+
+            {isReviewable && (
+              <>
+                <Button variant="outline" className="w-full text-[12px]" onClick={handleSaveScene} disabled={saving || busy || !dirty}>
+                  {saving ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Check className="h-3.5 w-3.5 mr-1.5" />}
+                  Save scene
+                </Button>
+                <div className="flex gap-2">
+                  <Button variant="outline" className="flex-1 text-[12px]" disabled={busy || saving || selectedIndex === 0} onClick={() => handleReorder(selectedIndex, 'left')}>
+                    <ChevronLeft className="h-3.5 w-3.5 mr-1" /> Move left
+                  </Button>
+                  <Button variant="outline" className="flex-1 text-[12px]" disabled={busy || saving || selectedIndex === scenes.length - 1} onClick={() => handleReorder(selectedIndex, 'right')}>
+                    Move right <ChevronRight className="h-3.5 w-3.5 ml-1" />
+                  </Button>
+                </div>
+              </>
+            )}
+
+            {selectedScene?.renderStatus === 'failed' && selectedScene && (
+              <p className="text-[11px] text-destructive">This scene was skipped after a failed render (any charge for it is refunded). The other scenes still combine into the final video.</p>
+            )}
           </div>
         </div>
       </div>
