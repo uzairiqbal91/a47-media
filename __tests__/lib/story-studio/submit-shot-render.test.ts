@@ -8,8 +8,8 @@
  *    response reflects "refunded" — the bug was: cancel the row, no refund,
  *    message falsely claims "no credits were kept".
  *  - A pre-charge failure (bridgeImage throws) does NOT refund (nothing charged).
- *  - The shot is linked to its generation row BEFORE the charge (so a crash in
- *    the charge/drain window leaves a reconcilable row).
+ *  - DEDUCT-FIRST (#383): the charge is committed BEFORE the drain-visible `pending`
+ *    gen row is inserted, and the shot is linked to the new gen after the CAS claim.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
@@ -56,13 +56,15 @@ vi.mock('@/lib/story-studio/shot-neighbors', () => ({
 }))
 
 import { submitShotRender } from '@/lib/story-studio/submit-shot-render'
+import { createChargeOrderLog } from '@/lib/ai/__tests__/_charge-order'
 
 // ── minimal chainable Supabase mock ────────────────────────────────────────
 // Records story_shots updates so tests can assert the link / status writes.
 type Row = Record<string, unknown>
 function makeClient() {
   const shotUpdates: Row[] = []
-  const deduct = vi.fn(async () => ({ error: null as null | { message: string } }))
+  const order = createChargeOrderLog()
+  const deduct = vi.fn(async () => { order.recordDeduct(); return { error: null as null | { message: string } } })
 
   const shot: Row = {
     id: 's1', episode_id: 'e1', duration_sec: 8, video_prompt: 'a man walks',
@@ -77,7 +79,7 @@ function makeClient() {
     const ret = () => chain
     for (const m of ['select', 'eq', 'in', 'not', 'is', 'lt', 'order', 'neq']) chain[m] = ret
     chain.update = (p: Row) => { state.op = 'update'; state.payload = p; if (table === 'story_shots') shotUpdates.push(p); return chain }
-    chain.insert = (p: Row) => { state.op = 'insert'; state.payload = p; return chain }
+    chain.insert = (p: Row) => { state.op = 'insert'; state.payload = p; if (table === 'ai_video_generations' && p.status === 'pending') order.recordPendingInsert(); return chain }
     chain.single = async () => resolve()
     chain.maybeSingle = async () => resolve()
     // awaiting the builder directly (e.g. the active-count head select)
@@ -102,7 +104,7 @@ function makeClient() {
       from: (t: string) => builder(t),
       rpc: (name: string) => (name === 'deduct_credits' ? deduct() : Promise.resolve({ data: 1, error: null })),
     },
-    shotUpdates, deduct,
+    shotUpdates, deduct, order,
   }
 }
 
@@ -135,24 +137,28 @@ describe('submitShotRender — credit safety', () => {
     expect(String(res.body.error)).toMatch(/no credits were kept/i)
   })
 
-  it('links the shot to its generation row BEFORE charging (crash-window safety)', async () => {
-    const { client, shotUpdates, deduct } = makeClient()
+  it('DEDUCT-FIRST (#383): charges before the pending insert, then links the shot after the CAS claim', async () => {
+    const { client, shotUpdates, deduct, order } = makeClient()
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const res = await submitShotRender(client as any, 'u1', 's1')
     expect(res.status).toBe(202)
     expect(deduct).toHaveBeenCalledTimes(1)
-    const linkIdx = shotUpdates.findIndex(u => u.video_generation_id === 'gen1')
-    const claimIdx = shotUpdates.findIndex(u => u.video_status === 'rendering')
-    expect(linkIdx).toBeGreaterThan(-1)
-    expect(claimIdx).toBeGreaterThan(-1)
-    // the gen-id link is written (the charge happens between the CAS claim and drain)
 
-    // Headline fix: the CAS claim must DETACH the old generation
-    // (video_generation_id = null). Re-rendering a COMPLETED shot otherwise
-    // leaves the prior gen linked, so the status reconciler reads it and flips
-    // the shot straight back to completed before the new render lands (silent
-    // charge + invisible clip). The detach happens in the same claim update.
+    // #383 invariant: the charge is recorded strictly before the drain-visible `pending` insert.
+    order.assertChargeFirst()
+    expect(order.events[0]).toBe('deduct')
+
+    // The shot is linked to the NEW gen (a truthy id, matching the returned generationId), written
+    // AFTER the CAS claim that detaches the old generation.
+    const claimIdx = shotUpdates.findIndex(u => u.video_status === 'rendering')
+    const linkIdx = shotUpdates.findIndex(u => typeof u.video_generation_id === 'string' && u.video_generation_id)
+    expect(claimIdx).toBeGreaterThan(-1)
+    expect(linkIdx).toBeGreaterThan(-1)
+
+    // Headline fix (unchanged): the CAS claim DETACHES the old generation (video_generation_id = null)
+    // so the reconciler can't flip a re-rendered COMPLETED shot straight back to completed.
     expect(shotUpdates[claimIdx].video_generation_id).toBeNull()
-    expect(linkIdx).toBeGreaterThan(claimIdx) // re-link to the NEW gen comes after the detach
+    expect(linkIdx).toBeGreaterThan(claimIdx) // the re-link to the NEW gen comes after the detach
+    expect(shotUpdates[linkIdx].video_generation_id).toBe(res.body.generationId)
   })
 })

@@ -1,20 +1,34 @@
 /**
  * U7 — the stitch trigger: gated on config, sends only completed scenes, marks `stitching`, and falls
  * back to `rendered` (never throws) when unconfigured or the worker rejects.
+ * U5 (#380) — the stitch-start timestamp stamp + the staleness watchdog (`reclaimStalledStitches`).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { triggerStitch } from '@/lib/agent/video/stitch'
+import { triggerStitch, reclaimStalledStitches, STITCH_STALE_MS } from '@/lib/agent/video/stitch'
+import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
 import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 
-/** Chainable-thenable stub that records every content_outputs update. */
-function fakeClient() {
+/**
+ * Table-aware chainable stub. content_outputs updates land in `updates`; runs updates (metadata) land in
+ * `metaWrites`. `runs.select('metadata').maybeSingle()` returns the seeded agent_video metadata so
+ * patchAgentVideoMeta can read-modify-write.
+ */
+function fakeClient(agentVideoMeta: Record<string, unknown> = {}) {
   const updates: Array<Record<string, unknown>> = []
+  const metaWrites: Array<Record<string, unknown>> = []
+  let table = ''
   const obj: Record<string, unknown> = {}
-  obj.from = () => obj
-  obj.update = (vals: Record<string, unknown>) => { updates.push(vals); return obj }
+  obj.from = (t: string) => { table = t; return obj }
+  obj.select = () => obj
+  obj.update = (vals: Record<string, unknown>) => {
+    if (table === 'content_outputs') updates.push(vals)
+    else if (table === 'runs') metaWrites.push(vals)
+    return obj
+  }
   obj.eq = () => obj
+  obj.maybeSingle = async () => ({ data: table === 'runs' ? { metadata: { agent_video: agentVideoMeta } } : null, error: null })
   obj.then = (res: (v: unknown) => unknown) => Promise.resolve({ error: null }).then(res)
-  return { client: obj as never, updates }
+  return { client: obj as never, updates, metaWrites }
 }
 
 function sections(): StoryboardSection[] {
@@ -25,7 +39,7 @@ function sections(): StoryboardSection[] {
   ]
 }
 
-const BASE = { workspaceId: 'ws-1', contentOutputId: 'co-1', aspectRatio: '9:16' }
+const BASE = { workspaceId: 'ws-1', contentOutputId: 'co-1', runId: 'run-1', aspectRatio: '9:16' }
 
 beforeEach(() => {
   process.env.VIDEO_STITCH_WORKER_URL = 'https://worker.example'
@@ -42,22 +56,28 @@ describe('triggerStitch', () => {
     delete process.env.VIDEO_STITCH_WORKER_URL
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
-    const { client, updates } = fakeClient()
+    const { client, updates, metaWrites } = fakeClient()
     const res = await triggerStitch({ serviceClient: client, ...BASE, sections: sections() })
     expect(res.triggered).toBe(false)
     expect(res.reason).toMatch(/not configured/)
     expect(fetchMock).not.toHaveBeenCalled()
     expect(updates).toHaveLength(0)
+    expect(metaWrites).toHaveLength(0) // no stamp when we don't even attempt
   })
 
-  it('POSTs only the COMPLETED scenes and marks the item stitching', async () => {
+  it('POSTs only the COMPLETED scenes, stamps stitchStartedAt, and marks the item stitching', async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 202 }))
     vi.stubGlobal('fetch', fetchMock)
-    const { client, updates } = fakeClient()
+    const { client, updates, metaWrites } = fakeClient({ aspectRatio: '9:16', visualStyle: 'cinematic' })
     const res = await triggerStitch({ serviceClient: client, ...BASE, sections: sections() })
     expect(res.triggered).toBe(true)
     // marked stitching before the POST
     expect(updates[0]).toMatchObject({ video_status: 'stitching' })
+    // stitch-start stamped WITHOUT clobbering sibling agent_video metadata (#380 / KTD4)
+    const stamped = (metaWrites[0].metadata as { agent_video: Record<string, unknown> }).agent_video
+    expect(stamped.stitchStartedAt).toBeTruthy()
+    expect(stamped.aspectRatio).toBe('9:16')
+    expect(stamped.visualStyle).toBe('cinematic')
     // body carries the two completed scenes (the failed one is dropped), in order
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toBe('https://worker.example/stitch')
@@ -70,16 +90,17 @@ describe('triggerStitch', () => {
     ])
   })
 
-  it('does not trigger when there are no completed scenes', async () => {
+  it('does not trigger (and does not stamp) when there are no completed scenes', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
-    const { client, updates } = fakeClient()
+    const { client, updates, metaWrites } = fakeClient()
     const allFailed = sections().map((s) => ({ ...s, render_status: 'failed' as const, clip_url: null }))
     const res = await triggerStitch({ serviceClient: client, ...BASE, sections: allFailed })
     expect(res.triggered).toBe(false)
     expect(res.reason).toMatch(/no completed scenes/)
     expect(fetchMock).not.toHaveBeenCalled()
     expect(updates).toHaveLength(0)
+    expect(metaWrites).toHaveLength(0)
   })
 
   it('reverts the item to rendered (never throws) when the worker rejects', async () => {
@@ -101,5 +122,100 @@ describe('triggerStitch', () => {
     expect(res.triggered).toBe(false)
     expect(res.reason).toMatch(/ECONNREFUSED/)
     expect(updates[updates.length - 1]).toMatchObject({ video_status: 'rendered' })
+  })
+})
+
+// ─── U5 (#380) — staleness watchdog ───
+
+interface StitchRow {
+  id: string
+  run_id: string
+  client_workspace_id: string | null
+  runs: { id: string; metadata: { agent_video?: Record<string, unknown> } | null }
+}
+
+/** Builder mock for reclaimStalledStitches: the scoped SELECT resolves to `rows`, and content_outputs /
+ *  runs updates are recorded with the filters they were called under. */
+function watchdogClient(rows: StitchRow[]) {
+  const coUpdates: Array<{ vals: Record<string, unknown>; filters: Record<string, unknown> }> = []
+  const runUpdates: Array<{ vals: Record<string, unknown>; filters: Record<string, unknown> }> = []
+  const selectFilters: Record<string, unknown> = {}
+
+  function builder(table: string) {
+    const state = { table, op: 'select', vals: null as Record<string, unknown> | null, filters: {} as Record<string, unknown> }
+    const b: Record<string, unknown> = {}
+    b.select = () => { state.op = 'select'; return b }
+    b.update = (vals: Record<string, unknown>) => { state.op = 'update'; state.vals = vals; return b }
+    b.eq = (col: string, val: unknown) => { state.filters[col] = val; if (state.op === 'select' && table === 'content_outputs') selectFilters[col] = val; return b }
+    b.maybeSingle = async () => {
+      if (table === 'runs') {
+        const r = rows.find((x) => x.run_id === state.filters.id || x.runs.id === state.filters.id)
+        return { data: { metadata: r?.runs.metadata ?? {} }, error: null }
+      }
+      return { data: null, error: null }
+    }
+    b.limit = async () => (table === 'content_outputs' ? { data: rows, error: null } : { data: null, error: null })
+    b.then = (res: (v: unknown) => unknown) => {
+      if (state.op === 'update') {
+        if (table === 'content_outputs') coUpdates.push({ vals: state.vals!, filters: state.filters })
+        else if (table === 'runs') runUpdates.push({ vals: state.vals!, filters: state.filters })
+      }
+      return Promise.resolve({ error: null }).then(res)
+    }
+    return b
+  }
+  return { client: { from: (t: string) => builder(t) } as never, coUpdates, runUpdates, selectFilters }
+}
+
+function stitchRow(id: string, stitchStartedAt: string | null | undefined): StitchRow {
+  return {
+    id,
+    run_id: `run-${id}`,
+    client_workspace_id: 'ws-1',
+    runs: { id: `run-${id}`, metadata: { agent_video: { aspectRatio: '9:16', ...(stitchStartedAt !== undefined ? { stitchStartedAt } : {}) } } },
+  }
+}
+
+const staleTs = () => new Date(Date.now() - STITCH_STALE_MS - 60_000).toISOString()
+const freshTs = () => new Date(Date.now() - 30_000).toISOString()
+
+describe('reclaimStalledStitches (#380 watchdog)', () => {
+  it('reverts a STALE stitching item to rendering and clears its stitchStartedAt', async () => {
+    const { client, coUpdates, runUpdates } = watchdogClient([stitchRow('co-stale', staleTs())])
+    const res = await reclaimStalledStitches(client)
+    expect(res.reverted).toBe(1)
+    expect(coUpdates[0].vals).toMatchObject({ video_status: 'rendering' })
+    // CAS guard: only revert a row still `stitching`
+    expect(coUpdates[0].filters.video_status).toBe('stitching')
+    // stitchStartedAt cleared so a re-stitch stamps a fresh one (no re-flap)
+    expect((runUpdates[0].vals.metadata as { agent_video: Record<string, unknown> }).agent_video.stitchStartedAt).toBeNull()
+  })
+
+  it('leaves a FRESH stitching item alone (worker still running)', async () => {
+    const { client, coUpdates } = watchdogClient([stitchRow('co-fresh', freshTs())])
+    const res = await reclaimStalledStitches(client)
+    expect(res.reverted).toBe(0)
+    expect(coUpdates).toHaveLength(0)
+  })
+
+  it('ignores an item with a missing/unstamped stitchStartedAt (cannot bound its age)', async () => {
+    const { client, coUpdates } = watchdogClient([stitchRow('co-nots', undefined)])
+    const res = await reclaimStalledStitches(client)
+    expect(res.reverted).toBe(0)
+    expect(coUpdates).toHaveLength(0)
+  })
+
+  it('scopes the query to agent-video storyboards only (non-agent stitching rows untouched)', async () => {
+    const { client, selectFilters } = watchdogClient([])
+    await reclaimStalledStitches(client)
+    expect(selectFilters.video_status).toBe('stitching')
+    expect(selectFilters['content->>kind']).toBe(AGENT_VIDEO_STORYBOARD_KIND)
+  })
+
+  it('reverts only the stale rows in a mixed batch', async () => {
+    const { client, coUpdates } = watchdogClient([stitchRow('a', staleTs()), stitchRow('b', freshTs()), stitchRow('c', staleTs())])
+    const res = await reclaimStalledStitches(client)
+    expect(res.reverted).toBe(2)
+    expect(coUpdates.map((u) => u.filters.id).sort()).toEqual(['a', 'c'])
   })
 })

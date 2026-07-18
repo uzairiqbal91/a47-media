@@ -126,11 +126,15 @@ export async function renderApprovedScenes(params: {
   aspectRatio?: StoryAspectRatio
   visualStyle?: VisualStyle | null
   maxScenes?: number
+  /** #381 — requeue this item's `failed` scenes before the submit loop (user-initiated retry). Only the
+   *  failed scenes re-render; completed scenes keep their gen row (no re-charge). */
+  retryFailed?: boolean
 }): Promise<RenderApprovedScenesResult> {
   const { serviceClient, workspaceId, actorUserId, contentOutputId } = params
   const aspectRatio = params.aspectRatio ?? '9:16'
   const visualStyle = params.visualStyle ?? null
   const maxScenes = params.maxScenes ?? SCENES_PER_RENDER_CALL
+  const retryFailed = params.retryFailed ?? false
 
   const locked = await withAdvisoryLock(
     serviceClient,
@@ -151,7 +155,9 @@ export async function renderApprovedScenes(params: {
       if (co.review_status !== 'approved') {
         return { ok: false, refused: true, reason: `not approved (review_status=${co.review_status ?? 'null'})` }
       }
-      if (co.video_status === 'rendered' || co.video_status === 'completed') {
+      // A `completed` (stitched) item is done. A `rendered` item is terminal too — UNLESS this is a
+      // failed-scene retry (#381), which re-opens just the failed scenes below.
+      if (co.video_status === 'completed' || (co.video_status === 'rendered' && !retryFailed)) {
         return { ok: true, submitted: 0, remaining: 0, rendered: true }
       }
 
@@ -159,6 +165,22 @@ export async function renderApprovedScenes(params: {
       const sections = run?.storyboard?.sections
       if (!run || !Array.isArray(sections) || sections.length === 0) {
         return { ok: false, reason: 'no storyboard scenes to render' }
+      }
+
+      // #381 retry: requeue only the `failed` scenes (clear their gen link + error) so they re-render;
+      // `completed` scenes keep their generation_id → needsSubmit skips them → no re-charge.
+      if (retryFailed) {
+        let requeued = 0
+        for (const s of sections) {
+          if (s.render_status === 'failed') {
+            s.render_status = 'queued'
+            s.generation_id = null
+            s.linked_at = null
+            s.error = null
+            requeued++
+          }
+        }
+        if (requeued > 0) await writeSections(serviceClient, run.id, sections)
       }
 
       // Mark the item rendering (once) so the feed reflects the transition immediately.
@@ -606,7 +628,7 @@ export async function reconcileAgentVideoScenes(params: {
           // U7: hand the fully-rendered, permanent scenes to the stitch worker (→ `stitching`; it flips
           // to `completed`). If the worker is unconfigured or the handoff fails, `triggerStitch` leaves
           // the item `rendered` — the pre-U7 terminal state (awaiting the local-ffmpeg handover).
-          const stitch = await triggerStitch({ serviceClient, workspaceId, contentOutputId, sections, aspectRatio })
+          const stitch = await triggerStitch({ serviceClient, workspaceId, contentOutputId, runId, sections, aspectRatio })
           if (!stitch.triggered) {
             await serviceClient
               .from('content_outputs')

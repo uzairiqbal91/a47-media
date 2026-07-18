@@ -3,8 +3,10 @@
  *
  * An 'onboarding' workspace must be blocked (403 workspace_not_onboarded) BEFORE the agent runs,
  * even by a crafted request that skips the UI redirect. An 'onboarded' (incl. grandfathered)
- * workspace passes the gate. We mock resolveWorkspaceActor but keep the REAL requireOnboarded, so
- * this proves the wiring, not a re-implementation.
+ * workspace passes the gate. Since #361 the gate is FOLDED into resolveWorkspaceActor: the route opts
+ * in with `{ requireOnboarded: true }`, and a not-onboarded workspace resolves to
+ * `{ ok: false, reason: 'not_onboarded' }`, which the REAL workspaceActorErrorResponse (kept below)
+ * maps to the 403. We mock only the lookup; this proves the wiring, not a re-implementation.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
@@ -39,26 +41,29 @@ function req() {
 }
 const PARAMS = { params: Promise.resolve({ workspaceId: WS }) }
 
+const WORKSPACE = (onboardingStatus: 'onboarding' | 'onboarded') => ({
+  id: WS,
+  name: 'c',
+  slug: 'c',
+  created_by: USER,
+  lens_id: null,
+  brand_kit_id: null,
+  agent_config: {},
+  archived_at: null,
+  onboarding_status: onboardingStatus,
+  content_language: null,
+})
+
+// The folded gate (#361) lives INSIDE resolveWorkspaceActor: with `{ requireOnboarded: true }`, a
+// not-onboarded workspace resolves to `not_onboarded`; an onboarded one resolves ok. We simulate that
+// contract here (the resolver's own folding is covered in its unit test).
 function mockActor(onboardingStatus: 'onboarding' | 'onboarded') {
-  vi.mocked(resolveWorkspaceActor).mockResolvedValue({
-    ok: true,
-    workspace: {
-      id: WS,
-      name: 'c',
-      slug: 'c',
-      created_by: USER,
-      lens_id: null,
-      brand_kit_id: null,
-      agent_config: {},
-      archived_at: null,
-      onboarding_status: onboardingStatus,
-      content_language: null,
-    },
-    client: {} as never,
-    workspaceId: WS,
-    actorUserId: USER,
-    via: 'staff',
-  } as never)
+  const workspace = WORKSPACE(onboardingStatus)
+  vi.mocked(resolveWorkspaceActor).mockResolvedValue(
+    onboardingStatus === 'onboarded'
+      ? ({ ok: true, workspace, client: {} as never, workspaceId: WS, actorUserId: USER, via: 'staff' } as never)
+      : ({ ok: false, reason: 'not_onboarded', workspace } as never),
+  )
 }
 
 beforeEach(() => {
@@ -78,6 +83,8 @@ describe('agent chat — O6 onboarding gate', () => {
     expect(body.error).toContain('still onboarding')
     // The gate fires before any service-client work.
     expect(createServiceClient).not.toHaveBeenCalled()
+    // The route OPTS IN to the folded gate (#361) — it can't forget it.
+    expect(resolveWorkspaceActor).toHaveBeenCalledWith(WS, USER, undefined, { requireOnboarded: true })
   })
 
   it('lets an onboarded (grandfathered) workspace past the gate', async () => {

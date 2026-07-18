@@ -257,6 +257,45 @@ describe('renderApprovedScenes — approved render', () => {
   })
 })
 
+describe('renderApprovedScenes — failed-scene retry (#381)', () => {
+  it('retryFailed requeues ONLY failed scenes and re-renders them; completed scenes untouched (no re-charge)', async () => {
+    const db = freshDb({ video_status: 'rendered' })
+    db.run.storyboard.sections = [
+      { ...db.run.storyboard.sections[0], render_status: 'completed', generation_id: 'gen-done', clip_url: 'https://perm/0.mp4' },
+      { ...db.run.storyboard.sections[1], render_status: 'failed', generation_id: null, error: 'insufficient credits' },
+      { ...db.run.storyboard.sections[2], render_status: 'completed', generation_id: 'gen-done-2', clip_url: 'https://perm/2.mp4' },
+    ]
+    db.gens = { 'gen-done': { status: 'completed' }, 'gen-done-2': { status: 'completed' } }
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, maxScenes: 5, retryFailed: true })
+    expect(res.ok).toBe(true)
+    expect(res.submitted).toBe(1) // only the failed scene re-submits
+    expect(db.deductCalls).toBe(1) // charged once, for the retried scene only
+    const secs = db.run.storyboard.sections
+    expect(secs[1].render_status).toBe('submitted') // failed → re-rendered
+    expect(secs[1].generation_id).toBeTruthy()
+    expect(secs[0].generation_id).toBe('gen-done') // completed scenes keep their gen row (no re-charge)
+    expect(secs[2].generation_id).toBe('gen-done-2')
+    expect(db.co.video_status).toBe('rendering')
+  })
+
+  it('without retryFailed, a rendered item is terminal (no requeue, no charge)', async () => {
+    const db = freshDb({ video_status: 'rendered' })
+    db.run.storyboard.sections = db.run.storyboard.sections.map((s) => ({ ...s, render_status: 'failed' as const, generation_id: null }))
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, maxScenes: 5 })
+    expect(res.rendered).toBe(true)
+    expect(res.submitted).toBe(0)
+    expect(db.deductCalls).toBe(0)
+  })
+
+  it('a completed (stitched) item never retries even with retryFailed', async () => {
+    const db = freshDb({ video_status: 'completed' })
+    db.run.storyboard.sections = db.run.storyboard.sections.map((s) => ({ ...s, render_status: 'failed' as const, generation_id: null }))
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, retryFailed: true })
+    expect(res.rendered).toBe(true)
+    expect(db.deductCalls).toBe(0)
+  })
+})
+
 describe('reconcileAgentVideoScenes — completion + CDN re-sync', () => {
   it('is idempotent past rendering: a stitching item is left alone (no re-trigger flap)', async () => {
     const db = freshDb({ video_status: 'stitching' })

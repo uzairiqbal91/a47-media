@@ -181,6 +181,32 @@ export function SmartAssembly({
   }, [isReviewable, busy, saving, dirty, workspaceId, contentOutputId])
 
   const renderedCount = scenes.filter((s) => s.renderStatus === 'completed').length
+  const failedCount = scenes.filter((s) => s.renderStatus === 'failed').length
+  // #381 — a `rendered` item with ≥1 failed scene can retry JUST the failed scenes (not 'completed',
+  // which is already stitched).
+  const canRetryFailed = videoStatus === 'rendered' && failedCount > 0
+
+  const handleRetryFailed = useCallback(async () => {
+    if (!canRetryFailed || busy) return
+    setBusy(true)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/video/${contentOutputId}/approve-render`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error(data.error || 'Failed to retry')
+        return
+      }
+      toast.success(data.message || 'Retrying the failed scenes.')
+      setVideoStatus('rendering')
+      // Optimistically flip failed scenes back to queued so the UI reflects the retry immediately.
+      setScenes((prev) => prev.map((s) => (s.renderStatus === 'failed' ? { ...s, renderStatus: 'queued' } : s)))
+    } finally {
+      setBusy(false)
+    }
+  }, [canRetryFailed, busy, workspaceId, contentOutputId])
 
   return (
     <div className="flex flex-col h-full">
@@ -206,6 +232,12 @@ export function SmartAssembly({
           <span className="flex items-center text-[12px] text-amber-600 font-semibold">
             <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> Rendering scenes…
           </span>
+        )}
+        {canRetryFailed && (
+          <Button size="sm" variant="outline" className="text-[12px]" onClick={handleRetryFailed} disabled={busy}>
+            {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <AlertCircle className="h-3.5 w-3.5 mr-1.5" />}
+            Retry {failedCount} failed {failedCount === 1 ? 'scene' : 'scenes'}
+          </Button>
         )}
       </div>
 
