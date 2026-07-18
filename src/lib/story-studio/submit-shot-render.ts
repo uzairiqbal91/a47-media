@@ -213,6 +213,20 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
       const genId = crypto.randomUUID()
       generationRowId = genId
       creditCost = route.creditCost
+
+      // PRE-LINK the shot to the minted id BEFORE the charge (mirrors render-scenes' KTD2 claim).
+      // If the process dies after the charge but before the insert, the shot then carries the dedupe
+      // id, so the drain's crash-heal can find the landed charge in credit_transactions
+      // (dedupe_id = genId) and refund it precisely. A failed link write aborts BEFORE any money moves.
+      const { error: linkError } = await serviceClient
+        .from('story_shots')
+        .update({ video_generation_id: genId })
+        .eq('id', shotId)
+      if (linkError) {
+        await serviceClient.from('story_shots').update({ video_status: 'none', video_generation_id: null }).eq('id', shotId)
+        return { status: 500, body: { error: 'Could not claim the shot — no credits taken, retry' } }
+      }
+
       const { error: deductError } = await serviceClient.rpc('deduct_credits', {
         p_publisher_id: userId,
         p_amount: route.creditCost,
@@ -259,10 +273,8 @@ export async function submitShotRender(serviceClient: SupabaseClient<any>, userI
         return { status: 500, body: { error: `Failed to create render job: ${insertError?.message}` } }
       }
 
-      // Link the shot to its gen row before the drain/provider handoff, so a process kill in that
-      // window leaves a shot the drain RECONCILE pass can heal (it filters on a non-null
-      // video_generation_id).
-      await serviceClient.from('story_shots').update({ video_generation_id: genId }).eq('id', shotId)
+      // (The shot was already pre-linked to genId above, so the drain RECONCILE pass — which filters
+      // on a non-null video_generation_id — covers a process kill anywhere from here on.)
 
       // hand to the existing queue machinery (global capacity, account pick,
       // provider submit, refund-on-failure keyed to the row)

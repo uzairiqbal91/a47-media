@@ -41,7 +41,7 @@ function makeClient(opts: { deductError?: string | null; recentCount?: number; i
         },
         insert(payload: Record<string, unknown>) {
           inserts.push(payload)
-          if (payload.status === 'pending') order.recordPendingInsert()
+          if (payload.status === 'pending') order.recordPendingInsert(payload.id as string | undefined)
           return {
             select: () => ({
               single: async () =>
@@ -60,7 +60,7 @@ function makeClient(opts: { deductError?: string | null; recentCount?: number; i
     rpc(fn: string, args: Record<string, unknown>) {
       rpcs.push({ fn, args })
       if (fn === 'deduct_credits') {
-        order.recordDeduct()
+        order.recordDeduct(args.p_dedupe_id as string | undefined)
         return Promise.resolve({ error: opts.deductError ? { message: opts.deductError } : null })
       }
       return Promise.resolve({ data: null, error: null })

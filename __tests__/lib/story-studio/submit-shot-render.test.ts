@@ -61,10 +61,16 @@ import { createChargeOrderLog } from '@/lib/ai/__tests__/_charge-order'
 // ── minimal chainable Supabase mock ────────────────────────────────────────
 // Records story_shots updates so tests can assert the link / status writes.
 type Row = Record<string, unknown>
-function makeClient() {
+function makeClient(opts: { linkError?: boolean } = {}) {
   const shotUpdates: Row[] = []
   const order = createChargeOrderLog()
-  const deduct = vi.fn(async () => { order.recordDeduct(); return { error: null as null | { message: string } } })
+  /** Coarse sequence of the money-relevant steps: 'link' (pre-charge claim) and 'deduct'. */
+  const seq: string[] = []
+  const deduct = vi.fn(async (args?: Row) => {
+    order.recordDeduct(args?.p_dedupe_id as string | undefined)
+    seq.push('deduct')
+    return { error: null as null | { message: string } }
+  })
 
   const shot: Row = {
     id: 's1', episode_id: 'e1', duration_sec: 8, video_prompt: 'a man walks',
@@ -78,8 +84,15 @@ function makeClient() {
     const chain: Record<string, unknown> = {}
     const ret = () => chain
     for (const m of ['select', 'eq', 'in', 'not', 'is', 'lt', 'order', 'neq']) chain[m] = ret
-    chain.update = (p: Row) => { state.op = 'update'; state.payload = p; if (table === 'story_shots') shotUpdates.push(p); return chain }
-    chain.insert = (p: Row) => { state.op = 'insert'; state.payload = p; if (table === 'ai_video_generations' && p.status === 'pending') order.recordPendingInsert(); return chain }
+    chain.update = (p: Row) => {
+      state.op = 'update'; state.payload = p
+      if (table === 'story_shots') {
+        shotUpdates.push(p)
+        if (p.video_generation_id) seq.push('link')
+      }
+      return chain
+    }
+    chain.insert = (p: Row) => { state.op = 'insert'; state.payload = p; if (table === 'ai_video_generations' && p.status === 'pending') order.recordPendingInsert(p.id as string | undefined); return chain }
     chain.single = async () => resolve()
     chain.maybeSingle = async () => resolve()
     // awaiting the builder directly (e.g. the active-count head select)
@@ -89,11 +102,15 @@ function makeClient() {
       if (table === 'story_shots' && state.op === 'select') return { data: shot, error: null }
       if (table === 'story_episodes') return { data: { story_projects: { generate_audio: true, aspect_ratio: '9:16' } }, error: null }
       if (table === 'story_shots' && state.op === 'update') return { data: { id: 's1' }, error: null } // CAS claim ok
-      if (table === 'ai_video_generations' && state.op === 'insert') return { data: { id: 'gen1' }, error: null }
+      if (table === 'ai_video_generations' && state.op === 'insert') return { data: { id: (state.payload?.id as string) ?? 'gen1' }, error: null }
       return { data: { id: 's1' }, error: null }
     }
     function resolveList() {
       if (table === 'ai_video_generations') return { count: 0, data: [], error: null } // 0 active slots
+      // the pre-charge link write (the only story_shots update with a truthy video_generation_id)
+      if (table === 'story_shots' && state.op === 'update' && state.payload?.video_generation_id && opts.linkError) {
+        return { data: null, error: { message: 'link write failed' }, count: 0 }
+      }
       return { data: [], error: null, count: 0 }
     }
     return chain
@@ -102,9 +119,9 @@ function makeClient() {
   return {
     client: {
       from: (t: string) => builder(t),
-      rpc: (name: string) => (name === 'deduct_credits' ? deduct() : Promise.resolve({ data: 1, error: null })),
+      rpc: (name: string, args?: Row) => (name === 'deduct_credits' ? deduct(args) : Promise.resolve({ data: 1, error: null })),
     },
-    shotUpdates, deduct, order,
+    shotUpdates, deduct, order, seq,
   }
 }
 
@@ -160,5 +177,27 @@ describe('submitShotRender — credit safety', () => {
     expect(shotUpdates[claimIdx].video_generation_id).toBeNull()
     expect(linkIdx).toBeGreaterThan(claimIdx) // the re-link to the NEW gen comes after the detach
     expect(shotUpdates[linkIdx].video_generation_id).toBe(res.body.generationId)
+  })
+
+  it('pre-links the shot to the minted id BEFORE the charge (crash window stays traceable)', async () => {
+    const { client, deduct, seq, shotUpdates } = makeClient()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await submitShotRender(client as any, 'u1', 's1')
+    // The link write precedes the deduct, and carries the SAME id used as the dedupe key — so a
+    // crash after the charge leaves the dedupe id on the shot for the drain's crash-heal to refund.
+    expect(seq.indexOf('link')).toBeGreaterThanOrEqual(0)
+    expect(seq.indexOf('link')).toBeLessThan(seq.indexOf('deduct'))
+    const dedupeId = (deduct.mock.calls[0]?.[0] as Row | undefined)?.p_dedupe_id
+    expect(dedupeId).toBeTruthy()
+    expect(shotUpdates.some(u => u.video_generation_id === dedupeId)).toBe(true)
+  })
+
+  it('pre-link write failure → 500, NO charge', async () => {
+    const { client, deduct, order } = makeClient({ linkError: true })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const res = await submitShotRender(client as any, 'u1', 's1')
+    expect(res.status).toBe(500)
+    expect(deduct).not.toHaveBeenCalled()
+    expect(order.entries.filter(e => e.type === 'pending-insert')).toHaveLength(0)
   })
 })

@@ -117,13 +117,26 @@ export async function submitSingleScene(input: SubmitSingleSceneInput): Promise<
     // replay a no-op charge; a retry mints a new id (a distinct charge by design). Insufficient credits
     // raise here with NO row created — nothing to clean up.
     const genId = crypto.randomUUID()
-    const { error: deductError } = await serviceClient.rpc('deduct_credits', {
-      p_publisher_id: actorUserId,
-      p_amount: route.creditCost,
-      p_description: `Agent video — single scene (${durationSec}s)`,
-      p_related_id: null,
-      p_dedupe_id: genId,
-    })
+    let deductError: { message?: string } | null = null
+    try { // rpc-trycatch-ok: { error } is checked below; the catch handles a TRANSPORT throw only
+      const deductRes = await serviceClient.rpc('deduct_credits', {
+        p_publisher_id: actorUserId,
+        p_amount: route.creditCost,
+        p_description: `Agent video — single scene (${durationSec}s)`,
+        p_related_id: null,
+        p_dedupe_id: genId,
+      })
+      deductError = deductRes.error
+    } catch (deductThrow) {
+      // A transport-level throw is AMBIGUOUS — the charge may have committed server-side while the
+      // response was lost, and this genId (its dedupe key) is about to be discarded. Do NOT invite a
+      // retry (a fresh genId on retry would be a SECOND charge) and do not claim no credits were taken.
+      console.error('[submitSingleScene] deduct_credits threw (charge state unknown):', deductThrow)
+      return {
+        status: 500 as const,
+        body: { error: 'Charging was interrupted — do not retry immediately; check the credit history first' },
+      }
+    }
     if (deductError) {
       const insufficient = deductError.message?.includes('Insufficient credits')
       return insufficient
