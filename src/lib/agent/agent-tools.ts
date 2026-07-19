@@ -37,7 +37,7 @@ import { submitAvatarGeneration, AvatarSubmitError } from '@/lib/ai/avatar-submi
 import { getPresetById } from '@/lib/ai/ai-avatar-models'
 import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
 import { linkGenerationToWorkspace, createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
-import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { loadBrandIdentity, resolveWorkspaceVoiceSlug } from '@/lib/brand/brand-identity'
 import { decideVideoRoute } from './video/route-video'
 import { submitSingleScene } from './video/submit-single-scene'
 import { buildAgentStoryboard, StoryboardError } from './video/build-storyboard'
@@ -1249,19 +1249,25 @@ async function executeGenerateAvatar(
     }
   }
 
-  // Validate voice slug against active video_voices the user may use (system or own).
+  // Validate voice slug against the WORKSPACE (#343): a system voice OR the workspace's configured
+  // slug — never the triggerer's personal collection. Deterministic for every staff triggerer.
   if (!voiceSlug) {
     return { success: false, error: 'voice_slug is required.' }
   }
+  const configuredVoiceSlug = await resolveWorkspaceVoiceSlug(workspaceId, serviceClient)
+  const voiceOwnershipFilter =
+    configuredVoiceSlug && /^[a-zA-Z0-9_-]+$/.test(configuredVoiceSlug)
+      ? `created_by.is.null,slug.eq.${configuredVoiceSlug}`
+      : 'created_by.is.null'
   const { data: voiceRow } = await serviceClient
     .from('video_voices')
     .select('slug')
     .eq('slug', voiceSlug)
     .eq('status', 'active')
-    .or(`created_by.is.null,created_by.eq.${userId}`)
+    .or(voiceOwnershipFilter)
     .maybeSingle()
   if (!voiceRow) {
-    return { success: false, error: `Voice "${voiceSlug}" is not an active, available voice.` }
+    return { success: false, error: `Voice "${voiceSlug}" is not an active voice for this workspace. Use a system voice or the workspace's configured voice.` }
   }
 
   try {
@@ -1271,6 +1277,8 @@ async function executeGenerateAvatar(
       portraitUrl,
       script,
       voiceSlug,
+      // #343 — workspace-scoped voice validation (system OR the workspace's configured slug).
+      workspaceVoiceSlug: configuredVoiceSlug,
       // consent intentionally omitted — upload is unreachable from this surface.
     })
 

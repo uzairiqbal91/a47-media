@@ -32,6 +32,7 @@ import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/c
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
+import { resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
 import {
   isAudioScriptOutput,
   isPodcastScriptOutput,
@@ -975,13 +976,26 @@ const DEFAULT_VOICE: QwenTTSVoice = 'Aiden'
 const DEFAULT_GUEST_VOICE: QwenTTSVoice = 'Jennifer'
 
 /**
- * Look up the publisher's brand kit cloned voice, if linked.
- * Returns a VoiceConfig for the cloned voice, or a stock fallback.
+ * Resolve the TTS voice for an automation audio run (#343).
+ *
+ * WORKSPACE arm (client run — `workspaceId` present): the CLIENT workspace's linked clone, else
+ * stock. The personal-kit read is UNREACHABLE on this arm by construction — a client podcast must
+ * NEVER be synthesized in whoever-triggered-it's personal voice (the headline #343 leak: publisherId
+ * is `runs.publisher_id` = the triggering staffer, and `brand_kits` is UNIQUE on publisher_id).
+ *
+ * PERSONAL arm (`workspaceId` null — wizard/dashboard): today's behavior verbatim, the triggerer's
+ * own kit's cloned voice, else stock. (#344 owns retiring that per-user population.)
  */
 export async function resolveAutomationVoice(
+  workspaceId: string | null,
   publisherId: string,
   client: SupabaseClient
 ): Promise<VoiceConfig> {
+  if (workspaceId) {
+    const tts = await resolveWorkspaceTtsVoice(workspaceId, client)
+    return tts ?? { type: 'stock', voiceId: DEFAULT_VOICE }
+  }
+
   try {
     const { data: brandKit } = await client
       .from('brand_kits')
@@ -1038,15 +1052,18 @@ export async function synthesizeAudioForRun(
     throw new Error('Content is not an audio script format — cannot synthesize')
   }
 
-  // Fetch run to get news_id
+  // Fetch run to get news_id + the client workspace (#343 — voice keys on the workspace, not the
+  // triggering publisher, for a client run).
   const { data: run } = await client
     .from('runs')
-    .select('news_id')
+    .select('news_id, client_workspace_id')
     .eq('id', runId)
     .single()
 
-  // Resolve voice: prefer cloned voice from brand kit, fall back to stock
-  const hostConfig = await resolveAutomationVoice(publisherId, client)
+  // Resolve voice: a client run uses the CLIENT's linked clone (never the triggerer's), else stock;
+  // a personal run keeps today's publisher-kit behavior.
+  const workspaceId = (run as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
+  const hostConfig = await resolveAutomationVoice(workspaceId, publisherId, client)
   const guestConfig: VoiceConfig = { type: 'stock', voiceId: DEFAULT_GUEST_VOICE }
 
   console.log(`[synthesizeAudioForRun] Voice config:`, {

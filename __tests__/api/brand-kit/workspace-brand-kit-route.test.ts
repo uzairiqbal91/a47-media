@@ -26,8 +26,20 @@ import { GET, POST } from '@/app/api/w/[workspaceId]/brand-kit/route'
 const WS = 'ws-1'
 const getUser = vi.fn()
 
+/** The `video_voices` ownership-validation branch (#343 KTD3): the POST validates a configured
+ *  `voiceSlug` resolves to a system-or-owned active voice. `voiceRow` is what that lookup returns —
+ *  a row (owned/system → allowed) or null (unowned/inactive → the route 400s). */
+function voiceVoicesBranch(voiceRow: Record<string, unknown> | null) {
+  const b: Record<string, unknown> = {}
+  b.select = () => b
+  b.eq = () => b
+  b.or = () => b
+  b.maybeSingle = () => Promise.resolve({ data: voiceRow, error: null })
+  return b
+}
+
 /** A client whose brand_kits.insert payload is captured, and whose workspace has no kit yet. */
-function actorClient(captured: { insert?: Record<string, unknown> }) {
+function actorClient(captured: { insert?: Record<string, unknown> }, voiceRow: Record<string, unknown> | null = { slug: 'ok' }) {
   return {
     from(table: string) {
       if (table === 'client_workspaces') {
@@ -38,6 +50,7 @@ function actorClient(captured: { insert?: Record<string, unknown> }) {
         b.update = () => ({ eq: () => Promise.resolve({ data: null, error: null }) })
         return b
       }
+      if (table === 'video_voices') return voiceVoicesBranch(voiceRow)
       // brand_kits
       return {
         insert(payload: Record<string, unknown>) {
@@ -54,7 +67,7 @@ function actorClient(captured: { insert?: Record<string, unknown> }) {
 }
 
 /** A client whose workspace ALREADY has a kit, capturing the brand_kits.update payload. */
-function updateClient(captured: { update?: Record<string, unknown> }) {
+function updateClient(captured: { update?: Record<string, unknown> }, voiceRow: Record<string, unknown> | null = { slug: 'ok' }) {
   return {
     from(table: string) {
       if (table === 'client_workspaces') {
@@ -65,6 +78,7 @@ function updateClient(captured: { update?: Record<string, unknown> }) {
         b.update = () => ({ eq: () => Promise.resolve({ data: null, error: null }) })
         return b
       }
+      if (table === 'video_voices') return voiceVoicesBranch(voiceRow)
       // brand_kits
       return {
         update(payload: Record<string, unknown>) {
@@ -183,6 +197,21 @@ describe('POST workspace brand-kit', () => {
       preferredModel: 'vaporware-9000',
       // aspectRatio (vertical default) and qualityTier (bad enum) are both absent.
     })
+  })
+
+  it('rejects a voiceSlug the operator does not own (system/owned only) — #343 KTD3', async () => {
+    const captured: { update?: Record<string, unknown> } = {}
+    // video_voices lookup returns no row → the slug is neither a system voice nor operator-owned.
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: updateClient(captured, null) } as never)
+
+    const res = await POST(
+      req({ video_config: { voiceSlug: 'someone-elses-private-voice' } }),
+      { params },
+    )
+    // The narration read paths dropped their read-time ownership arm on the premise this write gate
+    // exists; without it an operator could point client narration at another user's private voice.
+    expect(res.status).toBe(400)
+    expect(captured.update).toBeUndefined()
   })
 
   it('stores video_config on CREATE when the workspace has no kit yet', async () => {

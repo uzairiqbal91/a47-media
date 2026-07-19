@@ -10,8 +10,10 @@
  * hot path never signs reference URLs it would discard.
  *
  * Each field is read from the SAME source the pre-consolidation callers used, so the agent prompt it
- * feeds is byte-for-byte identical. NOTE: voice is intentionally NOT here — it is still mis-keyed by
- * `publisher_id` with no workspace link (see `resolveAutomationVoice`); it joins once that is re-keyed.
+ * feeds is byte-for-byte identical. #343: voice now lives here too — BOTH families (the DashScope TTS
+ * clone for automation audio, and the ElevenLabs narration slug for agent video/avatars), resolved
+ * from the WORKSPACE kit, so "what the client sounds like" comes from one workspace-keyed read instead
+ * of the old `publisher_id` (triggerer) key.
  *
  * Never throws — image generation and the agent prompt must never be blocked on branding. Returns a
  * fully null-defaulted object on any error.
@@ -22,7 +24,21 @@ import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { firstOrSelf, type LensWithVersions, type BrandKitRow } from '@/lib/supabase/utils'
 import { loadClientImageBranding } from '@/lib/content/client-image-branding'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
+import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { resolveVideoConfig, defaultVideoConfig, type VideoConfig } from './video-config'
+
+/**
+ * The client's voice, both provider families in one resolved shape (#343 KTD2):
+ *   - `tts`: the DashScope clone (automation audio / podcast), resolved from the workspace kit's
+ *     `cloned_voice_id` → a READY `cloned_voices` row. `null` → stock default.
+ *   - `narrationSlug`: the ElevenLabs narration voice SLUG (agent video / avatars). Mirrors
+ *     `video.voiceSlug` — the raw `elevenlabs_voice_id` stays server-only (voice-id security).
+ * Both are keyed on the WORKSPACE, never the triggerer.
+ */
+export interface BrandVoice {
+  tts: VoiceConfig | null
+  narrationSlug: string | null
+}
 
 export interface BrandIdentity {
   workspaceId: string
@@ -54,6 +70,9 @@ export interface BrandIdentity {
   /** Per-workspace video defaults (presenter · voice · style · aspect · model). ALWAYS present:
    *  unset fields resolve to native tooling defaults via {@link resolveVideoConfig}, never null. */
   video: VideoConfig
+  /** The client's voice, both families, resolved from the WORKSPACE kit (#343). ALWAYS present;
+   *  `{ tts: null, narrationSlug: null }` when nothing is configured. */
+  voice: BrandVoice
 }
 
 function emptyIdentity(workspaceId: string): BrandIdentity {
@@ -73,6 +92,90 @@ function emptyIdentity(workspaceId: string): BrandIdentity {
     referenceTier: 'none',
     palette: [],
     video: defaultVideoConfig(),
+    voice: { tts: null, narrationSlug: null },
+  }
+}
+
+/**
+ * Resolve a READY DashScope `cloned_voices` row into a TTS {@link VoiceConfig}, or null. Never throws
+ * — a voice-read error yields null (stock), never a thrown identity. The raw dashscope id stays
+ * server-side (this returns it only inside a VoiceConfig consumed by the TTS provider).
+ */
+export async function resolveClonedVoiceConfig(
+  clonedVoiceId: string,
+  client: SupabaseClient,
+): Promise<VoiceConfig | null> {
+  try {
+    const { data: voice } = await client
+      .from('cloned_voices')
+      .select('dashscope_voice_id, dashscope_model, status')
+      .eq('id', clonedVoiceId)
+      .eq('status', 'ready')
+      .maybeSingle()
+    const v = voice as { dashscope_voice_id?: string; dashscope_model?: string } | null
+    return v?.dashscope_voice_id
+      ? { type: 'clone', dashscopeVoiceId: v.dashscope_voice_id, model: v.dashscope_model }
+      : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The WORKSPACE's linked TTS clone voice, or null. HARD-FENCED to the workspace kit
+ * (`client_workspaces.brand_kit_id → brand_kits.cloned_voice_id`) — it NEVER reads a publisher-keyed
+ * personal kit, which is the whole point of #343 (a client run must not use the triggerer's clone).
+ * Never throws.
+ */
+export async function resolveWorkspaceTtsVoice(
+  workspaceId: string,
+  client: SupabaseClient,
+): Promise<VoiceConfig | null> {
+  try {
+    const { data: ws } = await client
+      .from('client_workspaces')
+      .select('brand_kit_id')
+      .eq('id', workspaceId)
+      .maybeSingle()
+    const kitId = (ws as { brand_kit_id?: string | null } | null)?.brand_kit_id
+    if (!kitId) return null
+    const { data: kit } = await client
+      .from('brand_kits')
+      .select('cloned_voice_id')
+      .eq('id', kitId)
+      .maybeSingle()
+    const clonedVoiceId = (kit as { cloned_voice_id?: string | null } | null)?.cloned_voice_id
+    return clonedVoiceId ? resolveClonedVoiceConfig(clonedVoiceId, client) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The WORKSPACE's configured narration voice SLUG (`brand_kits.video_config.voiceSlug`), or null.
+ * Used to validate per-request slugs (avatar tool calls) + build the agent's voice menu against the
+ * workspace, not the triggerer (#343 R4/R6). Never throws.
+ */
+export async function resolveWorkspaceVoiceSlug(
+  workspaceId: string,
+  client: SupabaseClient,
+): Promise<string | null> {
+  try {
+    const { data: ws } = await client
+      .from('client_workspaces')
+      .select('brand_kit_id')
+      .eq('id', workspaceId)
+      .maybeSingle()
+    const kitId = (ws as { brand_kit_id?: string | null } | null)?.brand_kit_id
+    if (!kitId) return null
+    const { data: kit } = await client
+      .from('brand_kits')
+      .select('video_config')
+      .eq('id', kitId)
+      .maybeSingle()
+    return resolveVideoConfig((kit as { video_config?: unknown } | null)?.video_config).voiceSlug
+  } catch {
+    return null
   }
 }
 
@@ -127,7 +230,7 @@ export async function loadBrandIdentity(
             lens_versions!inner ( id, version_number, json_payload )
           ),
           brand_kits!client_workspaces_brand_kit_id_fkey (
-            id, colors, guidelines, avatar_url, visual_identity, video_config
+            id, colors, guidelines, avatar_url, visual_identity, video_config, cloned_voice_id
           )
         `)
         .eq('id', workspaceId)
@@ -156,11 +259,18 @@ export async function loadBrandIdentity(
 
     const kit = firstOrSelf(
       (ws?.brand_kits ?? null) as
-        | (BrandKitRow & { visual_identity?: VisualIdentity | null; video_config?: unknown })
+        | (BrandKitRow & { visual_identity?: VisualIdentity | null; video_config?: unknown; cloned_voice_id?: string | null })
         | null,
     )
     const visualIdentity = kit?.visual_identity ?? null
     const palette = (visualIdentity?.palette ?? []).filter((c) => /^#[0-9a-fA-F]{6}$/.test(c))
+
+    const video = resolveVideoConfig(kit?.video_config)
+    // Voice, both families, keyed on THIS workspace's kit (#343). The tts read is the only extra query
+    // and only fires when a clone is linked; a read error yields tts: null (loadBrandIdentity stays
+    // never-throwing). narrationSlug mirrors video.voiceSlug — its sibling, surfaced so the shape is
+    // complete.
+    const tts = kit?.cloned_voice_id ? await resolveClonedVoiceConfig(kit.cloned_voice_id, serviceClient) : null
 
     return {
       workspaceId,
@@ -177,7 +287,8 @@ export async function loadBrandIdentity(
       referenceImageUrls: imageBranding.referenceImageUrls,
       referenceTier: imageBranding.refTier,
       palette,
-      video: resolveVideoConfig(kit?.video_config),
+      video,
+      voice: { tts, narrationSlug: video.voiceSlug },
     }
   } catch {
     return emptyIdentity(workspaceId)

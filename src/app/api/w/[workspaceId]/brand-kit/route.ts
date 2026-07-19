@@ -87,9 +87,62 @@ export async function POST(
     // malformed field is dropped to its native default rather than persisted (and no raw voice id
     // is ever stored — the picker sends a slug). `undefined` body means "leave unchanged".
     const videoConfigProvided = body.video_config !== undefined
-    const videoConfigStored = videoConfigProvided
-      ? serializeVideoConfig(resolveVideoConfig(body.video_config))
-      : undefined
+    const resolvedVideoConfig = videoConfigProvided ? resolveVideoConfig(body.video_config) : undefined
+    const videoConfigStored = resolvedVideoConfig ? serializeVideoConfig(resolvedVideoConfig) : undefined
+
+    // #343 (KTD3 — config-time ownership for the narration slug). The read paths that consume this
+    // slug — `resolveNarrationVoiceId` (agent video), `avatar-submit`, and the agent's voice menu —
+    // dropped their read-time `created_by` ownership arm on the explicit premise that ownership is
+    // enforced HERE, when the operator WRITES `voiceSlug` into the config. `resolveVideoConfig` only
+    // checks the slug is a non-empty string, so without this gate a workspace operator (staff or
+    // creator) could configure another user's PRIVATE `video_voices` slug and have client narration/
+    // avatars rendered in that victim's voice. Admit ONLY a system voice (`created_by IS NULL`) or one
+    // the actor owns — mirroring the sibling `cloned_voice_id` check and the read-path filter
+    // (`status = 'active'`). The slug goes through the parameterized `.eq`, never the raw `.or()`.
+    if (resolvedVideoConfig?.voiceSlug) {
+      const { data: ownedVoice } = await client
+        .from('video_voices')
+        .select('slug')
+        .eq('slug', resolvedVideoConfig.voiceSlug)
+        .eq('status', 'active')
+        .or(`created_by.is.null,created_by.eq.${user.id}`)
+        .maybeSingle()
+      if (!ownedVoice) {
+        return NextResponse.json(
+          { error: 'That narration voice is not available — you can only configure a system voice or one you own.' },
+          { status: 400 },
+        )
+      }
+    }
+
+    // #343 — link/clear the workspace's cloned (DashScope) TTS voice for automation audio. Validated
+    // per KTD3 (config-time ownership): an operator may link ONLY a voice they own
+    // (`cloned_voices.publisher_id = actor`); `null` clears it; an absent field leaves it unchanged.
+    // The raw dashscope id is never stored here — only the `cloned_voices` FK.
+    const clonedVoiceIdProvided = 'cloned_voice_id' in (body as Record<string, unknown>)
+    let clonedVoiceIdStored: string | null | undefined = undefined
+    if (clonedVoiceIdProvided) {
+      const raw = (body as { cloned_voice_id?: unknown }).cloned_voice_id
+      if (raw === null) {
+        clonedVoiceIdStored = null
+      } else if (typeof raw === 'string' && raw.trim()) {
+        const { data: owned } = await client
+          .from('cloned_voices')
+          .select('id')
+          .eq('id', raw.trim())
+          .eq('publisher_id', user.id)
+          .maybeSingle()
+        if (!owned) {
+          return NextResponse.json(
+            { error: 'That voice is not available to link — you can only link a cloned voice you own.' },
+            { status: 400 },
+          )
+        }
+        clonedVoiceIdStored = raw.trim()
+      } else {
+        return NextResponse.json({ error: 'cloned_voice_id must be a voice id string or null' }, { status: 400 })
+      }
+    }
 
     // Validate colors if provided
     if (body.colors) {
@@ -140,6 +193,7 @@ export async function POST(
           ...(body.guidelines !== undefined && { guidelines: body.guidelines }),
           ...(body.avatar_url !== undefined && { avatar_url: body.avatar_url }),
           ...(videoConfigProvided && { video_config: videoConfigStored }),
+          ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
           updated_at: new Date().toISOString(),
         })
         .eq('id', workspace.brand_kit_id)
@@ -170,6 +224,7 @@ export async function POST(
           guidelines: body.guidelines || null,
           avatar_url: body.avatar_url || null,
           ...(videoConfigProvided && { video_config: videoConfigStored }),
+          ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
         })
         .select()
         .single()
