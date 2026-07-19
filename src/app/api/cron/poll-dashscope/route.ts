@@ -113,14 +113,17 @@ export async function GET(request: NextRequest) {
     )
   }
 
-  // Stale job cleanup: >30 min in processing
+  // Stale job cleanup: >30 min in THIS attempt. Measure from processing_started_at (when the current
+  // provider attempt was claimed), not created_at — a moderation-fallback row re-routed to DashScope
+  // keeps its old created_at (it ran on Seedance first), so a created_at-based cutoff would kill a
+  // fresh HappyHorse render. Fall back to created_at for legacy rows with no processing_started_at.
   const thirtyMinAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString()
   const { data: staleRows } = await client
     .from('ai_video_generations')
     .select('id, publisher_id, credit_cost')
     .eq('provider', 'dashscope')
     .eq('status', 'processing')
-    .lt('created_at', thirtyMinAgo)
+    .or(`processing_started_at.lt.${thirtyMinAgo},and(processing_started_at.is.null,created_at.lt.${thirtyMinAgo})`)
 
   if (staleRows && staleRows.length > 0) {
     console.log(`[poll-dashscope] Cleaning up ${staleRows.length} stale jobs`)

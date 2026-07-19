@@ -225,7 +225,11 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       }
       const { data: claimed } = await client
         .from('ai_video_generations')
-        .update({ status: 'processing' })
+        // Stamp processing_started_at (like the BytePlus branch): the stale-cleanup measures THIS
+        // attempt's age from it, not created_at. A moderation-fallback row re-routed here carries an
+        // old created_at (it spent time on Seedance first), so a created_at-based timeout would kill a
+        // fresh HappyHorse render prematurely.
+        .update({ status: 'processing', processing_started_at: new Date().toISOString() })
         .eq('id', row.id)
         .eq('status', 'pending')
         .select('id')

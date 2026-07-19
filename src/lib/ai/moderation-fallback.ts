@@ -134,6 +134,9 @@ export async function attemptModerationFallback(
       status: 'pending',
       external_task_id: null,
       account_index: null,
+      // Clear the previous attempt's clock so the stale-cleanup measures the NEW provider attempt from
+      // its claim, not from time already spent on Seedance (drain stamps a fresh value on claim).
+      processing_started_at: null,
       model: newModel,
       provider: newProvider,
       options: newOptions,
