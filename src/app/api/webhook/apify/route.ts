@@ -6,6 +6,7 @@ import { isUsableDataset } from '@/lib/ingest/schemas'
 import { collectImagesFromDataset } from '@/lib/ingest/collect-images'
 import { mirrorAll } from '@/lib/ingest/mirror-images'
 import { storeVisualIdentityFromIngest } from '@/lib/ingest/store-visual-identity'
+import { scoreIngestRunAssets } from '@/lib/ingest/score-brand-asset'
 
 /**
  * POST /api/webhook/apify
@@ -125,6 +126,10 @@ export async function POST(req: NextRequest) {
       brandKitId: ingest.brand_kit_id,
       ingestRunId: ingest.id,
     })
+
+    // #345: score each reference image for text density so the read gate keeps text-heavy refs out
+    // of Seedream conditioning. Best-effort — unscored assets fail open (still usable).
+    await scoreIngestRunAssets(service, ingest.id)
 
     await service
       .from('brand_kit_ingest_runs')

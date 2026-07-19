@@ -26,6 +26,9 @@ export function ContentFeed({ statusFilter, formatFilter, conversationId, viewMo
   const { workspace, feedRefreshKey, pendingGeneration } = useWorkspace()
   const scoped = conversationId !== undefined
   const [items, setItems] = useState<FeedItem[]>([])
+  // #399: regulated workspaces decide content through the compliance gate — the review route 403s
+  // Approve/Reject, so hide those buttons feed-wide. One value for the whole (workspace-scoped) feed.
+  const [regulated, setRegulated] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
@@ -40,7 +43,7 @@ export function ContentFeed({ statusFilter, formatFilter, conversationId, viewMo
     async (cursor?: string) => {
       // Chat-scoped feed with no conversation started yet → nothing to show.
       if (scoped && !conversationId) {
-        return { items: [] as FeedItem[], nextCursor: null, hasMore: false }
+        return { items: [] as FeedItem[], nextCursor: null, hasMore: false, regulated: false }
       }
       const params = new URLSearchParams({ workspace_id: workspace.id })
       if (statusFilter && statusFilter !== 'all') params.set('status', statusFilter)
@@ -52,7 +55,7 @@ export function ContentFeed({ statusFilter, formatFilter, conversationId, viewMo
       if (!res.ok) {
         throw new Error('Failed to fetch feed')
       }
-      return res.json() as Promise<{ items: FeedItem[]; nextCursor: string | null; hasMore: boolean }>
+      return res.json() as Promise<{ items: FeedItem[]; nextCursor: string | null; hasMore: boolean; regulated?: boolean }>
     },
     [workspace.id, statusFilter, formatFilter, scoped, conversationId]
   )
@@ -68,6 +71,7 @@ export function ContentFeed({ statusFilter, formatFilter, conversationId, viewMo
         setItems(data.items)
         setNextCursor(data.nextCursor)
         setHasMore(data.hasMore)
+        setRegulated(data.regulated ?? false)
       })
       .catch(() => {
         if (!cancelled) toast.error('Failed to load content feed')
@@ -92,6 +96,7 @@ export function ContentFeed({ statusFilter, formatFilter, conversationId, viewMo
         setItems(data.items)
         setNextCursor(data.nextCursor)
         setHasMore(data.hasMore)
+        setRegulated(data.regulated ?? false)
       })
       .catch(() => {
         /* transient — the next bump or filter change will retry */
@@ -272,6 +277,7 @@ export function ContentFeed({ statusFilter, formatFilter, conversationId, viewMo
               key={item.id}
               item={item}
               workspaceId={workspace.id}
+              regulated={regulated}
               onApprove={handleApprove}
               onReject={handleReject}
               onPublish={handlePublish}

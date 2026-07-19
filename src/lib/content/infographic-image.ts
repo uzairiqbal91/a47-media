@@ -34,7 +34,12 @@ import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { wrapText, pickAccent } from '@/lib/content/overlay-slide-text'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
 import { ASPECT_RATIO_DIMENSIONS } from '@/lib/wizard/format-config'
+import { classifyImageRenderError, isSeedreamModerationError, reportSlideRenderFailure } from '@/lib/content/image-render-telemetry'
 import type { GraphicStructure } from '@/types/database'
+
+// Re-exported for existing importers (the infographic-image test) that referenced it here before
+// #347 moved the classifier + moderation check into the shared telemetry module.
+export { isSeedreamModerationError } from '@/lib/content/image-render-telemetry'
 
 export type InfographicRefTier = 'uploaded' | 'scraped' | 'none'
 
@@ -74,18 +79,6 @@ export interface GenerateInfographicImageParams {
   storagePath: string
   /** #369 free-form style guidance (agent runs) / accumulated refine instructions. */
   styleGuidance?: string
-}
-
-/** The moderation-error family thrown by `generateSingleImage`. BytePlus moderation always
- *  arrives as a 400 whose code carries a Sensitive/risk/IPInfringement marker
- *  (InputTextSensitiveContentDetected, OutputImageSensitiveContentDetected, …); plain
- *  parameter 400s do not. Both conjuncts are load-bearing: the 400 gate keeps 429/5xx
- *  retryable faults out, the marker keeps InvalidParameter out. */
-export function isSeedreamModerationError(message: string): boolean {
-  return (
-    message.includes('Seedream API error 400') &&
-    /sensitive|risk|moderation|IPInfringement/i.test(message)
-  )
 }
 
 /** Hard deadlines. `generateSingleImage`'s own worst case (4 attempts × 90s + backoff
@@ -157,6 +150,20 @@ export async function generateInfographicImage(
     styleGuidance,
   )
 
+  // #347 — a non-moderation failure THROWS (the caller refunds, per the wizard's
+  // refund-on-every-post-deduct-failure contract). This adds staff-visible telemetry so the failure
+  // class + rate isn't console-only. Best-effort — the throw path is unchanged. Moderation is a typed
+  // return, not a throw, so it is deliberately NOT reported here (it's a client-actionable refusal).
+  const emitFailureTelemetry = (message: string) =>
+    reportSlideRenderFailure(serviceClient, {
+      dedupeKey: storagePath,
+      label: `infographic ${storagePath}`,
+      attempts: 1,
+      errorClass: classifyImageRenderError(message),
+      message,
+      context: { storagePath, clientWorkspaceId },
+    })
+
   let tempUrl: string
   try {
     // Probe-proven contract: exact pixel size string; refs via `image: [urls]`.
@@ -183,6 +190,7 @@ export async function generateInfographicImage(
           'Rephrase the storyboard (avoid named real people and graphic detail) and try again.',
       }
     }
+    await emitFailureTelemetry(message)
     throw err
   }
 
@@ -210,7 +218,12 @@ export async function generateInfographicImage(
       .upload(storagePath, composed, { contentType: 'image/png', upsert: true })
     if (uploadError) throw new Error(`infographic upload failed: ${uploadError.message}`)
   }
-  await withDeadline(postProcessAndUpload(), POSTPROCESS_DEADLINE_MS, 'infographic post-processing')
+  try {
+    await withDeadline(postProcessAndUpload(), POSTPROCESS_DEADLINE_MS, 'infographic post-processing')
+  } catch (err) {
+    await emitFailureTelemetry(err instanceof Error ? err.message : String(err))
+    throw err
+  }
 
   const { data: urlData } = uploadClient.storage.from('infographics').getPublicUrl(storagePath)
 

@@ -53,27 +53,42 @@ export async function loadClientImageBranding(
     // busy scraped YouTube thumbnail is a poor style ref). Selection order:
     //   1. Operator UPLOADS (`ingest_run_id IS NULL`) — curated, clean brand photos. If any exist,
     //      use ONLY those: one clean ref beats four busy thumbnails, and mixing dilutes the signal.
-    //   2. Otherwise SCRAPED, ranked so YouTube thumbnails (text/face/logo heavy) come LAST, behind
-    //      Instagram/website posts.
+    //   2. Otherwise SCRAPED, ranked cleanest-first by the #345 text-density score, then YouTube
+    //      thumbnails (text/face/logo heavy) last.
     // Kind is still 'image' only (logos get painted INTO the output).
     const { data: rows } = await serviceClient
       .from('brand_kit_assets')
-      .select('storage_path, ingest_run_id')
+      .select('storage_path, ingest_run_id, is_usable, text_density')
       .eq('client_workspace_id', clientWorkspaceId)
       .eq('kind', 'image')
       .order('created_at', { ascending: false })
       .limit(30)
 
-    const usable = ((rows ?? []) as Array<{ storage_path: string | null; ingest_run_id: string | null }>)
-      .filter((r): r is { storage_path: string; ingest_run_id: string | null } => Boolean(r.storage_path))
+    type Ref = { storage_path: string; ingest_run_id: string | null; is_usable: boolean | null; text_density: number | null }
+    // #345: EXCLUDE text-heavy refs (`is_usable === false` — a screenshot / quote-card / meme makes
+    // Seedream hallucinate unreadable letterforms into the field). NULL (unscored or legacy) FAILS
+    // OPEN: still usable — so a workspace with no scores yet behaves exactly as before.
+    const rawRows = (rows ?? []) as Array<Ref & { storage_path: string | null }>
+    const usable = rawRows.filter((r): r is Ref => Boolean(r.storage_path) && r.is_usable !== false)
+    const excludedForText = rawRows.length - usable.length
+
+    // Rank cleanest-first: lower text_density beats higher; an unscored ref sits neutrally between a
+    // known-clean and a known-busy one. This SUBSUMES the old YouTube-last heuristic (a genuinely
+    // clean thumbnail now ranks on its real score), which stays only as an equal-density tiebreak.
+    const NEUTRAL_DENSITY = 0.5
+    const density = (r: Ref) => r.text_density ?? NEUTRAL_DENSITY
 
     const uploaded = usable.filter((r) => !r.ingest_run_id)
-    let chosen: typeof usable
+    let chosen: Ref[]
     if (uploaded.length > 0) {
-      chosen = uploaded.slice(0, MAX_REFERENCE_IMAGES)
+      chosen = uploaded
+        .map((r, i) => ({ r, i }))
+        .sort((a, b) => density(a.r) - density(b.r) || a.i - b.i)
+        .map(({ r }) => r)
+        .slice(0, MAX_REFERENCE_IMAGES)
     } else {
-      // Map each scraped asset's ingest run → source_type, then rank YouTube last (stable sort keeps
-      // recency within a rank). A missing source_type is treated as non-YouTube (rank 0).
+      // Map each scraped asset's ingest run → source_type for the YouTube-last tiebreak. A missing
+      // source_type is treated as non-YouTube (rank 0). Stable sort keeps recency within a rank.
       const runIds = Array.from(new Set(usable.map((r) => r.ingest_run_id).filter((id): id is string => Boolean(id))))
       const sourceByRun = new Map<string, string>()
       if (runIds.length > 0) {
@@ -85,18 +100,25 @@ export async function loadClientImageBranding(
           if (run.source_type) sourceByRun.set(run.id, run.source_type)
         }
       }
-      const isYouTube = (r: { ingest_run_id: string | null }) =>
+      const isYouTube = (r: Ref) =>
         r.ingest_run_id ? sourceByRun.get(r.ingest_run_id) === 'youtube' : false
       chosen = usable
         .map((r, i) => ({ r, i }))
-        .sort((a, b) => (isYouTube(a.r) ? 1 : 0) - (isYouTube(b.r) ? 1 : 0) || a.i - b.i)
+        .sort(
+          (a, b) =>
+            density(a.r) - density(b.r) ||
+            (isYouTube(a.r) ? 1 : 0) - (isYouTube(b.r) ? 1 : 0) ||
+            a.i - b.i,
+        )
         .map(({ r }) => r)
         .slice(0, MAX_REFERENCE_IMAGES)
     }
     const paths = chosen.map((r) => r.storage_path)
     if (paths.length > 0) {
       console.log(
-        `[client-image-branding] ${paths.length} reference(s) for ${clientWorkspaceId}: ${uploaded.length > 0 ? 'uploaded (curated)' : 'scraped (no uploads — YouTube ranked last)'}`,
+        `[client-image-branding] ${paths.length} reference(s) for ${clientWorkspaceId}: ` +
+          `${uploaded.length > 0 ? 'uploaded (curated)' : 'scraped (text-density ranked)'}` +
+          `${excludedForText > 0 ? `; ${excludedForText} text-heavy excluded (#345)` : ''}`,
       )
     }
 

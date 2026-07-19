@@ -4,6 +4,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 
 export const maxDuration = 30
 
@@ -43,6 +44,12 @@ export async function GET(req: NextRequest) {
   // feed forever — the same list-vs-detail disagreement this codebase has shipped before.
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  // #399: a regulated workspace decides content through the compliance gate, so the review route
+  // 403s Approve/Reject here. Surface that ONCE for the whole (workspace-scoped) feed so the UI can
+  // hide the dead buttons instead of letting operators click into a 403. `actor.client` is the
+  // service-role client the resolver already authorized.
+  const regulated = await isRegulatedWorkspace(actor.client, workspaceId)
 
   // Build query
   let query = supabase
@@ -190,5 +197,6 @@ export async function GET(req: NextRequest) {
     items: formatted,
     nextCursor,
     hasMore,
+    regulated,
   })
 }

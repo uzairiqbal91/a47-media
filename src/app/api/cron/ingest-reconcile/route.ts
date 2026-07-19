@@ -5,6 +5,7 @@ import { isUsableDataset } from '@/lib/ingest/schemas'
 import { collectImagesFromDataset } from '@/lib/ingest/collect-images'
 import { mirrorAll } from '@/lib/ingest/mirror-images'
 import { storeVisualIdentityFromIngest } from '@/lib/ingest/store-visual-identity'
+import { scoreIngestRunAssets } from '@/lib/ingest/score-brand-asset'
 
 /**
  * GET /api/cron/ingest-reconcile
@@ -150,6 +151,9 @@ export async function GET(req: NextRequest) {
         brandKitId: row.brand_kit_id,
         ingestRunId: row.id,
       })
+
+      // #345 parity: score reference images for text density, same as the webhook. Best-effort.
+      await scoreIngestRunAssets(service, row.id)
 
       await service
         .from('brand_kit_ingest_runs')
