@@ -1,9 +1,9 @@
 -- U12 (R15) — stitch-worker heartbeat column.
 --
--- PENDING PROD APPLICATION — operator-applied per repo convention (hand-run in the SQL Editor with
--- explicit go-ahead; never via MCP auto-apply). Update the header to "APPLIED TO PROD <date>" once it
--- lands. Hand-run DDL never lands in supabase_migrations.schema_migrations; probe
--- information_schema.columns, not this file, for what prod actually has.
+-- APPLIED TO PROD 2026-07-19 — run via MCP execute_sql with explicit operator authorization; both
+-- columns verified present via information_schema.columns on public.content_outputs. Hand-run DDL
+-- never lands in supabase_migrations.schema_migrations; probe information_schema.columns, not this
+-- file, for what prod actually has.
 --
 -- WHY: the stitch watchdog's only signal today is `stitchStartedAt` older than 10 minutes — which
 -- cannot tell a slow-but-alive ffmpeg job from a worker that restarted mid-job, so long jobs were

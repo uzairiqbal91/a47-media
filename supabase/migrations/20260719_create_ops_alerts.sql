@@ -1,8 +1,9 @@
 -- U13 (R16) — ops_alerts: a generic staff-only operational-alert table with dedupe-upsert.
 --
--- PENDING PROD APPLICATION — operator-applied per repo convention (hand-run in the SQL Editor with
--- explicit go-ahead; never via MCP auto-apply). Update the header to "APPLIED TO PROD <date>" once it
--- lands. The reporting code tolerates this table being absent, so deploy-before-DDL is safe.
+-- APPLIED TO PROD 2026-07-19 — run via MCP execute_sql with explicit operator authorization;
+-- verified both ways (RLS enabled, anon denied, authenticated SELECT-only, zero TRUNCATE grant, the
+-- staff-select policy present). The reporting code tolerates this table being absent, so
+-- deploy-before-DDL is safe either way.
 --
 -- WHY: refund failures are log-only today — a failure class that went unnoticed for months (616
 -- unrefunded generations, the FK-violating refund_credits p_related_id bug). Every refund site now
