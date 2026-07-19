@@ -51,7 +51,16 @@ export async function recoverStuckGoogleJobs(serviceClient: SupabaseClient): Pro
     .select('id, publisher_id, credit_cost')
     .eq('provider', 'google')
     .in('status', ['pending', 'processing', 'downloading'])
-    .lt('created_at', cutoff)
+    // Age the CURRENT attempt from processing_started_at, not created_at. A stage-2 moderation-fallback
+    // row carries the OLD created_at from its Seedance attempt (it is "born stale"), so a created_at
+    // cutoff would fail+refund a live Gemini render the instant it re-routes — discarding a paid clip.
+    // Rows still `pending` for the synchronous google leg (fallback_stage ≥ 2, clock cleared) are owned
+    // by submitGoogleFallbackJobs (which renders or fail+refunds each on its turn) — exclude them here.
+    // Only stage-0/1 direct rows with no clock fall back to created_at (recovery's original purpose:
+    // a directly-picked Gemini row killed mid-flight).
+    .or(
+      `processing_started_at.lt.${cutoff},and(processing_started_at.is.null,fallback_stage.lt.2,created_at.lt.${cutoff})`,
+    )
 
   if (!stuck || stuck.length === 0) return { recovered: 0 }
 
