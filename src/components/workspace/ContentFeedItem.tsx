@@ -39,6 +39,9 @@ const AGENT_VIDEO_STORYBOARD_KIND = 'agent_video_storyboard'
 interface ContentFeedItemProps {
   item: FeedItem
   workspaceId: string
+  /** #399: regulated workspace — the review route 403s Approve/Reject (the compliance gate decides),
+   *  so hide those buttons rather than let the operator click into a dead 403. */
+  regulated?: boolean
   onApprove: (id: string) => void
   onReject: (id: string) => void
   onPublish?: (id: string) => void
@@ -94,11 +97,12 @@ function timeAgo(dateStr: string): string {
 function ItemActions({
   item,
   workspaceId,
+  regulated,
   onApprove,
   onReject,
   onPublish,
   isActioning,
-}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'onApprove' | 'onReject' | 'onPublish' | 'isActioning'>) {
+}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'regulated' | 'onApprove' | 'onReject' | 'onPublish' | 'isActioning'>) {
   // A multi-scene storyboard is reviewed on its own surface (per-scene edit + approve-and-render), not
   // via the generic Approve button (which would mark it approved WITHOUT starting the render). Route the
   // operator there instead.
@@ -113,6 +117,16 @@ function ItemActions({
       >
         {reviewable ? 'Review storyboard →' : 'Open video →'}
       </Link>
+    )
+  }
+  // #399: on a regulated workspace the legacy Approve/Reject path is 403'd server-side — the binding
+  // decision is an independent approver through the compliance gate. Show a hint, not dead buttons.
+  // Publish is left as-is (its own gate governs it).
+  if (regulated && (item.reviewStatus === 'pending_review' || item.reviewStatus === 'draft')) {
+    return (
+      <span className="text-[11px] text-muted-foreground italic" title="Regulated workspace — approve or reject through the compliance gate.">
+        Compliance gate
+      </span>
     )
   }
   return (
@@ -144,6 +158,7 @@ function ItemActions({
 export const ContentFeedItem = React.memo(function ContentFeedItem({
   item,
   workspaceId,
+  regulated,
   onApprove,
   onReject,
   onPublish,
@@ -197,7 +212,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         </button>
         <div className="px-3 pb-3 mt-auto flex items-center justify-between gap-2">
           <span className={cn('text-[11px] font-medium', statusLabel.className)}>{statusLabel.text}</span>
-          <ItemActions item={item} workspaceId={workspaceId} onApprove={onApprove} onReject={onReject} onPublish={onPublish} isActioning={isActioning} />
+          <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onPublish={onPublish} isActioning={isActioning} />
         </div>
       </div>
     )
@@ -281,6 +296,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         <ItemActions
           item={item}
           workspaceId={workspaceId}
+          regulated={regulated}
           onApprove={onApprove}
           onReject={onReject}
           onPublish={onPublish}

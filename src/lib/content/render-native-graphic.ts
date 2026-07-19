@@ -19,6 +19,7 @@ import { callOpenRouter } from '@/lib/ai/openrouter'
 import { generateSingleImage } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { overlaySlideText, NATIVE_SLIDE_WIDTH, NATIVE_SLIDE_HEIGHT } from '@/lib/content/overlay-slide-text'
+import { classifyImageRenderError, reportSlideRenderFailure } from '@/lib/content/image-render-telemetry'
 
 /** Produces a TEXT-FREE editorial scene — the words are drawn by the overlay, never by the model. */
 const NATIVE_IMAGE_SYSTEM = `You are an image prompt generator for Seedream, a text-to-image model. You are given a news slide's headline, some context, and a brand's visual identity. Return ONE image prompt for a FULL-BLEED editorial background image that represents the story and matches the brand's look.
@@ -182,7 +183,10 @@ export async function renderNativeSlide(params: {
     ? `\n\nThe previous image was rejected for this reason — fix it: ${feedback.trim()}`
     : ''
 
+  let lastError = ''
+  let attemptsMade = 0
   for (let attempt = 0; attempt <= SLIDE_RETRIES; attempt++) {
+    attemptsMade = attempt + 1
     try {
       let imagePrompt: string
       try {
@@ -216,15 +220,31 @@ export async function renderNativeSlide(params: {
       return serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      if (attempt < SLIDE_RETRIES) {
-        console.warn(`[render-native-graphic] slide ${slideIndex + 1} attempt ${attempt + 1} failed (${msg}) — retrying`)
+      lastError = msg
+      const cls = classifyImageRenderError(msg)
+      // Retry ONLY transient blips (CDN/network/storage, exhausted 429/5xx). A moderation refusal or
+      // a permanent fault is deterministic — retrying it burns money and changes nothing (#347).
+      if (cls === 'transient' && attempt < SLIDE_RETRIES) {
+        console.warn(`[render-native-graphic] slide ${slideIndex + 1} attempt ${attempt + 1} failed (${msg}) — retrying (transient)`)
         await sleep(800 * (attempt + 1))
         continue
       }
-      console.error(`[render-native-graphic] slide ${slideIndex + 1} failed after ${attempt + 1} attempts: ${msg}`)
-      return null
+      console.error(`[render-native-graphic] slide ${slideIndex + 1} failed (${cls}) after ${attempt + 1} attempt(s): ${msg}`)
+      break
     }
   }
+
+  // Final failure — a slide that vanishes from `generated_image_urls` is invisible without this.
+  // Deduplicated staff alert (best-effort; never throws, never blocks the run). Both callers reach
+  // here: the batch render (renderNativeGraphicForRun) and the per-slide regenerate route.
+  await reportSlideRenderFailure(serviceClient, {
+    dedupeKey: `${runId}:${slideIndex}`,
+    label: `run ${runId} slide ${slideIndex + 1}`,
+    attempts: attemptsMade,
+    errorClass: classifyImageRenderError(lastError),
+    message: lastError || 'unknown error',
+    context: { runId, slideIndex },
+  })
   return null
 }
 

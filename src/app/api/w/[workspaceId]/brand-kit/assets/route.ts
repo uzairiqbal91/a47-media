@@ -6,6 +6,7 @@ import {
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
+import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 import { MAX_AVATAR_SIZE, ALLOWED_AVATAR_TYPES } from '@/types/brand-kit'
 
 export const maxDuration = 30
@@ -238,6 +239,11 @@ export async function POST(
       console.error('[brand-kit/assets] persist failed:', (persistError as Error).message)
       return NextResponse.json({ error: 'Failed to save image' }, { status: 500 })
     }
+
+    // #345: score this reference for text density (best-effort) so a text-heavy upload is kept out
+    // of Seedream conditioning. Resolved by content address (brand kit + sha1) since persist has no
+    // return. Never blocks the upload — an unscored asset fails open (still usable).
+    await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
 
     return NextResponse.json({ success: true })
   } catch (error) {
