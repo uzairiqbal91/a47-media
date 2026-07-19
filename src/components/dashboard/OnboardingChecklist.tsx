@@ -12,8 +12,8 @@ interface OnboardingChecklistProps {
 
 export function OnboardingChecklist({ hasLens, hasCompletedRun }: OnboardingChecklistProps) {
   const completedCount = (hasLens ? 1 : 0) + (hasCompletedRun ? 1 : 0)
-  // Phase 1.5 (D2) — staff land in the agentic home; non-staff keep the wizard.
-  const createHref = useAdHocCreateHref('/dashboard/create')
+  // Staff land in the agentic home; non-staff fall back to /dashboard (#370 retired the wizard).
+  const createHref = useAdHocCreateHref('/dashboard')
 
   // Don't render if everything is complete
   if (hasLens && hasCompletedRun) return null

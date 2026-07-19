@@ -5,7 +5,6 @@ import { DashboardNav } from '@/components/dashboard/DashboardNav'
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
 import { FAQChatWidget } from '@/components/help/FAQChatWidget'
-import { BackgroundJobManager } from '@/components/BackgroundJobManager'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { AdHocCreateProvider } from '@/components/dashboard/AdHocCreateProvider'
@@ -36,8 +35,8 @@ export default async function DashboardLayout({
   const isUnlocked = publisherResult.data?.full_platform_access ?? false
   const isStaff = publisherResult.data?.is_staff ?? false
 
-  // Phase 1.5 (D2) — staff ad-hoc creation lands in their personal workspace's agentic chat; non-staff
-  // resolve to null and every "Create" entry point falls back to the /dashboard/create wizard.
+  // Staff ad-hoc creation lands in their personal workspace's agentic chat; non-staff resolve to null
+  // and every "Create" entry point falls back to /dashboard (the wizard was retired — #370).
   const agenticCreateHref = await resolveAgenticCreateHref(user.id, isStaff)
 
   // Auto-initialize credits for new users who don't have a row yet
@@ -91,8 +90,6 @@ export default async function DashboardLayout({
       {/* FAQ Chat Widget — lazy-loaded, persists across page navigations */}
       <FAQChatWidget />
 
-      {/* Background job polling + toast notifications */}
-      <BackgroundJobManager />
       <Toaster position="bottom-right" richColors closeButton />
     </div>
     </AdHocCreateProvider>

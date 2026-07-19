@@ -70,9 +70,11 @@ describe('content_outputs inserts bind the client workspace (U1)', () => {
   const sites = findContentOutputInserts()
 
   it('finds every known insert site — the scanner itself is not silently matching nothing', () => {
-    // Ten, verified by grep. A higher count is fine (new features insert content);
-    // a lower one means the scanner broke and the assertion below became vacuous.
-    expect(sites.length).toBeGreaterThanOrEqual(10)
+    // Four, verified by grep (was ten before #370 retired the create wizard, which removed six
+    // content_outputs insert sites — its content route + carousel/video/infographic/text-audio
+    // generators). A higher count is fine (new features insert content); a lower one means the
+    // scanner broke and the per-site assertion below became vacuous.
+    expect(sites.length).toBeGreaterThanOrEqual(4)
   })
 
   it.each(sites.map((s, i) => [`${s.file} #${i}`, s] as const))(

@@ -25,8 +25,8 @@ interface ContentPipelineProps {
 export function ContentPipeline({ inProgressRuns, completedRuns }: ContentPipelineProps) {
   const recentCompleted = completedRuns.slice(0, 3)
   const hasContent = inProgressRuns.length > 0 || recentCompleted.length > 0
-  // Phase 1.5 (D2) — staff go to the agentic home; non-staff keep the wizard. (?run= is vestigial today.)
-  const createHref = useAdHocCreateHref('/dashboard/create')
+  // Staff go to the agentic home; non-staff fall back to /dashboard (#370 retired the wizard).
+  const createHref = useAdHocCreateHref('/dashboard')
 
   const getStatusLabel = (status: string): string => {
     const labels: Record<string, string> = {

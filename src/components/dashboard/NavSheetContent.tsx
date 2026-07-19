@@ -77,8 +77,9 @@ export function NavSheetContent({
   isStaff = false,
 }: NavSheetContentProps) {
   const pathname = usePathname()
-  // Phase 1.5 (D2) — staff "Create" lands in their personal-workspace agentic chat; non-staff keep the wizard.
-  const createHref = useAdHocCreateHref('/dashboard/create')
+  // Staff "Create" lands in their personal-workspace agentic chat; non-staff fall back to /dashboard
+  // (the wizard was retired — #370). The '/dashboard/create' below is a sentinel that redirects.
+  const createHref = useAdHocCreateHref('/dashboard')
 
   const visibleItems = isUnlocked
     ? [...navItems, ...(isStaff ? staffOnlyNavItems : [])]

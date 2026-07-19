@@ -165,7 +165,7 @@ export default function NotFound() {
                   <Link href="/dashboard">Go to Dashboard</Link>
                 </Button>
                 <Button variant="outline" asChild>
-                  <Link href="/dashboard/create">Create Content</Link>
+                  <Link href="/dashboard">Create Content</Link>
                 </Button>
               </>
             ) : (

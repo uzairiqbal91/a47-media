@@ -3,12 +3,12 @@
  *
  * STAFF get their PERSONAL workspace's `/w/` agentic chat (research_topic + generate_full_pipeline +
  * generate_video are already workspace-scoped there) — the workspace is provisioned lazily on first
- * touch. NON-STAFF get `null`, and every caller falls back to the `/dashboard/create` wizard, which
- * stays live (Phase 4 owns retiring it). Non-staff cannot reach `/w/` at all (its layout user-JWT
- * fast-path is is_staff-gated), so routing them there would 404 — hence the hard split.
+ * touch. NON-STAFF get `null`, and every caller falls back to `/dashboard` (the step-by-step create
+ * wizard was retired in #370). Non-staff cannot reach `/w/` at all (its layout user-JWT fast-path is
+ * is_staff-gated), so routing them there would 404 — hence the hard split.
  *
- * Never throws: a resolution/provision failure yields null → the wizard fallback (staff simply keep
- * the wizard until provisioning succeeds).
+ * Never throws: a resolution/provision failure yields null → the `/dashboard` fallback (staff simply
+ * land on the dashboard until provisioning succeeds).
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
