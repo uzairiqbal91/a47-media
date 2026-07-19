@@ -5,6 +5,7 @@ import {
   staffSessionErrorResponse,
 } from '@/lib/workspace/staff-workspace-client'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
+import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -59,10 +60,11 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
  * divergence becomes exploitable the moment co-owner / shared-workspace
  * semantics land. Closing the gap proactively keeps the gate uniform.
  *
- * Lens / brand-kit ownership checks still run against the user-scoped
- * client because those tables are publisher-owned (`publisher_id =
- * user.id`), not workspace-scoped — only the workspace UPDATE itself
- * needs the staff session.
+ * The lens ownership check still runs against the user-scoped client
+ * (lenses stay publisher-owned, `publisher_id = user.id`). The brand-kit
+ * check now resolves the caller's personal kit through the service-role
+ * resolver (#344 — `brand_kits.publisher_id` is being retired); the
+ * workspace UPDATE itself uses the staff session.
  */
 export async function PATCH(req: NextRequest, { params }: RouteParams) {
   const { id } = await params
@@ -114,13 +116,12 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
 
   if (body.brand_kit_id !== undefined) {
     if (body.brand_kit_id !== null) {
-      const { data: kit } = await supabase
-        .from('brand_kits')
-        .select('id')
-        .eq('id', body.brand_kit_id)
-        .eq('publisher_id', user.id)
-        .single()
-      if (!kit) {
+      // #344: `brand_kits.publisher_id` is being nulled (Stage 2), so the old `.eq('publisher_id')`
+      // check would 400 every kit post-migration. A user only ever had ONE kit (legacy
+      // UNIQUE(publisher_id)), so "owned by you" == "is your personal kit": resolve it workspace-first
+      // via the service-role resolver and match by id. `session.client` is already the service client.
+      const { kit } = await resolvePersonalBrandKit(session.client, user.id, 'id')
+      if (!kit || (kit as { id: string }).id !== body.brand_kit_id) {
         return NextResponse.json({ error: 'Brand kit not found or not owned by you' }, { status: 400 })
       }
     }

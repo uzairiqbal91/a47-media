@@ -21,6 +21,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { findPersonalWorkspaceId, provisionPersonalWorkspace } from '@/lib/workspace/provision-personal-workspace'
+import { DEFAULT_BRAND_COLORS } from '@/types/brand-kit'
 
 export type BrandKitSource = 'workspace' | 'legacy' | 'none'
 
@@ -105,7 +106,9 @@ export async function getOrCreatePersonalBrandKitId(
     if (!prov.ok) return { ok: false, reason: prov.reason }
     const { data: created, error } = await serviceClient
       .from('brand_kits')
-      .insert({ client_workspace_id: prov.workspaceId })
+      // Seed the app's editorial default palette, not the table's legacy DB default (blue #3B82F6) —
+      // a POST that supplies no colors would otherwise leave the fresh kit on the wrong brand palette.
+      .insert({ client_workspace_id: prov.workspaceId, colors: DEFAULT_BRAND_COLORS })
       .select('id')
       .single()
     if (error || !created) return { ok: false, reason: error?.message ?? 'brand kit create failed' }
