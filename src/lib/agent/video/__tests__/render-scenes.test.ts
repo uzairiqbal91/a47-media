@@ -38,6 +38,7 @@ vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits: vi.fn
 
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { renderApprovedScenes, reconcileAgentVideoScenes } from '@/lib/agent/video/render-scenes'
+import { MAX_STITCH_REDISPATCHES, STITCH_FAILED_RETRYABLE_STAGE } from '@/lib/agent/video/stitch'
 import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 import { createChargeOrderLog, type ChargeOrderLog } from '@/lib/ai/__tests__/_charge-order'
 
@@ -369,12 +370,26 @@ describe('renderApprovedScenes — failed-scene retry (#381)', () => {
   it('a failed requeue persist aborts the retry loudly — no in-memory-only retry', async () => {
     const db = freshDb({ video_status: 'rendered' })
     db.run.storyboard.sections = db.run.storyboard.sections.map((s) => ({ ...s, render_status: 'failed' as const, generation_id: null }))
-    db.runsUpdateFailAfter = 0 // the requeue write (first runs update) fails
+    // R2-F7: the consent-clear (runs update #1) succeeds; the requeue write (#2) fails.
+    db.runsUpdateFailAfter = 1
     const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, retryFailed: true })
     expect(res.ok).toBe(false)
     expect(res.reason).toMatch(/requeue/)
     expect(db.deductCalls).toBe(0)
     expect(db.co.video_status).toBe('rendered') // untouched — still retryable
+  })
+
+  it('R2-F7: a failed consent-clear aborts BEFORE any scene is requeued (no consent bypass)', async () => {
+    const db = freshDb({ video_status: 'rendered' })
+    db.run.storyboard.sections = db.run.storyboard.sections.map((s) => ({ ...s, render_status: 'failed' as const, generation_id: null }))
+    db.run.metadata = { agent_video: { partialAccept: { droppedIndexes: [0, 1], acceptedBy: 'h', acceptedAt: 'x', via: 'route' } } }
+    db.runsUpdateFailAfter = 0 // the clear (runs update #1) fails
+    const res = await renderApprovedScenes({ serviceClient: makeClient(db), workspaceId: WS, actorUserId: ACTOR, contentOutputId: CO, retryFailed: true })
+    expect(res.ok).toBe(false)
+    expect(res.reason).toMatch(/clear the prior accept/)
+    expect(db.deductCalls).toBe(0)
+    // the failed scenes were NOT requeued — a surviving stamp must not race an auto-redispatch
+    expect(db.run.storyboard.sections.every((s) => s.render_status === 'failed')).toBe(true)
   })
 })
 
@@ -567,6 +582,37 @@ describe('reconcileAgentVideoScenes — completion + CDN re-sync', () => {
       expect(res.rendered).toBe(true)
       expect(fetchMock).toHaveBeenCalledTimes(1) // consent is durable — the stitch re-enters
       expect(db.co.video_status).toBe('stitching')
+    } finally {
+      vi.unstubAllGlobals()
+      delete process.env.VIDEO_STITCH_WORKER_URL
+      delete process.env.VIDEO_STITCH_WORKER_SECRET
+    }
+  })
+
+  it('R2-F6: an accepted partial that has hit the auto-redispatch cap PARKS for a manual retry (no dispatch)', async () => {
+    process.env.VIDEO_STITCH_WORKER_URL = 'https://worker.example'
+    process.env.VIDEO_STITCH_WORKER_SECRET = 'sekret'
+    const fetchMock = vi.fn(async () => new Response(null, { status: 202 }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const db = freshDb({ video_status: 'rendering' })
+      ;(db.co as Record<string, unknown>).video_stage = 'stitch stalled — retrying'
+      db.run.metadata = {
+        agent_video: {
+          partialAccept: { droppedIndexes: [1], acceptedBy: 'human-1', acceptedAt: 'x', via: 'route' },
+          stitchRedispatchCount: MAX_STITCH_REDISPATCHES, // budget already spent
+        },
+      }
+      db.run.storyboard.sections = [
+        { ...db.run.storyboard.sections[0], render_status: 'completed', generation_id: 'gen-0', clip_url: 'https://perm/0.mp4' },
+        { ...db.run.storyboard.sections[1], render_status: 'failed', generation_id: null },
+      ]
+      db.gens = { 'gen-0': { status: 'completed', video_url: 'https://perm/0.mp4', storage_path: 'p0' } }
+      const res = await reconcileAgentVideoScenes({ serviceClient: makeClient(db), workspaceId: WS, contentOutputId: CO, runId: RUN })
+      expect(res.rendered).toBe(true)
+      expect(fetchMock).not.toHaveBeenCalled() // budget exhausted — no more auto-redispatch loop
+      expect(db.co.video_status).toBe('rendered')
+      expect((db.co as Record<string, unknown>).video_stage).toBe(STITCH_FAILED_RETRYABLE_STAGE) // manual affordance
     } finally {
       vi.unstubAllGlobals()
       delete process.env.VIDEO_STITCH_WORKER_URL

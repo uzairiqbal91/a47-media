@@ -19,6 +19,9 @@ interface AlertsState {
   readQueue?: Array<{ id: string; occurrence_count: number; status?: string } | null>
   readError?: { message: string } | null
   insertError?: { code?: string; message: string } | null
+  /** Simulate the CAS status precondition MISSING on the Nth update (0-indexed): that update
+   *  matches zero rows, so the helper re-reads and re-applies. */
+  casMissOn?: number[]
 }
 
 /** Chainable stub covering the helper's read → update|insert flow plus an rpc() knob. */
@@ -30,9 +33,9 @@ function fakeClient(
   const updates: Array<{ vals: Record<string, unknown>; filters: Record<string, unknown> }> = []
 
   function builder(table: string) {
-    const state = { op: 'select', vals: null as Record<string, unknown> | null, filters: {} as Record<string, unknown> }
+    const state = { op: 'select', vals: null as Record<string, unknown> | null, filters: {} as Record<string, unknown>, selected: false }
     const b: Record<string, unknown> = {}
-    b.select = () => b
+    b.select = () => { state.selected = true; return b }
     b.update = (vals: Record<string, unknown>) => { state.op = 'update'; state.vals = vals; return b }
     b.insert = (vals: Record<string, unknown>) => { state.op = 'insert'; state.vals = vals; return b }
     b.eq = (col: string, val: unknown) => { state.filters[col] = val; return b }
@@ -47,7 +50,14 @@ function fakeClient(
         inserts.push(state.vals!)
         return Promise.resolve({ error: alerts.insertError ?? null }).then(res)
       }
-      if (state.op === 'update') updates.push({ vals: state.vals!, filters: state.filters })
+      if (state.op === 'update') {
+        const idx = updates.length
+        updates.push({ vals: state.vals!, filters: state.filters })
+        // An update with a chained .select('id') returns the matched rows. The CAS misses (zero
+        // rows) when this update index is in casMissOn — modelling a concurrent status change.
+        const matched = alerts.casMissOn?.includes(idx) ? [] : [{ id: state.filters.id }]
+        return Promise.resolve({ data: state.selected ? matched : null, error: null }).then(res)
+      }
       return Promise.resolve({ error: null }).then(res)
     }
     return b
@@ -92,6 +102,21 @@ describe('reportRefundFailure', () => {
     await reportRefundFailure(client, { dedupeKey: 'gen-1', message: 'it is back' })
     expect(updates).toHaveLength(1)
     expect(updates[0].vals).toMatchObject({ status: 'open', resolved_by: null, resolved_at: null, occurrence_count: 8 })
+  })
+
+  it('review F1 (round 2): a CAS miss (status changed under us) re-reads and re-applies once', async () => {
+    const { client, updates } = fakeClient({
+      // read #1 sees resolved; the reopen update MISSES the CAS (someone re-resolved); re-read #2
+      // sees resolved again and the second update lands.
+      readQueue: [
+        { id: 'alert-1', occurrence_count: 7, status: 'resolved' },
+        { id: 'alert-1', occurrence_count: 8, status: 'resolved' },
+      ],
+      casMissOn: [0],
+    })
+    await reportRefundFailure(client, { dedupeKey: 'gen-1', message: 'flapping' })
+    expect(updates).toHaveLength(2) // first CAS'd out, second applied
+    expect(updates[1].vals).toMatchObject({ status: 'open', resolved_by: null, resolved_at: null })
   })
 
   it('review F1: recurrence on an ACKED alert stays acked (already in the actionable lane)', async () => {

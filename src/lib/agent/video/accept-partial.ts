@@ -141,8 +141,6 @@ export async function acceptPartialAndStitch(params: {
         return { ok: false, status: 409, reason: 'no completed scenes to stitch' }
       }
 
-      const priorStamp = run.metadata?.agent_video?.partialAccept ?? null
-
       if (mode === 'accept_partial') {
         if (droppedIndexes.length === 0) {
           return {
@@ -155,7 +153,8 @@ export async function acceptPartialAndStitch(params: {
           }
         }
         // Provenance BEFORE the transition, under the lock (R12). The stamp is the durable record that
-        // a human chose to drop these scenes for good.
+        // a human chose to drop these scenes for good. An explicit accept also resets the
+        // auto-redispatch budget (R2-F6) — fresh consent, fresh cap.
         const stamp: PartialAcceptStamp = {
           droppedIndexes,
           acceptedBy: actor.userId,
@@ -163,14 +162,21 @@ export async function acceptPartialAndStitch(params: {
           via: actor.via,
           ...(actor.via === 'agent' ? { agentTaskId: actor.agentTaskId ?? null } : {}),
         }
-        await patchAgentVideoMeta(serviceClient, run.id, { partialAccept: stamp, stitchStartedAt: new Date().toISOString() })
+        await patchAgentVideoMeta(serviceClient, run.id, {
+          partialAccept: stamp,
+          stitchStartedAt: new Date().toISOString(),
+          stitchRedispatchCount: null,
+        })
       } else {
-        // retry_stitch: re-dispatch only. An item with failed scenes needs the consent stamp first —
-        // without it, "retry stitch" would be accept-partial with no provenance.
-        if (droppedIndexes.length > 0 && !priorStamp) {
-          return { ok: false, status: 409, reason: 'this video has failed scenes — accept the partial first' }
-        }
-        await patchAgentVideoMeta(serviceClient, run.id, { stitchStartedAt: new Date().toISOString() })
+        // retry_stitch: re-dispatch only, allowed whenever ≥1 clip-ready scene exists (R2-F8 — a
+        // clipless-completed scene must not 409 the retry; the zero-stitchable case already 409'd
+        // above). No provenance is stamped here — it is a re-dispatch, not a new drop decision; the
+        // response's droppedIndexes tells the caller exactly what will not be in the video. The
+        // explicit human retry also resets the auto-redispatch budget (R2-F6).
+        await patchAgentVideoMeta(serviceClient, run.id, {
+          stitchStartedAt: new Date().toISOString(),
+          stitchRedispatchCount: null,
+        })
       }
 
       // CAS `rendered → stitching`. The loser of a double-click matches zero rows → idempotent no-op.
@@ -188,12 +194,22 @@ export async function acceptPartialAndStitch(params: {
       }
       // Same stamp-time identity reset every stitching-writer performs (U12/F4): clear any stale
       // heartbeat and mint this dispatch's job id, so a zombie worker on a superseded job can never
-      // beat/complete this one.
+      // beat/complete this one. R2-F5: a REAL stamp failure (not the pre-DDL missing column) must
+      // not dispatch unfenced — treat it exactly like a dispatch failure (CAS'd revert below).
       const jobId = crypto.randomUUID()
-      const stamped = await stampStitchJob(serviceClient, co.id, jobId)
+      const stamp = await stampStitchJob(serviceClient, co.id, jobId)
+      if (stamp === 'failed') {
+        await serviceClient
+          .from('content_outputs')
+          .update({ video_status: 'rendered', video_stage: STITCH_FAILED_RETRYABLE_STAGE, video_progress: priorProgress })
+          .eq('id', co.id)
+          .eq('client_workspace_id', workspaceId)
+          .eq('video_status', 'stitching')
+        return { ok: false, status: 502, reason: 'stitch identity stamp failed — try again' }
+      }
 
       const aspectRatio = run.metadata?.agent_video?.aspectRatio ?? '9:16'
-      const posted = await postStitchJob({ contentOutputId: co.id, aspectRatio, sections, stitchJobId: stamped ? jobId : null })
+      const posted = await postStitchJob({ contentOutputId: co.id, aspectRatio, sections, stitchJobId: stamp === 'stamped' ? jobId : null })
       if (!posted.triggered) {
         // Revert to the retryable resting state, restoring the pre-claim progress (leaving 90 would
         // show a near-done bar on an item that is not stitching). The provenance stamp stays —

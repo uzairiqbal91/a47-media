@@ -57,7 +57,16 @@ export interface AgentVideoMeta {
   visualStyle?: string | null
   stitchStartedAt?: string | null
   partialAccept?: PartialAcceptStamp | null
+  /** R2-F2 — the human who instructed a failed-scene retry; the drain cron bills resumed batches to
+   *  them instead of the run owner. Cleared when the item settles (leaves `rendering`). */
+  retryActor?: string | null
+  /** R2-F6 — how many times the reconcile has AUTO-redispatched an accepted partial's stitch.
+   *  Capped (see MAX_STITCH_REDISPATCHES); cleared on completion and on explicit human retry. */
+  stitchRedispatchCount?: number | null
 }
+
+/** R2-F6 — auto-redispatch budget for an accepted partial before it parks for a manual retry. */
+export const MAX_STITCH_REDISPATCHES = 3
 
 /**
  * Merge a patch into `runs.metadata.agent_video` WITHOUT clobbering sibling keys (`aspectRatio`/
@@ -67,17 +76,21 @@ export interface AgentVideoMeta {
  * output. Best-effort — a metadata write failure must not fail the stitch itself (it only affects the
  * staleness watchdog) — but it IS logged: a silently-unstamped stitch is invisible to the watchdog.
  */
-export async function patchAgentVideoMeta(serviceClient: SupabaseClient, runId: string, patch: Partial<AgentVideoMeta>): Promise<void> {
+export async function patchAgentVideoMeta(serviceClient: SupabaseClient, runId: string, patch: Partial<AgentVideoMeta>): Promise<boolean> {
   const { data, error: readError } = await serviceClient.from('runs').select('metadata').eq('id', runId).maybeSingle()
   if (readError) {
     console.error(`[stitch] agent_video meta read failed for run ${runId}:`, readError.message)
-    return
+    return false
   }
   const metadata = ((data as { metadata?: Record<string, unknown> } | null)?.metadata ?? {}) as Record<string, unknown>
   const agentVideo = (metadata.agent_video ?? {}) as AgentVideoMeta
   const nextMeta = { ...metadata, agent_video: { ...agentVideo, ...patch } }
   const { error: writeError } = await serviceClient.from('runs').update({ metadata: nextMeta }).eq('id', runId)
-  if (writeError) console.error(`[stitch] agent_video meta write failed for run ${runId}:`, writeError.message)
+  if (writeError) {
+    console.error(`[stitch] agent_video meta write failed for run ${runId}:`, writeError.message)
+    return false
+  }
+  return true
 }
 
 /** Leave the item in the pre-U7 terminal state (scenes rendered; combine not done). */
@@ -90,39 +103,54 @@ async function markAwaitingStitch(serviceClient: SupabaseClient, workspaceId: st
 }
 
 /**
- * U12 + review F4 — best-effort reset of the per-dispatch stitch identity, run by every writer that
- * stamps a new `stitchStartedAt` (triggerStitch, the accept-partial CAS, watchdog reclaim, the
- * reconcile redispatch): clears any stale `stitch_heartbeat_at` AND stamps `stitch_job_id` (a fresh
- * uuid per dispatch; null on reclaim). The job id is what stops a ZOMBIE worker — one still
- * processing a superseded job for the same content output — from heartbeating/completing the NEW
- * job: the worker filters every PATCH by `stitch_job_id=eq.<its own id>`, so a stale worker's
- * writes match zero rows.
+ * How a {@link stampStitchJob} attempt ended:
+ *   - `stamped`     — heartbeat cleared AND the job id landed; the dispatcher sends the id.
+ *   - `unsupported` — the columns (or just `stitch_job_id`) do not exist yet (pre-/mixed-DDL); the
+ *                     dispatcher proceeds ID-FREE, by design (the pre-DDL semantics).
+ *   - `failed`      — a REAL error (not a missing column). R2-F5: dispatching anyway would silently
+ *                     disable the zombie fence, so dispatchers must treat this as a dispatch failure.
+ */
+export type StampStitchJobOutcome = 'stamped' | 'unsupported' | 'failed'
+
+/**
+ * U12 + review F4 — reset of the per-dispatch stitch identity, run by every writer that stamps a
+ * new `stitchStartedAt` (triggerStitch, the accept-partial CAS, watchdog reclaim, the reconcile
+ * redispatch): clears any stale `stitch_heartbeat_at` AND stamps `stitch_job_id` (a fresh uuid per
+ * dispatch; null on reclaim). The job id is what stops a ZOMBIE worker — one still processing a
+ * superseded job for the same content output — from heartbeating/completing the NEW job: the worker
+ * filters every PATCH by `stitch_job_id=eq.<its own id>`, so a stale worker's writes match zero rows.
  *
- * A separate best-effort UPDATE (not folded into the status write) so the pre-DDL window — where
- * the columns do not exist yet and the write would 42703 — degrades to a no-op instead of failing
- * the dispatch. Returns whether the stamp landed: a dispatcher only sends the job id to the worker
- * when it did (an unstamped row must not be filtered against an id it does not carry).
+ * Mixed-DDL robustness (R2-F4): when only `stitch_job_id` is missing, fall back to the heartbeat
+ * clear alone — the U12 heartbeat reset must never regress because the fence column lags it.
  */
 export async function stampStitchJob(
   serviceClient: SupabaseClient,
   contentOutputId: string,
   jobId: string | null,
-): Promise<boolean> {
+): Promise<StampStitchJobOutcome> {
   try {
-    const { error } = await serviceClient
+    const full = await serviceClient
       .from('content_outputs')
       .update({ stitch_heartbeat_at: null, stitch_job_id: jobId })
       .eq('id', contentOutputId)
-    if (error) {
-      if (!isMissingStitchColumn(error)) {
-        console.error(`[stitch] job stamp failed for ${contentOutputId}:`, error.message)
-      }
-      return false
+    if (!full.error) return 'stamped'
+    if (!isMissingStitchColumn(full.error)) {
+      console.error(`[stitch] job stamp failed for ${contentOutputId}:`, full.error.message)
+      return 'failed'
     }
-    return true
+
+    // Missing column: retry the heartbeat clear alone (mixed-DDL where only the job column lags).
+    const hbOnly = await serviceClient
+      .from('content_outputs')
+      .update({ stitch_heartbeat_at: null })
+      .eq('id', contentOutputId)
+    if (!hbOnly.error) return 'unsupported'
+    if (isMissingStitchColumn(hbOnly.error)) return 'unsupported' // fully pre-DDL — a no-op by design
+    console.error(`[stitch] heartbeat-only stamp failed for ${contentOutputId}:`, hbOnly.error.message)
+    return 'failed'
   } catch (err) {
     console.error(`[stitch] job stamp threw for ${contentOutputId}:`, err instanceof Error ? err.message : err)
-    return false
+    return 'failed'
   }
 }
 
@@ -214,9 +242,15 @@ export async function triggerStitch(params: {
     .eq('id', contentOutputId)
     .eq('client_workspace_id', workspaceId)
   const jobId = crypto.randomUUID()
-  const stamped = await stampStitchJob(serviceClient, contentOutputId, jobId)
+  const stamp = await stampStitchJob(serviceClient, contentOutputId, jobId)
+  if (stamp === 'failed') {
+    // R2-F5 — a real stamp error means dispatching would run UNFENCED (a zombie could complete this
+    // job). Treat it as a dispatch failure: back to `rendered`, retried next tick.
+    await markAwaitingStitch(serviceClient, workspaceId, contentOutputId)
+    return { triggered: false, reason: 'stitch identity stamp failed — will retry' }
+  }
 
-  const posted = await postStitchJob({ contentOutputId, aspectRatio, sections, stitchJobId: stamped ? jobId : null })
+  const posted = await postStitchJob({ contentOutputId, aspectRatio, sections, stitchJobId: stamp === 'stamped' ? jobId : null })
   if (!posted.triggered) {
     await markAwaitingStitch(serviceClient, workspaceId, contentOutputId)
   }

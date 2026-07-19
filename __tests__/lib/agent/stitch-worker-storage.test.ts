@@ -11,7 +11,7 @@ process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-key'
 process.env.STITCH_WORKER_SECRET = 'sekret'
 
 // Import AFTER env is set — config.ts reads process.env at module load.
-import { reportHeartbeat, reportCompletion, reportFailure } from '../../../stitch-worker/src/storage.js'
+import { reportHeartbeat, reportCompletion, reportFailure, reStampStitchJob } from '../../../stitch-worker/src/storage.js'
 
 const JOB = '11111111-2222-4333-8444-555555555555'
 
@@ -64,5 +64,36 @@ describe('stitch-worker PATCH identity (F4)', () => {
     fetchMock.mockResolvedValue(new Response('permission denied', { status: 403 }))
     await expect(reportCompletion('co-1', 'https://supa.example/final.mp4', JOB)).rejects.toThrow(/403/)
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('R2-#10: a 5xx even NAMING stitch_job_id does NOT fall back id-free — a transient fault keeps the fence', async () => {
+    // A 500 mentioning the column is a transient server error, not a schema gap; dropping the job
+    // filter here would let a zombie worker win the race. Must propagate, not retry id-free.
+    fetchMock.mockResolvedValue(new Response('deadlock on stitch_job_id index', { status: 503 }))
+    await expect(reportCompletion('co-1', 'https://supa.example/final.mp4', JOB)).rejects.toThrow(/503/)
+    expect(fetchMock).toHaveBeenCalledTimes(1) // no id-free retry
+  })
+})
+
+describe('stitch-worker reStampStitchJob (F1)', () => {
+  it('re-owns the row for the running job: PATCH sets stitch_job_id, filtered on the stitching state', async () => {
+    await reStampStitchJob('co-1', JOB)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const call = fetchMock.mock.calls[0]
+    const url = urlOf(call)
+    expect(url).toContain('id=eq.co-1')
+    expect(url).toContain('video_status=eq.stitching')
+    const body = JSON.parse(String((call[1] as { body: string }).body))
+    expect(body).toEqual({ stitch_job_id: JOB })
+  })
+
+  it('best-effort: a PATCH error is swallowed (never throws — the CAS completion is the real guard)', async () => {
+    fetchMock.mockResolvedValue(new Response('nope', { status: 500 }))
+    await expect(reStampStitchJob('co-1', JOB)).resolves.toBeUndefined()
+  })
+
+  it('best-effort: a thrown fetch (network) is swallowed', async () => {
+    fetchMock.mockRejectedValue(new Error('ECONNRESET'))
+    await expect(reStampStitchJob('co-1', JOB)).resolves.toBeUndefined()
   })
 })

@@ -836,7 +836,15 @@ async function executeReorderVideoScenes(
     return { success: false, error: 'No storyboard data found' }
   }
 
-  const sections = (storyboard.sections || (storyboard.graphic_structure as Record<string, unknown>)?.sections || []) as unknown[]
+  // MODERN agent-video items carry a top-level `storyboard.sections` (real per-scene render state);
+  // LEGACY authoring items only have `graphic_structure.sections`. The reordered array must be
+  // written back to WHERE IT CAME FROM — writing a top-level `sections` onto a legacy item would
+  // flip it into the modern branch of get_video_assembly (serializeVideoStatus over rows with no
+  // render_status → every scene falsely reported pending). R2-F9.
+  const isModern = Array.isArray(storyboard.sections)
+  const sections = (
+    isModern ? storyboard.sections : (storyboard.graphic_structure as Record<string, unknown> | undefined)?.sections ?? []
+  ) as unknown[]
   // `order` must be a full permutation of the existing indices — a subset or a duplicate would silently
   // drop scenes (and their billing bookkeeping) or clone them.
   if (!isFullPermutation(order, sections.length)) {
@@ -844,13 +852,12 @@ async function executeReorderVideoScenes(
   }
   const reordered = order.map((idx) => sections[idx]).filter(Boolean)
 
-  const updatedStoryboard = {
-    ...storyboard,
-    sections: reordered,
-    ...(storyboard.graphic_structure ? {
-      graphic_structure: { ...(storyboard.graphic_structure as Record<string, unknown>), sections: reordered }
-    } : {}),
-  }
+  const updatedStoryboard = isModern
+    ? { ...storyboard, sections: reordered }
+    : {
+        ...storyboard,
+        graphic_structure: { ...(storyboard.graphic_structure as Record<string, unknown>), sections: reordered },
+      }
 
   const { error } = await scoped.client
     .from('runs')
@@ -1001,8 +1008,10 @@ async function executeResolvePartialVideo(
     }
   }
 
-  // retry_failed — mirror the approve-render retry: verify the item is a held partial, then requeue
-  // ONLY the failed scenes via the same locked path (attributed to the run owner, like the route).
+  // retry_failed — verify the item is a held partial, then requeue ONLY the failed scenes via the
+  // same locked path. Billed/attributed to the INSTRUCTING human (R2-F6, below), NOT the run owner —
+  // the drain cron resumes later batches to the same human via the persisted retryActor. The
+  // narration voice still resolves to the run owner inside renderApprovedScenes (R2-F3).
   const { data: co } = await serviceClient
     .from('content_outputs')
     .select('id, content, review_status, video_status, run_id, runs!inner(id, publisher_id, storyboard, metadata)')

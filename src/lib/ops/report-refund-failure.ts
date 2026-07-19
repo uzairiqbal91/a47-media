@@ -41,21 +41,39 @@ export async function reportRefundFailure(
     // Dedupe-upsert without a custom RPC: try the increment first (the common steady-state for a
     // still-failing refund), insert when no row matched. The insert can lose a race to a concurrent
     // reporter — its unique-violation is retried once as an increment. Every arm is best-effort.
-    const bumpExisting = async (existing: { id: string; occurrence_count: number | null; status?: string | null }) => {
-      const { error: updateError } = await serviceClient
+    //
+    // Review F1 (+ round 2) — the reopen decision is computed from a pre-read snapshot, so the update
+    // is CAS'd on `status`: if a concurrent ack/resolve changed it between the read and the write, the
+    // update matches zero rows and we re-read once and re-decide against the fresh status. Without the
+    // CAS a recurrence could land on a row another staffer just resolved and stay invisibly buried.
+    const bumpExisting = async (
+      existing: { id: string; occurrence_count: number | null; status?: string | null },
+      depth = 0,
+    ): Promise<void> => {
+      const { data: updated, error: updateError } = await serviceClient
         .from('ops_alerts')
         .update({
           occurrence_count: (existing.occurrence_count ?? 1) + 1,
           last_seen_at: nowIso,
           message: report.message,
           context: report.context ?? {},
-          // Review F1 — a RECURRENCE of a resolved failure is a live problem again: REOPEN it (an
-          // operator who resolved it believes it fixed; a quietly-incrementing resolved row is
-          // invisible). An 'acked' row stays acked — it is already in the actionable lane.
+          // A RECURRENCE of a resolved failure is a live problem again: REOPEN it (an operator who
+          // resolved it believes it fixed; a quietly-incrementing resolved row is invisible). An
+          // 'acked' row stays acked — it is already in the actionable lane.
           ...(existing.status === 'resolved' ? { status: 'open', resolved_by: null, resolved_at: null } : {}),
         })
         .eq('id', existing.id)
-      if (updateError) console.error('[reportRefundFailure] alert update failed:', updateError.message)
+        .eq('status', existing.status ?? 'open')
+        .select('id')
+      if (updateError) {
+        console.error('[reportRefundFailure] alert update failed:', updateError.message)
+        return
+      }
+      if ((updated?.length ?? 0) === 0 && depth < 1) {
+        // Status changed under us — re-read the current row and re-apply against the fresh snapshot.
+        const { data: fresh } = await readExisting()
+        if (fresh) await bumpExisting(fresh, depth + 1)
+      }
     }
 
     const readExisting = () =>

@@ -86,10 +86,15 @@ export function serializeVideoStatus(params: {
     narrationUrl: s.narration_url ?? null,
   }))
 
-  // Counts mirror the accept-partial partition (review F10): `completed` = scenes that will
-  // actually be in a stitched video (completed AND clip present). A completed-but-clipless scene is
-  // transient (its permanent URL is still being re-synced) and counts as pending — claiming it
-  // completed would overstate what a stitch/accept can deliver.
+  // `completed` = scenes that could actually be in a stitched video (completed AND clip present).
+  // A completed-but-clipless scene counts as PENDING here — its permanent URL is still being
+  // re-synced, so claiming it completed would overstate what a stitch can deliver.
+  //
+  // DELIBERATE divergence from accept-partial's partition (review F10, round 2): accept-partial
+  // treats the SAME clipless-completed scene as DROPPED, because accept is a TERMINAL decision made
+  // at one instant (it stitches only what has a clip right now). This serializer is a LIVE VIEW —
+  // the scene is expected to heal (URL re-sync), so "pending" is the honest live status, not
+  // "dropped". Same predicate, opposite bucket, because one is a commitment and one is a snapshot.
   const completed = scenes.filter((s) => s.clipReady).length
   const failed = scenes.filter((s) => s.renderStatus === 'failed').length
   const pending = scenes.length - completed - failed

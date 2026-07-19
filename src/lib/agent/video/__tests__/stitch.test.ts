@@ -13,6 +13,7 @@ vi.mock('@/lib/api/advisory-lock', () => ({
 
 import {
   triggerStitch,
+  stampStitchJob,
   reclaimStalledStitches,
   recoverStitchFailures,
   STITCH_STALE_MS,
@@ -140,6 +141,83 @@ describe('triggerStitch', () => {
     const res = await triggerStitch({ serviceClient: client, ...BASE, sections: sections() })
     expect(res.triggered).toBe(false)
     expect(res.reason).toMatch(/ECONNREFUSED/)
+    expect(updates[updates.length - 1]).toMatchObject({ video_status: 'rendered' })
+  })
+})
+
+describe('stampStitchJob (F4/F5 identity + R2-F4 mixed-DDL)', () => {
+  /** A client whose content_outputs update returns a scripted sequence of {error} results. */
+  function stampClient(results: Array<{ error: { code?: string; message: string } | null }>) {
+    let call = 0
+    const attempted: Array<Record<string, unknown>> = []
+    const obj: Record<string, unknown> = {}
+    obj.from = () => obj
+    obj.update = (vals: Record<string, unknown>) => { attempted.push(vals); return obj }
+    obj.eq = () => obj
+    obj.then = (res: (v: unknown) => unknown) => Promise.resolve(results[call++] ?? { error: null }).then(res)
+    return { client: obj as never, attempted }
+  }
+
+  beforeEach(() => vi.spyOn(console, 'error').mockImplementation(() => {}))
+
+  it('both columns present → stamped (heartbeat cleared + job id set in ONE write)', async () => {
+    const { client, attempted } = stampClient([{ error: null }])
+    expect(await stampStitchJob(client, 'co-1', 'job-1')).toBe('stamped')
+    expect(attempted[0]).toEqual({ stitch_heartbeat_at: null, stitch_job_id: 'job-1' })
+  })
+
+  it('R2-F4 mixed-DDL: only stitch_job_id missing → falls back to heartbeat-only, returns unsupported', async () => {
+    const { client, attempted } = stampClient([
+      { error: { code: 'PGRST204', message: "column content_outputs.stitch_job_id does not exist" } },
+      { error: null }, // heartbeat-only retry succeeds
+    ])
+    expect(await stampStitchJob(client, 'co-1', 'job-1')).toBe('unsupported')
+    expect(attempted[1]).toEqual({ stitch_heartbeat_at: null }) // the heartbeat reset NEVER regresses
+  })
+
+  it('fully pre-DDL: both columns missing → unsupported no-op (heartbeat retry also missing-column)', async () => {
+    const { client } = stampClient([
+      { error: { code: 'PGRST204', message: 'stitch_job_id does not exist' } },
+      { error: { code: 'PGRST204', message: 'stitch_heartbeat_at does not exist' } },
+    ])
+    expect(await stampStitchJob(client, 'co-1', 'job-1')).toBe('unsupported')
+  })
+
+  it('R2-F5: a REAL (non-column) error → failed, so the dispatcher will not run unfenced', async () => {
+    const { client } = stampClient([{ error: { code: '500', message: 'deadlock detected' } }])
+    expect(await stampStitchJob(client, 'co-1', 'job-1')).toBe('failed')
+  })
+})
+
+describe('triggerStitch — R2-F5 stamp failure is a dispatch failure', () => {
+  it('a real stamp error reverts to rendered and never POSTs (no unfenced dispatch)', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 202 }))
+    vi.stubGlobal('fetch', fetchMock)
+    // content_outputs: 1st update = "mark stitching" (ok), 2nd = stampStitchJob (real error),
+    // 3rd = markAwaitingStitch revert (ok). runs updates always ok.
+    let coCall = 0
+    const updates: Array<Record<string, unknown>> = []
+    const obj: Record<string, unknown> = {}
+    let table = ''
+    obj.from = (t: string) => { table = t; return obj }
+    obj.select = () => obj
+    obj.update = (vals: Record<string, unknown>) => {
+      if (table === 'content_outputs') updates.push(vals)
+      obj._isStamp = table === 'content_outputs' && 'stitch_job_id' in vals
+      return obj
+    }
+    obj.eq = () => obj
+    obj.maybeSingle = async () => ({ data: table === 'runs' ? { metadata: { agent_video: {} } } : null, error: null })
+    obj.then = (res: (v: unknown) => unknown) => {
+      const isStamp = obj._isStamp
+      obj._isStamp = false
+      coCall++
+      return Promise.resolve({ error: isStamp ? { code: '500', message: 'deadlock' } : null }).then(res)
+    }
+    const res = await triggerStitch({ serviceClient: obj as never, ...BASE, sections: sections() })
+    expect(res.triggered).toBe(false)
+    expect(res.reason).toMatch(/stamp failed/)
+    expect(fetchMock).not.toHaveBeenCalled() // never dispatched unfenced
     expect(updates[updates.length - 1]).toMatchObject({ video_status: 'rendered' })
   })
 })

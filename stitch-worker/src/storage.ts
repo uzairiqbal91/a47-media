@@ -106,11 +106,55 @@ async function patchContentOutput(
   let res = await attempt(true)
   if (!res.ok && stitchJobId) {
     const body = (await res.text()).slice(0, 300)
-    if (!body.includes('stitch_job_id')) throw new Error(`content_outputs PATCH ${res.status}: ${body}`)
+    // Retry id-free ONLY on a client-side missing-column error (PGRST204 → HTTP 4xx naming the
+    // column). A 5xx is a transient server fault, NOT a schema gap — dropping the job-id fence on
+    // it would let a zombie worker win the race, so re-throw instead of falling back id-free.
+    const missingColumn = res.status >= 400 && res.status < 500 && body.includes('stitch_job_id')
+    if (!missingColumn) throw new Error(`content_outputs PATCH ${res.status}: ${body}`)
     res = await attempt(false) // pre-DDL: the filter column is missing — id-free semantics
   }
   if (!res.ok) {
     throw new Error(`content_outputs PATCH ${res.status}: ${(await res.text()).slice(0, 300)}`)
+  }
+}
+
+/**
+ * F1 (round 2) — re-own a row for a still-running job after a watchdog re-dispatch.
+ *
+ * When the app's staleness watchdog re-dispatches a job it believes stranded, it stamps a NEW
+ * `stitch_job_id` on the row. But if the ORIGINAL job is merely queued/running here (not dead), the
+ * worker dedupes the duplicate POST — leaving the row carrying an id no live job holds, so the
+ * original's completion PATCH (filtered on its own, now-superseded id) matches zero rows and the
+ * finished video is silently discarded.
+ *
+ * On a dedupe, the worker re-stamps the row back to the RUNNING job's id, so its completion lands.
+ * Safe because only a live in-flight job (the one the worker is actually processing) re-stamps.
+ * Best-effort: swallow everything (a missing column pre-DDL, a transient error, a row no longer
+ * `stitching`) — the CAS'd completion is still the ultimate guard.
+ */
+export async function reStampStitchJob(contentOutputId: string, jobId: string): Promise<void> {
+  try {
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/content_outputs?id=eq.${encodeURIComponent(contentOutputId)}&video_status=eq.stitching`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: SUPABASE_SERVICE_KEY,
+          Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify({ stitch_job_id: jobId }),
+        signal: AbortSignal.timeout(PATCH_TIMEOUT_MS),
+      },
+    )
+    if (!res.ok) {
+      console.warn(
+        `[stitch] ${contentOutputId}: re-stamp to running job skipped — ${res.status} ${(await res.text()).slice(0, 150)}`,
+      )
+    }
+  } catch (err) {
+    console.warn(`[stitch] ${contentOutputId}: re-stamp threw — ${err instanceof Error ? err.message.slice(0, 150) : err}`)
   }
 }
 

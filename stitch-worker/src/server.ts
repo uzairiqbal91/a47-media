@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
 import { assertConfig, STITCH_SECRET, PORT } from './config.js'
 import { stitchScenes, type StitchScene } from './stitch.js'
-import { downloadTo, uploadFinalVideo, reportCompletion, reportFailure, reportHeartbeat } from './storage.js'
+import { downloadTo, uploadFinalVideo, reportCompletion, reportFailure, reportHeartbeat, reStampStitchJob } from './storage.js'
 
 assertConfig()
 
@@ -39,10 +39,14 @@ let running = false
 const queue: Array<() => Promise<void>> = []
 // In-flight dedupe: the app's staleness watchdog re-POSTs a job it believes stranded, but under a
 // backlogged queue the original may simply not have run yet — accepting the duplicate would burn a
-// full second download+ffmpeg+upload cycle for the same output. Keyed by contentOutputId, cleared
-// when the job finishes (either way); the completion PATCH is CAS'd on `video_status=stitching`, so
-// re-running after a genuine crash is still safe.
-const inFlight = new Set<string>()
+// full second download+ffmpeg+upload cycle for the same output. Keyed by contentOutputId → the
+// running job's `stitchJobId` (or null pre-DDL), cleared when the job finishes (either way); the
+// completion PATCH is CAS'd on `video_status=stitching`, so re-running after a genuine crash is safe.
+//
+// F1 (round 2): the value is the RUNNING job's id so a dedupe can re-stamp the row back to it — a
+// watchdog re-dispatch stamps a fresh id the running job does not carry, which would otherwise strand
+// the finished video (its completion filters on the superseded id → zero rows).
+const inFlight = new Map<string, string | null>()
 async function pump() {
   if (running) return
   running = true
@@ -84,12 +88,20 @@ app.post('/stitch', async (req, res) => {
     return res.status(400).json({ error: 'a UUID contentOutputId and scenes[].clipUrl are required' })
   }
 
-  // Duplicate of a job already queued/running (watchdog re-POST under backlog) → acknowledge, don't re-queue.
+  // Duplicate of a job already queued/running (watchdog re-POST under backlog) → acknowledge, don't
+  // re-queue. F1: re-stamp the row back to the RUNNING job's id so its completion PATCH still lands
+  // (the incoming duplicate carries a newer id from the watchdog re-dispatch; the running job we
+  // hold does not). Only when the running job HAS an id and it differs — an id-free (pre-DDL)
+  // running job filters nothing, so its completion matches regardless.
   if (inFlight.has(contentOutputId)) {
+    const runningJobId = inFlight.get(contentOutputId) ?? null
     console.log(`[stitch] ${contentOutputId}: duplicate request deduped (already queued/running)`)
-    return res.status(202).json({ accepted: true, deduped: true, contentOutputId })
+    if (runningJobId && runningJobId !== stitchJobId) {
+      void reStampStitchJob(contentOutputId, runningJobId)
+    }
+    return res.status(202).json({ accepted: true, deduped: true, contentOutputId, runningJobId })
   }
-  inFlight.add(contentOutputId)
+  inFlight.set(contentOutputId, stitchJobId)
 
   // Accept immediately; the feed polls content_outputs for completion.
   res.status(202).json({ accepted: true, contentOutputId, scenes: scenes.length, queued: queue.length + (running ? 1 : 0) })

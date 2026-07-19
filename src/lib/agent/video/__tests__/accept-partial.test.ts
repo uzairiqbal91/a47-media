@@ -230,11 +230,23 @@ describe('acceptPartialAndStitch — retry_stitch', () => {
     expect(stamped.stitchStartedAt).toBeTruthy()
   })
 
-  it('409 when failed scenes exist but no prior accept stamp (consent required first)', async () => {
+  it('R2-F8: retry_stitch re-dispatches with failed scenes present + NO prior stamp, when ≥1 clip-ready', async () => {
+    // Round 2 removed the "accept the partial first" 409 — a retry_stitch is a re-dispatch, not a
+    // new drop decision. It stitches only the clip-ready scenes (postStitchJob filters); the
+    // response's droppedIndexes tells the caller what will not be in the video. The zero-stitchable
+    // case is still guarded by the "no completed scenes to stitch" 409 above.
     const { client } = fakeClient({ video_stage: STITCH_FAILED_RETRYABLE_STAGE })
     const res = await acceptPartialAndStitch({ serviceClient: client, ...BASE, mode: 'retry_stitch' })
+    expect(res.ok).toBe(true)
+    expect((res as { droppedIndexes: number[] }).droppedIndexes).toEqual([1]) // the failed scene
+  })
+
+  it('R2-F8: retry_stitch 409s ONLY when there is nothing clip-ready to stitch', async () => {
+    const noClips = sections().map((s) => ({ ...s, render_status: 'failed' as const, clip_url: null }))
+    const { client } = fakeClient({ sections: noClips, video_stage: STITCH_FAILED_RETRYABLE_STAGE })
+    const res = await acceptPartialAndStitch({ serviceClient: client, ...BASE, mode: 'retry_stitch' })
     expect(res).toMatchObject({ ok: false, status: 409 })
-    expect((res as { reason: string }).reason).toMatch(/accept the partial first/)
+    expect((res as { reason: string }).reason).toMatch(/no completed scenes/)
   })
 
   it('proceeds when failed scenes exist AND a prior accept stamp is present (no re-consent)', async () => {

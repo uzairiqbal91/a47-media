@@ -30,7 +30,7 @@ const ITEMS_PER_TICK = 2
 interface RunMeta {
   id: string
   publisher_id: string
-  metadata: { agent_video?: { aspectRatio?: string | null; visualStyle?: string | null } } | null
+  metadata: { agent_video?: { aspectRatio?: string | null; visualStyle?: string | null; retryActor?: string | null } } | null
 }
 interface RenderingRow {
   id: string
@@ -103,10 +103,13 @@ export async function GET(request: NextRequest) {
     // the newer rows behind it (they'd never be serviced on this or — being oldest-first — later ticks).
     try {
       // Resume any still-queued scenes (bounded), then reconcile submitted ones + maybe flip to rendered.
+      // R2-F2 — a retry instructed via the agent persists its billing actor (`retryActor`); resumed
+      // batches bill THAT human, not the run owner. The narration voice stays keyed to the run owner
+      // regardless (voiceOwnerId defaults to run.publisher_id inside — R2-F3).
       const submit = await renderApprovedScenes({
         serviceClient,
         workspaceId,
-        actorUserId: run.publisher_id,
+        actorUserId: meta?.retryActor ?? run.publisher_id,
         contentOutputId: row.id,
         aspectRatio,
         visualStyle,
