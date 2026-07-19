@@ -1,96 +1,124 @@
-# Fresh-replay migration discipline (Plan U1 / R15).
+# Fresh-replay migration discipline (#315, reshaped by the 2026-07-19 batch plan).
 #
-# This is the FIRST CI in this repo. It replays every file in
-# supabase/migrations/ on a clean Supabase local stack (catching the
-# alphabetical-ordering FK-replay class of bug — see
-# docs/solutions/database-issues/supabase-migration-alphabetical-ordering-fk-replay-fix-2026-05-12.md),
-# then runs the blanket REVOKE probe (AE15 / sec-new-01) and the Vitest suite.
+# ═══ What this job certifies ═══
 #
-# KNOWN PRE-EXISTING ISSUE (surfaced by this CI's first run, PR #262): the repo's HISTORICAL
-# migrations use a dash-dated name (e.g. 2026-02-19-brand-rag-setup.sql) that the Supabase CLI
-# SKIPS — it only applies <timestamp>_name.sql files. So foundational tables (content_outputs, …)
-# are never created on a fresh DB and the first timestamp-named ALTER fails ("relation does not
-# exist"). Fresh-replay therefore CANNOT pass until those legacy files are renamed to the
-# YYYYMMDD*_name.sql pattern (a tracked, separate repo-hygiene task). Until then the fresh-replay
-# job SELF-SKIPS with a GREEN result + a warning annotation listing the offending legacy files, and
-# AUTO-ACTIVATES into a real fresh-replay gate the moment no dash-dated migrations remain; the
-# `vitest` job below is the hard gate. The new migrations added in this work are already correctly
-# timestamp-named.
+# "Every post-baseline delta applies cleanly to the prod-verified baseline, and the resulting
+# schema passes the blanket REVOKE probe." That is the only honest guarantee available:
+# `supabase/migrations/` cannot build a database from nothing — no migration ever created the
+# foundational tables (`runs`, `publishers`, `content_outputs`, …); they exist only in the
+# hand-built `supabase/baseline/` dump of production (2026-07-14), and the ~130 pre-baseline
+# deltas now live, unreplayable, in `supabase/migrations-archive/`. See
+# `supabase/baseline/README.md` and `supabase/migrations-archive/README.md`.
+#
+# ═══ History — why this file was rewritten ═══
+#
+# The previous version of this job NEVER RAN its replay or the probe. A filename gate
+# ("skip while dash-dated legacy migrations exist") skipped every step and reported SUCCESS —
+# a silent pass that stood while `authenticated` held TRUNCATE on ~80 tables. Its header also
+# claimed the dash-dated files held the foundational DDL and that renaming them would let a
+# `supabase start` replay pass; both claims were false (the foundational tables appear in NO
+# migration of either naming style, and the baseline's `\restrict` meta-commands cannot be
+# ingested by the CLI's replay). The gate is gone: this job now runs, for real, on every PR
+# that touches the schema surface. The unit-test job it used to carry lives in unit.yml.
+#
+# The harness mirrors integration.yml's proven shape: pgvector service container, psql 17
+# (the baseline carries `\restrict` / `\unrestrict`, which older clients die on), seed the
+# baseline, apply `supabase/migrations/*.sql` in filename order, probe.
 name: migrations-fresh-replay
 
 on:
   pull_request:
     paths:
-      - "supabase/migrations/**"
+      - "supabase/**"
       - "scripts/compliance/**"
-      - "src/**"
       - ".github/workflows/migrations-fresh-replay.yml"
   push:
     branches: [main]
     paths:
-      - "supabase/migrations/**"
+      - "supabase/**"
+      - "scripts/compliance/**"
+      - ".github/workflows/migrations-fresh-replay.yml"
 
 jobs:
   fresh-replay:
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        # pgvector, NOT plain postgres:17 — the prelude runs `CREATE EXTENSION vector`, and a
+        # stock image fails on the first statement of the restore (same as integration.yml).
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # Connect AS `postgres`: the dump's `ALTER DEFAULT PRIVILEGES FOR ROLE postgres` only
+      # reproduces the default-grant footgun when objects are created by that role — which is
+      # also how prod migrations run. The Docker image ships the role as superuser.
+      ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
+      REPLAY_URL: postgres://postgres:postgres@localhost:5432/fresh_replay
+
     steps:
       - uses: actions/checkout@v4
 
-      # GATE: the Supabase CLI only applies <timestamp>_name.sql migrations. While the repo still
-      # has legacy dash-dated files (YYYY-MM-DD-name.sql) it silently SKIPS, a fresh replay can't
-      # build the schema — so SKIP the replay with a GREEN result + a loud warning. This job
-      # auto-activates into a real fresh-replay gate the moment no legacy files remain.
-      - name: Gate on CLI-compatible migration names
-        id: naming
+      # psql 17, not ubuntu's default client. `supabase/baseline/0001_public_schema.sql`
+      # carries `\restrict` / `\unrestrict` — psql meta-commands emitted by pg_dump since the
+      # 17.6 security release. An older psql dies on the first one.
+      - name: Install psql 17
         run: |
-          legacy=$(ls supabase/migrations 2>/dev/null | grep -E '\.sql$' | grep -vE '^[0-9]{8}' || true)
-          if [ -n "$legacy" ]; then
-            echo "::warning::fresh-replay SKIPPED — rename these legacy migrations to YYYYMMDD*_name.sql before the Supabase CLI will apply them:"
-            echo "$legacy"
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "All migrations are CLI-compatible — running the full fresh replay."
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17
+          psql --version
+
+      - name: Seed the prod-verified baseline
+        run: |
+          psql "$ADMIN_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE fresh_replay OWNER postgres'
+          psql "$REPLAY_URL" -v ON_ERROR_STOP=1 -q -f supabase/baseline/0000_supabase_prelude.sql
+          psql "$REPLAY_URL" -v ON_ERROR_STOP=1 -q -f supabase/baseline/0001_public_schema.sql
+
+      # The empty-set and stray-file guards mirror global-setup.ts. A bare `for f in $(ls …)`
+      # would silently iterate zero times on an empty/renamed directory (command substitution is
+      # exempt from `bash -e`) and report SUCCESS having applied nothing — the exact silent-pass
+      # class this workflow exists to kill.
+      - name: Apply post-baseline migrations in filename order
+        run: |
+          shopt -s nullglob
+          files=(supabase/migrations/*.sql)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::supabase/migrations/ contains no .sql files — the tree is broken, not empty"
+            exit 1
           fi
-
-      - name: Set up Supabase CLI
-        if: steps.naming.outputs.skip == 'false'
-        uses: supabase/setup-cli@v1
-        with:
-          version: latest
-
-      # Boots local Postgres (auth schema + roles) and applies every migration on a fresh DB.
-      - name: Fresh replay (supabase start)
-        if: steps.naming.outputs.skip == 'false'
-        run: supabase start
-
-      - name: Reset to prove clean re-apply (no seed)
-        if: steps.naming.outputs.skip == 'false'
-        run: supabase db reset --no-seed
+          for f in $(printf '%s\n' "${files[@]}" | LC_ALL=C sort); do
+            base="$(basename "$f")"
+            if [[ "$base" < "20260714" ]]; then
+              echo "::error::pre-baseline filename in supabase/migrations/ — move it to supabase/migrations-archive/: $base"
+              exit 1
+            fi
+            echo "── applying $f"
+            psql "$REPLAY_URL" -v ON_ERROR_STOP=1 -q -f "$f"
+          done
+          echo "Applied ${#files[@]} migrations."
 
       - name: Blanket REVOKE probe (AE15 / sec-new-01)
-        if: steps.naming.outputs.skip == 'false'
         run: |
-          DB_URL="$(supabase status -o env | grep '^DB_URL=' | cut -d= -f2- | tr -d '"')"
-          ROWS="$(psql "$DB_URL" -At -f scripts/compliance/revoke-probe.sql)"
+          ROWS="$(psql "$REPLAY_URL" -v ON_ERROR_STOP=1 -At -f scripts/compliance/revoke-probe.sql)"
           if [ -n "$ROWS" ]; then
-            echo "::error::SECURITY DEFINER functions reachable by authenticated/PUBLIC:"
+            echo "::error::REVOKE probe failed — offending objects:"
             echo "$ROWS"
             exit 1
           fi
-          echo "REVOKE probe passed: no SECURITY DEFINER function is authenticated/PUBLIC-executable."
-
-      - name: Stop stack
-        if: always() && steps.naming.outputs.skip == 'false'
-        run: supabase stop --no-backup
-
-  vitest:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: "npm"
-      - run: npm ci
-      - run: npm run test:run
+          echo "REVOKE probe passed: no SECURITY DEFINER function reachable by authenticated/PUBLIC, no TRUNCATE grant to anon/authenticated."

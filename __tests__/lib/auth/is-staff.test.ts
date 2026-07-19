@@ -1,6 +1,6 @@
 /**
  * Tests for the `is_staff` mechanism introduced in
- * supabase/migrations/20260511_add_is_staff_to_publishers.sql.
+ * supabase/migrations-archive/20260511_add_is_staff_to_publishers.sql.
  *
  * The is_staff() function and protection trigger both live in Postgres, so
  * the meaningful behavioural assertions require a real Supabase test database.
@@ -24,7 +24,7 @@ import path from 'node:path';
 
 const MIGRATION_PATH = path.resolve(
   __dirname,
-  '../../../supabase/migrations/20260511_add_is_staff_to_publishers.sql',
+  '../../../supabase/migrations-archive/20260511_add_is_staff_to_publishers.sql',
 );
 
 const migrationSql = readFileSync(MIGRATION_PATH, 'utf8');

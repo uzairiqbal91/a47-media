@@ -160,7 +160,7 @@ Migration logic (`src/lib/workspace/workspace-migration.ts`):
 GET /api/workspaces/cutover-status
 ```
 
-Returns readiness report. When all tables show zero NULL `client_workspace_id` rows, run `PREPARED_set_workspace_id_not_null.sql` to enforce NOT NULL constraints.
+Returns readiness report. When all tables show zero NULL `client_workspace_id` rows, run `supabase/prepared/PREPARED_set_workspace_id_not_null.sql` to enforce NOT NULL constraints. (The file lives in `supabase/prepared/` — deliberately outside `supabase/migrations/`, so no replay tooling can ever auto-apply a cutover prod has not made.)
 
 ## File Locations
 
