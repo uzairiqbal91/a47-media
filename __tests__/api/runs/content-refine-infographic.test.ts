@@ -188,6 +188,23 @@ describe('refine route — infographic branch', () => {
     expect(refunds(state)).toHaveLength(0)
   })
 
+  it('R2-gate: a 5th refine does NOT drop the earliest paid instruction (char-budget cap, not count)', async () => {
+    // Four prior instructions already accumulated; the 5th must keep ALL of them (well under the
+    // char budget) — a count cap (slice -4) would silently revert the 1st paid change.
+    const state = makeState()
+    ;(state.currentContent.infographic_image as Record<string, unknown>).style_guidance =
+      'one navy background\ntwo bigger title\nthree rust accent\nfour tighter spacing'
+    createClient.mockReturnValue(supabaseFor(state))
+    createServiceClient.mockReturnValue(serviceFor(state))
+
+    await POST(req('five add a source line'), params)
+    const call = generateInfographicImage.mock.calls[0][0]
+    expect(call.styleGuidance).toBe(
+      'one navy background\ntwo bigger title\nthree rust accent\nfour tighter spacing\nfive add a source line',
+    )
+    expect(call.styleGuidance).toContain('one navy background') // the earliest paid change survives
+  })
+
   it('falls back to the latest storyboard when the provenance artifact is gone', async () => {
     const state = makeState({ artifactById: null })
     createClient.mockReturnValue(supabaseFor(state))

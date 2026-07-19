@@ -51,28 +51,31 @@ export async function POST(
   let refundAmount = 0
   let refundPublisherId = ''
   // ONE refund implementation for every failure path (early returns AND the handler-wide
-  // catch). Never throws; retries once on a FRESH service client (a transient failure on the
-  // request-scoped client must not silently keep the user's charge); zeroes refundAmount on
-  // success so a later path can never double-refund.
+  // catch). Never throws; zeroes refundAmount on success so a later path can never double-refund.
+  //
+  // SINGLE attempt, deliberately: `refund_credits(p_publisher_id, p_amount, …)` has NO dedupe key
+  // here (content credits carry no p_video_gen_id), so it is NOT idempotent. Retrying on a lost
+  // response could double-credit the user when the first call actually committed on Postgres —
+  // silent money loss. A transient refund miss leaves refundAmount > 0 and is logged (recoverable,
+  // and staff-visible via the ops-alerts path once wired); that is strictly safer than a
+  // non-idempotent retry.
   const refundDeducted = async (description: string) => {
     if (refundAmount <= 0 || !refundPublisherId) return
-    for (let attempt = 0; attempt < 2 && refundAmount > 0; attempt++) {
-      try { // rpc-trycatch-ok: best-effort refund on a failure path; { error } checked below
-        const client = await createServiceClient()
-        const { error: refundRpcError } = await client.rpc('refund_credits', {
-          p_publisher_id: refundPublisherId,
-          p_amount: refundAmount,
-          p_description: description,
-        })
-        if (!refundRpcError) {
-          refundAmount = 0
-          console.log(`[Refine Route] refunded after failure: ${description}`)
-        } else {
-          console.error('[Refine Route] Failed to refund credits:', refundRpcError)
-        }
-      } catch (refundError) {
-        console.error('[Refine Route] Failed to refund credits (threw):', refundError)
+    try { // rpc-trycatch-ok: best-effort refund on a failure path; { error } checked below
+      const client = await createServiceClient()
+      const { error: refundRpcError } = await client.rpc('refund_credits', {
+        p_publisher_id: refundPublisherId,
+        p_amount: refundAmount,
+        p_description: description,
+      })
+      if (!refundRpcError) {
+        refundAmount = 0
+        console.log(`[Refine Route] refunded after failure: ${description}`)
+      } else {
+        console.error('[Refine Route] Failed to refund credits:', refundRpcError)
       }
+    } catch (refundError) {
+      console.error('[Refine Route] Failed to refund credits (threw):', refundError)
     }
   }
   try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
@@ -244,12 +247,23 @@ export async function POST(
 
       // Accumulate instructions across refines: each render is fresh from the storyboard, so
       // without carrying the history a paid-for earlier refinement would silently revert.
-      // Bounded to the LAST 4 instructions (each ≤500 chars) — unbounded growth would
-      // eventually blow the provider's prompt budget and wedge every later refine.
+      // Bounded by a CHARACTER budget (not a fixed count): keep the newest instructions that fit
+      // under STYLE_GUIDANCE_MAX_CHARS so normal use (well over a dozen typical instructions)
+      // never drops a paid-for change; only a pathological refine history trims its oldest entries
+      // to protect the provider prompt budget. Counting-based caps (e.g. last-4) reverted paid
+      // work on the 5th refine.
+      const STYLE_GUIDANCE_MAX_CHARS = 4000
       const priorGuidance = (currentContent.infographic_image.style_guidance ?? '') as string
-      const accumulatedGuidance = [...priorGuidance.split('\n').filter(Boolean), sanitizedInstruction]
-        .slice(-4)
-        .join('\n')
+      const allInstructions = [...priorGuidance.split('\n').filter(Boolean), sanitizedInstruction]
+      const kept: string[] = []
+      let budget = STYLE_GUIDANCE_MAX_CHARS
+      for (let i = allInstructions.length - 1; i >= 0; i--) {
+        const line = allInstructions[i]
+        if (kept.length > 0 && line.length + 1 > budget) break // keep at least the newest instruction
+        kept.unshift(line)
+        budget -= line.length + 1
+      }
+      const accumulatedGuidance = kept.join('\n')
 
       const validRatio = aspectRatio && VALID_ASPECT_RATIOS.includes(aspectRatio) ? aspectRatio : '9:16'
       const nextVersion = currentContent.version_number + 1

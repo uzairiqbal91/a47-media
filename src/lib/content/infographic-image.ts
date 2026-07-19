@@ -185,11 +185,15 @@ export async function generateInfographicImage(
     throw err
   }
 
-  const postProcess = async (): Promise<Buffer> => {
+  // Download → overlay → upload run under ONE combined deadline so the TOTAL render budget
+  // COMPOSES to a hard ceiling: render(210) + post(60) = 270 ≤ maxDuration(300). Two separate
+  // 60s deadlines summed to 330 > 300, which let Vercel kill the function mid-upload AFTER
+  // deduct_credits without any withDeadline firing (the deduct-first stranded-charge window).
+  const postProcessAndUpload = async (): Promise<void> => {
     const res = await fetch(tempUrl, { signal: AbortSignal.timeout(30_000) })
     if (!res.ok) throw new Error(`infographic download failed: ${res.status}`)
     const raw = Buffer.from(await res.arrayBuffer())
-    return overlayInfographicText(raw, {
+    const composed = await overlayInfographicText(raw, {
       graphicStructure,
       width: dims.width,
       height: dims.height,
@@ -198,19 +202,14 @@ export async function generateInfographicImage(
         : (graphicStructure.design_specs?.color_palette ?? []),
       credit: brand.name,
     })
-  }
-  const composed = await withDeadline(postProcess(), POSTPROCESS_DEADLINE_MS, 'infographic post-processing')
-
-  // upsert: a failed DB write AFTER a successful upload orphans `v{N}.png`; the retry (same
-  // next version) must overwrite that orphan, not 409 on it forever.
-  const { error: uploadError } = await withDeadline(
-    uploadClient.storage
+    // upsert: a failed DB write AFTER a successful upload orphans `v{N}.png`; the retry (same
+    // next version) must overwrite that orphan, not 409 on it forever.
+    const { error: uploadError } = await uploadClient.storage
       .from('infographics')
-      .upload(storagePath, composed, { contentType: 'image/png', upsert: true }),
-    POSTPROCESS_DEADLINE_MS,
-    'infographic upload',
-  )
-  if (uploadError) throw new Error(`infographic upload failed: ${uploadError.message}`)
+      .upload(storagePath, composed, { contentType: 'image/png', upsert: true })
+    if (uploadError) throw new Error(`infographic upload failed: ${uploadError.message}`)
+  }
+  await withDeadline(postProcessAndUpload(), POSTPROCESS_DEADLINE_MS, 'infographic post-processing')
 
   const { data: urlData } = uploadClient.storage.from('infographics').getPublicUrl(storagePath)
 
