@@ -39,7 +39,7 @@ export async function GET(
   // Fetch last 200 messages in reverse, then flip for chronological order
   const { data: messagesDesc, error } = await client
     .from('agent_messages')
-    .select('id, role, message_type, content, metadata, created_at')
+    .select('id, role, message_type, content, metadata, created_at, sender_id')
     .eq('conversation_id', conversationId)
     .order('created_at', { ascending: false })
     .limit(200)
@@ -54,5 +54,26 @@ export async function GET(
     .reverse()
     .filter((m) => ['text', 'tool_call', 'error', 'status'].includes(m.message_type))
 
-  return NextResponse.json({ messages: displayable })
+  // Label each human message with its sender's name (R11). Only 'user' turns carry a sender_id;
+  // agent/tool/system messages leave it null → senderName null. One batched publishers lookup.
+  const senderIds = Array.from(
+    new Set(displayable.map((m) => m.sender_id).filter((id): id is string => Boolean(id))),
+  )
+  const nameById = new Map<string, string>()
+  if (senderIds.length > 0) {
+    const { data: senders } = await client
+      .from('publishers')
+      .select('id, display_name, name')
+      .in('id', senderIds)
+    for (const p of senders || []) {
+      nameById.set(p.id, p.display_name || p.name || 'Unknown')
+    }
+  }
+
+  const messages = displayable.map(({ sender_id, ...m }) => ({
+    ...m,
+    senderName: sender_id ? nameById.get(sender_id) || 'Unknown' : null,
+  }))
+
+  return NextResponse.json({ messages })
 }

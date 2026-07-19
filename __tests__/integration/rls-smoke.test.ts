@@ -1311,3 +1311,102 @@ describe('story_shots_insert episode consistency — the self-comparison is gone
     expect(res.rowCount).toBe(1)
   })
 })
+
+// U8 — the chat-attribution columns are server-managed. The workspace CREATOR is the forge threat:
+// agent_conversations / agent_messages carry `GRANT ALL TO authenticated` + a created_by-only
+// `workspace_owner_all` policy, so the owner can write these tables directly via PostgREST. The
+// BEFORE INSERT OR UPDATE trigger must block them forging OR clearing started_by / sender_id, while
+// leaving normal writes and the real service-role stamp untouched. Prove it BOTH ways — a block-only
+// test passes while chat is broken for everyone. Owner acts as `authenticated` with an OWNING userId
+// so RLS matches the row and the BEFORE UPDATE trigger actually fires (the SET-ROLE false-negative).
+describe('agent chat attribution — server-managed (U8)', () => {
+  async function seed() {
+    return asAdmin(async (db) => {
+      // The workspace CREATOR is staff in production (Add Client is is_staff-gated) — and
+      // client_workspaces.owner_all now requires `created_by = auth.uid() AND is_staff(auth.uid())`
+      // (20260718 hardening). A non-staff owner is filtered by RLS before the trigger runs, so the
+      // realistic forge actor — a staff workspace-creator who reaches the row via PostgREST — must be
+      // staff, or the trigger is never exercised (RLS would block everything, a false pass).
+      const owner = await seedUser(db, { isStaff: true })
+      const other = await seedUser(db)
+      const ws = await seedWorkspace(db, owner)
+      const { rows: conv } = await db.query<{ id: string }>(
+        `INSERT INTO agent_conversations (workspace_id, started_by) VALUES ($1, $2) RETURNING id`,
+        [ws, owner],
+      )
+      const { rows: msg } = await db.query<{ id: string }>(
+        `INSERT INTO agent_messages (conversation_id, workspace_id, role, content, sender_id)
+           VALUES ($1, $2, 'user', 'hello', $3) RETURNING id`,
+        [conv[0].id, ws, owner],
+      )
+      return { owner, other, ws, conversationId: conv[0].id, messageId: msg[0].id }
+    })
+  }
+
+  it('blocks the owner forging started_by', async () => {
+    const { owner, other, conversationId } = await seed()
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE agent_conversations SET started_by = $1 WHERE id = $2`, [other, conversationId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('blocks CLEARING started_by to NULL (the R13 NULL-open bypass)', async () => {
+    const { owner, conversationId } = await seed()
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE agent_conversations SET started_by = NULL WHERE id = $1`, [conversationId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('blocks the owner forging a message sender_id', async () => {
+    const { owner, other, messageId } = await seed()
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE agent_messages SET sender_id = $1 WHERE id = $2`, [other, messageId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('blocks a forged INSERT that supplies started_by or sender_id', async () => {
+    const { owner, ws, conversationId } = await seed()
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`INSERT INTO agent_conversations (workspace_id, started_by) VALUES ($1, $2)`, [ws, owner])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(
+          `INSERT INTO agent_messages (conversation_id, workspace_id, role, content, sender_id)
+             VALUES ($1, $2, 'user', 'x', $3)`,
+          [conversationId, ws, owner],
+        )),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('still lets the owner write NON-attribution columns (not a blanket block)', async () => {
+    const { owner, conversationId, messageId } = await seed()
+    const t = await asRole('authenticated', owner, (db) =>
+      db.query(`UPDATE agent_conversations SET title = 'renamed' WHERE id = $1`, [conversationId]))
+    expect(t.rowCount).toBe(1)
+    const c = await asRole('authenticated', owner, (db) =>
+      db.query(`UPDATE agent_messages SET content = 'edited' WHERE id = $1`, [messageId]))
+    expect(c.rowCount).toBe(1)
+  })
+
+  it('still lets the real service-role path stamp attribution (proven the other way)', async () => {
+    const { ws } = await seed()
+    const res = await asRole('service_role', null, async (db) => {
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO agent_conversations (workspace_id, started_by)
+           VALUES ($1, (SELECT created_by FROM client_workspaces WHERE id = $1)) RETURNING id`,
+        [ws],
+      )
+      return db.query(
+        `INSERT INTO agent_messages (conversation_id, workspace_id, role, content, sender_id)
+           VALUES ($1, $2, 'user', 'hi', (SELECT created_by FROM client_workspaces WHERE id = $2))`,
+        [rows[0].id, ws],
+      )
+    })
+    expect(res.rowCount).toBe(1)
+  })
+})
