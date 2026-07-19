@@ -134,6 +134,21 @@ async function findPersonalWorkspace(
   return (data as { id: string; lens_id: string | null } | null) ?? null
 }
 
+/**
+ * Look up a user's existing personal workspace id WITHOUT provisioning (read paths must not create).
+ * The `created_by = userId AND is_personal` filter IS the resolveWorkspaceActor OWNER-ARM authorization,
+ * inlined: the caller (service-role) can only ever reach the user's OWN personal workspace — no #357
+ * user-JWT RLS path is touched. Returns null when none is provisioned yet (C2 readers then fall back
+ * to the legacy publisher kit).
+ */
+export async function findPersonalWorkspaceId(
+  client: SupabaseClient,
+  userId: string,
+): Promise<string | null> {
+  const ws = await findPersonalWorkspace(client, userId)
+  return ws?.id ?? null
+}
+
 /** The user's best anchor lens: a lens with a CURRENT version, preferring a DEFINITIVE one. Null when
  *  the user has none (the provisioner then creates a lens-less personal workspace). */
 async function resolveUserAnchorLens(client: SupabaseClient, userId: string): Promise<string | null> {

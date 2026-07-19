@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 
 export const maxDuration = 30
 
@@ -37,12 +38,9 @@ export async function POST() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Fetch brand kit for colors
-    const { data: brandKit } = await supabase
-      .from('brand_kits')
-      .select('colors')
-      .eq('publisher_id', user.id)
-      .single()
+    // Fetch brand kit for colors — #344 workspace-first (personal workspace) with a legacy fallback.
+    const service = await createServiceClient()
+    const { kit: brandKit } = await resolvePersonalBrandKit(service, user.id, 'colors')
 
     const brandColors = brandKit?.colors as Record<string, string> | null
 

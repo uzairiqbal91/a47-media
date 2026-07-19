@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
 import type { BrandKit, BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
 
@@ -13,17 +14,9 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const { data: brandKit, error } = await supabase
-      .from('brand_kits')
-      .select('*')
-      .eq('publisher_id', user.id)
-      .single()
-
-    if (error && error.code !== 'PGRST116') {
-      // PGRST116 = no rows found, which is fine for new users
-      console.error('Error fetching brand kit:', error)
-      return NextResponse.json({ error: 'Failed to fetch brand kit' }, { status: 500 })
-    }
+    // #344 — workspace-first (the user's personal workspace) with a legacy publisher-kit fallback.
+    const service = await createServiceClient()
+    const { kit: brandKit } = await resolvePersonalBrandKit(service, user.id)
 
     // Return existing brand kit or default values
     if (brandKit) {
@@ -92,53 +85,32 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: `Guidelines must be under ${MAX_GUIDELINES_LENGTH} characters` }, { status: 400 })
     }
 
-    // Check if brand kit already exists
-    const { data: existing } = await supabase
+    // #344 — resolve the write target: the user's existing kit (workspace-first, else legacy in
+    // place), else a freshly-created WORKSPACE kit on their personal workspace (publisher_id NULL).
+    // Then update it by id. This retires the per-user create path — new kits are workspace-scoped.
+    const service = await createServiceClient()
+    const target = await getOrCreatePersonalBrandKitId(service, user.id)
+    if (!target.ok) {
+      console.error('Error preparing brand kit:', target.reason)
+      return NextResponse.json({ error: 'Failed to prepare brand kit' }, { status: 500 })
+    }
+
+    const { data: result, error } = await service
       .from('brand_kits')
-      .select('id')
-      .eq('publisher_id', user.id)
+      .update({
+        ...(body.colors && { colors: body.colors }),
+        ...(body.templates !== undefined && { templates: body.templates }),
+        ...(body.guidelines !== undefined && { guidelines: body.guidelines }),
+        ...(body.avatar_url !== undefined && { avatar_url: body.avatar_url }),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', target.brandKitId)
+      .select()
       .single()
 
-    let result
-    if (existing) {
-      // Update existing
-      const { data, error } = await supabase
-        .from('brand_kits')
-        .update({
-          ...(body.colors && { colors: body.colors }),
-          ...(body.templates !== undefined && { templates: body.templates }),
-          ...(body.guidelines !== undefined && { guidelines: body.guidelines }),
-          ...(body.avatar_url !== undefined && { avatar_url: body.avatar_url }),
-          updated_at: new Date().toISOString(),
-        })
-        .eq('publisher_id', user.id)
-        .select()
-        .single()
-
-      if (error) {
-        console.error('Error updating brand kit:', error)
-        return NextResponse.json({ error: 'Failed to update brand kit' }, { status: 500 })
-      }
-      result = data
-    } else {
-      // Create new
-      const { data, error } = await supabase
-        .from('brand_kits')
-        .insert({
-          publisher_id: user.id,
-          colors: body.colors || DEFAULT_BRAND_COLORS,
-          templates: body.templates || [],
-          guidelines: body.guidelines || null,
-          avatar_url: body.avatar_url || null,
-        })
-        .select()
-        .single()
-
-      if (error) {
-        console.error('Error creating brand kit:', error)
-        return NextResponse.json({ error: 'Failed to create brand kit' }, { status: 500 })
-      }
-      result = data
+    if (error || !result) {
+      console.error('Error saving brand kit:', error)
+      return NextResponse.json({ error: 'Failed to save brand kit' }, { status: 500 })
     }
 
     return NextResponse.json({
