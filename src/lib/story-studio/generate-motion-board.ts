@@ -4,6 +4,7 @@ import { generateGptImage2 } from '@/lib/ai/gpt-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
 import { STORAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { StoryImageError } from '@/lib/story-studio/generate-image'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
 // Motion-board image generation. Unlike the keyframe path (generateStoryImage,
 // capped at 1000 chars + locked 9:16/medium), the board needs the full board
@@ -60,8 +61,22 @@ export async function generateMotionBoard(input: GenerateMotionBoardInput): Prom
         p_description: 'Story Studio refund: motion board failed',
         p_related_id: null, p_video_gen_id: null,
       })
-      if (refundError) console.error('[story-studio] motion-board REFUND FAILED:', refundError)
-    } catch (e) { console.error('[story-studio] motion-board REFUND threw:', e) }
+      if (refundError) {
+        console.error('[story-studio] motion-board REFUND FAILED:', refundError)
+        await reportRefundFailure(serviceClient, {
+          dedupeKey: `motion-board-${subjectId}`,
+          message: 'Story Studio motion-board refund of 1 credit failed',
+          context: { rpc: 'refund_credits', publisherId: userId, amount: 1, error: refundError.message },
+        })
+      }
+    } catch (e) {
+      console.error('[story-studio] motion-board REFUND threw:', e)
+      await reportRefundFailure(serviceClient, {
+        dedupeKey: `motion-board-${subjectId}`,
+        message: 'Story Studio motion-board refund of 1 credit threw',
+        context: { rpc: 'refund_credits', publisherId: userId, amount: 1, error: e instanceof Error ? e.message : String(e) },
+      })
+    }
     if (err instanceof StoryImageError) throw err
     const message = err instanceof Error ? err.message : 'Generation failed'
     const isFilter = /safety|content|policy|filter/i.test(message)

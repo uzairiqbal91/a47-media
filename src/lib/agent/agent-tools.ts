@@ -41,7 +41,18 @@ import { decideVideoRoute } from './video/route-video'
 import { submitSingleScene } from './video/submit-single-scene'
 import { buildAgentStoryboard, StoryboardError } from './video/build-storyboard'
 import { isFullPermutation } from './video/permutation'
-import type { StoryAspectRatio } from '@/types/story-studio'
+import { renderApprovedScenes } from './video/render-scenes'
+import { acceptPartialAndStitch } from './video/accept-partial'
+import { serializeVideoStatus, deriveAssemblyState } from './video/scene-status'
+import type { AgentVideoMeta } from './video/stitch'
+import type { StoryboardSection } from './video/build-storyboard'
+import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
+
+/** Caller-supplied execution context beyond the identity triple — audit linkage for agent actions. */
+export interface AgentToolContext {
+  /** The `agent_tasks.id` driving this turn — the auditable link back to the human chat instruction. */
+  agentTaskId?: string | null
+}
 
 /**
  * Is this a REGULATED client workspace (a configured compliance jurisdiction)? The agent must not
@@ -84,7 +95,9 @@ export async function executeAgentTool(
   serviceClient: SupabaseClient,
   /** The chat conversation driving this call — stamped on generated runs so the Chat+Feed panel can
    *  scope to this session. Absent for non-chat callers. */
-  conversationId?: string | null
+  conversationId?: string | null,
+  /** Audit context (the agent task id) for tools that stamp provenance. Absent for non-chat callers. */
+  context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
   try {
     // Re-verify authorization per tool call. A staff flag revoked mid-turn must be
@@ -151,6 +164,9 @@ export async function executeAgentTool(
 
       case 'delete_avatar':
         return await executeDeleteAvatar(args, userId, serviceClient, workspaceId)
+
+      case 'resolve_partial_video':
+        return await executeResolvePartialVideo(args, userId, scoped, serviceClient, context)
 
       case 'complete_task':
         return { success: true, completed: true, data: { summary: args.summary } }
@@ -687,6 +703,13 @@ async function executePublishContent(
 
 // ─── Video Assembly Tool Executors (Phase 2) ───
 
+/**
+ * U11 (R14) — the agent's view of a video is `serializeVideoStatus`'s output, the SAME serializer the
+ * status/assembly routes emit, so the model sees exactly the per-scene truth the UI sees (renderStatus,
+ * verbatim error strings, clip presence, item-level counts and an explicit `assemblyState` — the model
+ * never infers "partial_held" from status + failures). Display extras (captions, startTime) ride
+ * alongside without touching the shared shape.
+ */
 async function executeGetVideoAssembly(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession
@@ -696,9 +719,9 @@ async function executeGetVideoAssembly(
   const { data: contentOutput } = await scoped.client
     .from('content_outputs')
     .select(`
-      id, video_url, video_status,
+      id, video_url, video_status, video_stage, review_status,
       runs!inner (
-        id, storyboard,
+        id, storyboard, metadata,
         news (title),
         format_specs (spec_name)
       )
@@ -717,16 +740,44 @@ async function executeGetVideoAssembly(
   const formatSpec = run ? (Array.isArray(run.format_specs) ? run.format_specs[0] : run.format_specs) : null
   const storyboard = run?.storyboard as Record<string, unknown> | null
 
-  // Extract scenes from storyboard
-  const sections = (storyboard?.sections || (storyboard?.graphic_structure as Record<string, unknown>)?.sections || []) as Array<Record<string, unknown>>
+  // Extract scenes from storyboard. MODERN agent-video items carry `storyboard.sections` with real
+  // per-scene render state; LEGACY items only have `graphic_structure.sections` — an authoring
+  // artifact with NO render_status/clip_url, which must never be pushed through the per-scene
+  // render claims (review F8: every legacy scene would read as "pending" forever).
+  const modernSections = Array.isArray(storyboard?.sections) ? (storyboard!.sections as StoryboardSection[]) : null
+  const legacySections = ((storyboard?.graphic_structure as Record<string, unknown> | undefined)?.sections ?? []) as Array<Record<string, unknown>>
+  const sections = (modernSections ?? legacySections) as Array<Record<string, unknown>>
 
+  const agentVideo = ((run?.metadata as { agent_video?: AgentVideoMeta } | null)?.agent_video ?? null)
+  const status = modernSections
+    ? serializeVideoStatus({
+        sections: modernSections,
+        reviewStatus: (contentOutput as { review_status?: string | null }).review_status ?? null,
+        videoStatus: contentOutput.video_status,
+        videoStage: (contentOutput as { video_stage?: string | null }).video_stage ?? null,
+        partialAccept: agentVideo?.partialAccept ?? null,
+      })
+    : {
+        // Legacy fallback: identity + assemblyState from video_status only — no per-scene render
+        // claims, no counts (there is no render truth to count).
+        reviewStatus: (contentOutput as { review_status?: string | null }).review_status ?? null,
+        videoStatus: contentOutput.video_status,
+        videoStage: (contentOutput as { video_stage?: string | null }).video_stage ?? null,
+        assemblyState: deriveAssemblyState({ videoStatus: contentOutput.video_status, failedCount: 0 }),
+        scenes: legacySections.map((s, i) => ({
+          index: i,
+          title: (s.title || s.heading || `Scene ${i + 1}`) as string,
+          duration: (s.duration || s.estimated_duration || 12) as number,
+        })),
+      }
+
+  // Display extras the serializer deliberately does not carry (captions for the model's reasoning,
+  // startTime/confidence for parity with the assembly route's display block).
   let currentTime = 0
-  const scenes = sections.map((section, i) => {
+  const display = sections.map((section, i) => {
     const duration = (section.duration || section.estimated_duration || 12) as number
     const scene = {
       index: i,
-      title: section.title || section.heading || `Scene ${i + 1}`,
-      duration,
       startTime: currentTime,
       caption: ((section.script || section.narration || section.caption || '') as string).slice(0, 150),
       confidence: (section.confidence as number) ?? null,
@@ -742,10 +793,10 @@ async function executeGetVideoAssembly(
       title: (news as Record<string, unknown> | null)?.title ?? 'Untitled Video',
       format: (formatSpec as Record<string, unknown> | null)?.spec_name ?? 'video',
       videoUrl: contentOutput.video_url,
-      videoStatus: contentOutput.video_status,
       totalDuration: currentTime,
-      sceneCount: scenes.length,
-      scenes,
+      sceneCount: status.scenes.length,
+      ...status,
+      sceneDetails: display,
     },
   }
 }
@@ -785,7 +836,15 @@ async function executeReorderVideoScenes(
     return { success: false, error: 'No storyboard data found' }
   }
 
-  const sections = (storyboard.sections || (storyboard.graphic_structure as Record<string, unknown>)?.sections || []) as unknown[]
+  // MODERN agent-video items carry a top-level `storyboard.sections` (real per-scene render state);
+  // LEGACY authoring items only have `graphic_structure.sections`. The reordered array must be
+  // written back to WHERE IT CAME FROM — writing a top-level `sections` onto a legacy item would
+  // flip it into the modern branch of get_video_assembly (serializeVideoStatus over rows with no
+  // render_status → every scene falsely reported pending). R2-F9.
+  const isModern = Array.isArray(storyboard.sections)
+  const sections = (
+    isModern ? storyboard.sections : (storyboard.graphic_structure as Record<string, unknown> | undefined)?.sections ?? []
+  ) as unknown[]
   // `order` must be a full permutation of the existing indices — a subset or a duplicate would silently
   // drop scenes (and their billing bookkeeping) or clone them.
   if (!isFullPermutation(order, sections.length)) {
@@ -793,13 +852,12 @@ async function executeReorderVideoScenes(
   }
   const reordered = order.map((idx) => sections[idx]).filter(Boolean)
 
-  const updatedStoryboard = {
-    ...storyboard,
-    sections: reordered,
-    ...(storyboard.graphic_structure ? {
-      graphic_structure: { ...(storyboard.graphic_structure as Record<string, unknown>), sections: reordered }
-    } : {}),
-  }
+  const updatedStoryboard = isModern
+    ? { ...storyboard, sections: reordered }
+    : {
+        ...storyboard,
+        graphic_structure: { ...(storyboard.graphic_structure as Record<string, unknown>), sections: reordered },
+      }
 
   const { error } = await scoped.client
     .from('runs')
@@ -878,6 +936,131 @@ async function executeRenderVideo(
   return {
     success: true,
     data: { contentOutputId, status: 'rendering' },
+  }
+}
+
+/**
+ * U10 (R11 agent arm / R12) — action parity with the SmartAssembly buttons on a HELD PARTIAL:
+ * `retry_failed` re-renders only the failed scenes (the same requeue path the approve-render retry
+ * uses); `accept_partial` calls the U9 chokepoint (stitch completed scenes, drop failed for good).
+ *
+ * Consent discipline: `confirm !== true` → refusal telling the model to ask the human. The flag is a
+ * model assertion, not consent evidence on its own — so when the actor is the agent the U9 provenance
+ * stamp additionally records the `agent_tasks.id` (via/agentTaskId), making every agent-initiated
+ * accept auditable back to an identifiable human instruction (`agent_tasks.triggered_by` + its chat).
+ * Regulated workspaces refuse (consistent with `review_content` — dropping paid scenes is a binding
+ * editorial decision this path must not shadow).
+ */
+async function executeResolvePartialVideo(
+  args: Record<string, unknown>,
+  userId: string,
+  scoped: WorkspaceActorSession,
+  serviceClient: SupabaseClient,
+  context?: AgentToolContext
+): Promise<ToolExecutionResult> {
+  const contentOutputId = String(args.content_output_id || '')
+  const action = String(args.action || '')
+  if (!contentOutputId) return { success: false, error: 'content_output_id is required' }
+  if (action !== 'retry_failed' && action !== 'accept_partial') {
+    return { success: false, error: 'action must be "retry_failed" or "accept_partial"' }
+  }
+
+  if (args.confirm !== true) {
+    return {
+      success: false,
+      error:
+        'Not executed. This action needs the human\'s explicit choice in this conversation ' +
+        `("${action}" was not confirmed). Ask them whether to retry the failed scenes or accept the partial video, then call again with confirm=true.`,
+    }
+  }
+
+  if (await isRegulatedWorkspace(serviceClient, scoped.workspaceId)) {
+    return {
+      success: false,
+      error:
+        'This is a regulated workspace — resolving a partial video is a binding editorial decision that must go through the human review surface, not the agent.',
+    }
+  }
+
+  if (action === 'accept_partial') {
+    const result = await acceptPartialAndStitch({
+      serviceClient,
+      workspaceId: scoped.workspaceId,
+      contentOutputId,
+      // Attributed to the human who sent the message (agent_tasks.triggered_by == userId here), with
+      // the agent task id as the audit link to the instruction.
+      actor: { userId, via: 'agent', agentTaskId: context?.agentTaskId ?? null },
+      mode: 'accept_partial',
+    })
+    if (!result.ok) return { success: false, error: result.reason }
+    return {
+      success: true,
+      data: {
+        contentOutputId,
+        action,
+        alreadyStitching: result.alreadyStitching ?? false,
+        stitchedScenes: result.completedCount,
+        droppedScenes: result.droppedIndexes.length,
+        droppedIndexes: result.droppedIndexes,
+        message:
+          'Stitch started from the completed scenes; the failed scenes are dropped for good. The combined video finishes in the background — check get_video_assembly later.',
+      },
+    }
+  }
+
+  // retry_failed — verify the item is a held partial, then requeue ONLY the failed scenes via the
+  // same locked path. Billed/attributed to the INSTRUCTING human (R2-F6, below), NOT the run owner —
+  // the drain cron resumes later batches to the same human via the persisted retryActor. The
+  // narration voice still resolves to the run owner inside renderApprovedScenes (R2-F3).
+  const { data: co } = await serviceClient
+    .from('content_outputs')
+    .select('id, content, review_status, video_status, run_id, runs!inner(id, publisher_id, storyboard, metadata)')
+    .eq('id', contentOutputId)
+    .eq('client_workspace_id', scoped.workspaceId)
+    .eq('is_current', true)
+    .maybeSingle()
+  if (!co) return { success: false, error: 'Video content output not found in this workspace' }
+  if ((co.content as { kind?: string } | null)?.kind !== AGENT_VIDEO_STORYBOARD_KIND) {
+    return { success: false, error: 'This is not a multi-scene storyboard.' }
+  }
+  const run = (Array.isArray(co.runs) ? co.runs[0] : co.runs) as {
+    id: string
+    publisher_id: string
+    storyboard: { sections?: StoryboardSection[] } | null
+    metadata: { agent_video?: AgentVideoMeta } | null
+  } | null
+  const sections = run?.storyboard?.sections
+  if (co.review_status !== 'approved' || co.video_status !== 'rendered') {
+    return { success: false, error: `Not a held partial (review_status=${co.review_status}, video_status=${co.video_status}).` }
+  }
+  if (!run || !Array.isArray(sections) || !sections.some((s) => s.render_status === 'failed')) {
+    return { success: false, error: 'No failed scenes to retry.' }
+  }
+
+  const meta = run.metadata?.agent_video
+  const render = await renderApprovedScenes({
+    serviceClient,
+    workspaceId: scoped.workspaceId,
+    // Review F6 — the agent-initiated retry is billed to the INSTRUCTING human (the executor's
+    // userId IS agent_tasks.triggered_by), never the run owner: a staffer's chat instruction must
+    // not spend a colleague's credits.
+    actorUserId: userId,
+    contentOutputId,
+    aspectRatio: (meta?.aspectRatio ?? '9:16') as StoryAspectRatio,
+    visualStyle: (meta?.visualStyle ?? null) as VisualStyle | null,
+    retryFailed: true,
+  })
+  if (render.refused) return { success: false, error: `Retry refused: ${render.reason}` }
+  if (!render.ok) return { success: false, error: render.reason ?? 'Another render is in progress — try again shortly.' }
+  return {
+    success: true,
+    data: {
+      contentOutputId,
+      action,
+      submitted: render.submitted ?? 0,
+      remaining: render.remaining ?? 0,
+      message: 'Retry started — only the failed scenes re-render, in the background. Check get_video_assembly later.',
+    },
   }
 }
 

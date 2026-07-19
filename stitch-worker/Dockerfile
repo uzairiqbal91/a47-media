@@ -9,8 +9,9 @@ RUN apt-get update \
 WORKDIR /app
 
 # Install runtime deps first (cache layer). tsx is a runtime dep, so keep it under --omit=dev.
-COPY package.json ./
-RUN npm install --omit=dev
+# `npm ci` against the committed lockfile — reproducible installs, no drift between deploys.
+COPY package*.json ./
+RUN npm ci --omit=dev
 
 COPY . .
 

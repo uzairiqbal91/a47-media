@@ -4,6 +4,7 @@ import { generateStoryImage, StoryImageError } from '@/lib/story-studio/generate
 import { buildKeyframePrompt } from '@/lib/ai/story-studio/prompts'
 import { orderedEpisodeShots, predecessorOf } from '@/lib/story-studio/shot-neighbors'
 import type { VisualStyle } from '@/types/story-studio'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
 export const maxDuration = 300
 
@@ -144,7 +145,14 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
         p_related_id: null,
         p_video_gen_id: null,
       })
-      if (refundError) console.error('[story-studio] keyframe save-fail refund error:', refundError)
+      if (refundError) {
+        console.error('[story-studio] keyframe save-fail refund error:', refundError)
+        await reportRefundFailure(serviceClient, {
+          dedupeKey: result.rowId,
+          message: 'Story Studio keyframe save-fail refund of 1 credit failed',
+          context: { rpc: 'refund_credits', publisherId: user.id, amount: 1, shotId: id, error: refundError.message },
+        })
+      }
       await serviceClient.from('story_shots').update({ keyframe_status: 'failed' }).eq('id', id)
       return NextResponse.json(
         { error: 'Generated the image but failed to attach it — credit refunded, please retry' },

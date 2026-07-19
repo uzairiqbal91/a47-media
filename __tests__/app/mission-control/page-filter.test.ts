@@ -49,6 +49,12 @@ vi.mock('@/lib/mission-control/exceptions', () => ({
   listExceptions: vi.fn(async () => []),
 }))
 
+// Same reasoning for the ops-alerts panel loader (U14): it has its own suite
+// (`__tests__/lib/mission-control/ops-alerts.test.ts`) and its own service-client call.
+vi.mock('@/lib/mission-control/ops-alerts', () => ({
+  listOpsAlerts: vi.fn(async () => ({ alerts: [], totals: { open: 0, acked: 0, resolved: 0 } })),
+}))
+
 const getUser = vi.fn()
 const userRpc = vi.fn()
 const lensVersionsTerminal = vi.fn()

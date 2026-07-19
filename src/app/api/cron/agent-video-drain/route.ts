@@ -16,7 +16,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
 import { renderApprovedScenes, reconcileAgentVideoScenes } from '@/lib/agent/video/render-scenes'
-import { reclaimStalledStitches } from '@/lib/agent/video/stitch'
+import { reclaimStalledStitches, recoverStitchFailures } from '@/lib/agent/video/stitch'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
 
 // Keyframe generation is synchronous (GPT Image 2) → give the tick room. Bounded work per tick keeps
@@ -30,7 +30,7 @@ const ITEMS_PER_TICK = 2
 interface RunMeta {
   id: string
   publisher_id: string
-  metadata: { agent_video?: { aspectRatio?: string | null; visualStyle?: string | null } } | null
+  metadata: { agent_video?: { aspectRatio?: string | null; visualStyle?: string | null; retryActor?: string | null } } | null
 }
 interface RenderingRow {
   id: string
@@ -59,6 +59,16 @@ export async function GET(request: NextRequest) {
     stitchReverted = (await reclaimStalledStitches(serviceClient)).reverted
   } catch (err) {
     console.error('[agent-video-drain] stitch watchdog failed:', err instanceof Error ? err.message : err)
+  }
+
+  // U8 (R13) — an item the WORKER failed at stitch, but that still has completed clips, is returned to
+  // `rendered` with a retryable stage so the retry-stitch / accept-partial affordances can re-enter.
+  // All-scenes-render-failed items stay `failed`. Never throws.
+  let stitchRecovered = 0
+  try {
+    stitchRecovered = (await recoverStitchFailures(serviceClient)).recovered
+  } catch (err) {
+    console.error('[agent-video-drain] stitch-failure recovery failed:', err instanceof Error ? err.message : err)
   }
 
   // Pick up APPROVED agent storyboards that are still rendering — OR that were approved via the generic
@@ -93,10 +103,13 @@ export async function GET(request: NextRequest) {
     // the newer rows behind it (they'd never be serviced on this or — being oldest-first — later ticks).
     try {
       // Resume any still-queued scenes (bounded), then reconcile submitted ones + maybe flip to rendered.
+      // R2-F2 — a retry instructed via the agent persists its billing actor (`retryActor`); resumed
+      // batches bill THAT human, not the run owner. The narration voice stays keyed to the run owner
+      // regardless (voiceOwnerId defaults to run.publisher_id inside — R2-F3).
       const submit = await renderApprovedScenes({
         serviceClient,
         workspaceId,
-        actorUserId: run.publisher_id,
+        actorUserId: meta?.retryActor ?? run.publisher_id,
         contentOutputId: row.id,
         aspectRatio,
         visualStyle,
@@ -116,5 +129,5 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  return NextResponse.json({ processed: results.length, stitchReverted, items: results })
+  return NextResponse.json({ processed: results.length, stitchReverted, stitchRecovered, items: results })
 }

@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import { MissionControlDashboard } from '@/components/mission-control/MissionControlDashboard'
 import { getDefinitiveLensIds } from '@/lib/clients/staff-client-list'
 import { listExceptions } from '@/lib/mission-control/exceptions'
+import { listOpsAlerts } from '@/lib/mission-control/ops-alerts'
 
 /**
  * Mission Control (U2): list is gated by Master-Lens Definitive state.
@@ -107,7 +108,8 @@ export default async function MissionControlPage() {
   // The exception stream is NOT gated on the Definitive-lens filter above. That filter
   // answers "which clients are live enough to show a scoreboard for"; this answers "who
   // needs a human right now". A client mid-onboarding whose run just failed still needs one.
-  const queue = await listExceptions(user.id)
+  // The exception stream and the U14 ops-alerts panel are independent reads — load them together.
+  const [queue, opsAlerts] = await Promise.all([listExceptions(user.id), listOpsAlerts(user.id)])
 
-  return <MissionControlDashboard workspaces={filtered} queue={queue} roster={roster} />
+  return <MissionControlDashboard workspaces={filtered} queue={queue} roster={roster} opsAlerts={opsAlerts} />
 }

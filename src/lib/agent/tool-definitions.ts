@@ -282,6 +282,35 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function' as const,
     function: {
+      name: 'resolve_partial_video',
+      description:
+        'Resolve a PARTIALLY-rendered multi-scene video (video_status "rendered" with ≥1 failed scene — get_video_assembly shows assemblyState "partial_held"). ' +
+        'action="retry_failed" re-renders ONLY the failed scenes (spends credits, exactly like the human "Retry failed scenes" button). ' +
+        'action="accept_partial" stitches the completed scenes into the final video and DROPS the failed scenes FOR GOOD — irreversible for those scenes. ' +
+        'You may only call this after the human has EXPLICITLY chosen the action in this conversation; set confirm=true to attest to that choice. ' +
+        'Never call it on your own initiative — if the human has not chosen, ask them which they want. ' +
+        'Both actions return immediately; the render/stitch completes in the background (check get_video_assembly later).',
+      parameters: {
+        type: 'object',
+        properties: {
+          content_output_id: { type: 'string', description: 'The partial video content output ID' },
+          action: {
+            type: 'string',
+            enum: ['retry_failed', 'accept_partial'],
+            description: 'retry_failed = re-render the failed scenes; accept_partial = stitch without them (dropped for good)',
+          },
+          confirm: {
+            type: 'boolean',
+            description: 'Must be true, and only after the human explicitly chose this action in chat.',
+          },
+        },
+        required: ['content_output_id', 'action', 'confirm'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
       name: 'complete_task',
       description: 'Signal that the current task is complete. Call this when you have finished all requested work and provided a summary.',
       parameters: {
@@ -311,6 +340,7 @@ export type AgentToolName =
   | 'get_avatar_status'
   | 'list_avatars'
   | 'delete_avatar'
+  | 'resolve_partial_video'
   | 'complete_task'
 
 /**
@@ -334,5 +364,6 @@ export const TOOL_LABELS: Record<AgentToolName, string> = {
   get_avatar_status: 'Checking the avatar',
   list_avatars: 'Listing avatars',
   delete_avatar: 'Deleting the avatar',
+  resolve_partial_video: 'Resolving the partial video',
   complete_task: 'Wrapping up',
 }

@@ -4,6 +4,7 @@ import { generateGptImage2 } from '@/lib/ai/gpt-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
 import { STORAGE_BUCKET, type GptImage2Size } from '@/lib/ai/ai-image-models'
 import { STORY_STUDIO_SOURCE } from '@/types/story-studio'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
 // Story Studio image generation: GPT Image 2 only (locked by Spike B —
 // native 9:16 + identity-preserving reference conditioning).
@@ -110,7 +111,8 @@ export async function generateStoryImage(input: GenerateStoryImageInput): Promis
     .select()
     .single()
   if (insertError || !row) {
-    await refundQuietly(serviceClient, userId, `Story Studio refund: failed to create record`)
+    // No row id exists yet — a random dedupe key makes each lost-credit incident its own alert.
+    await refundQuietly(serviceClient, userId, `Story Studio refund: failed to create record`, crypto.randomUUID())
     console.error('[story-studio] image row insert failed:', insertError)
     throw new StoryImageError('Failed to create image record', 500)
   }
@@ -134,7 +136,7 @@ export async function generateStoryImage(input: GenerateStoryImageInput): Promis
       .from('ai_image_generations')
       .update({ status: 'failed', error_message: message })
       .eq('id', row.id)
-    await refundQuietly(serviceClient, userId, `Story Studio refund: image generation failed`)
+    await refundQuietly(serviceClient, userId, `Story Studio refund: image generation failed`, row.id)
     // sanitized reason: provider messages can carry URLs/internal detail
     const isFilter = /safety|content|policy|filter/i.test(message)
     throw new StoryImageError(
@@ -146,7 +148,7 @@ export async function generateStoryImage(input: GenerateStoryImageInput): Promis
   }
 }
 
-async function refundQuietly(serviceClient: SupabaseClient, userId: string, description: string) {
+async function refundQuietly(serviceClient: SupabaseClient, userId: string, description: string, dedupeKey: string) {
   // best-effort refund — { error } already checked below; try guards a network throw
   try { // rpc-trycatch-ok
     const { error } = await serviceClient.rpc('refund_credits', {
@@ -156,8 +158,20 @@ async function refundQuietly(serviceClient: SupabaseClient, userId: string, desc
       p_related_id: null,
       p_video_gen_id: null,
     })
-    if (error) console.error('[story-studio] REFUND FAILED (1 credit):', error)
+    if (error) {
+      console.error('[story-studio] REFUND FAILED (1 credit):', error)
+      await reportRefundFailure(serviceClient, {
+        dedupeKey,
+        message: `${description} — refund of 1 credit FAILED`,
+        context: { rpc: 'refund_credits', publisherId: userId, amount: 1, error: error.message },
+      })
+    }
   } catch (err) {
     console.error('[story-studio] REFUND FAILED (1 credit):', err)
+    await reportRefundFailure(serviceClient, {
+      dedupeKey,
+      message: `${description} — refund of 1 credit THREW`,
+      context: { rpc: 'refund_credits', publisherId: userId, amount: 1, error: err instanceof Error ? err.message : String(err) },
+    })
   }
 }

@@ -5,7 +5,15 @@ import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { SceneCard, type SceneData } from './SceneCard'
 import { Button } from '@/components/ui/button'
-import { Play, ChevronLeft, ChevronRight, Loader2, Check, CheckCircle2, AlertCircle, Clapperboard } from 'lucide-react'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Play, ChevronLeft, ChevronRight, Loader2, Check, CheckCircle2, AlertCircle, Clapperboard, Scissors, RefreshCw } from 'lucide-react'
 
 /** A review scene = the SceneCard data + the editable prompt/narration + render state. */
 export interface ReviewScene extends SceneData {
@@ -15,6 +23,12 @@ export interface ReviewScene extends SceneData {
   narrationUrl: string | null
 }
 
+/** The U9 provenance marker — shown so an accepted partial is visibly a partial. */
+export interface PartialAcceptMarker {
+  droppedIndexes: number[]
+  acceptedAt: string
+}
+
 interface SmartAssemblyProps {
   contentOutputId: string
   workspaceId: string
@@ -22,8 +36,10 @@ interface SmartAssemblyProps {
   scenes: ReviewScene[]
   videoUrl: string | null
   videoStatus: string | null
+  videoStage?: string | null
   reviewStatus: string | null
   totalDuration: number
+  partialAccept?: PartialAcceptMarker | null
 }
 
 function formatDuration(seconds: number): string {
@@ -46,14 +62,19 @@ export function SmartAssembly({
   scenes: initialScenes,
   videoUrl,
   videoStatus: initialVideoStatus,
+  videoStage: initialVideoStage = null,
   reviewStatus: initialReviewStatus,
   totalDuration,
+  partialAccept: initialPartialAccept = null,
 }: SmartAssemblyProps) {
   const [scenes, setScenes] = useState(initialScenes)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [videoStatus, setVideoStatus] = useState(initialVideoStatus)
+  const [videoStage, setVideoStage] = useState(initialVideoStage)
   const [reviewStatus, setReviewStatus] = useState(initialReviewStatus)
+  const [partialAccept, setPartialAccept] = useState(initialPartialAccept)
   const [busy, setBusy] = useState(false)
+  const [confirmAcceptOpen, setConfirmAcceptOpen] = useState(false)
 
   // Editable drafts for the selected scene (pre-approval only).
   const [draftNarration, setDraftNarration] = useState('')
@@ -88,7 +109,9 @@ export function SmartAssembly({
         if (!res.ok) return
         const data = await res.json()
         setVideoStatus(data.videoStatus)
+        setVideoStage(data.videoStage ?? null)
         setReviewStatus(data.reviewStatus)
+        if (data.partialAccept) setPartialAccept(data.partialAccept)
         setScenes((prev) =>
           prev.map((s, i) => {
             const u = (data.scenes as Array<{ index: number; renderStatus: ReviewScene['renderStatus']; clipUrl: string | null; narrationUrl?: string | null }>).find((x) => x.index === i)
@@ -185,6 +208,14 @@ export function SmartAssembly({
   // #381 — a `rendered` item with ≥1 failed scene can retry JUST the failed scenes (not 'completed',
   // which is already stitched).
   const canRetryFailed = videoStatus === 'rendered' && failedCount > 0
+  // U9 — the same held partial can instead be ACCEPTED: stitch the completed scenes, drop the failed
+  // ones for good (confirmation dialog states exactly that).
+  const canAcceptPartial = canRetryFailed && renderedCount > 0 && reviewStatus === 'approved'
+  // U8 — a stitch that failed (recovered to `rendered` with the retryable stage) can be re-dispatched.
+  // A partial needs its accept first (the chokepoint enforces this server-side too).
+  const isStitchFailedStage = (videoStage ?? '').startsWith('stitch failed')
+  const canRetryStitch =
+    videoStatus === 'rendered' && isStitchFailedStage && renderedCount > 0 && (failedCount === 0 || Boolean(partialAccept))
 
   const handleRetryFailed = useCallback(async () => {
     if (!canRetryFailed || busy) return
@@ -208,6 +239,35 @@ export function SmartAssembly({
     }
   }, [canRetryFailed, busy, workspaceId, contentOutputId])
 
+  const postAcceptPartial = useCallback(
+    async (action: 'accept_partial' | 'retry_stitch') => {
+      setBusy(true)
+      try {
+        const res = await fetch(`/api/w/${workspaceId}/video/${contentOutputId}/accept-partial`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          toast.error(data.error || 'Failed to start the stitch')
+          return
+        }
+        toast.success(data.message || 'Stitching started.')
+        setVideoStatus('stitching')
+        setVideoStage('stitching')
+      } finally {
+        setBusy(false)
+      }
+    },
+    [workspaceId, contentOutputId],
+  )
+
+  const handleConfirmAccept = useCallback(async () => {
+    setConfirmAcceptOpen(false)
+    await postAcceptPartial('accept_partial')
+  }, [postAcceptPartial])
+
   return (
     <div className="flex flex-col h-full">
       {/* Top bar */}
@@ -219,7 +279,24 @@ export function SmartAssembly({
             {isReviewable && <span className="ml-2 bg-amber-500/10 text-amber-600 font-semibold px-2 py-0.5 rounded">Review storyboard</span>}
             {isRendering && <span className="ml-2 bg-amber-500/10 text-amber-600 font-semibold px-2 py-0.5 rounded">Rendering {renderedCount}/{scenes.length}</span>}
             {isStitching && <span className="ml-2 bg-amber-500/10 text-amber-600 font-semibold px-2 py-0.5 rounded">Stitching…</span>}
-            {isRendered && <span className="ml-2 bg-teal-600/10 text-teal-600 font-semibold px-2 py-0.5 rounded">Rendered · awaiting stitch</span>}
+            {/* `rendered` and `completed` are different states — say which one it is. */}
+            {videoStatus === 'completed' && <span className="ml-2 bg-teal-600/10 text-teal-600 font-semibold px-2 py-0.5 rounded">Completed</span>}
+            {videoStatus === 'rendered' && isStitchFailedStage && (
+              <span className="ml-2 bg-destructive/10 text-destructive font-semibold px-2 py-0.5 rounded">Stitch failed · retry available</span>
+            )}
+            {videoStatus === 'rendered' && !isStitchFailedStage && failedCount > 0 && (
+              <span className="ml-2 bg-amber-500/10 text-amber-600 font-semibold px-2 py-0.5 rounded">
+                Partial · {failedCount} failed {failedCount === 1 ? 'scene' : 'scenes'}
+              </span>
+            )}
+            {videoStatus === 'rendered' && !isStitchFailedStage && failedCount === 0 && (
+              <span className="ml-2 bg-teal-600/10 text-teal-600 font-semibold px-2 py-0.5 rounded">Rendered · awaiting stitch</span>
+            )}
+            {partialAccept && (
+              <span className="ml-2 bg-muted text-muted-foreground font-semibold px-2 py-0.5 rounded">
+                Partial accepted · {partialAccept.droppedIndexes.length} {partialAccept.droppedIndexes.length === 1 ? 'scene' : 'scenes'} dropped
+              </span>
+            )}
           </div>
         </div>
         {isReviewable && (
@@ -239,7 +316,44 @@ export function SmartAssembly({
             Retry {failedCount} failed {failedCount === 1 ? 'scene' : 'scenes'}
           </Button>
         )}
+        {canAcceptPartial && (
+          <Button size="sm" className="text-[12px]" onClick={() => setConfirmAcceptOpen(true)} disabled={busy}>
+            {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Scissors className="h-3.5 w-3.5 mr-1.5" />}
+            Accept &amp; stitch {renderedCount} {renderedCount === 1 ? 'scene' : 'scenes'}
+          </Button>
+        )}
+        {canRetryStitch && (
+          <Button size="sm" variant="outline" className="text-[12px]" onClick={() => void postAcceptPartial('retry_stitch')} disabled={busy}>
+            {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5 mr-1.5" />}
+            Retry stitch
+          </Button>
+        )}
       </div>
+
+      {/* U9 — accepting a partial is irreversible for the dropped scenes; say so before doing it. */}
+      <Dialog open={confirmAcceptOpen} onOpenChange={setConfirmAcceptOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Accept partial video?</DialogTitle>
+            <DialogDescription>
+              The final video will be stitched from the {renderedCount} completed{' '}
+              {renderedCount === 1 ? 'scene' : 'scenes'}. The {failedCount} failed{' '}
+              {failedCount === 1 ? 'scene' : 'scenes'} will be dropped for good —{failedCount === 1 ? 'it' : 'they'} will
+              not appear in the video. If you want {failedCount === 1 ? 'it' : 'them'}, retry the failed{' '}
+              {failedCount === 1 ? 'scene' : 'scenes'} instead.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" className="text-[12px]" onClick={() => setConfirmAcceptOpen(false)} disabled={busy}>
+              Cancel
+            </Button>
+            <Button className="text-[12px]" onClick={() => void handleConfirmAccept()} disabled={busy}>
+              {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Scissors className="h-3.5 w-3.5 mr-1.5" />}
+              Drop {failedCount} &amp; stitch
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Scene strip */}
       <div className="px-6 py-4 bg-background border-b border-black/10 overflow-x-auto flex-shrink-0">

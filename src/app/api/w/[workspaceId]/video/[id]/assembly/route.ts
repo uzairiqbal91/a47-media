@@ -1,13 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { serializeVideoStatus } from '@/lib/agent/video/scene-status'
+import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
+import type { AgentVideoMeta } from '@/lib/agent/video/stitch'
 
 type RouteParams = { params: Promise<{ workspaceId: string; id: string }> }
 
 /**
  * GET /api/w/[workspaceId]/video/[id]/assembly
  *
- * Returns the scene breakdown for a video content output.
- * Extracts scenes from the storyboard data attached to the run.
+ * Returns the scene breakdown for a video content output. The per-scene render truth + item-level
+ * `status` block comes from `serializeVideoStatus` (U11 — the same serializer the status route and the
+ * agent's `get_video_assembly` emit); the display extras (title/format/captions/startTime) ride
+ * alongside it.
  */
 export async function GET(_req: NextRequest, { params }: RouteParams) {
   const { workspaceId, id } = await params
@@ -32,9 +37,9 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
   const { data: contentOutput, error } = await supabase
     .from('content_outputs')
     .select(`
-      id, content, video_url, video_status,
+      id, content, video_url, video_status, video_stage, review_status,
       runs!inner (
-        id, format_spec_id, storyboard, news_id,
+        id, format_spec_id, storyboard, news_id, metadata,
         news (title),
         format_specs (spec_name)
       )
@@ -56,6 +61,18 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
   // Extract scenes from storyboard
   const scenes = extractScenes(storyboard, contentOutput.content as any)
 
+  // U11 — the shared per-scene render truth + explicit assemblyState (only meaningful for
+  // sections-shaped storyboards; the legacy graphic_structure fallback serializes its coerced view).
+  const sections = (storyboard?.sections ?? []) as StoryboardSection[]
+  const agentVideo = ((run?.metadata as { agent_video?: AgentVideoMeta } | null)?.agent_video ?? null)
+  const status = serializeVideoStatus({
+    sections,
+    reviewStatus: (contentOutput as { review_status?: string | null }).review_status ?? null,
+    videoStatus: contentOutput.video_status,
+    videoStage: (contentOutput as { video_stage?: string | null }).video_stage ?? null,
+    partialAccept: agentVideo?.partialAccept ?? null,
+  })
+
   return NextResponse.json({
     id: contentOutput.id,
     title: news?.title ?? 'Untitled Video',
@@ -64,6 +81,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     videoStatus: contentOutput.video_status,
     totalDuration: scenes.reduce((acc, s) => acc + s.duration, 0),
     scenes,
+    status,
   })
 }
 

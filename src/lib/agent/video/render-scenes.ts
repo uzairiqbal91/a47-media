@@ -37,7 +37,7 @@ import { chunkTextForTTS, concatenateWavBuffers } from '@/lib/ai/audio-utils'
 import { ElevenLabsProvider } from '@/lib/ai/elevenlabs-tts'
 import { resolveVideoConfig } from '@/lib/brand/video-config'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
-import { triggerStitch } from './stitch'
+import { triggerStitch, patchAgentVideoMeta, MAX_STITCH_REDISPATCHES, STITCH_FAILED_RETRYABLE_STAGE, type AgentVideoMeta } from './stitch'
 import { AGENT_VIDEO_SOURCE } from './submit-single-scene'
 import type { StoryboardSection, SceneRenderStatus } from './build-storyboard'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
@@ -126,7 +126,8 @@ async function writeSections(serviceClient: SupabaseClient, runId: string, secti
 export async function renderApprovedScenes(params: {
   serviceClient: SupabaseClient
   workspaceId: string
-  /** The human actor the run is attributed to (`runs.publisher_id`). */
+  /** The human this render is BILLED to and attributed as (`deduct_credits`, keyframe ownership).
+   *  Usually the run owner; an agent-instructed retry passes the instructing human (R2-F2/F6). */
   actorUserId: string
   contentOutputId: string
   aspectRatio?: StoryAspectRatio
@@ -135,6 +136,12 @@ export async function renderApprovedScenes(params: {
   /** #381 — requeue this item's `failed` scenes before the submit loop (user-initiated retry). Only the
    *  failed scenes re-render; completed scenes keep their gen row (no re-charge). */
   retryFailed?: boolean
+  /** R2-F3 — whose voice config the NARRATION resolves against. Defaults to the RUN OWNER (always,
+   *  from every caller today), NEVER the billing actor: `resolveNarrationVoiceId`'s `created_by`
+   *  filter is actor-keyed, so threading a retrying staffer's id would resolve a DIFFERENT voice
+   *  and the final video would mix voices mid-item (the #343 actor-keyed voice leak). #343's
+   *  workspace-keyed voice replaces this split. */
+  voiceOwnerId?: string
 }): Promise<RenderApprovedScenesResult> {
   const { serviceClient, workspaceId, actorUserId, contentOutputId } = params
   const aspectRatio = params.aspectRatio ?? '9:16'
@@ -179,17 +186,30 @@ export async function renderApprovedScenes(params: {
       // #381 retry: requeue only the `failed` scenes (clear their gen link + error) so they re-render;
       // `completed` scenes keep their generation_id → needsSubmit skips them → no re-charge.
       if (retryFailed) {
-        let requeued = 0
-        for (const s of sections) {
-          if (s.render_status === 'failed') {
-            s.render_status = 'queued'
-            s.generation_id = null
-            s.linked_at = null
-            s.error = null
-            requeued++
+        const hasFailed = sections.some((s) => s.render_status === 'failed')
+        if (hasFailed) {
+          // Review F2 (round 2: LOAD-BEARING) — an explicit retry SUPERSEDES a prior accept-partial:
+          // clear the consent stamp BEFORE any scene is requeued, and ABORT if the clear does not
+          // become durable. A surviving stale stamp + the reconcile's auto-redispatch would stitch
+          // WITHOUT the scenes the operator just chose to un-drop — a consent bypass. The same patch
+          // persists the retry's billing actor (R2-F2) so the drain cron's resumed batches bill the
+          // instructing human, not the run owner. Cleared when the item settles.
+          const cleared = await patchAgentVideoMeta(serviceClient, run.id, {
+            partialAccept: null,
+            retryActor: actorUserId,
+          })
+          if (!cleared) {
+            return { ok: false, reason: 'failed to clear the prior accept — try again' }
           }
-        }
-        if (requeued > 0) {
+
+          for (const s of sections) {
+            if (s.render_status === 'failed') {
+              s.render_status = 'queued'
+              s.generation_id = null
+              s.linked_at = null
+              s.error = null
+            }
+          }
           const requeueWrite = await writeSections(serviceClient, run.id, sections)
           if (requeueWrite.error) {
             // The requeue never became durable — continuing on in-memory state would report a retry
@@ -207,7 +227,11 @@ export async function renderApprovedScenes(params: {
 
       // Resolve the narration voice ONCE for this render call: the Brand Kit's ElevenLabs voice, with
       // the workspace default `video_voices` row as the fallback (null → scenes render silent).
-      const narrationVoiceId = await resolveNarrationVoiceId(serviceClient, workspaceId, actorUserId)
+      // Resolved against the VOICE OWNER (run owner), never the billing actor (R2-F3) — the
+      // actor-keyed `created_by` filter would otherwise pick a different voice for a staffer's
+      // retry and mix voices within one video.
+      const voiceOwnerId = params.voiceOwnerId ?? run.publisher_id
+      const narrationVoiceId = await resolveNarrationVoiceId(serviceClient, workspaceId, voiceOwnerId)
 
       let submitted = 0
       let failed = 0
@@ -567,9 +591,14 @@ export async function reconcileAgentVideoScenes(params: {
     serviceClient,
     hashLockKey(`agent-video-render:${contentOutputId}`),
     async (): Promise<ReconcileResult> => {
-      const { data: runData } = await serviceClient.from('runs').select('storyboard, publisher_id').eq('id', runId).maybeSingle()
+      const { data: runData } = await serviceClient
+        .from('runs')
+        .select('storyboard, publisher_id, metadata')
+        .eq('id', runId)
+        .maybeSingle()
       const sections = (runData as { storyboard?: { sections?: StoryboardSection[] } } | null)?.storyboard?.sections
       const publisherId = (runData as { publisher_id?: string } | null)?.publisher_id ?? null
+      const agentVideoMeta = ((runData as { metadata?: { agent_video?: AgentVideoMeta } } | null)?.metadata?.agent_video ?? null)
       if (!Array.isArray(sections) || sections.length === 0) return { reconciled: 0, rendered: false }
 
       // Idempotency guard: once the item has moved past `rendering` (a prior reconcile already handed it
@@ -578,11 +607,20 @@ export async function reconcileAgentVideoScenes(params: {
       // but guard here too so a direct or duplicate call is safe.
       const { data: coStatus } = await serviceClient
         .from('content_outputs')
-        .select('video_status')
+        .select('video_status, video_stage')
         .eq('id', contentOutputId)
         .maybeSingle()
       const currentStatus = (coStatus as { video_status?: string } | null)?.video_status
+      const currentStage = (coStatus as { video_stage?: string | null } | null)?.video_stage ?? null
       if (currentStatus && currentStatus !== 'rendering' && currentStatus !== 'storyboarding') {
+        // R2-F6 — a COMPLETED stitch retires the auto-redispatch budget (and any lingering retry
+        // billing actor): the next accepted partial starts with a fresh cap.
+        if (
+          currentStatus === 'completed' &&
+          (agentVideoMeta?.stitchRedispatchCount || agentVideoMeta?.retryActor)
+        ) {
+          await patchAgentVideoMeta(serviceClient, runId, { stitchRedispatchCount: null, retryActor: null })
+        }
         return { reconciled: 0, rendered: currentStatus === 'completed' }
       }
 
@@ -675,18 +713,45 @@ export async function reconcileAgentVideoScenes(params: {
           // reconcile) or takes the pre-U7 handover. An explicit "accept partial & stitch anyway"
           // affordance is a follow-up.
           const anyFailed = sections.some((s) => s.render_status === 'failed')
+          // Review F3 — a WATCHDOG-RECLAIMED accepted partial must not strand at `rendered`: the
+          // consent stamp is durable, so when the item settles with failures AND partialAccept
+          // exists, re-enter the stitch dispatch instead of parking. Deliberately NOT after a real
+          // stitch failure (`video_stage` 'stitch failed…') — that state stays a MANUAL retry, or a
+          // broken worker would loop dispatch→fail→recover→dispatch forever.
+          const acceptedPartial =
+            anyFailed && Boolean(agentVideoMeta?.partialAccept) && !(currentStage ?? '').startsWith('stitch failed')
+          // R2-F6 — the auto-redispatch budget: reclaim→settle→redispatch can cycle forever against
+          // a worker that accepts jobs and dies mid-run (never writing a failure). After
+          // MAX_STITCH_REDISPATCHES automatic re-entries, park for a MANUAL retry instead.
+          const redispatches = agentVideoMeta?.stitchRedispatchCount ?? 0
+          const redispatchBudgetExhausted = acceptedPartial && redispatches >= MAX_STITCH_REDISPATCHES
+          if (acceptedPartial && !redispatchBudgetExhausted) {
+            await patchAgentVideoMeta(serviceClient, runId, { stitchRedispatchCount: redispatches + 1 })
+          }
           // U7: hand a CLEAN fully-rendered, permanent item to the stitch worker (→ `stitching`; it
           // flips to `completed`). If the worker is unconfigured or the handoff fails, `triggerStitch`
           // leaves the item `rendered` — the pre-U7 terminal state (awaiting the local-ffmpeg handover).
-          const stitch = anyFailed
-            ? { triggered: false as const, reason: 'partial render — held for failed-scene retry' }
-            : await triggerStitch({ serviceClient, workspaceId, contentOutputId, runId, sections, aspectRatio })
+          const stitch =
+            (anyFailed && !acceptedPartial) || redispatchBudgetExhausted
+              ? { triggered: false as const, reason: redispatchBudgetExhausted ? 'auto-redispatch budget exhausted' : 'partial render — held for failed-scene retry' }
+              : await triggerStitch({ serviceClient, workspaceId, contentOutputId, runId, sections, aspectRatio })
           if (!stitch.triggered) {
             await serviceClient
               .from('content_outputs')
-              .update({ video_status: 'rendered', video_stage: anyFailed ? 'awaiting retry or stitch' : 'awaiting stitch' })
+              .update({
+                video_status: 'rendered',
+                video_stage: redispatchBudgetExhausted
+                  ? STITCH_FAILED_RETRYABLE_STAGE // manual retry affordance (SmartAssembly keys on it)
+                  : anyFailed
+                    ? 'awaiting retry or stitch'
+                    : 'awaiting stitch',
+              })
               .eq('id', contentOutputId)
               .eq('client_workspace_id', workspaceId)
+          }
+          // The item has settled — a persisted retry billing actor has served its purpose (R2-F2).
+          if (agentVideoMeta?.retryActor) {
+            await patchAgentVideoMeta(serviceClient, runId, { retryActor: null })
           }
           rendered = true
         } else {
@@ -695,6 +760,10 @@ export async function reconcileAgentVideoScenes(params: {
             .update({ video_status: 'failed' })
             .eq('id', contentOutputId)
             .eq('client_workspace_id', workspaceId)
+          // Settled (all failed) — the retry billing actor is spent here too (R2-F2).
+          if (agentVideoMeta?.retryActor) {
+            await patchAgentVideoMeta(serviceClient, runId, { retryActor: null })
+          }
         }
       }
       return { reconciled, rendered }

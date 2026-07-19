@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { GENERATION_TO_SHOT_STATUS, STORY_STUDIO_SOURCE } from '@/types/story-studio'
 import { submitShotRender } from './submit-shot-render'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
 // Server-side fallback for Story Studio render state. Both halves of the render
 // lifecycle are otherwise driven ONLY by the interactive client poll
@@ -121,7 +122,14 @@ export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promi
             p_related_id: null,
             p_video_gen_id: null,
           })
-          if (refundErr) console.error('[story-studio] crash-heal refund error:', refundErr)
+          if (refundErr) {
+            console.error('[story-studio] crash-heal refund error:', refundErr)
+            await reportRefundFailure(serviceClient, {
+              dedupeKey: shot.video_generation_id,
+              message: `Story Studio crash-heal refund of ${Math.abs(txn.amount)} credits failed`,
+              context: { rpc: 'refund_credits', publisherId: shot.publisher_id, amount: Math.abs(txn.amount), error: refundErr.message },
+            })
+          }
         }
         healed++
         continue
@@ -320,7 +328,14 @@ export async function drainStoryShots(serviceClient: SupabaseClient<any>): Promi
       p_related_id: null,
       p_video_gen_id: null,
     })
-    if (refundErr) console.error('[story-studio] stale image-gen refund error:', refundErr)
+    if (refundErr) {
+      console.error('[story-studio] stale image-gen refund error:', refundErr)
+      await reportRefundFailure(serviceClient, {
+        dedupeKey: gen.id,
+        message: 'Story Studio stale image-gen refund of 1 credit failed',
+        context: { rpc: 'refund_credits', publisherId: gen.publisher_id, amount: 1, error: refundErr.message },
+      })
+    }
     staleImageGens++
   }
 

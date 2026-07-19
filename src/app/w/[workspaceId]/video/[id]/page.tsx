@@ -25,9 +25,9 @@ export default async function VideoAssemblyPage({
   const { data: contentOutput, error } = await client
     .from('content_outputs')
     .select(`
-      id, content, video_url, video_status, review_status,
+      id, content, video_url, video_status, video_stage, review_status,
       runs!inner (
-        id, storyboard,
+        id, storyboard, metadata,
         news (title)
       )
     `)
@@ -81,6 +81,10 @@ export default async function VideoAssemblyPage({
         confidence: null,
       }]
 
+  const partialAccept =
+    ((run?.metadata as { agent_video?: { partialAccept?: { droppedIndexes: number[]; acceptedAt: string } | null } } | null)
+      ?.agent_video?.partialAccept ?? null)
+
   return (
     <SmartAssembly
       contentOutputId={id}
@@ -89,8 +93,10 @@ export default async function VideoAssemblyPage({
       scenes={scenes}
       videoUrl={contentOutput.video_url}
       videoStatus={contentOutput.video_status}
+      videoStage={(contentOutput as { video_stage?: string | null }).video_stage ?? null}
       reviewStatus={contentOutput.review_status}
       totalDuration={currentTime || 60}
+      partialAccept={partialAccept}
     />
   )
 }

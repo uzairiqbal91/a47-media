@@ -4,7 +4,9 @@ import Link from 'next/link'
 import { cn } from '@/lib/utils'
 import { ExceptionQueue } from './ExceptionQueue'
 import { ClientRoster, type RosterClient } from './ClientRoster'
+import { OpsAlertsPanel } from './OpsAlertsPanel'
 import type { ExceptionQueue as ExceptionQueueData } from '@/lib/mission-control/exceptions'
+import type { OpsAlertList } from '@/lib/mission-control/ops-alerts'
 import {
   BarChart3,
   AlertTriangle,
@@ -35,6 +37,8 @@ interface MissionControlDashboardProps {
   queue?: ExceptionQueueData
   /** The full client directory (onboarding + live) + the Add Client entry point (O4). */
   roster?: RosterClient[]
+  /** Platform-operational alerts (U14/R16) — rendered as a separate panel below the exception queue. */
+  opsAlerts?: OpsAlertList
 }
 
 function getStats(ws: WorkspaceItem): WorkspaceStats {
@@ -71,6 +75,7 @@ export function MissionControlDashboard({
   workspaces,
   queue = { exceptions: [], total: 0 },
   roster = [],
+  opsAlerts = { alerts: [], totals: { open: 0, acked: 0, resolved: 0 } },
 }: MissionControlDashboardProps) {
   const hasActiveWorkspaces = workspaces.length > 0
 
@@ -104,6 +109,10 @@ export function MissionControlDashboard({
         aggregate. Stat cards tell you the shape of the month; this tells you what to do next.
       */}
       <ExceptionQueue exceptions={queue.exceptions} total={queue.total} />
+
+      {/* Platform-operational alerts (refund failures, …) — a separate panel, NOT a fourth exception
+          lane: these are rarely workspace-attributable (KTD12). Renders nothing when empty. */}
+      <OpsAlertsPanel initial={opsAlerts} />
 
       {hasActiveWorkspaces ? (
         <>

@@ -14,6 +14,7 @@ import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { isBytePlusCdnHost } from '@/lib/ai/ai-image-models'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount, getMaxGlobalConcurrent } from '@/lib/ai/byteplus-accounts'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -568,9 +569,21 @@ export async function POST(req: NextRequest) {
         p_amount: totalCost,
         p_description: `AI Video refund — batch insert failed — ${totalCost} credits`,
       })
-      if (refundErrResult) console.error('[ai-videos] batch refund failed:', refundErrResult)
+      if (refundErrResult) {
+        console.error('[ai-videos] batch refund failed:', refundErrResult)
+        await reportRefundFailure(serviceClient, {
+          dedupeKey: crypto.randomUUID(), // batch insert failed — no row ids exist
+          message: `AI Video batch refund of ${totalCost} credits after insert failure FAILED`,
+          context: { rpc: 'refund_credits', publisherId: user.id, amount: totalCost, error: refundErrResult.message },
+        })
+      }
     } catch (refundErr) {
       console.error('[ai-videos] batch refund threw:', refundErr)
+      await reportRefundFailure(serviceClient, {
+        dedupeKey: crypto.randomUUID(),
+        message: `AI Video batch refund of ${totalCost} credits after insert failure THREW`,
+        context: { rpc: 'refund_credits', publisherId: user.id, amount: totalCost, error: refundErr instanceof Error ? refundErr.message : String(refundErr) },
+      })
     }
     return NextResponse.json({ error: 'Failed to create job' }, { status: 500 })
   }
