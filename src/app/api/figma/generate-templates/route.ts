@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 import { callOpenRouter } from '@/lib/ai/openrouter'
 import { TEMPLATE_GENERATION_SYSTEM_PROMPT, buildTemplateGenerationUserPrompt } from '@/lib/ai/template-generation-prompt'
 import { extractFontsFromText } from '@/lib/brand/known-fonts'
@@ -33,11 +34,9 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Missing ?analyze=true parameter' }, { status: 400 })
     }
 
-    const { data: brandKit } = await supabase
-      .from('brand_kits')
-      .select('colors, guidelines, avatar_url')
-      .eq('publisher_id', user.id)
-      .maybeSingle()
+    // #344 — workspace-first (personal workspace) with a legacy publisher-kit fallback.
+    const service = await createServiceClient()
+    const { kit: brandKit } = await resolvePersonalBrandKit(service, user.id, 'colors, guidelines, avatar_url')
 
     const brandColors = brandKit?.colors as Record<string, string> | null
     const guidelines = (brandKit?.guidelines as string) || ''

@@ -22,7 +22,11 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
   })),
 }))
 const loadBrandIdentityMock = vi.fn()
-vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: (...a: unknown[]) => loadBrandIdentityMock(...a) }))
+vi.mock('@/lib/brand/brand-identity', () => ({
+  loadBrandIdentity: (...a: unknown[]) => loadBrandIdentityMock(...a),
+  // #343 — the avatar tool now resolves the workspace's configured voice slug for validation.
+  resolveWorkspaceVoiceSlug: vi.fn(async () => null),
+}))
 const submitSingleSceneMock = vi.fn()
 vi.mock('@/lib/agent/video/submit-single-scene', () => ({
   AGENT_VIDEO_SOURCE: 'agent-video',

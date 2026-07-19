@@ -31,6 +31,10 @@ function makeClient(config: MockConfig) {
       filters[c] = v
       return b
     }
+    b.is = (c: string, v: unknown) => {
+      filters[c] = v
+      return b
+    }
     const resolve = () => {
       calls.push({ table, filters })
       if (table === 'client_workspaces') return { data: config.workspace ?? null, error: null }

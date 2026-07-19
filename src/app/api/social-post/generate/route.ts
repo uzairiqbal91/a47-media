@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { LensData } from '@/components/lens/StructuredLensEditor'
@@ -455,7 +456,8 @@ export async function POST(request: NextRequest) {
         if (isSeedreamConfigured()) {
           try {
             const [brandKitData, visualCtx] = await Promise.all([
-              serviceClient.from('brand_kits').select('colors, guidelines').eq('publisher_id', user.id).single(),
+              // #344 — workspace-first (personal workspace) with a legacy publisher-kit fallback.
+              resolvePersonalBrandKit(serviceClient, user.id, 'colors, guidelines').then((r) => ({ data: r.kit as { colors?: Record<string, string> | null; guidelines?: string | null } | null })),
               Promise.resolve('') /* Brand RAG torn down — its index pooled a publisher's documents across every client. The Editorial Guideline refills this seam, per client. */,
             ])
             const parts: string[] = []
@@ -663,6 +665,9 @@ export async function POST(request: NextRequest) {
     }
 
     // ── Fetch ALL brand knowledge in parallel ──
+    // #344 — the brand kit resolves workspace-first (personal workspace) with a legacy fallback, via a
+    // service client + owner-arm authorization; the other arms stay on the user client.
+    const brandKitService = await createServiceClient()
     const [lensResult, brandKitResult, publisherResult, brandContext, visualContext, recreationContext] = await Promise.all([
       // 1. House Lens (brand voice)
       lensId
@@ -682,11 +687,7 @@ export async function POST(request: NextRequest) {
             .single(),
 
       // 2. Brand Kit (colors, guidelines)
-      supabase
-        .from('brand_kits')
-        .select('colors, guidelines')
-        .eq('publisher_id', user.id)
-        .single(),
+      resolvePersonalBrandKit(brandKitService, user.id, 'colors, guidelines').then((r) => ({ data: r.kit as { colors?: Record<string, string> | null; guidelines?: string | null } | null })),
 
       // 3. Brand Synthesis (AI-generated brand profile from documents)
       supabase

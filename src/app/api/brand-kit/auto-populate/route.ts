@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
 import type { BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS } from '@/types/brand-kit'
 import { extractDocumentSignals } from '@/lib/brand/parseDocumentAnalysis'
@@ -68,11 +69,9 @@ export async function POST(req: Request) {
 
     const extractedFonts = guidelineText ? extractFontsFromText(guidelineText) : []
 
-    const { data: existingKit } = await supabase
-      .from('brand_kits')
-      .select('avatar_url')
-      .eq('publisher_id', user.id)
-      .maybeSingle()
+    // #344 — workspace-first (personal workspace) with a legacy publisher-kit fallback.
+    const service = await createServiceClient()
+    const { kit: existingKit } = await resolvePersonalBrandKit(service, user.id, 'avatar_url')
 
     const logoUrl: string | null = (existingKit?.avatar_url as string) || null
 
@@ -137,33 +136,15 @@ export async function POST(req: Request) {
     }
 
     if (shouldSave) {
-      const { data: existing } = await supabase
-        .from('brand_kits')
-        .select('id')
-        .eq('publisher_id', user.id)
-        .maybeSingle()
-
-      const updateData: Record<string, unknown> = {
-        colors: result.colors,
-        updated_at: new Date().toISOString(),
-      }
-      if (result.guidelines) updateData.guidelines = result.guidelines
-
-      if (existing) {
-        await supabase
-          .from('brand_kits')
-          .update(updateData)
-          .eq('publisher_id', user.id)
-      } else {
-        await supabase
-          .from('brand_kits')
-          .insert({
-            publisher_id: user.id,
-            colors: result.colors,
-            templates: [],
-            guidelines: result.guidelines || null,
-            avatar_url: null,
-          })
+      // Workspace-first write target, creating a workspace kit if the user has none.
+      const target = await getOrCreatePersonalBrandKitId(service, user.id)
+      if (target.ok) {
+        const updateData: Record<string, unknown> = {
+          colors: result.colors,
+          updated_at: new Date().toISOString(),
+        }
+        if (result.guidelines) updateData.guidelines = result.guidelines
+        await service.from('brand_kits').update(updateData).eq('id', target.brandKitId)
       }
     }
 

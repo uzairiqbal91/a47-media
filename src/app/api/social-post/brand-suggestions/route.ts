@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 
 export interface BrandSuggestion {
   label: string
@@ -15,27 +16,23 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Fetch brand data in parallel
-    const [brandKitResult, publisherResult, visualContext] = await Promise.all([
-      supabase
-        .from('brand_kits')
-        .select('colors, guidelines')
-        .eq('publisher_id', user.id)
-        .single(),
-
+    // Fetch brand data in parallel. #344: the brand kit resolves workspace-first (the user's personal
+    // workspace) with a legacy publisher-kit fallback — via a service client + owner-arm authorization.
+    const service = await createServiceClient()
+    const [brandKitResolved, publisherResult] = await Promise.all([
+      resolvePersonalBrandKit(service, user.id, 'colors, guidelines'),
       supabase
         .from('publishers')
         .select('brand_synthesis')
         .eq('id', user.id)
         .single(),
-
-      Promise.resolve('') /* Brand RAG torn down — its index pooled a publisher's documents across every client. The Editorial Guideline refills this seam, per client. */,
     ])
+    const visualContext: string = '' /* Brand RAG torn down — its index pooled a publisher's documents across every client. The Editorial Guideline refills this seam, per client. */
 
     const suggestions: BrandSuggestion[] = []
     const synthesis = publisherResult.data?.brand_synthesis as Record<string, unknown> | null
-    const colors = brandKitResult.data?.colors as Record<string, string> | null
-    const guidelines = brandKitResult.data?.guidelines as string | null
+    const colors = brandKitResolved.kit?.colors as Record<string, string> | null
+    const guidelines = brandKitResolved.kit?.guidelines as string | null
 
     // ── Extract suggestions from brand synthesis ──
     if (synthesis) {

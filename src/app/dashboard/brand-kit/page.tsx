@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 import { BrandKitForm } from '@/components/brand-kit/BrandKitForm'
 
 export default async function BrandKitPage() {
@@ -10,12 +11,11 @@ export default async function BrandKitPage() {
     redirect('/auth/login')
   }
 
-  // Fetch existing brand kit
-  const { data: brandKit } = await supabase
-    .from('brand_kits')
-    .select('*')
-    .eq('publisher_id', user.id)
-    .single()
+  // #344 — the user's brand kit, workspace-first (their personal workspace) with a legacy
+  // publisher-kit fallback while both populations coexist. Service-role read, authorized by the
+  // resolveWorkspaceActor owner arm (the kit is their own personal workspace's).
+  const service = await createServiceClient()
+  const { kit: brandKit } = await resolvePersonalBrandKit(service, user.id)
 
   return (
     <div className="max-w-4xl mx-auto">
@@ -26,7 +26,7 @@ export default async function BrandKitPage() {
         </p>
       </div>
 
-      <BrandKitForm initialData={brandKit} />
+      <BrandKitForm initialData={brandKit as unknown as import('@/types/brand-kit').BrandKit | null} />
     </div>
   )
 }

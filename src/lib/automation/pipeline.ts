@@ -33,6 +33,7 @@ import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
+import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import {
   isAudioScriptOutput,
   isPodcastScriptOutput,
@@ -996,12 +997,20 @@ export async function resolveAutomationVoice(
     return tts ?? { type: 'stock', voiceId: DEFAULT_VOICE }
   }
 
+  // PERSONAL arm — #344: the per-user brand_kits population is being retired, so resolve the user's
+  // PERSONAL WORKSPACE voice first, with a legacy publisher-kit fallback while both populations exist.
+  const personalWsId = await findPersonalWorkspaceId(client, publisherId)
+  if (personalWsId) {
+    const tts = await resolveWorkspaceTtsVoice(personalWsId, client)
+    if (tts) return tts
+  }
+
   try {
     const { data: brandKit } = await client
       .from('brand_kits')
       .select('cloned_voice_id')
       .eq('publisher_id', publisherId)
-      .single()
+      .maybeSingle()
 
     if (brandKit?.cloned_voice_id) {
       const { data: voice } = await client

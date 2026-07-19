@@ -14,6 +14,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 import { onContentEdited } from '@/lib/compliance/gate'
 import type { CarouselCopy } from '@/types/database'
 
@@ -118,14 +119,11 @@ export async function POST(
       )
     }
 
-    // 5. Fetch publisher logo from brand_kits
-    const { data: brandKit } = await serviceClient
-      .from('brand_kits')
-      .select('logo_url')
-      .eq('publisher_id', user.id)
-      .maybeSingle()
-
-    const logoUrl = brandKit?.logo_url || DEFAULT_LOGO_URL
+    // 5. Fetch the publisher's logo. #344: workspace-first (personal workspace) with a legacy
+    //    fallback. LATENT BUG FIXED: brand_kits has NO `logo_url` column, so the old select silently
+    //    returned null and the logo was ALWAYS the default — the brand logo lives in `avatar_url`.
+    const { kit: brandKit } = await resolvePersonalBrandKit(serviceClient, user.id, 'avatar_url')
+    const logoUrl = (brandKit?.avatar_url as string) || DEFAULT_LOGO_URL
 
     // 6. Build enriched inputs and storage_config, call ComfyUI proxy
     const enrichedInputs: Record<string, string> = {

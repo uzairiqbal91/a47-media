@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 import { callOpenRouter, callOpenRouterVision, parseAIResponse } from '@/lib/ai/openrouter'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { LensData } from '@/components/lens/StructuredLensEditor'
@@ -43,6 +44,8 @@ export async function POST(request: NextRequest) {
     }
 
     // ── Fetch brand knowledge in parallel ──
+    // #344 — the brand kit resolves workspace-first (personal workspace) with a legacy fallback.
+    const brandKitService = await createServiceClient()
     const [lensResult, brandKitResult, publisherResult, brandContext, visualContext, recreationContext] = await Promise.all([
       supabase
         .from('lenses')
@@ -53,11 +56,7 @@ export async function POST(request: NextRequest) {
         .limit(1)
         .single(),
 
-      supabase
-        .from('brand_kits')
-        .select('colors, guidelines')
-        .eq('publisher_id', user.id)
-        .single(),
+      resolvePersonalBrandKit(brandKitService, user.id, 'colors, guidelines').then((r) => ({ data: r.kit })),
 
       supabase
         .from('publishers')
