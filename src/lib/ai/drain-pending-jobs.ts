@@ -22,6 +22,7 @@ import { isSeedance2, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel } from '@/lib/ai/dashscope-video-provider'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount, getMaxGlobalConcurrent } from '@/lib/ai/byteplus-accounts'
 
 export interface DrainResult {
@@ -103,7 +104,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
   // 3. Fetch oldest pending rows that haven't been submitted yet (ALL providers)
   const { data: pendingRows, error } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, prompt, negative_prompt, model, provider, options, credit_cost')
+    .select('id, publisher_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage')
     .eq('status', 'pending')
     .is('external_task_id', null)
     .order('created_at', { ascending: true })
@@ -200,6 +201,12 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           result.skipped++
           console.warn(`[drain] 429 for job ${row.id} on account ${accountIndex}`)
           continue
+        } else if (await attemptModerationFallback(client, row as unknown as FallbackRow, message)) {
+          // Seedance real-person block → re-routed to the next model (HappyHorse), status back to
+          // pending, charge kept. The next drain cycle resubmits it; do NOT fail/refund here.
+          result.skipped++
+          console.log(`[drain] moderation fallback re-routed job ${row.id} (was ${row.model})`)
+          continue
         } else {
           await client
             .from('ai_video_generations')
@@ -256,6 +263,15 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
             .eq('id', row.id)
           result.skipped++
           console.warn(`[drain] DashScope 429 for job ${row.id}, deferring to next cycle`)
+          continue
+        }
+
+        // A HappyHorse fallback row (fallback_stage ≥ 1) that fails escalates to the next model
+        // (Gemini Omni). A stage-0 DashScope row (a normal HappyHorse/Wan job) is only escalated on a
+        // genuine face-block — otherwise this is a no-op and we fail+refund as before.
+        if (await attemptModerationFallback(client, row as unknown as FallbackRow, message)) {
+          result.skipped++
+          console.log(`[drain] moderation fallback re-routed DashScope job ${row.id} (was ${row.model})`)
           continue
         }
 
