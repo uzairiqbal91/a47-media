@@ -136,12 +136,6 @@ export async function renderApprovedScenes(params: {
   /** #381 — requeue this item's `failed` scenes before the submit loop (user-initiated retry). Only the
    *  failed scenes re-render; completed scenes keep their gen row (no re-charge). */
   retryFailed?: boolean
-  /** R2-F3 — whose voice config the NARRATION resolves against. Defaults to the RUN OWNER (always,
-   *  from every caller today), NEVER the billing actor: `resolveNarrationVoiceId`'s `created_by`
-   *  filter is actor-keyed, so threading a retrying staffer's id would resolve a DIFFERENT voice
-   *  and the final video would mix voices mid-item (the #343 actor-keyed voice leak). #343's
-   *  workspace-keyed voice replaces this split. */
-  voiceOwnerId?: string
 }): Promise<RenderApprovedScenesResult> {
   const { serviceClient, workspaceId, actorUserId, contentOutputId } = params
   const aspectRatio = params.aspectRatio ?? '9:16'
@@ -226,12 +220,11 @@ export async function renderApprovedScenes(params: {
       }
 
       // Resolve the narration voice ONCE for this render call: the Brand Kit's ElevenLabs voice, with
-      // the workspace default `video_voices` row as the fallback (null → scenes render silent).
-      // Resolved against the VOICE OWNER (run owner), never the billing actor (R2-F3) — the
-      // actor-keyed `created_by` filter would otherwise pick a different voice for a staffer's
-      // retry and mix voices within one video.
-      const voiceOwnerId = params.voiceOwnerId ?? run.publisher_id
-      const narrationVoiceId = await resolveNarrationVoiceId(serviceClient, workspaceId, voiceOwnerId)
+      // the workspace default `video_voices` row as the fallback (null → scenes render silent). #343:
+      // resolution is now WORKSPACE-deterministic — no actor arm — so every triggerer (owner, or any
+      // staff retrying) resolves the SAME configured voice; a video can no longer mix voices by who
+      // pressed render.
+      const narrationVoiceId = await resolveNarrationVoiceId(serviceClient, workspaceId)
 
       let submitted = 0
       let failed = 0
@@ -514,11 +507,17 @@ async function synthesizeSceneNarration(params: {
  * ElevenLabs id, falling back to the workspace's default active voice. Returns null when there is no
  * usable voice (scenes then render silent). Voice-id security: the raw `elevenlabs_voice_id` is only
  * read server-side here, never surfaced to the client.
+ *
+ * #343 (KTD3 — config-time validation, render-time trust): the configured-slug lookup has NO
+ * `created_by` arm. Ownership was checked when the operator WROTE `voiceSlug` into the config, and
+ * slugs are immutable by DB trigger, so a validated slug cannot be re-pointed. Resolution is therefore
+ * WORKSPACE-deterministic — identical for every triggerer — instead of picking a different voice (or
+ * silently dropping to the default) depending on who happened to own the row. System voices
+ * (`created_by IS NULL`) were already available to all.
  */
 async function resolveNarrationVoiceId(
   serviceClient: SupabaseClient,
   workspaceId: string,
-  actorUserId: string,
 ): Promise<string | null> {
   const { data: ws } = await serviceClient
     .from('client_workspaces')
@@ -539,7 +538,6 @@ async function resolveNarrationVoiceId(
       .select('elevenlabs_voice_id')
       .eq('slug', voiceSlug)
       .eq('status', 'active')
-      .or(`created_by.is.null,created_by.eq.${actorUserId}`)
       .maybeSingle()
     const id = (v as { elevenlabs_voice_id?: string } | null)?.elevenlabs_voice_id
     if (id) return id

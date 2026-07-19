@@ -91,6 +91,35 @@ export async function POST(
       ? serializeVideoConfig(resolveVideoConfig(body.video_config))
       : undefined
 
+    // #343 — link/clear the workspace's cloned (DashScope) TTS voice for automation audio. Validated
+    // per KTD3 (config-time ownership): an operator may link ONLY a voice they own
+    // (`cloned_voices.publisher_id = actor`); `null` clears it; an absent field leaves it unchanged.
+    // The raw dashscope id is never stored here — only the `cloned_voices` FK.
+    const clonedVoiceIdProvided = 'cloned_voice_id' in (body as Record<string, unknown>)
+    let clonedVoiceIdStored: string | null | undefined = undefined
+    if (clonedVoiceIdProvided) {
+      const raw = (body as { cloned_voice_id?: unknown }).cloned_voice_id
+      if (raw === null) {
+        clonedVoiceIdStored = null
+      } else if (typeof raw === 'string' && raw.trim()) {
+        const { data: owned } = await client
+          .from('cloned_voices')
+          .select('id')
+          .eq('id', raw.trim())
+          .eq('publisher_id', user.id)
+          .maybeSingle()
+        if (!owned) {
+          return NextResponse.json(
+            { error: 'That voice is not available to link — you can only link a cloned voice you own.' },
+            { status: 400 },
+          )
+        }
+        clonedVoiceIdStored = raw.trim()
+      } else {
+        return NextResponse.json({ error: 'cloned_voice_id must be a voice id string or null' }, { status: 400 })
+      }
+    }
+
     // Validate colors if provided
     if (body.colors) {
       const hexRegex = /^#[0-9A-Fa-f]{6}$/
@@ -140,6 +169,7 @@ export async function POST(
           ...(body.guidelines !== undefined && { guidelines: body.guidelines }),
           ...(body.avatar_url !== undefined && { avatar_url: body.avatar_url }),
           ...(videoConfigProvided && { video_config: videoConfigStored }),
+          ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
           updated_at: new Date().toISOString(),
         })
         .eq('id', workspace.brand_kit_id)
@@ -170,6 +200,7 @@ export async function POST(
           guidelines: body.guidelines || null,
           avatar_url: body.avatar_url || null,
           ...(videoConfigProvided && { video_config: videoConfigStored }),
+          ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
         })
         .select()
         .single()

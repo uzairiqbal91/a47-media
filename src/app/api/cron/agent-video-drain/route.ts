@@ -104,8 +104,8 @@ export async function GET(request: NextRequest) {
     try {
       // Resume any still-queued scenes (bounded), then reconcile submitted ones + maybe flip to rendered.
       // R2-F2 — a retry instructed via the agent persists its billing actor (`retryActor`); resumed
-      // batches bill THAT human, not the run owner. The narration voice stays keyed to the run owner
-      // regardless (voiceOwnerId defaults to run.publisher_id inside — R2-F3).
+      // batches bill THAT human, not the run owner. The narration voice is WORKSPACE-keyed (#343), so
+      // it resolves identically no matter which human triggers or retries — no actor threading needed.
       const submit = await renderApprovedScenes({
         serviceClient,
         workspaceId,

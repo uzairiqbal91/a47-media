@@ -159,11 +159,19 @@ Every piece you generate for this client — scripts, captions, headlines, body 
   // pick. The `upload` source (real-person photo) is deliberately NOT mentioned because
   // it is consent-gated/human-only; the agent tool only allows preset + generated.
   if (isAvatarStudioEnabled()) {
+    // #343 — the agent's voice menu is WORKSPACE-scoped: system voices + the workspace's configured
+    // slug (from the brand kit we already loaded), NOT the triggerer's personal voices. Charset-guard
+    // the slug before it reaches the raw `.or()` filter.
+    const configuredSlug = brand.video.voiceSlug
+    const voiceFilter =
+      configuredSlug && /^[a-zA-Z0-9_-]+$/.test(configuredSlug)
+        ? `created_by.is.null,slug.eq.${configuredSlug}`
+        : 'created_by.is.null'
     const { data: voices } = await client
       .from('video_voices')
       .select('slug, display_name')
       .eq('status', 'active')
-      .or(`created_by.is.null,created_by.eq.${userId}`)
+      .or(voiceFilter)
       .order('slug', { ascending: true })
       .limit(40)
 

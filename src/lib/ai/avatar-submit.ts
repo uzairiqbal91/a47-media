@@ -54,7 +54,16 @@ export interface SubmitAvatarInput {
   script?: string
   voiceSlug?: string
   consent?: boolean
+  /** #343 — when the submit runs in a WORKSPACE context (the agent's generate_avatar tool), the
+   *  workspace's configured narration slug (or null if none). The voice validation then admits a
+   *  system voice OR this slug — workspace-deterministic — instead of the caller-owned predicate.
+   *  `undefined` = a personal dashboard/reel call, which keeps the owner-scoped predicate. */
+  workspaceVoiceSlug?: string | null
 }
+
+/** A `video_voices.slug` must be plain (alnum/dash/underscore) — guards against injecting extra
+ *  PostgREST `.or()` clauses when a configured slug is interpolated into an ownership filter. */
+const VOICE_SLUG_RE = /^[a-zA-Z0-9_-]+$/
 
 export interface SubmitAvatarResult {
   id: string
@@ -210,13 +219,24 @@ export async function submitAvatarGeneration(
     throw new AvatarSubmitError('Studio busy — all avatar slots are in use. Try again shortly.', 429)
   }
 
-  // ---- resolve voice (system defaults or caller-owned only) ----
+  // ---- resolve voice ----
+  // Personal (dashboard/reel) call: a system voice OR one THIS user owns. Workspace (agent) call:
+  // a system voice OR the workspace's configured slug (#343 KTD3 — workspace-deterministic, so every
+  // triggerer resolves the same voice, with no private-voice escalation). The configured slug is
+  // charset-guarded before it reaches the raw `.or()` filter.
+  const workspaceSlug = input.workspaceVoiceSlug
+  const ownershipFilter =
+    workspaceSlug !== undefined
+      ? workspaceSlug && VOICE_SLUG_RE.test(workspaceSlug)
+        ? `created_by.is.null,slug.eq.${workspaceSlug}`
+        : 'created_by.is.null'
+      : `created_by.is.null,created_by.eq.${userId}`
   const { data: voiceRow } = await serviceClient
     .from('video_voices')
     .select('elevenlabs_voice_id')
     .eq('slug', voiceSlug)
     .eq('status', 'active')
-    .or(`created_by.is.null,created_by.eq.${userId}`)
+    .or(ownershipFilter)
     .maybeSingle()
   if (!voiceRow?.elevenlabs_voice_id) {
     throw new AvatarSubmitError('Selected voice is unavailable', 400)
