@@ -130,6 +130,17 @@ BytePlus ModelArk separates **resolution** from **aspect ratio** with specific p
 
 Both APIs use `ratio` — not `aspect_ratio`, `aspectRatio`, or `aspect`. If adding future BytePlus model integrations, default to `ratio` for aspect ratio.
 
+## Update (2026-07-19, #346 infographic probe — supersedes the above for `seedream-5-0-260128`)
+
+A live probe (`scripts/probe-seedream-infographic.ts`) against `seedream-5-0-260128` found the size/ratio contract is **more permissive than documented above**, and the `ratio` field is effectively a no-op for this model:
+
+- **Exact pixel `size` strings ARE accepted and honored EXACTLY** — `"2160x3840"`, `"2160x2160"`, `"2160x2880"`, `"2880x2160"`, `"3840x2160"` each returned an image at precisely those dimensions (verified for all five wizard ratios). The infographic renderer (`src/lib/content/infographic-image.ts`) relies on this to get exact per-ratio canvases.
+- **The `ratio` field is SILENTLY IGNORED** by this model — every `size: "2K"` + `ratio: <x>` call returned the 2048×2048 default regardless of `ratio`. So `ratio` does NOT drive orientation here; the pixel `size` string does.
+- `aspect_ratio` is still ignored (BytePlus drops unknown fields with HTTP 200), consistent with the original finding.
+- `image: [urls]` reference conditioning IS consumed (visual A/B proven).
+
+**Takeaway:** for `seedream-5-0-260128`, drive dimensions with an exact `"WxH"` pixel `size` string (not the `"2K"` keyword + `ratio`) when you need a specific orientation. The `"2K"` + `ratio` form still works for the AI-Images path because that path only needs the three standard ratios and tolerates the default; but do not assume `ratio` steers orientation on this model. Probe before trusting either form on a new Seedream version.
+
 ## Debugging Added
 
 Error logging was added to surface the full API error + request params on failures:
