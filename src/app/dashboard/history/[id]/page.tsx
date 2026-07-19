@@ -1,6 +1,7 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
 import Link from 'next/link'
+import { resolveAgenticCreateHrefForUser } from '@/lib/workspace/ad-hoc-create'
 import { FinalContentVersionedDisplay } from '@/components/history/FinalContentVersionedDisplay'
 
 interface PageProps {
@@ -19,6 +20,9 @@ export default async function HistoryDetailPage({ params }: PageProps) {
   if (!user) {
     redirect('/auth/login')
   }
+
+  // Phase 1.5 (D2) — staff "Create" lands in the agentic home; non-staff keep the wizard.
+  const agenticHome = await resolveAgenticCreateHrefForUser(user.id)
 
   // Fetch run with all related data
   const { data: run, error: runError } = await supabase
@@ -619,7 +623,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
         </Link>
 
         <Link
-          href="/dashboard/create"
+          href={agenticHome ?? '/dashboard/create'}
           className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-white rounded-xl font-semibold hover:bg-primary/90 transition-all"
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">

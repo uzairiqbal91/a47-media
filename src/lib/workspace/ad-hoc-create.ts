@@ -1,0 +1,42 @@
+/**
+ * Phase 1.5 (D2) — the ad-hoc "Create" destination for a user.
+ *
+ * STAFF get their PERSONAL workspace's `/w/` agentic chat (research_topic + generate_full_pipeline +
+ * generate_video are already workspace-scoped there) — the workspace is provisioned lazily on first
+ * touch. NON-STAFF get `null`, and every caller falls back to the `/dashboard/create` wizard, which
+ * stays live (Phase 4 owns retiring it). Non-staff cannot reach `/w/` at all (its layout user-JWT
+ * fast-path is is_staff-gated), so routing them there would 404 — hence the hard split.
+ *
+ * Never throws: a resolution/provision failure yields null → the wizard fallback (staff simply keep
+ * the wizard until provisioning succeeds).
+ */
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { createServiceClient } from '@/lib/supabase/server'
+import { provisionPersonalWorkspace } from './provision-personal-workspace'
+
+/** Core: caller already knows `isStaff` (e.g. the dashboard layout fetched it). */
+export async function resolveAgenticCreateHref(
+  userId: string,
+  isStaff: boolean,
+  injectedClient?: SupabaseClient,
+): Promise<string | null> {
+  if (!isStaff) return null
+  try {
+    const service = injectedClient ?? (await createServiceClient())
+    const prov = await provisionPersonalWorkspace(userId, service)
+    return prov.ok ? `/w/${prov.workspaceId}` : null
+  } catch {
+    return null
+  }
+}
+
+/** Self-contained variant for callers that don't already hold `isStaff` (server pages). */
+export async function resolveAgenticCreateHrefForUser(userId: string): Promise<string | null> {
+  try {
+    const service = await createServiceClient()
+    const { data: isStaff } = await service.rpc('is_staff', { uid: userId })
+    return await resolveAgenticCreateHref(userId, isStaff === true, service)
+  } catch {
+    return null
+  }
+}
