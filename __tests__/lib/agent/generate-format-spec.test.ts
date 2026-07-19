@@ -195,13 +195,15 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
   })
 
   it('returns the no-format-available error when preset AND fallback miss', async () => {
+    // NB: 'video' now short-circuits to the generate_video redirect before the
+    // preset/fallback lookup, so exercise this path with another media modality.
     const result = await run(
-      { modality: 'video', format_description: 'a 30s teaser', article_id: 'a1' },
+      { modality: 'audio', format_description: 'a 30s teaser', article_id: 'a1' },
       {},
       { resolveSpec: () => null },
     )
     expect(result.success).toBe(false)
-    expect(result.error).toMatch(/No video format is available/i)
+    expect(result.error).toMatch(/No audio format is available/i)
     expect(prepareRunMock).not.toHaveBeenCalled()
   })
 

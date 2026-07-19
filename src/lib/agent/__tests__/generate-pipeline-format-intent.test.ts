@@ -53,8 +53,10 @@ describe('#369 tool schema', () => {
     // The format is free-form text, NOT a fixed 5-enum.
     expect(props.format_description.type).toBe('string')
     expect(props.format_description.enum).toBeUndefined()
-    // modality selects the machinery, not the exact format.
-    expect(props.modality.enum).toEqual(['text', 'carousel', 'video', 'audio', 'image'])
+    // modality selects the machinery, not the exact format. 'video' is intentionally absent — the
+    // full pipeline has no video render leg; real videos go through generate_video (U4).
+    expect(props.modality.enum).toEqual(['text', 'carousel', 'audio', 'image'])
+    expect(props.modality.enum).not.toContain('video')
     expect((def!.function.parameters.required as string[])).toContain('format_description')
   })
 })
@@ -99,5 +101,35 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     expect(res.success).toBe(false)
     expect(res.error).toMatch(/Invalid modality/)
     expect(prepareRunMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects modality "video" with a prescriptive redirect to generate_video, without preparing a run (U4)', async () => {
+    const res = await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'video', format_description: 'a 30-second video' },
+      WS,
+      USER,
+      makeClient(),
+    )
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/generate_video/)
+    expect(res.error).not.toMatch(/Invalid modality/) // it's a redirect, not a generic validation error
+    // No run is created and no format routing happens — the redirect precedes prepareRun/routeByFormat.
+    expect(prepareRunMock).not.toHaveBeenCalled()
+  })
+
+  it('still accepts a non-video modality (carousel) — reaches the run-prep path', async () => {
+    const res = await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'carousel', format_description: 'a 7-slide explainer deck', target_slides: 7 },
+      WS,
+      USER,
+      makeClient(),
+    )
+    // Short-circuits at the mocked prepareRun (sentinel), proving it passed validation + spec resolution.
+    expect(res.error).toBe('test-shortcircuit')
+    expect(prepareRunMock).toHaveBeenCalledTimes(1)
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+    expect(arg.formatIntent).toMatchObject({ modality: 'carousel', slides: 7 })
   })
 })

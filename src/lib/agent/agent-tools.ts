@@ -277,10 +277,22 @@ async function executeGenerateFullPipeline(
   // pass `format` — treat it as the modality ('infographic' → 'image').
   const rawModality = String(args.modality ?? args.format ?? '').toLowerCase()
   const modality = rawModality === 'infographic' ? 'image' : rawModality
+
+  // Video is NOT a modality of this pipeline (it has no render leg — it would emit a storyboard/script
+  // as text and stop, which the model then mis-reports as a finished video). Redirect prescriptively to
+  // the real multi-scene/avatar pipeline. Reject BEFORE prepareRun/routeByFormat so nothing is created.
+  if (modality === 'video') {
+    return {
+      success: false,
+      error:
+        'Video is produced by generate_video, NOT generate_full_pipeline. Call generate_video now (it auto-routes avatar vs multi-scene from the Brand Kit and returns a storyboard for approval). Do not report failure. If you only need the spoken SCRIPT as text, call generate_full_pipeline again with modality "text".',
+    }
+  }
+
   if (!isContentModality(modality)) {
     return {
       success: false,
-      error: `Invalid modality "${rawModality}". Must be one of: text, carousel, video, audio, image.`,
+      error: `Invalid modality "${rawModality}". Must be one of: text, carousel, audio, image.`,
     }
   }
 
