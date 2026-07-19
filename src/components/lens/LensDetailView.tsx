@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
+import { useAdHocCreateHref } from '@/components/dashboard/AdHocCreateProvider'
 import { createClient } from '@/lib/supabase/client'
 import { ChevronLeft, Dna, Save, CheckCircle, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -32,6 +33,8 @@ export function LensDetailView({
   isDefinitive,
 }: LensDetailViewProps) {
   const router = useRouter()
+  // Phase 1.5 (D2) — staff "Use This Lens" lands in the agentic home; non-staff keep the wizard.
+  const createHref = useAdHocCreateHref(`/dashboard/create?lens=${lensId}`)
   const [lensData, setLensData] = useState<LensData>(
     initialData || {
       brand_voice: '',
@@ -293,7 +296,7 @@ export function LensDetailView({
               </div>
 
               {/* Use This Lens */}
-              <Link href={`/dashboard/create?lens=${lensId}`} className="block">
+              <Link href={createHref} className="block">
                 <Button
                   variant="outline"
                   className="w-full border-white/20 text-white hover:bg-white/10 hover:text-white gap-2"

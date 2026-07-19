@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/client'
 import { toast } from 'sonner'
 import { useRouter } from 'next/navigation'
 import { useBackgroundJobs, selectActiveJobs } from '@/stores/background-jobs'
+import { useAgenticHome } from '@/components/dashboard/AdHocCreateProvider'
 
 const STALE_THRESHOLD_MS = 30 * 60 * 1000 // 30 minutes
 
@@ -19,6 +20,8 @@ const STALE_THRESHOLD_MS = 30 * 60 * 1000 // 30 minutes
 export function useBackgroundJobPoller() {
   const hasActiveJobs = useBackgroundJobs(state => selectActiveJobs(state).length > 0)
   const router = useRouter()
+  // Phase 1.5 (D2) — staff "View Details" lands in the agentic home; non-staff keep the wizard.
+  const agenticHome = useAgenticHome()
 
   useEffect(() => {
     if (!hasActiveJobs) return
@@ -76,7 +79,7 @@ export function useBackgroundJobPoller() {
               id: toastId,
               action: {
                 label: 'View Details',
-                onClick: () => router.push(`/dashboard/create?run=${row.run_id}`),
+                onClick: () => router.push(agenticHome ?? `/dashboard/create?run=${row.run_id}`),
               },
               duration: Infinity,
             })
@@ -109,5 +112,5 @@ export function useBackgroundJobPoller() {
       clearTimeout(timeoutId)
       document.removeEventListener('visibilitychange', handleVisibility)
     }
-  }, [hasActiveJobs, router])
+  }, [hasActiveJobs, router, agenticHome])
 }

@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { Eye, Plus, CheckCircle2, Circle } from 'lucide-react'
+import { useAdHocCreateHref } from '@/components/dashboard/AdHocCreateProvider'
 
 interface OnboardingChecklistProps {
   hasLens: boolean
@@ -11,6 +12,8 @@ interface OnboardingChecklistProps {
 
 export function OnboardingChecklist({ hasLens, hasCompletedRun }: OnboardingChecklistProps) {
   const completedCount = (hasLens ? 1 : 0) + (hasCompletedRun ? 1 : 0)
+  // Phase 1.5 (D2) — staff land in the agentic home; non-staff keep the wizard.
+  const createHref = useAdHocCreateHref('/dashboard/create')
 
   // Don't render if everything is complete
   if (hasLens && hasCompletedRun) return null
@@ -28,7 +31,7 @@ export function OnboardingChecklist({ hasLens, hasCompletedRun }: OnboardingChec
       title: 'Generate your first content',
       description: 'Pick an article, choose a format, and let AI craft content in your voice.',
       completed: hasCompletedRun,
-      href: '/dashboard/create',
+      href: createHref,
       cta: 'Create Content',
       icon: Plus,
     },

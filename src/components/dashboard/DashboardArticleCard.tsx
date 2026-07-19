@@ -4,6 +4,7 @@ import Image from 'next/image'
 import { useRouter } from 'next/navigation'
 import { Clock, ChevronRight, Calendar, ShieldCheck } from 'lucide-react'
 import type { WizardArticle } from '@/types/wizard'
+import { useAgenticHome } from '@/components/dashboard/AdHocCreateProvider'
 
 function formatRelativeTime(dateStr: string | null | undefined): string {
   if (!dateStr) return ''
@@ -30,6 +31,8 @@ function getTrendingLabel(velocity: string | null | undefined): string | null {
 
 export function DashboardArticleCard({ article, compact = false }: { article: WizardArticle; compact?: boolean }) {
   const router = useRouter()
+  // Phase 1.5 (D2) — staff quick-create lands in the agentic home; non-staff keep the wizard.
+  const agenticHome = useAgenticHome()
   const trendingLabel = getTrendingLabel(article.trending_velocity)
 
   const handleCardClick = () => {
@@ -39,7 +42,7 @@ export function DashboardArticleCard({ article, compact = false }: { article: Wi
   const handleQuickCreate = (e: React.MouseEvent) => {
     e.stopPropagation()
     e.preventDefault()
-    router.push(`/dashboard/create?article=${article.news_id}`)
+    router.push(agenticHome ?? `/dashboard/create?article=${article.news_id}`)
   }
 
   return (

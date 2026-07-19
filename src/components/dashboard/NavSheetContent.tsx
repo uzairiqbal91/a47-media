@@ -21,6 +21,7 @@ import {
   UserSquare,
 } from 'lucide-react'
 import { ALLOWED_ROUTES_FOR_GATED_USERS } from '@/lib/constants/feature-gating'
+import { useAdHocCreateHref } from '@/components/dashboard/AdHocCreateProvider'
 
 export const navItems = [
   { label: 'Dashboard', href: '/dashboard', icon: Home },
@@ -76,6 +77,8 @@ export function NavSheetContent({
   isStaff = false,
 }: NavSheetContentProps) {
   const pathname = usePathname()
+  // Phase 1.5 (D2) — staff "Create" lands in their personal-workspace agentic chat; non-staff keep the wizard.
+  const createHref = useAdHocCreateHref('/dashboard/create')
 
   const visibleItems = isUnlocked
     ? [...navItems, ...(isStaff ? staffOnlyNavItems : [])]
@@ -122,7 +125,7 @@ export function NavSheetContent({
           return (
             <Link
               key={item.href}
-              href={item.href}
+              href={item.href === '/dashboard/create' ? createHref : item.href}
               onClick={onClose}
               className={cn(
                 'w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all font-medium text-sm',

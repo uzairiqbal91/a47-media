@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { useAdHocCreateHref } from '@/components/dashboard/AdHocCreateProvider'
 
 interface Run {
   id: string
@@ -24,6 +25,8 @@ interface ContentPipelineProps {
 export function ContentPipeline({ inProgressRuns, completedRuns }: ContentPipelineProps) {
   const recentCompleted = completedRuns.slice(0, 3)
   const hasContent = inProgressRuns.length > 0 || recentCompleted.length > 0
+  // Phase 1.5 (D2) — staff go to the agentic home; non-staff keep the wizard. (?run= is vestigial today.)
+  const createHref = useAdHocCreateHref('/dashboard/create')
 
   const getStatusLabel = (status: string): string => {
     const labels: Record<string, string> = {
@@ -83,7 +86,7 @@ export function ContentPipeline({ inProgressRuns, completedRuns }: ContentPipeli
                 {inProgressRuns.map((run) => (
                   <Link
                     key={run.id}
-                    href={`/dashboard/create?run=${run.id}`}
+                    href={createHref}
                     className="group flex items-center gap-3 p-3 rounded-xl hover:bg-white/60 border border-transparent hover:border-brand/20 transition-smooth"
                   >
                     {/* Status dot with pulse */}
