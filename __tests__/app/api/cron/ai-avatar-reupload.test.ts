@@ -24,7 +24,7 @@ vi.mock('@/lib/credits/refund-avatar-credits', () => ({
   refundAvatarCredits: vi.fn(),
 }))
 
-import { refundGivenUpReuploads } from '@/app/api/cron/ai-avatar-reupload/route'
+import { refundGivenUpReuploads } from '@/app/api/cron/ai-avatar-reupload/refund-given-up'
 import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
 
 const refundMock = vi.mocked(refundAvatarCredits)
