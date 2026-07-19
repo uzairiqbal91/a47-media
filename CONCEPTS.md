@@ -105,6 +105,11 @@ The identifier minted before a Credit deduction that serves three roles at once:
 ### Free-render window
 The failure class Deduct-first exists to close: any interval in which drain-visible pending work exists whose Credit deduction has not committed. Inside the window, a crash — or ordinary Drain timing — produces provider output the publisher was never charged for. Its mirror image, an interval where a charge committed but the work record does not yet exist, is deliberately preferred: it errs toward overcharge, which the heal can find (via the Dedupe id) and reverse.
 
+### Moderation fallback
+The automatic re-routing of a video generation blocked by a provider's real-person moderation to the next model in a fixed chain, keeping the original charge (the fallback costs the same at the same resolution) rather than failing and refunding — so a photoreal render survives a face block instead of stranding the parent video, reel, or episode.
+
+A re-routed generation carries a fallback stage recording how far down the chain it has gone and which leg owns it; the re-route resets the attempt's clock, so every stale-cleanup and recovery pass must age the *current attempt*, not the generation's birth — a re-routed generation is "born stale" against its creation time the instant it re-routes, and a recovery pass that measures from birth would fail-and-refund a live render. The chain is bounded; exhausting it is the only path back to a genuine Credit refund.
+
 ## Story Studio
 
 ### Story project
