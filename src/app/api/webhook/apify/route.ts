@@ -127,10 +127,6 @@ export async function POST(req: NextRequest) {
       ingestRunId: ingest.id,
     })
 
-    // #345: score each reference image for text density so the read gate keeps text-heavy refs out
-    // of Seedream conditioning. Best-effort — unscored assets fail open (still usable).
-    await scoreIngestRunAssets(service, ingest.id)
-
     await service
       .from('brand_kit_ingest_runs')
       .update({
@@ -140,6 +136,12 @@ export async function POST(req: NextRequest) {
         updated_at: new Date().toISOString(),
       })
       .eq('id', ingest.id)
+
+    // #345: score each reference image for text density so the read gate keeps text-heavy refs out
+    // of Seedream conditioning. Best-effort — unscored assets fail open (still usable). Runs AFTER
+    // the run is marked `completed` so a slow/killed scoring pass can never leave the run non-terminal
+    // (which would make ingest-reconcile re-process it and re-spend the visual-identity + scoring calls).
+    await scoreIngestRunAssets(service, ingest.id)
 
     console.log(
       `[apify-webhook] ${ingest.source_type} ingest ${ingest.id}: ${items.length} items, ` +

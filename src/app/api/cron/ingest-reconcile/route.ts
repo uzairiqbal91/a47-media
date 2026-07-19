@@ -152,9 +152,6 @@ export async function GET(req: NextRequest) {
         ingestRunId: row.id,
       })
 
-      // #345 parity: score reference images for text density, same as the webhook. Best-effort.
-      await scoreIngestRunAssets(service, row.id)
-
       await service
         .from('brand_kit_ingest_runs')
         .update({
@@ -164,6 +161,11 @@ export async function GET(req: NextRequest) {
           updated_at: new Date().toISOString(),
         })
         .eq('id', row.id)
+
+      // #345 parity: score reference images for text density, same as the webhook. Best-effort, and
+      // AFTER the run is marked `completed` — a slow/killed scoring pass must not leave the run
+      // non-terminal, or this very reconciler would re-process and re-spend it next cycle.
+      await scoreIngestRunAssets(service, row.id)
 
       recovered += 1
     } catch (e) {
