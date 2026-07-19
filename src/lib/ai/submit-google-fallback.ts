@@ -1,0 +1,91 @@
+/**
+ * Render the Gemini Omni (`google`) rows produced by the stage-2 moderation fallback.
+ *
+ * The queue drainer deliberately skips `google` (it is synchronous — no submit/poll leg). A row
+ * re-routed to Omni by `attemptModerationFallback` therefore sits `pending` until this leg renders it.
+ * Gemini is synchronous (~generate + in-request reupload), so this is BOUNDED to one row per run and
+ * is meant to be called from the video queue cron alongside `recoverStuckGoogleJobs`.
+ *
+ * Billing: the row already carries its charge (kept across the re-route — same resolution cost), so
+ * this does NOT re-bill. On a hard failure (end of the chain) it fails + refunds, exactly like the
+ * drainer's terminal path.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { generateGeminiVideo } from '@/lib/ai/gemini-video-provider'
+import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
+
+// Gemini renders synchronously in-request; one at a time so a cron can never stack multiple.
+const MAX_GOOGLE_FALLBACK_PER_RUN = 1
+
+export async function submitGoogleFallbackJobs(
+  serviceClient: SupabaseClient,
+): Promise<{ rendered: number; failed: number }> {
+  const result = { rendered: 0, failed: 0 }
+
+  const { data: rows } = await serviceClient
+    .from('ai_video_generations')
+    .select('id, publisher_id, prompt, model, provider, options, credit_cost, fallback_stage')
+    .eq('provider', 'google')
+    .eq('status', 'pending')
+    .gte('fallback_stage', 2)
+    .is('external_task_id', null)
+    .order('created_at', { ascending: true })
+    .limit(MAX_GOOGLE_FALLBACK_PER_RUN)
+
+  if (!rows || rows.length === 0) return result
+
+  for (const row of rows) {
+    // CAS claim pending → processing so a concurrent cron can't double-render (Gemini is a paid call).
+    const { data: claimed } = await serviceClient
+      .from('ai_video_generations')
+      .update({ status: 'processing', processing_started_at: new Date().toISOString() })
+      .eq('id', row.id)
+      .eq('status', 'pending')
+      .select('id')
+      .maybeSingle()
+    if (!claimed) continue
+
+    const opts = row.options && typeof row.options === 'object' ? (row.options as Record<string, unknown>) : {}
+    const keyframeUrl = typeof opts.keyframeUrl === 'string' ? opts.keyframeUrl : undefined
+    try {
+      const gen = await generateGeminiVideo(row.prompt ?? '', {
+        ratio: typeof opts.ratio === 'string' ? opts.ratio : '9:16',
+        publisherId: row.publisher_id,
+        rowId: row.id,
+        serviceClient,
+        firstFrameUrl: keyframeUrl,
+      })
+      // Complete from 'processing'. Keep the existing charge (same-cost fallback — no re-bill).
+      await serviceClient
+        .from('ai_video_generations')
+        .update({
+          status: 'completed',
+          video_url: gen.videoUrl,
+          provider_video_url: gen.videoUrl,
+          storage_path: gen.storagePath,
+          storage_provider: gen.storageProvider,
+          reupload_status: 'completed',
+          completed_at: new Date().toISOString(),
+          completed_via: 'sync',
+        })
+        .eq('id', row.id)
+        .eq('status', 'processing')
+      result.rendered++
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      // Stage 2 is the end of the chain — attemptModerationFallback returns false → genuine fail+refund.
+      const rerouted = await attemptModerationFallback(serviceClient, row as unknown as FallbackRow, message)
+      if (!rerouted) {
+        await serviceClient
+          .from('ai_video_generations')
+          .update({ status: 'failed', error_message: `Gemini fallback failed: ${message.slice(0, 180)}` })
+          .eq('id', row.id)
+          .eq('status', 'processing')
+        await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'gemini fallback failed')
+        result.failed++
+      }
+    }
+  }
+  return result
+}

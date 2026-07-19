@@ -43,6 +43,7 @@ import { submitSeedance2Job, type Seedance2Options } from '@/lib/ai/ai-video-pro
 import { buildWanInput, buildWanOptions, submitWanJob, type WanModel } from '@/lib/ai/dashscope-video-provider'
 import { AI_VIDEO_MODELS, type ModelId } from '@/lib/ai/ai-video-models'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { attemptModerationFallback } from '@/lib/ai/moderation-fallback'
 import type { GptImage2Size } from '@/lib/ai/ai-image-models'
 import type { ShotType } from '@/lib/ai/shot-vocabulary'
 import {
@@ -330,6 +331,15 @@ export async function submitClipRow(input: SubmitClipRowInput): Promise<string> 
     // Terminal provider failure (moderation / copyright / non-transient / retries exhausted):
     // refund this clip's credits (idempotent via p_video_gen_id) and mark it failed, then rethrow.
     const message = err instanceof Error ? err.message : String(err)
+    // Seedance real-person block → re-route this clip to the next model (HappyHorse) instead of
+    // failing; the drainer resubmits the now-`pending` row (charge kept). Return the clip id so the
+    // reel keeps the same slot — it renders on the fallback model.
+    const rerouted = await attemptModerationFallback(
+      serviceClient,
+      { id: clipId, model: route.model, provider: route.provider, options: route.options, credit_cost: route.creditCost, fallback_stage: 0 },
+      message,
+    )
+    if (rerouted) return clipId
     await refundVideoCredits(serviceClient, clipId, publisherId, route.creditCost, 'b-roll clip submit failed')
     await serviceClient
       .from('ai_video_generations')

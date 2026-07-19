@@ -22,6 +22,7 @@ import { isSeedance2, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel } from '@/lib/ai/dashscope-video-provider'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount, getMaxGlobalConcurrent } from '@/lib/ai/byteplus-accounts'
 
 export interface DrainResult {
@@ -50,7 +51,16 @@ export async function recoverStuckGoogleJobs(serviceClient: SupabaseClient): Pro
     .select('id, publisher_id, credit_cost')
     .eq('provider', 'google')
     .in('status', ['pending', 'processing', 'downloading'])
-    .lt('created_at', cutoff)
+    // Age the CURRENT attempt from processing_started_at, not created_at. A stage-2 moderation-fallback
+    // row carries the OLD created_at from its Seedance attempt (it is "born stale"), so a created_at
+    // cutoff would fail+refund a live Gemini render the instant it re-routes — discarding a paid clip.
+    // Rows still `pending` for the synchronous google leg (fallback_stage ≥ 2, clock cleared) are owned
+    // by submitGoogleFallbackJobs (which renders or fail+refunds each on its turn) — exclude them here.
+    // Only stage-0/1 direct rows with no clock fall back to created_at (recovery's original purpose:
+    // a directly-picked Gemini row killed mid-flight).
+    .or(
+      `processing_started_at.lt.${cutoff},and(processing_started_at.is.null,fallback_stage.lt.2,created_at.lt.${cutoff})`,
+    )
 
   if (!stuck || stuck.length === 0) return { recovered: 0 }
 
@@ -103,7 +113,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
   // 3. Fetch oldest pending rows that haven't been submitted yet (ALL providers)
   const { data: pendingRows, error } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, prompt, negative_prompt, model, provider, options, credit_cost')
+    .select('id, publisher_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage')
     .eq('status', 'pending')
     .is('external_task_id', null)
     .order('created_at', { ascending: true })
@@ -200,6 +210,12 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           result.skipped++
           console.warn(`[drain] 429 for job ${row.id} on account ${accountIndex}`)
           continue
+        } else if (await attemptModerationFallback(client, row as unknown as FallbackRow, message)) {
+          // Seedance real-person block → re-routed to the next model (HappyHorse), status back to
+          // pending, charge kept. The next drain cycle resubmits it; do NOT fail/refund here.
+          result.skipped++
+          console.log(`[drain] moderation fallback re-routed job ${row.id} (was ${row.model})`)
+          continue
         } else {
           await client
             .from('ai_video_generations')
@@ -218,7 +234,11 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       }
       const { data: claimed } = await client
         .from('ai_video_generations')
-        .update({ status: 'processing' })
+        // Stamp processing_started_at (like the BytePlus branch): the stale-cleanup measures THIS
+        // attempt's age from it, not created_at. A moderation-fallback row re-routed here carries an
+        // old created_at (it spent time on Seedance first), so a created_at-based timeout would kill a
+        // fresh HappyHorse render prematurely.
+        .update({ status: 'processing', processing_started_at: new Date().toISOString() })
         .eq('id', row.id)
         .eq('status', 'pending')
         .select('id')
@@ -256,6 +276,15 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
             .eq('id', row.id)
           result.skipped++
           console.warn(`[drain] DashScope 429 for job ${row.id}, deferring to next cycle`)
+          continue
+        }
+
+        // A HappyHorse fallback row (fallback_stage ≥ 1) that fails escalates to the next model
+        // (Gemini Omni). A stage-0 DashScope row (a normal HappyHorse/Wan job) is only escalated on a
+        // genuine face-block — otherwise this is a no-op and we fail+refund as before.
+        if (await attemptModerationFallback(client, row as unknown as FallbackRow, message)) {
+          result.skipped++
+          console.log(`[drain] moderation fallback re-routed DashScope job ${row.id} (was ${row.model})`)
           continue
         }
 
