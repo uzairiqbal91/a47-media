@@ -739,10 +739,14 @@ export interface InfographicImageMetadata {
   storage_path: string
   prompt_used: string
   model: string
+  /** #346: which reference population conditioned the render ('uploaded' | 'scraped' | 'none'). */
+  ref_tier?: 'uploaded' | 'scraped' | 'none'
+  /** #346: ACCUMULATED refine instructions (each refine renders fresh from the storyboard). */
+  style_guidance?: string | null
   mime_type: string
   generated_at: string
   news_id: string
-  artifact_id: string
+  artifact_id: string | null
   text_response?: string | null
 }
 

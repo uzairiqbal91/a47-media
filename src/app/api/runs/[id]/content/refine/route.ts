@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getContentCreditCost } from '@/lib/credits/content-costs'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
+import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 
 // 300, not the 60s default (same precedent as /api/ai-images). The Seedream call itself is
@@ -49,6 +50,31 @@ export async function POST(
   // Hoisted so the catch can refund the exact amount charged (was a broken ad-hoc refund).
   let refundAmount = 0
   let refundPublisherId = ''
+  // ONE refund implementation for every failure path (early returns AND the handler-wide
+  // catch). Never throws; retries once on a FRESH service client (a transient failure on the
+  // request-scoped client must not silently keep the user's charge); zeroes refundAmount on
+  // success so a later path can never double-refund.
+  const refundDeducted = async (description: string) => {
+    if (refundAmount <= 0 || !refundPublisherId) return
+    for (let attempt = 0; attempt < 2 && refundAmount > 0; attempt++) {
+      try { // rpc-trycatch-ok: best-effort refund on a failure path; { error } checked below
+        const client = await createServiceClient()
+        const { error: refundRpcError } = await client.rpc('refund_credits', {
+          p_publisher_id: refundPublisherId,
+          p_amount: refundAmount,
+          p_description: description,
+        })
+        if (!refundRpcError) {
+          refundAmount = 0
+          console.log(`[Refine Route] refunded after failure: ${description}`)
+        } else {
+          console.error('[Refine Route] Failed to refund credits:', refundRpcError)
+        }
+      } catch (refundError) {
+        console.error('[Refine Route] Failed to refund credits (threw):', refundError)
+      }
+    }
+  }
   try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
     const { id: runId } = await params
     const body = await request.json()
@@ -131,6 +157,14 @@ export async function POST(
     const creditCost = getContentCreditCost(run.format_specs.format)
 
     const serviceClient = await createServiceClient()
+
+    // Serialize with content generation AND concurrent refines on the same run (same lock key
+    // as the content route): an unserialized flip/insert pair can race into two is_current
+    // rows or duplicate version numbers. Fail-fast 409 before any credits are spent.
+    const lease = await withAdvisoryLock(
+      serviceClient,
+      hashLockKey(`content-gen:${runId}`),
+      async (): Promise<NextResponse> => {
     const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credits', {
       p_publisher_id: run.publisher_id,
       p_amount: creditCost,
@@ -149,23 +183,6 @@ export async function POST(
     refundAmount = creditCost
     refundPublisherId = run.publisher_id
 
-    // Refund-on-every-post-deduct-failure: EVERY early return below this line must either
-    // call this or throw (the handler-wide catch refunds throws). Zeroes refundAmount on
-    // success so the catch can never double-refund.
-    const refundDeducted = async (description: string) => {
-      if (refundAmount <= 0 || !refundPublisherId) return
-      try { // rpc-trycatch-ok: best-effort refund on a failure path; { error } logged below
-        const { error: refundRpcError } = await serviceClient.rpc('refund_credits', {
-          p_publisher_id: refundPublisherId,
-          p_amount: refundAmount,
-          p_description: description,
-        })
-        if (refundRpcError) console.error('[Refine Route] Failed to refund credits:', refundRpcError)
-        else refundAmount = 0
-      } catch (refundError) {
-        console.error('[Refine Route] Failed to refund credits (threw):', refundError)
-      }
-    }
 
     // Check if this is an infographic refinement
     if (currentContent.infographic_image) {
@@ -183,11 +200,19 @@ export async function POST(
       const priorArtifactId = currentContent.infographic_image.artifact_id ?? null
       let storyboardArtifact: { id: string; content?: { graphic_structure?: unknown } } | null = null
       if (priorArtifactId) {
-        const { data } = await supabase
+        // Scoped to THIS run's storyboards — bad provenance (a foreign/wrong id) must fall
+        // through to the fallback, never typeset another run's text. A transient read error
+        // is thrown (→ catch refunds), not silently treated as "no provenance".
+        const { data, error: provenanceError } = await supabase
           .from('artifacts')
           .select('id, content')
           .eq('id', priorArtifactId)
+          .eq('run_id', runId)
+          .eq('artifact_type', 'storyboard')
           .maybeSingle()
+        if (provenanceError) {
+          throw new Error(`provenance storyboard fetch failed: ${provenanceError.message}`)
+        }
         storyboardArtifact = data
       }
       if (!storyboardArtifact?.content?.graphic_structure) {
@@ -219,10 +244,12 @@ export async function POST(
 
       // Accumulate instructions across refines: each render is fresh from the storyboard, so
       // without carrying the history a paid-for earlier refinement would silently revert.
+      // Bounded to the LAST 4 instructions (each ≤500 chars) — unbounded growth would
+      // eventually blow the provider's prompt budget and wedge every later refine.
       const priorGuidance = (currentContent.infographic_image.style_guidance ?? '') as string
-      const accumulatedGuidance = priorGuidance
-        ? `${priorGuidance}\n${sanitizedInstruction}`
-        : sanitizedInstruction
+      const accumulatedGuidance = [...priorGuidance.split('\n').filter(Boolean), sanitizedInstruction]
+        .slice(-4)
+        .join('\n')
 
       const validRatio = aspectRatio && VALID_ASPECT_RATIOS.includes(aspectRatio) ? aspectRatio : '9:16'
       const nextVersion = currentContent.version_number + 1
@@ -440,27 +467,19 @@ Apply this refinement to the content. Return the complete refined content in the
       data: refined,
       version: nextVersion
     })
+      },
+    )
+    if (!lease.acquired) {
+      return NextResponse.json(
+        { error: 'Another generation or refinement for this run is already in progress. Please try again shortly.' },
+        { status: 409 }
+      )
+    }
+    return lease.result
   } catch (error) {
     console.error('Content refinement error:', error)
 
-    // Refund the credit since refinement failed. Was calling a non-existent RPC
-    // (`refund_credit` singular, with a `p_run_id` param that doesn't exist) and
-    // discarding the result, so refinement-failure refunds silently never happened.
-    // Use the real refund_credits(p_publisher_id, p_amount, …) and check { error }.
-    if (refundAmount > 0 && refundPublisherId) {
-      try { // rpc-trycatch-ok: best-effort refund in the failure path — { error } logged below; try guards a network throw
-        const refundClient = await createServiceClient()
-        const { error: refundRpcError } = await refundClient.rpc('refund_credits', {
-          p_publisher_id: refundPublisherId,
-          p_amount: refundAmount,
-          p_description: 'Content refinement failed — refund',
-        })
-        if (refundRpcError) console.error('[Refine Route] Failed to refund credits:', refundRpcError)
-        else console.log(`[Refine Route] ${refundAmount} credit(s) refunded after refinement failure`)
-      } catch (refundError) {
-        console.error('[Refine Route] Failed to refund credits (threw):', refundError)
-      }
-    }
+    await refundDeducted('Content refinement failed — refund')
 
     return NextResponse.json(
       { error: 'Platform is facing technical issues. Please try again later.' },

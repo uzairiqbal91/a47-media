@@ -10,7 +10,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { executeAutomation } from '@/lib/automation/pipeline'
 
-export const maxDuration = 120
+// 300, not 120: the infographic path's shared Seedream renderer allows up to 210s for the
+// render alone (+ bounded post-render legs) — a 120s budget killed the function mid-render
+// and stranded the run at 'generating'.
+export const maxDuration = 300
 
 export async function POST(
   request: NextRequest,

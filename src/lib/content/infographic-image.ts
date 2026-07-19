@@ -87,11 +87,25 @@ export function isSeedreamModerationError(message: string): boolean {
   )
 }
 
-/** Hard deadline on one render. `generateSingleImage`'s own worst case (4 attempts × 90s
- *  + backoff ≈ 370s) exceeds the routes' `maxDuration = 300` — without this, Vercel could
- *  kill the function AFTER `deduct_credits` committed (the documented deduct-first crash
- *  window) and no refund path would run. Timing out here throws, so callers refund. */
-const SEEDREAM_DEADLINE_MS = 240_000
+/** Hard deadlines. `generateSingleImage`'s own worst case (4 attempts × 90s + backoff
+ *  ≈ 370s) exceeds every caller's `maxDuration` — without a bound, Vercel could kill the
+ *  function AFTER `deduct_credits` committed (the documented deduct-first crash window) and
+ *  no refund path would run. The render leg gets 210s and the post-render leg (CDN download
+ *  + sharp typesetting + storage upload — the upload has no native timeout) gets 60s, so the
+ *  whole render finishes (or THROWS, and callers refund) inside ≤270s of the 300s budget. */
+const SEEDREAM_DEADLINE_MS = 210_000
+const POSTPROCESS_DEADLINE_MS = 60_000
+
+function withDeadline<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      const t = setTimeout(() => reject(new Error(`${label} exceeded the route deadline`)), ms)
+      // Never keep the process alive for a lost race (the winner settles first).
+      if (typeof t.unref === 'function') t.unref()
+    }),
+  ])
+}
 
 /** The `infographic_image` jsonb — one builder so the three write sites cannot drift.
  *  `style_guidance` persists the ACCUMULATED refine instructions so a later refine can
@@ -100,7 +114,7 @@ const SEEDREAM_DEADLINE_MS = 240_000
 export function buildInfographicImageMetadata(
   rendered: InfographicRenderSuccess,
   extra: { newsId: string; artifactId: string | null; styleGuidance?: string | null },
-) {
+): import('@/types/database').InfographicImageMetadata {
   return {
     image_url: rendered.imageUrl,
     storage_path: rendered.storagePath,
@@ -145,7 +159,7 @@ export async function generateInfographicImage(
   let tempUrl: string
   try {
     // Probe-proven contract: exact pixel size string; refs via `image: [urls]`.
-    const result = await Promise.race([
+    const result = await withDeadline(
       generateSingleImage(
         prompt,
         `${dims.width}x${dims.height}`,
@@ -153,13 +167,9 @@ export async function generateInfographicImage(
         undefined,
         brand.referenceImageUrls.length ? brand.referenceImageUrls : undefined,
       ),
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () => reject(new Error('Seedream render exceeded the route deadline')),
-          SEEDREAM_DEADLINE_MS,
-        ).unref?.(),
-      ),
-    ])
+      SEEDREAM_DEADLINE_MS,
+      'Seedream render',
+    )
     tempUrl = result.tempUrl
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
@@ -175,23 +185,31 @@ export async function generateInfographicImage(
     throw err
   }
 
-  const res = await fetch(tempUrl, { signal: AbortSignal.timeout(30_000) })
-  if (!res.ok) throw new Error(`infographic download failed: ${res.status}`)
-  const raw = Buffer.from(await res.arrayBuffer())
+  const postProcess = async (): Promise<Buffer> => {
+    const res = await fetch(tempUrl, { signal: AbortSignal.timeout(30_000) })
+    if (!res.ok) throw new Error(`infographic download failed: ${res.status}`)
+    const raw = Buffer.from(await res.arrayBuffer())
+    return overlayInfographicText(raw, {
+      graphicStructure,
+      width: dims.width,
+      height: dims.height,
+      palette: brand.palette.length
+        ? brand.palette
+        : (graphicStructure.design_specs?.color_palette ?? []),
+      credit: brand.name,
+    })
+  }
+  const composed = await withDeadline(postProcess(), POSTPROCESS_DEADLINE_MS, 'infographic post-processing')
 
-  const composed = await overlayInfographicText(raw, {
-    graphicStructure,
-    width: dims.width,
-    height: dims.height,
-    palette: brand.palette.length
-      ? brand.palette
-      : (graphicStructure.design_specs?.color_palette ?? []),
-    credit: brand.name,
-  })
-
-  const { error: uploadError } = await uploadClient.storage
-    .from('infographics')
-    .upload(storagePath, composed, { contentType: 'image/png', upsert: false })
+  // upsert: a failed DB write AFTER a successful upload orphans `v{N}.png`; the retry (same
+  // next version) must overwrite that orphan, not 409 on it forever.
+  const { error: uploadError } = await withDeadline(
+    uploadClient.storage
+      .from('infographics')
+      .upload(storagePath, composed, { contentType: 'image/png', upsert: true }),
+    POSTPROCESS_DEADLINE_MS,
+    'infographic upload',
+  )
   if (uploadError) throw new Error(`infographic upload failed: ${uploadError.message}`)
 
   const { data: urlData } = uploadClient.storage.from('infographics').getPublicUrl(storagePath)

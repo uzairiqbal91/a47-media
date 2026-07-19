@@ -123,10 +123,13 @@ function supabaseFor(state: MockState) {
   }
 }
 
-function serviceFor(state: MockState) {
+function serviceFor(state: MockState, opts: { leaseHeld?: boolean } = {}) {
   return {
     rpc: (fn: string, args: Record<string, unknown>) => {
       state.rpcCalls.push({ fn, args })
+      if (fn === 'try_acquire_api_lease') {
+        return Promise.resolve({ data: !opts.leaseHeld, error: null })
+      }
       return Promise.resolve({ data: true, error: null })
     },
   }
@@ -232,6 +235,17 @@ describe('refine route — infographic branch', () => {
       (u) => u.table === 'content_outputs' && u.values.is_current === true && u.filters.id === 'co-prev',
     )
     expect(restore).toBeTruthy()
+  })
+
+  it('lock held (concurrent refine/generation): 409 before any credits are spent', async () => {
+    const state = makeState()
+    createClient.mockReturnValue(supabaseFor(state))
+    createServiceClient.mockReturnValue(serviceFor(state, { leaseHeld: true }))
+
+    const res = await POST(req(), params)
+    expect(res.status).toBe(409)
+    expect(state.rpcCalls.filter((c) => c.fn === 'deduct_credits')).toHaveLength(0)
+    expect(generateInfographicImage).not.toHaveBeenCalled()
   })
 
   it('renderer throw: the handler-wide catch refunds exactly once', async () => {
