@@ -8,6 +8,7 @@
 
 import sharp from 'sharp'
 import { isAllowedImageHost } from '@/lib/ai/ai-image-models'
+import { renderTextBox } from '@/lib/content/overlay-text-layer'
 import type { Layer } from './types'
 
 export interface ComposeServerOptions {
@@ -90,24 +91,8 @@ function parseColor(color: string): { r: number; g: number; b: number; alpha: nu
   return { r: 0, g: 0, b: 0, alpha: 1 }
 }
 
-/** Sanitize font family name for safe SVG embedding */
-function sanitizeFontFamily(name: string): string {
-  // Strip anything that isn't alphanumeric, space, or hyphen
-  return name.replace(/[^a-zA-Z0-9\s\-]/g, '').trim() || 'Arial'
-}
-
-/** Escape XML special characters for SVG */
-function escapeXml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;')
-}
-
-/** Simple word-wrap for SVG text (rough approximation) */
-function wrapText(text: string, maxWidth: number, fontSize: number, fontFamily: string): string[] {
+/** Simple word-wrap for text (rough approximation; the family doesn't affect the char-width guess). */
+function wrapText(text: string, maxWidth: number, fontSize: number): string[] {
   const avgCharWidth = fontSize * 0.55 // rough approximation
   const charsPerLine = Math.max(1, Math.floor(maxWidth / avgCharWidth))
   const words = text.split(/\s+/)
@@ -277,50 +262,42 @@ export async function composeSlideServer(options: ComposeServerOptions): Promise
       }
     }
 
-    // Text layer
+    // Text layer — rendered by satori with a bundled font so an uninstalled family can never tofu.
+    // (The Figma layer's requested fontFamily is intentionally mapped to the one embedded face.)
     else if (l.type === 'text') {
       const text = (l.requiresInput ? values[l.id] : l.textContent) || ''
       if (!text.trim()) continue
 
-      const fontFamily = sanitizeFontFamily(l.fontFamily?.replace(/([a-z])([A-Z])/g, '$1 $2') || 'Arial')
       const fontWeight = l.fontWeight || 400
       const fontSize = l.fontSize || 16
       const textColor = l.textColor || '#000000'
-      const textAlign = l.textAlign || 'left'
+      const rawAlign = l.textAlign || 'left'
+      const textAlign: 'left' | 'center' | 'right' =
+        rawAlign === 'center' ? 'center' : rawAlign === 'right' ? 'right' : 'left'
       const lineHeight = l.lineHeight || 1.3
       const opacity = l.opacity ?? 1
 
-      // Wrap text
-      const lines = wrapText(text, w, fontSize, fontFamily)
-      const lineSpacing = fontSize * lineHeight
-
-      // Auto-fit: reduce font size if text overflows
+      // Auto-fit: reduce font size until the wrapped lines fit the layer height.
       let fitFontSize = fontSize
-      let fitLines = lines
-      const maxHeight = h
-      while (fitLines.length * fitFontSize * lineHeight > maxHeight && fitFontSize > 8) {
+      let fitLines = wrapText(text, w, fitFontSize)
+      while (fitLines.length * fitFontSize * lineHeight > h && fitFontSize > 8) {
         fitFontSize -= 1
-        fitLines = wrapText(text, w, fitFontSize, fontFamily)
+        fitLines = wrapText(text, w, fitFontSize)
       }
 
-      const svgLines = fitLines.map((line, idx) => {
-        const yPos = fitFontSize + idx * (fitFontSize * lineHeight)
-        let xPos = '0'
-        let anchor = 'start'
-        if (textAlign === 'center') { xPos = `${w / 2}`; anchor = 'middle' }
-        else if (textAlign === 'right') { xPos = `${w}`; anchor = 'end' }
-        return `<text x="${xPos}" y="${yPos}" font-family="${escapeXml(fontFamily)}, Arial, sans-serif" font-size="${fitFontSize}" font-weight="${fontWeight}" fill="${textColor}" text-anchor="${anchor}" opacity="${opacity}">${escapeXml(line)}</text>`
-      }).join('')
-
-      // Background fill for text layer
-      let bgRect = ''
-      if (l.fillColor) {
-        const br = Math.max(0, parseInt(String(l.borderRadius || 0)) || 0)
-        bgRect = `<rect width="${w}" height="${h}" fill="${escapeXml(l.fillColor)}" rx="${br}" ry="${br}"/>`
-      }
-
-      const svg = Buffer.from(`<svg width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg">${bgRect}${svgLines}</svg>`)
-      composites.push({ input: svg, left: Math.max(0, x), top: Math.max(0, y) })
+      const box = await renderTextBox(w, h, {
+        lines: fitLines,
+        fontSize: fitFontSize,
+        fontWeight,
+        color: textColor,
+        textAlign,
+        lineHeight,
+        opacity,
+        background: l.fillColor
+          ? { color: l.fillColor, borderRadius: Math.max(0, parseInt(String(l.borderRadius || 0)) || 0) }
+          : undefined,
+      })
+      if (box) composites.push({ input: box, left: Math.max(0, x), top: Math.max(0, y) })
     }
   }
 

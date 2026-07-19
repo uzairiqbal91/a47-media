@@ -1,0 +1,185 @@
+/**
+ * Serverless-safe text rendering for the server-side content overlays.
+ *
+ * The overlays used to typeset copy as SVG `<text>` with named system fonts (Georgia/Arial/Helvetica/
+ * DejaVu) and let sharp/librsvg rasterize them. In Vercel's serverless runtime those fonts are not
+ * installed and librsvg resolves fonts ONLY via system fontconfig — and it ignores an embedded SVG
+ * `@font-face` — so every glyph rendered as a `.notdef` box (the `□□□` tofu the operator saw).
+ *
+ * This module renders the TEXT ONLY as a transparent PNG via `next/og` (satori + resvg), which takes
+ * font BYTES directly and is therefore independent of any system font — identical output locally and
+ * on Vercel. The scrim/card/accent rects stay in the callers' font-free SVG (librsvg draws those
+ * fine); only the glyphs move here. The face is the bundled Montserrat (embedded in `fonts/`).
+ *
+ * Proven serverless precedent: `src/lib/og/hero-og-image.tsx` (satori font-buffer render via next/og).
+ */
+import React from 'react'
+import { ImageResponse } from 'next/og'
+import { gunzipSync } from 'node:zlib'
+import { MONTSERRAT_700_GZIP_B64, MONTSERRAT_400_GZIP_B64 } from './fonts/montserrat-data'
+
+/** The single embedded overlay family. All overlay text resolves to this face, so nothing can tofu. */
+export const OVERLAY_FONT_FAMILY = 'Montserrat'
+
+/**
+ * satori positions a text box by its TOP edge; the callers' layout math computes an SVG BASELINE.
+ * Measured Montserrat baseline offset ≈ 0.86·fontSize below the box top (stable 40–160px), so
+ * `top = baseline − 0.86·fontSize` lands glyphs where the old `<text y=baseline>` did.
+ */
+const BASELINE_RATIO = 0.86
+
+type OverlayFont = { name: string; data: ArrayBuffer; weight: 400 | 700; style: 'normal' }
+
+let fontsCache: OverlayFont[] | null = null
+
+function toArrayBuffer(b: Buffer): ArrayBuffer {
+  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer
+}
+
+/** Decode + cache the embedded faces once per process. */
+export function loadOverlayFonts(): OverlayFont[] {
+  if (!fontsCache) {
+    fontsCache = [
+      { name: OVERLAY_FONT_FAMILY, data: toArrayBuffer(gunzipSync(Buffer.from(MONTSERRAT_700_GZIP_B64, 'base64'))), weight: 700, style: 'normal' },
+      { name: OVERLAY_FONT_FAMILY, data: toArrayBuffer(gunzipSync(Buffer.from(MONTSERRAT_400_GZIP_B64, 'base64'))), weight: 400, style: 'normal' },
+    ]
+  }
+  return fontsCache
+}
+
+/** Snap an arbitrary requested weight to one of the two embedded faces. */
+export function overlayWeight(weight: number | undefined): 400 | 700 {
+  return (weight ?? 400) >= 600 ? 700 : 400
+}
+
+/** One pre-wrapped line, positioned by its SVG-style baseline (mirrors the old `<text x y>`). */
+export interface AbsoluteTextItem {
+  text: string
+  /** Left edge (align 'left') or the center/right anchor x (align 'center'/'right', needs boxWidth). */
+  x: number
+  /** SVG baseline y (same value the old `<text y=…>` used). */
+  baseline: number
+  fontSize: number
+  fontWeight?: number
+  color: string
+  letterSpacing?: number
+  align?: 'left' | 'center' | 'right'
+  /** Anchor box width — required for 'center'/'right' so the anchor resolves. */
+  boxWidth?: number
+}
+
+function absoluteChild(it: AbsoluteTextItem, key: number): React.ReactElement {
+  const top = Math.round(it.baseline - BASELINE_RATIO * it.fontSize)
+  const style: React.CSSProperties = {
+    position: 'absolute',
+    display: 'flex',
+    top,
+    fontFamily: OVERLAY_FONT_FAMILY,
+    fontSize: it.fontSize,
+    fontWeight: overlayWeight(it.fontWeight),
+    color: it.color,
+    lineHeight: 1,
+    whiteSpace: 'pre',
+  }
+  if (it.letterSpacing) style.letterSpacing = it.letterSpacing
+  const align = it.align ?? 'left'
+  if (align === 'left' || it.boxWidth == null) {
+    style.left = Math.round(it.x)
+  } else if (align === 'center') {
+    style.left = Math.round(it.x - it.boxWidth / 2)
+    style.width = Math.round(it.boxWidth)
+    style.justifyContent = 'center'
+  } else {
+    style.left = Math.round(it.x - it.boxWidth)
+    style.width = Math.round(it.boxWidth)
+    style.justifyContent = 'flex-end'
+  }
+  return React.createElement('div', { key, style }, it.text)
+}
+
+async function toPng(root: React.ReactElement, width: number, height: number): Promise<Buffer> {
+  const resp = new ImageResponse(root, { width, height, fonts: loadOverlayFonts() })
+  return Buffer.from(await resp.arrayBuffer())
+}
+
+/**
+ * Render `items` as a transparent `width`×`height` PNG the caller composites over its base image.
+ * Returns null when there is nothing to draw (caller skips the composite). Each item is one already-
+ * wrapped line, so satori never re-wraps (`whiteSpace: 'pre'`).
+ */
+export async function renderAbsoluteTextLayer(
+  width: number,
+  height: number,
+  items: AbsoluteTextItem[],
+): Promise<Buffer | null> {
+  if (!items.length) return null
+  const root = React.createElement(
+    'div',
+    { style: { width, height, display: 'flex', position: 'relative' } },
+    ...items.map(absoluteChild),
+  )
+  return toPng(root, width, height)
+}
+
+export interface TextBoxOptions {
+  lines: string[]
+  fontSize: number
+  fontWeight?: number
+  color: string
+  textAlign?: 'left' | 'center' | 'right'
+  /** Line-height multiplier (as in CSS). */
+  lineHeight?: number
+  opacity?: number
+  background?: { color: string; borderRadius?: number }
+}
+
+/**
+ * Render a self-contained `width`×`height` text box (top-anchored line stack, optional filled
+ * background) as a transparent PNG — the per-layer model the Figma slide compositor uses. The caller
+ * composites the returned buffer at the layer's (x, y). Returns null for empty copy.
+ */
+export async function renderTextBox(
+  width: number,
+  height: number,
+  opts: TextBoxOptions,
+): Promise<Buffer | null> {
+  const lines = opts.lines.filter((l) => l.length > 0)
+  if (!lines.length) return null
+  const align = opts.textAlign ?? 'left'
+  const alignItems = align === 'center' ? 'center' : align === 'right' ? 'flex-end' : 'flex-start'
+  const lineHeight = opts.lineHeight ?? 1.3
+  const rootStyle: React.CSSProperties = {
+    width,
+    height,
+    display: 'flex',
+    flexDirection: 'column',
+    justifyContent: 'flex-start',
+    alignItems,
+    overflow: 'hidden',
+  }
+  if (opts.opacity != null && opts.opacity < 1) rootStyle.opacity = opts.opacity
+  if (opts.background) {
+    rootStyle.backgroundColor = opts.background.color
+    if (opts.background.borderRadius) rootStyle.borderRadius = opts.background.borderRadius
+  }
+  const children = lines.map((line, i) =>
+    React.createElement(
+      'div',
+      {
+        key: i,
+        style: {
+          display: 'flex',
+          fontFamily: OVERLAY_FONT_FAMILY,
+          fontSize: opts.fontSize,
+          fontWeight: overlayWeight(opts.fontWeight),
+          color: opts.color,
+          lineHeight,
+          whiteSpace: 'pre',
+        } as React.CSSProperties,
+      },
+      line,
+    ),
+  )
+  const root = React.createElement('div', { style: rootStyle }, ...children)
+  return toPng(root, width, height)
+}

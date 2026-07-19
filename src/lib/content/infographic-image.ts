@@ -31,7 +31,8 @@ import { INFOGRAPHIC_FIELD_PROMPT } from '@/lib/ai/infographic-prompts'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { generateSingleImage } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
-import { escapeXml, wrapText, pickAccent } from '@/lib/content/overlay-slide-text'
+import { wrapText, pickAccent } from '@/lib/content/overlay-slide-text'
+import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
 import { ASPECT_RATIO_DIMENSIONS } from '@/lib/wizard/format-config'
 import type { GraphicStructure } from '@/types/database'
 
@@ -433,35 +434,51 @@ export async function overlayInfographicText(
   }
 
   const S = layout.scale
-  const fontFor = (kind: LayoutText['kind']): string => {
+  const styleFor = (
+    kind: LayoutText['kind'],
+  ): { fontWeight: number; color: string; letterSpacing?: number } => {
     switch (kind) {
       case 'title':
-        return `font-family="Georgia, 'DejaVu Serif', 'Times New Roman', serif" font-weight="800" fill="#FFFFFF"`
+        return { fontWeight: 800, color: '#FFFFFF' }
       case 'titleBody':
-        return `font-family="'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif" font-weight="400" fill="#F2F2F2"`
+        return { fontWeight: 400, color: '#F2F2F2' }
       case 'head':
-        return `font-family="'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif" font-weight="700" fill="#FFFFFF"`
+        return { fontWeight: 700, color: '#FFFFFF' }
       case 'body':
-        return `font-family="'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif" font-weight="400" fill="#EDEDED"`
+        return { fontWeight: 400, color: '#EDEDED' }
       case 'credit':
-        return `font-family="'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif" font-weight="700" letter-spacing="1.5" fill="${accent}"`
+        return { fontWeight: 700, color: accent, letterSpacing: 1.5 }
     }
   }
-  const textEl = (t: LayoutText) =>
-    `<text x="${t.x}" y="${t.y}" font-size="${t.size}" ${fontFor(t.kind)}>${escapeXml(t.text)}</text>`
 
-  const parts: string[] = []
-  for (const t of layout.titleTexts) parts.push(textEl(t))
-  parts.push(
+  // Text renders via satori with a bundled font (never tofu); the scrim, accent bar and card rects
+  // stay in the font-free SVG that librsvg rasterizes without any system-font lookup.
+  const textItems: AbsoluteTextItem[] = []
+  const pushText = (t: LayoutText) => {
+    const s = styleFor(t.kind)
+    textItems.push({
+      text: t.text,
+      x: t.x,
+      baseline: t.y,
+      fontSize: t.size,
+      fontWeight: s.fontWeight,
+      color: s.color,
+      letterSpacing: s.letterSpacing,
+    })
+  }
+
+  const rectParts: string[] = []
+  for (const t of layout.titleTexts) pushText(t)
+  rectParts.push(
     `<rect x="${Math.round(layout.accentBar.x)}" y="${layout.accentBar.y}" width="${Math.round(layout.accentBar.w)}" height="${Math.round(layout.accentBar.h)}" fill="${accent}"/>`,
   )
   for (const card of layout.cards) {
-    parts.push(
+    rectParts.push(
       `<rect x="${Math.round(card.x)}" y="${card.y}" width="${card.w}" height="${card.h}" rx="${Math.round(10 * S)}" fill="rgba(8,8,8,0.55)"/>`,
     )
-    for (const t of card.texts) parts.push(textEl(t))
+    for (const t of card.texts) pushText(t)
   }
-  if (layout.creditText) parts.push(textEl(layout.creditText))
+  if (layout.creditText) pushText(layout.creditText)
 
   const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -471,11 +488,12 @@ export async function overlayInfographicText(
       </linearGradient>
     </defs>
     <rect x="0" y="0" width="${width}" height="${layout.scrimBottom}" fill="url(#topscrim)"/>
-    ${parts.join('')}
+    ${rectParts.join('')}
   </svg>`
 
-  return sharp(base)
-    .composite([{ input: Buffer.from(svg), left: 0, top: 0 }])
-    .png()
-    .toBuffer()
+  const textLayer = await renderAbsoluteTextLayer(width, height, textItems)
+  const composites: sharp.OverlayOptions[] = [{ input: Buffer.from(svg), left: 0, top: 0 }]
+  if (textLayer) composites.push({ input: textLayer, left: 0, top: 0 })
+
+  return sharp(base).composite(composites).png().toBuffer()
 }
