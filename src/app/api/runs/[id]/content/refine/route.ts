@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { getContentCreditCost } from '@/lib/credits/content-costs'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
@@ -50,6 +51,8 @@ export async function POST(
   // Hoisted so the catch can refund the exact amount charged (was a broken ad-hoc refund).
   let refundAmount = 0
   let refundPublisherId = ''
+  // Hoisted for the ops-alert dedupe key (the run id is scoped inside the try below).
+  let refundRunId = ''
   // ONE refund implementation for every failure path (early returns AND the handler-wide
   // catch). Never throws; zeroes refundAmount on success so a later path can never double-refund.
   //
@@ -73,9 +76,22 @@ export async function POST(
         console.log(`[Refine Route] refunded after failure: ${description}`)
       } else {
         console.error('[Refine Route] Failed to refund credits:', refundRpcError)
+        await reportRefundFailure(client, {
+          dedupeKey: refundRunId || refundPublisherId,
+          message: `Content refinement refund of ${refundAmount} credits failed — ${description}`,
+          context: { table: 'runs', rpc: 'refund_credits', publisherId: refundPublisherId, amount: refundAmount, runId: refundRunId, error: refundRpcError.message },
+        })
       }
     } catch (refundError) {
       console.error('[Refine Route] Failed to refund credits (threw):', refundError)
+      try {
+        const alertClient = await createServiceClient()
+        await reportRefundFailure(alertClient, {
+          dedupeKey: refundRunId || refundPublisherId,
+          message: `Content refinement refund of ${refundAmount} credits threw — ${description}`,
+          context: { table: 'runs', rpc: 'refund_credits', publisherId: refundPublisherId, amount: refundAmount, runId: refundRunId, error: refundError instanceof Error ? refundError.message : String(refundError) },
+        })
+      } catch { /* alert is best-effort */ }
     }
   }
   try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
@@ -185,6 +201,7 @@ export async function POST(
     // Charge committed — record what to refund if anything below throws.
     refundAmount = creditCost
     refundPublisherId = run.publisher_id
+    refundRunId = runId
 
 
     // Check if this is an infographic refinement

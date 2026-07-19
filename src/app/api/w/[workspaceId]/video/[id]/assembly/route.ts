@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { serializeVideoStatus } from '@/lib/agent/video/scene-status'
 import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 import type { AgentVideoMeta } from '@/lib/agent/video/stitch'
@@ -22,19 +23,15 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  // Verify workspace ownership via RLS
-  const { data: workspace } = await supabase
-    .from('client_workspaces')
-    .select('id')
-    .eq('id', workspaceId)
-    .single()
-
-  if (!workspace) {
-    return NextResponse.json({ error: 'Workspace not found' }, { status: 404 })
-  }
+  // Workspace authorization: created_by === actor OR is_staff — the canonical owner-OR-staff gate the
+  // sibling status/scene/reorder routes use. Reading via the service-role `client` it returns also
+  // fixes the false-404 a non-owner staffer hit here under plain user-JWT RLS.
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  if (!actor.ok) return workspaceActorErrorResponse(actor)
+  const { client } = actor
 
   // Fetch content output with run data
-  const { data: contentOutput, error } = await supabase
+  const { data: contentOutput, error } = await client
     .from('content_outputs')
     .select(`
       id, content, video_url, video_status, video_stage, review_status,

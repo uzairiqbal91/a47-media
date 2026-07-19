@@ -7,6 +7,7 @@ export const maxDuration = 300
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { getContentCreditCost } from '@/lib/credits/content-costs'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { CAROUSEL_FORMATS, isStoryboardExempt } from '@/lib/wizard/format-config'
@@ -33,8 +34,10 @@ export async function POST(
 ) {
   let creditCost = 0
   let publisherId = ''
+  let runId = ''
   try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
-    const { id: runId } = await params
+    const { id } = await params
+    runId = id
     const body = await request.json().catch(() => ({}))
     const aspectRatio: string | undefined = body.aspect_ratio
     // Content language axis (U5/KTD8). Threaded like aspectRatio; v1.0 emits 'en'.
@@ -209,10 +212,23 @@ export async function POST(
               p_related_id: runId,
               p_video_gen_id: null,
             })
-            if (refundError) console.error('[Content Route] Failed to refund credits:', refundError)
-            else console.log(`[Content Route] ${creditCost} credit(s) refunded: ${reason}`)
+            if (refundError) {
+              console.error('[Content Route] Failed to refund credits:', refundError)
+              await reportRefundFailure(serviceClient, {
+                dedupeKey: runId,
+                message: `Content generation refund of ${creditCost} credits failed — ${reason}`,
+                context: { table: 'runs', rpc: 'refund_credits', publisherId: run.publisher_id, amount: creditCost, reason, error: refundError.message },
+              })
+            } else {
+              console.log(`[Content Route] ${creditCost} credit(s) refunded: ${reason}`)
+            }
           } catch (refundErr) {
             console.error('[Content Route] Failed to refund credits (threw):', refundErr)
+            await reportRefundFailure(serviceClient, {
+              dedupeKey: runId,
+              message: `Content generation refund of ${creditCost} credits threw — ${reason}`,
+              context: { table: 'runs', rpc: 'refund_credits', publisherId: run.publisher_id, amount: creditCost, reason, error: refundErr instanceof Error ? refundErr.message : String(refundErr) },
+            })
           }
         }
 
@@ -289,10 +305,26 @@ export async function POST(
           p_related_id: null,
           p_video_gen_id: null,
         })
-        if (refundRpcError) console.error('[Content Route] Failed to refund credits:', refundRpcError)
-        else console.log(`[Content Route] ${creditCost} credit(s) refunded after generation exception`)
+        if (refundRpcError) {
+          console.error('[Content Route] Failed to refund credits:', refundRpcError)
+          await reportRefundFailure(refundClient, {
+            dedupeKey: runId || publisherId,
+            message: `Content generation refund of ${creditCost} credits failed (post-exception)`,
+            context: { table: 'runs', rpc: 'refund_credits', publisherId, amount: creditCost, runId, error: refundRpcError.message },
+          })
+        } else {
+          console.log(`[Content Route] ${creditCost} credit(s) refunded after generation exception`)
+        }
       } catch (refundError) {
         console.error('[Content Route] Failed to refund credits (threw):', refundError)
+        try {
+          const alertClient = await createServiceClient()
+          await reportRefundFailure(alertClient, {
+            dedupeKey: runId || publisherId,
+            message: `Content generation refund of ${creditCost} credits threw (post-exception)`,
+            context: { table: 'runs', rpc: 'refund_credits', publisherId, amount: creditCost, runId, error: refundError instanceof Error ? refundError.message : String(refundError) },
+          })
+        } catch { /* alert is best-effort — never mask the original failure */ }
       }
     }
 
