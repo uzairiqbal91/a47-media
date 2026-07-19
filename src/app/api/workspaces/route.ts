@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { agentConfigSchema, generateSlug, isValidSlug } from '@/lib/workspace/workspace-types'
+import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 
 /** GET /api/workspaces — List workspaces for current user */
 export async function GET() {
@@ -95,15 +96,16 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Validate brand_kit_id belongs to user (if provided)
+  // Validate brand_kit_id belongs to the caller (if provided). #344: `brand_kits.publisher_id` is
+  // being nulled (Stage 2), so the old `.eq('publisher_id', user.id)` check would 400 every kit
+  // post-migration (and post-Stage-3 a non-staff user-JWT can't read brand_kits at all). A user only
+  // ever had ONE kit (legacy UNIQUE(publisher_id)), so "owned by you" == "is your personal kit":
+  // resolve it workspace-first via the service-role resolver and match by id. Equivalent semantics,
+  // correct in both the pre- and post-migration states.
   if (brand_kit_id) {
-    const { data: brandKit } = await supabase
-      .from('brand_kits')
-      .select('id')
-      .eq('id', brand_kit_id)
-      .eq('publisher_id', user.id)
-      .single()
-    if (!brandKit) {
+    const service = await createServiceClient()
+    const { kit } = await resolvePersonalBrandKit(service, user.id, 'id')
+    if (!kit || (kit as { id: string }).id !== brand_kit_id) {
       return NextResponse.json({ error: 'Brand kit not found or not owned by you' }, { status: 400 })
     }
   }
