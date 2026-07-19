@@ -8,11 +8,13 @@
  * client's brand palette. AI models garble baked-in text, so the visual is generated text-free and
  * the words are drawn here where they stay crisp.
  *
- * Server-side (sharp + SVG), same rendering path the template compositor already used, so it needs
- * no new fonts — SVG `font-family` falls back through the runtime's installed fonts.
+ * The scrim is a font-free SVG rasterized by sharp; the TEXT is rendered by `next/og`/satori with a
+ * bundled font buffer (`overlay-text-layer.ts`) so it can never fall back to an uninstalled system
+ * font and tofu in serverless (the original bug — librsvg had no `Georgia`/`Arial` on Vercel).
  */
 
 import sharp from 'sharp'
+import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
 
 /** Standard 4:5 Instagram portrait — a good default for a news carousel slide. */
 export const NATIVE_SLIDE_WIDTH = 1080
@@ -66,21 +68,29 @@ export function wrapText(text: string, maxWidth: number, fontSize: number, charF
   return lines
 }
 
-/** Emit `<text>` lines for one block starting at `top` (block's top edge). */
-function emitBlock(
+/** Append one block's lines as baseline-positioned text items starting at `top`; return its bottom. */
+function pushBlock(
+  items: AbsoluteTextItem[],
   lines: string[],
   top: number,
   fontSize: number,
   lineHeight: number,
-  attrs: string,
-): { svg: string; bottom: number } {
-  let svg = ''
+  style: { fontWeight: number; color: string; letterSpacing?: number },
+): number {
   let baseline = top + fontSize
   for (const line of lines) {
-    svg += `<text x="${PAD}" y="${Math.round(baseline)}" ${attrs}>${escapeXml(line)}</text>`
+    items.push({
+      text: line,
+      x: PAD,
+      baseline: Math.round(baseline),
+      fontSize,
+      fontWeight: style.fontWeight,
+      color: style.color,
+      letterSpacing: style.letterSpacing,
+    })
     baseline += fontSize * lineHeight
   }
-  return { svg, bottom: top + fontSize * lineHeight * lines.length }
+  return top + fontSize * lineHeight * lines.length
 }
 
 /** Pick a palette colour with enough saturation/contrast to read on the dark scrim, else the accent. */
@@ -97,23 +107,22 @@ export function pickAccent(palette: string[] | undefined): string {
   return DEFAULT_ACCENT
 }
 
+export interface SlideTextLayer {
+  items: AbsoluteTextItem[]
+  /** Top of the legibility scrim, in canvas px; `height` when there is no copy. */
+  scrimTop: number
+}
+
 /**
- * Cover-crop the AI image to the slide frame and draw headline/body/credit over a bottom scrim.
- * Returns a PNG buffer. Never throws for empty copy — an image with no text is still a valid slide.
+ * Pure layout: turn a slide's copy into bottom-anchored, baseline-positioned text items plus the
+ * scrim top. Exported for unit tests (mirrors the old SVG layout math exactly). No rendering.
  */
-export async function overlaySlideText(
-  imageBuffer: Buffer,
+export function buildSlideTextLayer(
   opts: OverlaySlideTextOptions,
-): Promise<Buffer> {
-  const width = opts.width ?? NATIVE_SLIDE_WIDTH
-  const height = opts.height ?? NATIVE_SLIDE_HEIGHT
+  width: number,
+  height: number,
+): SlideTextLayer {
   const innerW = width - PAD * 2
-
-  const base = await sharp(imageBuffer)
-    .resize(width, height, { fit: 'cover', position: 'attention' })
-    .png()
-    .toBuffer()
-
   const headline = (opts.headline ?? '').trim()
   const body = (opts.body ?? '').trim()
   const credit = (opts.credit ?? '').trim()
@@ -126,26 +135,55 @@ export async function overlaySlideText(
   const hBody = bodyLines.length ? GAP + bodyLines.length * BODY_SIZE * 1.32 : 0
   const hCredit = credit ? GAP + CREDIT_SIZE * 1.3 : 0
   const totalH = hHead + hBody + hCredit
-
-  // If there's no copy at all, return the plain full-bleed image.
-  if (totalH === 0) return base
+  if (totalH === 0) return { items: [], scrimTop: height }
 
   const blockTop = Math.max(height * 0.32, height - PAD - totalH)
   const scrimTop = Math.max(0, blockTop - 90)
 
-  const headAttrs = `font-family="Georgia, 'DejaVu Serif', 'Times New Roman', serif" font-size="${HEAD_SIZE}" font-weight="800" fill="#FFFFFF"`
-  const bodyAttrs = `font-family="'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif" font-size="${BODY_SIZE}" font-weight="400" fill="#F2F2F2"`
-  const creditAttrs = `font-family="'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif" font-size="${CREDIT_SIZE}" font-weight="700" letter-spacing="1.5" fill="${accent}"`
+  const items: AbsoluteTextItem[] = []
+  const headBottom = pushBlock(items, headLines, blockTop, HEAD_SIZE, 1.12, {
+    fontWeight: 800,
+    color: '#FFFFFF',
+  })
+  const bodyTop = headBottom + (bodyLines.length ? GAP : 0)
+  const bodyBottom = pushBlock(items, bodyLines, bodyTop, BODY_SIZE, 1.32, {
+    fontWeight: 400,
+    color: '#F2F2F2',
+  })
+  const creditTop = bodyBottom + (credit ? GAP : 0)
+  if (credit) {
+    pushBlock(items, [credit.toUpperCase()], creditTop, CREDIT_SIZE, 1.3, {
+      fontWeight: 700,
+      color: accent,
+      letterSpacing: 1.5,
+    })
+  }
+  return { items, scrimTop }
+}
 
-  const head = emitBlock(headLines, blockTop, HEAD_SIZE, 1.12, headAttrs)
-  const bodyBlockTop = head.bottom + (bodyLines.length ? GAP : 0)
-  const bodyBlock = emitBlock(bodyLines, bodyBlockTop, BODY_SIZE, 1.32, bodyAttrs)
-  const creditTop = bodyBlock.bottom + (credit ? GAP : 0)
-  const creditBlock = credit
-    ? emitBlock([credit.toUpperCase()], creditTop, CREDIT_SIZE, 1.3, creditAttrs)
-    : { svg: '', bottom: creditTop }
+/**
+ * Cover-crop the AI image to the slide frame and draw headline/body/credit over a bottom scrim.
+ * Returns a PNG buffer. Never throws for empty copy — an image with no text is still a valid slide.
+ */
+export async function overlaySlideText(
+  imageBuffer: Buffer,
+  opts: OverlaySlideTextOptions,
+): Promise<Buffer> {
+  const width = opts.width ?? NATIVE_SLIDE_WIDTH
+  const height = opts.height ?? NATIVE_SLIDE_HEIGHT
 
-  const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+  const base = await sharp(imageBuffer)
+    .resize(width, height, { fit: 'cover', position: 'attention' })
+    .png()
+    .toBuffer()
+
+  const { items, scrimTop } = buildSlideTextLayer(opts, width, height)
+
+  // If there's no copy at all, return the plain full-bleed image.
+  if (!items.length) return base
+
+  // Font-free scrim (librsvg renders gradients fine; only fonts were the tofu risk).
+  const scrimSvg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <linearGradient id="scrim" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stop-color="rgba(0,0,0,0)"/>
@@ -154,11 +192,11 @@ export async function overlaySlideText(
       </linearGradient>
     </defs>
     <rect x="0" y="${Math.round(scrimTop)}" width="${width}" height="${height - Math.round(scrimTop)}" fill="url(#scrim)"/>
-    ${head.svg}${bodyBlock.svg}${creditBlock.svg}
   </svg>`
 
-  return sharp(base)
-    .composite([{ input: Buffer.from(svg), left: 0, top: 0 }])
-    .png()
-    .toBuffer()
+  const textLayer = await renderAbsoluteTextLayer(width, height, items)
+  const composites: sharp.OverlayOptions[] = [{ input: Buffer.from(scrimSvg), left: 0, top: 0 }]
+  if (textLayer) composites.push({ input: textLayer, left: 0, top: 0 })
+
+  return sharp(base).composite(composites).png().toBuffer()
 }

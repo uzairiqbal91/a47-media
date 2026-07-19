@@ -1,3 +1,6 @@
+// @vitest-environment node
+// (node, not jsdom: the overlay now typesets via next/og→satori→sharp, and sharp only accepts a
+// Node Buffer/Uint8Array — under jsdom the SVG is handed over as a foreign Uint8Array and rejected.)
 /**
  * generateInfographicImage — the shared #346 native infographic renderer (Arm B: Seedream
  * text-free field + sharp-typeset text).
@@ -7,8 +10,9 @@
  * throw-through error contract (R8 — callers refund on throw), the probe-proven pixel-size
  * Seedream contract, and the no-model-text prompt rule.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest'
 import sharp from 'sharp'
+import { renderAbsoluteTextLayer } from '@/lib/content/overlay-text-layer'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { GraphicStructure } from '@/types/database'
 
@@ -83,6 +87,13 @@ async function tinyPng(): Promise<Buffer> {
     .png()
     .toBuffer()
 }
+
+// Warm the next/og (satori/resvg) WASM with the REAL fetch, before beforeEach stubs global fetch to
+// a PNG. @vercel/og loads its WASM via global fetch; a stubbed fetch would feed the loader PNG bytes
+// (CompileError). Once initialized the module caches the WASM, so the stubbed renders below reuse it.
+beforeAll(async () => {
+  await renderAbsoluteTextLayer(16, 16, [{ text: 'x', x: 1, baseline: 12, fontSize: 12, color: '#fff' }])
+})
 
 beforeEach(async () => {
   vi.clearAllMocks()

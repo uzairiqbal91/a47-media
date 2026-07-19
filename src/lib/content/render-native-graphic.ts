@@ -29,7 +29,8 @@ Rules:
 - Return ONLY the image prompt. No labels, no markdown, no quotes.
 - Describe a specific, full-frame scene: setting, lighting, composition, perspective, mood, colour grade.
 - Use the brand inputs (palette, photography style, mood) to shape the look.
-- The image MUST contain NO text, words, letters, numbers, logos, watermarks, or captions.
+- NO TEXT WHATSOEVER. The image must be completely free of any letters, words, numbers, signage, labels, captions, typography, logos, watermarks, UI, screens showing text, or written characters of any kind. If a scene element would normally carry text (a newspaper, a sign, a banner, a phone, a document), render it blank, abstract, blurred, or turned away. Never depict lettering — the words are added by a separate layout layer, and ANY baked-in text ruins the slide.
+- IGNORE any text or lettering that appears in the reference images: reproduce their colour, lighting, texture, and composition ONLY, never their letterforms or any writing.
 - Do NOT name real people — describe them by role or appearance. No weapons, gore, or graphic content; for sensitive topics use symbolic/environmental imagery (courthouse, skyline, candles, empty street).
 - End with: editorial photography, high resolution, photojournalistic.
 - 1-3 sentences. No double quotes, em dashes, or smart quotes.`
