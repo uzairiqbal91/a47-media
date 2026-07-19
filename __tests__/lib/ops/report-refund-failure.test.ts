@@ -119,6 +119,21 @@ describe('reportRefundFailure', () => {
     expect(updates[1].vals).toMatchObject({ status: 'open', resolved_by: null, resolved_at: null })
   })
 
+  it('review F1 (round 3): a persistent flip-storm FORCE-reopens after the bounded CAS retries', async () => {
+    // Every CAS attempt misses (4 tries: depth 0..3); the final unconditional force-reopen lands.
+    const resolved = { id: 'alert-1', occurrence_count: 7, status: 'resolved' }
+    const { client, updates } = fakeClient({
+      readQueue: [resolved, resolved, resolved, resolved],
+      casMissOn: [0, 1, 2, 3],
+    })
+    await reportRefundFailure(client, { dedupeKey: 'gen-1', message: 'still broken' })
+    // 4 CAS'd updates (all missed) + 1 unconditional force-reopen
+    expect(updates).toHaveLength(5)
+    const force = updates[updates.length - 1]
+    expect(force.filters).not.toHaveProperty('status') // unconditional by id — a failing refund MUST be visible
+    expect(force.vals).toMatchObject({ status: 'open', resolved_by: null, resolved_at: null })
+  })
+
   it('review F1: recurrence on an ACKED alert stays acked (already in the actionable lane)', async () => {
     const { client, updates } = fakeClient({ existing: { id: 'alert-1', occurrence_count: 2, status: 'acked' } })
     await reportRefundFailure(client, { dedupeKey: 'gen-1', message: 'still failing' })

@@ -22,6 +22,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 export const REFUND_FAILURE_KIND = 'refund_failure'
 
+/** Bounded CAS retries for the reopen before falling back to an unconditional force-reopen. */
+const CAS_REOPEN_RETRIES = 3
+
 export interface RefundFailureReport {
   /** The generation/shot/job id the refund was for — the dedupe key. */
   dedupeKey: string
@@ -69,10 +72,28 @@ export async function reportRefundFailure(
         console.error('[reportRefundFailure] alert update failed:', updateError.message)
         return
       }
-      if ((updated?.length ?? 0) === 0 && depth < 1) {
-        // Status changed under us — re-read the current row and re-apply against the fresh snapshot.
-        const { data: fresh } = await readExisting()
-        if (fresh) await bumpExisting(fresh, depth + 1)
+      if ((updated?.length ?? 0) === 0) {
+        // Status changed under us. Re-read + re-apply against the fresh snapshot, bounded. On the
+        // rare pathological flip-storm that keeps beating the CAS, FORCE the recurrence to land
+        // (unconditional by id, reopening if the last-seen status was resolved): a refund that is
+        // still failing MUST be visible — a concurrent resolve was simply wrong. Best-effort; a
+        // redundant write is harmless.
+        if (depth < CAS_REOPEN_RETRIES) {
+          const { data: fresh } = await readExisting()
+          if (fresh) await bumpExisting(fresh, depth + 1)
+        } else {
+          const { error: forceError } = await serviceClient
+            .from('ops_alerts')
+            .update({
+              occurrence_count: (existing.occurrence_count ?? 1) + 1,
+              last_seen_at: nowIso,
+              message: report.message,
+              context: report.context ?? {},
+              ...(existing.status === 'resolved' ? { status: 'open', resolved_by: null, resolved_at: null } : {}),
+            })
+            .eq('id', existing.id)
+          if (forceError) console.error('[reportRefundFailure] alert force-reopen failed:', forceError.message)
+        }
       }
     }
 
