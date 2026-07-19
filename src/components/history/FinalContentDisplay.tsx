@@ -18,17 +18,7 @@ interface FieldLimits {
 
 interface FinalContentDisplayProps {
   contentData: any
-  infographicImage: {
-    image_url: string
-    storage_path: string
-    prompt_used: string
-    model: string
-    mime_type: string
-    generated_at: string
-    news_id: string
-    artifact_id: string
-    text_response?: string | null
-  } | null
+  infographicImage: import('@/types/database').InfographicImageMetadata | null
   carouselStructure: any | null
   carouselCopy: any | null
   generatedImageUrls: string[] | null

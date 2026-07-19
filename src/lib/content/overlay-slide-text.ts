@@ -35,8 +35,8 @@ export interface OverlaySlideTextOptions {
   height?: number
 }
 
-/** Escape XML special characters for SVG text. */
-function escapeXml(text: string): string {
+/** Escape XML special characters for SVG text. (Shared with the infographic overlay.) */
+export function escapeXml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -46,7 +46,7 @@ function escapeXml(text: string): string {
 }
 
 /** Rough word-wrap for SVG text (no text-measuring in sharp). `charFactor` ≈ avg glyph width / size. */
-function wrapText(text: string, maxWidth: number, fontSize: number, charFactor: number): string[] {
+export function wrapText(text: string, maxWidth: number, fontSize: number, charFactor: number): string[] {
   const clean = text.trim().replace(/\s+/g, ' ')
   if (!clean) return []
   const charsPerLine = Math.max(1, Math.floor(maxWidth / (fontSize * charFactor)))
@@ -84,7 +84,7 @@ function emitBlock(
 }
 
 /** Pick a palette colour with enough saturation/contrast to read on the dark scrim, else the accent. */
-function pickAccent(palette: string[] | undefined): string {
+export function pickAccent(palette: string[] | undefined): string {
   for (const c of palette ?? []) {
     if (/^#[0-9a-fA-F]{6}$/.test(c)) {
       const r = parseInt(c.slice(1, 3), 16)

@@ -1,8 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getContentCreditCost } from '@/lib/credits/content-costs'
-import { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from '@/lib/ai/openrouter'
+import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
+import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
+import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
+
+// 300, not the 60s default (same precedent as /api/ai-images). The Seedream call itself is
+// capped at 240s inside the shared renderer (SEEDREAM_DEADLINE_MS) — its uncapped worst case
+// (4 attempts × 90s + backoff ≈ 370s) would let Vercel kill the function AFTER deduct_credits
+// committed, the documented deduct-first crash window; the in-renderer deadline throws first
+// so the refund path always runs inside this budget.
+export const maxDuration = 300
 
 function getFormatConstraints(specName: string): string {
   const constraints: Record<string, string> = {
@@ -41,6 +50,34 @@ export async function POST(
   // Hoisted so the catch can refund the exact amount charged (was a broken ad-hoc refund).
   let refundAmount = 0
   let refundPublisherId = ''
+  // ONE refund implementation for every failure path (early returns AND the handler-wide
+  // catch). Never throws; zeroes refundAmount on success so a later path can never double-refund.
+  //
+  // SINGLE attempt, deliberately: `refund_credits(p_publisher_id, p_amount, …)` has NO dedupe key
+  // here (content credits carry no p_video_gen_id), so it is NOT idempotent. Retrying on a lost
+  // response could double-credit the user when the first call actually committed on Postgres —
+  // silent money loss. A transient refund miss leaves refundAmount > 0 and is logged (recoverable,
+  // and staff-visible via the ops-alerts path once wired); that is strictly safer than a
+  // non-idempotent retry.
+  const refundDeducted = async (description: string) => {
+    if (refundAmount <= 0 || !refundPublisherId) return
+    try { // rpc-trycatch-ok: best-effort refund on a failure path; { error } checked below
+      const client = await createServiceClient()
+      const { error: refundRpcError } = await client.rpc('refund_credits', {
+        p_publisher_id: refundPublisherId,
+        p_amount: refundAmount,
+        p_description: description,
+      })
+      if (!refundRpcError) {
+        refundAmount = 0
+        console.log(`[Refine Route] refunded after failure: ${description}`)
+      } else {
+        console.error('[Refine Route] Failed to refund credits:', refundRpcError)
+      }
+    } catch (refundError) {
+      console.error('[Refine Route] Failed to refund credits (threw):', refundError)
+    }
+  }
   try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
     const { id: runId } = await params
     const body = await request.json()
@@ -123,6 +160,14 @@ export async function POST(
     const creditCost = getContentCreditCost(run.format_specs.format)
 
     const serviceClient = await createServiceClient()
+
+    // Serialize with content generation AND concurrent refines on the same run (same lock key
+    // as the content route): an unserialized flip/insert pair can race into two is_current
+    // rows or duplicate version numbers. Fail-fast 409 before any credits are spent.
+    const lease = await withAdvisoryLock(
+      serviceClient,
+      hashLockKey(`content-gen:${runId}`),
+      async (): Promise<NextResponse> => {
     const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credits', {
       p_publisher_id: run.publisher_id,
       p_amount: creditCost,
@@ -141,64 +186,128 @@ export async function POST(
     refundAmount = creditCost
     refundPublisherId = run.publisher_id
 
+
     // Check if this is an infographic refinement
     if (currentContent.infographic_image) {
-      const originalPrompt = currentContent.infographic_image.prompt_used
-      const refinedPrompt = `${originalPrompt}\n\nAdditional instruction: ${sanitizedInstruction}`
+      // #346: refine renders through the shared native renderer (Seedream text-free field +
+      // sharp-typeset text). The instruction steers the VISUAL (styleGuidance); the WORDS come
+      // from the storyboard's graphic_structure, typeset sharp-side — text edits go through
+      // the storyboard, and the response says so. Legacy Gemini-era rows are handled
+      // identically — their stored `prompt_used` values flow through unchanged on the old
+      // version rows; only the NEW version records the new field prompt.
+      //
+      // Provenance first: render from the SAME storyboard artifact that produced the image
+      // being refined (metadata artifact_id) — the latest artifact may have been regenerated
+      // since and would silently swap every section's text. Fall back to latest only when the
+      // provenance row is gone or structure-less (legacy rows).
+      const priorArtifactId = currentContent.infographic_image.artifact_id ?? null
+      let storyboardArtifact: { id: string; content?: { graphic_structure?: unknown } } | null = null
+      if (priorArtifactId) {
+        // Scoped to THIS run's storyboards — bad provenance (a foreign/wrong id) must fall
+        // through to the fallback, never typeset another run's text. A transient read error
+        // is thrown (→ catch refunds), not silently treated as "no provenance".
+        const { data, error: provenanceError } = await supabase
+          .from('artifacts')
+          .select('id, content')
+          .eq('id', priorArtifactId)
+          .eq('run_id', runId)
+          .eq('artifact_type', 'storyboard')
+          .maybeSingle()
+        if (provenanceError) {
+          throw new Error(`provenance storyboard fetch failed: ${provenanceError.message}`)
+        }
+        storyboardArtifact = data
+      }
+      if (!storyboardArtifact?.content?.graphic_structure) {
+        const { data } = await supabase
+          .from('artifacts')
+          .select('id, content')
+          .eq('run_id', runId)
+          .eq('artifact_type', 'storyboard')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle()
+        storyboardArtifact = data
+      }
 
-      // Generate new image with refined prompt
+      const graphicStructure = storyboardArtifact?.content?.graphic_structure as
+        | import('@/types/database').GraphicStructure
+        | undefined
+      if (!graphicStructure) {
+        // Thrown (not returned) so the handler-wide catch refunds the deducted credits.
+        throw new Error('Storyboard graphic_structure not found for infographic refinement')
+      }
+
+      // The run's own news_id column is authoritative; the denormalized metadata value (which
+      // the writers store as `news?.id || ''`) is the fallback for legacy rows.
+      const newsId = run.news_id || currentContent.infographic_image.news_id || null
+      const { data: newsRow } = newsId
+        ? await supabase.from('news').select('title, summary').eq('id', newsId).maybeSingle()
+        : { data: null }
+
+      // Accumulate instructions across refines: each render is fresh from the storyboard, so
+      // without carrying the history a paid-for earlier refinement would silently revert.
+      // Bounded by a CHARACTER budget (not a fixed count): keep the newest instructions that fit
+      // under STYLE_GUIDANCE_MAX_CHARS so normal use (well over a dozen typical instructions)
+      // never drops a paid-for change; only a pathological refine history trims its oldest entries
+      // to protect the provider prompt budget. Counting-based caps (e.g. last-4) reverted paid
+      // work on the 5th refine.
+      const STYLE_GUIDANCE_MAX_CHARS = 4000
+      const priorGuidance = (currentContent.infographic_image.style_guidance ?? '') as string
+      const allInstructions = [...priorGuidance.split('\n').filter(Boolean), sanitizedInstruction]
+      const kept: string[] = []
+      let budget = STYLE_GUIDANCE_MAX_CHARS
+      for (let i = allInstructions.length - 1; i >= 0; i--) {
+        const line = allInstructions[i]
+        if (kept.length > 0 && line.length + 1 > budget) break // keep at least the newest instruction
+        kept.unshift(line)
+        budget -= line.length + 1
+      }
+      const accumulatedGuidance = kept.join('\n')
+
       const validRatio = aspectRatio && VALID_ASPECT_RATIOS.includes(aspectRatio) ? aspectRatio : '9:16'
-      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(refinedPrompt, validRatio)
-
-      // Convert base64 to Uint8Array
-      const imageBuffer = Buffer.from(base64Data, 'base64')
-      const imageBytes = new Uint8Array(imageBuffer)
-
-      // Get next version number
       const nextVersion = currentContent.version_number + 1
 
-      // Upload to storage
-      const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
-      const storagePath = `${runId}/v${nextVersion}.${ext}`
+      const rendered = await generateInfographicImage({
+        graphicStructure,
+        newsTitle: newsRow?.title || 'Untitled Article',
+        newsSummary: newsRow?.summary || '',
+        ratio: validRatio,
+        clientWorkspaceId: run.client_workspace_id ?? null,
+        serviceClient,
+        // Refine uploads through the user's RLS client, as the pre-migration code did.
+        uploadClient: supabase,
+        storagePath: `${runId}/v${nextVersion}.png`,
+        styleGuidance: accumulatedGuidance,
+      })
 
-      const { error: uploadError } = await supabase.storage
-        .from('infographics')
-        .upload(storagePath, imageBytes, {
-          contentType: mimeType,
-          upsert: false,
-        })
-
-      if (uploadError) {
-        console.error('Failed to upload refined infographic:', uploadError)
-        return NextResponse.json(
-          { error: 'Failed to upload refined infographic. Please try again.' },
-          { status: 500 }
-        )
+      if (!rendered.ok) {
+        // Moderation is an actionable client error (R8): refund the charge, tell the user why.
+        await refundDeducted('Infographic refinement moderation rejection — refund')
+        return NextResponse.json({ error: rendered.message }, { status: 422 })
       }
 
-      // Get public URL
-      const { data: urlData } = supabase.storage
-        .from('infographics')
-        .getPublicUrl(storagePath)
+      const infographicImage = buildInfographicImageMetadata(rendered, {
+        newsId: newsId ?? '',
+        artifactId: storyboardArtifact?.id ?? null,
+        styleGuidance: accumulatedGuidance,
+      })
 
-      const infographicImage = {
-        image_url: urlData.publicUrl,
-        storage_path: storagePath,
-        prompt_used: refinedPrompt,
-        model: 'google/gemini-3-pro-image-preview',
-        mime_type: mimeType,
-        generated_at: new Date().toISOString(),
-        news_id: currentContent.infographic_image.news_id,
-        artifact_id: currentContent.infographic_image.artifact_id,
-        text_response: textResponse || null,
-      }
-
-      // Mark current as not current
-      await supabase
+      // Mark current as not current — checked: proceeding after a failed flip would leave TWO
+      // current rows and every `.single()` reader 500ing.
+      const { error: flipError } = await supabase
         .from('content_outputs')
         .update({ is_current: false })
         .eq('run_id', runId)
         .eq('is_current', true)
+      if (flipError) {
+        console.error('Failed to retire current infographic version:', flipError)
+        await refundDeducted('Infographic refinement failed (version flip) — refund')
+        return NextResponse.json(
+          { error: 'Failed to save refined infographic. Please try again.' },
+          { status: 500 }
+        )
+      }
 
       // Insert new version
       const { error: insertError } = await supabase
@@ -215,16 +324,25 @@ export async function POST(
 
       if (insertError) {
         console.error('Failed to save refined infographic:', insertError)
+        // The previous version was already flipped — restore it (best-effort) so the run is
+        // not stranded with no current row, then refund the charge.
+        await supabase
+          .from('content_outputs')
+          .update({ is_current: true })
+          .eq('id', currentContent.id)
+        await refundDeducted('Infographic refinement failed (save) — refund')
         return NextResponse.json(
           { error: 'Failed to save refined infographic. Please try again.' },
           { status: 500 }
         )
       }
 
+      refundAmount = 0 // success — the catch must never refund a delivered refinement
       return NextResponse.json({
         success: true,
         data: { infographic_image: infographicImage },
         version: nextVersion,
+        note: 'The instruction steers the visual style. Wording comes from the approved storyboard — to change the text, edit the storyboard and regenerate.',
       })
     }
 
@@ -302,6 +420,7 @@ Apply this refinement to the content. Return the complete refined content in the
     // Parse the AI response
     const refined = parseAIResponse(aiResponse)
     if (!refined) {
+      await refundDeducted('Content refinement failed (parse) — refund')
       return NextResponse.json(
         { error: 'Failed to parse refined content. Please try again.' },
         { status: 500 }
@@ -320,6 +439,7 @@ Apply this refinement to the content. Return the complete refined content in the
 
     if (updateError) {
       console.error('Failed to update current content:', updateError)
+      await refundDeducted('Content refinement failed (version flip) — refund')
       return NextResponse.json(
         { error: 'Failed to save refined content. Please try again.' },
         { status: 500 }
@@ -343,38 +463,37 @@ Apply this refinement to the content. Return the complete refined content in the
 
     if (insertError) {
       console.error('Failed to save refined content:', insertError)
+      // Restore the retired version (best-effort) so the run keeps a current row, then refund.
+      await supabase
+        .from('content_outputs')
+        .update({ is_current: true })
+        .eq('id', currentContent.id)
+      await refundDeducted('Content refinement failed (save) — refund')
       return NextResponse.json(
         { error: 'Failed to save refined content. Please try again.' },
         { status: 500 }
       )
     }
 
+    refundAmount = 0 // success — the catch must never refund a delivered refinement
     return NextResponse.json({
       success: true,
       data: refined,
       version: nextVersion
     })
+      },
+    )
+    if (!lease.acquired) {
+      return NextResponse.json(
+        { error: 'Another generation or refinement for this run is already in progress. Please try again shortly.' },
+        { status: 409 }
+      )
+    }
+    return lease.result
   } catch (error) {
     console.error('Content refinement error:', error)
 
-    // Refund the credit since refinement failed. Was calling a non-existent RPC
-    // (`refund_credit` singular, with a `p_run_id` param that doesn't exist) and
-    // discarding the result, so refinement-failure refunds silently never happened.
-    // Use the real refund_credits(p_publisher_id, p_amount, …) and check { error }.
-    if (refundAmount > 0 && refundPublisherId) {
-      try { // rpc-trycatch-ok: best-effort refund in the failure path — { error } logged below; try guards a network throw
-        const refundClient = await createServiceClient()
-        const { error: refundRpcError } = await refundClient.rpc('refund_credits', {
-          p_publisher_id: refundPublisherId,
-          p_amount: refundAmount,
-          p_description: 'Content refinement failed — refund',
-        })
-        if (refundRpcError) console.error('[Refine Route] Failed to refund credits:', refundRpcError)
-        else console.log(`[Refine Route] ${refundAmount} credit(s) refunded after refinement failure`)
-      } catch (refundError) {
-        console.error('[Refine Route] Failed to refund credits (threw):', refundError)
-      }
-    }
+    await refundDeducted('Content refinement failed — refund')
 
     return NextResponse.json(
       { error: 'Platform is facing technical issues. Please try again later.' },

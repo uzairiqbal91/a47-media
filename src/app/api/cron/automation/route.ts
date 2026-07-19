@@ -13,7 +13,10 @@ import { getDueAutomations } from '@/lib/automation/scheduler'
 import { executeAutomation } from '@/lib/automation/pipeline'
 import type { ExecutionResult } from '@/lib/automation/pipeline'
 
-export const maxDuration = 120
+// 300, not 120: the infographic path's shared Seedream renderer allows up to 210s for the
+// render alone (+ bounded post-render legs) — a 120s budget killed the function mid-render
+// and stranded the run at 'generating'.
+export const maxDuration = 300
 
 export async function GET(request: NextRequest) {
   try {
