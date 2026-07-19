@@ -90,10 +90,10 @@ export async function POST(
   let conversationId: string
 
   if (existingConversationId) {
-    // Verify conversation belongs to workspace
+    // Verify conversation belongs to workspace + read its owner for the staff post-guardrail (R13).
     const { data: conv } = await serviceClient
       .from('agent_conversations')
-      .select('id')
+      .select('id, started_by')
       .eq('id', existingConversationId)
       .eq('workspace_id', workspaceId)
       .single()
@@ -104,11 +104,23 @@ export async function POST(
         headers: { 'Content-Type': 'application/json' },
       })
     }
+    // R13: a STAFF actor may only post into a conversation they started. The owner (`via: 'owner'`)
+    // is unaffected on their own conversations. A legacy NULL `started_by` (pre-attribution thread)
+    // is treated as open — a deliberate, bounded fail-open (matches the pre-migration state where
+    // staff could post anywhere; the U7 migration lands before this deploys so new threads are owned).
+    if (actor.via === 'staff' && conv.started_by && conv.started_by !== user.id) {
+      return new Response(
+        JSON.stringify({ error: 'This conversation was started by someone else — start a new chat to reply.' }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
     conversationId = conv.id
   } else {
+    // Stamp the starter (R12). Server-managed: the U8 trigger blocks any non-service-role write of
+    // `started_by`, so a client can neither forge nor clear it.
     const { data: newConv, error: convError } = await serviceClient
       .from('agent_conversations')
-      .insert({ workspace_id: workspaceId })
+      .insert({ workspace_id: workspaceId, started_by: user.id })
       .select('id')
       .single()
 

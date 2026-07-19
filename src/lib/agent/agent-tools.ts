@@ -16,6 +16,7 @@ import {
   type WorkspaceActorSession,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { assertToolEnabled } from './tool-policy'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
 import { prepareRun, routeByFormat } from '@/lib/automation/orchestrator'
@@ -54,20 +55,8 @@ export interface AgentToolContext {
   agentTaskId?: string | null
 }
 
-/**
- * Is this a REGULATED client workspace (a configured compliance jurisdiction)? The agent must not
- * shadow-approve or shadow-publish regulated content outside the compliance gate — for regulated
- * workspaces the binding human flow (submit → independent approval → gated publish) is the only
- * legitimate path. Non-regulated workspaces keep the existing agent behavior unchanged.
- */
-async function isRegulatedWorkspace(serviceClient: SupabaseClient, workspaceId: string): Promise<boolean> {
-  const { data } = await serviceClient
-    .from('compliance_workspace_config')
-    .select('jurisdiction')
-    .eq('client_workspace_id', workspaceId)
-    .maybeSingle()
-  return Boolean((data as { jurisdiction?: string } | null)?.jurisdiction)
-}
+// `isRegulatedWorkspace` moved to `@/lib/compliance/regulated` (imported above) so the human review
+// route can gate on the same signal without importing this whole module.
 
 // ─── Tool Definitions ───
 //

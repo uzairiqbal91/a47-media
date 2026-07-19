@@ -10,6 +10,10 @@ interface ConversationSummary {
   id: string
   title: string
   created_at: string
+  /** Who started the conversation (R12). Null for legacy threads. */
+  owner?: { id: string; name: string } | null
+  /** Whether the current viewer may post here (R13). Absent (legacy list) → treated as replyable. */
+  canReply?: boolean
 }
 
 interface DbMessage {
@@ -18,6 +22,7 @@ interface DbMessage {
   message_type: string
   content: string
   metadata: Record<string, unknown> | null
+  senderName?: string | null
 }
 
 function mapDbMessage(m: DbMessage): ChatMessageData {
@@ -28,6 +33,7 @@ function mapDbMessage(m: DbMessage): ChatMessageData {
     role: m.role === 'agent' ? 'agent' : m.role === 'user' ? 'user' : 'system',
     messageType,
     content: m.content,
+    senderName: m.senderName ?? null,
     // A tool_call loaded from history is a COMPLETED past action — flag it done so it never renders
     // as a perpetual spinner after a page refresh (the persisted content is "Calling <tool>").
     metadata:
@@ -51,12 +57,15 @@ function formatRelativeTime(dateStr: string): string {
 const CONTENT_PRODUCING_TOOLS = new Set(['generate_full_pipeline', 'generate_avatar', 'render_video', 'generate_video'])
 
 export function ChatPanel() {
-  const { workspace, bumpFeedRefresh, setPendingGeneration, setActiveConversationId } = useWorkspace()
+  const { workspace, viewerName, bumpFeedRefresh, setPendingGeneration, setActiveConversationId } = useWorkspace()
   const [messages, setMessages] = useState<ChatMessageData[]>([])
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [conversationTitle, setConversationTitle] = useState<string | null>(null)
+  // Whether the viewer may post in the LOADED conversation (R13). A new chat (null id) is always
+  // replyable; a loaded conversation follows its `canReply` flag from the conversations API.
+  const [canReply, setCanReply] = useState(true)
   const [conversations, setConversations] = useState<ConversationSummary[]>([])
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [loadingHistory, setLoadingHistory] = useState(true)
@@ -127,6 +136,7 @@ export function ChatPanel() {
           setMessages((msgsData.messages || []).map(mapDbMessage))
           setConversationId(recent.id)
           setConversationTitle(recent.title)
+          setCanReply(recent.canReply ?? true)
         }
       } catch (err) {
         console.error('Error loading chat history:', err)
@@ -155,6 +165,7 @@ export function ChatPanel() {
     setDropdownOpen(false)
     setConversationId(conv.id)
     setConversationTitle(conv.title)
+    setCanReply(conv.canReply ?? true)
     setMessages([]) // Clear while loading
 
     try {
@@ -174,6 +185,7 @@ export function ChatPanel() {
   const handleNewChat = useCallback(() => {
     setConversationId(null)
     setConversationTitle(null)
+    setCanReply(true) // a fresh chat is always yours to type in
     setMessages([])
     setDropdownOpen(false)
     inputRef.current?.focus()
@@ -181,17 +193,19 @@ export function ChatPanel() {
 
   const handleSend = useCallback(async () => {
     const text = input.trim()
-    if (!text || streaming) return
+    if (!text || streaming || !canReply) return
 
     setInput('')
     setStreaming(true)
 
-    // Add user message to local state
+    // Add user message to local state. The optimistic bubble carries the viewer's own name; the
+    // `done` reconcile later replaces it with the authoritative persisted senderName.
     const userMsg: ChatMessageData = {
       id: `user-${crypto.randomUUID()}`,
       role: 'user',
       messageType: 'text',
       content: text,
+      senderName: viewerName ?? null,
     }
     setMessages((prev) => [...prev, userMsg])
 
@@ -433,7 +447,7 @@ export function ChatPanel() {
       contentToolIdsRef.current.clear()
       abortRef.current = null
     }
-  }, [input, streaming, workspace.id, conversationId, refreshConversations, setPendingGeneration, bumpFeedRefresh])
+  }, [input, streaming, canReply, viewerName, workspace.id, conversationId, refreshConversations, setPendingGeneration, bumpFeedRefresh])
 
   const handleStop = useCallback(() => {
     abortRef.current?.abort()
@@ -487,6 +501,7 @@ export function ChatPanel() {
                           </p>
                           <p className="font-sans text-[10px] text-muted-foreground mt-0.5">
                             {formatRelativeTime(conv.created_at)}
+                            {conv.owner ? ` · started by ${conv.owner.name}` : ''}
                           </p>
                         </div>
                       </button>
@@ -537,34 +552,43 @@ export function ChatPanel() {
       </div>
 
       {/* Input */}
-      <div className="px-4 py-3 border-t border-black/10 flex items-end gap-2 flex-shrink-0">
-        <textarea
-          ref={inputRef}
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder={`Message ${workspace.name} agent...`}
-          className="flex-1 border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all resize-none max-h-32"
-          rows={1}
-          disabled={streaming}
-        />
-        {streaming ? (
-          <button
-            onClick={handleStop}
-            className="w-9 h-9 rounded-full bg-muted-foreground text-white flex items-center justify-center hover:bg-foreground transition-colors flex-shrink-0"
-            title="Stop"
-          >
-            <Square className="h-3.5 w-3.5" />
-          </button>
-        ) : (
-          <button
-            onClick={handleSend}
-            disabled={!input.trim()}
-            className="w-9 h-9 rounded-full bg-primary text-white flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors flex-shrink-0"
-          >
-            <Send className="h-4 w-4" />
-          </button>
+      <div className="border-t border-black/10 flex-shrink-0">
+        {!canReply && (
+          <div className="px-4 pt-2.5 text-[11px] text-muted-foreground leading-snug">
+            Read-only — this conversation was started by someone else. Start a new chat to reply.
+          </div>
         )}
+        <div className="px-4 py-3 flex items-end gap-2">
+          <textarea
+            ref={inputRef}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder={
+              canReply ? `Message ${workspace.name} agent...` : 'Read-only — start a new chat to reply'
+            }
+            className="flex-1 border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all resize-none max-h-32 disabled:bg-muted/40 disabled:cursor-not-allowed"
+            rows={1}
+            disabled={streaming || !canReply}
+          />
+          {streaming ? (
+            <button
+              onClick={handleStop}
+              className="w-9 h-9 rounded-full bg-muted-foreground text-white flex items-center justify-center hover:bg-foreground transition-colors flex-shrink-0"
+              title="Stop"
+            >
+              <Square className="h-3.5 w-3.5" />
+            </button>
+          ) : (
+            <button
+              onClick={handleSend}
+              disabled={!input.trim() || !canReply}
+              className="w-9 h-9 rounded-full bg-primary text-white flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors flex-shrink-0"
+            >
+              <Send className="h-4 w-4" />
+            </button>
+          )}
+        </div>
       </div>
     </div>
   )

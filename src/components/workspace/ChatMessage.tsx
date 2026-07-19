@@ -88,6 +88,8 @@ export interface ChatMessageData {
   content: string
   metadata?: Record<string, unknown>
   createdAt?: string
+  /** Human sender's display name (R11) — set on 'user' messages, null on agent/tool/system. */
+  senderName?: string | null
 }
 
 interface ChatMessageProps {
@@ -124,7 +126,10 @@ export const ChatMessage = memo(function ChatMessage({ message }: ChatMessagePro
   // Text messages
   if (message.role === 'user') {
     return (
-      <div className="flex justify-end">
+      <div className="flex flex-col items-end gap-1">
+        {message.senderName && (
+          <span className="text-[11px] text-muted-foreground pr-1.5">{message.senderName}</span>
+        )}
         <div className="max-w-[85%] px-4 py-3 bg-primary text-white rounded-2xl rounded-br-sm text-[13px] leading-relaxed">
           {message.content}
         </div>

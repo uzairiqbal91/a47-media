@@ -33,7 +33,7 @@ export async function GET(
   // Fetch conversations
   const { data: conversations, error } = await client
     .from('agent_conversations')
-    .select('id, title, created_at')
+    .select('id, title, created_at, started_by')
     .eq('workspace_id', workspaceId)
     .order('created_at', { ascending: false })
     .limit(limit)
@@ -69,10 +69,35 @@ export async function GET(
     }
   }
 
+  // Resolve owner names (R12) + compute the composer gate (R13). One batched publishers lookup.
+  const ownerIds = Array.from(
+    new Set(
+      (conversations || [])
+        .map((c) => c.started_by)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  )
+  const ownerNameById = new Map<string, string>()
+  if (ownerIds.length > 0) {
+    const { data: owners } = await client
+      .from('publishers')
+      .select('id, display_name, name')
+      .in('id', ownerIds)
+    for (const p of owners || []) {
+      ownerNameById.set(p.id, p.display_name || p.name || 'Unknown')
+    }
+  }
+
   const results = (conversations || []).map((conv) => ({
     id: conv.id,
     title: conv.title || fallbackMap.get(conv.id) || 'New conversation',
     created_at: conv.created_at,
+    owner: conv.started_by
+      ? { id: conv.started_by, name: ownerNameById.get(conv.started_by) || 'Unknown' }
+      : null,
+    // The workspace owner (via:'owner') may reply anywhere in their workspace; a legacy NULL-owner
+    // thread is open; otherwise a staff viewer may reply only to a conversation they started (R13).
+    canReply: actor.via === 'owner' || conv.started_by == null || conv.started_by === user.id,
   }))
 
   return NextResponse.json({ conversations: results })

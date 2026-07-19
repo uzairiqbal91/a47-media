@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -38,8 +39,11 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     )
   }
 
-  // Fetch content output and verify workspace ownership via RLS
-  const { data: contentOutput, error: fetchError } = await supabase
+  // Fetch via the SERVICE client. `content_outputs_{select,update}_own` are owner-only (run publisher
+  // = auth.uid(), no is_staff arm), so the RLS user client would 0-row a STAFFER reviewing a client's
+  // or colleague's content → a false 404. Authorization is enforced explicitly below (U13, R10).
+  const serviceClient = await createServiceClient()
+  const { data: contentOutput, error: fetchError } = await serviceClient
     .from('content_outputs')
     .select(`
       id, review_status, client_workspace_id,
@@ -57,6 +61,20 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   if (contentOutput.client_workspace_id) {
     const actor = await resolveWorkspaceActor(contentOutput.client_workspace_id, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+    // Regulated content must NOT be decided via this legacy review_status path — that would be a
+    // shadow approval with no separation-of-duties, on a different column than the compliance gate
+    // reads. The binding decision is an independent human approver through the gate (R14, mirrors the
+    // agent path executeReviewContent). Non-regulated approval stays open to any authorized staff.
+    if (await isRegulatedWorkspace(serviceClient, contentOutput.client_workspace_id)) {
+      return NextResponse.json(
+        {
+          error:
+            'This is a regulated workspace — content must be approved or rejected by an independent human approver through the compliance gate, not this review action.',
+        },
+        { status: 403 },
+      )
+    }
   } else {
     // Pre-migration content: verify via run publisher_id
     const run = Array.isArray(contentOutput.runs) ? contentOutput.runs[0] : contentOutput.runs
@@ -76,7 +94,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     updates.rejection_reason = rejection_reason
   }
 
-  const { data: updated, error: updateError } = await supabase
+  // Update via the SERVICE client too (actor already authorized) — the owner-only RLS would otherwise
+  // 0-row a staffer's approval of non-owned content, silently no-op'ing the review.
+  const { data: updated, error: updateError } = await serviceClient
     .from('content_outputs')
     .update(updates)
     .eq('id', id)

@@ -318,13 +318,15 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
     // Add current user message
     messages.push({ role: 'user', content: userMessage })
 
-    // Persist user message
+    // Persist user message. `sender_id` is the human who sent it (R11) — server-managed by the U8
+    // trigger. Only the human 'user' turn carries a sender; agent/tool/system inserts leave it NULL.
     await serviceClient.from('agent_messages').insert({
       conversation_id: conversationId,
       workspace_id: workspaceId,
       role: 'user',
       message_type: 'text',
       content: userMessage,
+      sender_id: userId,
     })
 
     // Agent loop
