@@ -54,19 +54,22 @@ export const AGENT_TOOL_DEFINITIONS = [
         'For text (modality "text") you are NOT limited to a fixed list — produce ANY written form the operator ' +
         'wants: a Shakespearean sonnet, a poem, a press release, a video script, a Snapchat caption, a long-form ' +
         'explainer, whatever they describe. Put their request verbatim in format_description. Use "carousel" for ' +
-        'multi-slide graphics, "image" for a single graphic/infographic, "video" for a video, "audio" for a ' +
-        'podcast/voice piece. When unsure, "text" is the default. Returns the generated content output.',
+        'multi-slide graphics, "image" for a single graphic/infographic, "audio" for a podcast/voice piece. ' +
+        'This tool does NOT produce videos — an actual video is made by the separate generate_video tool; a ' +
+        'video SCRIPT (just the spoken words) is modality "text". When unsure, "text" is the default. ' +
+        'Returns the generated content output.',
       parameters: {
         type: 'object',
         properties: {
           article_id: { type: 'string', description: 'The news_id of the article to use' },
           modality: {
             type: 'string',
-            enum: ['text', 'carousel', 'video', 'audio', 'image'],
+            enum: ['text', 'carousel', 'audio', 'image'],
             description:
               'Which kind of content to produce — this selects the generation machinery, not the exact format. ' +
               'A written script/caption/sonnet/article is "text". A slide deck is "carousel". A single graphic ' +
-              'is "image". Infer it from the operator\'s request.',
+              'is "image". A podcast/voice piece is "audio". There is NO video option here — a video SCRIPT is ' +
+              '"text", and an actual video is produced by generate_video. Infer it from the operator\'s request.',
           },
           format_description: {
             type: 'string',
@@ -88,7 +91,7 @@ export const AGENT_TOOL_DEFINITIONS = [
           },
           target_seconds: {
             type: 'number',
-            description: 'Optional duration in seconds for video or audio. Omit to let the pipeline default.',
+            description: 'Optional duration in seconds for audio. Omit to let the pipeline default.',
           },
         },
         required: ['article_id', 'modality', 'format_description'],
