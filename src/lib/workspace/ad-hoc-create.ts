@@ -32,11 +32,17 @@ export async function resolveAgenticCreateHref(
 
 /** Self-contained variant for callers that don't already hold `isStaff` (server pages). */
 export async function resolveAgenticCreateHrefForUser(userId: string): Promise<string | null> {
+  let service: SupabaseClient
   try {
-    const service = await createServiceClient()
-    const { data: isStaff } = await service.rpc('is_staff', { uid: userId })
-    return await resolveAgenticCreateHref(userId, isStaff === true, service)
+    service = await createServiceClient()
   } catch {
     return null
   }
+  // `.rpc()` resolves `{ data, error }` — it does NOT throw on a Postgres error (rpc-trycatch guard),
+  // so check `error` explicitly instead of relying on a swallowing catch. Any error, or a non-`true`
+  // result, is treated as non-staff → null → the wizard fallback (the never-throw contract holds:
+  // resolveAgenticCreateHref has its own catch).
+  const { data: isStaff, error } = await service.rpc('is_staff', { uid: userId })
+  if (error) return null
+  return resolveAgenticCreateHref(userId, isStaff === true, service)
 }
