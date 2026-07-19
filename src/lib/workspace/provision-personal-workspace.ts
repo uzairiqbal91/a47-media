@@ -22,6 +22,22 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
 import { generateSlug } from './workspace-types'
 
+/** How many times to re-probe a fresh slug when a DIFFERENT user's identical slug base races us. */
+const SLUG_RETRY_ATTEMPTS = 5
+
+/**
+ * True when a 23505 came from the one-personal-per-creator index (`client_workspaces_one_personal_per_creator`,
+ * on `created_by`) — i.e. THIS user already has a personal workspace — as opposed to the slug UNIQUE
+ * (`client_workspaces_slug_key`, on `slug`). Postgres surfaces the constraint name in `message` and the
+ * offending column in `details` (`Key (created_by)=(…)` vs `Key (slug)=(…)`); match either signal so a
+ * format change in one still resolves correctly. On the personal index we return the winner; on a slug
+ * collision we retry with a fresh slug.
+ */
+function isPersonalUniqueViolation(error: { message?: string; details?: string }): boolean {
+  const haystack = `${error.details ?? ''} ${error.message ?? ''}`
+  return haystack.includes('one_personal_per_creator') || /\(created_by\)/.test(haystack)
+}
+
 export interface ProvisionPersonalWorkspaceResult {
   ok: true
   workspaceId: string
@@ -54,38 +70,54 @@ export async function provisionPersonalWorkspace(
     //    kit resolves; generation is separately gated).
     const lensId = await resolveUserAnchorLens(client, userId)
 
-    // 3. Unique slug from a friendly label.
+    // 3. Friendly label → slug base. Two DISTINCT users with no display_name/name both derive the
+    //    same base ("Personal" → `personal-personal`), so under concurrency their slug probes can both
+    //    see it free and collide on the `client_workspaces_slug_key` UNIQUE — a DIFFERENT constraint
+    //    from the one-personal-per-creator index. That collision must be retried with a fresh slug,
+    //    NOT mistaken for the same-user race (whose winner is a different user, so findPersonalWorkspace
+    //    would find nothing and provisioning would silently fail). D2 provisions on dashboard render,
+    //    so this concurrency is real, not theoretical.
     const label = await resolveUserLabel(client, userId)
     const base = generateSlug(`${label} personal`) || `personal-${userId.slice(0, 8)}`
-    const slug = await uniqueSlug(client, base)
 
-    // 4. Insert. Service-role, so onboarding_status='onboarded' + is_personal=true are accepted
-    //    (both blocked for non-service-role by the block-writes trigger). onboarded-by-default mirrors
-    //    workspace-migration.ts — the O6 gate checks only the status column.
-    const { data: ws, error } = await client
-      .from('client_workspaces')
-      .insert({
-        name: `${label} — Personal`,
-        slug,
-        lens_id: lensId,
-        created_by: userId,
-        agent_config: {},
-        onboarding_status: 'onboarded',
-        is_personal: true,
-      })
-      .select('id, lens_id')
-      .single()
+    // 4. Insert, retrying only a SLUG collision. Service-role, so onboarding_status='onboarded' +
+    //    is_personal=true are accepted (both blocked for non-service-role by the block-writes trigger).
+    //    onboarded-by-default mirrors workspace-migration.ts — the O6 gate checks only the status column.
+    for (let attempt = 0; attempt < SLUG_RETRY_ATTEMPTS; attempt++) {
+      const slug = await uniqueSlug(client, base)
+      const { data: ws, error } = await client
+        .from('client_workspaces')
+        .insert({
+          name: `${label} — Personal`,
+          slug,
+          lens_id: lensId,
+          created_by: userId,
+          agent_config: {},
+          onboarding_status: 'onboarded',
+          is_personal: true,
+        })
+        .select('id, lens_id')
+        .single()
 
-    if (error) {
-      // A concurrent provision won the partial-unique race — return its row, not an error.
-      if ((error as { code?: string }).code === '23505') {
-        const winner = await findPersonalWorkspace(client, userId)
-        if (winner) return { ok: true, workspaceId: winner.id, created: false, hasLens: winner.lens_id != null }
+      if (!error && ws) {
+        return { ok: true, workspaceId: (ws as { id: string }).id, created: true, hasLens: (ws as { lens_id: string | null }).lens_id != null }
       }
-      return { ok: false, reason: error.message }
+
+      if (error && (error as { code?: string }).code === '23505') {
+        // The one-personal-per-creator index fired → THIS user already has a personal workspace
+        // (a concurrent provision of the SAME user won). Return the winner, don't retry.
+        if (isPersonalUniqueViolation(error)) {
+          const winner = await findPersonalWorkspace(client, userId)
+          if (winner) return { ok: true, workspaceId: winner.id, created: false, hasLens: winner.lens_id != null }
+          return { ok: false, reason: error.message }
+        }
+        // Otherwise it's a slug collision with a different user's identical base — re-probe + retry.
+        continue
+      }
+
+      return { ok: false, reason: error?.message ?? 'insert returned no row' }
     }
-    if (!ws) return { ok: false, reason: 'insert returned no row' }
-    return { ok: true, workspaceId: (ws as { id: string }).id, created: true, hasLens: (ws as { lens_id: string | null }).lens_id != null }
+    return { ok: false, reason: 'could not allocate a unique personal-workspace slug after retries' }
   } catch (e) {
     return { ok: false, reason: e instanceof Error ? e.message : String(e) }
   }
@@ -134,21 +166,34 @@ async function findPersonalWorkspace(
   return (data as { id: string; lens_id: string | null } | null) ?? null
 }
 
-/** The user's best anchor lens: a lens with a CURRENT version, preferring a DEFINITIVE one. Null when
- *  the user has none (the provisioner then creates a lens-less personal workspace). */
+/** The user's best anchor lens: a lens with a CURRENT version, preferring one that ALSO has a
+ *  DEFINITIVE version. Null when the user has none (the provisioner then creates a lens-less
+ *  personal workspace).
+ *
+ *  `is_current` and `is_definitive` are INDEPENDENT (a lens can have v3 current/non-definitive and v2
+ *  definitive/non-current). The old query filtered `lens_versions.is_current = true` via `!inner`, so
+ *  each lens's embedded versions held ONLY its current version — a lens whose definitive version was
+ *  not also the current one was never detected as definitive, and "definitive preferred" degraded to
+ *  the oldest lens. Fetch ALL versions instead and split the two conditions in JS: usability still
+ *  needs a current version (resolveRunAnchors), but the definitive preference sees every version. */
 async function resolveUserAnchorLens(client: SupabaseClient, userId: string): Promise<string | null> {
   const { data } = await client
     .from('lenses')
-    .select('id, created_at, lens_versions!inner(is_definitive)')
+    .select('id, created_at, lens_versions(is_current, is_definitive)')
     .eq('publisher_id', userId)
     .is('archived_at', null)
-    .eq('lens_versions.is_current', true)
     .order('created_at', { ascending: true })
     .limit(50)
-  const lenses = (data ?? []) as Array<{ id: string; lens_versions: Array<{ is_definitive: boolean | null }> }>
-  if (lenses.length === 0) return null
-  const definitive = lenses.find((l) => (l.lens_versions ?? []).some((v) => v.is_definitive === true))
-  return (definitive ?? lenses[0]).id
+  const lenses = (data ?? []) as Array<{
+    id: string
+    lens_versions: Array<{ is_current: boolean | null; is_definitive: boolean | null }>
+  }>
+  // Only a lens with a CURRENT version is a usable anchor.
+  const usable = lenses.filter((l) => (l.lens_versions ?? []).some((v) => v.is_current === true))
+  if (usable.length === 0) return null
+  // Among usable lenses, prefer one that has a definitive version (on ANY version, not just current).
+  const definitive = usable.find((l) => (l.lens_versions ?? []).some((v) => v.is_definitive === true))
+  return (definitive ?? usable[0]).id
 }
 
 /** A friendly display label for the workspace name. Cosmetic — `is_personal` is the real marker. */
