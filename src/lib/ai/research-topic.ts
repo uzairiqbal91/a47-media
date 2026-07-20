@@ -36,6 +36,10 @@ export interface WebSource {
   url: string
   summary?: string
   source_name?: string
+  /** Publish date (ISO 8601 or RFC 2822), when the backend supplies one. Drives the "· Nh ago"
+   *  freshness chip (#360.1). Present for Tavily `news` results and Grok sources that carry a date;
+   *  absent for Tavily `general` (which never returns it) — the chip then renders no suffix. */
+  published_date?: string
   key_facts?: string[]
 }
 
@@ -44,7 +48,7 @@ export interface ResearchedArticle {
   title: string
   summary: string
   deep_research_article: string
-  sources: Array<{ url: string; title: string; source_name: string }>
+  sources: Array<{ url: string; title: string; source_name: string; published_date?: string }>
 }
 
 export type ResearchTopicResult =
@@ -65,8 +69,18 @@ function sourceNameFromUrl(url: string): string {
 /**
  * Tavily search — the PRIMARY backend when `TAVILY_API_KEY` is set. Returns null when the key is
  * absent OR the call fails, so the caller falls back to Grok. Never throws.
+ *
+ * `topic` is per-caller (#360.1): the agent's `research_topic` tool uses `'news'` — it is a
+ * "find a trending story" tool, so a news-biased, recency-focused corpus is the intended shape, and
+ * Tavily returns `published_date` on `news` results (verified: 8/8, vs 0/8 on `general`) which drives
+ * the freshness chip. Brand deep-research (`searchWeb`) keeps `'general'`: it gathers competitor /
+ * audience / positioning pages, where news-only would be wrong. So the recall shift is confined to
+ * the research tool, not the whole feature.
  */
-async function tavilySearch(query: string): Promise<WebSource[] | null> {
+async function tavilySearch(
+  query: string,
+  topic: 'general' | 'news' = 'general',
+): Promise<WebSource[] | null> {
   const key = process.env.TAVILY_API_KEY
   if (!key) return null
   try {
@@ -77,12 +91,12 @@ async function tavilySearch(query: string): Promise<WebSource[] | null> {
         query,
         search_depth: 'advanced',
         max_results: 8,
-        topic: 'general',
+        topic,
       }),
     })
     if (!resp.ok) return null
     const data = (await resp.json()) as {
-      results?: Array<{ title?: string; url?: string; content?: string }>
+      results?: Array<{ title?: string; url?: string; content?: string; published_date?: string }>
     }
     const sources: WebSource[] = (data.results ?? [])
       .filter((r) => r.url && r.title)
@@ -91,6 +105,8 @@ async function tavilySearch(query: string): Promise<WebSource[] | null> {
         url: r.url as string,
         summary: r.content ?? '',
         source_name: sourceNameFromUrl(r.url as string),
+        // Only present on `news` results — omit (not empty-string) so the chip renders no suffix.
+        ...(r.published_date ? { published_date: r.published_date } : {}),
         key_facts: [],
       }))
     return sources.length > 0 ? sources : null
@@ -147,8 +163,8 @@ export async function researchTopicToArticle(params: {
     return { ok: false, error: 'Topic must be at least 3 characters', status: 400 }
   }
 
-  // ── Step 1: live web research — Tavily primary, Grok :online fallback ──
-  const webSources = (await tavilySearch(topic)) ?? (await grokSearch(topic))
+  // ── Step 1: live web research — Tavily primary (news topic → dated results), Grok :online fallback ──
+  const webSources = (await tavilySearch(topic, 'news')) ?? (await grokSearch(topic))
   if (!webSources || webSources.length === 0) {
     return {
       ok: false,
@@ -200,6 +216,8 @@ Synthesize the above into a structured reference article about "${topic}".
       url: s.url,
       title: s.title,
       source_name: s.source_name || sourceNameFromUrl(s.url),
+      // Carried through to the citation chip's freshness label (#360.1); omitted when absent.
+      ...(s.published_date ? { published_date: s.published_date } : {}),
     }))
 
   // ── Step 3: persist as a `news` source article ──

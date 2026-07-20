@@ -147,6 +147,7 @@ OUTPUT: Return a JSON array. Each item:
   "summary": "2-3 sentence factual summary of what this source covers",
   "url": "https://real-source-url.com/article",
   "source_name": "Bloomberg",
+  "published_date": "2026-02-10 (the source's publish date in ISO 8601 if known; OMIT the field entirely if unknown — never guess)",
   "key_facts": ["Fact 1 with data point", "Fact 2 with data point"],
   "relevance": "Why this source matters for the topic"
 }

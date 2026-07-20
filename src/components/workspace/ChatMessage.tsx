@@ -13,11 +13,23 @@ import { memo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { TOOL_LABELS, type AgentToolName } from '@/lib/agent/tool-definitions'
+import { timeAgo } from '@/components/ai-videos/utils'
 
 interface Source {
   url: string
   title: string
   source_name?: string
+  /** Publish date (ISO/RFC 2822) when the research backend supplied one — rendered as a freshness
+   *  label on the chip (#360.1). Absent for undated sources → no suffix. */
+  published_date?: string
+}
+
+/** Freshness label ("· 2h ago") for a dated source, or null when the date is missing/unparseable. */
+export function freshnessLabel(published_date?: string): string | null {
+  if (!published_date) return null
+  const t = new Date(published_date).getTime()
+  if (Number.isNaN(t)) return null
+  return timeAgo(published_date)
 }
 
 /** Readable host for a citation chip (e.g. https://www.reuters.com/… → reuters.com). */
@@ -64,19 +76,23 @@ function Citations({ sources }: { sources: Source[] }) {
   if (!sources.length) return null
   return (
     <div className="mt-2 flex flex-wrap gap-1.5">
-      {sources.slice(0, 8).map((s, i) => (
-        <a
-          key={`${s.url}-${i}`}
-          href={s.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          title={s.title}
-          className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
-        >
-          <ExternalLink className="h-3 w-3" aria-hidden="true" />
-          {s.source_name || hostOf(s.url)}
-        </a>
-      ))}
+      {sources.slice(0, 8).map((s, i) => {
+        const fresh = freshnessLabel(s.published_date)
+        return (
+          <a
+            key={`${s.url}-${i}`}
+            href={s.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={s.title}
+            className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+          >
+            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            {s.source_name || hostOf(s.url)}
+            {fresh && <span className="text-muted-foreground/70">· {fresh}</span>}
+          </a>
+        )
+      })}
     </div>
   )
 }
