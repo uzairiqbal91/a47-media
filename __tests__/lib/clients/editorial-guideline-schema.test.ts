@@ -72,12 +72,14 @@ describe('EDITORIAL_GUIDELINE_SECTION_SPEC — structure', () => {
 // ────────────────────────────────────────────────────────────
 
 describe('EDITORIAL_GUIDELINE_SECTION_SPEC — section-specific rules', () => {
-  it('§1 is read-only metadata with only read_only_static fields', () => {
+  it('§1 is editable client-identity metadata with single_line_text fields', () => {
+    // §1 is seeded from client_workspaces but must be AM-correctable by hand,
+    // so every field is an editable single_line_text control (not read-only).
     const section1 = EDITORIAL_GUIDELINE_SECTION_SPEC.find((s) => s.id === 'section_1')
     expect(section1).toBeDefined()
-    expect(section1!.kind).toBe('read_only_metadata')
+    expect(section1!.kind).toBe('editable')
     for (const field of section1!.fields) {
-      expect(field.control).toBe('read_only_static')
+      expect(field.control).toBe('single_line_text')
     }
   })
 

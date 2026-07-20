@@ -390,9 +390,8 @@ describe('<EditorialGuidelineEditor>', () => {
     })
 
     // Type into a different field — the next save should include BOTH the
-    // re-armed snapshot AND the new keystroke. section_2 is used because
-    // its fields are editable single_line_text (section_1 is read-only
-    // metadata).
+    // re-armed snapshot AND the new keystroke. section_2 is used here simply
+    // because it has a distinct single_line_text field to type into.
     expandSection(/2\. Lens onboarding audit trail/i)
     const secondInput = document.getElementById(
       'field-section_2-onboarding_interview_duration',

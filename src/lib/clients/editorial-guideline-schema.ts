@@ -14,7 +14,8 @@
  * unique and survive being flattened into a single Map for the merge dialog
  * (U6). The structural-uniqueness test in the U2 test suite asserts this.
  *
- * §1 is metadata-only (read-only, auto-populated at runtime). §13 is the
+ * §1 is client-identity metadata seeded at creation but AM-editable (fields
+ * are `single_line_text` so mistakes can be corrected by hand). §13 is the
  * NEEDS_TECH section — every field carries `alwaysMarker: 'NEEDS_TECH'` and
  * the control is disabled in the UI (R23). Appendices A–D carry only
  * read-only boilerplate.
@@ -106,37 +107,40 @@ export function transitionMarkerOnEdit(
 // ────────────────────────────────────────────────────────────
 
 /**
- * §1 — Client identity. Read-only metadata block; all fields are derived from
- * `client_workspaces` at runtime. Persisted in the payload only as a snapshot
- * for the rendered markdown.
+ * §1 — Client identity. Seeded from `client_workspaces` at creation, but the
+ * AM must be able to correct any field by hand (a seeded website / account
+ * manager / time zone is often wrong or blank). So every field is an editable
+ * `single_line_text` control and the section is `editable` — the values are
+ * persisted in the payload and, once edited, are the source of truth for the
+ * rendered markdown. Editing a field flips its marker to `confirmed by AM`.
  */
 const SECTION_1: SectionDescriptor = {
   id: 'section_1',
   number: '1',
   title: 'Client identity',
-  kind: 'read_only_metadata',
+  kind: 'editable',
   fields: [
-    { key: 'section_1.publication_name', label: 'Publication name', control: 'read_only_static' },
-    { key: 'section_1.client_id', label: 'Client ID', control: 'read_only_static' },
-    { key: 'section_1.primary_website', label: 'Primary website', control: 'read_only_static' },
+    { key: 'section_1.publication_name', label: 'Publication name', control: 'single_line_text' },
+    { key: 'section_1.client_id', label: 'Client ID', control: 'single_line_text' },
+    { key: 'section_1.primary_website', label: 'Primary website', control: 'single_line_text' },
     {
       key: 'section_1.primary_editorial_contact',
       label: 'Primary editorial contact',
-      control: 'read_only_static',
+      control: 'single_line_text',
       helperText: 'Name, email, phone',
     },
     {
       key: 'section_1.editorial_owner',
       label: 'Editorial owner on client side',
-      control: 'read_only_static',
+      control: 'single_line_text',
       helperText: 'Final say on guideline updates',
     },
-    { key: 'section_1.a47_account_manager', label: 'A47 account manager', control: 'read_only_static' },
-    { key: 'section_1.onboarding_date', label: 'Onboarding date', control: 'read_only_static' },
+    { key: 'section_1.a47_account_manager', label: 'A47 account manager', control: 'single_line_text' },
+    { key: 'section_1.onboarding_date', label: 'Onboarding date', control: 'single_line_text' },
     {
       key: 'section_1.newsroom_time_zone',
       label: 'Time zone of primary newsroom',
-      control: 'read_only_static',
+      control: 'single_line_text',
     },
   ],
 }
