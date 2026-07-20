@@ -14,8 +14,13 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
-import { reconcileGenerationFailure } from '@/lib/ai/reconcile-generation-failure'
+import { reconcileGenerationFailure, isTransientGenCode, MAX_GEN_RETRIES } from '@/lib/ai/reconcile-generation-failure'
+import { attemptModerationFallback } from '@/lib/ai/moderation-fallback'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+
+// Hard moderation/copyright codes: Gemini Omni is a STRICTER moderator, so escalating these wastes a
+// ~$1 paid call and only delays an owed refund. Refund immediately instead (#398 / KTD3).
+const HARD_MODERATION_CODES = new Set(['DataInspectionFailed', 'IPInfringementSuspect'])
 
 export const maxDuration = 120
 
@@ -35,7 +40,7 @@ export async function GET(request: NextRequest) {
   // Fetch active DashScope tasks
   const { data: activeRows, error } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, prompt, model, external_task_id, status, credit_cost, created_at, gen_retry_count')
+    .select('id, publisher_id, prompt, model, provider, options, fallback_stage, external_task_id, status, credit_cost, created_at, gen_retry_count')
     .eq('provider', 'dashscope')
     .in('status', ['processing'])
     .not('external_task_id', 'is', null)
@@ -96,6 +101,35 @@ export async function GET(request: NextRequest) {
             const errMsg = result.errorCode
               ? getDashScopeUserMessage(result.errorCode)
               : (result.errorMessage || 'Generation failed')
+
+            // #398 / KTD3 — poll-time moderation escalation, BEFORE any refund and while the row is
+            // still `processing`. A video already in the fallback chain (stage ≥ 1) that hits a TRUE
+            // terminal failure escalates to the Gemini Omni backup instead of being refunded — but
+            // only when Omni could plausibly clear it:
+            //   • stage 0 → never escalate here (unchanged fail+refund; the chain only STARTS on a
+            //     submit-time face-block via drain-pending-jobs).
+            //   • transient code with retries left → let reconcile do the cheap same-model retry.
+            //   • hard moderation/copyright (DataInspectionFailed/IPInfringementSuspect) → Omni is
+            //     stricter and won't clear it, so refund NOW rather than waste a paid call.
+            // On a successful escalation the row is back to `pending`/`google` for the ai-video-queue
+            // cron's submitGoogleFallbackJobs leg; credit_cost is untouched (same-cost model → the
+            // single original charge persists, no double-charge).
+            const stage = row.fallback_stage ?? 0
+            const retriesExhausted = (row.gen_retry_count ?? 0) >= MAX_GEN_RETRIES
+            const hardModeration = !!result.errorCode && HARD_MODERATION_CODES.has(result.errorCode)
+            const shouldEscalate =
+              stage >= 1 &&
+              !hardModeration &&
+              (!isTransientGenCode(result.errorCode) || retriesExhausted)
+
+            if (shouldEscalate) {
+              const escalated = await attemptModerationFallback(client, row, errMsg)
+              if (escalated) {
+                stillRunning++
+                return
+              }
+              // Chain exhausted / route un-rebuildable → fall through to the normal fail+refund.
+            }
 
             // Re-queue transient failures (e.g. InvalidParameter from a flaky
             // reference download) for a fresh submit; finalize + refund otherwise.

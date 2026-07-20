@@ -1410,3 +1410,83 @@ describe('agent chat attribution — server-managed (U8)', () => {
     expect(res.rowCount).toBe(1)
   })
 })
+
+// U4 (#364) — story_shots.motion_board_status is the CAS-claim column on the motion-board generation
+// flow (none → generating → ready double-charge guard). It was the one shot-status column NOT covered
+// by story_studio_block_client_writes; 20260720 adds it. Prove it BOTH ways: a forged own-row UPDATE
+// is blocked, AND the real writers (service role, the shot-edit route's image_prompt path) still work.
+// The owner acts as `authenticated` with an OWNING userId so RLS matches the row and the BEFORE UPDATE
+// guard actually fires (the SET-ROLE false-negative documented in db.ts).
+describe('story_shots motion_board_status — server-managed CAS claim (#364)', () => {
+  async function seedShot(
+    db: Parameters<Parameters<typeof asAdmin>[0]>[0],
+    over: { motionBoardStatus?: string } = {},
+  ) {
+    const userId = await seedUser(db)
+    const { rows: proj } = await db.query<{ id: string }>(
+      `INSERT INTO story_projects (publisher_id, name, genre, idea_text)
+         VALUES ($1, 'Probe', 'brand_story', 'a ten char idea for the guard probe') RETURNING id`,
+      [userId],
+    )
+    const { rows: ep } = await db.query<{ id: string }>(
+      `INSERT INTO story_episodes (project_id, publisher_id) VALUES ($1, $2) RETURNING id`,
+      [proj[0].id, userId],
+    )
+    const { rows: sc } = await db.query<{ id: string }>(
+      `INSERT INTO story_scenes (episode_id, publisher_id, scene_number) VALUES ($1, $2, 1) RETURNING id`,
+      [ep[0].id, userId],
+    )
+    const { rows: shot } = await db.query<{ id: string }>(
+      `INSERT INTO story_shots (scene_id, episode_id, publisher_id, shot_number, image_prompt, motion_board_status)
+         VALUES ($1, $2, $3, 1, 'a prompt', $4) RETURNING id`,
+      [sc[0].id, ep[0].id, userId, over.motionBoardStatus ?? 'none'],
+    )
+    return { userId, sceneId: sc[0].id, episodeId: ep[0].id, shotId: shot[0].id }
+  }
+
+  it('blocks the owner forging motion_board_status via a direct write (42501)', async () => {
+    const { userId, shotId } = await asAdmin((db) => seedShot(db, { motionBoardStatus: 'none' }))
+    await expect(
+      asRole('authenticated', userId, (db) =>
+        db.query(`UPDATE story_shots SET motion_board_status = 'ready' WHERE id = $1`, [shotId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('THE BREAK CASE: a user write setting image_prompt AND motion_board_status together is blocked', async () => {
+    // This is the OLD shots/[id] route's single-statement board reset (image_prompt via the user
+    // client, motion_board_status = 'none' in the same UPDATE). Once the guard is live it 42501s —
+    // which is exactly WHY the route now writes motion_board_status through the service client. If
+    // the route change is reverted, prod resurrects this 500 on every prompt edit of a boarded shot.
+    const { userId, shotId } = await asAdmin((db) => seedShot(db, { motionBoardStatus: 'ready' }))
+    await expect(
+      asRole('authenticated', userId, (db) =>
+        db.query(
+          `UPDATE story_shots SET image_prompt = 'edited', motion_board_status = 'none' WHERE id = $1`,
+          [shotId],
+        )),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('still lets the owner edit image_prompt alone on a ready-board shot — the route\'s user-client path', async () => {
+    const { userId, shotId } = await asAdmin((db) => seedShot(db, { motionBoardStatus: 'ready' }))
+    const res = await asRole('authenticated', userId, (db) =>
+      db.query(`UPDATE story_shots SET image_prompt = 'edited' WHERE id = $1`, [shotId]))
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('lets the service role move the CAS claim (none → generating) — the real board writers work', async () => {
+    const { shotId } = await asAdmin((db) => seedShot(db, { motionBoardStatus: 'none' }))
+    const res = await asRole('service_role', null, (db) =>
+      db.query(`UPDATE story_shots SET motion_board_status = 'generating' WHERE id = $1`, [shotId]))
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('still lets a user INSERT a shot relying on the default — BEFORE UPDATE only, never an INSERT arm', async () => {
+    const { userId, sceneId, episodeId } = await asAdmin((db) => seedShot(db))
+    const res = await asRole('authenticated', userId, (db) =>
+      db.query(
+        `INSERT INTO story_shots (scene_id, episode_id, publisher_id, shot_number) VALUES ($1, $2, $3, 2)`,
+        [sceneId, episodeId, userId]))
+    expect(res.rowCount).toBe(1)
+  })
+})

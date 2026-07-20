@@ -18,6 +18,11 @@ export interface LensVersionRow {
   id: string
   version_number: number
   json_payload: Record<string, unknown> | null
+  /** `is_current` is scoped per (lens_id, lens_type), so one lens can carry up to three
+   *  `is_current = true` rows (qa/sample/master) — a pure `is_current` filter is non-unique. */
+  is_current?: boolean | null
+  /** Only ever true for master lenses; used to pick the definitive-current version deterministically. */
+  is_definitive?: boolean | null
 }
 
 export interface LensWithVersions {

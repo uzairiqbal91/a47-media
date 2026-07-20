@@ -95,10 +95,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   // The motion board is conditioned on this shot's motion prompt AND its keyframe
   // (the image prompt drives the keyframe). Editing either invalidates the board —
   // reset it fully so it offers a fresh Generate and the render never rides a
-  // stale pose guide. motion_board_status is client-writable, but the url/path
-  // are server-managed (protect trigger) → nulled via the service client below.
+  // stale pose guide. #364: motion_board_status is now server-managed (the protect
+  // trigger covers the CAS claim), so it — like motion_board_url/path — is nulled via
+  // the service client below, NOT through this user-RLS update (which would 42501).
   const boardReset = videoPrompt !== undefined || imagePrompt !== undefined
-  if (boardReset) update.motion_board_status = 'none'
 
   const { data: updated, error } = await supabase
     .from('story_shots')
@@ -112,14 +112,14 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: 'Failed to save shot' }, { status: 500 })
   }
 
-  // null the (server-managed) board url/path when a prompt edit invalidated it
+  // null the (server-managed) board url/path/status when a prompt edit invalidated it
   if (boardReset) {
     const serviceClient = await createServiceClient()
     await serviceClient.from('story_shots')
-      .update({ motion_board_url: null, motion_board_path: null })
+      .update({ motion_board_url: null, motion_board_path: null, motion_board_status: 'none' })
       .eq('id', id)
   }
-  const boardPatch = boardReset ? { motion_board_url: null } : {}
+  const boardPatch = boardReset ? { motion_board_url: null, motion_board_status: 'none' } : {}
 
   // changing a shot's duration changes its scene's video length, so any voiced
   // narration (sized to the OLD length) no longer fits. Reset the scene's
