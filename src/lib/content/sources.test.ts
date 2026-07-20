@@ -1,0 +1,155 @@
+import { describe, it, expect } from 'vitest'
+import {
+  normalizeSources,
+  hostnameOf,
+  formatSourceFootnote,
+  formatSourceCaption,
+  appendFootnoteToTextContent,
+  hasSourcesBlock,
+  platformCaptionLimit,
+  type Source,
+} from './sources'
+
+const S = (over: Partial<Source> = {}): Source => ({
+  url: 'https://reuters.com/a',
+  source_name: 'Reuters',
+  ...over,
+})
+
+describe('hostnameOf', () => {
+  it('strips www and keeps host', () => {
+    expect(hostnameOf('https://www.bloomberg.com/x')).toBe('bloomberg.com')
+    expect(hostnameOf('http://reuters.com')).toBe('reuters.com')
+  })
+  it('rejects non-http(s) and garbage', () => {
+    expect(hostnameOf('ftp://x.com')).toBe('')
+    expect(hostnameOf('not a url')).toBe('')
+    expect(hostnameOf('javascript:alert(1)')).toBe('')
+  })
+})
+
+describe('normalizeSources', () => {
+  it('keeps valid, drops invalid-URL entries', () => {
+    const out = normalizeSources([
+      S({ url: 'https://reuters.com/a' }),
+      { url: 'not-a-url', source_name: 'Bad' },
+      { source_name: 'No URL' },
+      null,
+      'string',
+    ])
+    expect(out).toHaveLength(1)
+    expect(out[0].url).toBe('https://reuters.com/a')
+  })
+  it('dedupes by URL and caps at 5', () => {
+    const many = Array.from({ length: 8 }, (_, i) => S({ url: `https://site${i}.com/a` }))
+    many.push(S({ url: 'https://site0.com/a' })) // dup of first
+    const out = normalizeSources(many)
+    expect(out).toHaveLength(5)
+    expect(new Set(out.map((s) => s.url)).size).toBe(5)
+  })
+  it('returns [] for non-array', () => {
+    expect(normalizeSources(null)).toEqual([])
+    expect(normalizeSources({})).toEqual([])
+  })
+})
+
+describe('formatSourceFootnote', () => {
+  it('renders a numbered list under a rule', () => {
+    const out = formatSourceFootnote([
+      S({ url: 'https://reuters.com/a', source_name: 'Reuters' }),
+      S({ url: 'https://bloomberg.com/b', source_name: 'Bloomberg' }),
+    ])
+    expect(out).toContain('---\nSources:')
+    expect(out).toContain('1. Reuters — https://reuters.com/a')
+    expect(out).toContain('2. Bloomberg — https://bloomberg.com/b')
+  })
+  it('falls back to hostname when no name', () => {
+    const out = formatSourceFootnote([{ url: 'https://reuters.com/a' }])
+    expect(out).toContain('1. reuters.com — https://reuters.com/a')
+  })
+  it('is empty for no sources', () => {
+    expect(formatSourceFootnote([])).toBe('')
+  })
+})
+
+describe('formatSourceCaption', () => {
+  const two = [
+    S({ url: 'https://reuters.com/a', source_name: 'Reuters' }),
+    S({ url: 'https://bloomberg.com/b', source_name: 'Bloomberg' }),
+  ]
+  it('uses full form when it fits', () => {
+    const out = formatSourceCaption(two, { maxChars: 3000 })
+    expect(out).toContain('Sources:\n1. Reuters — https://reuters.com/a')
+    expect(out).toContain('2. Bloomberg — https://bloomberg.com/b')
+  })
+  it('falls back to domains-only under a tight budget', () => {
+    // Full form is well over 60 chars; a domains line "\n\nSources: reuters.com, bloomberg.com" fits.
+    const out = formatSourceCaption(two, { maxChars: 45 })
+    expect(out).toBe('\n\nSources: reuters.com, bloomberg.com')
+    expect(out.length).toBeLessThanOrEqual(45)
+  })
+  it('truncates the source count when even domains overflow', () => {
+    const out = formatSourceCaption(two, { maxChars: 25 })
+    expect(out).toBe('\n\nSources: reuters.com')
+    expect(out.length).toBeLessThanOrEqual(25)
+  })
+  it('returns empty when nothing fits', () => {
+    expect(formatSourceCaption(two, { maxChars: 5 })).toBe('')
+    expect(formatSourceCaption(two, { maxChars: 0 })).toBe('')
+  })
+  it('is empty for no sources', () => {
+    expect(formatSourceCaption([], { maxChars: 3000 })).toBe('')
+  })
+})
+
+describe('appendFootnoteToTextContent', () => {
+  it('appends into the free-form content.content.body (agent shape)', () => {
+    const parsed: any = { content: { title: 'X', body: 'The story.' }, quality_checks: {} }
+    appendFootnoteToTextContent(parsed, [S()])
+    expect(parsed.content.body).toContain('The story.')
+    expect(parsed.content.body).toContain('---\nSources:')
+    expect(parsed.content.body).toContain('1. Reuters — https://reuters.com/a')
+  })
+  it('targets full_text then conclusion when there is no body', () => {
+    const ft: any = { content: { full_text: 'thread text' } }
+    appendFootnoteToTextContent(ft, [S()])
+    expect(ft.content.full_text).toContain('Sources:')
+
+    const concl: any = { content: { title: 'A', sections: [], conclusion: 'the end' } }
+    appendFootnoteToTextContent(concl, [S()])
+    expect(concl.content.conclusion).toContain('Sources:')
+  })
+  it('does not double-append', () => {
+    const parsed: any = { content: { body: 'story\n\n---\nSources:\n1. Reuters — https://reuters.com/a' } }
+    const before = parsed.content.body
+    appendFootnoteToTextContent(parsed, [S()])
+    expect(parsed.content.body).toBe(before)
+  })
+  it('no-ops for empty sources or missing body field', () => {
+    const parsed: any = { content: { body: 'story' } }
+    appendFootnoteToTextContent(parsed, [])
+    expect(parsed.content.body).toBe('story')
+    const noBody: any = { content: { tweets: [{ text: 'a' }] } }
+    appendFootnoteToTextContent(noBody, [S()])
+    expect(noBody.content.tweets).toEqual([{ text: 'a' }])
+  })
+})
+
+describe('hasSourcesBlock', () => {
+  it('detects an existing block to avoid double-append', () => {
+    expect(hasSourcesBlock('body text\n\nSources: reuters.com')).toBe(true)
+    expect(hasSourcesBlock('plain body')).toBe(false)
+    expect(hasSourcesBlock('')).toBe(false)
+    expect(hasSourcesBlock(null)).toBe(false)
+  })
+})
+
+describe('platformCaptionLimit', () => {
+  it('knows tight platforms and defaults generously', () => {
+    expect(platformCaptionLimit('x')).toBe(280)
+    expect(platformCaptionLimit('X')).toBe(280)
+    expect(platformCaptionLimit('linkedin')).toBe(3000)
+    expect(platformCaptionLimit('unknown')).toBe(3000)
+    expect(platformCaptionLimit(null)).toBe(3000)
+  })
+})

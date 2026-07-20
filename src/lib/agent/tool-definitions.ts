@@ -213,6 +213,7 @@ export const AGENT_TOOL_DEFINITIONS = [
         type: 'object',
         properties: {
           prompt: { type: 'string', description: 'What the video is about — the subject/content. Required.' },
+          article_id: { type: 'string', description: 'Optional. When the video is based on research, pass the news_id returned by research_topic — the produced video will then CITE its research sources in the published caption. Omit only for purely creative/original videos with no factual research behind them (uncited videos publish freely; researched ones must carry sources).' },
           script: { type: 'string', description: 'Optional spoken script/narration. For the avatar route this is the words the presenter says (≤900 chars).' },
           length_seconds: { type: 'number', description: 'Optional desired length in seconds. ≤10s can render as a single clip; longer routes to a storyboard.' },
           format: { type: 'string', enum: ['auto', 'avatar', 'scene'], description: 'Optional route override. "auto" (default) decides for you; "avatar" forces the presenter path; "scene" forces scene-based.' },
@@ -236,6 +237,7 @@ export const AGENT_TOOL_DEFINITIONS = [
           portrait_url: { type: 'string', description: 'Required when avatar_source="generated" — the public URL of a portrait this user generated.' },
           script: { type: 'string', description: 'The spoken script (≤900 characters). Avatar length follows the narration length.' },
           voice_slug: { type: 'string', description: 'The slug of an active video voice to narrate the script.' },
+          article_id: { type: 'string', description: 'Optional. When the script is based on research, pass the news_id returned by research_topic — the avatar video will then CITE its research sources in the published caption. Omit for purely creative scripts.' },
         },
         required: ['avatar_source', 'script', 'voice_slug'],
       },

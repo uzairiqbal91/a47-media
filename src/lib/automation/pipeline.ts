@@ -28,6 +28,7 @@ import {
 } from '@/lib/ai'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { renderHeroImageBytes } from '@/lib/content/hero-image'
+import { normalizeSources, appendFootnoteToTextContent } from '@/lib/content/sources'
 import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
@@ -394,7 +395,7 @@ export async function generateContentForRun(
         id, spec_name, format, spec_details
       ),
       news!runs_news_id_fkey (
-        id, title, summary, deep_research_article, image_scrape_url
+        id, title, summary, deep_research_article, image_scrape_url, sources
       )
     `)
     .eq('id', runId)
@@ -422,6 +423,14 @@ export async function generateContentForRun(
   const lensVersion = run.lens_versions
   const format = run.format_specs
   const news = run.news
+
+  // Research-source provenance (#provenance). Copy the backing article's cited sources onto the
+  // produced artifact so they can ride the caption/body at publish time and gate a research-derived
+  // piece from publishing without them. `research_derived` (sources present) is the gate signal;
+  // '[]' means the article carried no cited research (editorial feed / user topic) → publishes
+  // freely. The multi-article audio branch UNIONs in the other covered articles' sources below.
+  // Attached to the single insert funnel at the bottom, alongside client_workspace_id.
+  let provenanceSources = normalizeSources(news?.sources)
 
   const lensMarkdown = lensVersion.json_payload
     ? lensDataToMarkdown(lensVersion.json_payload)
@@ -691,8 +700,14 @@ Write the piece in EXACTLY the requested format, in the creator's voice, grounde
 
         const { data: allArticles } = await client
           .from('news')
-          .select('id, title, summary, deep_research_article, category, date')
+          .select('id, title, summary, deep_research_article, category, date, sources')
           .in('id', uniqueNewsIds)
+
+        // Union every covered article's cited sources (normalizeSources re-dedupes by URL and re-caps
+        // at 5), so a multi-story roundup credits all the research it drew from — not just the anchor.
+        provenanceSources = normalizeSources(
+          (allArticles || []).flatMap((a) => normalizeSources(a.sources))
+        )
 
         const articleMap = new Map((allArticles || []).map(a => [a.id, a]))
         const articleSummaries = uniqueNewsIds
@@ -840,6 +855,14 @@ Transform this storyboard into publish-ready content that matches the creator's 
       throw new Error('Failed to parse content: AI returned invalid JSON')
     }
 
+    // #provenance: bake the Sources footnote INTO the text story body so it is part of the story
+    // itself (shows in the workspace/history view, copy, download, and the published caption). Text
+    // formats only — audio narration + video scripts stay clean (their sources ride the caption at
+    // publish). No-op when the piece isn't research-derived.
+    if (isTextFormat && provenanceSources.length > 0) {
+      appendFootnoteToTextContent(parsed, provenanceSources)
+    }
+
     console.log(`[generateContentForRun] AI output schema:`, {
       topLevelKeys: Object.keys(parsed || {}),
       hasScript: !!parsed?.script,
@@ -863,6 +886,11 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // insertPayload branches above funnel through this one insert, so one assignment
   // covers infographic, carousel and text/video alike.
   insertPayload.client_workspace_id = run.client_workspace_id ?? null
+
+  // Attach research provenance to every branch at the shared funnel (#provenance). research_derived
+  // = sources present; the publish gate requires these to ride the caption/body for a derived piece.
+  insertPayload.sources = provenanceSources
+  insertPayload.research_derived = provenanceSources.length > 0
 
   // Insert content output
   const { data: insertedRow, error: contentError } = await client
