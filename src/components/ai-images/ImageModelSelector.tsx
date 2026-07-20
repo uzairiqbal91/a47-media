@@ -9,7 +9,7 @@ interface Props {
   onSelect: (model: ImageModelId) => void
 }
 
-const MODEL_ORDER: ImageModelId[] = ['seedream', 'gpt-image-2']
+const MODEL_ORDER: ImageModelId[] = ['seedream', 'seedream-pro', 'gpt-image-2']
 
 function providerColor(provider: string) {
   switch (provider) {

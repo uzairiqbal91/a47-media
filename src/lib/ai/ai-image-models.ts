@@ -39,7 +39,7 @@ export const GPT_IMAGE_2_SIZES = {
 
 export type GptImage2Quality = keyof typeof GPT_IMAGE_2_QUALITIES
 export type GptImage2Size = keyof typeof GPT_IMAGE_2_SIZES
-export type ImageModelId = 'seedream' | 'gpt-image-2'
+export type ImageModelId = 'seedream' | 'seedream-pro' | 'gpt-image-2'
 
 export const AI_IMAGE_MODELS: Record<ImageModelId, {
   label: string
@@ -51,6 +51,11 @@ export const AI_IMAGE_MODELS: Record<ImageModelId, {
     provider: 'BytePlus',
     description: 'Fast, high-res. Supports reference images.',
   },
+  'seedream-pro': {
+    label: 'Seedream 5.0 Pro',
+    provider: 'BytePlus',
+    description: 'Premium tier. Best reference consistency and image editing.',
+  },
   'gpt-image-2': {
     label: 'GPT Image 2',
     provider: 'OpenAI',
@@ -58,7 +63,7 @@ export const AI_IMAGE_MODELS: Record<ImageModelId, {
   },
 }
 
-export const VALID_MODELS = ['seedream', 'gpt-image-2'] as const
+export const VALID_MODELS = ['seedream', 'seedream-pro', 'gpt-image-2'] as const
 export const VALID_GPT_QUALITIES = ['low', 'medium', 'high'] as const
 export const VALID_GPT_SIZES = ['1:1', '9:16', '16:9'] as const
 
@@ -81,12 +86,19 @@ export interface AiImageGeneration {
 }
 
 export const SEEDREAM_MODEL = 'seedream-5-0-260128'
+export const SEEDREAM_PRO_MODEL = 'dola-seedream-5-0-pro-260628'
 export const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
 export const MAX_PROMPT_LENGTH = 1000
 export const MAX_NEGATIVE_PROMPT_LENGTH = 500
 export const MAX_BATCH_SIZE = 4
 export const MAX_REFERENCE_IMAGE_SIZE = 10 * 1024 * 1024 // 10MB
 export const MAX_REFERENCE_IMAGES = 14
+
+/** Per-model reference-image cap — single source of truth for route validation and UI gating.
+ *  Pro hard-errors above 10 refs (BytePlus contract); GPT is sliced server-side at 10. */
+export function maxReferenceImagesFor(model: ImageModelId): number {
+  return model === 'seedream' ? MAX_REFERENCE_IMAGES : 10
+}
 export const ACCEPTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 export const STORAGE_BUCKET = 'ai-generated-images'
 

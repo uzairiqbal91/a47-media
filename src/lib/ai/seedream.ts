@@ -14,6 +14,12 @@ const ARK_API_KEY = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API
 
 const MAX_RETRIES = 3
 
+// Pro is slower, especially with reference images (live probe: 148.5s with 2 refs).
+// A client-side timeout after BytePlus completes still bills the image, so give it headroom.
+const SEEDREAM_PRO_TIMEOUT_MS = 180_000
+const SEEDREAM_TIMEOUT_MS = 90_000
+const SEEDREAM_PRO_MAX_REFERENCE_IMAGES = 10
+
 function isRetryableStatus(status: number): boolean {
   return status === 429 || status >= 500
 }
@@ -41,26 +47,37 @@ export async function generateSingleImage(
   const effectiveModel = model || SEEDREAM_MODEL
   // output_format only supported by seedream-5-0-lite; 4.5/4.0 default to jpeg
   const is50 = effectiveModel.includes('5-0')
+  // Pro hard-errors on batch/stream params and has no negative_prompt — the negative
+  // rides inline as a trailing `Avoid:` line (same pattern as the Seedance 2.0 kit)
+  const isPro = effectiveModel.includes('5-0-pro')
+
+  const trimmedNegative = negativePrompt?.trim()
+  const effectivePrompt =
+    isPro && trimmedNegative
+      ? `${prompt.trim()}\nAvoid: ${trimmedNegative}`
+      : prompt.trim()
+  const refs = isPro
+    ? referenceImageUrls?.slice(0, SEEDREAM_PRO_MAX_REFERENCE_IMAGES)
+    : referenceImageUrls
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     const res = await fetch(SEEDREAM_ENDPOINT, {
       method: 'POST',
-      signal: AbortSignal.timeout(90_000), // 90s timeout per Seedream API call (reference images need more time)
+      signal: AbortSignal.timeout(isPro ? SEEDREAM_PRO_TIMEOUT_MS : SEEDREAM_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${ARK_API_KEY}`,
       },
       body: JSON.stringify({
         model: effectiveModel,
-        prompt: prompt.trim(),
+        prompt: effectivePrompt,
         size,
         response_format: 'url',
         ...(is50 ? { output_format: 'png' } : {}),
-        sequential_image_generation: 'disabled',
-        stream: false,
+        ...(isPro ? {} : { sequential_image_generation: 'disabled', stream: false }),
         watermark,
-        ...(negativePrompt ? { negative_prompt: negativePrompt.trim() } : {}),
-        ...(referenceImageUrls?.length ? { image: referenceImageUrls } : {}),
+        ...(!isPro && negativePrompt ? { negative_prompt: negativePrompt.trim() } : {}),
+        ...(refs?.length ? { image: refs } : {}),
       }),
     })
 
