@@ -11,6 +11,7 @@ import {
 import { createPost, isTokenExpiredError, type PlatformConfigurations } from '@/lib/social/postforme-client'
 import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
+import { applyCaptionSources } from '@/lib/content/publish-sources'
 import { beginPublishing, rollupFromPosts } from '@/lib/compliance/publish-state'
 
 export const maxDuration = 120
@@ -66,7 +67,20 @@ export async function POST(req: NextRequest) {
     // actually ship is pre-screened for prohibited phrases here (it is NOT covered by the approved
     // artifact hash). No-op for non-regulated. LinkedIn/X re-run the chokepoint with their own
     // caption inside the delegated routes below.
-    const captionToPublish = extractCaption(output, payload)
+    // Research-source provenance gate (#provenance): a research-derived piece must ship its sources
+    // with it — a full `Sources` footnote for text, a compact `Sources:` caption block (sized to the
+    // platform limit) for video/graphic/audio. Refuse the publish if a derived piece has no
+    // attachable sources. Source-less creative content is untouched. Runs BEFORE the compliance
+    // chokepoint so the pre-screen sees the exact caption that will ship.
+    const baseCaption = extractCaption(output, payload)
+    const sourced = applyCaptionSources(output, baseCaption, platform)
+    if (sourced.blocked) {
+      return NextResponse.json(
+        { error: `Cannot publish: ${sourced.reason}.`, code: 'sources_required' },
+        { status: 422 }
+      )
+    }
+    const captionToPublish = sourced.caption
     let clearance
     try {
       clearance = await assertPublishAllowed(serviceClient, contentOutputId, user.id, captionToPublish)
@@ -87,7 +101,7 @@ export async function POST(req: NextRequest) {
       const res = await fetch(new URL(linkedinEndpoint, req.url), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', cookie: req.headers.get('cookie') || '' },
-        body: JSON.stringify({ content_output_id: contentOutputId, text: payload?.text || payload?.commentary }),
+        body: JSON.stringify({ content_output_id: contentOutputId, text: captionToPublish }),
       })
       const data = await res.json()
       // LinkedIn/X settle content_output_posts synchronously → roll up the piece now.
@@ -104,7 +118,7 @@ export async function POST(req: NextRequest) {
         headers: { 'Content-Type': 'application/json', cookie: req.headers.get('cookie') || '' },
         body: JSON.stringify({
           content_output_id: contentOutputId,
-          tweet_text: payload?.text || payload?.caption || '',
+          tweet_text: captionToPublish,
         }),
       })
       const data = await res.json()
@@ -154,8 +168,8 @@ export async function POST(req: NextRequest) {
         // Prepare media URLs (generate signed URLs for private content)
         const mediaItems = await resolveMedia(output)
 
-        // Extract text/caption
-        const caption = extractCaption(output, payload)
+        // Text/caption with research sources already appended + gated above (#provenance).
+        const caption = captionToPublish
 
         // Build platform-specific configurations
         const platformConfigs = buildPlatformConfigs(platform, payload)
@@ -270,7 +284,17 @@ function extractCaption(
     if (typeof content.text === 'string') return content.text
     if (typeof content.linkedin_post === 'string') return content.linkedin_post
     if (typeof content.blog_post === 'string') return content.blog_post
+    // Free-form/structured text nests the story under a `content` wrapper (content.content.body /
+    // full_text) — the agent's `generate_full_pipeline(modality:'text')` shape. The Sources footnote
+    // is already baked into this body at generation.
+    const inner = (content.content && typeof content.content === 'object' ? content.content : content) as Record<string, unknown>
+    if (typeof inner.body === 'string') return inner.body
+    if (typeof inner.full_text === 'string') return inner.full_text
   }
+
+  // Carousel/graphic: the authored post caption lives on carousel_copy.caption (not `content`).
+  const carouselCaption = output.carousel_copy?.caption
+  if (typeof carouselCaption === 'string' && carouselCaption.trim()) return carouselCaption
 
   return ''
 }

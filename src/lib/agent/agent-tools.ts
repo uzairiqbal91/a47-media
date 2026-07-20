@@ -30,9 +30,11 @@ import {
   type FormatIntent,
 } from '@/lib/content/format-intent'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
+import { normalizeSources, type Source } from '@/lib/content/sources'
 import { scoreContent, determineReviewStatus } from './confidence-scorer'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
+import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { submitAvatarGeneration, AvatarSubmitError } from '@/lib/ai/avatar-submit'
 import { getPresetById } from '@/lib/ai/ai-avatar-models'
 import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
@@ -659,13 +661,21 @@ async function executePublishContent(
   // Verify content belongs to workspace and is approved
   const { data: contentOutput } = await scoped.client
     .from('content_outputs')
-    .select('id, review_status, client_workspace_id')
+    .select('id, review_status, client_workspace_id, sources, research_derived')
     .eq('id', contentOutputId)
     .eq('client_workspace_id', scoped.workspaceId)
     .single()
 
   if (!contentOutput) {
     return { success: false, error: 'Content output not found in this workspace' }
+  }
+
+  // Research-source provenance gate (#provenance): a research-derived piece may not publish without
+  // its sources persisted — the per-platform caption append/fit happens in /api/social/post, but
+  // the agent tool refuses early with an actionable message rather than queueing an uncitable post.
+  const gateReason = sourcesGateReason(contentOutput)
+  if (gateReason) {
+    return { success: false, error: gateReason }
   }
 
   // Route regulated content through the SAME publish chokepoint as the HTTP routes (U6/KTD7): a
@@ -1087,6 +1097,29 @@ async function executeResolvePartialVideo(
 // result in the workspace feed via the media bridge. Multi-scene (U5) generates a reviewable
 // storyboard (NO spend, NO render) and stops for operator approval — the credit-expensive per-scene
 // render (U6) only fires after approval (R4).
+/**
+ * Research provenance for agent MEDIA (#provenance): resolve a backing article's cited sources so a
+ * video/avatar generated FROM research carries them onto its content_outputs row (then gated at
+ * publish, like text/carousel/audio/image). Mirrors generate_full_pipeline's resolution — news PK is
+ * `news_id`, with the editorial / own-publisher privacy filter. No article_id → no sources →
+ * research_derived false → the media publishes freely (same as a source-less pipeline piece).
+ */
+async function resolveArticleSources(
+  serviceClient: SupabaseClient,
+  articleId: string,
+  userId: string
+): Promise<{ sources: Source[]; researchDerived: boolean }> {
+  if (!articleId) return { sources: [], researchDerived: false }
+  const { data: article } = await serviceClient
+    .from('news')
+    .select('sources')
+    .eq('news_id', articleId)
+    .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
+    .maybeSingle()
+  const sources = normalizeSources(article?.sources)
+  return { sources, researchDerived: sources.length > 0 }
+}
+
 async function executeGenerateVideo(
   args: Record<string, unknown>,
   userId: string,
@@ -1097,6 +1130,10 @@ async function executeGenerateVideo(
   const workspaceId = scoped.workspaceId
   const prompt = args.prompt != null ? String(args.prompt).trim() : ''
   if (!prompt) return { success: false, error: 'prompt is required' }
+
+  // #provenance: when the agent passes the research article_id, the produced video cites its sources.
+  const articleId = args.article_id != null ? String(args.article_id).trim() : ''
+  const { sources: provSources, researchDerived } = await resolveArticleSources(serviceClient, articleId, userId)
 
   const script = args.script != null ? String(args.script) : null
   const requestedSeconds =
@@ -1154,6 +1191,8 @@ async function executeGenerateVideo(
       visualStyle: video.visualStyle,
       language: contentLanguage,
       conversationId,
+      sources: provSources,
+      researchDerived,
     })
     if (!persisted.ok) {
       return { success: false, error: `Storyboard could not be saved: ${persisted.reason ?? 'unknown'}` }
@@ -1192,8 +1231,8 @@ async function executeGenerateVideo(
     const presenterId = video.presenterAvatarId ?? ''
     const isUrl = /^https?:\/\//i.test(presenterId)
     const avatarArgs = isUrl
-      ? { avatar_source: 'generated', portrait_url: presenterId, script: script ?? '', voice_slug: video.voiceSlug ?? '' }
-      : { avatar_source: 'preset', preset_id: presenterId, script: script ?? '', voice_slug: video.voiceSlug ?? '' }
+      ? { avatar_source: 'generated', portrait_url: presenterId, script: script ?? '', voice_slug: video.voiceSlug ?? '', article_id: articleId }
+      : { avatar_source: 'preset', preset_id: presenterId, script: script ?? '', voice_slug: video.voiceSlug ?? '', article_id: articleId }
     const res = await executeGenerateAvatar(avatarArgs, userId, serviceClient, workspaceId, conversationId)
     if (!res.success) return res
     return { success: true, data: { route: 'avatar', ...(res.data as Record<string, unknown>) } }
@@ -1209,6 +1248,8 @@ async function executeGenerateVideo(
     visualStyle: video.visualStyle,
     durationSec: requestedSeconds ?? undefined,
     conversationId,
+    sources: provSources,
+    researchDerived,
   })
   if (scene.status !== 202) {
     return { success: false, error: typeof scene.body.error === 'string' ? scene.body.error : 'Scene submission failed' }
@@ -1297,6 +1338,13 @@ async function executeGenerateAvatar(
       // consent intentionally omitted — upload is unreachable from this surface.
     })
 
+    // #provenance: an avatar scripted from research (article_id passed) cites its sources at publish.
+    const { sources: provSources, researchDerived } = await resolveArticleSources(
+      serviceClient,
+      args.article_id != null ? String(args.article_id).trim() : '',
+      userId
+    )
+
     // Bridge the publisher-scoped generation into the workspace feed (stamp workspace id + create a
     // content_outputs row). BEST-EFFORT: the paid avatar already succeeded, so a linking miss is
     // logged, never surfaced as a tool failure. The reupload cron later syncs the completed URL.
@@ -1309,6 +1357,8 @@ async function executeGenerateAvatar(
         modality: 'video',
         conversationId,
         title: 'Avatar video',
+        sources: provSources,
+        researchDerived,
       })
       if (!link.linked) {
         console.warn('[executeGenerateAvatar] feed link skipped:', link.reason)

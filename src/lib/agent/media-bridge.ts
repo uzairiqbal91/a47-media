@@ -24,6 +24,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { categoryForModality, type ContentModality } from '@/lib/content/format-intent'
+import type { Source } from '@/lib/content/sources'
 import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 
 export type MediaGenerationTable = 'ai_avatar_generations' | 'ai_video_generations'
@@ -145,8 +146,12 @@ export async function linkGenerationToWorkspace(params: {
   conversationId?: string | null
   /** Optional feed title/summary; defaults to a modality label. */
   title?: string
+  /** Research provenance (#provenance): normalized sources from the backing article, when the media
+   *  was generated from research. Persisted so the publish gate can require them in the caption. */
+  sources?: Source[]
+  researchDerived?: boolean
 }): Promise<LinkGenerationResult> {
-  const { serviceClient, workspaceId, actorUserId, generationRef, modality, conversationId, title } = params
+  const { serviceClient, workspaceId, actorUserId, generationRef, modality, conversationId, title, sources, researchDerived } = params
   const genId = generationRef.id
 
   // 1. Stamp the workspace id on the generation row (idempotent, best-effort). A stamp miss leaves
@@ -225,6 +230,7 @@ export async function linkGenerationToWorkspace(params: {
       },
       video_status: videoStatus,
       ...(videoUrl ? { video_url: videoUrl } : {}),
+      ...(researchDerived ? { sources: sources ?? [], research_derived: true } : {}),
       review_status: 'draft',
       is_current: true,
     })
@@ -270,8 +276,12 @@ export async function createStoryboardFeedItem(params: {
   /** Workspace content language for the `content_outputs.language` column (NOT NULL). */
   language?: string | null
   conversationId?: string | null
+  /** Research provenance (#provenance): normalized sources from the backing article, when the video
+   *  was generated from research (the agent passed an `article_id`). */
+  sources?: Source[]
+  researchDerived?: boolean
 }): Promise<CreateStoryboardResult> {
-  const { serviceClient, workspaceId, actorUserId, sections, title, aspectRatio, visualStyle, language, conversationId } = params
+  const { serviceClient, workspaceId, actorUserId, sections, title, aspectRatio, visualStyle, language, conversationId, sources, researchDerived } = params
 
   if (!sections.length) return { ok: false, reason: 'storyboard has no scenes' }
 
@@ -316,6 +326,7 @@ export async function createStoryboardFeedItem(params: {
       video_status: 'storyboarding',
       review_status: 'pending_review',
       ...(language ? { language } : {}),
+      ...(researchDerived ? { sources: sources ?? [], research_derived: true } : {}),
       is_current: true,
     })
     .select('id')

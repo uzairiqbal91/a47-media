@@ -30,6 +30,8 @@ export async function verifyContentOutputOwnership(
         generated_image_urls,
         hero_image,
         audio_file,
+        sources,
+        research_derived,
         runs!inner(publisher_id)
       `
     )

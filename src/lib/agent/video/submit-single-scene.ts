@@ -25,6 +25,7 @@ import { autoModel } from '@/lib/story-studio/model-routing'
 import { calculateVideoCreditCost, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
 import { linkGenerationToWorkspace } from '@/lib/agent/media-bridge'
+import type { Source } from '@/lib/content/sources'
 import { SINGLE_CLIP_MAX_SECONDS } from './route-video'
 
 /** Origin marker on `ai_video_generations.source` (free-text; history queries filter on it). */
@@ -51,6 +52,9 @@ export interface SubmitSingleSceneInput {
   visualStyle: VisualStyle | null
   durationSec?: number
   conversationId?: string | null
+  /** Research provenance (#provenance): sources from the backing article, when generated from research. */
+  sources?: Source[]
+  researchDerived?: boolean
 }
 
 export interface SubmitSingleSceneResult {
@@ -59,7 +63,7 @@ export interface SubmitSingleSceneResult {
 }
 
 export async function submitSingleScene(input: SubmitSingleSceneInput): Promise<SubmitSingleSceneResult> {
-  const { serviceClient, workspaceId, actorUserId, prompt, aspectRatio, visualStyle, conversationId } = input
+  const { serviceClient, workspaceId, actorUserId, prompt, aspectRatio, visualStyle, conversationId, sources, researchDerived } = input
 
   const cleanPrompt = prompt?.trim() ?? ''
   if (!cleanPrompt) return { status: 400, body: { error: 'A prompt is required to generate a scene.' } }
@@ -194,6 +198,8 @@ export async function submitSingleScene(input: SubmitSingleSceneInput): Promise<
         modality: 'video',
         conversationId,
         title: 'Video scene',
+        sources,
+        researchDerived,
       })
     } catch (bridgeErr) {
       console.error('[submitSingleScene] feed link failed:', bridgeErr instanceof Error ? bridgeErr.message : bridgeErr)

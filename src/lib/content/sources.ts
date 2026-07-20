@@ -1,0 +1,163 @@
+/**
+ * Research-source provenance formatting.
+ *
+ * Content produced via the Mission Control agent that was DERIVED FROM RESEARCH must carry its
+ * research sources when it is published — a `Sources` footnote at the end of a text body, or a
+ * `Sources:` block appended to the caption/description that ships alongside a video/graphic/audio
+ * asset. This module is the single formatter for both, so every publish route renders provenance
+ * identically.
+ *
+ * Sources originate on `news.sources` (written by researchTopicToArticle) and are persisted onto
+ * `content_outputs.sources` at generation time. See
+ * docs/plans/2026-07-21-001-feat-research-source-provenance-plan.md.
+ */
+
+export interface Source {
+  url: string
+  title?: string
+  source_name?: string
+  published_date?: string
+}
+
+/** news.sources caps at 5 upstream; we re-cap here so any consumer path is bounded. */
+const MAX_SOURCES = 5
+
+/**
+ * Per-platform caption character budgets. Used to decide the full-vs-domains compact fallback for
+ * the appended sources block. Conservative values (the real limits are these or higher), so we
+ * never over-fill. Unknown platforms get a generous default.
+ */
+export const PLATFORM_CAPTION_LIMIT: Record<string, number> = {
+  x: 280,
+  twitter: 280,
+  instagram: 2200,
+  tiktok: 2200,
+  linkedin: 3000,
+  facebook: 63206,
+  youtube: 5000,
+  threads: 500,
+}
+
+export function platformCaptionLimit(platform: string | null | undefined): number {
+  if (!platform) return 3000
+  return PLATFORM_CAPTION_LIMIT[platform.toLowerCase()] ?? 3000
+}
+
+/** Extract a bare hostname (`www.` stripped) from a URL, or '' if it isn't a valid http(s) URL. */
+export function hostnameOf(url: string): string {
+  try {
+    const u = new URL(url)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return ''
+    return u.hostname.replace(/^www\./, '')
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Coerce arbitrary jsonb (news.sources / content_outputs.sources) into a clean Source[]:
+ * keep only entries with a valid http(s) URL, dedupe by URL, cap at MAX_SOURCES. Order preserved.
+ */
+export function normalizeSources(raw: unknown): Source[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: Source[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue
+    const e = entry as Record<string, unknown>
+    const url = typeof e.url === 'string' ? e.url.trim() : ''
+    if (!url || !hostnameOf(url)) continue
+    if (seen.has(url)) continue
+    seen.add(url)
+    out.push({
+      url,
+      title: typeof e.title === 'string' ? e.title : undefined,
+      source_name: typeof e.source_name === 'string' ? e.source_name : undefined,
+      published_date: typeof e.published_date === 'string' ? e.published_date : undefined,
+    })
+    if (out.length >= MAX_SOURCES) break
+  }
+  return out
+}
+
+/** Display label for a source: publication name if we have one, else the hostname. */
+function sourceLabel(s: Source): string {
+  const name = (s.source_name || s.title || '').trim()
+  return name || hostnameOf(s.url)
+}
+
+/** The marker every rendered block starts with — used to detect/avoid double-appending. */
+export const SOURCES_MARKER = 'Sources:'
+
+/** True if a caption/body already carries a rendered sources block (avoid double-append). */
+export function hasSourcesBlock(text: string | null | undefined): boolean {
+  return !!text && text.includes(SOURCES_MARKER)
+}
+
+/**
+ * Text-body footnote (generous, no char budget): a `Sources` list under a rule.
+ *
+ *   \n\n---\nSources:\n1. Reuters — https://…\n2. Bloomberg — https://…
+ *
+ * Returns '' for no sources.
+ */
+export function formatSourceFootnote(sources: Source[]): string {
+  const list = normalizeSources(sources)
+  if (list.length === 0) return ''
+  const lines = list.map((s, i) => `${i + 1}. ${sourceLabel(s)} — ${s.url}`)
+  return `\n\n---\n${SOURCES_MARKER}\n${lines.join('\n')}`
+}
+
+/**
+ * Bake the `Sources` footnote INTO a generated text-content object's body so the sources are part of
+ * the story itself — visible in the workspace/history story view, copied, downloaded, and carried to
+ * the published caption. Mutates in place. Targets the same field `FormatContentDisplay` renders:
+ * the `content.content` wrapper's (or top-level) `body` / `full_text` / `conclusion` string. No-op
+ * when there are no sources, no body-like field, or a footnote is already present. TEXT ONLY — audio
+ * narration and video scripts stay clean (their provenance rides the caption at publish).
+ */
+export function appendFootnoteToTextContent(parsed: unknown, sources: Source[]): void {
+  const footnote = formatSourceFootnote(sources)
+  if (!footnote || !parsed || typeof parsed !== 'object') return
+  const root = parsed as Record<string, unknown>
+  const inner =
+    root.content && typeof root.content === 'object'
+      ? (root.content as Record<string, unknown>)
+      : root
+  for (const field of ['body', 'full_text', 'conclusion'] as const) {
+    const val = inner[field]
+    if (typeof val === 'string') {
+      if (!hasSourcesBlock(val)) inner[field] = val + footnote
+      return
+    }
+  }
+}
+
+/**
+ * Caption sources block with the compact/domains fallback, fitted to `maxChars` (the space LEFT in
+ * the caption after the existing text). Strategy:
+ *   1. Full form `\n\nSources:\n1. Reuters — https://…` if it fits.
+ *   2. Else domains-only `\n\nSources: reuters.com, bloomberg.com`, dropping sources from the end
+ *      until it fits.
+ *   3. If not even one domain fits, return '' (caller/gate decides whether that blocks publish).
+ *
+ * maxChars <= 0 → '' (no room at all).
+ */
+export function formatSourceCaption(sources: Source[], opts: { maxChars: number }): string {
+  const list = normalizeSources(sources)
+  if (list.length === 0 || opts.maxChars <= 0) return ''
+
+  // 1. Full form.
+  const full = `\n\n${SOURCES_MARKER}\n${list.map((s, i) => `${i + 1}. ${sourceLabel(s)} — ${s.url}`).join('\n')}`
+  if (full.length <= opts.maxChars) return full
+
+  // 2. Domains-only, truncating the count from the end until it fits.
+  const domains = list.map((s) => hostnameOf(s.url)).filter(Boolean)
+  for (let n = domains.length; n >= 1; n--) {
+    const block = `\n\n${SOURCES_MARKER} ${domains.slice(0, n).join(', ')}`
+    if (block.length <= opts.maxChars) return block
+  }
+
+  // 3. Nothing fits.
+  return ''
+}
