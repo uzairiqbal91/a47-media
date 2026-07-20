@@ -6,6 +6,7 @@
 import {
   SEEDREAM_MODEL,
   SEEDREAM_ENDPOINT,
+  SEEDREAM_PRO_MAX_REFERENCE_IMAGES,
   isAllowedImageHost,
 } from '@/lib/ai/ai-image-models'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -18,7 +19,6 @@ const MAX_RETRIES = 3
 // A client-side timeout after BytePlus completes still bills the image, so give it headroom.
 const SEEDREAM_PRO_TIMEOUT_MS = 180_000
 const SEEDREAM_TIMEOUT_MS = 90_000
-const SEEDREAM_PRO_MAX_REFERENCE_IMAGES = 10
 
 function isRetryableStatus(status: number): boolean {
   return status === 429 || status >= 500
@@ -45,7 +45,7 @@ export async function generateSingleImage(
   model?: string,
 ): Promise<{ tempUrl: string }> {
   const effectiveModel = model || SEEDREAM_MODEL
-  // output_format only supported by seedream-5-0-lite; 4.5/4.0 default to jpeg
+  // output_format ('png') is supported by any Seedream 5.0 model (Lite + Pro); 4.5/4.0 default to jpeg
   const is50 = effectiveModel.includes('5-0')
   // Pro hard-errors on batch/stream params and has no negative_prompt — the negative
   // rides inline as a trailing `Avoid:` line (same pattern as the Seedance 2.0 kit)

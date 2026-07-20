@@ -19,8 +19,8 @@ import {
   VALID_GPT_SIZES,
   SEEDREAM_MODEL,
   SEEDREAM_PRO_MODEL,
-  AI_IMAGE_MODELS,
   maxReferenceImagesFor,
+  overCapMessage,
 } from '@/lib/ai/ai-image-models'
 import type { GptImage2Quality, GptImage2Size, ImageModelId } from '@/lib/ai/ai-image-models'
 import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '@/lib/ai/seedream'
@@ -112,7 +112,7 @@ export async function POST(request: NextRequest) {
     // silently trimming; GPT keeps its existing silent slice (surgical — UI blocks both).
     if (isPro && rawRefUrls.length > maxRefs) {
       return NextResponse.json({
-        error: `${AI_IMAGE_MODELS[model as ImageModelId].label} supports up to ${maxRefs} reference images — remove ${rawRefUrls.length - maxRefs} to continue`,
+        error: overCapMessage(model as ImageModelId, rawRefUrls.length),
       }, { status: 400 })
     }
     const refUrls: string[] = rawRefUrls.slice(0, maxRefs)
@@ -194,7 +194,7 @@ export async function POST(request: NextRequest) {
       .select()
 
     if (insertError || !insertedRows) {
-      console.error('[AI Images] Insert error:', insertError)
+      console.error('[AI Images] Insert error:', insertError?.code, insertError?.message)
       // Refund credits since we couldn't create the records
       try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
         const { error: refundError } = await serviceClient.rpc('refund_credits', {

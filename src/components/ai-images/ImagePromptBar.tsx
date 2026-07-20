@@ -12,8 +12,8 @@ import {
   MAX_REFERENCE_IMAGE_SIZE,
   GPT_IMAGE_2_QUALITIES,
   GPT_IMAGE_2_SIZES,
-  AI_IMAGE_MODELS,
   maxReferenceImagesFor,
+  overCapMessage,
 } from '@/lib/ai/ai-image-models'
 import type { ImageSize, ImageModelId, GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
 import { cn } from '@/lib/utils'
@@ -412,7 +412,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
         <div className="px-6 py-4 border-t border-border">
           {overCapBy > 0 && (
             <p className="mb-2 text-xs text-destructive">
-              {AI_IMAGE_MODELS[model].label} supports up to {maxRefs} reference images — remove {overCapBy} to continue
+              {overCapMessage(model, referenceImages.length)}
             </p>
           )}
           <Button

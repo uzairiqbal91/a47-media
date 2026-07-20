@@ -93,11 +93,24 @@ export const MAX_NEGATIVE_PROMPT_LENGTH = 500
 export const MAX_BATCH_SIZE = 4
 export const MAX_REFERENCE_IMAGE_SIZE = 10 * 1024 * 1024 // 10MB
 export const MAX_REFERENCE_IMAGES = 14
+/** Pro hard-errors above 10 refs (BytePlus contract). */
+export const SEEDREAM_PRO_MAX_REFERENCE_IMAGES = 10
+/** GPT Image 2 accepts up to 10 input images. */
+export const GPT_IMAGE_2_MAX_REFERENCE_IMAGES = 10
 
 /** Per-model reference-image cap — single source of truth for route validation and UI gating.
- *  Pro hard-errors above 10 refs (BytePlus contract); GPT is sliced server-side at 10. */
+ *  Seedream 5.0 accepts 14; Pro hard-errors above 10 (BytePlus contract); GPT is sliced server-side at 10. */
 export function maxReferenceImagesFor(model: ImageModelId): number {
-  return model === 'seedream' ? MAX_REFERENCE_IMAGES : 10
+  if (model === 'seedream-pro') return SEEDREAM_PRO_MAX_REFERENCE_IMAGES
+  if (model === 'gpt-image-2') return GPT_IMAGE_2_MAX_REFERENCE_IMAGES
+  return MAX_REFERENCE_IMAGES
+}
+
+/** User-facing message when attached references exceed the selected model's cap.
+ *  Shared by the route's 400 and the studio's Generate-gate warning so the copy can't drift. */
+export function overCapMessage(model: ImageModelId, referenceCount: number): string {
+  const max = maxReferenceImagesFor(model)
+  return `${AI_IMAGE_MODELS[model].label} supports up to ${max} reference images — remove ${referenceCount - max} to continue`
 }
 export const ACCEPTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 export const STORAGE_BUCKET = 'ai-generated-images'

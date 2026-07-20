@@ -52,10 +52,11 @@ const USER_ID = 'user-1'
 interface MockState {
   inserted: Array<Record<string, unknown>>
   rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>
+  insertError: { code?: string; message?: string } | null
 }
 
 function makeState(): MockState {
-  return { inserted: [], rpcCalls: [] }
+  return { inserted: [], rpcCalls: [], insertError: null }
 }
 
 function supabaseFor(state: MockState) {
@@ -77,6 +78,9 @@ function supabaseFor(state: MockState) {
           return Promise.resolve({ data: [], error: null })
         },
         insert(rows: Array<Record<string, unknown>>) {
+          if (state.insertError) {
+            return { select: () => Promise.resolve({ data: null, error: state.insertError }) }
+          }
           const withIds = rows.map((r, i) => ({ ...r, id: `row-${i}` }))
           state.inserted.push(...withIds)
           return { select: () => Promise.resolve({ data: withIds, error: null }) }
@@ -127,6 +131,10 @@ describe('POST /api/ai-images — seedream-pro', () => {
     const res = await POST(makeRequest({ prompt: 'a mug', model: 'seedream-pro' }))
 
     expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.images).toHaveLength(1)
+    expect(body.images[0].status).toBe('completed')
+    expect(body.images[0].image_url).toBe('https://example.supabase.co/storage/final.png')
     expect(state.inserted).toHaveLength(1)
     expect(state.inserted[0].model).toBe('dola-seedream-5-0-pro-260628')
     expect(generateSingleImage).toHaveBeenCalledTimes(1)
@@ -193,6 +201,32 @@ describe('POST /api/ai-images — seedream-pro', () => {
     const refunds = state.rpcCalls.filter(c => c.fn === 'refund_credits')
     expect(refunds).toHaveLength(1)
     expect(refunds[0].args.p_amount).toBe(1)
+  })
+
+  it('rejects a Pro reference not from the user\'s own storage, before any deduction (SSRF/cross-user guard)', async () => {
+    const res = await POST(makeRequest({
+      prompt: 'a mug',
+      model: 'seedream-pro',
+      reference_image_urls: ['https://evil.example.com/steal.png'],
+    }))
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/from your own storage/)
+    expect(state.rpcCalls.filter(c => c.fn === 'deduct_credits')).toHaveLength(0)
+    expect(generateSingleImage).not.toHaveBeenCalled()
+  })
+
+  it('refunds the whole batch and 500s when the pending-row insert fails (documented model-CHECK 500 path)', async () => {
+    state.insertError = { code: '23514', message: 'new row violates check constraint "ai_image_generations_model_check"' }
+
+    const res = await POST(makeRequest({ prompt: 'a mug', model: 'seedream-pro', count: 2 }))
+
+    expect(res.status).toBe(500)
+    expect((await res.json()).error).toBe('Failed to create image records')
+    const refunds = state.rpcCalls.filter(c => c.fn === 'refund_credits')
+    expect(refunds).toHaveLength(1)
+    expect(refunds[0].args.p_amount).toBe(2)
+    expect(generateSingleImage).not.toHaveBeenCalled()
   })
 })
 
