@@ -180,6 +180,11 @@ A verified snapshot of the production database's schema, restored to stand up a 
 
 The baseline is only trustworthy if it reproduces production's *insecure* defaults as faithfully as its tables. This database automatically grants execute permission on every newly created function to the anonymous and signed-in roles, which is why revoking from the public pseudo-role alone never locks a **SECURITY DEFINER function** down. A baseline that quietly omits that behaviour would let a test certify a permission is revoked when in production it is not — a harness that certifies safety it does not have is worse than none.
 
+### Prepared migration
+A schema change staged as a file the deploy pipeline does **not** apply automatically — run by hand against production after the code depending on it ships, then *graduated* (moved from the staging area into the dated migration set) so a from-**Schema baseline** test rebuild performs the same change. Staging exists for DDL unsafe on the normal deploy path: a destructive drop, or a change whose live readers must be gone first.
+
+Graduating carries two parity obligations, because production and a baseline rebuild must end in the same shape. Applying only part of a prepared file by hand leaves production diverged from the graduated file — so the whole file is run, and production is then checked against every object class it touches (tables, functions, policies, triggers), not just the headline ones. And when the change drops baseline tables, it shifts the schema-shape counts the test harness asserts, which are rebased in the same graduation.
+
 ### SECURITY DEFINER function
 A database function that runs with its owner's authority rather than the caller's. Because that owner also owns the tables, row-level security does not constrain it — so a SECURITY DEFINER function is the standard way to perform a privileged action, and the standard way to leak one.
 
@@ -212,6 +217,7 @@ The feed entry and its anchor run must mirror the generation's real state across
 ## Relationships
 
 - A **Schema baseline** must reproduce the auto-grant behaviour that governs every **SECURITY DEFINER function**, or tests written against it are theatre.
+- A **Prepared migration** is graduated onto the **Schema baseline** by date; until it is — and unless the whole file is applied by hand, not just its headline statements — production and a baseline rebuild can silently diverge.
 - A **Client workspace** is single-owner for writes but visible to and openable by all staff through **Cross-staff visibility**; a **Regulated workspace** is a **Client workspace** with a compliance jurisdiction configured.
 - A **Client workspace** surfaces in **Mission Control** only when its **Master Lens** is **Definitive**; otherwise it appears only in the broader Clients CRM.
 - A **Compliance piece** belongs to one **Regulated workspace** and has at most one live **Approved artifact**.
