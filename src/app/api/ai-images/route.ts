@@ -12,14 +12,17 @@ import {
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
   MAX_BATCH_SIZE,
-  MAX_REFERENCE_IMAGES,
   MAX_REFERENCE_IMAGE_SIZE,
   STORAGE_BUCKET,
   VALID_MODELS,
   VALID_GPT_QUALITIES,
   VALID_GPT_SIZES,
+  SEEDREAM_MODEL,
+  SEEDREAM_PRO_MODEL,
+  maxReferenceImagesFor,
+  overCapMessage,
 } from '@/lib/ai/ai-image-models'
-import type { GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
+import type { GptImage2Quality, GptImage2Size, ImageModelId } from '@/lib/ai/ai-image-models'
 import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '@/lib/ai/seedream'
 import { generateGptImage2 } from '@/lib/ai/gpt-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
@@ -84,6 +87,7 @@ export async function POST(request: NextRequest) {
     }
 
     const isGpt = model === 'gpt-image-2'
+    const isPro = model === 'seedream-pro'
     const effectiveSize = isGpt ? gpt_size : size
 
     // Seedream only accepts '2K' — reject aspect ratio values intended for GPT Image 2
@@ -97,13 +101,21 @@ export async function POST(request: NextRequest) {
     }
 
     // Normalize reference images: accept both single URL and array
-    // GPT Image 2 supports up to 10 input images; Seedream up to 14
-    const maxRefs = isGpt ? 10 : MAX_REFERENCE_IMAGES
-    const refUrls: string[] = Array.isArray(reference_image_urls)
-      ? reference_image_urls.slice(0, maxRefs)
+    const maxRefs = maxReferenceImagesFor(model as ImageModelId)
+    const rawRefUrls: string[] = Array.isArray(reference_image_urls)
+      ? reference_image_urls
       : reference_image_url
         ? [reference_image_url]
         : []
+
+    // Pro hard-errors above its cap upstream, so over-cap blocks here (400) rather than
+    // silently trimming; GPT keeps its existing silent slice (surgical — UI blocks both).
+    if (isPro && rawRefUrls.length > maxRefs) {
+      return NextResponse.json({
+        error: overCapMessage(model as ImageModelId, rawRefUrls.length),
+      }, { status: 400 })
+    }
+    const refUrls: string[] = rawRefUrls.slice(0, maxRefs)
 
     // Validate prompt
     if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
@@ -170,7 +182,7 @@ export async function POST(request: NextRequest) {
       prompt: prompt.trim(),
       negative_prompt: negative_prompt?.trim() || null,
       size: effectiveSize,
-      model: isGpt ? 'gpt-image-2' : 'seedream-5-0-260128',
+      model: isGpt ? 'gpt-image-2' : isPro ? SEEDREAM_PRO_MODEL : SEEDREAM_MODEL,
       quality: isGpt ? quality : null,
       status: 'pending' as const,
       reference_image_url: refUrls.length > 0 ? JSON.stringify(refUrls) : null,
@@ -182,7 +194,7 @@ export async function POST(request: NextRequest) {
       .select()
 
     if (insertError || !insertedRows) {
-      console.error('[AI Images] Insert error:', insertError)
+      console.error('[AI Images] Insert error:', insertError?.code, insertError?.message)
       // Refund credits since we couldn't create the records
       try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
         const { error: refundError } = await serviceClient.rpc('refund_credits', {
@@ -260,6 +272,7 @@ export async function POST(request: NextRequest) {
               watermark,
               negative_prompt?.trim(),
               refUrls.length > 0 ? refUrls : undefined,
+              isPro ? SEEDREAM_PRO_MODEL : undefined,
             )
             permanentUrl = await downloadAndReupload(tempUrl, `${user.id}/${row.id}.png`, serviceClient, STORAGE_BUCKET)
           }

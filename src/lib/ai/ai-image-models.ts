@@ -39,7 +39,7 @@ export const GPT_IMAGE_2_SIZES = {
 
 export type GptImage2Quality = keyof typeof GPT_IMAGE_2_QUALITIES
 export type GptImage2Size = keyof typeof GPT_IMAGE_2_SIZES
-export type ImageModelId = 'seedream' | 'gpt-image-2'
+export type ImageModelId = 'seedream' | 'seedream-pro' | 'gpt-image-2'
 
 export const AI_IMAGE_MODELS: Record<ImageModelId, {
   label: string
@@ -51,6 +51,11 @@ export const AI_IMAGE_MODELS: Record<ImageModelId, {
     provider: 'BytePlus',
     description: 'Fast, high-res. Supports reference images.',
   },
+  'seedream-pro': {
+    label: 'Seedream 5.0 Pro',
+    provider: 'BytePlus',
+    description: 'Premium tier. Best reference consistency and image editing.',
+  },
   'gpt-image-2': {
     label: 'GPT Image 2',
     provider: 'OpenAI',
@@ -58,7 +63,7 @@ export const AI_IMAGE_MODELS: Record<ImageModelId, {
   },
 }
 
-export const VALID_MODELS = ['seedream', 'gpt-image-2'] as const
+export const VALID_MODELS = ['seedream', 'seedream-pro', 'gpt-image-2'] as const
 export const VALID_GPT_QUALITIES = ['low', 'medium', 'high'] as const
 export const VALID_GPT_SIZES = ['1:1', '9:16', '16:9'] as const
 
@@ -81,12 +86,32 @@ export interface AiImageGeneration {
 }
 
 export const SEEDREAM_MODEL = 'seedream-5-0-260128'
+export const SEEDREAM_PRO_MODEL = 'dola-seedream-5-0-pro-260628'
 export const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
 export const MAX_PROMPT_LENGTH = 1000
 export const MAX_NEGATIVE_PROMPT_LENGTH = 500
 export const MAX_BATCH_SIZE = 4
 export const MAX_REFERENCE_IMAGE_SIZE = 10 * 1024 * 1024 // 10MB
 export const MAX_REFERENCE_IMAGES = 14
+/** Pro hard-errors above 10 refs (BytePlus contract). */
+export const SEEDREAM_PRO_MAX_REFERENCE_IMAGES = 10
+/** GPT Image 2 accepts up to 10 input images. */
+export const GPT_IMAGE_2_MAX_REFERENCE_IMAGES = 10
+
+/** Per-model reference-image cap — single source of truth for route validation and UI gating.
+ *  Seedream 5.0 accepts 14; Pro hard-errors above 10 (BytePlus contract); GPT is sliced server-side at 10. */
+export function maxReferenceImagesFor(model: ImageModelId): number {
+  if (model === 'seedream-pro') return SEEDREAM_PRO_MAX_REFERENCE_IMAGES
+  if (model === 'gpt-image-2') return GPT_IMAGE_2_MAX_REFERENCE_IMAGES
+  return MAX_REFERENCE_IMAGES
+}
+
+/** User-facing message when attached references exceed the selected model's cap.
+ *  Shared by the route's 400 and the studio's Generate-gate warning so the copy can't drift. */
+export function overCapMessage(model: ImageModelId, referenceCount: number): string {
+  const max = maxReferenceImagesFor(model)
+  return `${AI_IMAGE_MODELS[model].label} supports up to ${max} reference images — remove ${referenceCount - max} to continue`
+}
 export const ACCEPTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 export const STORAGE_BUCKET = 'ai-generated-images'
 

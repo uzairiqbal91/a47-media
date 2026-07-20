@@ -1,0 +1,247 @@
+/**
+ * POST /api/ai-images — Seedream 5.0 Pro acceptance (U2).
+ *
+ * Pins the route contract for the third model: `seedream-pro` joins the
+ * non-GPT branch (2K-only, batch up to 4, 1 credit/image), rows persist the
+ * BytePlus ID `dola-seedream-5-0-pro-260628`, over-cap references 400 BEFORE
+ * any credit deduction (never a silent trim), and the existing failure-refund
+ * path works unchanged under Pro. Lite's 14-ref acceptance is the regression
+ * guard.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+const env = vi.hoisted(() => {
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co'
+  return {}
+})
+void env
+
+const generateSingleImage = vi.fn()
+const downloadAndReupload = vi.fn()
+vi.mock('@/lib/ai/seedream', () => ({
+  isSeedreamConfigured: () => true,
+  generateSingleImage: (...args: unknown[]) => generateSingleImage(...args),
+  downloadAndReupload: (...args: unknown[]) => downloadAndReupload(...args),
+}))
+
+const generateGptImage2 = vi.fn()
+vi.mock('@/lib/ai/gpt-image', () => ({
+  generateGptImage2: (...args: unknown[]) => generateGptImage2(...args),
+}))
+
+vi.mock('@/lib/ai/image-storage', () => ({
+  uploadImageToStorage: vi.fn().mockResolvedValue('https://example.supabase.co/storage/final.png'),
+}))
+
+vi.mock('@/lib/ops/report-refund-failure', () => ({
+  reportRefundFailure: vi.fn().mockResolvedValue(undefined),
+}))
+
+const createClient = vi.fn()
+const createServiceClient = vi.fn()
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: () => createClient(),
+  createServiceClient: () => createServiceClient(),
+}))
+
+import { POST } from '@/app/api/ai-images/route'
+import { NextRequest } from 'next/server'
+
+const USER_ID = 'user-1'
+
+interface MockState {
+  inserted: Array<Record<string, unknown>>
+  rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>
+  insertError: { code?: string; message?: string } | null
+}
+
+function makeState(): MockState {
+  return { inserted: [], rpcCalls: [], insertError: null }
+}
+
+function supabaseFor(state: MockState) {
+  return {
+    auth: {
+      getUser: () => Promise.resolve({ data: { user: { id: USER_ID } }, error: null }),
+    },
+    from(_table: string) {
+      return {
+        select(_cols: string, opts?: { count?: string; head?: boolean }) {
+          if (opts?.head) {
+            // Concurrency check: no active generations
+            const chain = {
+              eq: () => chain,
+              in: () => Promise.resolve({ count: 0 }),
+            }
+            return chain
+          }
+          return Promise.resolve({ data: [], error: null })
+        },
+        insert(rows: Array<Record<string, unknown>>) {
+          if (state.insertError) {
+            return { select: () => Promise.resolve({ data: null, error: state.insertError }) }
+          }
+          const withIds = rows.map((r, i) => ({ ...r, id: `row-${i}` }))
+          state.inserted.push(...withIds)
+          return { select: () => Promise.resolve({ data: withIds, error: null }) }
+        },
+      }
+    },
+  }
+}
+
+function serviceFor(state: MockState) {
+  return {
+    rpc(fn: string, args: Record<string, unknown>) {
+      state.rpcCalls.push({ fn, args })
+      return Promise.resolve({ error: null })
+    },
+    from(_table: string) {
+      return {
+        update: () => ({ eq: () => Promise.resolve({ error: null }) }),
+      }
+    },
+  }
+}
+
+function refUrl(n: number): string {
+  return `https://example.supabase.co/storage/v1/object/public/ai-generated-images/${USER_ID}/${n}.png`
+}
+
+function makeRequest(body: Record<string, unknown>): NextRequest {
+  return new NextRequest('http://localhost/api/ai-images', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+let state: MockState
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  state = makeState()
+  createClient.mockResolvedValue(supabaseFor(state))
+  createServiceClient.mockResolvedValue(serviceFor(state))
+  generateSingleImage.mockResolvedValue({ tempUrl: 'https://cdn.volces.com/tmp.png' })
+  downloadAndReupload.mockResolvedValue('https://example.supabase.co/storage/final.png')
+})
+
+describe('POST /api/ai-images — seedream-pro', () => {
+  it('accepts a valid Pro request, persists the BytePlus ID, and passes the Pro model to generateSingleImage', async () => {
+    const res = await POST(makeRequest({ prompt: 'a mug', model: 'seedream-pro' }))
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.images).toHaveLength(1)
+    expect(body.images[0].status).toBe('completed')
+    expect(body.images[0].image_url).toBe('https://example.supabase.co/storage/final.png')
+    expect(state.inserted).toHaveLength(1)
+    expect(state.inserted[0].model).toBe('dola-seedream-5-0-pro-260628')
+    expect(generateSingleImage).toHaveBeenCalledTimes(1)
+    expect(generateSingleImage.mock.calls[0][5]).toBe('dola-seedream-5-0-pro-260628')
+  })
+
+  it('400s with a remove-N message on 11 references, before any credit deduction (AE1 server arm)', async () => {
+    const res = await POST(makeRequest({
+      prompt: 'a mug',
+      model: 'seedream-pro',
+      reference_image_urls: Array.from({ length: 11 }, (_, i) => refUrl(i)),
+    }))
+
+    expect(res.status).toBe(400)
+    const body = await res.json()
+    expect(body.error).toMatch(/up to 10 reference images/)
+    expect(body.error).toMatch(/remove 1/)
+    expect(state.rpcCalls.filter(c => c.fn === 'deduct_credits')).toHaveLength(0)
+  })
+
+  it('accepts exactly 10 references', async () => {
+    const res = await POST(makeRequest({
+      prompt: 'a mug',
+      model: 'seedream-pro',
+      reference_image_urls: Array.from({ length: 10 }, (_, i) => refUrl(i)),
+    }))
+
+    expect(res.status).toBe(200)
+    expect(generateSingleImage.mock.calls[0][4]).toHaveLength(10)
+  })
+
+  it('rejects a GPT aspect-ratio size for Pro', async () => {
+    const res = await POST(makeRequest({ prompt: 'a mug', model: 'seedream-pro', size: '1:1' }))
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe('Invalid size for model')
+  })
+
+  it('rejects an unknown model string (regression guard)', async () => {
+    const res = await POST(makeRequest({ prompt: 'a mug', model: 'seedream-ultra' }))
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe('Invalid model')
+  })
+
+  it('batch of 3 inserts 3 rows and deducts 3 credits (R10)', async () => {
+    const res = await POST(makeRequest({ prompt: 'a mug', model: 'seedream-pro', count: 3 }))
+
+    expect(res.status).toBe(200)
+    expect(state.inserted).toHaveLength(3)
+    const deducts = state.rpcCalls.filter(c => c.fn === 'deduct_credits')
+    expect(deducts).toHaveLength(1)
+    expect(deducts[0].args.p_amount).toBe(3)
+  })
+
+  it('refunds the failed count when part of a Pro batch fails (AE3)', async () => {
+    generateSingleImage
+      .mockResolvedValueOnce({ tempUrl: 'https://cdn.volces.com/tmp.png' })
+      .mockRejectedValueOnce(new Error('Seedream API error 400: content moderation'))
+
+    const res = await POST(makeRequest({ prompt: 'a mug', model: 'seedream-pro', count: 2 }))
+
+    expect(res.status).toBe(200)
+    const refunds = state.rpcCalls.filter(c => c.fn === 'refund_credits')
+    expect(refunds).toHaveLength(1)
+    expect(refunds[0].args.p_amount).toBe(1)
+  })
+
+  it('rejects a Pro reference not from the user\'s own storage, before any deduction (SSRF/cross-user guard)', async () => {
+    const res = await POST(makeRequest({
+      prompt: 'a mug',
+      model: 'seedream-pro',
+      reference_image_urls: ['https://evil.example.com/steal.png'],
+    }))
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/from your own storage/)
+    expect(state.rpcCalls.filter(c => c.fn === 'deduct_credits')).toHaveLength(0)
+    expect(generateSingleImage).not.toHaveBeenCalled()
+  })
+
+  it('refunds the whole batch and 500s when the pending-row insert fails (documented model-CHECK 500 path)', async () => {
+    state.insertError = { code: '23514', message: 'new row violates check constraint "ai_image_generations_model_check"' }
+
+    const res = await POST(makeRequest({ prompt: 'a mug', model: 'seedream-pro', count: 2 }))
+
+    expect(res.status).toBe(500)
+    expect((await res.json()).error).toBe('Failed to create image records')
+    const refunds = state.rpcCalls.filter(c => c.fn === 'refund_credits')
+    expect(refunds).toHaveLength(1)
+    expect(refunds[0].args.p_amount).toBe(2)
+    expect(generateSingleImage).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/ai-images — Lite regression', () => {
+  it('still accepts 14 references on seedream', async () => {
+    const res = await POST(makeRequest({
+      prompt: 'a mug',
+      model: 'seedream',
+      reference_image_urls: Array.from({ length: 14 }, (_, i) => refUrl(i)),
+    }))
+
+    expect(res.status).toBe(200)
+    expect(state.inserted[0].model).toBe('seedream-5-0-260128')
+    expect(generateSingleImage.mock.calls[0][4]).toHaveLength(14)
+    // Lite passes no model override — the shared default applies
+    expect(generateSingleImage.mock.calls[0][5]).toBeUndefined()
+  })
+})

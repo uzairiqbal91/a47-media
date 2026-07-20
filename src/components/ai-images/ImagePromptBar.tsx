@@ -10,9 +10,10 @@ import {
   MAX_NEGATIVE_PROMPT_LENGTH,
   MAX_BATCH_SIZE,
   MAX_REFERENCE_IMAGE_SIZE,
-  MAX_REFERENCE_IMAGES,
   GPT_IMAGE_2_QUALITIES,
   GPT_IMAGE_2_SIZES,
+  maxReferenceImagesFor,
+  overCapMessage,
 } from '@/lib/ai/ai-image-models'
 import type { ImageSize, ImageModelId, GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
 import { cn } from '@/lib/utils'
@@ -45,7 +46,10 @@ export interface ImagePromptBarHandle {
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
   function ImagePromptBar({ onGenerate, isGenerating, model, gptQuality, gptSize, onQualityChange, onSizeChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
     const [prompt, setPrompt] = useState('')
-    const maxRefs = model === 'gpt-image-2' ? 10 : MAX_REFERENCE_IMAGES
+    const maxRefs = maxReferenceImagesFor(model)
+    // Switching to a lower-cap model with too many refs attached blocks generation —
+    // the user picks which to remove; references are never silently dropped (R7)
+    const overCapBy = referenceImages.length - maxRefs
     const size: ImageSize = '2K'
     const [count, setCount] = useState(1)
     const [negativePrompt, setNegativePrompt] = useState('')
@@ -101,7 +105,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
       },
     }))
 
-    const canGenerate = prompt.trim().length > 0 && !isGenerating
+    const canGenerate = prompt.trim().length > 0 && !isGenerating && overCapBy <= 0
 
     const handleSubmit = () => {
       if (!canGenerate) return
@@ -205,8 +209,8 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             </div>
           )}
 
-          {/* Enhance prompt button — Seedream only (tuned for Seedream 5.0) */}
-          {model === 'seedream' && prompt.trim().length > 0 && !pendingEnhancement && (
+          {/* Enhance prompt button — Seedream models only (tuned for Seedream 5.0, which Pro shares) */}
+          {(model === 'seedream' || model === 'seedream-pro') && prompt.trim().length > 0 && !pendingEnhancement && (
             <div className="flex justify-end mt-2">
               <button
                 type="button"
@@ -285,7 +289,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             </div>
           )}
 
-          {/* Reference images — Seedream up to 14, GPT Image 2 up to 10 */}
+          {/* Reference images — Seedream up to 14, Pro and GPT Image 2 up to 10 */}
           <div>
               <div className="flex items-center justify-between mb-2">
                 <label className="text-xs text-muted-foreground">
@@ -406,6 +410,11 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
 
         {/* ── ZONE 3: Pinned generate button ── */}
         <div className="px-6 py-4 border-t border-border">
+          {overCapBy > 0 && (
+            <p className="mb-2 text-xs text-destructive">
+              {overCapMessage(model, referenceImages.length)}
+            </p>
+          )}
           <Button
             onClick={handleSubmit}
             disabled={!canGenerate}
