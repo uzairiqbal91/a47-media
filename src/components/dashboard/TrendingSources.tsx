@@ -63,7 +63,7 @@ export function TrendingSources({ articles, hasLens }: TrendingSourcesProps) {
         <h2 className="text-lg font-semibold text-foreground">Trending Sources</h2>
         <div className="flex items-center gap-3">
           <Link
-            href={agenticHome ?? '/dashboard/create?search=true'}
+            href={agenticHome ?? '/dashboard'}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-brand text-white text-xs font-semibold rounded-lg hover:bg-brand/90 transition-colors"
           >
             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -127,7 +127,7 @@ export function TrendingSources({ articles, hasLens }: TrendingSourcesProps) {
             return (
               <Link
                 key={article.news_id}
-                href={hasLens ? (agenticHome ?? `/dashboard/create?article=${article.news_id}`) : '/dashboard/lens'}
+                href={hasLens ? (agenticHome ?? '/dashboard') : '/dashboard/lens'}
                 className="group block p-3 rounded-xl hover:bg-white/60 border border-transparent hover:border-brand/20 transition-smooth"
               >
                 <div className="flex gap-3">

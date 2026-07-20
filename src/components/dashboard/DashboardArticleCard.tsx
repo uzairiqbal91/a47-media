@@ -42,7 +42,7 @@ export function DashboardArticleCard({ article, compact = false }: { article: Wi
   const handleQuickCreate = (e: React.MouseEvent) => {
     e.stopPropagation()
     e.preventDefault()
-    router.push(agenticHome ?? `/dashboard/create?article=${article.news_id}`)
+    router.push(agenticHome ?? '/dashboard')
   }
 
   return (

@@ -33,8 +33,8 @@ export function LensDetailView({
   isDefinitive,
 }: LensDetailViewProps) {
   const router = useRouter()
-  // Phase 1.5 (D2) — staff "Use This Lens" lands in the agentic home; non-staff keep the wizard.
-  const createHref = useAdHocCreateHref(`/dashboard/create?lens=${lensId}`)
+  // Staff "Use This Lens" lands in the agentic home; non-staff fall back to /dashboard (#370 retired the wizard).
+  const createHref = useAdHocCreateHref('/dashboard')
   const [lensData, setLensData] = useState<LensData>(
     initialData || {
       brand_voice: '',

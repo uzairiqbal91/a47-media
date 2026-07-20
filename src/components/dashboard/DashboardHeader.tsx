@@ -37,7 +37,6 @@ function formatCredits(balance: number | null): string {
 
 const PAGE_TITLES: Record<string, string> = {
   '/dashboard': 'Dashboard',
-  '/dashboard/create': 'Create Content',
   '/dashboard/lens': 'House Lens',
   '/dashboard/templates': 'Templates',
   '/dashboard/settings': 'Settings',

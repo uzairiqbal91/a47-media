@@ -306,7 +306,7 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
               <p className="text-sm text-muted-foreground mb-6 font-sans relative z-10">
                 Transform this article into engaging content for your audience.
               </p>
-              <Link href={agenticHome ?? `/dashboard/create?article=${article.news_id}`}>
+              <Link href={agenticHome ?? '/dashboard'}>
                 <Button className="w-full bg-primary hover:bg-primary/85 text-white h-14 text-lg font-bold shadow-lg shadow-primary/20 group relative z-10 transition-all hover:scale-[1.02]">
                   <Zap className="mr-2 h-5 w-5 fill-current" />
                   Create Content
