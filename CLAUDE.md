@@ -134,6 +134,8 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - **ZIP download removed**: `DownloadPasswordModal` and Download ZIP button removed from `InternalTemplatesSection`. `DownloadPasswordModal.tsx` and `POST /api/internal-templates/download` still exist but are no longer surfaced in the UI.
 
 ### AI Images (safety-critical only — full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md#ai-images-implementation-apr-2026))
+- **Seedream 5.0 Pro (Jul 2026)**: third studio model, logical id `seedream-pro` → DB stores `dola-seedream-5-0-pro-260628` (`SEEDREAM_PRO_MODEL`). Pro's API contract differs from Lite and HARD-ERRORS if called the same way: `sequential_image_generation`/`stream` must be OMITTED, there is no `negative_prompt` param (folded into the prompt as a trailing `Avoid:` line), and refs cap at 10 (`maxReferenceImagesFor()` is the single source of truth — route 400s with remove-N, never silently trims; UI disables Generate). Pro-detection is `model.includes('5-0-pro')` inside `generateSingleImage` — the nine other Seedream consumers are unaffected by construction; do NOT add per-call-site model checks. Pro timeout 180s (measured ~150s with 2 refs); Lite stays 90s with a byte-identical body. AI Images studio ONLY — pipelines stay on Lite ($0.09 vs $0.035/image).
+- **`ai_image_generations.model` HAS a CHECK constraint** (`ai_image_generations_model_check`, from archived 20260422 migration — the same trap as the `size` CHECK below): adding any new model value needs a widening migration run manually by Ken or inserts fail 23514 → route 500s "Failed to create image records" (credit correctly refunded). Widened for Pro by `20260720_add_seedream_5_pro_model.sql` (APPLIED 2026-07-20). Verify empirically with a control insert, not by grepping `supabase/migrations/` — the table's DDL history lives in `migrations-archive/` + `baseline/`.
 - **Gallery view toggle removed**: AI Images uses the masonry grid only. Do not re-add `GalleryViewToggle` unless `ImageGrid` implements both modes; the old compact/detailed buttons were dead controls.
 - **SSRF guard**: `isAllowedImageHost()` in `ai-image-models.ts`.
 - **Enhance prompt SSRF**: `IMAGE_URL_PREFIX` in `enhance-prompt/route.ts` must use bucket name `ai-generated-images` (not `ai_images`).
@@ -248,6 +250,7 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 | T2V/I2V/R2V (Wan) | DashScope `wan2.7-{t2v,i2v,r2v}` — poll-only, no webhook |
 | T2V/I2V/R2V (HappyHorse) | DashScope `happyhorse-1.0-{t2v,i2v,r2v}` — #1 ranked, native audio |
 | T2I (Seedream) | BytePlus `seedream-5-0-260128` |
+| T2I (Seedream Pro) | BytePlus `dola-seedream-5-0-pro-260628` — AI Images studio only, ≤10 refs, no batch/stream params |
 | T2I (GPT Image 2) | OpenAI `openai/gpt-5.4-image-2` via OpenRouter — 280s timeout, 1 image/req |
 
 ---
