@@ -25,16 +25,6 @@ export {
 } from './brand-kit'
 
 // ============================================
-// FIGMA TYPES (commonly used)
-// ============================================
-export type {
-  FigmaCanvasTemplate,
-  DraftFigmaTemplate,
-  Layer,
-  LayerType,
-} from '../lib/figma/types'
-
-// ============================================
 // DATABASE TYPES
 // ============================================
 export type {

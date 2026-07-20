@@ -4,10 +4,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
  * Lens-persistence helpers for the Clients section House Lens pipeline (U4+).
  *
  * The Clients pipeline keeps one `lenses` row per (workspace, type) — sample,
- * qa, master — with N versions in `lens_versions`. The legacy operator
- * `/dashboard/lens` flow uses the same `lenses` table but keeps
- * `client_workspace_id` and `lens_type` NULL (see migration
- * `20260511_link_lenses_to_client_workspaces.sql`).
+ * qa, master — with N versions in `lens_versions`. The legacy publisher lenses
+ * (created by the retired `/dashboard/lens` UI, removed 2026-07-20) live in the
+ * same `lenses` table but keep `client_workspace_id` and `lens_type` NULL (see
+ * migration `20260511_link_lenses_to_client_workspaces.sql`).
  *
  * All four exports take an already-verified service-role client — caller is
  * expected to have run `createStaffWorkspaceClient(...)` first. Never pass a
@@ -59,9 +59,9 @@ export async function upsertLensForType(
   }
 
   // Slow path — INSERT. `publisher_id` is the legacy owner column; we set it
-  // to the acting staff user so the operator `/dashboard/lens` listing
-  // (which filters by publisher_id) never accidentally surfaces these rows
-  // for non-staff publishers.
+  // to the acting staff user (this preserved attribution for the now-retired
+  // operator `/dashboard/lens` listing, which filtered by publisher_id, and
+  // still keeps these rows owned by a real staff user rather than a client).
   const inserted = await client
     .from('lenses')
     .insert({

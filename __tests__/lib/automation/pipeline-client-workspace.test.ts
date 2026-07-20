@@ -70,11 +70,12 @@ describe('content_outputs inserts bind the client workspace (U1)', () => {
   const sites = findContentOutputInserts()
 
   it('finds every known insert site — the scanner itself is not silently matching nothing', () => {
-    // Four, verified by grep (was ten before #370 retired the create wizard, which removed six
-    // content_outputs insert sites — its content route + carousel/video/infographic/text-audio
-    // generators). A higher count is fine (new features insert content); a lower one means the
-    // scanner broke and the per-site assertion below became vacuous.
-    expect(sites.length).toBeGreaterThanOrEqual(4)
+    // Three, verified by grep: the automation pipeline insert + the agent media-bridge's two.
+    // Was ten before #370 retired the create wizard (−6), then four; plan 2026-07-20-003 removed
+    // the last legacy site (`/api/social-post/generate`, the retired Figma-carousel path). A higher
+    // count is fine (new features insert content); a lower one means the scanner broke and the
+    // per-site assertion below became vacuous.
+    expect(sites.length).toBeGreaterThanOrEqual(3)
   })
 
   it.each(sites.map((s, i) => [`${s.file} #${i}`, s] as const))(

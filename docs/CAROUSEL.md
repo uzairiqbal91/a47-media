@@ -4,6 +4,8 @@ Reference for carousel image generation and the live text editor. For general ar
 
 **Last Updated**: April 8, 2026
 
+> ⚠️ **LARGELY RETIRED (Jul 20, 2026 — plan `2026-07-20-003`).** The Figma template engine this doc describes has been removed: the `system_templates`/`figma_templates`/`system_template_layers`/`figma_template_layers`/`templates` tables (drop staged in `supabase/prepared/PREPARED_20260720_drop_figma_template_tables.sql`), `composeSlideServer`, the Konva `FigmaSlideDisplay` editor, `CarouselEditor`, the `scripts/rebuild-system-templates.ts` / `migrate-a47-templates.ts` seeders, and the `/api/social-post/*` "Social Post Creator" routes are all deleted. The Seedream-native graphics path (`render-native-graphic`, `infographic-image`, and the server-side text overlays) is what survives and is unaffected. The only carousel routes still live are `/api/carousel/[runId]/render-slide` and `/api/carousel/upload-image`, KEPT solely for the external n8n pipeline. Treat the flows below as historical.
+
 ---
 
 ## Three Rendering Flows

@@ -1,4 +1,4 @@
-import { LensData } from '@/components/lens/StructuredLensEditor'
+import type { LensData } from '@/types/lens'
 
 /**
  * Parse markdown lens content into structured JSON

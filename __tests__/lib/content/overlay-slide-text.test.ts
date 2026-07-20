@@ -1,6 +1,6 @@
 // @vitest-environment node
 /**
- * U2 — the three server-side overlays render real glyphs (no `.notdef` tofu) in serverless. Each
+ * U2 — the server-side overlays render real glyphs (no `.notdef` tofu) in serverless. Each
  * assertion is a REAL raster render that counts near-white glyph pixels standing out over a dark
  * base in the text region — the only check that would have caught the original librsvg tofu, where
  * the copy silently rendered as `□` boxes. Plus the pure slide-layout builder.
@@ -9,7 +9,6 @@ import { describe, it, expect } from 'vitest'
 import sharp from 'sharp'
 import { overlaySlideText, buildSlideTextLayer } from '@/lib/content/overlay-slide-text'
 import { overlayInfographicText } from '@/lib/content/infographic-image'
-import { composeSlideServer } from '@/lib/figma/compose-slide-server'
 import type { GraphicStructure } from '@/types/database'
 
 async function darkField(w: number, h: number): Promise<Buffer> {
@@ -105,37 +104,5 @@ describe('U2 — overlayInfographicText renders legible glyphs', () => {
     expect(r.format).toBe('png')
     expect(r.w).toBe(1080)
     expect(r.white).toBeGreaterThan(2000)
-  })
-})
-
-describe('U2 — composeSlideServer (Figma twin) renders legible glyphs', () => {
-  it('renders a text layer with the embedded face regardless of requested family', async () => {
-    const out = await composeSlideServer({
-      width: 800,
-      height: 600,
-      background: { type: 'solid', color: '#101418' },
-      layers: [
-        {
-          id: 't1',
-          type: 'text',
-          x: 40,
-          y: 220,
-          width: 720,
-          height: 160,
-          visible: true,
-          textContent: 'BREAKING: markets rally on rate pause',
-          fontFamily: 'SomeUninstalledFontThatWouldTofu',
-          fontWeight: 700,
-          fontSize: 56,
-          textColor: '#FFFFFF',
-          textAlign: 'left',
-        } as never,
-      ],
-      values: {},
-    })
-    const r = await whitePixels(out, 180, 420)
-    expect(r.format).toBe('png')
-    expect(r.w).toBe(800)
-    expect(r.white).toBeGreaterThan(1500)
   })
 })

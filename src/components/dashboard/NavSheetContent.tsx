@@ -8,7 +8,6 @@ import { Button } from '@/components/ui/button'
 import {
   Home,
   Plus,
-  Eye,
   LayoutTemplate,
   Wand2,
   HelpCircle,
@@ -26,7 +25,6 @@ import { useAdHocCreateHref } from '@/components/dashboard/AdHocCreateProvider'
 export const navItems = [
   { label: 'Dashboard', href: '/dashboard', icon: Home },
   { label: 'Create', href: '/dashboard/create', icon: Plus },
-  { label: 'House Lens', href: '/dashboard/lens', icon: Eye },
   { label: 'Templates', href: '/dashboard/templates', icon: LayoutTemplate },
   { label: 'Automations', href: '/dashboard/automations', icon: Wand2 },
   { label: 'AI Videos', href: '/dashboard/ai-videos', icon: Sparkles },

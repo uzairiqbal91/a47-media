@@ -127,7 +127,7 @@ export function TrendingSources({ articles, hasLens }: TrendingSourcesProps) {
             return (
               <Link
                 key={article.news_id}
-                href={hasLens ? (agenticHome ?? '/dashboard') : '/dashboard/lens'}
+                href={agenticHome ?? '/dashboard'}
                 className="group block p-3 rounded-xl hover:bg-white/60 border border-transparent hover:border-brand/20 transition-smooth"
               >
                 <div className="flex gap-3">

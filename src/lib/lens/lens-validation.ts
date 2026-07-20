@@ -1,4 +1,4 @@
-import { LensData } from '@/components/lens/StructuredLensEditor'
+import type { LensData } from '@/types/lens'
 
 /**
  * Validates lens data to ensure it has meaningful content

@@ -1,20 +1,10 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef, createRef } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { FormatContentDisplay, AudioPlayer, RichText } from '@/components/content-display'
 import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
-import { Pencil } from 'lucide-react'
-import { SlideEditModal } from '@/components/carousel/SlideEditModal'
-import { FigmaSlideDisplay } from '@/components/figma/FigmaSlideDisplay'
-import type { FigmaSlideDisplayHandle } from '@/components/figma/FigmaSlideDisplay'
-import type { AudioFileMetadata, HeroImageMetadata, CarouselSlideStructure, CarouselSlideCopy, CarouselStructure, CarouselCopy } from '@/types/database'
-
-interface FieldLimits {
-  min_words: number
-  max_words: number
-  max_characters?: number
-}
+import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 
 interface FinalContentDisplayProps {
   contentData: any
@@ -25,11 +15,7 @@ interface FinalContentDisplayProps {
   formatSpecName: string
   audioFile?: AudioFileMetadata | null
   heroImage?: HeroImageMetadata | null
-  // Carousel editing props
-  isEditable?: boolean
   runId?: string
-  templateLimitsLookup?: Record<string, Record<string, FieldLimits>> | null
-  onSlideUpdated?: (position: number, newImageUrl: string, newCopy: CarouselSlideCopy) => void
 }
 
 export function FinalContentDisplay({
@@ -41,53 +27,23 @@ export function FinalContentDisplay({
   formatSpecName,
   audioFile,
   heroImage,
-  isEditable,
-  runId,
-  templateLimitsLookup,
-  onSlideUpdated,
 }: FinalContentDisplayProps) {
   const [currentSlide, setCurrentSlide] = useState(0)
   const [modalOpen, setModalOpen] = useState(false)
   const [modalImageIndex, setModalImageIndex] = useState(0)
   const [isDownloadingZip, setIsDownloadingZip] = useState(false)
-  const [editingSlide, setEditingSlide] = useState<number | null>(null)
-  const slideContainerRef = useRef<HTMLDivElement>(null)
-  const [slideContainerWidth, setSlideContainerWidth] = useState(400)
 
-  // Detect Figma template mode
+  // Old Figma-template carousels (the retired Figma engine) are detected here so
+  // history renders them gracefully: the saved final image when one exists, else
+  // a "format retired" placeholder. No live Figma re-render survives.
   const isFigmaMode = !!carouselCopy?.figma_template_mode
-  const figmaSlides: Array<{
-    template_id: string
-    content?: Record<string, string>
-    image_url?: string
-  }> = isFigmaMode ? (carouselCopy?.slides || []) : []
-
-  // Refs for offscreen Figma slide renderers (used for PNG export/download)
-  const exportRefsRef = useRef<React.RefObject<FigmaSlideDisplayHandle | null>[]>([])
-  if (isFigmaMode && exportRefsRef.current.length !== figmaSlides.length) {
-    exportRefsRef.current = figmaSlides.map(() => createRef<FigmaSlideDisplayHandle>())
-  }
-
-  // Measure container width for KonvaTemplateRenderer sizing
-  useEffect(() => {
-    if (!slideContainerRef.current) return
-    const observer = new ResizeObserver(entries => {
-      for (const entry of entries) {
-        setSlideContainerWidth(entry.contentRect.width)
-      }
-    })
-    observer.observe(slideContainerRef.current)
-    setSlideContainerWidth(slideContainerRef.current.clientWidth)
-    return () => observer.disconnect()
-  }, [])
 
   // Filter out empty/falsy URLs so broken images don't show
   const validImageUrls = generatedImageUrls?.filter(u => !!u) || null
   const totalSlides = validImageUrls?.length || 0
 
-  // Keyboard navigation — suppressed when edit modal is open
+  // Keyboard navigation for the fullscreen modal
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    if (editingSlide !== null) return
     if (modalOpen) {
       if (e.key === 'Escape') setModalOpen(false)
       if (e.key === 'ArrowLeft' && totalSlides > 0) {
@@ -97,7 +53,7 @@ export function FinalContentDisplay({
         setModalImageIndex(prev => (prev < totalSlides - 1 ? prev + 1 : 0))
       }
     }
-  }, [modalOpen, totalSlides, editingSlide])
+  }, [modalOpen, totalSlides])
 
   useEffect(() => {
     window.addEventListener('keydown', handleKeyDown)
@@ -128,28 +84,17 @@ export function FinalContentDisplay({
   }
 
   const handleDownloadZip = async () => {
+    if (!validImageUrls || validImageUrls.length === 0) return
     setIsDownloadingZip(true)
     try {
       const JSZip = (await import('jszip')).default
       const zip = new JSZip()
 
-      if (isFigmaMode && exportRefsRef.current.length > 0) {
-        // Figma mode: export from Konva renderers (full template design)
-        for (let i = 0; i < exportRefsRef.current.length; i++) {
-          const dataUrl = exportRefsRef.current[i]?.current?.exportPng(2)
-          if (dataUrl) {
-            const base64 = dataUrl.split(',')[1]
-            zip.file(`slide-${i + 1}.png`, base64, { base64: true })
-          }
-        }
-      } else if (validImageUrls && validImageUrls.length > 0) {
-        // Standard mode: download from URLs
-        for (let i = 0; i < validImageUrls.length; i++) {
-          const response = await fetch(validImageUrls[i])
-          const blob = await response.blob()
-          const ext = blob.type === 'image/jpeg' ? 'jpg' : 'png'
-          zip.file(`slide-${i + 1}.${ext}`, blob)
-        }
+      for (let i = 0; i < validImageUrls.length; i++) {
+        const response = await fetch(validImageUrls[i])
+        const blob = await response.blob()
+        const ext = blob.type === 'image/jpeg' ? 'jpg' : 'png'
+        zip.file(`slide-${i + 1}.${ext}`, blob)
       }
 
       const zipBlob = await zip.generateAsync({ type: 'blob' })
@@ -258,11 +203,10 @@ export function FinalContentDisplay({
     )
   }
 
-  // ===== B) CAROUSEL WITH IMAGES (or Figma template mode) =====
-  const hasFigmaSlides = isFigmaMode && figmaSlides.length > 0
-  if ((validImageUrls && validImageUrls.length > 0) || hasFigmaSlides) {
-    // In Figma mode, totalSlides comes from figmaSlides; ensure thumbnails use the right count
-    const effectiveTotalSlides = hasFigmaSlides ? figmaSlides.length : totalSlides
+  // ===== B) CAROUSEL WITH SAVED IMAGES =====
+  // Covers standard image carousels AND old Figma carousels that have a saved
+  // final image (rendered as plain images — no live Figma re-render).
+  if (validImageUrls && validImageUrls.length > 0) {
     return (
       <>
         <div className="bg-gradient-to-br from-primary/5 to-primary/10 rounded-xl p-4 border border-primary/20 mb-4">
@@ -273,7 +217,7 @@ export function FinalContentDisplay({
               </svg>
               <span className="font-bold text-foreground">Carousel</span>
               <span className="text-xs bg-primary/20 text-primary px-2 py-0.5 rounded-full font-semibold">
-                {effectiveTotalSlides} slides
+                {totalSlides} slides
               </span>
             </div>
             <button
@@ -298,34 +242,25 @@ export function FinalContentDisplay({
 
         {/* Slideshow */}
         <div className="flex flex-col items-center">
-          <div ref={slideContainerRef} className="relative w-full max-w-md">
+          <div className="relative w-full max-w-md">
             {/* Current slide — fade transition */}
             <div
               key={currentSlide}
               className="rounded-xl overflow-hidden border border bg-card shadow-sm cursor-pointer relative group animate-in fade-in duration-300"
-              onClick={() => (isFigmaMode || validImageUrls?.[currentSlide]) && openModal(currentSlide)}
+              onClick={() => validImageUrls?.[currentSlide] && openModal(currentSlide)}
             >
-              {isFigmaMode && figmaSlides[currentSlide] ? (
-                <FigmaSlideDisplay
-                  templateId={figmaSlides[currentSlide].template_id}
-                  slideContent={figmaSlides[currentSlide].content || {}}
-                  sourceImageUrl={figmaSlides[currentSlide].content?.image_url}
-                  containerWidth={slideContainerWidth}
-                />
-              ) : validImageUrls ? (
-                <img
-                  src={validImageUrls[currentSlide]}
-                  alt={`Slide ${currentSlide + 1}`}
-                  className="w-full h-auto"
-                />
-              ) : null}
+              <img
+                src={validImageUrls[currentSlide]}
+                alt={`Slide ${currentSlide + 1}`}
+                className="w-full h-auto"
+              />
             </div>
 
             {/* Navigation arrows */}
-            {effectiveTotalSlides > 1 && (
+            {totalSlides > 1 && (
               <>
                 <button
-                  onClick={() => setCurrentSlide(prev => (prev > 0 ? prev - 1 : effectiveTotalSlides - 1))}
+                  onClick={() => setCurrentSlide(prev => (prev > 0 ? prev - 1 : totalSlides - 1))}
                   className="absolute left-2 top-1/2 -translate-y-1/2 w-10 h-10 bg-black/50 hover:bg-black/70 text-white rounded-full flex items-center justify-center transition-colors"
                 >
                   <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -333,7 +268,7 @@ export function FinalContentDisplay({
                   </svg>
                 </button>
                 <button
-                  onClick={() => setCurrentSlide(prev => (prev < effectiveTotalSlides - 1 ? prev + 1 : 0))}
+                  onClick={() => setCurrentSlide(prev => (prev < totalSlides - 1 ? prev + 1 : 0))}
                   className="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 bg-black/50 hover:bg-black/70 text-white rounded-full flex items-center justify-center transition-colors"
                 >
                   <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -347,33 +282,24 @@ export function FinalContentDisplay({
           {/* Slide counter */}
           <div className="mt-3 flex items-center gap-3">
             <span className="text-sm font-semibold text-foreground">
-              {currentSlide + 1} / {effectiveTotalSlides}
+              {currentSlide + 1} / {totalSlides}
             </span>
           </div>
 
           {/* Thumbnail strip */}
-          {effectiveTotalSlides > 1 && (
+          {totalSlides > 1 && (
             <div className="mt-3 flex gap-2 overflow-x-auto pb-2 max-w-full justify-center">
-              {(hasFigmaSlides ? figmaSlides : (validImageUrls || [])).map((item, i) => (
+              {(validImageUrls || []).map((item, i) => (
                 <div key={i} className="relative flex-shrink-0">
                   <button
                     onClick={() => setCurrentSlide(i)}
-                    className={`${hasFigmaSlides ? 'w-[60px] h-[75px]' : 'w-14 h-14'} rounded-lg overflow-hidden border-2 transition-all ${
+                    className={`w-14 h-14 rounded-lg overflow-hidden border-2 transition-all ${
                       i === currentSlide
                         ? 'border-primary shadow-md scale-105'
                         : 'border border-muted hover:border-foreground/20'
                     }`}
                   >
-                    {hasFigmaSlides ? (
-                      <div className="w-full h-full pointer-events-none">
-                        <FigmaSlideDisplay
-                          templateId={(item as any).template_id}
-                          slideContent={(item as any).content || {}}
-                          sourceImageUrl={(item as any).content?.image_url}
-                          containerWidth={60}
-                        />
-                      </div>
-                    ) : typeof item === 'string' && item ? (
+                    {item ? (
                       <img src={item} alt={`Slide ${i + 1}`} className="w-full h-full object-cover" />
                     ) : (
                       <div className="w-full h-full bg-muted/50 flex items-center justify-center text-muted-foreground text-[10px]">
@@ -385,36 +311,7 @@ export function FinalContentDisplay({
               ))}
             </div>
           )}
-
-          {/* Edit Carousel button — links to full-page visual editor */}
-          {isEditable && runId && (
-            <a
-              href={`/dashboard/carousel/${runId}/edit`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-4 w-full max-w-md px-6 py-3 bg-primary text-white rounded-xl text-base font-semibold hover:bg-primary/90 transition-colors flex items-center justify-center gap-2.5 shadow-sm"
-            >
-              <Pencil className="w-5 h-5" />
-              Edit Carousel
-            </a>
-          )}
         </div>
-
-        {/* Offscreen Figma slide renderers for export/download (full resolution) */}
-        {isFigmaMode && (
-          <div className="fixed -left-[9999px] top-0" aria-hidden="true">
-            {figmaSlides.map((slide, i) => (
-              <FigmaSlideDisplay
-                key={`export-${i}`}
-                ref={exportRefsRef.current[i]}
-                templateId={slide.template_id}
-                slideContent={slide.content || {}}
-                sourceImageUrl={slide.content?.image_url}
-                containerWidth={540}
-              />
-            ))}
-          </div>
-        )}
 
         {/* Modal */}
         {modalOpen && (
@@ -432,27 +329,16 @@ export function FinalContentDisplay({
             </button>
             <div onClick={(e) => e.stopPropagation()} className="flex flex-col items-center gap-4 max-w-[90vw]">
               <div className="relative">
-                {isFigmaMode && figmaSlides[modalImageIndex] ? (
-                  <div className="max-h-[85vh] max-w-[90vw] rounded-lg overflow-hidden">
-                    <FigmaSlideDisplay
-                      templateId={figmaSlides[modalImageIndex].template_id}
-                      slideContent={figmaSlides[modalImageIndex].content || {}}
-                      sourceImageUrl={figmaSlides[modalImageIndex].content?.image_url}
-                      containerWidth={Math.min(540, typeof window !== 'undefined' ? window.innerWidth * 0.85 : 540)}
-                    />
-                  </div>
-                ) : (
-                  <img
-                    src={validImageUrls?.[modalImageIndex] || ''}
-                    alt={`Slide ${modalImageIndex + 1} full size`}
-                    className="max-h-[85vh] max-w-[90vw] object-contain rounded-lg"
-                  />
-                )}
+                <img
+                  src={validImageUrls?.[modalImageIndex] || ''}
+                  alt={`Slide ${modalImageIndex + 1} full size`}
+                  className="max-h-[85vh] max-w-[90vw] object-contain rounded-lg"
+                />
                 {/* Modal navigation */}
-                {effectiveTotalSlides > 1 && (
+                {totalSlides > 1 && (
                   <>
                     <button
-                      onClick={() => setModalImageIndex(prev => (prev > 0 ? prev - 1 : effectiveTotalSlides - 1))}
+                      onClick={() => setModalImageIndex(prev => (prev > 0 ? prev - 1 : totalSlides - 1))}
                       className="absolute left-2 top-1/2 -translate-y-1/2 w-10 h-10 bg-black/50 hover:bg-black/70 text-white rounded-full flex items-center justify-center transition-colors"
                     >
                       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -460,7 +346,7 @@ export function FinalContentDisplay({
                       </svg>
                     </button>
                     <button
-                      onClick={() => setModalImageIndex(prev => (prev < effectiveTotalSlides - 1 ? prev + 1 : 0))}
+                      onClick={() => setModalImageIndex(prev => (prev < totalSlides - 1 ? prev + 1 : 0))}
                       className="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 bg-black/50 hover:bg-black/70 text-white rounded-full flex items-center justify-center transition-colors"
                     >
                       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -472,26 +358,13 @@ export function FinalContentDisplay({
               </div>
               <div className="flex items-center gap-4">
                 <span className="text-white text-sm font-semibold">
-                  {modalImageIndex + 1} / {effectiveTotalSlides}
+                  {modalImageIndex + 1} / {totalSlides}
                 </span>
                 <button
-                  onClick={() => {
-                    if (isFigmaMode) {
-                      // Export from Konva renderer
-                      const dataUrl = exportRefsRef.current[modalImageIndex]?.current?.exportPng(2)
-                      if (dataUrl) {
-                        const a = document.createElement('a')
-                        a.href = dataUrl
-                        a.download = `slide-${modalImageIndex + 1}.png`
-                        a.click()
-                      }
-                    } else {
-                      handleDownloadSingle(
-                        validImageUrls?.[modalImageIndex] || '',
-                        `slide-${modalImageIndex + 1}.png`
-                      )
-                    }
-                  }}
+                  onClick={() => handleDownloadSingle(
+                    validImageUrls?.[modalImageIndex] || '',
+                    `slide-${modalImageIndex + 1}.png`
+                  )}
                   className="px-4 py-2 bg-white text-foreground rounded-lg text-sm font-semibold hover:bg-muted transition-colors flex items-center gap-2"
                 >
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -503,27 +376,24 @@ export function FinalContentDisplay({
             </div>
           </div>
         )}
-
-        {/* Slide Edit Modal */}
-        {isEditable && editingSlide !== null && runId && carouselStructure?.slides?.[editingSlide] && carouselCopy?.slides?.[editingSlide] && (
-          <SlideEditModal
-            isOpen={editingSlide !== null}
-            onClose={() => setEditingSlide(null)}
-            slidePosition={editingSlide}
-            slideStructure={carouselStructure.slides[editingSlide] as CarouselSlideStructure}
-            slideCopy={carouselCopy.slides[editingSlide] as CarouselSlideCopy}
-            currentImageUrl={validImageUrls?.[editingSlide] || ''}
-            templateLimits={
-              templateLimitsLookup?.[carouselCopy.slides[editingSlide].template_id] ?? null
-            }
-            runId={runId}
-            onSlideUpdated={(position, newImageUrl, newCopy) => {
-              onSlideUpdated?.(position, newImageUrl, newCopy)
-              setEditingSlide(null)
-            }}
-          />
-        )}
       </>
+    )
+  }
+
+  // ===== B2) RETIRED FIGMA CAROUSEL (no saved image) =====
+  // The Figma template engine was retired; an old Figma carousel with no saved
+  // final image can no longer be re-rendered. Show a graceful placeholder.
+  if (isFigmaMode) {
+    return (
+      <div className="bg-muted/50 rounded-xl border p-6 flex flex-col items-center text-center gap-2">
+        <svg className="w-8 h-8 text-muted-foreground/50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+        </svg>
+        <p className="font-semibold text-foreground">This carousel format was retired</p>
+        <p className="text-sm text-muted-foreground max-w-sm">
+          It was built with the old design-template engine, which is no longer available. No saved image is stored for this run.
+        </p>
+      </div>
     )
   }
 
