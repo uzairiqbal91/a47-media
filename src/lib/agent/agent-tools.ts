@@ -215,21 +215,36 @@ async function executeSearchArticles(
   userId: string,
   client: SupabaseClient
 ): Promise<ToolExecutionResult> {
-  const keywords = String(args.keywords || '')
-    .replace(/%/g, '\\%')
-    .replace(/_/g, '\\_')
+  // #349a/R2 — light robust search: tokenize the query and match ANY token across BOTH title and
+  // summary (recall gain over the old title-only substring), while escaping LIKE metachars so `%`/`_`
+  // in the query can't become wildcards. Splitting on whitespace AND commas keeps tokens free of the
+  // PostgREST `.or()` delimiter.
+  const tokens = String(args.keywords || '')
+    .split(/[\s,]+/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .map((t) => t.replace(/%/g, '\\%').replace(/_/g, '\\_'))
   const recencyDays = Math.min(Math.max(Number(args.recency_days) || 7, 1), 90)
 
   const since = new Date(Date.now() - recencyDays * 24 * 60 * 60 * 1000).toISOString()
 
-  const { data: articles, error } = await client
+  let query = client
     .from('news')
     .select('news_id, title, summary, date, source_type')
+    // Privacy filter — its OWN `.or()`. NEVER merge the title/summary search into this group: a
+    // single flattened `.or()` makes the source_type/publisher_id gate just one more disjunct, so a
+    // foreign publisher's article would leak. Two separate `.or()` calls AND-combine.
     .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
     .gte('date', since)
-    .ilike('title', `%${keywords}%`)
-    .order('date', { ascending: false })
-    .limit(10)
+
+  if (tokens.length > 0) {
+    const searchOr = tokens
+      .flatMap((t) => [`title.ilike.%${t}%`, `summary.ilike.%${t}%`])
+      .join(',')
+    query = query.or(searchOr)
+  }
+
+  const { data: articles, error } = await query.order('date', { ascending: false }).limit(10)
 
   if (error) {
     return { success: false, error: error.message }

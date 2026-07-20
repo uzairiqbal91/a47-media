@@ -10,8 +10,17 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 //
 // Only codes we KNOW are transient are retried — never content-moderation /
 // copyright / auth (those are deterministic and would just waste attempts).
-const RETRYABLE_GEN_CODES = new Set(['InvalidParameter', 'InternalError'])
-const MAX_GEN_RETRIES = 2
+export const RETRYABLE_GEN_CODES = new Set(['InvalidParameter', 'InternalError'])
+export const MAX_GEN_RETRIES = 2
+
+/**
+ * True when a DashScope failure code is a KNOWN-transient generation error (the SAME model is worth
+ * re-attempting). Content-moderation / copyright / auth codes are deterministic and never transient.
+ * Exported so poll-time escalation (#398) can gate on it without re-declaring the set.
+ */
+export function isTransientGenCode(code: string | undefined): boolean {
+  return !!code && RETRYABLE_GEN_CODES.has(code)
+}
 
 export type FailureOutcome = 'retried' | 'failed'
 
@@ -29,7 +38,7 @@ export async function reconcileGenerationFailure(
   errMsg: string,
 ): Promise<FailureOutcome> {
   const retries = row.gen_retry_count ?? 0
-  const retryable = !!errorCode && RETRYABLE_GEN_CODES.has(errorCode)
+  const retryable = isTransientGenCode(errorCode)
 
   if (retryable && retries < MAX_GEN_RETRIES) {
     // re-queue the same row (charge kept) for a fresh submit by drainPendingJobs

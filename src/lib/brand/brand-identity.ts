@@ -21,7 +21,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
-import { firstOrSelf, type LensWithVersions, type BrandKitRow } from '@/lib/supabase/utils'
+import { firstOrSelf, type LensWithVersions, type LensVersionRow, type BrandKitRow } from '@/lib/supabase/utils'
 import { loadClientImageBranding } from '@/lib/content/client-image-branding'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
@@ -180,6 +180,34 @@ export async function resolveWorkspaceVoiceSlug(
 }
 
 /**
+ * The lens version the agent prompt must read — deterministic, matching what the generation pipeline
+ * renders (#349b / R1). `is_current` is scoped per `(lens_id, lens_type)`, so a single lens can carry
+ * up to three `is_current = true` rows (`qa`/`sample`/`master`); a bare `is_current` filter is
+ * non-unique and picking the first row is arbitrary. So: fetch every current version, then pick in JS —
+ * prefer the `is_definitive = true` row (only master lenses ever have one → this is the definitive
+ * version the `orchestrator.prepareRun` render selects for client/master workspaces), else the max
+ * `version_number` (the newest current version, for personal `qa`/`sample` lenses that have no
+ * definitive). A blind `is_definitive = true` filter would return zero rows for personal lenses.
+ * `lens_versions` is NOT soft-deleted (no `archived_at`) — filtering on it 400s. Never throws.
+ */
+async function loadCurrentLensVersion(
+  lensId: string,
+  client: SupabaseClient,
+): Promise<LensVersionRow | null> {
+  const { data, error } = await client
+    .from('lens_versions')
+    .select('id, version_number, is_definitive, json_payload')
+    .eq('lens_id', lensId)
+    .eq('is_current', true)
+  if (error) return null
+  const rows = (data ?? []) as LensVersionRow[]
+  if (rows.length === 0) return null
+  const definitive = rows.find((r) => r.is_definitive === true)
+  if (definitive) return definitive
+  return rows.reduce((best, r) => (r.version_number > best.version_number ? r : best), rows[0])
+}
+
+/**
  * The CURRENT + APPROVED editorial guideline markdown, replicating the exact query
  * `buildAgentSystemPrompt` used inline (NOT `getCurrentApprovedVersion`, which relaxes the version's
  * `archived_at` filter and adds a most-recent-approved fallback — that would change the prompt).
@@ -226,8 +254,7 @@ export async function loadBrandIdentity(
         .select(`
           name,
           lenses!client_workspaces_lens_id_fkey (
-            id, name,
-            lens_versions!inner ( id, version_number, json_payload )
+            id, name
           ),
           brand_kits!client_workspaces_brand_kit_id_fkey (
             id, colors, guidelines, avatar_url, visual_identity, video_config, cloned_voice_id
@@ -251,7 +278,10 @@ export async function loadBrandIdentity(
       | null
 
     const lens = firstOrSelf(ws?.lenses ?? null)
-    const version = lens ? firstOrSelf(lens.lens_versions) : null
+    // #349b/R1: pick the lens version deterministically (definitive-current for client/master, newest
+    // current for personal) so the agent prompt reads the SAME version the render pipeline selects —
+    // not whatever `firstOrSelf` returned arbitrarily.
+    const version = lens ? await loadCurrentLensVersion(lens.id, serviceClient) : null
     const lensPayload = (version?.json_payload as Record<string, unknown> | null) ?? null
     const lensMarkdown = lensPayload
       ? lensDataToMarkdown(lensPayload as unknown as Parameters<typeof lensDataToMarkdown>[0])
