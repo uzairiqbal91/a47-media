@@ -200,11 +200,15 @@ export default async function setup(): Promise<void> {
          WHERE n.nspname = 'public' AND p.prosecdef) AS secdef`,
   ]).trim()
 
+  // Expected fingerprint dropped from ~83/~184 to ~81/~171 on 2026-07-20 when the
+  // Figma-template retirement (plan 2026-07-20-003) dropped 5 RLS-protected tables
+  // (figma_templates, figma_template_layers, system_templates, system_template_layers,
+  // templates) and their ~13 policies. Floors keep the original ~4 slack below real.
   const [tables, policies, secdef] = counts.split('|').map(Number)
-  if (tables < 80 || policies < 180 || secdef < 19) {
+  if (tables < 78 || policies < 167 || secdef < 19) {
     throw new Error(
       `Baseline restored but looks wrong: ${tables} tables, ${policies} policies, ` +
-        `${secdef} SECURITY DEFINER functions (expected ~83 / ~184 / 19). ` +
+        `${secdef} SECURITY DEFINER functions (expected ~81 / ~171 / ~23). ` +
         `Do not trust a suite running against a half-built schema.`,
     )
   }
