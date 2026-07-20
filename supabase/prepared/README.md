@@ -10,7 +10,8 @@ not enforced yet.
 | File | Gate |
 |---|---|
 | `PREPARED_set_workspace_id_not_null.sql` | `GET /api/workspaces/cutover-status` shows zero NULL `client_workspace_id` rows on every table — see `docs/WORKSPACE-MODEL.md` ("Cutover Gate") |
-| `PREPARED_20260720_drop_figma_template_tables.sql` | The Figma-lens-templates retirement (plan 2026-07-20-003, stacked on PR #408) has **merged and deployed** — every reader of `figma_templates`/`figma_template_layers`/`system_templates`/`system_template_layers`/`templates` is gone. The file's own pre-flight aborts if any kept table FKs into, or view selects from, a dropped table. `user_templates` is intentionally NOT dropped. |
+
+_Applied and graduated into `supabase/migrations/`: `PREPARED_20260720_drop_figma_template_tables.sql` (the Figma-table drop) → `migrations/20260720_drop_figma_template_tables.sql`, hand-run on prod 2026-07-20 after the plan-2026-07-20-003 retirement deployed._
 
 The operator hand-runs a prepared file in the Supabase SQL Editor when its
 gate is met, then renames it INTO `supabase/migrations/` under a timestamped

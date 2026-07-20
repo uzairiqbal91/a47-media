@@ -1,16 +1,18 @@
 -- ============================================================================
--- PREPARED MIGRATION: DROP the retired Figma template tables
+-- MIGRATION: DROP the retired Figma template tables
 -- ============================================================================
 --
--- DO NOT RUN THIS FILE until the plan-2026-07-20-003 code (the branch
--- `feat/retire-figma-lens-templates`, stacked on PR #408) has MERGED and
--- DEPLOYED to production. Ordering is load-bearing: every reader of these
--- tables is deleted by that PR, but a drop run BEFORE the deploy would 500 the
--- still-live routes/components that read them. Run it only AFTER deploy.
+-- APPLIED TO PROD 2026-07-20 (hand-run in the Supabase SQL Editor after the
+-- plan-2026-07-20-003 retirement, PRs #408 + #411, merged and deployed).
 --
--- Hand-run by the operator in the Supabase SQL Editor (repo convention: DDL
--- never runs via MCP, auto-migration, or CI replay). This file lives in
--- supabase/prepared/ so replay tooling never applies it (see prepared/README.md).
+-- Now landed as a post-baseline delta so CI fresh-replay drops these tables on
+-- test schemas too — the baseline (supabase/baseline/0001_public_schema.sql)
+-- still CREATEs all five, so without this delta the replayed test schema would
+-- diverge from prod (tables present where prod has none). It previously lived in
+-- supabase/prepared/ until the deploy gate was met (see prepared/README.md); the
+-- ordering was load-bearing — a drop before deploy would have 500'd the then-live
+-- readers, all of which #408/#411 removed. Idempotent (DROP … IF EXISTS), so a
+-- replay against a baseline that lacks these tables is a harmless no-op.
 --
 -- WHAT THIS DROPS (all Figma-template-engine-owned, zero code readers remain
 -- after the PR):
@@ -99,8 +101,3 @@ DROP TABLE IF EXISTS public.templates CASCADE;               -- carousel barrel 
 DROP FUNCTION IF EXISTS public.update_figma_templates_updated_at();
 
 COMMIT;
-
--- After running: rename this file into supabase/migrations/ under a timestamped
--- name with an `APPLIED TO PROD <date>` header (per prepared/README.md), so the
--- replay tooling drops these tables on fresh builds too and test schemas do not
--- diverge from prod.
