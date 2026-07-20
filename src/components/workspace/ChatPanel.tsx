@@ -41,6 +41,49 @@ function mapDbMessage(m: DbMessage): ChatMessageData {
   }
 }
 
+/**
+ * #360.2 (R7) — end-of-turn reconcile MERGES by DB id instead of swapping the whole list.
+ *
+ * The agent loop persists every user/agent/tool_call message before `done`, so `dbMessages` is the
+ * authoritative set (deduped here by id, defensively). What it does NOT persist is the client-only
+ * "✅ Content ready" completion note (`done-*`), so we re-append the surviving ones — losing them was
+ * the visible #360.2 bug. The transient `status-*`/`err-*` bubbles and the streamed client bubbles
+ * (`agent-*`/`tool-*`/`user-*`) are dropped: each is superseded by its authoritative DB row, and
+ * carrying both would duplicate. Merging (rather than a wholesale `setMessages(dbMessages)`) also
+ * keeps the DB-backed rows' keys stable across the reconcile, removing the remount flicker.
+ */
+export function reconcileMessages(
+  prev: ChatMessageData[],
+  dbMessages: ChatMessageData[],
+): ChatMessageData[] {
+  const seen = new Set<string>()
+  const merged: ChatMessageData[] = []
+  for (const m of dbMessages) {
+    if (seen.has(m.id)) continue
+    seen.add(m.id)
+    merged.push(m)
+  }
+  for (const m of prev) {
+    if (m.id.startsWith('done-') && !seen.has(m.id)) {
+      seen.add(m.id)
+      merged.push(m)
+    }
+  }
+  return merged
+}
+
+/**
+ * #360.3 (R8) — drop trailing `status-*` "Thinking…" bubbles the moment real output starts (first
+ * `text_delta` / `tool_call_start`), so the spinner clears as the first token lands rather than at
+ * end-of-turn. Returns the SAME array reference when there's nothing to strip, so it never forces a
+ * needless re-render.
+ */
+export function stripTrailingStatus(msgs: ChatMessageData[]): ChatMessageData[] {
+  let end = msgs.length
+  while (end > 0 && msgs[end - 1].messageType === 'status') end--
+  return end === msgs.length ? msgs : msgs.slice(0, end)
+}
+
 function formatRelativeTime(dateStr: string): string {
   const diff = Date.now() - new Date(dateStr).getTime()
   const mins = Math.floor(diff / 60000)
@@ -284,7 +327,9 @@ export function ChatPanel() {
                   textDeltaPending = false
                   const textSnapshot = currentAgentText
                   const msgId = currentAgentMsgId
-                  setMessages((prev) => {
+                  setMessages((prevRaw) => {
+                    // U8: clear the trailing "Thinking…" status the moment tokens start streaming.
+                    const prev = stripTrailingStatus(prevRaw)
                     const idx = prev.findIndex((m) => m.id === msgId)
                     if (idx >= 0) {
                       const updated = [...prev]
@@ -341,8 +386,9 @@ export function ChatPanel() {
                 setPendingGeneration(true)
                 contentToolIdsRef.current.add(event.toolCallId)
               }
+              // U8: a tool call is real output starting — clear the trailing "Thinking…" status too.
               setMessages((prev) => [
-                ...prev,
+                ...stripTrailingStatus(prev),
                 {
                   id: `tool-${event.toolCallId}`,
                   role: 'agent',
@@ -421,7 +467,12 @@ export function ChatPanel() {
                 fetch(`/api/agent/${workspace.id}/conversations/${convId}/messages`)
                   .then((r) => (r.ok ? r.json() : null))
                   .then((data) => {
-                    if (data?.messages) setMessages(data.messages.map(mapDbMessage))
+                    // U7: merge by DB id (preserve the client-only "Content ready" note, drop
+                    // transients) instead of a wholesale swap — kills the flicker and the lost note.
+                    if (data?.messages) {
+                      const dbMsgs = data.messages.map(mapDbMessage)
+                      setMessages((prev) => reconcileMessages(prev, dbMsgs))
+                    }
                   })
                   .catch(() => { /* keep the streamed messages on a failed reconcile */ })
               }

@@ -1,6 +1,7 @@
 'use client'
 
-import { createContext, useContext, useState, useCallback } from 'react'
+import { createContext, useContext, useState, useCallback, useEffect, useMemo } from 'react'
+import { createClient } from '@/lib/supabase/client'
 import type { WorkspaceWithRelations, WorkspaceContentStats } from '@/lib/workspace/workspace-types'
 import { useInFlightRunWatcher } from './useInFlightRunWatcher'
 
@@ -37,6 +38,48 @@ export function WorkspaceProvider({
   const [pendingGeneration, setPendingGeneration] = useState(false)
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
   const bumpFeedRefresh = useCallback(() => setFeedRefreshKey((k) => k + 1), [])
+  const supabase = useMemo(() => createClient(), [])
+  const workspaceId = workspace.id
+
+  // #348 (R5): per-workspace live feed. Subscribe to INSERTs on content_outputs for THIS workspace so
+  // a card the viewer's own run produced appears without a manual refresh — the fourth trigger for
+  // ContentFeed's `feedRefreshKey` refetch (alongside chat SSE, useInFlightRunWatcher, manual).
+  //
+  // INSERT-only on purpose: it avoids the video_progress heartbeat UPDATE firehose and re-shipping the
+  // large `content` jsonb. Delivery boundary (KTD5, NOT parity): browser realtime runs as
+  // `authenticated`, so Supabase evaluates the `content_outputs_select_own` policy per event — it
+  // delivers only rows whose run the VIEWER personally owns (`run.publisher_id = auth.uid()`). A
+  // co-viewer does NOT get a colleague's automation content live; that cross-staff case is the
+  // deferred Option B (needs a workspace-membership arm on the SELECT policy). No leak: the RLS
+  // subquery fails closed even against a forged filter.
+  useEffect(() => {
+    const channel = supabase
+      .channel(`content:${workspaceId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'content_outputs',
+          filter: `client_workspace_id=eq.${workspaceId}`,
+        },
+        () => bumpFeedRefresh(),
+      )
+      .subscribe()
+
+    const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'TOKEN_REFRESHED' && session?.access_token) {
+        supabase.realtime.setAuth(session.access_token)
+      } else if (event === 'SIGNED_OUT') {
+        supabase.removeChannel(channel)
+      }
+    })
+
+    return () => {
+      supabase.removeChannel(channel)
+      authSub.subscription.unsubscribe()
+    }
+  }, [supabase, workspaceId, bumpFeedRefresh])
 
   // Pick up a generation that was already running when this page loaded — a
   // reload mid-run kills the chat's SSE stream, which is otherwise the ONLY

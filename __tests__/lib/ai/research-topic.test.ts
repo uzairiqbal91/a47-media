@@ -16,6 +16,7 @@ vi.mock('@/lib/ai', async (importOriginal) => {
 
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { callOpenRouter } from '@/lib/ai'
+import { freshnessLabel } from '@/components/workspace/ChatMessage'
 
 function serviceClient(capture: { insert?: Record<string, unknown> }, insertError: unknown = null) {
   return {
@@ -172,5 +173,53 @@ describe('researchTopicToArticle — Tavily primary (key set)', () => {
     // Grok research + synthesis = two OpenRouter calls.
     expect(callOpenRouter).toHaveBeenCalledTimes(2)
     vi.unstubAllGlobals()
+  })
+})
+
+describe('citation freshness dates (#360.1 / U6)', () => {
+  it('uses Tavily topic:"news" and threads published_date onto the sources (anti inert-chip)', async () => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        results: [
+          {
+            title: 'Malaysia GDP grows',
+            url: 'https://www.thestar.com.my/business/economy',
+            content: 'The economy expanded...',
+            published_date: 'Sun, 19 Jul 2026 01:30:58 GMT',
+          },
+          // Undated result — its date field must be OMITTED, not an empty string.
+          { title: 'Undated coverage', url: 'https://example.com/x', content: 'No date here' },
+        ],
+      }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+
+    const result = await researchTopicToArticle({
+      topic: 'Malaysia economy this week',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    // The reason a date exists at all: research_topic queries the NEWS topic (dates 8/8 vs 0/8 general).
+    expect(JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body).topic).toBe('news')
+
+    const dated = result.article.sources.find((s) => s.url.includes('thestar'))
+    expect(dated?.published_date).toBe('Sun, 19 Jul 2026 01:30:58 GMT')
+    const undated = result.article.sources.find((s) => s.url.includes('example.com'))
+    expect(undated?.published_date).toBeUndefined()
+
+    vi.unstubAllGlobals()
+  })
+
+  it('freshnessLabel renders a relative label for a real date, and null otherwise (no "Invalid Date")', () => {
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
+    expect(freshnessLabel(twoHoursAgo)).toMatch(/ago|just now/)
+    expect(freshnessLabel(undefined)).toBeNull()
+    expect(freshnessLabel('not-a-date')).toBeNull()
   })
 })
