@@ -1,3 +1,6 @@
+-- APPLIED TO PROD 2026-07-20 (Ken, Supabase SQL Editor) — verified live: Pro insert
+-- succeeds post-apply; full Pro generation completed in 153.2s on dev smoke.
+--
 -- Widen ai_image_generations model CHECK for Seedream 5.0 Pro (AI Images studio).
 -- The 20260422 migration (see migrations-archive) added this CHECK; the current
 -- live definition (baseline/0001_public_schema.sql, verified empirically 2026-07-20:
