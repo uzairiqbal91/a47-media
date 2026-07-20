@@ -1,7 +1,6 @@
 'use client'
 
 import { useState, useCallback, useRef } from 'react'
-import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -20,8 +19,6 @@ interface PreferencesTabProps {
 }
 
 export function PreferencesTab({ user, preferences, publisher, lenses, formats }: PreferencesTabProps) {
-  const router = useRouter()
-
   // Preferences state
   const [emailNotifications, setEmailNotifications] = useState(preferences?.email_notifications ?? true)
   const [contentAlerts, setContentAlerts] = useState(preferences?.content_alerts ?? true)

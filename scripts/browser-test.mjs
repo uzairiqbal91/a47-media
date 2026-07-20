@@ -143,76 +143,8 @@ function collectConsoleErrors(page) {
     const { writeFileSync } = await import('fs');
     writeFileSync('/tmp/test-cookies.txt', cookieHeader);
 
-    // ============ TEST 4: Template Editor ============
-    console.log('\n=== TEST 4: Template Editor ===');
-    // Get template IDs from API
-    const apiRes = await loginPage.evaluate(async () => {
-      try {
-        const res = await fetch('/api/figma/templates');
-        const data = await res.json();
-        return { status: res.status, data };
-      } catch (e) {
-        return { error: e.message };
-      }
-    });
-    console.log('Templates API status:', apiRes.status, '| count:', Array.isArray(apiRes.data) ? apiRes.data.length : 'N/A');
-
-    if (apiRes.data && Array.isArray(apiRes.data) && apiRes.data.length > 0) {
-      log('GET /api/figma/templates', 'PASS', `${apiRes.data.length} templates returned`);
-
-      const templateId = apiRes.data[0].id;
-      const templateName = apiRes.data[0].name || apiRes.data[0].title || 'unknown';
-      console.log(`Opening editor for template: ${templateId} (${templateName})`);
-
-      const editorErrors = collectConsoleErrors(loginPage);
-      await loginPage.goto(`${BASE_URL}/dashboard/templates/${templateId}`, { waitUntil: 'networkidle', timeout: 30000 });
-      await loginPage.waitForTimeout(5000);
-      await loginPage.screenshot({ path: '/tmp/test-05-editor.png' });
-
-      const editorUrl = loginPage.url();
-      console.log('Editor URL:', editorUrl);
-
-      if (editorUrl.includes(`/templates/${templateId}`) || editorUrl.includes('/templates/')) {
-        log('Template editor loads', 'PASS', `URL: ${editorUrl}`);
-      } else {
-        log('Template editor loads', 'FAIL', `Redirected to ${editorUrl}`);
-      }
-
-      // Check for canvas/preview/iframe
-      const canvas = await loginPage.$('canvas, [class*="canvas"], [class*="preview"], [class*="Preview"], iframe, svg[width]');
-      if (canvas) {
-        const tagName = await canvas.evaluate(el => el.tagName);
-        log('Editor canvas/preview', 'PASS', `Found <${tagName}> element`);
-      } else {
-        const editorBodyText = await loginPage.$eval('body', el => el.innerText.substring(0, 1000));
-        console.log('Editor body:', editorBodyText.substring(0, 500));
-        log('Editor canvas/preview', 'WARN', 'No canvas/preview element detected');
-      }
-
-      // Check for layers
-      const layerElements = await loginPage.$$('[class*="layer" i], [data-testid*="layer"], li[class*="Layer"], [class*="sidebar"] li');
-      if (layerElements.length > 0) {
-        log('Editor layer list', 'PASS', `${layerElements.length} layer elements`);
-      } else {
-        log('Editor layer list', 'WARN', 'No layer elements found');
-      }
-
-      // Error overlay check
-      const editorOverlay = await loginPage.$('[data-nextjs-dialog]');
-      if (editorOverlay) {
-        const text = await editorOverlay.textContent();
-        log('Editor error overlay', 'FAIL', text.substring(0, 200));
-      }
-
-      if (editorErrors.length > 0) {
-        log('Editor console errors', 'WARN', editorErrors.slice(0, 3).join('; ').substring(0, 300));
-      } else {
-        log('Editor console errors', 'PASS', 'No errors');
-      }
-    } else {
-      log('GET /api/figma/templates', apiRes.status === 401 ? 'FAIL' : 'WARN',
-        `Status ${apiRes.status}: ${JSON.stringify(apiRes.data || apiRes.error).substring(0, 200)}`);
-    }
+    // TEST 4 (Template Editor) removed — the Figma template engine and the
+    // /dashboard/templates/[id] editor were retired (plan 2026-07-20-003).
 
     await loginPage.close();
 

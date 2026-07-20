@@ -17,13 +17,13 @@ interface Article {
 
 interface TrendingSourcesProps {
   articles: Article[]
-  hasLens: boolean
 }
 
 const INITIAL_COUNT = 5
 
-export function TrendingSources({ articles, hasLens }: TrendingSourcesProps) {
-  // Phase 1.5 (D2) — staff land in the agentic home; non-staff keep the per-article wizard links.
+export function TrendingSources({ articles }: TrendingSourcesProps) {
+  // Phase 1.5 (D2) — staff land in the agentic home; non-staff fall back to /dashboard
+  // (the create wizard and House Lens surfaces were retired).
   const agenticHome = useAgenticHome()
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('all')

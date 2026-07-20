@@ -70,18 +70,19 @@ BEGIN
     RAISE EXCEPTION 'ABORT: kept table(s) have a foreign key into a table being dropped: %', offenders;
   END IF;
 
-  -- (2) Views (not themselves being dropped) that depend on a dropped table.
+  -- (2) Views AND materialized views (not themselves being dropped) that depend on a
+  -- dropped table. CASCADE would silently drop such a dependant (matviews are relkind 'm').
   SELECT string_agg(DISTINCT v.relname, ', ')
     INTO offenders
   FROM pg_depend d
   JOIN pg_rewrite r ON r.oid = d.objid
   JOIN pg_class   v ON v.oid = r.ev_class
   JOIN pg_class   src ON src.oid = d.refobjid
-  WHERE v.relkind = 'v'
+  WHERE v.relkind IN ('v', 'm')
     AND src.relname = ANY(dropped)
     AND v.relname <> ALL(dropped);
   IF offenders IS NOT NULL THEN
-    RAISE EXCEPTION 'ABORT: view(s) select from a table being dropped: %', offenders;
+    RAISE EXCEPTION 'ABORT: view(s)/matview(s) select from a table being dropped: %', offenders;
   END IF;
 END $$;
 
@@ -92,6 +93,10 @@ DROP TABLE IF EXISTS public.figma_templates CASCADE;         -- Figma engine (U1
 DROP TABLE IF EXISTS public.system_template_layers CASCADE;  -- Figma engine (U1/U8)
 DROP TABLE IF EXISTS public.system_templates CASCADE;        -- Figma engine (U1/U8)
 DROP TABLE IF EXISTS public.templates CASCADE;               -- carousel barrel (U2)
+
+-- Orphaned trigger function: CASCADE drops the figma_templates_updated_at trigger but not its
+-- function. Once its only table is gone the function is callerless — drop it too.
+DROP FUNCTION IF EXISTS public.update_figma_templates_updated_at();
 
 COMMIT;
 

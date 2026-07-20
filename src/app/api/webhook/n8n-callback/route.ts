@@ -77,10 +77,11 @@ export async function POST(request: NextRequest) {
 
     const supabase = await createServiceClient()
 
-    // 1. Check if this is a Figma template mode run BEFORE deciding what to save.
-    //    Figma mode should NOT save n8n's standard rendered images — VPS renders its own.
-    //    IMPORTANT: This check must be INDEPENDENT of sourceImageUrls, because n8n may
-    //    not always send sourceImageUrls even for Figma mode runs.
+    // 1. Fetch the current content_output row and check for a LEGACY Figma-template-mode
+    //    carousel before deciding what to save. The Figma template engine has been retired
+    //    (plan 2026-07-20-003): no new run is created in Figma mode, so any row still flagged
+    //    figma_template_mode is a pre-retirement legacy row. (Independent of sourceImageUrls —
+    //    n8n may omit those even for such rows.)
     const { data: contentOutput, error: fetchErr } = await supabase
       .from('content_outputs')
       .select('id, carousel_copy')
@@ -93,9 +94,11 @@ export async function POST(request: NextRequest) {
       : null
     const isFigmaMode = !!carouselCopy?.figma_template_mode
 
-    // 2. Figma mode: return early — render-figma-slides generates images directly via Seedream
+    // 2. Legacy Figma-mode run: skip saving. The retired Figma engine no longer renders slides,
+    //    so leaving generated_image_urls unset lets history render the "format retired"
+    //    placeholder instead of persisting n8n's non-templated render.
     if (isFigmaMode) {
-      console.log('[n8n Callback] Figma mode — skipping (render-figma-slides handles image generation)')
+      console.log('[n8n Callback] Legacy Figma-mode run — skipping image save (Figma engine retired)')
       return NextResponse.json({ success: true })
     }
 
