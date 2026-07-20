@@ -17,13 +17,13 @@ interface Article {
 
 interface TrendingSourcesProps {
   articles: Article[]
-  hasLens: boolean
 }
 
 const INITIAL_COUNT = 5
 
-export function TrendingSources({ articles, hasLens }: TrendingSourcesProps) {
-  // Phase 1.5 (D2) — staff land in the agentic home; non-staff keep the per-article wizard links.
+export function TrendingSources({ articles }: TrendingSourcesProps) {
+  // Phase 1.5 (D2) — staff land in the agentic home; non-staff fall back to /dashboard
+  // (the create wizard and House Lens surfaces were retired).
   const agenticHome = useAgenticHome()
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('all')
@@ -127,7 +127,7 @@ export function TrendingSources({ articles, hasLens }: TrendingSourcesProps) {
             return (
               <Link
                 key={article.news_id}
-                href={hasLens ? (agenticHome ?? '/dashboard') : '/dashboard/lens'}
+                href={agenticHome ?? '/dashboard'}
                 className="group block p-3 rounded-xl hover:bg-white/60 border border-transparent hover:border-brand/20 transition-smooth"
               >
                 <div className="flex gap-3">

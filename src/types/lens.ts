@@ -1,17 +1,16 @@
-/** Dependency that blocks a lens archive operation */
-export interface ArchiveDependency {
-  type: string
-  id?: string
-  name?: string
-  link: string
-}
-
-/** Response from POST /api/lens/[id]/archive */
-export interface ArchiveResponse {
-  blocked?: boolean
-  error_code?: string
-  dependencies?: ArchiveDependency[]
-  archived?: boolean
-  lens_id?: string
-  error?: string
+/**
+ * The structured House Lens data shape (six brand-voice sections).
+ *
+ * Previously co-located with the retired standalone lens editor UI
+ * (`src/components/lens/StructuredLensEditor`); relocated here when that UI was
+ * removed (plan 2026-07-20-003) since the lens data layer — parser, validator,
+ * and the client-onboarding print flow — still depends on it.
+ */
+export interface LensData {
+  brand_voice: string
+  target_audience: string
+  topics_covered: string
+  tone_style: string
+  editorial_perspective: string
+  content_goals: string
 }

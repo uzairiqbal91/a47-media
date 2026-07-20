@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Label } from '@/components/ui/label'
-import Link from 'next/link'
 import {
   Calendar,
   Sparkles,
@@ -397,14 +396,9 @@ export function ScheduleAutomationWizard({
         <div className="rounded-lg border border-dashed bg-muted/50 p-8 text-center">
           <Sparkles className="w-8 h-8 text-muted-foreground mx-auto mb-3" />
           <h3 className="text-sm font-semibold text-foreground mb-1">No House Lenses found</h3>
-          <p className="text-sm text-muted-foreground mb-4">
-            Create a House Lens first to define your brand voice.
+          <p className="text-sm text-muted-foreground">
+            No brand voice is available yet. House Lenses are created during client onboarding.
           </p>
-          <Link href="/dashboard/lens">
-            <Button variant="outline" size="sm">
-              Go to House Lens Builder
-            </Button>
-          </Link>
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

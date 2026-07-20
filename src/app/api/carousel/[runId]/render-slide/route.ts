@@ -1,7 +1,8 @@
 /**
- * @deprecated This route is no longer called by the carousel editor (Mar 30, 2026).
- * The editor now renders client-side via KonvaTemplateRenderer and saves via save-overrides.
- * Kept for backward compatibility with n8n initial generation pipeline.
+ * Kept for the external n8n initial-generation pipeline ONLY. The in-app carousel
+ * editor and its saved-image slide-edit modal were retired with the Figma template
+ * engine (plan 2026-07-20-003); this route now has no in-repo caller. Do not delete
+ * without confirming the n8n workflow no longer POSTs here (operator-assisted check).
  *
  * Per-slide re-render API route for carousel editing.
  * Calls the VPS ComfyUI proxy to re-render a single slide with updated text/image inputs,

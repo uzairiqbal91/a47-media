@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
-import type { LensData } from '@/components/lens/StructuredLensEditor'
+import type { LensData } from '@/types/lens'
 import type { LensType } from '@/lib/clients/lens-persistence'
 
 /**

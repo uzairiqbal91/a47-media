@@ -2,31 +2,26 @@
 
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
-import { Eye, Plus, CheckCircle2, Circle } from 'lucide-react'
+import { Plus, CheckCircle2, Circle } from 'lucide-react'
 import { useAdHocCreateHref } from '@/components/dashboard/AdHocCreateProvider'
 
 interface OnboardingChecklistProps {
-  hasLens: boolean
+  // Retained for API compatibility; the House Lens onboarding step was retired
+  // (lenses now come from client onboarding, not a publisher-facing builder).
+  hasLens?: boolean
   hasCompletedRun: boolean
 }
 
-export function OnboardingChecklist({ hasLens, hasCompletedRun }: OnboardingChecklistProps) {
-  const completedCount = (hasLens ? 1 : 0) + (hasCompletedRun ? 1 : 0)
+export function OnboardingChecklist({ hasCompletedRun }: OnboardingChecklistProps) {
+  const completedCount = hasCompletedRun ? 1 : 0
+  const totalCount = 1
   // Staff land in the agentic home; non-staff fall back to /dashboard (#370 retired the wizard).
   const createHref = useAdHocCreateHref('/dashboard')
 
   // Don't render if everything is complete
-  if (hasLens && hasCompletedRun) return null
+  if (hasCompletedRun) return null
 
   const tasks = [
-    {
-      title: 'Create your House Lens',
-      description: 'Define your brand voice and editorial perspective to guide AI content generation.',
-      completed: hasLens,
-      href: '/dashboard/lens',
-      cta: 'Create Lens',
-      icon: Eye,
-    },
     {
       title: 'Generate your first content',
       description: 'Pick an article, choose a format, and let AI craft content in your voice.',
@@ -44,7 +39,7 @@ export function OnboardingChecklist({ hasLens, hasCompletedRun }: OnboardingChec
           Get Started
         </h3>
         <span className="text-xs font-sans font-medium text-muted-foreground">
-          {completedCount} of 2 complete
+          {completedCount} of {totalCount} complete
         </span>
       </div>
 
@@ -52,7 +47,7 @@ export function OnboardingChecklist({ hasLens, hasCompletedRun }: OnboardingChec
       <div className="h-1.5 bg-muted rounded-full mb-5 overflow-hidden">
         <div
           className="h-full bg-primary rounded-full transition-all duration-500"
-          style={{ width: `${(completedCount / 2) * 100}%` }}
+          style={{ width: `${(completedCount / totalCount) * 100}%` }}
         />
       </div>
 

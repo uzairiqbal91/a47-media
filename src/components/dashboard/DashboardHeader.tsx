@@ -37,7 +37,6 @@ function formatCredits(balance: number | null): string {
 
 const PAGE_TITLES: Record<string, string> = {
   '/dashboard': 'Dashboard',
-  '/dashboard/lens': 'House Lens',
   '/dashboard/templates': 'Templates',
   '/dashboard/settings': 'Settings',
   '/dashboard/articles': 'Sources',
@@ -199,14 +198,14 @@ export function DashboardHeader({ user, lensCount, isUnlocked = false, isStaff =
                 </span>
                 <span className="text-[11px] text-gray-400 font-medium">Credits</span>
               </button>
-              <button
-                onClick={() => router.push('/dashboard/lens')}
-                className="flex items-center gap-1.5 text-gray-500 hover:text-primary transition-colors cursor-pointer"
+              <div
+                className="flex items-center gap-1.5 text-gray-500"
+                aria-label={`${lensCount ?? 0} lenses`}
               >
                 <Eye className="h-3.5 w-3.5" />
                 <span className="text-xs font-semibold tabular-nums">{lensCount ?? 0}</span>
                 <span className="text-[11px] text-gray-400 font-medium">Lenses</span>
-              </button>
+              </div>
             </div>
 
             {/* Separator */}

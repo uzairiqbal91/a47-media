@@ -1,7 +1,6 @@
 'use client'
 
 import { useState, useCallback, useRef } from 'react'
-import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -20,8 +19,6 @@ interface PreferencesTabProps {
 }
 
 export function PreferencesTab({ user, preferences, publisher, lenses, formats }: PreferencesTabProps) {
-  const router = useRouter()
-
   // Preferences state
   const [emailNotifications, setEmailNotifications] = useState(preferences?.email_notifications ?? true)
   const [contentAlerts, setContentAlerts] = useState(preferences?.content_alerts ?? true)
@@ -209,17 +206,9 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
             </Label>
             {lenses.length === 0 ? (
               <div className="bg-muted/50 rounded-lg p-4 text-center">
-                <p className="text-xs text-muted-foreground font-sans mb-2">
-                  No lenses created yet
+                <p className="text-xs text-muted-foreground font-sans">
+                  No lenses available yet. Lenses are created during client onboarding.
                 </p>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => router.push('/dashboard/lens')}
-                  className="text-xs"
-                >
-                  Create Your First Lens
-                </Button>
               </div>
             ) : (
               <Select value={defaultLensId} onValueChange={handleDefaultLensChange}>
