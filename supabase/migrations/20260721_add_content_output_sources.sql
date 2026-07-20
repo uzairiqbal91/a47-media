@@ -71,3 +71,10 @@ DROP TRIGGER IF EXISTS content_outputs_block_sources_writes_trg ON public.conten
 CREATE TRIGGER content_outputs_block_sources_writes_trg
   BEFORE INSERT OR UPDATE ON public.content_outputs
   FOR EACH ROW EXECUTE FUNCTION public.content_outputs_block_sources_writes();
+
+-- sec-new-01 / AE15: a SECURITY DEFINER function is EXECUTE-granted to PUBLIC by default on this
+-- project (ALTER DEFAULT PRIVILEGES), and `REVOKE … FROM PUBLIC` alone is insufficient. Lock it to
+-- service_role — required by the blanket-REVOKE probe + the rls-smoke integration test. (A trigger
+-- function does not need a direct EXECUTE grant to fire, so this does not affect the guard.)
+REVOKE EXECUTE ON FUNCTION public.content_outputs_block_sources_writes() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.content_outputs_block_sources_writes() TO service_role;
