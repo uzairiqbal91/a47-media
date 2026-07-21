@@ -116,12 +116,18 @@ export async function GET(req: NextRequest) {
   // `runs` row carries the automation conversation id (the agent path stamps `runs.conversation_id`).
   let automationConvIds: Set<string> | null = null
   if (source === 'automation') {
+    // Bound the id set (the `.in()` URL-limit rule): the most recent automation conversations cover
+    // the "each morning's new drafts" triage use case. Older automation drafts beyond this window are
+    // still marked (via the page-bounded enrichment below) but not server-filterable.
+    const AUTOMATION_FILTER_WINDOW = 100
     const { data: autoTasks } = await actor.client
       .from('agent_tasks')
       .select('conversation_id')
       .eq('workspace_id', workspaceId)
       .eq('trigger_type', 'automation')
       .not('conversation_id', 'is', null)
+      .order('created_at', { ascending: false })
+      .limit(AUTOMATION_FILTER_WINDOW)
     const ids = Array.from(
       new Set(((autoTasks ?? []) as { conversation_id: string | null }[]).map((t) => t.conversation_id).filter((c): c is string => !!c)),
     )
