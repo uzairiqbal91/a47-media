@@ -6,30 +6,24 @@ import { cn } from '@/lib/utils'
 import { A47Logo } from '@/components/brand/A47Logo'
 import { Button } from '@/components/ui/button'
 import {
-  Home,
-  Plus,
-  LayoutTemplate,
-  Wand2,
   HelpCircle,
   Sparkles,
   ImageIcon,
   Clapperboard,
   Film,
   Settings,
-  UsersRound,
   UserSquare,
+  LayoutDashboard,
 } from 'lucide-react'
-import { ALLOWED_ROUTES_FOR_GATED_USERS } from '@/lib/constants/feature-gating'
-import { useAdHocCreateHref } from '@/components/dashboard/AdHocCreateProvider'
 
+/**
+ * The public creator sidebar — five AI tools + Settings, shown to EVERY user
+ * (staff and non-staff alike). `full_platform_access` no longer gates nav.
+ */
 export const navItems = [
-  { label: 'Dashboard', href: '/dashboard', icon: Home },
-  { label: 'Create', href: '/dashboard/create', icon: Plus },
-  { label: 'Templates', href: '/dashboard/templates', icon: LayoutTemplate },
-  { label: 'Automations', href: '/dashboard/automations', icon: Wand2 },
   { label: 'AI Videos', href: '/dashboard/ai-videos', icon: Sparkles },
-  { label: 'AI Avatars', href: '/dashboard/ai-avatars', icon: UserSquare },
   { label: 'AI Images', href: '/dashboard/ai-images', icon: ImageIcon },
+  { label: 'AI Avatars', href: '/dashboard/ai-avatars', icon: UserSquare },
   { label: 'Story Studio', href: '/dashboard/story-studio', icon: Clapperboard },
   { label: 'Reels', href: '/dashboard/reels', icon: Film },
   { label: 'Settings', href: '/dashboard/settings', icon: Settings },
@@ -37,12 +31,14 @@ export const navItems = [
 
 /** Staff-only nav entries — appended to the visible list when `isStaff` is true. */
 const staffOnlyNavItems = [
-  { label: 'Clients', href: '/dashboard/clients', icon: UsersRound },
+  { label: 'Mission Control', href: '/mission-control', icon: LayoutDashboard },
 ]
+
+/** Where the sidebar logo links — the unified landing tool for both personas. */
+const LOGO_HREF = '/dashboard/ai-videos'
 
 function isRouteActive(pathname: string | null, href: string): boolean {
   if (!pathname) return false
-  if (href === '/dashboard') return pathname === '/dashboard'
   return pathname.startsWith(href)
 }
 
@@ -50,41 +46,27 @@ interface NavSheetContentProps {
   onClose?: () => void
   /** When true, shows labels. When false, shows icon-only (collapsed sidebar). */
   showLabels?: boolean
-  /** When true, shows all nav items. When false, shows only allowed routes for gated users. */
-  isUnlocked?: boolean
-  /** When true, appends staff-only entries (e.g. Clients CRM). Hidden otherwise. */
+  /** When true, appends the staff-only Mission Control entry. */
   isStaff?: boolean
 }
 
 /**
  * Shared nav content used by both the desktop sidebar and mobile Sheet.
  *
- * Visibility:
- *   - Gated users (full_platform_access=false) only see routes in `ALLOWED_ROUTES_FOR_GATED_USERS`
- *   - Unlocked publishers see `navItems`
- *   - Staff (`isStaff=true`) see `navItems` PLUS `staffOnlyNavItems` (Clients CRM, etc.)
- *
- * The staff Clients entry is intentionally NOT added to `ALLOWED_ROUTES_FOR_GATED_USERS`
- * — staff that are also gated would be a misconfiguration, and the page-level redirect
- * in `/dashboard/clients/page.tsx` is the defence-in-depth gate.
+ * Two-tier persona model (dashboard-consolidation, Jul 2026):
+ *   - Every user sees the five creator tools + Settings (`navItems`).
+ *   - Staff (`isStaff=true`) additionally see Mission Control — the only sidebar
+ *     route into the client-workspace surface. This is keyed on `is_staff` ALONE,
+ *     independent of the dormant `full_platform_access` flag.
  */
 export function NavSheetContent({
   onClose,
   showLabels = true,
-  isUnlocked = false,
   isStaff = false,
 }: NavSheetContentProps) {
   const pathname = usePathname()
-  // Staff "Create" lands in their personal-workspace agentic chat; non-staff fall back to /dashboard
-  // (the wizard was retired — #370). The '/dashboard/create' below is a sentinel that redirects.
-  const createHref = useAdHocCreateHref('/dashboard')
 
-  const visibleItems = isUnlocked
-    ? [...navItems, ...(isStaff ? staffOnlyNavItems : [])]
-    : navItems.filter(item => ALLOWED_ROUTES_FOR_GATED_USERS.includes(item.href))
-
-  // Logo links to ai-videos for gated users, dashboard for unlocked
-  const logoHref = isUnlocked ? '/dashboard' : '/dashboard/ai-videos'
+  const visibleItems = isStaff ? [...navItems, ...staffOnlyNavItems] : navItems
 
   return (
     <nav
@@ -98,7 +80,7 @@ export function NavSheetContent({
         showLabels ? 'px-6 py-5' : 'px-6 py-5'
       )}>
         {showLabels ? (
-          <Link href={logoHref} className="flex items-center gap-3" onClick={onClose}>
+          <Link href={LOGO_HREF} className="flex items-center gap-3" onClick={onClose}>
             <A47Logo variant="icon" className="text-sidebar-foreground flex-shrink-0" />
             <div className="overflow-hidden">
               <h1 className="text-sidebar-foreground font-display text-lg font-bold leading-tight whitespace-nowrap">
@@ -110,7 +92,7 @@ export function NavSheetContent({
             </div>
           </Link>
         ) : (
-          <Link href={logoHref} className="flex justify-center w-full">
+          <Link href={LOGO_HREF} className="flex justify-center w-full">
             <A47Logo variant="icon" className="text-sidebar-foreground" />
           </Link>
         )}
@@ -124,7 +106,7 @@ export function NavSheetContent({
           return (
             <Link
               key={item.href}
-              href={item.href === '/dashboard/create' ? createHref : item.href}
+              href={item.href}
               onClick={onClose}
               className={cn(
                 'w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all font-medium text-sm',

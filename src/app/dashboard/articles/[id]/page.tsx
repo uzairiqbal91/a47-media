@@ -1,5 +1,4 @@
 import { createClient } from '@/lib/supabase/server'
-import { resolveAgenticCreateHrefForUser } from '@/lib/workspace/ad-hoc-create'
 import { notFound } from 'next/navigation'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
@@ -89,9 +88,6 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
 
   // Auth check for privacy filter
   const { data: { user } } = await supabase.auth.getUser()
-
-  // Phase 1.5 (D2) — staff "Create Content" lands in the agentic home; non-staff keep the wizard.
-  const agenticHome = user ? await resolveAgenticCreateHrefForUser(user.id) : null
 
   let query = supabase
     .from('news')
@@ -306,7 +302,7 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
               <p className="text-sm text-muted-foreground mb-6 font-sans relative z-10">
                 Transform this article into engaging content for your audience.
               </p>
-              <Link href={agenticHome ?? '/dashboard'}>
+              <Link href="/dashboard/ai-videos">
                 <Button className="w-full bg-primary hover:bg-primary/85 text-white h-14 text-lg font-bold shadow-lg shadow-primary/20 group relative z-10 transition-all hover:scale-[1.02]">
                   <Zap className="mr-2 h-5 w-5 fill-current" />
                   Create Content
