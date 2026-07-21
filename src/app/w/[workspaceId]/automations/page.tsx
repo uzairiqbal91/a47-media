@@ -16,7 +16,7 @@ import { WorkspaceAutomationCreateDialog } from '@/components/automations/Worksp
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
 import { Loader2, AlertCircle, CheckCircle, X, RefreshCw, Info, Plus, Trash2 } from 'lucide-react'
 
-const MAX_AUTOMATIONS = 4
+const MAX_AUTOMATIONS = 10
 
 export default function WorkspaceAutomationsPage() {
   const { workspace } = useWorkspace()
@@ -27,7 +27,8 @@ export default function WorkspaceAutomationsPage() {
   const [isDeleting, setIsDeleting] = useState(false)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [runningId, setRunningId] = useState<string | null>(null)
-  const [createOpen, setCreateOpen] = useState(false)
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [editTarget, setEditTarget] = useState<AutomationWithRelations | null>(null)
 
   const fetchAutomations = useCallback(async () => {
     try {
@@ -123,9 +124,30 @@ export default function WorkspaceAutomationsPage() {
     }
   }
 
-  const handleCreated = (automation: AutomationWithRelations) => {
-    setAutomations((prev) => [automation, ...prev])
-    setSuccessMessage('Automation created.')
+  const handleSaved = (saved: AutomationWithRelations) => {
+    setAutomations((prev) =>
+      prev.some((a) => a.id === saved.id)
+        ? prev.map((a) => (a.id === saved.id ? saved : a))
+        : [saved, ...prev],
+    )
+    setSuccessMessage(editTarget ? 'Automation updated.' : 'Automation created.')
+  }
+
+  const openCreate = () => {
+    if (automations.length >= MAX_AUTOMATIONS) {
+      setError(`Maximum ${MAX_AUTOMATIONS} automations allowed. Please delete an existing automation first.`)
+      return
+    }
+    setEditTarget(null)
+    setDialogOpen(true)
+  }
+
+  const openEdit = (id: string) => {
+    const target = automations.find((a) => a.id === id)
+    if (target) {
+      setEditTarget(target)
+      setDialogOpen(true)
+    }
   }
 
   const activeCount = automations.filter(a => a.status === 'active').length
@@ -154,13 +176,7 @@ export default function WorkspaceAutomationsPage() {
         <Button
           disabled={automations.length >= MAX_AUTOMATIONS}
           className="gap-2"
-          onClick={() => {
-            if (automations.length >= MAX_AUTOMATIONS) {
-              setError(`Maximum ${MAX_AUTOMATIONS} automations allowed. Please delete an existing automation first.`)
-              return
-            }
-            setCreateOpen(true)
-          }}
+          onClick={openCreate}
         >
           <Plus className="w-4 h-4" />
           Create Automation
@@ -217,7 +233,7 @@ export default function WorkspaceAutomationsPage() {
           </div>
           <p className="text-foreground text-lg font-semibold mb-2">No automations yet</p>
           <p className="text-muted-foreground text-sm mb-6">Create your first automation to start generating content automatically</p>
-          <Button className="gap-2" onClick={() => setCreateOpen(true)}>
+          <Button className="gap-2" onClick={openCreate}>
             <Plus className="w-4 h-4" />
             Create Automation
           </Button>
@@ -230,6 +246,7 @@ export default function WorkspaceAutomationsPage() {
               automation={automation}
               onToggle={handleToggle}
               onDelete={handleDeleteClick}
+              onEdit={openEdit}
               onRunNow={handleRunNow}
               isRunning={runningId === automation.id}
             />
@@ -254,12 +271,13 @@ export default function WorkspaceAutomationsPage() {
         </div>
       )}
 
-      {/* Create automation dialog */}
+      {/* Create / edit automation dialog */}
       <WorkspaceAutomationCreateDialog
         workspaceId={workspace.id}
-        open={createOpen}
-        onOpenChange={setCreateOpen}
-        onCreated={handleCreated}
+        open={dialogOpen}
+        onOpenChange={(o) => { setDialogOpen(o); if (!o) setEditTarget(null) }}
+        onSaved={handleSaved}
+        automation={editTarget}
       />
 
       {/* Delete confirmation dialog */}

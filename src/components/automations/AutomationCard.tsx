@@ -1,12 +1,13 @@
 'use client'
 
 import type { AutomationWithRelations } from '@/types/database'
-import { Trash2, Clock, Play, Loader2 } from 'lucide-react'
+import { Trash2, Clock, Play, Loader2, Pencil } from 'lucide-react'
 
 interface AutomationCardProps {
   automation: AutomationWithRelations
   onToggle: (id: string) => void
   onDelete: (id: string) => void
+  onEdit?: (id: string) => void
   onRunNow?: (id: string) => void
   isRunning?: boolean
 }
@@ -16,7 +17,7 @@ interface AutomationCardProps {
  * instruction + a schedule, fully managed inside the workspace Automations tab — there is no
  * dashboard-level detail page anymore, so the card is self-contained (run / toggle / delete).
  */
-export function AutomationCard({ automation, onToggle, onDelete, onRunNow, isRunning }: AutomationCardProps) {
+export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNow, isRunning }: AutomationCardProps) {
   const isActive = automation.status === 'active'
   const instruction = automation.selection_criteria?.instruction?.trim()
 
@@ -84,6 +85,15 @@ export function AutomationCard({ automation, onToggle, onDelete, onRunNow, isRun
                 ) : (
                   <Play className="w-4 h-4" />
                 )}
+              </button>
+            )}
+            {onEdit && (
+              <button
+                onClick={() => onEdit(automation.id)}
+                className="p-2 text-muted-foreground hover:text-primary transition-colors"
+                title="Edit"
+              >
+                <Pencil className="w-4 h-4" />
               </button>
             )}
             <button
