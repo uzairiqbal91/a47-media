@@ -127,8 +127,8 @@ describe('the agent-driven create contract', () => {
 })
 
 describe('the client budget is PER WORKSPACE, not per creator', () => {
-  it('REFUSES a 5th automation on the SAME client', async () => {
-    vi.mocked(createClient).mockResolvedValue(stubDb(forClient(4, CLIENT_A)) as never)
+  it('REFUSES an 11th automation on the SAME client (limit is 10)', async () => {
+    vi.mocked(createClient).mockResolvedValue(stubDb(forClient(10, CLIENT_A)) as never)
 
     const res = await POST(req({ client_workspace_id: CLIENT_A }))
 
@@ -140,7 +140,7 @@ describe('the client budget is PER WORKSPACE, not per creator', () => {
   })
 
   it('a FULL client does not block a DIFFERENT client', async () => {
-    vi.mocked(createClient).mockResolvedValue(stubDb(forClient(4, CLIENT_A)) as never)
+    vi.mocked(createClient).mockResolvedValue(stubDb(forClient(10, CLIENT_A)) as never)
 
     const res = await POST(req({ client_workspace_id: CLIENT_B }))
 
@@ -152,12 +152,12 @@ describe('the client budget is PER WORKSPACE, not per creator', () => {
 
   it('counts a client’s automations regardless of WHICH staff member created them', async () => {
     const OTHER_STAFF = '44444444-4444-4444-8444-444444444444'
+    // 10 automations on CLIENT_A from a MIX of staff → the 11th is refused, proving the budget counts
+    // the whole workspace regardless of which staff member created each one.
     vi.mocked(createClient).mockResolvedValue(
       stubDb([
-        { publisher_id: OTHER_STAFF, client_workspace_id: CLIENT_A },
-        { publisher_id: OTHER_STAFF, client_workspace_id: CLIENT_A },
-        { publisher_id: USER, client_workspace_id: CLIENT_A },
-        { publisher_id: USER, client_workspace_id: CLIENT_A },
+        ...Array.from({ length: 5 }, () => ({ publisher_id: OTHER_STAFF, client_workspace_id: CLIENT_A })),
+        ...Array.from({ length: 5 }, () => ({ publisher_id: USER, client_workspace_id: CLIENT_A })),
       ]) as never,
     )
 

@@ -13,13 +13,10 @@ import type { SelectionCriteria } from '@/types/database'
 const MAX_INSTRUCTION_LENGTH = 10000
 
 /**
- * Client-workspace limit: how many automations one CLIENT may have.
- *
- * A separate budget on a separate axis, because it is a separate thing. Deliberately the same
- * number — this fix exists to unblock the Clients product, not to invent a new pricing policy.
- * Raise it when a real client needs a fifth content stream, not before.
+ * Client-workspace limit: how many automations one CLIENT may have. A budget per client workspace
+ * (the whole workspace, not per creator), so two staff on the same client cannot stack two budgets.
  */
-const MAX_AUTOMATIONS_PER_CLIENT = 4
+const MAX_AUTOMATIONS_PER_CLIENT = 10
 
 // GET - List user's automations (optionally filtered by workspace)
 export async function GET(request: NextRequest) {
@@ -34,15 +31,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const workspaceId = searchParams.get('workspace_id')
 
-    // If workspace_id provided, authorize the actor against it
-    if (workspaceId) {
-      const actor = await resolveWorkspaceActor(workspaceId, user.id)
-      if (!actor.ok) return workspaceActorErrorResponse(actor)
-    }
-
-    let query = supabase
-      .from('automations')
-      .select(`
+    const AUTOMATION_SELECT = `
         *,
         format_specs (
           id,
@@ -53,12 +42,25 @@ export async function GET(request: NextRequest) {
           id,
           name
         )
-      `)
-      .eq('publisher_id', user.id)
+      `
 
-    // Filter by workspace if provided
+    // Client-scoped listing: when a workspace is given, authorize the actor (creator OR staff) and
+    // return ALL of that workspace's automations via the service client — the `automations` RLS is
+    // creator-scoped, so a colleague's own client would miss automations they didn't personally
+    // create. Without a workspace, fall back to the caller's own automations across workspaces.
+    let query
     if (workspaceId) {
-      query = query.eq('client_workspace_id', workspaceId)
+      const actor = await resolveWorkspaceActor(workspaceId, user.id)
+      if (!actor.ok) return workspaceActorErrorResponse(actor)
+      query = actor.client
+        .from('automations')
+        .select(AUTOMATION_SELECT)
+        .eq('client_workspace_id', workspaceId)
+    } else {
+      query = supabase
+        .from('automations')
+        .select(AUTOMATION_SELECT)
+        .eq('publisher_id', user.id)
     }
 
     const { data: automations, error } = await query

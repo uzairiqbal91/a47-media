@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 
 // POST - Toggle automation status (active/paused)
 export async function POST(
@@ -15,12 +16,16 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
+    // Client-scoped: anyone authorized for the automation's workspace (creator OR staff) may toggle it.
+    const auth = await authorizeAutomationById(id, user.id)
+    if (!auth.ok) return auth.response
+    const { client } = auth
+
     // Get current status, the instruction, and the legacy completeness/lens-archive fields in one query.
-    const { data: existing, error: fetchError } = await supabase
+    const { data: existing, error: fetchError } = await client
       .from('automations')
       .select('status, selection_criteria, format_spec_id, lens_id, lenses (archived_at)')
       .eq('id', id)
-      .eq('publisher_id', user.id)
       .single()
 
     if (fetchError || !existing) {
@@ -63,14 +68,13 @@ export async function POST(
       }
     }
 
-    const { data: automation, error } = await supabase
+    const { data: automation, error } = await client
       .from('automations')
       .update({
         status: newStatus,
         updated_at: new Date().toISOString(),
       })
       .eq('id', id)
-      .eq('publisher_id', user.id)
       .select(`
         *,
         format_specs (

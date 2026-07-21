@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 
 // GET - Fetch single automation
 export async function GET(
@@ -15,7 +16,11 @@ export async function GET(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const { data: automation, error } = await supabase
+    // Client-scoped: anyone authorized for the automation's workspace (creator OR staff) may read it.
+    const auth = await authorizeAutomationById(id, user.id)
+    if (!auth.ok) return auth.response
+
+    const { data: automation, error } = await auth.client
       .from('automations')
       .select(`
         *,
@@ -30,7 +35,6 @@ export async function GET(
         )
       `)
       .eq('id', id)
-      .eq('publisher_id', user.id)
       .single()
 
     if (error || !automation) {
@@ -61,17 +65,10 @@ export async function PATCH(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Verify ownership
-    const { data: existing } = await supabase
-      .from('automations')
-      .select('id')
-      .eq('id', id)
-      .eq('publisher_id', user.id)
-      .single()
-
-    if (!existing) {
-      return NextResponse.json({ error: 'Automation not found' }, { status: 404 })
-    }
+    // Client-scoped: anyone authorized for the automation's workspace (creator OR staff) may edit it.
+    const auth = await authorizeAutomationById(id, user.id)
+    if (!auth.ok) return auth.response
+    const { client } = auth
 
     const body = await request.json()
 
@@ -150,11 +147,10 @@ export async function PATCH(
       updates.lens_id = body.lens_id
     }
 
-    const { data: automation, error } = await supabase
+    const { data: automation, error } = await client
       .from('automations')
       .update(updates)
       .eq('id', id)
-      .eq('publisher_id', user.id)
       .select(`
         *,
         format_specs (
@@ -198,11 +194,14 @@ export async function DELETE(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const { error } = await supabase
+    // Client-scoped: anyone authorized for the automation's workspace (creator OR staff) may delete it.
+    const auth = await authorizeAutomationById(id, user.id)
+    if (!auth.ok) return auth.response
+
+    const { error } = await auth.client
       .from('automations')
       .delete()
       .eq('id', id)
-      .eq('publisher_id', user.id)
 
     if (error) {
       console.error('Error deleting automation:', error)
