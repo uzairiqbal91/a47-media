@@ -18,7 +18,7 @@ A47 Media is the **agentic newsroom for digital publishers**. It runs a publishe
 
 ## Users
 
-- **Product surface** — internal A47 operators running the newsroom: monitoring news, generating multi-format content, distributing across platforms. Power users who need efficiency, speed, and control. The interface should make them feel **in command of a sophisticated newsroom**, not babysitting a tool.
+- **Product surface** — two tiers sharing one interface (split on `is_staff`). **Staff operators** run the agentic newsroom: monitoring news, managing client workspaces through Mission Control, and shipping multi-format content through the compliance gate. **Creator-tier users** reach for the self-serve AI studio tools (video, images, avatars, story, reels) for ad-hoc work. Both are power users who need efficiency, speed, and control; the interface should make them feel **in command of a sophisticated newsroom**, not babysitting a tool.
 - **Marketing surface** — publishers, editors-in-chief, and investors evaluating A47. They buy from operators they can see and customers they can name. They read like editors, not like SaaS buyers.
 
 ## Brand Personality

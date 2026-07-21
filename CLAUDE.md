@@ -1,6 +1,6 @@
 # A47 Media
 
-*Last Updated: May 24, 2026*
+*Last Updated: July 21, 2026*
 
 The **agentic newsroom for digital publishers**. A47 runs a publisher's content operation on a team of six AI agents — source to verified, on-brand, multi-format story (video, audio, text, graphic) at $0.20 each, in the masthead's voice via the "House Lens" brand-voice system, with no editors in the loop.
 
@@ -225,8 +225,8 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - After pulling upstream, run `git diff HEAD~1 HEAD --stat` to check scope.
 - Never "accept mine" wholesale on merge conflicts — inspect each file. Recovery: `git show HEAD~1:<file>`.
 
-### Figma
-- `bodySizeLimit: 50mb` in `next.config.js` applies to **Server Actions only**, NOT API routes (Vercel hard limit 4.5MB). Large uploads go through `src/lib/figma/actions.ts`.
+### Uploads / body size
+- `serverActions.bodySizeLimit: 100mb` in `next.config.js` applies to **Server Actions only**, NOT API routes (Vercel hard limit 4.5MB). Large uploads must go through a Server Action, not an API route. (The Figma template engine that originally owned this path — `src/lib/figma/actions.ts` — was **retired** Jul 2026; the body-size gotcha itself still holds for any Server Action.)
 
 ---
 

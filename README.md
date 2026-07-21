@@ -1,26 +1,58 @@
 # A47 Media Workbench
 
-*Last Updated: May 8, 2026*
+*Last Updated: July 21, 2026*
 
-AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content while maintaining authentic brand voice through the "House Lens" system.
+The **agentic newsroom for digital publishers**. A47 runs a publisher's content operation on a team of AI agents — source to verified, on-brand, multi-format story (video, audio, text, graphic) in the masthead's voice via the "House Lens" brand-voice system, with no editors in the loop. Alongside the agentic newsroom sit a set of **self-serve AI studio tools** (video, images, avatars, story, reels) any signed-in user can drive directly.
 
-**Stack**: Next.js 16 + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
+**Stack**: Next.js 16 (App Router) + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
+
+> **New here?** Read **[CLAUDE.md](CLAUDE.md)** first — it carries the critical gotchas and patterns. For the domain glossary see **[CONCEPTS.md](CONCEPTS.md)**, for product/voice see **[PRODUCT.md](PRODUCT.md)**, and for the design system see **[DESIGN.md](DESIGN.md)**.
 
 ---
 
 ## 🚀 Quick Start
 
 ```bash
-# Install dependencies
 npm install
 
 # Set up .env.local (see Environment Variables below)
 
-# Run development server
-npm run dev
+npm run dev      # Dev server on :3000 — uses --webpack + 8GB heap (Turbopack OOMs on Konva deps)
+npm run build    # `prebuild` fetches the plugin manifest from GitHub first
 ```
 
-**→ New developers**: Read [CLAUDE.md](CLAUDE.md) first for critical patterns and gotchas
+Node 24.x. Deployed on Vercel (team `a47-media`, project `a47-newsroom-platform-andre`); push to `main` auto-deploys.
+
+---
+
+## 🧭 Product Shape
+
+A47 is **two products sharing one editorial design system** (see [PRODUCT.md](PRODUCT.md) / [DESIGN.md](DESIGN.md)):
+
+- **Marketing site** (`src/app/(marketing)/**`) — serves `a47media.com`: homepage, how-it-works, solutions, customers, company, investors, legal.
+- **Product** — gated behind auth, split into two tiers by the `publishers.is_staff` flag (dashboard-consolidation refactor, Jul 2026 — the old `full_platform_access` flag is dormant):
+
+  **Creator tier (every signed-in user)** — self-serve AI studio tools for ad-hoc work:
+  | Tool | Route |
+  |---|---|
+  | AI Videos (multi-provider T2V/I2V/R2V) | `/dashboard/ai-videos` |
+  | AI Images (multi-model T2I) | `/dashboard/ai-images` |
+  | AI Avatars (talking-head) | `/dashboard/ai-avatars` |
+  | Story Studio (idea → multi-shot vertical film) | `/dashboard/story-studio` |
+  | Reels (UGC / paper-explainer) | `/dashboard/reels` |
+  | Settings, Help, Notifications | `/dashboard/settings`, `/dashboard/help`, `/dashboard/notifications` |
+
+  **Staff tier (`is_staff = true`, adds)** — the agentic newsroom:
+  | Surface | Route | What it is |
+  |---|---|---|
+  | Mission Control | `/mission-control` | Staff cockpit: roster of client workspaces (gated to Master-Lens **Definitive**), ops/exception queues, and the Add-Client onboarding flow (`/mission-control/onboard/[workspaceId]`) |
+  | Client workspace | `/w/[workspaceId]` | Per-client agentic surface — Chat + content Feed, plus tabs: Library, Brand Setup, Automations, Agent Config |
+  | Client detail (lens/compliance) | `/dashboard/clients/[workspaceId]/…` | Master/Sample/QA Lens versioning, editorial-guideline approvals, and the compliance gate for regulated workspaces |
+  | Template Handbook | `/dashboard/handbook` | Usage Guide + Onboarding Handbook fetched from the plugin repo; hosts licensed `.aep` templates |
+
+Workspace access follows **one predicate** — `created_by = actor OR is_staff(actor)` — for both reads and writes (see the Workspace Model note in CLAUDE.md).
+
+> **Retired surfaces** (kept as redirect stubs so bookmarks don't 404): `/dashboard/create` (the 6-step content wizard, #370) → `/dashboard/ai-videos`; `/dashboard/brand-rag` (cross-client leak) → `/dashboard`; `/dashboard/templates` + `/dashboard/video-templates` → `/dashboard/handbook`; `/dashboard/history`, `/dashboard/podcasts` → `/mission-control`; the top-level Clients roster → `/mission-control`; dashboard-level Automations → `/dashboard/ai-videos` (automations now live inside each client workspace). **Fully removed**: the Figma template engine, the standalone House Lens UI (the lens *data model* lives on in client workspaces), and Brand RAG (`src/lib/rag`, `/api/rag/*`).
 
 ---
 
@@ -28,238 +60,241 @@ npm run dev
 
 ```
 src/
-├── app/                    # Next.js 16 App Router
-│   ├── api/               # API routes (runs, search, figma, webhook, automations, ai-videos, ai-images, rag, help)
-│   ├── auth/              # Authentication pages
-│   └── dashboard/         # Main application pages (create, library, ai-videos, ai-images, handbook, templates, video-templates, ...)
-├── components/            # React components
-│   ├── wizard/            # 6-step content creation wizard (40/60 split layout)
-│   │   └── right-panels/  # Step-specific right panel views
-│   ├── automations/       # Automation wizard & cards
-│   ├── articles/          # Article detail components
-│   ├── help/              # FAQ chatbot widget
-│   ├── figma/             # Figma template integration
-│   ├── lens/              # House Lens management
-│   └── ui/                # Reusable UI components (shadcn/ui)
-├── lib/                   # Core utilities
-│   ├── ai/               # AI prompts & OpenRouter client
-│   ├── automation/        # Automation execution engine (scheduler, pipeline, selectors)
-│   ├── templates/         # Template selection & formatting
-│   ├── figma/             # Figma backend integration
-│   ├── supabase/          # Database clients (server & browser)
-│   └── utils/            # Shared utilities
-└── types/                # TypeScript type definitions
+├── app/
+│   ├── (marketing)/        # a47media.com — homepage, solutions, how-it-works, customers, investors, legal
+│   ├── auth/               # login, sign-up, password reset, OAuth callbacks
+│   ├── dashboard/          # Creator studio tools + staff client-detail routes
+│   │   ├── ai-videos/ ai-images/ ai-avatars/ story-studio/ reels/   # studio tools
+│   │   ├── clients/[workspaceId]/   # staff: master/sample/qa lens, approvals, compliance
+│   │   ├── handbook/ help/ settings/ notifications/ articles/
+│   │   └── (redirect stubs: create, brand-rag, templates, history, podcasts, automations)
+│   ├── mission-control/    # staff cockpit + onboarding flow
+│   ├── w/[workspaceId]/    # per-client agentic workspace (chat, feed, library, brand, automations, config)
+│   └── api/                # see API groups below
+├── components/
+│   ├── dashboard/          # two-tier nav (DashboardNav / NavSheetContent, keyed on is_staff)
+│   ├── mission-control/    # roster, exception queue, ops alerts, onboarding
+│   ├── clients/            # Master/Sample/QA lens, version history
+│   ├── compliance/         # approval queue, config form
+│   ├── workspace/          # WorkspaceTabs, persistent ChatPanel, content feed
+│   ├── automations/        # workspace-scoped automation cards + create dialog
+│   ├── ai-videos/ ai-images/ ai-avatars/ story-studio/ reels/
+│   ├── marketing/editorial/  # editorial component library (marketing surface)
+│   ├── articles/ help/ handbook/
+│   └── ui/                 # shadcn/ui (new-york) primitives
+├── lib/
+│   ├── ai/                 # OpenRouter client + all prompts (seedance-prompt-kit, carousel, etc.)
+│   ├── agent/              # agentic tool executors, tool-policy, agent video pipeline
+│   ├── automation/         # agent-driven automation engine (orchestrator, scheduler, selectors, notify)
+│   ├── lens/               # lens data model (parser, QA templates, types)
+│   ├── story-studio/ reel/ # feature domain logic
+│   ├── credits/            # deduct/refund RPCs + constants
+│   ├── workspace/          # resolveWorkspaceActor (the single access predicate)
+│   ├── net/                # safe-fetch SSRF guard
+│   ├── api/                # advisory-lock (row-lease) helper
+│   ├── templates/          # plugin manifest + text-limit enforcement
+│   └── supabase/           # RLS-aware server + browser clients, createServiceClient
+└── types/                  # TypeScript types by domain
 
-worker/                    # VPS video worker (separate deployment)
-├── server.ts             # Express server, job queue, FFmpeg pipeline
-├── scene-processor.ts    # TTS + I2V/T2I per scene
-├── remotion/             # Remotion video overlay compositions
-└── pipeline/             # DashScope API clients
+worker/                     # VPS video worker (Express + FFmpeg + Remotion overlays + DashScope) — separate deploy
+stitch-worker/              # video-stitch worker (multi-scene assembly) — separate deploy
+remotion/                   # shared Remotion compositions
 
-docs/                      # Documentation
-├── plans/                # Implementation plans (living documents)
-├── solutions/            # Documented solutions (searchable)
-├── brainstorms/          # Feature brainstorm documents
-└── archive/              # Historical reference (may be outdated)
+docs/
+├── plans/                  # dated implementation plans (living documents)
+├── solutions/              # searchable problem writeups (YAML frontmatter by category)
+├── reference/              # model pricing, API contracts
+└── archive/                # historical reference (may be outdated)
 
-CLAUDE.md                  # AI assistant context (actively maintained)
-README.md                  # This file (actively maintained)
+CLAUDE.md    # AI assistant context + critical gotchas (authoritative, actively maintained)
+CONCEPTS.md  # domain glossary
+PRODUCT.md   # product/brand/voice brief
+DESIGN.md    # master design system (single source of truth for UI)
+README.md    # this file
 ```
 
 **Key conventions**:
-- API routes use Next.js App Router conventions
-- All AI prompts live in `/src/lib/ai/*.ts` (not docs)
-- Types organized by domain in `/src/types/`
-- RLS-aware Supabase clients in `/src/lib/supabase/`
+- All AI prompts live in `/src/lib/ai/*.ts` (code is source of truth, not docs).
+- All LLM/vision/search/image/video calls route through **OpenRouter** via `callOpenRouter()` — no direct provider SDKs (there is no `openai` npm dependency; OpenRouter is called with `OPENROUTER_API_KEY` + fetch). Exceptions are the media providers reached directly by contract: DashScope, BytePlus, HeyGen, ElevenLabs, Gemini Developer API.
+- RLS enabled on all tables; use `createServiceClient()` for admin operations.
+- `@/` path alias maps to `src/`.
 
 ---
 
-## 📚 Documentation
+## 🔧 API Route Groups (`src/app/api/`)
 
-**Actively maintained** (kept current with best effort):
-1. **[CLAUDE.md](CLAUDE.md)** - AI assistant context, critical gotchas, project patterns
-2. **[README.md](README.md)** - This file (project overview)
-3. **[docs/HISTORY.md](docs/HISTORY.md)** - Session logs, resolved issues, version history
-
-**Historical reference only** (archived, may be outdated):
-- **[docs/archive/](docs/archive/)** - 23 archived docs (architecture, onboarding, workflows, PRD, design specs, etc.)
-  - Useful for historical context, but **not actively maintained**
-  - **For current implementation**: Read the codebase and CLAUDE.md
-  - **AI prompts**: See `/src/lib/ai/*.ts` (code is source of truth, not archived docs)
-
----
-
-## 🔑 Environment Variables
-
-Create `.env.local`:
-
-```env
-# Supabase
-NEXT_PUBLIC_SUPABASE_URL=your_supabase_url
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your_anon_key
-SUPABASE_SERVICE_ROLE_KEY=your_service_role_key
-
-# AI
-OPENROUTER_API_KEY=your_openrouter_key
-NEXT_PUBLIC_GEMINI_API_KEY=your_gemini_key
-
-# n8n
-N8N_GRAPHIC_WEBHOOK_URL=your_webhook_url
-N8N_CALLBACK_SECRET=your_secret
-
-# Figma Backend
-FIGMA_API_URL=http://figma-backend:8200
-
-# Video Worker (VPS)
-VIDEO_WORKER_URL=http://video-worker:3100
-VIDEO_WORKER_SECRET=your_worker_secret
-
-# Audio (DashScope)
-DASHSCOPE_API_KEY=your_dashscope_key
-```
-
-See [CLAUDE.md](CLAUDE.md) for detailed setup and project-specific patterns.
+| Group | Purpose |
+|---|---|
+| `agent` | Per-workspace agentic chat — conversations, messages, active runs |
+| `automations` | Automation CRUD, run, toggle, run history |
+| `ai-videos` / `ai-images` / `ai-avatars` | Studio generation CRUD, uploads, enhance/refine |
+| `story-studio` | Projects/episodes/scenes/shots — briefs, beats, scripts, storyboards, keyframes, renders, narration |
+| `reels` | UGC reels — plan, from-url, paper-explainer, still approval, handover |
+| `clients` | Client-workspace mgmt — brand research, editorial guidelines, master/sample/QA lens versioning, compliance config |
+| `compliance` | Compliance queue + per-piece submit/approve/reject/retract |
+| `content-feed` / `feed` | Workspace content feed — detail, publish, review, regenerate |
+| `mission-control` | Ops alerts |
+| `workspaces` / `w` | Workspace CRUD/migrate; per-workspace brand-doc, brand-kit, onboarding, video pipeline |
+| `credits` / `checkout` | Credit balance + transactions; Stripe checkout |
+| `video-generation` / `video-voices` / `presenters` / `voices` | HeyGen integration + voice/presenter catalog |
+| `carousel` / `generate-image` | Carousel slide rendering; direct image generation |
+| `social` / `linkedin` / `x` | Social connect/callback/disconnect/post + OAuth |
+| `search` / `articles` / `saved-articles` | News + topic search, article extraction |
+| `cron` | Scheduled jobs — feed ingest/embed/cluster, queue drains, polling, cleanup, audit anchoring |
+| `webhook` | Inbound — apify, byteplus-video, n8n callbacks, n8n-images, stripe |
 
 ---
 
 ## 🎯 Core Features
 
-**Content Creation Workflow** (6 steps):
-1. Select article (browse A47 feed or search web via Grok)
-2. Choose House Lens (brand voice profile)
-3. Pick format (video, audio, text, graphic)
-4. Generate angles (AI creates 3-5 perspectives)
-5. Review storyboard (format-specific, inline editing)
-6. Generate content (refinement presets available)
+**Agentic newsroom** (staff, per client workspace):
+- **Mission Control** — roster of client workspaces gated to Master-Lens Definitive state, ops/exception queues, Add-Client onboarding.
+- **Client onboarding lifecycle** — a workspace unlocks (Chat/Content/Automations) only when its editorial guideline is approved; approval renders the brand doc the agent reads.
+- **House Lens system** — Master / Sample / QA lens versioning per client, promoted to Definitive to make a workspace production-eligible.
+- **Agentic chat + content feed** — the agent produces multi-format content inside the workspace; runs surface in a live feed.
+- **Automations** — agent-driven, workspace-scoped scheduled content generation with article/angle selection, client-scoped management, failure notifications.
+- **Compliance gate** — regulated workspaces route content through mandatory disclaimer injection, advisory rule-check, forced independent human approval, a pinned approved artifact re-checked at publish, and a hash-chained audit log.
+- **Research-source provenance** — agent content cites its research sources at publish (footnote/caption) behind a hard publish gate.
 
-**Key Capabilities**:
-- House Lens System - Define brand voice across 6 structured sections
-- Multi-Format Output - Video, audio, text, graphic generation
-- Video Automation - VPS worker pipeline (TTS, HeyGen Engine IV talking head with OmniHuman fallback, FFmpeg, Remotion overlays, B-roll acquisition with YouTube/Pexels/T2I fallback chain)
-- AI Videos - Multi-provider T2V/I2V/R2V (Seedance 2.0, Wan 2.7, HappyHorse 1.0) with credit-based billing and webhook + polling reconciliation
-- AI Images - Multi-model T2I (Seedream, GPT Image 2 via OpenRouter) with reference uploads and aspect-ratio config
-- Brand Kit - Per-workspace brand voice and assets (`/w/[workspaceId]/brand`)
-- Internal Templates / Plugin Manifest - GitHub-driven manifest fetched at build, video command builder with dynamic pipeline flags, downloadable AE templates
-- Video Template Handbook - Auth-gated `/dashboard/handbook` rendering Usage Guide + Onboarding Handbook from the plugin repo
-- Keyword Web Search - Grok live search + deep research + summarization
-- Personalized News Feed - Postgres FTS + interest classification (Claude Haiku via OpenRouter)
-- Carousel Generation - Dynamic template selection from database
-- Carousel Editor - Live text rendering (Konva), banner text editing, user image upload, per-slide re-render via VPS ComfyUI
-- Figma Template Integration - Upload JSON, edit layers, render images
-- Automations - Scheduled content generation with article/angle selection
-- Help & Onboarding - FAQ chatbot, documentation, onboarding checklist
-- Credit System - Per-generation credit tracking with Realtime balance sync
-- Progressive Image Loading - n8n generates images with real-time progress
-- Version Control - Track and compare multiple content versions
-- In-app Publishing (Library) - Post video outputs to YouTube/TikTok/Facebook/X/Instagram and text-only posts to LinkedIn via Post for Me, with poll-based status reconciliation
+**Self-serve AI studio** (every user):
+- **AI Videos** — multi-provider T2V/I2V/R2V (Seedance 2.0, Wan 2.7, HappyHorse 1.0, Gemini Omni Flash) with credit billing and webhook + polling reconciliation.
+- **AI Images** — multi-model T2I (Seedream 5.0 + Pro, GPT Image 2 via OpenRouter) with reference uploads and aspect-ratio config.
+- **AI Avatars** — script → 9:16 talking-avatar video via HeyGen, voiced by ElevenLabs.
+- **Story Studio** — idea → brief → beats → scenes → references → shots → narrated, assembled vertical film with auto-routed video models.
+- **Reels** — script/URL → 9:16 reel (presenter ad, faceless, or paper-explainer) finished via a local ffmpeg handover.
+
+**Platform**:
+- **Credit system** — atomic upfront deduction (Postgres RPC), idempotent refunds, cap-and-reconcile billing, Realtime balance sync.
+- **Video worker pipeline** — VPS worker (TTS, HeyGen Engine IV with OmniHuman fallback, FFmpeg, Remotion overlays, B-roll acquisition) + a separate stitch worker for multi-scene assembly.
+- **Carousel** — dynamic template selection, live Konva text rendering, per-slide re-render via VPS ComfyUI.
+- **In-app publishing** — post outputs to YouTube/TikTok/Facebook/X/Instagram and LinkedIn via Post for Me, with poll-based status reconciliation.
+- **Personalized news feed** — Postgres FTS + pgvector clustering + interest classification (Claude Haiku via OpenRouter).
+- **Internal templates / plugin manifest** — GitHub-driven manifest fetched at build; video command builder with dynamic pipeline flags; downloadable AE templates.
 
 ---
 
-## 🗄️ Database
+## 🗄️ Database (Supabase / Postgres)
 
-**Key tables**:
-- `publishers`, `lenses`, `lens_versions` - User accounts & brand voice
-- `news` - Source articles (editorial + user-searched, uses `source_type`)
-- `runs`, `artifacts`, `content_outputs` - Content generation pipeline
-- `social_connections`, `content_output_posts` - Social integrations (connect state + per-output post status)
-- `templates`, `user_templates` - Carousel templates & Figma ownership
-- `video_types` - Video mode configs (presenter, voiceover, kinetic)
-- `brand_kits`, `automations`, `notifications`, `credits` - Supporting features
+**Key tables**: `publishers` (accounts; `is_staff` gates the staff tier), `lenses` / `lens_versions` (brand voice), `client_workspaces` (onboarding lifecycle), `news` (editorial + user-searched articles), `runs` / `artifacts` / `content_outputs` (generation pipeline), `content_output_posts` + `social_connections` (publishing), `ai_video_generations` / `ai_image_generations` (studio), `story_*` (Story Studio), `ugc_reels` (reels), `compliance_pieces` + audit tables (regulated), `credits`, `automations`, `notifications`.
 
-**Important patterns**:
-- RLS enabled on all tables (service role key for admin operations)
-- Artifact versioning with `is_active`, `is_definitive`, `version_number`
-- Carousel uses `carousel_structure` + `carousel_copy` JSONB columns
-- Lens data stored as JSON in `json_payload` column
+**Patterns**: RLS on all tables (service role for admin ops); artifact versioning (`is_active`, `is_definitive`, `version_number`); pgvector on `feed_articles.embedding` + `feed_cluster_centroids.centroid`; several tables carry **server-managed columns** (onboarding status, approval attribution, generated-asset state) enforced at the DB boundary, not the app route. Many `story_*` and downloadable-template migrations are **hand-run** against production, then graduated onto the schema baseline — see CLAUDE.md before writing DDL.
 
-See [CLAUDE.md](CLAUDE.md) for current patterns and constraints.
+---
+
+## 🔑 Environment Variables
+
+Create `.env.local`. The headline groups (see code for the full set, including feature flags and concurrency limits):
+
+```env
+# Supabase / storage
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+SUPABASE_SERVICE_ROLE_KEY=
+SUPABASE_BUCKET=
+
+# AI / research (all LLM via OpenRouter; Gemini + Tavily direct)
+OPENROUTER_API_KEY=
+GEMINI_API_KEY=            # server-side (NOT NEXT_PUBLIC)
+TAVILY_API_KEY=
+
+# Video providers — DashScope (Wan/HappyHorse) + BytePlus (Seedance/Seedream) + TOS storage
+DASHSCOPE_API_KEY=
+ARK_API_KEY=
+BYTEPLUS_AK=
+BYTEPLUS_SK=
+TOS_ACCESS_KEY=
+TOS_SECRET_KEY=
+TOS_BUCKET=
+
+# Avatar / talking-head
+HEYGEN_API_KEY=
+ELEVENLABS_API_KEY=
+
+# Video workers (VPS)
+VIDEO_WORKER_URL=
+VIDEO_WORKER_SECRET=
+VIDEO_STITCH_WORKER_URL=
+VIDEO_STITCH_WORKER_SECRET=
+VIDEO_STORAGE_PROVIDER=      # tos | supabase
+
+# Social / publishing
+POSTFORME_API_KEY=
+LINKEDIN_CLIENT_ID=
+LINKEDIN_CLIENT_SECRET=
+X_CLIENT_ID=
+X_CLIENT_SECRET=
+
+# n8n graphics
+N8N_GRAPHIC_WEBHOOK_URL=
+N8N_CALLBACK_SECRET=
+
+# Stripe (credits)
+STRIPE_SECRET_KEY=
+STRIPE_WEBHOOK_SECRET=
+
+# Compliance (WORM audit storage + HMAC)
+COMPLIANCE_AUDIT_HMAC_KEY=
+COMPLIANCE_WORM_BUCKET=
+
+# Build (Vercel)
+GITHUB_TOKEN=               # classic PAT, repo scope — prebuild manifest fetch
+CRON_SECRET=
+```
+
+See [CLAUDE.md](CLAUDE.md) for provider-specific setup and gotchas.
 
 ---
 
 ## 💻 Development
 
 ```bash
-npm run dev      # Development server (localhost:3000)
-npm run build    # Production build
-npm run lint     # Run ESLint
+npm run dev              # localhost:3000 (--webpack + 8GB heap)
+npm run build            # prebuild fetches manifest → next build
+npm test                 # Vitest (watch)
+npm run test:run         # Vitest (single pass) — run one file: npx vitest run path/to/file.test.ts
+npm run test:integration # Vitest against a real Postgres (schema baseline)
+npm run lint:rpc-guard   # custom guard: RPC try/catch usage
 ```
 
-**Deployment**: Vercel (recommended)
+There is **no `npm run lint`** — ESLint runs through the build; the only bespoke check is `lint:rpc-guard`. Tests: **~518 Vitest files** across `__tests__/` and colocated in `src/`. CI gates: `vitest`, `vitest (real Postgres)`, `migrations-fresh-replay`, `rpc-trycatch-guard`, and the Vercel `next build`.
 
-**Contributing**: Use Compound Engineering workflows (`/workflows:plan` → `/workflows:work` → `/workflows:review` → `/workflows:compound`)
+> The **Trigger.dev deployment** GitHub check is environmental (this repo has no Trigger.dev config) — non-blocking, ignore it for merge-safety.
 
 ---
 
 ## 🤖 Compound Engineering Workflow
 
-This project uses [Every's Compound Engineering](https://every.to/guides/compound-engineering) plugin for AI-assisted development.
-
-### Core Commands
-
-**Primary workflow** (Plan → Work → Review → Compound):
+This project uses [Every's Compound Engineering](https://every.to/guides/compound-engineering) plugin (enabled in `.claude/settings.json`, alongside the Karpathy coding-guidelines skill).
 
 ```bash
-/workflows:plan       # Create structured implementation plan (spawns 3 research agents)
-/workflows:work       # AI implements plan in isolated branch with auto-testing
-/workflows:review     # Run 14+ specialized reviewers (security, performance, architecture)
-/workflows:compound   # Document solution for future reuse (searchable metadata)
+/workflows:plan       # structured implementation plan (spawns research agents)
+/workflows:work       # implement plan in an isolated branch with auto-testing
+/workflows:review     # specialized reviewers (security, performance, architecture)
+/workflows:compound   # document the solution to docs/solutions/ for future reuse
 ```
 
-**Quick automation**:
-```bash
-/lfg                  # Full pipeline: plan → work → review → deploy
-```
-
-**Supporting commands**:
-```bash
-/brainstorm          # Clarify fuzzy requirements before planning
-/triage              # Filter review findings by priority
-```
-
-### Best Practices
-
-- **Plan first**: Approve approach before implementation, review only final PR
-- **Agent-native**: Grant AI access to tests, logs, deployments (full capabilities)
-- **Document patterns**: Maintain `CLAUDE.md` with preferences and gotchas
-- **Trust systems**: Use automated safety nets (tests, CI/CD) over manual gates
-- **80/20 allocation**: 80% planning & review, 20% coding & documentation
-
-### Project-Specific Notes
-
-- `CLAUDE.md` contains project context and critical gotchas
-- `docs/HISTORY.md` tracks resolved issues and patterns
-- Review agents understand Next.js 16, Supabase RLS, and TypeScript patterns
-- Use `/workflows:compound` after solving tricky issues (e.g., RLS policies, n8n integration)
+**Best practices**: plan first and review the final PR; grant the agent tests/logs/deploys; keep `CLAUDE.md` current with gotchas; use `/workflows:compound` after solving tricky issues (RLS policies, provider integrations). Coding posture follows the [karpathy-guidelines](https://github.com/forrestchang/andrej-karpathy-skills) — think before coding, simplicity first, surgical changes.
 
 ---
 
-## 📖 Learning Path
+## 📚 Documentation
 
-**If you're new**:
-1. Read [CLAUDE.md](CLAUDE.md) - Critical gotchas, patterns, project context
-2. Explore the codebase structure (see [Project Structure](#-project-structure) above)
-3. Review [HISTORY.md](docs/HISTORY.md) - Understand resolved issues & evolution
-4. Try `/workflows:brainstorm` and `/workflows:plan` - Practice Compound Engineering workflow
-5. Check `docs/archive/` for historical context (onboarding, architecture, workflows) - useful but may be outdated
+**Actively maintained**:
+1. **[CLAUDE.md](CLAUDE.md)** — AI assistant context, critical gotchas, project patterns (authoritative).
+2. **[CONCEPTS.md](CONCEPTS.md)** — domain glossary (entities, processes, status concepts).
+3. **[PRODUCT.md](PRODUCT.md)** — product/brand/voice brief.
+4. **[DESIGN.md](DESIGN.md)** — master design system (single source of truth for UI).
+5. **[docs/solutions/](docs/solutions/)** — searchable problem writeups by category.
+6. **[docs/plans/](docs/plans/)** — dated implementation plans.
 
-**If you're building features**:
-- Check [HISTORY.md](docs/HISTORY.md) for patterns and resolved issues
-- Review [CLAUDE.md](CLAUDE.md) for critical constraints (RLS, n8n, etc.)
-- Use `/workflows:compound` to document your solutions
-- Explore existing code in `/src` for implementation patterns
-
-**If you're working with AI**:
-- All prompts in `/src/lib/ai/*.ts` (code is source of truth, not docs)
-- Template selection logic in `/src/lib/templates/`
-- Carousel generation in `/src/lib/ai/carousel-prompts.ts`
+**Historical reference** (`docs/archive/`) — may be outdated; the codebase + CLAUDE.md are the current source of truth.
 
 ---
 
 ## 🤝 Support
 
 - **Project context & patterns**: [CLAUDE.md](CLAUDE.md)
-- **Historical reference**: [docs/HISTORY.md](docs/HISTORY.md) and `docs/archive/`
-- **Development workflow**: Use Compound Engineering (`/workflows:*` commands)
-- **Technical issues**: Open GitHub issue or ask the team
+- **Domain vocabulary**: [CONCEPTS.md](CONCEPTS.md)
+- **Technical issues**: open a GitHub issue or ask the team.
 
-**License**: Private and proprietary
+**License**: Private and proprietary.
