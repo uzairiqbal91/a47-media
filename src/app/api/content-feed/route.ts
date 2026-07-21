@@ -32,6 +32,9 @@ export async function GET(req: NextRequest) {
   const status = searchParams.get('status')
   const format = searchParams.get('format')
   const conversationId = searchParams.get('conversation_id')
+  // Feed triage (U14/R21): `source=automation` narrows to drafts produced by an automation run,
+  // keyed on `agent_tasks.trigger_type='automation'` via the run's conversation.
+  const source = searchParams.get('source')
   const cursor = searchParams.get('cursor')
   const limit = Math.min(parseInt(searchParams.get('limit') || '20', 10) || 20, 50)
 
@@ -80,6 +83,7 @@ export async function GET(req: NextRequest) {
         format_spec_id,
         news_id,
         publisher_id,
+        conversation_id,
         format_specs!runs_format_spec_id_fkey (
           id,
           spec_name,
@@ -105,6 +109,33 @@ export async function GET(req: NextRequest) {
   // the PostgREST embedded filter (injection guard). The Content Library tab omits this → all content.
   if (conversationId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(conversationId)) {
     query = query.eq('runs.conversation_id', conversationId)
+  }
+
+  // Feed triage (U14): the set of conversations whose task is automation-triggered. Used both to
+  // FILTER (source=automation) and to MARK each item (fromAutomation). An automation run's produced
+  // `runs` row carries the automation conversation id (the agent path stamps `runs.conversation_id`).
+  let automationConvIds: Set<string> | null = null
+  if (source === 'automation') {
+    // Bound the id set (the `.in()` URL-limit rule): the most recent automation conversations cover
+    // the "each morning's new drafts" triage use case. Older automation drafts beyond this window are
+    // still marked (via the page-bounded enrichment below) but not server-filterable.
+    const AUTOMATION_FILTER_WINDOW = 100
+    const { data: autoTasks } = await actor.client
+      .from('agent_tasks')
+      .select('conversation_id')
+      .eq('workspace_id', workspaceId)
+      .eq('trigger_type', 'automation')
+      .not('conversation_id', 'is', null)
+      .order('created_at', { ascending: false })
+      .limit(AUTOMATION_FILTER_WINDOW)
+    const ids = Array.from(
+      new Set(((autoTasks ?? []) as { conversation_id: string | null }[]).map((t) => t.conversation_id).filter((c): c is string => !!c)),
+    )
+    if (ids.length === 0) {
+      return NextResponse.json({ items: [], nextCursor: null, hasMore: false, regulated })
+    }
+    automationConvIds = new Set(ids)
+    query = query.in('runs.conversation_id', ids)
   }
 
   // Apply cursor pagination (composite key: created_at DESC, id DESC)
@@ -136,6 +167,34 @@ export async function GET(req: NextRequest) {
   const hasMore = (items?.length ?? 0) > limit
   const feedItems = (items ?? []).slice(0, limit)
 
+  // Mark each item as automation-produced. When source=automation we already have the set; otherwise
+  // batch-look up only this page's conversation ids (bounded by `limit`) so the marker is accurate
+  // without pulling every automation task for the workspace.
+  const convIdOf = (item: { runs: unknown }): string | null => {
+    const run = Array.isArray(item.runs) ? item.runs[0] : item.runs
+    return (run as { conversation_id?: string | null } | null)?.conversation_id ?? null
+  }
+  if (!automationConvIds) {
+    const pageConvIds = Array.from(
+      new Set(feedItems.map(convIdOf).filter((c): c is string => !!c)),
+    )
+    if (pageConvIds.length > 0) {
+      const { data: autoTasks } = await actor.client
+        .from('agent_tasks')
+        .select('conversation_id')
+        .eq('workspace_id', workspaceId)
+        .eq('trigger_type', 'automation')
+        .in('conversation_id', pageConvIds)
+      automationConvIds = new Set(
+        ((autoTasks ?? []) as { conversation_id: string | null }[])
+          .map((t) => t.conversation_id)
+          .filter((c): c is string => !!c),
+      )
+    } else {
+      automationConvIds = new Set()
+    }
+  }
+
   // Build next cursor from last item
   let nextCursor: string | null = null
   if (hasMore && feedItems.length > 0) {
@@ -165,10 +224,12 @@ export async function GET(req: NextRequest) {
       null
 
     const content = item.content as { title?: string; kind?: string } | null
+    const convId = (run as { conversation_id?: string | null } | null)?.conversation_id ?? null
 
     return {
       id: item.id,
       runId: item.run_id,
+      fromAutomation: !!(convId && automationConvIds?.has(convId)),
       title: news?.title ?? content?.title ?? 'Untitled',
       summary: news?.summary ?? '',
       imageUrl: news?.image_scrape_url ?? null,

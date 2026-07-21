@@ -22,7 +22,6 @@ import type { User as SupabaseUser } from '@supabase/supabase-js'
 interface DashboardHeaderProps {
   user: SupabaseUser
   lensCount?: number | null
-  isUnlocked?: boolean
   isStaff?: boolean
 }
 
@@ -36,15 +35,14 @@ function formatCredits(balance: number | null): string {
 }
 
 const PAGE_TITLES: Record<string, string> = {
-  '/dashboard': 'Dashboard',
-  '/dashboard/templates': 'Templates',
   '/dashboard/settings': 'Settings',
   '/dashboard/articles': 'Sources',
-  '/dashboard/automations': 'Schedule & Automate',
-  '/dashboard/podcasts': 'Podcasts',
-  '/dashboard/analytics': 'Analytics',
   '/dashboard/history': 'Content Detail',
   '/dashboard/ai-videos': 'AI Videos',
+  '/dashboard/ai-avatars': 'AI Avatars',
+  '/dashboard/story-studio': 'Story Studio',
+  '/dashboard/reels': 'Reels',
+  '/dashboard/handbook': 'Template Handbook',
   '/dashboard/help': 'Help & Docs',
   '/dashboard/ai-images': 'AI Images',
 }
@@ -58,7 +56,7 @@ function getPageTitle(pathname: string | null): string {
   return match ? match[1] : 'Dashboard'
 }
 
-export function DashboardHeader({ user, lensCount, isUnlocked = false, isStaff = false }: DashboardHeaderProps) {
+export function DashboardHeader({ user, lensCount, isStaff = false }: DashboardHeaderProps) {
   const router = useRouter()
   const pathname = usePathname()
   const pageTitle = getPageTitle(pathname)
@@ -145,7 +143,7 @@ export function DashboardHeader({ user, lensCount, isUnlocked = false, isStaff =
                   className="w-[280px] bg-secondary border-none p-0"
                 >
                   <SheetTitle className="sr-only">Navigation</SheetTitle>
-                  <NavSheetContent onClose={() => setMobileOpen(false)} isUnlocked={isUnlocked} isStaff={isStaff} />
+                  <NavSheetContent onClose={() => setMobileOpen(false)} isStaff={isStaff} />
                 </SheetContent>
               </Sheet>
             ) : (

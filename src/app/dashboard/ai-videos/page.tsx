@@ -14,22 +14,14 @@ export default async function AiVideosPage() {
   if (!user) redirect('/auth')
 
   const PAGE_SIZE = 50
-  const [{ data: videos, count: totalCount }, { data: publisher }] = await Promise.all([
-    supabase
-      .from('ai_video_generations')
-      .select('*', { count: 'exact' })
-      .eq('publisher_id', user.id)
-      .is('source', null) // Story Studio clips live in their own project view
-      .order('created_at', { ascending: false })
-      .limit(PAGE_SIZE),
-    supabase
-      .from('publishers')
-      .select('full_platform_access')
-      .eq('id', user.id)
-      .single(),
-  ])
+  const { data: videos, count: totalCount } = await supabase
+    .from('ai_video_generations')
+    .select('*', { count: 'exact' })
+    .eq('publisher_id', user.id)
+    .is('source', null) // Story Studio clips live in their own project view
+    .order('created_at', { ascending: false })
+    .limit(PAGE_SIZE)
 
-  const isUnlocked = publisher?.full_platform_access ?? false
   const maxConcurrent = parseInt(process.env.MAX_USER_CONCURRENT_JOBS ?? '2', 10) || 2
 
   return (

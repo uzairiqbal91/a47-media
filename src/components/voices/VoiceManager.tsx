@@ -7,7 +7,11 @@ import { VoiceUploader } from './VoiceUploader'
 import { Mic, Trash2, Loader2 } from 'lucide-react'
 import type { ClonedVoice } from '@/types/database'
 
-export function VoiceManager() {
+/**
+ * @param onVoicesChanged optional callback fired after a clone is created or deleted, so an embedding
+ *   surface (e.g. the workspace Brand Setup link picker) can refresh its own view of the voice list.
+ */
+export function VoiceManager({ onVoicesChanged }: { onVoicesChanged?: () => void } = {}) {
   const [voices, setVoices] = useState<ClonedVoice[]>([])
   const [loading, setLoading] = useState(true)
   const [showUploader, setShowUploader] = useState(false)
@@ -40,6 +44,7 @@ export function VoiceManager() {
       const res = await fetch(`/api/voices/${voice.id}`, { method: 'DELETE' })
       if (res.ok) {
         setVoices(prev => prev.filter(v => v.id !== voice.id))
+        onVoicesChanged?.()
       }
     } catch (err) {
       console.error('Failed to delete voice:', err)
@@ -51,6 +56,7 @@ export function VoiceManager() {
   const handleUploadSuccess = () => {
     setShowUploader(false)
     loadVoices()
+    onVoicesChanged?.()
   }
 
   if (loading) {

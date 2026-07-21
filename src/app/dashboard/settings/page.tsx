@@ -46,7 +46,7 @@ export default async function SettingsPage() {
         lenses={lensesResult.data || []}
         formats={formatsResult.data || []}
         socialConnections={socialResult.data || []}
-        isUnlocked={publisherResult.data?.full_platform_access ?? false}
+        isStaff={publisherResult.data?.is_staff ?? false}
       />
     </div>
   )

@@ -15,10 +15,10 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Get current status, completeness fields, and lens archive status in one query
+    // Get current status, the instruction, and the legacy completeness/lens-archive fields in one query.
     const { data: existing, error: fetchError } = await supabase
       .from('automations')
-      .select('status, format_spec_id, lens_id, lenses (archived_at)')
+      .select('status, selection_criteria, format_spec_id, lens_id, lenses (archived_at)')
       .eq('id', id)
       .eq('publisher_id', user.id)
       .single()
@@ -30,29 +30,36 @@ export async function POST(
     // Toggle status
     const newStatus = existing.status === 'active' ? 'paused' : 'active'
 
-    // Validate completeness before activation
+    // Validate the automation can actually run before (re)activating it. Agent-driven automations
+    // (dashboard-consolidation Phase 2) run on a saved instruction + the workspace's own brand identity
+    // — so a non-empty instruction is sufficient, and `format_spec_id`/`lens_id` are NULL by design.
+    // Legacy article-selection automations still need a format + a live lens. Accept EITHER model so
+    // both can be paused AND resumed (the old gate required format+lens, which permanently trapped
+    // every new agent-driven automation in `paused` — there is no lens/format picker anymore).
     if (newStatus === 'active') {
-      if (!existing.format_spec_id) {
+      const instruction =
+        typeof (existing.selection_criteria as { instruction?: unknown } | null)?.instruction === 'string'
+          ? ((existing.selection_criteria as { instruction: string }).instruction).trim()
+          : ''
+      const hasLegacyPipeline = Boolean(existing.format_spec_id && existing.lens_id)
+
+      if (!instruction && !hasLegacyPipeline) {
         return NextResponse.json(
-          { error: 'Cannot activate: no content format selected. Edit this automation to choose a format.' },
-          { status: 400 }
-        )
-      }
-      if (!existing.lens_id) {
-        return NextResponse.json(
-          { error: 'Cannot activate: no House Lens selected. Edit this automation to choose a House Lens.' },
+          { error: 'Cannot activate: add an instruction for this automation before enabling it.' },
           { status: 400 }
         )
       }
 
-      // Check if the lens is archived (from the JOIN above)
-      const lensData = existing.lenses as { archived_at: string | null } | { archived_at: string | null }[] | null
-      const lensRecord = Array.isArray(lensData) ? lensData[0] : lensData
-      if (lensRecord?.archived_at) {
-        return NextResponse.json(
-          { error: 'Cannot activate: the selected House Lens has been archived. Edit this automation to choose a different lens.' },
-          { status: 400 }
-        )
+      // Legacy-pipeline path only: the chosen House Lens must not be archived.
+      if (!instruction && hasLegacyPipeline) {
+        const lensData = existing.lenses as { archived_at: string | null } | { archived_at: string | null }[] | null
+        const lensRecord = Array.isArray(lensData) ? lensData[0] : lensData
+        if (lensRecord?.archived_at) {
+          return NextResponse.json(
+            { error: 'Cannot activate: the selected House Lens has been archived. Edit this automation to choose a different lens.' },
+            { status: 400 }
+          )
+        }
       }
     }
 

@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils'
 export default function WorkspaceLibraryPage() {
   const [statusFilter, setStatusFilter] = useState('all')
   const [formatFilter, setFormatFilter] = useState('all')
+  const [sourceFilter, setSourceFilter] = useState('all')
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list')
 
   return (
@@ -24,8 +25,10 @@ export default function WorkspaceLibraryPage() {
         <ContentFeedFilters
           statusFilter={statusFilter}
           formatFilter={formatFilter}
+          sourceFilter={sourceFilter}
           onStatusChange={setStatusFilter}
           onFormatChange={setFormatFilter}
+          onSourceChange={setSourceFilter}
         />
         {/* List / grid view toggle */}
         <div className="flex items-center rounded-md border border-border p-0.5" role="group" aria-label="View mode">
@@ -56,7 +59,7 @@ export default function WorkspaceLibraryPage() {
         </div>
       </div>
 
-      <ContentFeed statusFilter={statusFilter} formatFilter={formatFilter} viewMode={viewMode} />
+      <ContentFeed statusFilter={statusFilter} formatFilter={formatFilter} sourceFilter={sourceFilter} viewMode={viewMode} />
     </div>
   )
 }
