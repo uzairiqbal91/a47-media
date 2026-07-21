@@ -10,9 +10,10 @@ not enforced yet.
 | File | Gate |
 |---|---|
 | `PREPARED_set_workspace_id_not_null.sql` | `GET /api/workspaces/cutover-status` shows zero NULL `client_workspace_id` rows on every table — see `docs/WORKSPACE-MODEL.md` ("Cutover Gate") |
-| `PREPARED_20260721_workspace_automations.sql` | Hand-run BEFORE deploying the dashboard-consolidation U11 create code (backward-compatible with current code). Relaxes `automations.format_spec_id` NOT NULL so agent-driven automations can write NULL lens/format. |
 
-_Applied and graduated into `supabase/migrations/`: `PREPARED_20260720_drop_figma_template_tables.sql` (the Figma-table drop) → `migrations/20260720_drop_figma_template_tables.sql`, hand-run on prod 2026-07-20 after the plan-2026-07-20-003 retirement deployed._
+_Applied and graduated into `supabase/migrations/`:_
+- _`PREPARED_20260720_drop_figma_template_tables.sql` (the Figma-table drop) → `migrations/20260720_drop_figma_template_tables.sql`, hand-run on prod 2026-07-20 after the plan-2026-07-20-003 retirement deployed._
+- _`PREPARED_20260721_workspace_automations.sql` (relax `automations.format_spec_id` NOT NULL for the agent-driven engine) → `migrations/20260721_workspace_automations.sql`, applied to prod 2026-07-21 during the PR #416 review._
 
 The operator hand-runs a prepared file in the Supabase SQL Editor when its
 gate is met, then renames it INTO `supabase/migrations/` under a timestamped
