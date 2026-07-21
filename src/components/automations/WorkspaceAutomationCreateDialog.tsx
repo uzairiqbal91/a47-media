@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -24,12 +24,15 @@ import { Loader2 } from 'lucide-react'
 import type { AutomationWithRelations } from '@/types/database'
 
 /**
- * In-workspace automation create flow (dashboard-consolidation Phase 2, U11 / R12, R13).
+ * In-workspace automation create/edit flow (dashboard-consolidation Phase 2, U11 / R12, R13).
  *
- * Replaces the retired dashboard wizard: an automation is just an instruction + a schedule. The
- * workspace's own approved brand identity IS the lens, so there is no lens/format to pick. The
- * instruction carries all intent, so it has a placeholder, an empty/min-length guard with an inline
- * error, and a max cap consistent with the agent's 10k message limit.
+ * An automation is just an instruction + a schedule — the workspace's own approved brand identity IS
+ * the lens, so there is no lens/format to pick. The instruction carries all intent, so it has a
+ * placeholder, an empty/min-length guard with an inline error, and a max cap consistent with the
+ * agent's 10k message limit.
+ *
+ * Pass `automation` to EDIT it in place (PATCH); omit it to CREATE (POST). The form is identical either
+ * way; only the pre-fill, the endpoint, and the labels differ.
  */
 
 const MAX_INSTRUCTION_LENGTH = 10000
@@ -61,13 +64,19 @@ export function WorkspaceAutomationCreateDialog({
   workspaceId,
   open,
   onOpenChange,
-  onCreated,
+  onSaved,
+  automation,
 }: {
   workspaceId: string
   open: boolean
   onOpenChange: (open: boolean) => void
-  onCreated: (automation: AutomationWithRelations) => void
+  /** Called with the created OR updated automation. */
+  onSaved: (automation: AutomationWithRelations) => void
+  /** When set, the dialog edits this automation in place (PATCH) instead of creating a new one. */
+  automation?: AutomationWithRelations | null
 }) {
+  const isEdit = !!automation
+
   const [name, setName] = useState('')
   const [instruction, setInstruction] = useState('')
   const [scheduleType, setScheduleType] = useState<ScheduleType>('daily')
@@ -78,18 +87,31 @@ export function WorkspaceAutomationCreateDialog({
   const [error, setError] = useState<string | null>(null)
   const [instructionError, setInstructionError] = useState<string | null>(null)
 
-  const timezoneOptions = Array.from(new Set([detectTimezone(), ...COMMON_TIMEZONES]))
+  const timezoneOptions = Array.from(new Set([detectTimezone(), ...COMMON_TIMEZONES, ...(automation?.timezone ? [automation.timezone] : [])]))
 
-  function reset() {
-    setName('')
-    setInstruction('')
-    setScheduleType('daily')
-    setScheduleTime('09:00')
-    setScheduleDays([1, 2, 3, 4, 5])
-    setTimezone(detectTimezone())
+  // Pre-fill when the dialog opens: from the automation (edit) or defaults (create). Keyed on the
+  // automation id so it runs once per open and does not clobber the user's in-progress edits.
+  useEffect(() => {
+    if (!open) return
+    if (automation) {
+      setName(automation.name ?? '')
+      setInstruction(automation.selection_criteria?.instruction ?? '')
+      setScheduleType((automation.schedule_type as ScheduleType) ?? 'daily')
+      setScheduleTime((automation.schedule_time ?? '09:00:00').slice(0, 5))
+      setScheduleDays(automation.schedule_days?.length ? automation.schedule_days : [1, 2, 3, 4, 5])
+      setTimezone(automation.timezone ?? detectTimezone())
+    } else {
+      setName('')
+      setInstruction('')
+      setScheduleType('daily')
+      setScheduleTime('09:00')
+      setScheduleDays([1, 2, 3, 4, 5])
+      setTimezone(detectTimezone())
+    }
     setError(null)
     setInstructionError(null)
-  }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, automation?.id])
 
   function toggleDay(day: number) {
     setScheduleDays((prev) =>
@@ -117,38 +139,54 @@ export function WorkspaceAutomationCreateDialog({
 
     setSubmitting(true)
     try {
-      const res = await fetch('/api/automations', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: name.trim() || 'Untitled automation',
-          instruction: trimmedInstruction,
-          schedule_type: scheduleType,
-          schedule_time: scheduleType === 'hourly' ? null : `${scheduleTime}:00`,
-          schedule_days: scheduleType === 'weekly' ? scheduleDays : undefined,
-          timezone,
-          client_workspace_id: workspaceId,
-        }),
-      })
+      const schedule = {
+        schedule_type: scheduleType,
+        schedule_time: scheduleType === 'hourly' ? null : `${scheduleTime}:00`,
+        schedule_days: scheduleType === 'weekly' ? scheduleDays : null,
+        timezone,
+      }
+
+      const res = isEdit
+        ? await fetch(`/api/automations/${automation!.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: name.trim() || 'Untitled automation',
+              selection_criteria: { instruction: trimmedInstruction },
+              ...schedule,
+            }),
+          })
+        : await fetch('/api/automations', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: name.trim() || 'Untitled automation',
+              instruction: trimmedInstruction,
+              ...schedule,
+              client_workspace_id: workspaceId,
+            }),
+          })
+
       const data = await res.json()
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to create automation')
+        throw new Error(data.error || `Failed to ${isEdit ? 'update' : 'create'} automation`)
       }
-      onCreated(data.automation)
-      reset()
+      onSaved(data.automation)
       onOpenChange(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create automation')
+      setError(err instanceof Error ? err.message : `Failed to ${isEdit ? 'update' : 'create'} automation`)
     } finally {
       setSubmitting(false)
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!submitting) { if (!o) reset(); onOpenChange(o) } }}>
+    <Dialog open={open} onOpenChange={(o) => { if (!submitting) onOpenChange(o) }}>
       <DialogContent className="sm:max-w-lg bg-card border-border max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="font-display text-xl font-bold text-foreground">New automation</DialogTitle>
+          <DialogTitle className="font-display text-xl font-bold text-foreground">
+            {isEdit ? 'Edit automation' : 'New automation'}
+          </DialogTitle>
           <DialogDescription className="font-sans text-muted-foreground">
             The agent runs your instruction on schedule, against this client&apos;s own brand, and drops
             one draft into the feed for review.
@@ -260,11 +298,15 @@ export function WorkspaceAutomationCreateDialog({
         </div>
 
         <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => { reset(); onOpenChange(false) }} disabled={submitting}>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
             Cancel
           </Button>
           <Button onClick={handleSubmit} disabled={submitting}>
-            {submitting ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Creating…</> : 'Create automation'}
+            {submitting ? (
+              <><Loader2 className="w-4 h-4 mr-2 animate-spin" />{isEdit ? 'Saving…' : 'Creating…'}</>
+            ) : (
+              isEdit ? 'Save changes' : 'Create automation'
+            )}
           </Button>
         </DialogFooter>
       </DialogContent>
