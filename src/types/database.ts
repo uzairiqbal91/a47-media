@@ -698,8 +698,11 @@ export interface Automation {
   schedule_days?: number[] // [0-6] where 0=Sunday (JS convention), for weekly schedules
   timezone: string
   selection_criteria: SelectionCriteria
-  format_spec_id: string
-  lens_id: string
+  // Agent-driven automations (dashboard-consolidation Phase 2) create with both NULL — the
+  // workspace's own approved brand identity is the lens, and the instruction rides in
+  // `selection_criteria`. Legacy article-selection automations still carry non-null values.
+  format_spec_id: string | null
+  lens_id: string | null
   created_at: string
   updated_at: string
   last_run_at?: string

@@ -69,34 +69,14 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Failed to fetch automations' }, { status: 500 })
     }
 
-    const automationsWithLiveStats = await Promise.all(
-      (automations || []).map(async (automation: any) => {
-        const { count: liveRunCount } = await supabase
-          .from('runs')
-          .select('*', { count: 'exact', head: true })
-          .eq('publisher_id', user.id)
-          .eq('automation_id', automation.id)
-
-        const { data: latestRun } = await supabase
-          .from('runs')
-          .select('created_at')
-          .eq('publisher_id', user.id)
-          .eq('automation_id', automation.id)
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle()
-
-        return {
-          ...automation,
-          run_count: liveRunCount || 0,
-          last_run_at: latestRun?.created_at || null,
-        }
-      })
-    )
-
+    // run_count / last_run_at come straight from the automations row. The agent-driven engine never
+    // stamps `runs.automation_id` (the runner is never handed the automation id), so the old per-row
+    // override against `runs` reported "0 runs / Never" for every agent-driven automation AND hid the
+    // cron-maintained counters — with an N+1 to boot. The cron stamps last_run_at + run_count at claim
+    // time, so the automations row is the source of truth for these now.
     return NextResponse.json({
       success: true,
-      automations: automationsWithLiveStats,
+      automations: automations || [],
     })
   } catch (error) {
     console.error('Error in GET /api/automations:', error)
@@ -214,6 +194,16 @@ export async function POST(request: NextRequest) {
 
     if (error) {
       console.error('Error creating automation:', error)
+      // Deploy-order guard: agent-driven creates write NULL `format_spec_id`, which needs the U12
+      // migration (DROP NOT NULL) applied first. If that hand-run DDL has not landed yet, Postgres
+      // raises 23502 here — surface a diagnosable message instead of a generic 500 so the failure
+      // points at the pending migration rather than looking like a random server error.
+      if ((error as { code?: string }).code === '23502') {
+        return NextResponse.json(
+          { error: 'The automations engine is not fully cut over yet (a database migration is pending). Please try again shortly.' },
+          { status: 503 },
+        )
+      }
       return NextResponse.json({ error: 'Failed to create automation' }, { status: 500 })
     }
 

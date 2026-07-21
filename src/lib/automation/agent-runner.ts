@@ -31,6 +31,17 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 /** Per-workspace concurrent-task ceiling — mirrors the chat route's guard. */
 export const MAX_CONCURRENT_TASKS = 3
 
+/**
+ * Tools HARD-STRIPPED from an unattended run regardless of the workspace's `enabledTools`, because no
+ * human is present to catch a bad action. `publish_content` is the load-bearing one: even for a
+ * non-regulated workspace that legitimately enabled publishing for interactive chat, a scheduled
+ * automation must never post to the client's real social account autonomously (plan AE4 — "nothing is
+ * posted to any social account"). The headless prompt also asks the agent not to publish, but that is
+ * a hint; this is the boundary — enforced both by omitting the tool from the model's context AND by
+ * refusing it at execution (a model can call a name it was never offered).
+ */
+const HEADLESS_FORBIDDEN_TOOLS: readonly string[] = ['publish_content']
+
 /** Caps for one headless turn. Wall-clock is sized well under the 300s function budget so the cron's
  *  sequential loop over multiple due automations makes progress. */
 export interface AgentTurnCaps {
@@ -166,6 +177,10 @@ export async function runWorkspaceAgentTurn(
     .single()
 
   if (taskError || !task) {
+    // Compensating delete: the conversation was inserted a step earlier and is NOT transactional with
+    // the task, so without this a task-insert failure strands a phantom empty "New conversation" in the
+    // workspace's conversation list. Best-effort — a failed cleanup is a rare, harmless orphan.
+    await serviceClient.from('agent_conversations').delete().eq('id', conversationId)
     return { ok: false, reason: 'infra_error', message: 'Failed to create task.' }
   }
   const taskId = task.id as string
@@ -185,6 +200,7 @@ export async function runWorkspaceAgentTurn(
       writer: NOOP_WRITER,
       signal: abortController.signal,
       caps: { deadlineAt: Date.now() + caps.maxWallClockMs },
+      forbiddenTools: HEADLESS_FORBIDDEN_TOOLS,
     })
   } catch {
     // The loop persists its own 'failed' status on a thrown error; the reconcile below normalizes it.

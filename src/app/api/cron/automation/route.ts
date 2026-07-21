@@ -19,11 +19,16 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { getDueAutomations } from '@/lib/automation/scheduler'
-import { runWorkspaceAgentTurn } from '@/lib/automation/agent-runner'
+import { runWorkspaceAgentTurn, DEFAULT_AGENT_TURN_CAPS } from '@/lib/automation/agent-runner'
 
 // 300: the per-run wall-clock cap is sized well under this, so the cron's sequential loop over
 // multiple due automations makes progress within one function invocation.
 export const maxDuration = 300
+
+// Whole-cycle budget: stop CLAIMING new runs once one more full turn (maxWallClockMs) can't finish
+// under the 300s function ceiling (15s reserved for pre/post-flight DB work). Without this, 2+
+// automations due in the same minute sum past 300s and the invocation is hard-killed mid-turn.
+const CRON_TIME_BUDGET_MS = 285_000
 
 interface AutomationRunSummary {
   automationId: string
@@ -53,6 +58,7 @@ export async function GET(request: NextRequest) {
     }
 
     const results: AutomationRunSummary[] = []
+    const cycleStart = Date.now()
 
     // 2. Execute each due automation sequentially, as its owner.
     for (const automation of dueAutomations) {
@@ -61,17 +67,53 @@ export async function GET(request: NextRequest) {
           ? automation.selection_criteria.instruction.trim()
           : ''
       const workspaceId = automation.client_workspace_id
+      const runnable = Boolean(instruction && workspaceId)
 
-      // CLAIM at the top of the tick — stamp last_run_at NOW so the every-minute cron cannot
-      // re-select this row while its (possibly multi-minute) run is in flight. Done even for skipped
-      // rows below so a malformed legacy row cannot be re-selected every minute either.
-      await client
+      // Whole-cycle budget: for a runnable row, don't even claim it if a full turn can't finish inside
+      // the function ceiling — leave it UNSTAMPED so the next minute's tick (a fresh invocation) picks
+      // it up. Later rows would also exceed, so stop the cycle. (Deferring an already-claimed row would
+      // strand it: stamped-but-not-run → not re-selected until its next natural schedule window.)
+      if (
+        runnable &&
+        Date.now() - cycleStart + DEFAULT_AGENT_TURN_CAPS.maxWallClockMs > CRON_TIME_BUDGET_MS
+      ) {
+        console.log(
+          '[AutomationExecute] Time budget reached; deferring remaining due automations to the next tick',
+        )
+        break
+      }
+
+      // CLAIM atomically (CAS on last_run_at). A plain unconditional stamp let two overlapping cron
+      // invocations (Vercel does NOT serialize crons) each run the SAME row from their own stale
+      // getDueAutomations snapshot → duplicate drafts + double credit spend. Updating only while
+      // last_run_at is still the value we observed makes exactly one invocation win the row; the loser
+      // updates zero rows and skips. Stamping happens for skipped rows too so a malformed legacy row
+      // isn't re-selected every minute.
+      const observedLastRun = automation.last_run_at ?? null
+      let claimQuery = client
         .from('automations')
         .update({ last_run_at: new Date().toISOString(), run_count: (automation.run_count ?? 0) + 1 })
         .eq('id', automation.id)
+      claimQuery =
+        observedLastRun === null
+          ? claimQuery.is('last_run_at', null)
+          : claimQuery.eq('last_run_at', observedLastRun)
+      const { data: claimedRows, error: claimError } = await claimQuery.select('id')
 
-      // Skip legacy / malformed rows the new engine can't run: no instruction, or no workspace to run
-      // the agent against (client_workspace_id is nullable in the baseline).
+      if (claimError) {
+        console.error(`[AutomationExecute] Failed to claim automation ${automation.id}:`, claimError)
+        results.push({ automationId: automation.id, ok: false, reason: 'claim_error' })
+        continue
+      }
+      if (!claimedRows || claimedRows.length === 0) {
+        // Another concurrent tick already claimed this row this window — never double-run it.
+        results.push({ automationId: automation.id, ok: false, reason: 'already_claimed' })
+        continue
+      }
+
+      // Skip legacy / malformed rows the new engine can't run (already claimed above, so they aren't
+      // re-selected every minute): no instruction, or no workspace to run the agent against. Written as
+      // the explicit disjunction (not `!runnable`) so TypeScript narrows `workspaceId` to non-null below.
       if (!instruction || !workspaceId) {
         console.warn(
           `[AutomationExecute] Skipping automation ${automation.id}: ${!instruction ? 'no instruction' : 'no workspace'}`,
@@ -84,18 +126,25 @@ export async function GET(request: NextRequest) {
         continue
       }
 
-      const outcome = await runWorkspaceAgentTurn({
-        workspaceId,
-        ownerUserId: automation.publisher_id,
-        instruction,
-        serviceClient: client,
-      })
+      // Per-item guard: one automation's unexpected throw (a transient pooler error in the runner's
+      // pre-flight, etc.) must not abandon every automation queued after it this tick.
+      try {
+        const outcome = await runWorkspaceAgentTurn({
+          workspaceId,
+          ownerUserId: automation.publisher_id,
+          instruction,
+          serviceClient: client,
+        })
 
-      results.push(
-        outcome.ok
-          ? { automationId: automation.id, ok: true, status: outcome.status }
-          : { automationId: automation.id, ok: false, reason: outcome.reason },
-      )
+        results.push(
+          outcome.ok
+            ? { automationId: automation.id, ok: true, status: outcome.status }
+            : { automationId: automation.id, ok: false, reason: outcome.reason },
+        )
+      } catch (err) {
+        console.error(`[AutomationExecute] Run threw for automation ${automation.id}:`, err)
+        results.push({ automationId: automation.id, ok: false, reason: 'infra_error' })
+      }
     }
 
     const successCount = results.filter((r) => r.ok && r.status === 'completed').length

@@ -37,6 +37,7 @@ const OWNER = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
  *  next response off `queue`, in the exact order the runner reaches them. */
 function makeClient(queue: unknown[]) {
   const updates: Array<Record<string, unknown>> = []
+  const inserts: Array<Record<string, unknown>> = []
   const shift = () => Promise.resolve(queue.shift())
   const builder: Record<string | symbol, unknown> = new Proxy(
     {},
@@ -45,11 +46,12 @@ function makeClient(queue: unknown[]) {
         if (prop === 'then') return (res: (v: unknown) => unknown, rej: (e: unknown) => unknown) => shift().then(res, rej)
         if (prop === 'single') return () => shift()
         if (prop === 'update') return (payload: Record<string, unknown>) => { updates.push(payload); return builder }
+        if (prop === 'insert') return (payload: Record<string, unknown>) => { inserts.push(payload); return builder }
         return () => builder
       },
     },
   )
-  return { client: { from: () => builder } as never, updates }
+  return { client: { from: () => builder } as never, updates, inserts }
 }
 
 function actorOk() {
@@ -91,7 +93,7 @@ describe('runWorkspaceAgentTurn', () => {
 
   it('happy path: runs the loop as the OWNER and reports a produced draft', async () => {
     actorOk()
-    const { client } = makeClient([
+    const { client, inserts } = makeClient([
       { count: 0 },
       { data: { id: 'conv1' }, error: null },
       { data: { id: 'task1' }, error: null },
@@ -99,13 +101,20 @@ describe('runWorkspaceAgentTurn', () => {
     ])
     const out = await runWorkspaceAgentTurn({ workspaceId: WS, ownerUserId: OWNER, instruction: 'write a roundup', serviceClient: client })
     expect(out).toEqual({ ok: true, status: 'completed', draftProduced: true, taskId: 'task1', conversationId: 'conv1' })
-    // Loop runs headless as the owner, with a wall-clock deadline and no request/SSE dependency.
+    // Owner attribution — the DB half. The conversation and task are WRITTEN as the owner with the
+    // automation trigger, the exact invariant a refactor (e.g. swapping in actor.actorUserId) could
+    // silently break while every other assertion still passed.
+    expect(inserts[0]).toMatchObject({ workspace_id: WS, started_by: OWNER })
+    expect(inserts[1]).toMatchObject({ triggered_by: OWNER, trigger_type: 'automation' })
+    // Loop runs headless as the owner, with a wall-clock deadline, no request/SSE dependency, and
+    // publish_content hard-stripped so an unattended run can never post to a real account.
     const call = vi.mocked(runAgentLoop).mock.calls[0][0]
     expect(call.userId).toBe(OWNER)
     expect(call.taskId).toBe('task1')
     expect(call.conversationId).toBe('conv1')
     expect(call.caps?.deadlineAt).toBeGreaterThan(Date.now())
     expect(call.signal).toBeInstanceOf(AbortSignal)
+    expect(call.forbiddenTools).toContain('publish_content')
   })
 
   it('iteration exhaustion → honest non-success status, no draft', async () => {

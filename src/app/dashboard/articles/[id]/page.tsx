@@ -107,8 +107,10 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
     notFound()
   }
 
-  const backHref = '/dashboard'
-  const backLabel = 'Back to Dashboard'
+  // `/dashboard` is now a redirect stub → point straight at the landing tool (mirrors the
+  // "Ready to Create?" CTA below, repointed in this same retirement).
+  const backHref = '/dashboard/ai-videos'
+  const backLabel = 'Back to AI Videos'
 
   const relativeTime = getRelativeTime(article.date || article.created_at)
   const trendingLabel = getTrendingLabel(article.trending_velocity)
