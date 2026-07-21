@@ -672,6 +672,13 @@ export type TrendingVelocityFilter = 'low' | 'medium' | 'high'
 export type RecencyHours = 6 | 12 | 24 | 48
 
 export interface SelectionCriteria {
+  /**
+   * Agent-driven automations (dashboard-consolidation Phase 2): the saved natural-language
+   * instruction the workspace agent runs each scheduled tick, against the workspace's own brand
+   * identity. This is the ONLY field the new engine reads; the article-selection fields below are
+   * legacy (the retired pipeline) and are ignored by `runWorkspaceAgentTurn`.
+   */
+  instruction?: string
   categories?: string[]
   keywords?: string[]              // legacy — kept for backward compat
   topic_description?: string       // natural language topic input (replaces keywords)

@@ -1,0 +1,43 @@
+-- dashboard-consolidation Phase 2, U12 — relax `automations.format_spec_id` NOT NULL for the
+-- agent-driven automation engine (PREPARED, hand-run by Ken).
+--
+-- ─── Why prepared, and why BEFORE the code deploys ───
+--
+-- Agent-driven automations store their instruction in `selection_criteria.instruction` and use the
+-- workspace's own approved brand identity as the lens, so the new create path (POST /api/automations,
+-- U11) writes NULL for both `lens_id` (already nullable) and `format_spec_id`. `format_spec_id` is
+-- currently NOT NULL in prod (verified 2026-07-21 via information_schema), so every new-model INSERT
+-- would 23502 in the window between the U11 code deploying and this DDL running.
+--
+-- This relaxation is BACKWARD-COMPATIBLE: the old code always supplied a non-null `format_spec_id`, so
+-- running it first breaks nothing and closes the 23502 window entirely. Hand-run it BEFORE deploying
+-- U11's create code.
+--
+-- `agent_tasks.trigger_type` does NOT need widening: its CHECK already admits 'automation'
+-- (`agent_tasks_trigger_type_check` = chat | automation | cron, verified 2026-07-21 via pg_constraint),
+-- and `task_type` carries no CHECK. The runner writes `trigger_type='automation'`, `task_type='chat_response'`.
+--
+-- ─── DO NOT put this in supabase/migrations/ until applied ───
+-- The replay/integration harnesses apply supabase/migrations/*.sql wholesale; a copy here would enforce
+-- the relaxation on every fresh build (harmless direction, but keep the prepared→graduate discipline).
+-- After hand-running on prod, rename INTO supabase/migrations/ under a timestamped name with an
+-- `APPLIED TO PROD <date>` header so the replay tooling matches prod.
+--
+-- Idempotent: DROP NOT NULL is a no-op the second time.
+
+ALTER TABLE automations ALTER COLUMN format_spec_id DROP NOT NULL;
+
+-- Post-apply control inserts (run in an always-rolled-back DO block to prove the relaxation without
+-- leaving rows). Both must succeed:
+--
+--   BEGIN;
+--   -- (1) an automations row with NULL format_spec_id now inserts
+--   INSERT INTO automations (publisher_id, client_workspace_id, name, status, schedule_type, timezone,
+--                            selection_criteria, format_spec_id, lens_id)
+--   VALUES ('<some-owner-uuid>', '<some-workspace-uuid>', 'ctl', 'active', 'daily', 'UTC',
+--           '{"instruction":"ctl"}'::jsonb, NULL, NULL);
+--   -- (2) an agent_tasks row with trigger_type='automation' inserts (CHECK already admits it)
+--   INSERT INTO agent_tasks (workspace_id, triggered_by, trigger_type, status, task_type, input)
+--   VALUES ('<some-workspace-uuid>', '<some-owner-uuid>', 'automation', 'processing', 'chat_response',
+--           '{"message":"ctl"}'::jsonb);
+--   ROLLBACK;

@@ -12,6 +12,8 @@ import { Loader2 } from 'lucide-react'
 interface ContentFeedProps {
   statusFilter: string
   formatFilter: string
+  /** Feed triage (U14/R21): 'all' | 'automation'. Defaults to 'all' when omitted. */
+  sourceFilter?: string
   /**
    * When provided (even as null), the feed is scoped to one chat conversation — the Chat+Feed panel
    * passes the active conversation; a null value shows an empty feed (no conversation yet). Omit the
@@ -22,7 +24,7 @@ interface ContentFeedProps {
   viewMode?: 'list' | 'grid'
 }
 
-export function ContentFeed({ statusFilter, formatFilter, conversationId, viewMode = 'list' }: ContentFeedProps) {
+export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, viewMode = 'list' }: ContentFeedProps) {
   const { workspace, feedRefreshKey, pendingGeneration } = useWorkspace()
   const scoped = conversationId !== undefined
   const [items, setItems] = useState<FeedItem[]>([])
@@ -48,6 +50,7 @@ export function ContentFeed({ statusFilter, formatFilter, conversationId, viewMo
       const params = new URLSearchParams({ workspace_id: workspace.id })
       if (statusFilter && statusFilter !== 'all') params.set('status', statusFilter)
       if (formatFilter && formatFilter !== 'all') params.set('format', formatFilter)
+      if (sourceFilter && sourceFilter !== 'all') params.set('source', sourceFilter)
       if (scoped && conversationId) params.set('conversation_id', conversationId)
       if (cursor) params.set('cursor', cursor)
 
@@ -57,7 +60,7 @@ export function ContentFeed({ statusFilter, formatFilter, conversationId, viewMo
       }
       return res.json() as Promise<{ items: FeedItem[]; nextCursor: string | null; hasMore: boolean; regulated?: boolean }>
     },
-    [workspace.id, statusFilter, formatFilter, scoped, conversationId]
+    [workspace.id, statusFilter, formatFilter, sourceFilter, scoped, conversationId]
   )
 
   // Initial load + reload on filter change

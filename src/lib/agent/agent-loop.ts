@@ -28,6 +28,44 @@ export interface SSEWriter {
   write(event: AgentSSEEvent): void
 }
 
+/**
+ * Optional run caps for the headless automation runner (KTD7 / U9). Chat passes none — the loop is
+ * byte-identical when `caps` is undefined. The wall-clock ceiling is enforced by the caller via an
+ * `AbortSignal` (checked at each iteration boundary); `deadlineAt` lets the loop additionally refuse
+ * to *start* a long/paid render tool it cannot finish inside the budget, steering the agent to wrap
+ * up rather than blowing the function's 300s ceiling mid-render (a static withDeadline sum can't do
+ * this because the agent picks its tool sequence at runtime).
+ */
+export interface AgentRunCaps {
+  /** Epoch-ms wall-clock deadline for the whole turn. */
+  deadlineAt: number
+}
+
+/**
+ * Minimum wall-clock a long/paid render tool needs before it is worth starting. Only these tools are
+ * gated — cheap text/read tools always run. Estimates are conservative floors, not SLAs; the point is
+ * to avoid kicking off a multi-minute render with seconds left on the clock.
+ */
+const PAID_TOOL_MIN_MS: Partial<Record<AgentToolName, number>> = {
+  generate_full_pipeline: 60_000,
+  generate_video: 30_000,
+  render_video: 60_000,
+}
+
+/**
+ * True when starting `toolName` now would blow the run's wall-clock deadline. Pure + exported so the
+ * automation runner's budget behaviour is unit-testable without driving the whole loop.
+ */
+export function paidToolExceedsDeadline(
+  toolName: AgentToolName,
+  now: number,
+  deadlineAt: number,
+): boolean {
+  const estMs = PAID_TOOL_MIN_MS[toolName]
+  if (estMs == null) return false
+  return now + estMs > deadlineAt
+}
+
 export type AgentSSEEvent =
   | { type: 'text_delta'; content: string }
   | { type: 'tool_call_start'; toolName: string; toolCallId: string }
@@ -46,6 +84,8 @@ interface AgentLoopInput {
   serviceClient: SupabaseClient
   writer: SSEWriter
   signal?: AbortSignal
+  /** Headless automation run caps (U9). Undefined for interactive chat. */
+  caps?: AgentRunCaps
 }
 
 interface OpenRouterMessage {
@@ -423,6 +463,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
     serviceClient,
     writer,
     signal,
+    caps,
   } = input
 
   // CAS: claim task (processing → executing)
@@ -598,6 +639,29 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
             toolArgs = JSON.parse(toolCall.function.arguments || '{}')
           } catch {
             toolArgs = {}
+          }
+
+          // Headless run budget (U9/KTD7): refuse to START a long/paid render tool that cannot finish
+          // inside the wall-clock deadline. The synthetic result steers the agent to finalize with what
+          // it has rather than kicking off a render the function will be killed mid-way through. Only
+          // active when `caps` is set (automation path) — chat is unaffected.
+          if (caps && paidToolExceedsDeadline(toolName, Date.now(), caps.deadlineAt)) {
+            const skipResult = {
+              success: false,
+              error: `Skipped ${toolName}: not enough time budget remains for this render. Finish with what you already have and call complete_task.`,
+            }
+            writer.write({
+              type: 'tool_call_result',
+              toolCallId: toolCall.id,
+              result: skipResult,
+              success: false,
+            })
+            messages.push({
+              role: 'tool',
+              content: JSON.stringify(skipResult),
+              tool_call_id: toolCall.id,
+            })
+            continue
           }
 
           writer.write({

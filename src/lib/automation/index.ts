@@ -6,8 +6,5 @@ export {
   generateStoryboardForRun,
   generateContentForRun,
   synthesizeAudioForRun,
-  executeAutomation,
-  updateAutomationStats,
-  createNotification,
 } from './pipeline'
-export type { PipelineResult, ContentResult, ExecutionResult } from './pipeline'
+export type { PipelineResult, ContentResult } from './pipeline'

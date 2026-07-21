@@ -30,6 +30,8 @@ export interface FeedItem {
   kind?: string | null
   /** `content_outputs.video_status` — drives the storyboard review vs "open video" affordance. */
   videoStatus?: string | null
+  /** Feed triage (U14/R21): true when this draft was produced by an automation run. */
+  fromAutomation?: boolean
 }
 
 /** Marker for the agent multi-scene storyboard (mirrors AGENT_VIDEO_STORYBOARD_KIND, kept as a literal
@@ -196,6 +198,14 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
               <span className={cn('inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold', badge.className)}>
                 {badge.label}
               </span>
+              {item.fromAutomation && (
+                <span
+                  className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"
+                  title="Produced by an automation"
+                >
+                  Automation
+                </span>
+              )}
               <span className={cn('font-display font-semibold text-sm truncate', item.reviewStatus === 'rejected' && 'line-through')}>
                 {item.title}
               </span>
@@ -261,6 +271,14 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           >
             {badge.label}
           </span>
+          {item.fromAutomation && (
+            <span
+              className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"
+              title="Produced by an automation"
+            >
+              Automation
+            </span>
+          )}
           <span
             className={cn(
               'font-display font-semibold text-sm',

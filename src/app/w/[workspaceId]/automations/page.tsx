@@ -1,7 +1,6 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
-import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -13,6 +12,7 @@ import {
 } from '@/components/ui/dialog'
 import type { AutomationWithRelations } from '@/types/database'
 import { AutomationCard } from '@/components/automations/AutomationCard'
+import { WorkspaceAutomationCreateDialog } from '@/components/automations/WorkspaceAutomationCreateDialog'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
 import { Loader2, AlertCircle, CheckCircle, X, RefreshCw, Info, Plus, Trash2 } from 'lucide-react'
 
@@ -27,6 +27,7 @@ export default function WorkspaceAutomationsPage() {
   const [isDeleting, setIsDeleting] = useState(false)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [runningId, setRunningId] = useState<string | null>(null)
+  const [createOpen, setCreateOpen] = useState(false)
 
   const fetchAutomations = useCallback(async () => {
     try {
@@ -97,6 +98,8 @@ export default function WorkspaceAutomationsPage() {
     }
   }
 
+  // "Run now" is a BACKGROUND job (U11): the route returns 202 immediately and the agent turn runs
+  // out-of-request. We surface a started→done state rather than blocking on the multi-minute turn.
   const handleRunNow = async (id: string) => {
     setRunningId(id)
     setError(null)
@@ -104,19 +107,25 @@ export default function WorkspaceAutomationsPage() {
 
     try {
       const response = await fetch(`/api/automations/${id}/run`, { method: 'POST' })
-      const result = await response.json()
+      const result = await response.json().catch(() => ({}))
 
-      if (result.success) {
-        setSuccessMessage('Content generated successfully! View in Library.')
+      if (response.ok && result.started) {
+        setSuccessMessage('Run started — the agent is drafting in the background. Check the Content feed shortly.')
+        // Refresh so last_run_at reflects the claim stamp.
         fetchAutomations()
       } else {
-        setError(result.error || 'Automation run failed')
+        setError(result.error || 'Automation run failed to start')
       }
     } catch {
-      setError('Failed to run automation')
+      setError('Failed to start automation run')
     } finally {
       setRunningId(null)
     }
+  }
+
+  const handleCreated = (automation: AutomationWithRelations) => {
+    setAutomations((prev) => [automation, ...prev])
+    setSuccessMessage('Automation created.')
   }
 
   const activeCount = automations.filter(a => a.status === 'active').length
@@ -143,20 +152,18 @@ export default function WorkspaceAutomationsPage() {
           </p>
         </div>
         <Button
-          asChild
           disabled={automations.length >= MAX_AUTOMATIONS}
           className="gap-2"
-          onClick={(e) => {
+          onClick={() => {
             if (automations.length >= MAX_AUTOMATIONS) {
-              e.preventDefault()
               setError(`Maximum ${MAX_AUTOMATIONS} automations allowed. Please delete an existing automation first.`)
+              return
             }
+            setCreateOpen(true)
           }}
         >
-          <Link href={`/dashboard/automations/wizard?workspace_id=${workspace.id}`}>
-            <Plus className="w-4 h-4" />
-            Create Automation
-          </Link>
+          <Plus className="w-4 h-4" />
+          Create Automation
         </Button>
       </div>
 
@@ -210,11 +217,9 @@ export default function WorkspaceAutomationsPage() {
           </div>
           <p className="text-foreground text-lg font-semibold mb-2">No automations yet</p>
           <p className="text-muted-foreground text-sm mb-6">Create your first automation to start generating content automatically</p>
-          <Button asChild className="gap-2">
-            <Link href={`/dashboard/automations/wizard?workspace_id=${workspace.id}`}>
-              <Plus className="w-4 h-4" />
-              Create Automation
-            </Link>
+          <Button className="gap-2" onClick={() => setCreateOpen(true)}>
+            <Plus className="w-4 h-4" />
+            Create Automation
           </Button>
         </div>
       ) : (
@@ -240,12 +245,22 @@ export default function WorkspaceAutomationsPage() {
             <div>
               <p className="text-sm font-semibold text-foreground">How Automations Work</p>
               <p className="text-sm text-muted-foreground mt-1">
-                Active automations run on schedule. The system selects matching articles, generates content using your House Lens, and notifies you when new content is ready for review.
+                Active automations run your instruction on schedule. The workspace agent works against this
+                client&apos;s own approved brand, and drops one draft into the Content feed for review. Nothing
+                is published without you.
               </p>
             </div>
           </div>
         </div>
       )}
+
+      {/* Create automation dialog */}
+      <WorkspaceAutomationCreateDialog
+        workspaceId={workspace.id}
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        onCreated={handleCreated}
+      />
 
       {/* Delete confirmation dialog */}
       <Dialog open={!!deleteTargetId} onOpenChange={(open) => !open && !isDeleting && setDeleteTargetId(null)}>
