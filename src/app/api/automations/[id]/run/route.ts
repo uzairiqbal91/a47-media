@@ -11,12 +11,10 @@
  */
 
 import { NextRequest, NextResponse, after } from 'next/server'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
-import {
-  resolveWorkspaceActor,
-  workspaceActorErrorResponse,
-} from '@/lib/workspace/resolve-workspace-actor'
+import { createClient } from '@/lib/supabase/server'
+import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { runWorkspaceAgentTurn } from '@/lib/automation/agent-runner'
+import { notifyAutomationOutcome } from '@/lib/automation/notify'
 
 export const maxDuration = 300
 
@@ -33,18 +31,13 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Load the automation (owner + workspace + instruction). The owner is the run's attribution.
-    const { data: automation, error: fetchError } = await supabase
-      .from('automations')
-      .select('id, publisher_id, client_workspace_id, selection_criteria')
-      .eq('id', id)
-      .single()
+    // Client-scoped + onboarding-gated: anyone authorized for the workspace (creator OR staff) may run
+    // it. The helper fetches via a service client, so a colleague who didn't create it can still run it,
+    // and the run stays attributed to the OWNER (never the clicker).
+    const auth = await authorizeAutomationById(id, user.id, { requireOnboarded: true })
+    if (!auth.ok) return auth.response
+    const { client: serviceClient, ownerUserId, workspaceId } = auth
 
-    if (fetchError || !automation) {
-      return NextResponse.json({ error: 'Automation not found' }, { status: 404 })
-    }
-
-    const workspaceId = automation.client_workspace_id as string | null
     if (!workspaceId) {
       return NextResponse.json(
         { error: 'This automation is not attached to a client workspace and cannot run in the new engine.' },
@@ -52,13 +45,16 @@ export async function POST(
       )
     }
 
-    // Authorize the clicker against the workspace (owner or staff), with the onboarding gate folded in.
-    const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { requireOnboarded: true })
-    if (!actor.ok) return workspaceActorErrorResponse(actor)
+    // Load the instruction + name via the authorized (service) client.
+    const { data: automation } = await serviceClient
+      .from('automations')
+      .select('name, selection_criteria')
+      .eq('id', id)
+      .single()
 
     const instruction =
-      typeof (automation.selection_criteria as { instruction?: unknown } | null)?.instruction === 'string'
-        ? ((automation.selection_criteria as { instruction: string }).instruction).trim()
+      typeof (automation?.selection_criteria as { instruction?: unknown } | null)?.instruction === 'string'
+        ? ((automation!.selection_criteria as { instruction: string }).instruction).trim()
         : ''
     if (!instruction) {
       return NextResponse.json(
@@ -66,8 +62,7 @@ export async function POST(
         { status: 400 },
       )
     }
-
-    const serviceClient = await createServiceClient()
+    const automationName = (automation?.name as string | undefined) ?? 'Automation'
 
     // Race guard: if last_run_at is very recent, a cron execution likely just ran (or is running).
     const twoMinutesAgo = new Date(Date.now() - 2 * 60 * 1000)
@@ -92,11 +87,18 @@ export async function POST(
     // Fire the turn in the background, attributed to the OWNER, and respond immediately.
     after(async () => {
       try {
-        await runWorkspaceAgentTurn({
+        const outcome = await runWorkspaceAgentTurn({
           workspaceId,
-          ownerUserId: automation.publisher_id as string,
+          ownerUserId,
           instruction,
           serviceClient,
+        })
+        // Owner-facing signal (best-effort) so a background run that fails isn't invisible.
+        await notifyAutomationOutcome(serviceClient, {
+          automationId: id,
+          ownerUserId,
+          automationName,
+          outcome,
         })
       } catch (err) {
         console.error('[RunNow] Background run failed:', err)
