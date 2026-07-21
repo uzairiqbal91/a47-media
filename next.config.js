@@ -1,3 +1,5 @@
+const { withWorkflow } = require('workflow/next')
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: false, // Disabled to prevent double-calling effects during angle generation
@@ -73,4 +75,4 @@ const nextConfig = {
   },
 }
 
-module.exports = nextConfig
+module.exports = withWorkflow(nextConfig)
