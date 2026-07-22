@@ -32,6 +32,11 @@ describe('buildAgentStoryboard', () => {
     )
     const { sections } = await buildAgentStoryboard(baseInput)
     expect(sections).toHaveLength(2)
+    expect(sections.map((scene) => scene.scene_id)).toEqual([
+      expect.stringMatching(/^[0-9a-f-]{36}$/),
+      expect.stringMatching(/^[0-9a-f-]{36}$/),
+    ])
+    expect(new Set(sections.map((scene) => scene.scene_id)).size).toBe(2)
     expect(sections[0]).toMatchObject({ title: 'Dawn', duration: 6, narration: 'It starts on a hillside.' })
     expect(sections[0].image_prompt).toBe('A misty coffee farm at dawn.')
     expect(callOpenRouterMock).toHaveBeenCalledTimes(1)

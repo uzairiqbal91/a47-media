@@ -5844,6 +5844,15 @@ export type Database = {
         Returns: boolean
       }
       release_api_lease: { Args: { p_scope: string }; Returns: boolean }
+      reorder_agent_video_scenes: {
+        Args: {
+          p_assembly_id: string
+          p_expected_version: number
+          p_ordered_scene_ids: string[]
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       replace_current_editorial_guideline_version: {
         Args: {
           p_created_by: string

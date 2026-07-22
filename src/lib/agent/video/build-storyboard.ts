@@ -18,6 +18,7 @@
  * (robust image generation — the Story Studio rule that on-screen text should not be a foreign string).
  */
 
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { styleDirective } from '@/lib/ai/story-studio/prompts'
@@ -35,6 +36,8 @@ export type SceneRenderStatus = 'queued' | 'submitted' | 'completed' | 'failed'
  * written at render time (U6) and absent on a fresh storyboard.
  */
 export interface StoryboardSection {
+  /** Immutable scene identity. Never derive this from array position. */
+  scene_id?: string
   /** Short scene title (feed/assembly display). */
   title: string
   /** Whole-second scene length. */
@@ -153,6 +156,7 @@ function buildPrompts(input: BuildStoryboardInput): { system: string; user: stri
 /** Clamp + normalize a parsed scene list into stored `StoryboardSection`s. */
 function normalizeScenes(scenes: z.infer<typeof sceneSchema>[]): StoryboardSection[] {
   return scenes.slice(0, MAX_SCENES).map((s) => ({
+    scene_id: randomUUID(),
     title: s.title.slice(0, 90),
     duration: Math.min(Math.max(Math.round(s.durationSec), MIN_SCENE_SECONDS), MAX_SCENE_SECONDS),
     narration: s.narration ?? '',

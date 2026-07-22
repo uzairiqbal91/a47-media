@@ -16,6 +16,7 @@ import {
   ALWAYS_ON_TOOLS,
 } from '@/lib/agent/tool-policy'
 import { AGENT_TOOL_DEFINITIONS } from '@/lib/agent/tool-definitions'
+import { AGENT_TOOL_REGISTRY } from '@/lib/agent/tool-registry'
 
 describe('resolveEnabledTools', () => {
   it('withholds publish_content by default — the gate', () => {
@@ -64,6 +65,17 @@ describe('resolveEnabledTools', () => {
     for (const name of ALWAYS_ON_TOOLS) {
       expect(enabled.has(name)).toBe(true)
     }
+  })
+
+  it('derives gated and always-on policy from the canonical registry', () => {
+    expect(GATED_TOOLS).toEqual(
+      AGENT_TOOL_REGISTRY.filter((tool) => tool.availability === 'gated').map((tool) => tool.name),
+    )
+    expect(ALWAYS_ON_TOOLS).toEqual(
+      AGENT_TOOL_REGISTRY.filter((tool) => tool.availability === 'always').map((tool) => tool.name),
+    )
+    expect(GATED_TOOLS).toContain('publish_content')
+    expect(ALWAYS_ON_TOOLS).toContain('complete_task')
   })
 
   it('ignores an unknown tool name rather than inventing a tool', () => {

@@ -34,24 +34,30 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
-import { AGENT_TOOL_DEFINITIONS, type AgentToolName } from './tool-definitions'
+import {
+  AGENT_TOOL_DEFINITIONS,
+  AGENT_TOOL_REGISTRY,
+  type AgentToolName,
+} from './tool-registry'
 
 /**
  * Tools that require explicit opt-in. Absent from the default set; a workspace
  * gets them only by naming them in `agent_config.enabledTools`.
  */
-export const GATED_TOOLS: readonly AgentToolName[] = ['publish_content'] as const
+export const GATED_TOOLS: readonly AgentToolName[] = AGENT_TOOL_REGISTRY
+  .filter((tool) => tool.availability === 'gated')
+  .map((tool) => tool.name)
 
 /**
  * Tools the loop cannot run without. `complete_task` is how the agent signals it
  * is done; an allowlist that omitted it would burn all 15 iterations every turn.
  * It has no side effects.
  */
-export const ALWAYS_ON_TOOLS: readonly AgentToolName[] = ['complete_task'] as const
+export const ALWAYS_ON_TOOLS: readonly AgentToolName[] = AGENT_TOOL_REGISTRY
+  .filter((tool) => tool.availability === 'always')
+  .map((tool) => tool.name)
 
-const ALL_TOOL_NAMES: readonly AgentToolName[] = AGENT_TOOL_DEFINITIONS.map(
-  (t) => t.function.name as AgentToolName,
-)
+const ALL_TOOL_NAMES: readonly AgentToolName[] = AGENT_TOOL_REGISTRY.map((tool) => tool.name)
 
 /**
  * The tool names this workspace's agent may call.
@@ -78,7 +84,7 @@ export function resolveEnabledTools(agentConfig: unknown): Set<AgentToolName> {
 /** The OpenRouter tool definitions for exactly the tools this workspace may call. */
 export function toolDefinitionsFor(
   enabled: Set<AgentToolName>,
-): typeof AGENT_TOOL_DEFINITIONS {
+): readonly (typeof AGENT_TOOL_DEFINITIONS)[number][] {
   return AGENT_TOOL_DEFINITIONS.filter((t) =>
     enabled.has(t.function.name as AgentToolName),
   )

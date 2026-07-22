@@ -22,6 +22,7 @@
  * feed-linking miss is logged, never fatal.
  */
 
+import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { categoryForModality, type ContentModality } from '@/lib/content/format-intent'
 import type { Source } from '@/lib/content/sources'
@@ -284,6 +285,12 @@ export async function createStoryboardFeedItem(params: {
   const { serviceClient, workspaceId, actorUserId, sections, title, aspectRatio, visualStyle, language, conversationId, sources, researchDerived } = params
 
   if (!sections.length) return { ok: false, reason: 'storyboard has no scenes' }
+  // Defense in depth for callers/tests that construct sections outside buildAgentStoryboard.
+  // Once assigned, IDs survive every whole-array rewrite and are never derived from position.
+  const versionedSections = sections.map((section) => ({
+    ...section,
+    scene_id: section.scene_id || randomUUID(),
+  }))
 
   const { lensVersionId, formatSpecId } = await resolveRunAnchors(serviceClient, workspaceId, 'video')
   if (!lensVersionId || !formatSpecId) {
@@ -302,7 +309,7 @@ export async function createStoryboardFeedItem(params: {
       status: 'draft',
       client_workspace_id: workspaceId,
       ...(conversationId ? { conversation_id: conversationId } : {}),
-      storyboard: { sections },
+      storyboard: { assembly_version: 1, sections: versionedSections },
       metadata: { agent_video: { storyboard: true, aspectRatio: aspectRatio ?? null, visualStyle: visualStyle ?? null } },
     })
     .select('id')

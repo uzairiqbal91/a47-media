@@ -24,13 +24,13 @@ const WS = 'ws-1'
 const CO = 'co-1'
 
 const SECTIONS = [
-  { title: 'S1', duration: 6, narration: 'one', image_prompt: 'p1', render_status: 'completed', clip_url: 'https://perm/1.mp4', narration_url: 'https://perm/1.wav' },
-  { title: 'S2', duration: 5, narration: '', image_prompt: 'p2', render_status: 'failed', clip_url: null, error: 'provider moderation: face detected' },
+  { scene_id: 'scene-1', title: 'S1', duration: 6, narration: 'one', image_prompt: 'p1', render_status: 'completed', clip_url: 'https://perm/1.mp4', narration_url: 'https://perm/1.wav' },
+  { scene_id: 'scene-2', title: 'S2', duration: 5, narration: '', image_prompt: 'p2', render_status: 'failed', clip_url: null, error: 'provider moderation: face detected' },
 ]
 
 const RUN = {
   id: 'run-1',
-  storyboard: { sections: SECTIONS },
+  storyboard: { assembly_version: 4, sections: SECTIONS },
   metadata: { agent_video: { partialAccept: { droppedIndexes: [1], acceptedBy: 'human-1', acceptedAt: '2026-07-19T00:00:00Z', via: 'route' } } },
   news: { title: 'A story' },
   format_specs: { spec_name: 'video' },
@@ -84,6 +84,12 @@ describe('scene-status parity (status route ↔ get_video_assembly)', () => {
     const toolRes = await executeAgentTool('get_video_assembly', { content_output_id: CO }, WS, 'human-1', roClient())
     expect(toolRes.success).toBe(true)
     const toolPayload = toolRes.data as Record<string, unknown>
+    expect(toolPayload.assemblyId).toBe(CO)
+    expect(toolPayload.version).toBe(4)
+    expect((toolPayload.scenes as Array<{ sceneId: string }>).map((scene) => scene.sceneId)).toEqual([
+      'scene-1',
+      'scene-2',
+    ])
 
     // Item-level: every status-route key must exist in the tool payload with the SAME value.
     for (const key of Object.keys(routePayload)) {

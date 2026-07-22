@@ -16,6 +16,7 @@ import {
   type WorkspaceActorSession,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { assertToolEnabled } from './tool-policy'
+import { getAgentToolRegistration } from './tool-registry'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
@@ -43,7 +44,6 @@ import { loadBrandIdentity, resolveWorkspaceVoiceSlug } from '@/lib/brand/brand-
 import { decideVideoRoute } from './video/route-video'
 import { submitSingleScene } from './video/submit-single-scene'
 import { buildAgentStoryboard, StoryboardError } from './video/build-storyboard'
-import { isFullPermutation } from './video/permutation'
 import { renderApprovedScenes } from './video/render-scenes'
 import { acceptPartialAndStitch } from './video/accept-partial'
 import { serializeVideoStatus, deriveAssemblyState } from './video/scene-status'
@@ -91,9 +91,31 @@ export async function executeAgentTool(
   context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
   try {
+    // Registry lookup and schema validation happen before any authorization or database work. The
+    // runtime receives model strings, despite this public TypeScript signature being narrowed.
+    const registration = getAgentToolRegistration(toolName)
+    if (!registration) return { success: false, error: `Unknown tool: ${toolName}` }
+
+    const argsForValidation = toolName === 'generate_full_pipeline' && args.modality === 'infographic'
+      ? { ...args, modality: 'image' }
+      : args
+    const parsedArgs = registration.inputSchema.safeParse(argsForValidation)
+    if (!parsedArgs.success) {
+      return { success: false, error: toolInputError(toolName, args, parsedArgs.error.issues[0]?.message) }
+    }
+    const validatedArgs = parsedArgs.data as Record<string, unknown>
+
     // Re-verify authorization per tool call. A staff flag revoked mid-turn must be
     // refused at the next tool call, not at the next task.
-    const actor = await resolveWorkspaceActor(workspaceId, userId, serviceClient)
+    const requiresOnboarded = registration.executionClass === 'local_cas'
+      || registration.executionClass === 'external_effect'
+      || registration.executionClass === 'async_effect'
+    const actor = await resolveWorkspaceActor(
+      workspaceId,
+      userId,
+      serviceClient,
+      requiresOnboarded ? { requireOnboarded: true } : undefined,
+    )
     if (!actor.ok) {
       return {
         success: false,
@@ -112,55 +134,55 @@ export async function executeAgentTool(
 
     switch (toolName) {
       case 'research_topic':
-        return await executeResearchTopic(args, userId, serviceClient)
+        return await executeResearchTopic(validatedArgs, userId, serviceClient)
 
       case 'search_articles':
-        return await executeSearchArticles(args, userId, serviceClient)
+        return await executeSearchArticles(validatedArgs, userId, serviceClient)
 
       case 'generate_full_pipeline':
-        return await executeGenerateFullPipeline(args, workspaceId, userId, scoped, serviceClient, conversationId)
+        return await executeGenerateFullPipeline(validatedArgs, workspaceId, userId, scoped, serviceClient, conversationId)
 
       case 'get_workspace_status':
         return await executeGetWorkspaceStatus(scoped)
 
       case 'review_content':
-        return await executeReviewContent(args, userId, scoped, serviceClient)
+        return await executeReviewContent(validatedArgs, userId, scoped, serviceClient)
 
       case 'list_content_feed':
-        return await executeListContentFeed(args, scoped)
+        return await executeListContentFeed(validatedArgs, scoped)
 
       case 'publish_content':
-        return await executePublishContent(args, userId, scoped, serviceClient)
+        return await executePublishContent(validatedArgs, userId, scoped, serviceClient)
 
       case 'get_video_assembly':
-        return await executeGetVideoAssembly(args, scoped)
+        return await executeGetVideoAssembly(validatedArgs, scoped)
 
       case 'reorder_video_scenes':
-        return await executeReorderVideoScenes(args, scoped)
+        return await executeReorderVideoScenes(validatedArgs, scoped)
 
       case 'render_video':
-        return await executeRenderVideo(args, scoped, serviceClient)
+        return await executeRenderVideo(validatedArgs, scoped, serviceClient)
 
       case 'generate_video':
-        return await executeGenerateVideo(args, userId, serviceClient, scoped, conversationId)
+        return await executeGenerateVideo(validatedArgs, userId, serviceClient, scoped, conversationId)
 
       case 'generate_avatar':
-        return await executeGenerateAvatar(args, userId, serviceClient, workspaceId, conversationId)
+        return await executeGenerateAvatar(validatedArgs, userId, serviceClient, workspaceId, conversationId)
 
       case 'get_avatar_status':
-        return await executeGetAvatarStatus(args, userId, serviceClient, workspaceId)
+        return await executeGetAvatarStatus(validatedArgs, userId, serviceClient, workspaceId)
 
       case 'list_avatars':
-        return await executeListAvatars(args, userId, serviceClient, workspaceId)
+        return await executeListAvatars(validatedArgs, userId, serviceClient, workspaceId)
 
       case 'delete_avatar':
-        return await executeDeleteAvatar(args, userId, serviceClient, workspaceId)
+        return await executeDeleteAvatar(validatedArgs, userId, serviceClient, workspaceId)
 
       case 'resolve_partial_video':
-        return await executeResolvePartialVideo(args, userId, scoped, serviceClient, context)
+        return await executeResolvePartialVideo(validatedArgs, userId, scoped, serviceClient, context)
 
       case 'complete_task':
-        return { success: true, completed: true, data: { summary: args.summary } }
+        return { success: true, completed: true, data: { summary: validatedArgs.summary } }
 
       default:
         return { success: false, error: `Unknown tool: ${toolName}` }
@@ -171,6 +193,28 @@ export async function executeAgentTool(
       error: error instanceof Error ? error.message : 'Tool execution failed',
     }
   }
+}
+
+function toolInputError(toolName: AgentToolName, args: Record<string, unknown>, issue?: string): string {
+  // Preserve the existing actionable refusals at compatibility edges while validation is now
+  // registry-owned. These are business messages the model already knows how to recover from.
+  if (toolName === 'generate_full_pipeline') {
+    const modality = String(args.modality ?? args.format ?? '').toLowerCase()
+    if (modality === 'video') {
+      return 'Video is produced by generate_video, NOT generate_full_pipeline. Call generate_video now. If you only need the spoken SCRIPT as text, use modality "text".'
+    }
+    if (!String(args.format_description ?? '').trim()) {
+      return 'format_description is required — describe the format the operator asked for.'
+    }
+    return `Invalid modality "${modality}". Must be one of: text, carousel, audio, image.`
+  }
+  if (toolName === 'generate_avatar' && args.avatar_source !== 'preset' && args.avatar_source !== 'generated') {
+    return 'avatar_source must be "preset" or "generated". Uploading a real person\'s photo is not available to the agent (it requires human consent).'
+  }
+  if (toolName === 'resolve_partial_video' && args.confirm !== true) {
+    return 'Not executed. This action needs the human\'s explicit choice in this conversation. Ask them which action they want, then call again with confirm=true.'
+  }
+  return `Invalid input for ${toolName}: ${issue ?? 'arguments did not match the registered schema'}`
 }
 
 // ─── Individual Tool Executors ───
@@ -792,6 +836,7 @@ async function executeGetVideoAssembly(
         assemblyState: deriveAssemblyState({ videoStatus: contentOutput.video_status, failedCount: 0 }),
         scenes: legacySections.map((s, i) => ({
           index: i,
+          ...(typeof s.scene_id === 'string' && s.scene_id ? { sceneId: s.scene_id } : {}),
           title: (s.title || s.heading || `Scene ${i + 1}`) as string,
           duration: (s.duration || s.estimated_duration || 12) as number,
         })),
@@ -804,6 +849,11 @@ async function executeGetVideoAssembly(
     const duration = (section.duration || section.estimated_duration || 12) as number
     const scene = {
       index: i,
+      ...(
+        typeof section.scene_id === 'string' && section.scene_id
+          ? { sceneId: section.scene_id }
+          : {}
+      ),
       startTime: currentTime,
       caption: ((section.script || section.narration || section.caption || '') as string).slice(0, 150),
       confidence: (section.confidence as number) ?? null,
@@ -816,6 +866,11 @@ async function executeGetVideoAssembly(
     success: true,
     data: {
       id: contentOutput.id,
+      assemblyId: contentOutput.id,
+      version:
+        Number.isInteger(storyboard?.assembly_version) && Number(storyboard?.assembly_version) >= 1
+          ? Number(storyboard?.assembly_version)
+          : 1,
       title: (news as Record<string, unknown> | null)?.title ?? 'Untitled Video',
       format: (formatSpec as Record<string, unknown> | null)?.spec_name ?? 'video',
       videoUrl: contentOutput.video_url,
@@ -831,73 +886,19 @@ async function executeReorderVideoScenes(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession
 ): Promise<ToolExecutionResult> {
-  const contentOutputId = String(args.content_output_id)
-  const order = args.order as number[] | undefined
-
-  if (!Array.isArray(order)) {
-    return { success: false, error: 'order must be an array of scene indices' }
+  const assemblyId = String(args.assemblyId)
+  const expectedVersion = Number(args.expectedVersion)
+  const orderedSceneIds = args.orderedSceneIds as string[]
+  const { data, error } = await scoped.client.rpc('reorder_agent_video_scenes', {
+    p_assembly_id: assemblyId,
+    p_workspace_id: scoped.workspaceId,
+    p_expected_version: expectedVersion,
+    p_ordered_scene_ids: orderedSceneIds,
+  })
+  if (error || !data) {
+    return { success: false, error: error?.message ?? 'Failed to save scene order' }
   }
-
-  const { data: contentOutput } = await scoped.client
-    .from('content_outputs')
-    .select('id, review_status, video_status, runs!inner(id, storyboard)')
-    .eq('id', contentOutputId)
-    .eq('client_workspace_id', scoped.workspaceId)
-    .eq('is_current', true)
-    .single()
-
-  if (!contentOutput) {
-    return { success: false, error: 'Video content output not found in this workspace' }
-  }
-
-  // Reorder only BEFORE approval — after approval the scenes are rendering against their positions, and
-  // this whole-array rewrite would race the render loop's per-scene generation_id writes (charge state).
-  if (contentOutput.review_status === 'approved' || contentOutput.review_status === 'published') {
-    return { success: false, error: 'This storyboard is already approved and rendering; scene order is locked.' }
-  }
-
-  const run = Array.isArray(contentOutput.runs) ? contentOutput.runs[0] : contentOutput.runs
-  const storyboard = run?.storyboard as Record<string, unknown> | null
-  if (!storyboard) {
-    return { success: false, error: 'No storyboard data found' }
-  }
-
-  // MODERN agent-video items carry a top-level `storyboard.sections` (real per-scene render state);
-  // LEGACY authoring items only have `graphic_structure.sections`. The reordered array must be
-  // written back to WHERE IT CAME FROM — writing a top-level `sections` onto a legacy item would
-  // flip it into the modern branch of get_video_assembly (serializeVideoStatus over rows with no
-  // render_status → every scene falsely reported pending). R2-F9.
-  const isModern = Array.isArray(storyboard.sections)
-  const sections = (
-    isModern ? storyboard.sections : (storyboard.graphic_structure as Record<string, unknown> | undefined)?.sections ?? []
-  ) as unknown[]
-  // `order` must be a full permutation of the existing indices — a subset or a duplicate would silently
-  // drop scenes (and their billing bookkeeping) or clone them.
-  if (!isFullPermutation(order, sections.length)) {
-    return { success: false, error: `order must be a permutation of 0..${sections.length - 1}` }
-  }
-  const reordered = order.map((idx) => sections[idx]).filter(Boolean)
-
-  const updatedStoryboard = isModern
-    ? { ...storyboard, sections: reordered }
-    : {
-        ...storyboard,
-        graphic_structure: { ...(storyboard.graphic_structure as Record<string, unknown>), sections: reordered },
-      }
-
-  const { error } = await scoped.client
-    .from('runs')
-    .update({ storyboard: updatedStoryboard })
-    .eq('id', run.id)
-
-  if (error) {
-    return { success: false, error: 'Failed to save scene order' }
-  }
-
-  return {
-    success: true,
-    data: { contentOutputId, sceneCount: reordered.length, newOrder: order },
-  }
+  return { success: true, data }
 }
 
 async function executeRenderVideo(

@@ -12,7 +12,8 @@ import {
 import { memo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { TOOL_LABELS, type AgentToolName } from '@/lib/agent/tool-definitions'
+import { TOOL_LABELS } from '@/lib/agent/tool-labels'
+import type { AgentToolName } from '@/lib/agent/tool-registry'
 import { timeAgo } from '@/components/ai-videos/utils'
 
 interface Source {
