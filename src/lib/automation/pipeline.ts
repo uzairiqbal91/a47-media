@@ -32,6 +32,7 @@ import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
+import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import {
   isAudioScriptOutput,
@@ -484,6 +485,9 @@ export async function generateContentForRun(
     }
     // #346: shared native renderer (Seedream text-free field + sharp-typeset text, brand refs).
     // The pipeline runs service-role, so brand loading and the storage upload share `client`.
+    // Plan 2026-07-22-004 (R9): the ad-hoc chat attachment reaches the infographic too — read
+    // back off the run (KTD2) and RE-VALIDATED against the run's own workspace, because
+    // runs.metadata is client-writable under runs_update_own RLS.
     const rendered = await generateInfographicImage({
       graphicStructure,
       newsTitle: news?.title || 'Untitled Article',
@@ -494,6 +498,12 @@ export async function generateContentForRun(
       uploadClient: client,
       storagePath: `${runId}/v1.png`,
       styleGuidance: intent?.description, // #369: free-form style guidance for the image
+      adHocReferences: run.client_workspace_id
+        ? sanitizeAdHocReferencePaths(
+            (run.metadata as { ad_hoc_references?: unknown } | null)?.ad_hoc_references,
+            run.client_workspace_id,
+          )
+        : undefined,
     })
 
     if (!rendered.ok) {

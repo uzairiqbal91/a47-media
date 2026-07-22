@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
+import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
 
 /**
  * Turn a client's scraped visual identity into image-generation branding.
@@ -25,9 +26,13 @@ import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 export interface ClientImageBranding {
   paletteDirective: string
   referenceImageUrls: string[]
-  /** Which reference population `referenceImageUrls` came from — provenance for generation
-   *  metadata (R10): operator uploads, scraped assets, or none at all. */
+  /** Which reference population the BRAND-KIT portion of `referenceImageUrls` came from —
+   *  provenance for generation metadata (R10): operator uploads, scraped assets, or none at all.
+   *  Ad-hoc references (chat attachments) are reported separately via {@link adHocCount}. */
   refTier: 'uploaded' | 'scraped' | 'none'
+  /** How many ad-hoc (chat-attachment) references lead `referenceImageUrls` (plan 2026-07-22-004,
+   *  R8/KTD1). 0 when nothing was attached — the brand selection fills every slot, as before. */
+  adHocCount: number
 }
 
 /** Enough to steer style; more just slows Seedream (each ref adds fetch + conditioning time). */
@@ -37,8 +42,15 @@ const SIGNED_URL_TTL_SECONDS = 3600
 export async function loadClientImageBranding(
   clientWorkspaceId: string | null | undefined,
   serviceClient: SupabaseClient,
+  /** Ad-hoc references (R8/KTD1): guard-validated `{bucket, path}` pairs from the run's
+   *  `metadata.ad_hoc_references`, re-validated against THIS workspace by the caller. They take
+   *  the PRIORITY slots — but at least one top-ranked brand image is always kept when the kit
+   *  has one, so an attachment can never displace the brand look entirely (the prompt-only
+   *  essence is empty for clients with no `visual_identity`, which is why the reserve is an
+   *  IMAGE slot, not a prompt line). */
+  opts?: { adHocReferences?: OwnStorageReference[] },
 ): Promise<ClientImageBranding> {
-  const empty: ClientImageBranding = { paletteDirective: '', referenceImageUrls: [], refTier: 'none' }
+  const empty: ClientImageBranding = { paletteDirective: '', referenceImageUrls: [], refTier: 'none', adHocCount: 0 }
   if (!clientWorkspaceId) return empty
 
   try {
@@ -122,22 +134,89 @@ export async function loadClientImageBranding(
       )
     }
 
-    let referenceImageUrls: string[] = []
+    let brandUrls: string[] = []
     if (paths.length > 0) {
       const { data: signed } = await serviceClient.storage
         .from(BRAND_KIT_BUCKET)
         .createSignedUrls(paths, SIGNED_URL_TTL_SECONDS)
-      referenceImageUrls = ((signed ?? []) as Array<{ signedUrl: string | null }>)
+      brandUrls = ((signed ?? []) as Array<{ signedUrl: string | null }>)
         .map((s) => s.signedUrl)
         .filter((u): u is string => Boolean(u))
     }
 
+    // ─── R8/KTD1: blend ad-hoc references in, reserving ≥1 brand image slot ───
+    //
+    // With an attachment, the ad-hoc image(s) lead (priority slots) and the top-ranked brand
+    // selection fills the remainder — but never ALL of it: when the kit has a usable image, at
+    // least one brand image survives, so "make it like THIS" can never erase the brand look
+    // (the always-on style directive above is not enough — it is empty for a client whose
+    // `visual_identity` was never populated). With no attachment this branch is a no-op and the
+    // brand selection fills every slot, exactly as before.
+    const adHocRefs = (opts?.adHocReferences ?? []).slice(
+      0,
+      brandUrls.length > 0 ? MAX_REFERENCE_IMAGES - 1 : MAX_REFERENCE_IMAGES,
+    )
+    let adHocUrls: string[] = []
+    if (adHocRefs.length > 0) {
+      adHocUrls = await signAdHocReferences(serviceClient, adHocRefs)
+      if (adHocUrls.length > 0) {
+        console.log(
+          `[client-image-branding] ${adHocUrls.length} ad-hoc reference(s) lead the slots for ${clientWorkspaceId}; ` +
+            `${Math.min(brandUrls.length, MAX_REFERENCE_IMAGES - adHocUrls.length)} brand image(s) retained`,
+        )
+      }
+    }
+    const referenceImageUrls = [
+      ...adHocUrls,
+      ...brandUrls.slice(0, MAX_REFERENCE_IMAGES - adHocUrls.length),
+    ]
+
     const refTier: ClientImageBranding['refTier'] =
-      referenceImageUrls.length === 0 ? 'none' : uploaded.length > 0 ? 'uploaded' : 'scraped'
-    return { paletteDirective: buildPaletteDirective(vi), referenceImageUrls, refTier }
+      brandUrls.length === 0 ? 'none' : uploaded.length > 0 ? 'uploaded' : 'scraped'
+    return {
+      paletteDirective: buildPaletteDirective(vi),
+      referenceImageUrls,
+      refTier,
+      adHocCount: adHocUrls.length,
+    }
   } catch {
     return empty
   }
+}
+
+/**
+ * Sign ad-hoc reference paths, preserving input order (priority = slot order). Refs are
+ * guard-validated before they are stamped on the run, but the objects are TRANSIENT — the
+ * cleanup cron may have expired one between the chat turn and the render. A missing object
+ * signs to null and is dropped here: an expired attachment degrades to brand-only references,
+ * it never fails the generation.
+ */
+async function signAdHocReferences(
+  serviceClient: SupabaseClient,
+  refs: OwnStorageReference[],
+): Promise<string[]> {
+  const urlByKey = new Map<string, string>()
+  const pathsByBucket = new Map<string, string[]>()
+  for (const ref of refs) {
+    const list = pathsByBucket.get(ref.bucket) ?? []
+    list.push(ref.path)
+    pathsByBucket.set(ref.bucket, list)
+  }
+  for (const [bucket, bucketPaths] of pathsByBucket) {
+    const { data: signed } = await serviceClient.storage
+      .from(bucket)
+      .createSignedUrls(bucketPaths, SIGNED_URL_TTL_SECONDS)
+    ;((signed ?? []) as Array<{ path?: string | null; signedUrl: string | null }>).forEach((s, i) => {
+      const key = `${bucket}/${s.path ?? bucketPaths[i]}`
+      if (s.signedUrl) urlByKey.set(key, s.signedUrl)
+    })
+  }
+  const ordered: string[] = []
+  for (const ref of refs) {
+    const url = urlByKey.get(`${ref.bucket}/${ref.path}`)
+    if (url) ordered.push(url)
+  }
+  return ordered
 }
 
 /** Compose the palette/style directive from the visual identity. Length-capped (AI-derived text). */

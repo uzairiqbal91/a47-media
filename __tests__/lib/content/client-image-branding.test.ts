@@ -85,7 +85,7 @@ describe('loadClientImageBranding', () => {
 
   it('returns empties for a workspace with no id (self-serve / legacy)', async () => {
     const res = await loadClientImageBranding(null, client({}))
-    expect(res).toEqual({ paletteDirective: '', referenceImageUrls: [], refTier: 'none' })
+    expect(res).toEqual({ paletteDirective: '', referenceImageUrls: [], refTier: 'none', adHocCount: 0 })
   })
 
   it('returns empties when there is no visual identity and no assets', async () => {
@@ -96,7 +96,7 @@ describe('loadClientImageBranding', () => {
 
   it('never throws — a read failure degrades to empty branding', async () => {
     const res = await loadClientImageBranding('ws-1', client({ throwOn: 'brand_kits' }))
-    expect(res).toEqual({ paletteDirective: '', referenceImageUrls: [], refTier: 'none' })
+    expect(res).toEqual({ paletteDirective: '', referenceImageUrls: [], refTier: 'none', adHocCount: 0 })
   })
 
   // ─── #345: text-density scoring at the read gate ───

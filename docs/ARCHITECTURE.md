@@ -667,6 +667,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 | `ai-generated-images` | AI images, story keyframes/references, motion boards | Public read |
 | `ai_avatars` / `ai_avatar_uploads` | Generated avatars / user consent uploads (center-cropped 9:16 before HeyGen submit) | Mixed |
 | `brand-kit-assets` | Workspace brand assets | Workspace-scoped |
+| `agent-chat-attachments` | Transient agent-chat image uploads (`{workspaceId}/{uuid}.{ext}`; expired by the `chat-attachments-cleanup` cron, default 24h) | **Private, no storage policies** — service-role only behind route checks; previews via server-minted signed URLs. Created BY HAND in the dashboard (public-schema-only migration tree; same precedent as `brand-kit-assets`) |
 | `reel-music` | Reel backing tracks | Public read |
 | `videos` | Classic pipeline output | Public read |
 | `audio-files` | TTS/podcast audio | Public read |

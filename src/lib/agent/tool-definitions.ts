@@ -93,6 +93,15 @@ export const AGENT_TOOL_DEFINITIONS = [
             type: 'number',
             description: 'Optional duration in seconds for audio. Omit to let the pipeline default.',
           },
+          reference_images: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'Optional reference images that steer the generated VISUALS (carousel/image modalities). ' +
+              'Pass the own-storage paths of images the operator attached to their chat message (listed at the end of it), ' +
+              'or the own-storage URL returned by read_image_url. They take the PRIORITY reference slots; at least one ' +
+              'brand-kit image is always kept, so the brand look is never lost. Only this workspace’s own-storage references are accepted.',
+          },
         },
         required: ['article_id', 'modality', 'format_description'],
       },
@@ -316,6 +325,25 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function' as const,
     function: {
+      name: 'read_image_url',
+      description:
+        'Read an image at a URL as context: fetches it (defeating hotlink protection), re-hosts it into this workspace’s own storage, and describes it with a vision model. Use when the operator pastes an image link — "make it like this", "what does this look like", "use this style". Costs 1 credit per call. Returns the description PLUS the own-storage path/URL, which you can then pass as reference_images to generate_full_pipeline to condition visuals on it.',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'The public http(s) URL of the image to read.' },
+          question: {
+            type: 'string',
+            description: 'Optional. What to look for — e.g. "what is the color palette and layout style?" Defaults to a full design-relevant description.',
+          },
+        },
+        required: ['url'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
       name: 'complete_task',
       description: 'Signal that the current task is complete. Call this when you have finished all requested work and provided a summary.',
       parameters: {
@@ -346,6 +374,7 @@ export type AgentToolName =
   | 'list_avatars'
   | 'delete_avatar'
   | 'resolve_partial_video'
+  | 'read_image_url'
   | 'complete_task'
 
 /**
@@ -370,5 +399,6 @@ export const TOOL_LABELS: Record<AgentToolName, string> = {
   list_avatars: 'Listing avatars',
   delete_avatar: 'Deleting the avatar',
   resolve_partial_video: 'Resolving the partial video',
+  read_image_url: 'Reading the image',
   complete_task: 'Wrapping up',
 }

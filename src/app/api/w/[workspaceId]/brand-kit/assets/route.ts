@@ -45,7 +45,7 @@ export async function GET(
   const [{ data: assetRows }, { data: runRows }, { data: kitRow }] = await Promise.all([
     client
       .from('brand_kit_assets')
-      .select('id, storage_path, kind, source_url, ingest_run_id, width, height, created_at')
+      .select('id, storage_path, kind, source_url, ingest_run_id, width, height, is_usable, created_at')
       .eq('client_workspace_id', workspaceId)
       .order('created_at', { ascending: false })
       .limit(40),
@@ -70,6 +70,7 @@ export async function GET(
     kind: string
     source_url: string | null
     ingest_run_id: string | null
+    is_usable: boolean | null
     width: number | null
     height: number | null
   }>
@@ -82,6 +83,7 @@ export async function GET(
     kind: string
     sourceUrl: string | null
     uploaded: boolean
+    usable: boolean
     width: number | null
     height: number | null
   }> = []
@@ -105,6 +107,8 @@ export async function GET(
         sourceUrl: a.source_url,
         // No ingest run ⇒ a staff member uploaded this directly (vs. the Instagram/YouTube scrape).
         uploaded: a.ingest_run_id === null,
+        // NULL fails OPEN (unscored/legacy = usable), exactly as loadClientImageBranding reads it.
+        usable: a.is_usable !== false,
         width: a.width,
         height: a.height,
       }))
@@ -248,6 +252,126 @@ export async function POST(
     return NextResponse.json({ success: true })
   } catch (error) {
     console.error('Error in POST /api/w/[workspaceId]/brand-kit/assets:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+}
+
+/**
+ * DELETE /api/w/[workspaceId]/brand-kit/assets
+ *
+ * Prune one brand reference (plan 2026-07-22-004, U6/R16). Deletes the `brand_kit_assets` row
+ * AND its object. Deletion changes FUTURE generations only — already-rendered content holds its
+ * own composed image URLs in `content_outputs`, which nothing here touches (AE4).
+ *
+ * Scoped twice, on purpose: the actor gate (created_by OR is_staff) authorizes the caller, and
+ * the row match is `eq client_workspace_id` — a row id from ANOTHER workspace 404s rather than
+ * deleting across the tenant boundary.
+ */
+export async function DELETE(
+  request: NextRequest,
+  { params }: { params: Promise<{ workspaceId: string }> },
+) {
+  try {
+    const { workspaceId } = await params
+    const supabase = await createClient()
+    const {
+      data: { user },
+    } = await supabase.auth.getUser()
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+    const actor = await resolveWorkspaceActor(workspaceId, user.id)
+    if (!actor.ok) return workspaceActorErrorResponse(actor)
+    const { client } = actor
+
+    const body = await request.json().catch(() => ({}))
+    const id = typeof body?.id === 'string' ? body.id : ''
+    if (!id) return NextResponse.json({ error: 'id is required' }, { status: 400 })
+
+    // Read the row FIRST, scoped to this workspace — the storage path comes from the row, never
+    // from the request, so a crafted body can't name an arbitrary object to delete.
+    const { data: asset } = await client
+      .from('brand_kit_assets')
+      .select('id, storage_path')
+      .eq('id', id)
+      .eq('client_workspace_id', workspaceId)
+      .maybeSingle()
+    if (!asset) {
+      return NextResponse.json({ error: 'Reference not found' }, { status: 404 })
+    }
+
+    const { error: deleteError } = await client
+      .from('brand_kit_assets')
+      .delete()
+      .eq('id', id)
+      .eq('client_workspace_id', workspaceId)
+    if (deleteError) {
+      console.error('[brand-kit/assets] delete failed:', deleteError.message)
+      return NextResponse.json({ error: 'Failed to delete the reference' }, { status: 500 })
+    }
+
+    // The row is gone (the tile + the selection are already safe). An object-delete failure
+    // orphans an invisible file — log it, don't fail the request over it.
+    const { error: storageError } = await client.storage
+      .from(BRAND_KIT_BUCKET)
+      .remove([(asset as { storage_path: string }).storage_path])
+    if (storageError) {
+      console.error('[brand-kit/assets] object remove failed (row already deleted):', storageError.message)
+    }
+
+    return NextResponse.json({ success: true })
+  } catch (error) {
+    console.error('Error in DELETE /api/w/[workspaceId]/brand-kit/assets:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+}
+
+/**
+ * PATCH /api/w/[workspaceId]/brand-kit/assets
+ *
+ * Toggle whether a reference is USABLE for generation (plan 2026-07-22-004, U6/R17) — the
+ * soft alternative to deletion: `is_usable = false` excludes it from `loadClientImageBranding`'s
+ * ranked selection while keeping the asset. Same double scoping as DELETE.
+ */
+export async function PATCH(
+  request: NextRequest,
+  { params }: { params: Promise<{ workspaceId: string }> },
+) {
+  try {
+    const { workspaceId } = await params
+    const supabase = await createClient()
+    const {
+      data: { user },
+    } = await supabase.auth.getUser()
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+    const actor = await resolveWorkspaceActor(workspaceId, user.id)
+    if (!actor.ok) return workspaceActorErrorResponse(actor)
+    const { client } = actor
+
+    const body = await request.json().catch(() => ({}))
+    const id = typeof body?.id === 'string' ? body.id : ''
+    const usable = body?.is_usable
+    if (!id || typeof usable !== 'boolean') {
+      return NextResponse.json({ error: 'id and a boolean is_usable are required' }, { status: 400 })
+    }
+
+    const { data: updated, error: updateError } = await client
+      .from('brand_kit_assets')
+      .update({ is_usable: usable })
+      .eq('id', id)
+      .eq('client_workspace_id', workspaceId)
+      .select('id')
+    if (updateError) {
+      console.error('[brand-kit/assets] usable-toggle failed:', updateError.message)
+      return NextResponse.json({ error: 'Failed to update the reference' }, { status: 500 })
+    }
+    if (!updated || (updated as unknown[]).length === 0) {
+      return NextResponse.json({ error: 'Reference not found' }, { status: 404 })
+    }
+
+    return NextResponse.json({ success: true, is_usable: usable })
+  } catch (error) {
+    console.error('Error in PATCH /api/w/[workspaceId]/brand-kit/assets:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
