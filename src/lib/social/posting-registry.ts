@@ -61,12 +61,10 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
       label: 'Publish as Reel',
       validator: (o) => o.video_status === 'completed' && !!o.video_url,
     },
-    {
-      platform: 'wordpress',
-      postType: 'blog_post',
-      label: 'Publish to WordPress',
-      validator: (o) => o.video_status === 'completed' && !!o.video_url,
-    },
+    // NOTE: WordPress is a text/CMS target only. A video output's `content` is a
+    // storyboard object (no publishable body) and the publish route never embeds the
+    // video — offering it here produced a guaranteed 400 dead-end. WordPress is wired
+    // to the long-form TEXT formats below instead.
   ],
 
   // Graphic: Carousel 5/7/10 → multi-image style posting

@@ -15,9 +15,11 @@ export interface ContentOutputCapabilities {
 
 /** Which platforms support each content kind. Used by getPostablePlatforms(). */
 export const PLATFORM_CONTENT_MATRIX: Record<PostContentKind, string[]> = {
-  video: ['youtube', 'tiktok', 'facebook', 'x', 'instagram', 'wordpress'],
+  // WordPress is a text/CMS target only: video/image outputs have no publishable body
+  // (the publish route requires text), so it belongs on `text` alone — not video/image.
+  video: ['youtube', 'tiktok', 'facebook', 'x', 'instagram'],
   text: ['linkedin', 'x', 'wordpress'],
-  image: ['facebook', 'x', 'instagram', 'linkedin', 'wordpress'],
+  image: ['facebook', 'x', 'instagram', 'linkedin'],
   carousel: ['instagram', 'facebook', 'linkedin'],
 }
 

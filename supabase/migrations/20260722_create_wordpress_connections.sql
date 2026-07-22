@@ -12,7 +12,10 @@
 create table if not exists public.wordpress_connections (
   id uuid primary key default gen_random_uuid(),
   workspace_id uuid not null references public.client_workspaces(id) on delete cascade,
-  publisher_id uuid not null references auth.users(id) on delete cascade,
+  -- Attribution only (the acting user who connected the site). The workspace is the
+  -- ownership anchor (workspace_id cascade above); a client's connection must SURVIVE
+  -- the offboarding of the staff user who set it up, so this is SET NULL, never CASCADE.
+  publisher_id uuid references auth.users(id) on delete set null,
   site_url text not null,
   username text not null,
   -- AES-256-GCM: iv(12) || authTag(16) || ciphertext, of { appPassword }.
@@ -34,8 +37,11 @@ comment on column public.wordpress_connections.encrypted_credentials is
 alter table public.wordpress_connections enable row level security;
 
 -- Deny all direct client access. Service role bypasses RLS; there are deliberately
--- no policies for anon/authenticated.
+-- no policies for anon/authenticated. Revoke from the named roles (Supabase default
+-- privileges grant them, and RLS does NOT police TRUNCATE) and from PUBLIC for
+-- defense-in-depth.
 revoke all on public.wordpress_connections from anon, authenticated;
+revoke all on public.wordpress_connections from public;
 
 -- Keep updated_at fresh on every write.
 create or replace function public.set_wordpress_connections_updated_at()

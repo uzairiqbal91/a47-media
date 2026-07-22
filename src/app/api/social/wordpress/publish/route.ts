@@ -8,7 +8,10 @@ import { safeFetch } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
 import type { ContentOutputDetails } from '@/types/content-output'
 
-export const maxDuration = 120
+// Headroom over the client's internal timeouts (image 30s + media 120s + post 60s +
+// term lookups) so a slow WordPress host can't get the function killed mid-publish
+// (which would strand an 'uploading' row). 300s is the repo-wide ceiling.
+export const maxDuration = 300
 
 // Hero images are full-resolution PNGs and routinely run 10–15 MB — well over the
 // 5 MB generic download cap. Use a generous ceiling so they aren't silently dropped
@@ -132,28 +135,58 @@ export async function POST(req: NextRequest) {
 
     const postStatus = postStatusOverride ?? creds.config.postStatus ?? 'draft'
     const category = categoryOverride ?? creds.config.category
+    // content_outputs has no publisher_id (ownership is via runs.publisher_id);
+    // the social posting flow records the acting user, so match that here.
+    const publisherId = user.id
+
+    // Atomically CLAIM the upload slot BEFORE doing any work — race-safe via the
+    // try_claim_post_upload CAS (INSERT ... ON CONFLICT DO UPDATE ... WHERE status NOT
+    // IN ('uploading','completed')), the same guard the other social routes use. Two
+    // concurrent publishes for the same output cannot both proceed: the loser gets a
+    // 409 instead of creating a duplicate post on the client's live site. A plain
+    // upsert here (the old code) re-introduced the exact race migration 20260417 killed.
+    const { data: claimed, error: claimError } = await service.rpc('try_claim_post_upload', {
+      p_publisher_id: publisherId,
+      p_content_output_id: contentOutputId,
+      p_platform: 'wordpress',
+      p_post_type: 'blog_post',
+      p_payload: null,
+    })
+    if (claimError) {
+      console.error('[wordpress publish] claim failed:', claimError)
+      return NextResponse.json({ error: 'Could not start WordPress publish. Please try again.' }, { status: 500 })
+    }
+    if (claimed !== true) {
+      // The slot is already owned. WordPress publishing is idempotent (unlike fire-once
+      // social posts), so if a prior publish COMPLETED, return it as success — a
+      // double-click or a lost HTTP response shouldn't surface an error. Only an
+      // in-flight ('uploading') publish is a real conflict → 409.
+      const { data: existingPost } = await service
+        .from('content_output_posts')
+        .select('status, external_id, url, payload')
+        .eq('content_output_id', contentOutputId)
+        .eq('platform', 'wordpress')
+        .maybeSingle()
+      if (existingPost?.status === 'completed') {
+        const payload = (existingPost.payload ?? {}) as { postStatus?: string }
+        return NextResponse.json({
+          success: true,
+          alreadyPublished: true,
+          postId: existingPost.external_id,
+          url: existingPost.url,
+          status: payload.postStatus ?? 'publish',
+        })
+      }
+      return NextResponse.json(
+        { error: 'A WordPress publish for this content is already in progress.' },
+        { status: 409 },
+      )
+    }
 
     // Fetch the hero/featured image so it can be uploaded and set as the post
     // thumbnail. Non-fatal — a missing or failed image still publishes the text.
     const imageUrl = extractWordPressImageUrl(details)
     const featuredImage = imageUrl ? await fetchFeaturedImage(imageUrl, wpContent.title) : null
-    // content_outputs has no publisher_id (ownership is via runs.publisher_id);
-    // the social posting flow records the acting user, so match that here.
-    const publisherId = user.id
-
-    // Mark uploading (upsert on content_output_id,platform).
-    await service.from('content_output_posts').upsert(
-      {
-        publisher_id: publisherId,
-        content_output_id: contentOutputId,
-        platform: 'wordpress',
-        method: 'api',
-        status: 'uploading',
-        post_type: 'blog_post',
-        error_message: null,
-      },
-      { onConflict: 'content_output_id,platform' },
-    )
 
     try {
       const result = await publishToWordPress({
@@ -170,6 +203,10 @@ export async function POST(req: NextRequest) {
         authorId: creds.config.authorId ?? null,
         featuredImage,
         inlineFeaturedImage: creds.config.inlineFeaturedImage ?? false,
+        // Idempotency key → a per-output-unique slug, so a retry recovers THIS output's
+        // post and never collides with a different story that slugifies the same (every
+        // non-Latin title collapses to "post" under buildSeoSlug — a real client case).
+        idempotencyKey: contentOutputId,
       })
 
       await service

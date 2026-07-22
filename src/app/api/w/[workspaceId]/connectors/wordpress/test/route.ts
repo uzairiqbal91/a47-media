@@ -3,7 +3,9 @@ import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { testWordPressConnection } from '@/lib/social/wordpress/wordpress-client'
 
-export const maxDuration = 45
+// The connection test can fall through REST (30s) → XML-RPC (30s) serially, so give
+// it headroom over the ~60s worst case.
+export const maxDuration = 60
 
 // POST — verify WordPress credentials without persisting them.
 export async function POST(

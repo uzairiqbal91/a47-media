@@ -8,6 +8,8 @@
  * Application Passwords on REST. Server-only — credentials never reach the browser.
  */
 
+import { safeFetch, assertUrlSafeToFetch } from '@/lib/net/safe-fetch'
+
 const WORDPRESS_READ_TIMEOUT_MS = 30_000
 const WORDPRESS_WRITE_TIMEOUT_MS = 60_000
 const WORDPRESS_MEDIA_TIMEOUT_MS = 120_000
@@ -55,6 +57,12 @@ export type WordPressPublishInput = {
    * double image on themes that DO render it.
    */
   inlineFeaturedImage?: boolean
+  /**
+   * Stable per-publish key (the content_output id). Derives a slug unique to THIS
+   * output so idempotent recovery finds this post's prior attempt — never a different
+   * story that slugifies the same (every non-Latin title → "post" under buildSeoSlug).
+   */
+  idempotencyKey?: string
 }
 
 export type WordPressPublishResult = {
@@ -75,7 +83,9 @@ export type WordPressPublishResult = {
 function stripLeadingH1(markdown: string): string {
   // WordPress renders the post title separately; drop a leading "# Title" so it
   // doesn't appear twice on the published page.
-  return markdown.replace(/^\s*#[^#][^\n]*\n?/, '').trimStart()
+  // Require "# " (hash + space) so only a real H1 heading is stripped — not a body line
+  // that merely starts with "#" (e.g. a leading "#hashtag").
+  return markdown.replace(/^\s*#\s+[^\n]*\n?/, '').trimStart()
 }
 
 export function markdownToHtml(markdown: string): string {
@@ -83,8 +93,12 @@ export function markdownToHtml(markdown: string): string {
   const html: string[] = []
   let inList = false
 
+  // Escape ambient text FIRST, then apply markdown formatting. The generated tags
+  // (<strong>/<em>/<code>/<a>) are intentional; anything else the source contained
+  // (`<`, `>`, `&`, `"`) is neutralised, which both blocks HTML injection into the
+  // published post and stops the browser from dropping text it mis-parses as a tag.
   const inlineFormat = (text: string) =>
-    text
+    escapeHtml(text)
       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
       .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
       .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
@@ -168,6 +182,36 @@ function sanitizeFilename(filename: string): string {
   return filename.replace(/[^A-Za-z0-9._-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'a47-image.jpg'
 }
 
+/** Escape HTML metacharacters in body text so raw markup in AI-generated content can't
+ *  inject into the published post — and so a literal `&`/`<`/`>` isn't parsed as a tag
+ *  and silently dropped on the REST path. */
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+/** Plain-text metadata (title/excerpt/category/tag): strip HTML tags, collapse
+ *  whitespace, and cap length. WordPress may store these verbatim (an Administrator
+ *  application password has unfiltered_html), so tags must never survive into them. */
+function sanitizePlainText(value: string, maxLength: number): string {
+  return value.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().slice(0, maxLength)
+}
+
+/** SSRF guard: reject a WordPress host that resolves to a private/internal/metadata
+ *  address before issuing any request to it (mirrors the hero-image download guard). */
+async function assertWordPressHostAllowed(domain: string): Promise<void> {
+  try {
+    await assertUrlSafeToFetch(`https://${domain}`)
+  } catch {
+    throw new Error(
+      'That WordPress site URL is not allowed — enter a public site address, not a private or internal host.',
+    )
+  }
+}
+
 /** Insert the featured image as a <figure> at the top of the HTML body (idempotent). */
 function prependFeaturedImageHtml(contentHtml: string, image: WordPressFeaturedImage, imageUrl: string | null): string {
   if (!imageUrl || contentHtml.includes('a47-featured-image')) return contentHtml
@@ -202,13 +246,24 @@ export async function testWordPressConnection(creds: WordPressCredentials): Prom
     return { success: false, message: 'Both a username and an application password are required.' }
   }
 
+  // SSRF guard: the host is user-supplied. Block private/internal/metadata targets
+  // before issuing any request (the fetches below also run through safeFetch).
+  try {
+    await assertUrlSafeToFetch(`https://${domain}`)
+  } catch {
+    return {
+      success: false,
+      message: 'That site URL is not allowed. Enter a public WordPress site (not a private or internal address).',
+    }
+  }
+
   // REST first. A 200 alone is NOT proof — a CDN, cache, or security plugin can
   // return a 200 HTML page for /wp-json. We only trust it if the body is a real
   // WordPress user object carrying a numeric id, which the endpoint returns ONLY
   // for the authenticated current user (context=edit is 401 when anonymous).
   let restAuthFailed: string | null = null
   try {
-    const response = await fetch(`https://${domain}/wp-json/wp/v2/users/me?context=edit`, {
+    const response = await safeFetch(`https://${domain}/wp-json/wp/v2/users/me?context=edit`, {
       headers: { Authorization: basicAuthHeader(creds.username, creds.appPassword) },
       signal: AbortSignal.timeout(WORDPRESS_READ_TIMEOUT_MS),
     })
@@ -248,7 +303,7 @@ export async function testWordPressConnection(creds: WordPressCredentials): Prom
     <param><value><string>${escapeXml(creds.appPassword)}</string></value></param>
   </params>
 </methodCall>`
-    const response = await fetch(`https://${domain}/xmlrpc.php`, {
+    const response = await safeFetch(`https://${domain}/xmlrpc.php`, {
       method: 'POST',
       headers: { 'Content-Type': 'text/xml' },
       body: xmlBody,
@@ -297,7 +352,7 @@ async function findWordPressTerm(domain: string, auth: string, route: string, na
   const nameLower = name.toLowerCase()
   const match = (term: any) => String(term?.name).toLowerCase() === nameLower || String(term?.slug).toLowerCase() === wpSlug
 
-  const res = await fetch(`https://${domain}/wp-json/wp/v2/${route}?search=${encodeURIComponent(name)}&per_page=20`, {
+  const res = await safeFetch(`https://${domain}/wp-json/wp/v2/${route}?search=${encodeURIComponent(name)}&per_page=20`, {
     headers: { Authorization: auth },
     signal: AbortSignal.timeout(WORDPRESS_READ_TIMEOUT_MS),
   }).catch(() => null)
@@ -312,7 +367,7 @@ async function findWordPressTerm(domain: string, auth: string, route: string, na
 }
 
 async function createWordPressTerm(domain: string, auth: string, route: string, name: string) {
-  const res = await fetch(`https://${domain}/wp-json/wp/v2/${route}`, {
+  const res = await safeFetch(`https://${domain}/wp-json/wp/v2/${route}`, {
     method: 'POST',
     headers: { Authorization: auth, 'Content-Type': 'application/json' },
     body: JSON.stringify({ name }),
@@ -338,14 +393,14 @@ async function resolveTermId(domain: string, auth: string, route: string, name: 
 
 async function findPostBySlug(domain: string, auth: string, postType: string, slug: string) {
   if (!slug) return null
-  const res = await fetch(
+  const res = await safeFetch(
     `https://${domain}/wp-json/wp/v2/${postType}?slug=${encodeURIComponent(slug)}&status=any&context=edit&per_page=1`,
     { headers: { Authorization: auth }, signal: AbortSignal.timeout(WORDPRESS_READ_TIMEOUT_MS) },
   ).catch(() => null)
   if (!res?.ok) return null
   const rows = await res.json().catch(() => [])
   return Array.isArray(rows) && rows[0] && typeof rows[0] === 'object'
-    ? (rows[0] as { id?: number; link?: string; featured_media?: number })
+    ? (rows[0] as { id?: number; link?: string; featured_media?: number; status?: string })
     : null
 }
 
@@ -361,7 +416,7 @@ async function uploadWordPressMedia(
 ): Promise<{ id: number; url: string | null }> {
   const endpoint = `https://${domain}/wp-json/wp/v2/media`
   const filename = sanitizeFilename(image.filename)
-  const response = await fetch(endpoint, {
+  const response = await safeFetch(endpoint, {
     method: 'POST',
     headers: {
       Authorization: auth,
@@ -388,7 +443,7 @@ async function uploadWordPressMedia(
   if (image.altText) updatePayload.alt_text = image.altText
   if (image.caption) updatePayload.caption = image.caption
   if (Object.keys(updatePayload).length > 0) {
-    await fetch(`${endpoint}/${mediaId}`, {
+    await safeFetch(`${endpoint}/${mediaId}`, {
       method: 'POST',
       headers: { Authorization: auth, 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(WORDPRESS_WRITE_TIMEOUT_MS),
@@ -423,7 +478,7 @@ async function uploadWordPressMediaWithXmlRpc(
   </params>
 </methodCall>`
 
-  const response = await fetch(`https://${domain}/xmlrpc.php`, {
+  const response = await safeFetch(`https://${domain}/xmlrpc.php`, {
     method: 'POST',
     headers: { 'Content-Type': 'text/xml' },
     body: xmlBody,
@@ -462,13 +517,30 @@ export async function publishToWordPress(input: WordPressPublishInput): Promise<
     throw new Error('WordPress username and application password are required.')
   }
 
-  const postStatus = input.postStatus === 'publish' ? 'publish' : 'draft'
+  // SSRF guard: the site host is client-controlled. Reject private/internal/metadata
+  // targets up front (each fetch below also runs through safeFetch, re-validating
+  // every redirect hop).
+  await assertWordPressHostAllowed(domain)
+
+  // Plain-text metadata can be stored verbatim by WordPress (an admin app-password has
+  // unfiltered_html), so strip any HTML from title/excerpt/category/tags. The body is
+  // handled by markdownToHtml, which escapes ambient text.
+  const sanitized: WordPressPublishInput = {
+    ...input,
+    siteId: domain,
+    title: sanitizePlainText(input.title || 'Untitled', 300),
+    excerpt: input.excerpt ? sanitizePlainText(input.excerpt, 500) : input.excerpt,
+    category: input.category ? sanitizePlainText(input.category, 100) : input.category,
+    tags: input.tags?.map((t) => sanitizePlainText(t, 80)).filter(Boolean),
+  }
+
+  const postStatus = sanitized.postStatus === 'publish' ? 'publish' : 'draft'
   try {
-    return await publishWithRest({ ...input, siteId: domain, postStatus })
+    return await publishWithRest({ ...sanitized, siteId: domain, postStatus })
   } catch (restError) {
     const restMsg = restError instanceof Error ? restError.message : 'Unknown REST error'
     console.warn('[wordpress] REST publish failed; falling back to XML-RPC.', { domain, error: restMsg })
-    return await publishWithXmlRpc({ ...input, siteId: domain, postStatus, restError: restMsg })
+    return await publishWithXmlRpc({ ...sanitized, siteId: domain, postStatus, restError: restMsg })
   }
 }
 
@@ -481,16 +553,40 @@ async function publishWithRest(
   const endpoint = `https://${domain}/wp-json/wp/v2/${postType}`
   const title = input.title || 'Untitled'
   let content = markdownToHtml(input.contentMarkdown || '')
-  const slug = buildSeoSlug(title)
+  // Per-output-unique slug: append a short stable suffix from the idempotency key so
+  // recovery matches only THIS output's prior post — never a different story that
+  // slugifies the same (every non-Latin title collapses to "post" under buildSeoSlug).
+  const baseSlug = buildSeoSlug(title)
+  const slug = input.idempotencyKey
+    ? `${baseSlug}-${input.idempotencyKey.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toLowerCase()}`
+    : baseSlug
 
   // Recover idempotently by slug BEFORE uploading media or creating a post — a
   // timed-out create may have succeeded server-side, and re-running must not
   // upload a duplicate image or create a duplicate post.
   const existing = await findPostBySlug(domain, auth, postType, slug).catch(() => null)
   if (existing?.id) {
+    // The recovered post may sit at a different status than requested (e.g. a prior
+    // attempt left a draft, now re-published as 'publish'). Reconcile it so we never
+    // report "published" while the post is actually still a draft.
+    let recoveredLink = existing.link ?? null
+    if (existing.status && existing.status !== input.postStatus) {
+      try {
+        const patch = await safeFetch(`${endpoint}/${existing.id}`, {
+          method: 'POST',
+          headers: { Authorization: auth, 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(WORDPRESS_WRITE_TIMEOUT_MS),
+          body: JSON.stringify({ status: input.postStatus }),
+        })
+        const patched = (await patch.json().catch(() => ({}))) as { link?: string }
+        if (patch.ok && typeof patched.link === 'string') recoveredLink = patched.link
+      } catch {
+        // Non-fatal — return the recovered post as-is.
+      }
+    }
     return {
       wordpressPostId: existing.id,
-      wordpressLink: existing.link ?? null,
+      wordpressLink: recoveredLink,
       status: input.postStatus,
       mode: 'wordpress_rest_recovered',
       featuredMediaId: existing.featured_media ?? null,
@@ -528,7 +624,7 @@ async function publishWithRest(
     if (id) tagIds.push(id)
   }
 
-  const response = await fetch(endpoint, {
+  const response = await safeFetch(endpoint, {
     method: 'POST',
     headers: { Authorization: auth, 'Content-Type': 'application/json' },
     signal: AbortSignal.timeout(WORDPRESS_WRITE_TIMEOUT_MS),
@@ -565,8 +661,9 @@ async function publishWithRest(
     if (wpMessage) {
       message = `${wpMessage}${wpCode ? ` [${wpCode}]` : ''}`
     } else {
-      const snippet = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140)
-      message = `POST /wp-json/wp/v2/${postType} returned HTTP ${response.status} without a WordPress error body — the site is blocking authenticated REST writes (security plugin, host firewall, or a WordPress.com site without REST write access).${snippet ? ` Response: "${snippet}"` : ''}`
+      // Do NOT echo the raw response body — the site host is client-controlled, so
+      // reflecting its response back to the caller would be an SSRF read primitive.
+      message = `POST /wp-json/wp/v2/${postType} returned HTTP ${response.status} without a WordPress error body — the site is blocking authenticated REST writes (security plugin, host firewall, or a WordPress.com site without REST write access).`
     }
     throw new Error(message)
   }
@@ -640,7 +737,7 @@ async function publishWithXmlRpc(
   </params>
 </methodCall>`
 
-  const response = await fetch(`https://${domain}/xmlrpc.php`, {
+  const response = await safeFetch(`https://${domain}/xmlrpc.php`, {
     method: 'POST',
     headers: { 'Content-Type': 'text/xml' },
     body: xmlBody,

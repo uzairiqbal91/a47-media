@@ -10,7 +10,9 @@ import {
 } from '@/lib/social/wordpress/wordpress-connection-store'
 import { testWordPressConnection } from '@/lib/social/wordpress/wordpress-client'
 
-export const maxDuration = 60
+// POST verifies credentials (REST 30s → XML-RPC 30s worst case) before saving, so
+// give it headroom over the connection test's ~60s ceiling.
+export const maxDuration = 90
 
 function normalizeSiteUrl(raw: unknown): string {
   return String(raw ?? '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '')
