@@ -497,6 +497,57 @@ BEGIN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.mark_agent_task_terminal(
+  p_task_id uuid,
+  p_terminal_status text,
+  p_output jsonb DEFAULT NULL,
+  p_error_code text DEFAULT NULL,
+  p_error_message text DEFAULT NULL
+)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $function$
+DECLARE v_workspace_id uuid; v_task public.agent_tasks%ROWTYPE;
+BEGIN
+  IF p_terminal_status NOT IN ('completed','failed','cancelled') THEN
+    RAISE EXCEPTION 'invalid terminal task status' USING ERRCODE = '22023';
+  END IF;
+  IF (p_output IS NOT NULL AND octet_length(p_output::text) > 65536)
+     OR (p_error_code IS NOT NULL AND length(p_error_code) > 128)
+     OR (p_error_message IS NOT NULL AND length(p_error_message) > 1000) THEN
+    RAISE EXCEPTION 'terminal task payload exceeds safe bounds' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT workspace_id INTO v_workspace_id FROM public.agent_tasks WHERE id = p_task_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'task not found' USING ERRCODE = 'P0002'; END IF;
+  PERFORM 1 FROM public.client_workspaces WHERE id = v_workspace_id FOR UPDATE;
+  SELECT * INTO v_task FROM public.agent_tasks WHERE id = p_task_id FOR UPDATE;
+  IF NOT FOUND OR v_task.runtime IS DISTINCT FROM 'workflow-agent-v1' THEN
+    RAISE EXCEPTION 'workflow task not found' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_task.status IN ('completed','failed','cancelled') THEN RETURN false; END IF;
+  IF v_task.status NOT IN ('queued','dispatching','running','waiting','cancelling','needs_reconciliation') THEN
+    RAISE EXCEPTION 'task is not terminalizable from status %', v_task.status USING ERRCODE = '23514';
+  END IF;
+
+  UPDATE public.agent_tasks
+     SET status = p_terminal_status,
+         status_reason = NULL,
+         current_stage = p_terminal_status,
+         output = COALESCE(p_output, output),
+         last_error_code = p_error_code,
+         last_error_message = p_error_message,
+         error = p_error_message,
+         finished_at = COALESCE(finished_at, now()),
+         updated_at = now()
+   WHERE id = p_task_id;
+  DELETE FROM public.agent_workspace_compute_slots WHERE task_id = p_task_id;
+  RETURN true;
+END;
+$function$;
+
 -- ---------------------------------------------------------------------------
 -- Atomic private effect RPCs
 -- ---------------------------------------------------------------------------
@@ -867,6 +918,7 @@ REVOKE EXECUTE ON FUNCTION public.create_agent_turn(uuid,uuid,uuid,uuid,text),
   public.acquire_agent_compute_slot(uuid,text,integer),
   public.release_agent_compute_slot(uuid,text),
   public.begin_agent_wait(uuid,text,text,text),
+  public.mark_agent_task_terminal(uuid,text,jsonb,text,text),
   public.request_agent_cancellation(uuid,uuid,text),
   public.claim_agent_effect(uuid,text,text,integer,text,text,text,integer,jsonb,integer),
   public.transition_agent_effect(uuid,text,text,text,text,jsonb,jsonb,uuid,integer,integer,integer),
@@ -877,6 +929,7 @@ GRANT EXECUTE ON FUNCTION public.create_agent_turn(uuid,uuid,uuid,uuid,text),
   public.acquire_agent_compute_slot(uuid,text,integer),
   public.release_agent_compute_slot(uuid,text),
   public.begin_agent_wait(uuid,text,text,text),
+  public.mark_agent_task_terminal(uuid,text,jsonb,text,text),
   public.request_agent_cancellation(uuid,uuid,text),
   public.claim_agent_effect(uuid,text,text,integer,text,text,text,integer,jsonb,integer),
   public.transition_agent_effect(uuid,text,text,text,text,jsonb,jsonb,uuid,integer,integer,integer),
@@ -892,6 +945,7 @@ ALTER FUNCTION public.bind_agent_workflow_run(uuid,text) OWNER TO postgres;
 ALTER FUNCTION public.acquire_agent_compute_slot(uuid,text,integer) OWNER TO postgres;
 ALTER FUNCTION public.release_agent_compute_slot(uuid,text) OWNER TO postgres;
 ALTER FUNCTION public.begin_agent_wait(uuid,text,text,text) OWNER TO postgres;
+ALTER FUNCTION public.mark_agent_task_terminal(uuid,text,jsonb,text,text) OWNER TO postgres;
 ALTER FUNCTION public.request_agent_cancellation(uuid,uuid,text) OWNER TO postgres;
 ALTER FUNCTION public.claim_agent_effect(uuid,text,text,integer,text,text,text,integer,jsonb,integer) OWNER TO postgres;
 ALTER FUNCTION public.transition_agent_effect(uuid,text,text,text,text,jsonb,jsonb,uuid,integer,integer,integer) OWNER TO postgres;

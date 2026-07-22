@@ -26,6 +26,7 @@ const SERVICE_ONLY_RPCS = [
   'acquire_agent_compute_slot',
   'release_agent_compute_slot',
   'begin_agent_wait',
+  'mark_agent_task_terminal',
   'request_agent_cancellation',
   'claim_agent_effect',
   'transition_agent_effect',

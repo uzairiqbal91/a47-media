@@ -98,6 +98,58 @@ async function seedRunningTaskWithSlot() {
 afterAll(closePool)
 
 describe('production WorkflowAgent task foundation', () => {
+  it('atomically terminalizes a running task and releases its compute slot', async () => {
+    const fixture = await seedRunningTaskWithSlot()
+
+    await serviceConnection(async (db) => {
+      const first = await db.query<{ mark_agent_task_terminal: boolean }>(
+        `SELECT public.mark_agent_task_terminal($1, 'completed', $2::jsonb, NULL, NULL)`,
+        [fixture.taskId, JSON.stringify({ summary: 'done' })],
+      )
+      const replay = await db.query<{ mark_agent_task_terminal: boolean }>(
+        `SELECT public.mark_agent_task_terminal($1, 'completed', $2::jsonb, NULL, NULL)`,
+        [fixture.taskId, JSON.stringify({ summary: 'done' })],
+      )
+
+      expect(first.rows[0].mark_agent_task_terminal).toBe(true)
+      expect(replay.rows[0].mark_agent_task_terminal).toBe(false)
+    })
+
+    await asAdmin(async (db) => {
+      const { rows } = await db.query<{
+        status: string
+        status_reason: string | null
+        finished_at: string | null
+        output: { summary: string } | null
+        slots: string
+      }>(
+        `SELECT t.status, t.status_reason, t.finished_at, t.output,
+                count(s.task_id)::text AS slots
+           FROM agent_tasks t
+           LEFT JOIN agent_workspace_compute_slots s ON s.task_id = t.id
+          WHERE t.id = $1
+          GROUP BY t.id`,
+        [fixture.taskId],
+      )
+      expect(rows[0]).toMatchObject({
+        status: 'completed',
+        status_reason: null,
+        output: { summary: 'done' },
+        slots: '0',
+      })
+      expect(rows[0].finished_at).not.toBeNull()
+    })
+  })
+
+  it('rejects nonterminal task statuses at the terminal transition boundary', async () => {
+    const fixture = await seedRunningTaskWithSlot()
+
+    await expect(serviceConnection((db) => db.query(
+      `SELECT public.mark_agent_task_terminal($1, 'running', NULL, NULL, NULL)`,
+      [fixture.taskId],
+    ))).rejects.toMatchObject({ code: '22023' })
+  })
+
   it('returns one task and one user message for a replayed client request id', async () => {
     const fixture = await asAdmin(async (db) => {
       const actor = await seedUser(db, { isStaff: true })

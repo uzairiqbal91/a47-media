@@ -5766,6 +5766,16 @@ export type Database = {
         Args: { p_claim_owner: string; p_task_id: string }
         Returns: boolean
       }
+      mark_agent_task_terminal: {
+        Args: {
+          p_error_code?: string
+          p_error_message?: string
+          p_output?: Json
+          p_task_id: string
+          p_terminal_status: string
+        }
+        Returns: boolean
+      }
       release_api_lease: { Args: { p_scope: string }; Returns: boolean }
       replace_current_editorial_guideline_version: {
         Args: {
