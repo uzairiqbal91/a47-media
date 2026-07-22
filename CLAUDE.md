@@ -8,7 +8,7 @@ The **agentic newsroom for digital publishers**: six AI agents run a publisher's
 
 > **Reference docs**: [Design](DESIGN.md) | [Architecture](docs/ARCHITECTURE.md) | [Workspace Model](docs/WORKSPACE-MODEL.md) | [Agent](docs/AGENT-ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel](docs/CAROUSEL.md) | [AI Videos](docs/AI-VIDEOS.md) | [Story Studio](docs/STORY-STUDIO.md) | [UGC Reels](docs/UGC-REELS.md) | [Social Posting](docs/SOCIAL-POSTING.md) | [History](docs/HISTORY.md)
 
-> **Solutions**: [`docs/solutions/`](docs/solutions/) — past problem writeups; grep before debugging. **Vocabulary**: [`CONCEPTS.md`](CONCEPTS.md). **Posture**: [karpathy-guidelines](https://github.com/forrestchang/andrej-karpathy-skills).
+> **Solutions**: [`docs/solutions/`](docs/solutions/) — past problem writeups by category, with YAML frontmatter (`module`, `tags`, `problem_type`); grep before debugging. **Vocabulary**: [`CONCEPTS.md`](CONCEPTS.md). **Posture**: [karpathy-guidelines](https://github.com/forrestchang/andrej-karpathy-skills).
 
 ## Quick Start
 
