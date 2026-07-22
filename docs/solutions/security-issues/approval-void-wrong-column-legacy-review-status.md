@@ -60,7 +60,7 @@ export async function onContentEdited(client, contentOutputId, userId) {
 }
 ```
 
-The publish chokepoint for non-regulated content reads the *other* column:
+The publish route's own approval gate for non-regulated content reads the *other* column (this check sits in the route, ahead of `assertPublishAllowed`, which is a strict no-op for non-regulated content):
 
 ```ts
 // src/app/api/content-feed/[id]/publish/route.ts:81
