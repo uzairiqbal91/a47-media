@@ -163,6 +163,8 @@ U1 gates everything. U2 (worker endpoint) precedes U3 (the tool that calls it). 
 
 ### U3. Video-analysis agent tool with async wait/resume
 
+> **Split for delivery (2026-07-23).** U3 was carved into two independently-shippable legs. The **YouTube leg shipped** as its own PR (`feat/watch-video-youtube`): the `watch_video` tool, host-validated (AE5), metered 3 credits (deduct→refund, R22), pinned to `google-ai-studio`, returning transcript + a Hook/Pacing/On-screen-text/Composition/Overall breakdown (AE2). It is **fully synchronous** — the agent chat route is `maxDuration=300` and the single Gemini call fits, so no worker, async bridge, or token/poll is involved; that machinery below belongs only to the **Instagram leg**, which stays deferred with U2 (worker + Apify base64) pending the legal read and worker infra. Live-proven: `docs/probes/2026-07-23-watch-video-youtube/`.
+
 - **Goal:** The agent tool that analyzes a video and returns the result inline, async and metered (R19, R20, R22).
 - **Requirements:** R19, R20, R22.
 - **Dependencies:** U1, U2.

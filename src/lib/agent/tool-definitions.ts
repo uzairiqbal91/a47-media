@@ -344,6 +344,25 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function' as const,
     function: {
+      name: 'watch_video',
+      description:
+        'Watch a YouTube video and get back a transcript PLUS a structural/style breakdown (hook, pacing, on-screen text, composition). Use when the operator points at a video — "make a script like this", "what’s the hook here", "break down this reel". Currently supports YouTube links only (youtube.com / youtu.be); other hosts are rejected. Costs 3 credits per call. The analysis is ephemeral context for drafting — it is not saved.',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'The public YouTube URL to watch (youtube.com or youtu.be).' },
+          focus: {
+            type: 'string',
+            description: 'Optional. What to pay special attention to — e.g. "the hook and pacing" or "on-screen text style". The transcript and full breakdown are always returned regardless.',
+          },
+        },
+        required: ['url'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
       name: 'complete_task',
       description: 'Signal that the current task is complete. Call this when you have finished all requested work and provided a summary.',
       parameters: {
@@ -375,6 +394,7 @@ export type AgentToolName =
   | 'delete_avatar'
   | 'resolve_partial_video'
   | 'read_image_url'
+  | 'watch_video'
   | 'complete_task'
 
 /**
@@ -400,5 +420,6 @@ export const TOOL_LABELS: Record<AgentToolName, string> = {
   delete_avatar: 'Deleting the avatar',
   resolve_partial_video: 'Resolving the partial video',
   read_image_url: 'Reading the image',
+  watch_video: 'Watching the video',
   complete_task: 'Wrapping up',
 }
