@@ -40,6 +40,18 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   const [publishingId, setPublishingId] = useState<string | null>(null)
   const [openId, setOpenId] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  // Stale-response guard shared by every feed fetch: each RESET fetch (initial/filter change/
+  // refresh bump) captures a new generation; a response that resolves after a newer fetch
+  // started is discarded instead of clobbering fresher state (mount-vs-bump race). A fetch
+  // that FAILS relinquishes its generation claim (see the bump catch below) so it cannot
+  // cause an in-flight older fetch's good response to be discarded. Appends (loadMore)
+  // capture but never advance the generation — an append that started before a reset is
+  // dropped, since the reset's fresh page 1 already covers it.
+  const fetchGeneration = useRef(0)
+  // True once the viewer has paged beyond page 1 — a live bump must then MERGE the fresh
+  // page 1 into the loaded list (keeping the tail and its cursor), never wholesale-replace
+  // it. Reset whenever the feed is re-anchored (mount / filter change).
+  const paginatedRef = useRef(false)
 
   const fetchFeed = useCallback(
     async (cursor?: string) => {
@@ -63,14 +75,22 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     [workspace.id, statusFilter, formatFilter, sourceFilter, scoped, conversationId]
   )
 
+  // Latest fetchFeed for the bump effect, which intentionally does NOT depend on it (below).
+  const fetchFeedRef = useRef(fetchFeed)
+  useEffect(() => {
+    fetchFeedRef.current = fetchFeed
+  }, [fetchFeed])
+
   // Initial load + reload on filter change
   useEffect(() => {
     let cancelled = false
+    const gen = ++fetchGeneration.current
+    paginatedRef.current = false
     setLoading(true)
 
     fetchFeed()
       .then((data) => {
-        if (cancelled) return
+        if (cancelled || gen !== fetchGeneration.current) return
         setItems(data.items)
         setNextCursor(data.nextCursor)
         setHasMore(data.hasMore)
@@ -90,33 +110,60 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
 
   // Refetch from the top when the chat signals it finished a turn (feedRefreshKey bump), so
   // agent-generated content appears without a manual page refresh. Skips the initial 0.
+  // Deps are [feedRefreshKey] ONLY — a filter change is served by the initial-load effect
+  // above; depending on fetchFeed would double-fetch every filter change and let this effect
+  // claim the newer generation over the filter's own fetch. The latest fetchFeed is read
+  // from the ref instead.
   useEffect(() => {
     if (feedRefreshKey === 0) return
     let cancelled = false
-    fetchFeed()
+    const gen = ++fetchGeneration.current
+    fetchFeedRef.current()
       .then((data) => {
-        if (cancelled) return
-        setItems(data.items)
-        setNextCursor(data.nextCursor)
-        setHasMore(data.hasMore)
+        if (cancelled || gen !== fetchGeneration.current) return
+        if (paginatedRef.current) {
+          // The viewer has loaded pages 2+ — merge instead of replace: refresh page 1 (review
+          // statuses move) but keep the already-loaded tail and ITS cursor, or every colleague/
+          // cron INSERT would collapse the viewer's scrollback to page 1. Page-1 versions win
+          // on id overlap (they are fresher). Functional update so a same-tick append or
+          // pessimistic review update is never clobbered by a stale snapshot.
+          // Known trade-off: the merge cannot SHRINK the tail — an item that left the active
+          // filter server-side (e.g. approved on another device) stays visible with its old
+          // status until the next filter change/remount, and acting on it just errors
+          // server-side. Accepted: bounding refetches is the point of the merge.
+          const pageOneIds = new Set(data.items.map((i) => i.id))
+          setItems((prev) => [...data.items, ...prev.filter((i) => !pageOneIds.has(i.id))])
+        } else {
+          setItems(data.items)
+          setNextCursor(data.nextCursor)
+          setHasMore(data.hasMore)
+        }
         setRegulated(data.regulated ?? false)
       })
       .catch(() => {
-        /* transient — the next bump or filter change will retry */
+        // Relinquish this fetch's generation claim: had it kept it, a still-in-flight older
+        // fetch's GOOD response would be discarded on arrival — leaving the feed wrongly
+        // empty (no data, no error) until the next trigger. The next bump refetches anyway.
+        if (fetchGeneration.current === gen) fetchGeneration.current = gen - 1
       })
     return () => {
       cancelled = true
     }
-  }, [feedRefreshKey, fetchFeed])
+  }, [feedRefreshKey])
 
   const loadMore = useCallback(async () => {
     if (!nextCursor || loadingMore) return
+    const gen = fetchGeneration.current
     setLoadingMore(true)
     try {
       const data = await fetchFeed(nextCursor)
+      // A reset (filter change / refresh bump) started while this append was in flight —
+      // its fresh page 1 owns the list now; appending our stale page would duplicate items.
+      if (gen !== fetchGeneration.current) return
       setItems((prev) => [...prev, ...data.items])
       setNextCursor(data.nextCursor)
       setHasMore(data.hasMore)
+      paginatedRef.current = true
     } catch {
       toast.error('Failed to load more items')
     } finally {

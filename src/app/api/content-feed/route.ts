@@ -42,9 +42,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'workspace_id is required' }, { status: 400 })
   }
 
-  // Authorize the actor (defense-in-depth alongside RLS). The feed is the surface U1
-  // fills; gating it on the creator alone would have shown a colleague's client an empty
-  // feed forever — the same list-vs-detail disagreement this codebase has shipped before.
+  // Authorize the actor — THE boundary for this route now that the feed query below runs on
+  // the service-role `actor.client` (RLS bypassed). Gating the feed on the creator alone
+  // showed a colleague's client an empty feed forever — the list-vs-detail disagreement this
+  // codebase has shipped before.
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
@@ -54,8 +55,14 @@ export async function GET(req: NextRequest) {
   // service-role client the resolver already authorized.
   const regulated = await isRegulatedWorkspace(actor.client, workspaceId)
 
-  // Build query
-  let query = supabase
+  // Build the query through the ACTOR's service-role client, not the caller's RLS client
+  // (ENG-68). `content_outputs_select_own` is `runs.publisher_id = auth.uid()` with no staff
+  // arm, so an RLS read returns only content whose run the VIEWER personally triggered — a
+  // staff co-viewer saw an empty feed where a colleague had produced everything. The actor is
+  // already authorized for this workspace (`created_by = actor OR is_staff(actor)` above), so
+  // the explicit `client_workspace_id` filter below is the real boundary — the same pattern
+  // active-runs/conversations use, and the one this route's own automation sub-queries use.
+  let query = actor.client
     .from('content_outputs')
     .select(`
       id,
@@ -174,24 +181,69 @@ export async function GET(req: NextRequest) {
     const run = Array.isArray(item.runs) ? item.runs[0] : item.runs
     return (run as { conversation_id?: string | null } | null)?.conversation_id ?? null
   }
+  const pageConvIds = automationConvIds
+    ? null
+    : Array.from(new Set(feedItems.map(convIdOf).filter((c): c is string => !!c)))
+
+  // Creator attribution (ENG-68 R4): resolve the producing run's publisher for every item on
+  // this page to a display name + avatar in ONE page-bounded batch — the same Set/Map
+  // enrichment shape as the automation marker above, so a 50-item page costs one extra query,
+  // never N+1. `publisher_id` is already selected by the runs!inner embed.
+  const publisherIdOf = (item: { runs: unknown }): string | null => {
+    const run = Array.isArray(item.runs) ? item.runs[0] : item.runs
+    return (run as { publisher_id?: string | null } | null)?.publisher_id ?? null
+  }
+  const creatorById = new Map<string, { id: string; name: string; avatarUrl: string | null }>()
+  const pagePublisherIds = Array.from(
+    new Set(feedItems.map(publisherIdOf).filter((p): p is string => !!p)),
+  )
+
+  // The two enrichment lookups are independent of each other — issue them in parallel to save a
+  // PostgREST round-trip per feed request. PostgREST resolves { data, error } rather than
+  // rejecting, so Promise.all preserves each lookup's independent graceful degradation.
+  const [autoTasksRes, publishersRes] = await Promise.all([
+    pageConvIds && pageConvIds.length > 0
+      ? actor.client
+          .from('agent_tasks')
+          .select('conversation_id')
+          .eq('workspace_id', workspaceId)
+          .eq('trigger_type', 'automation')
+          .in('conversation_id', pageConvIds)
+      : Promise.resolve(null),
+    pagePublisherIds.length > 0
+      ? actor.client
+          .from('publishers')
+          .select('id, display_name, name, avatar_url')
+          .in('id', pagePublisherIds)
+      : Promise.resolve(null),
+  ])
+
   if (!automationConvIds) {
-    const pageConvIds = Array.from(
-      new Set(feedItems.map(convIdOf).filter((c): c is string => !!c)),
+    automationConvIds = new Set(
+      (((autoTasksRes?.data ?? []) as { conversation_id: string | null }[])
+        .map((t) => t.conversation_id)
+        .filter((c): c is string => !!c)),
     )
-    if (pageConvIds.length > 0) {
-      const { data: autoTasks } = await actor.client
-        .from('agent_tasks')
-        .select('conversation_id')
-        .eq('workspace_id', workspaceId)
-        .eq('trigger_type', 'automation')
-        .in('conversation_id', pageConvIds)
-      automationConvIds = new Set(
-        ((autoTasks ?? []) as { conversation_id: string | null }[])
-          .map((t) => t.conversation_id)
-          .filter((c): c is string => !!c),
-      )
-    } else {
-      automationConvIds = new Set()
+  }
+
+  if (publishersRes) {
+    const { data: publishers, error: publishersError } = publishersRes
+    if (publishersError) {
+      // Degrade to creator:null rather than fail the feed — but never silently: a sustained
+      // attribution outage is otherwise indistinguishable from "every publisher deleted".
+      console.error('[content-feed] Creator attribution lookup failed:', publishersError.message)
+    }
+    for (const p of (publishers ?? []) as {
+      id: string
+      display_name: string | null
+      name: string | null
+      avatar_url: string | null
+    }[]) {
+      creatorById.set(p.id, {
+        id: p.id,
+        name: p.display_name || p.name || 'Unknown',
+        avatarUrl: p.avatar_url ?? null,
+      })
     }
   }
 
@@ -225,11 +277,15 @@ export async function GET(req: NextRequest) {
 
     const content = item.content as { title?: string; kind?: string } | null
     const convId = (run as { conversation_id?: string | null } | null)?.conversation_id ?? null
+    const publisherId = (run as { publisher_id?: string | null } | null)?.publisher_id ?? null
 
     return {
       id: item.id,
       runId: item.run_id,
       fromAutomation: !!(convId && automationConvIds?.has(convId)),
+      // Unresolvable publisher (deleted account, legacy row) → null; the card falls back to
+      // rendering without a name rather than mis-attributing.
+      creator: publisherId ? creatorById.get(publisherId) ?? null : null,
       title: news?.title ?? content?.title ?? 'Untitled',
       summary: news?.summary ?? '',
       imageUrl: news?.image_scrape_url ?? null,
