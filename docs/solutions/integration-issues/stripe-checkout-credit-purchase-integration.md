@@ -55,11 +55,12 @@ export function getStripePriceId(tierName: string): string | undefined {
 **Symptom:** After payment, user redirected to `a47-newsroom-platform-andre-xxx.vercel.app/auth/login` instead of `www.a47media.com/dashboard/settings?tab=billing`.
 **Root cause:** `getSiteUrl()` fell back to `VERCEL_URL` (deployment-specific URL). Auth cookies are set for the custom domain, so the Vercel URL treated the user as unauthenticated.
 **Fix:** Set `NEXT_PUBLIC_SITE_URL=https://www.a47media.com` as a Vercel env var.
+**Superseded (2026-07-22, ENG-28 / PR #420):** the canonical host flipped from www to the apex — `NEXT_PUBLIC_SITE_URL` and `PUBLIC_BASE_URL` are now `https://a47media.com`, middleware 308-redirects www→apex, and `getSiteUrl()` no longer relies on one fixed host (it derives the return origin per-request via `getRequestHost()`). Pinning a single host cured the `VERCEL_URL` fallback but could not survive two live hosts with host-only cookies — the ENG-28 incident was this issue's www/apex twin. See [stripe-checkout-www-apex-cookie-host-mismatch.md](./stripe-checkout-www-apex-cookie-host-mismatch.md).
 
 ### 3. Rotated API Key Not Taking Effect
 **Symptom:** 500 error on production after rotating Stripe secret key.
 **Root cause:** Vercel bakes env vars into the deployment at build time. Updating an env var after deployment requires a **redeploy** for the new value to take effect.
-**Fix:** Always run `vercel --prod` after changing env vars.
+**Fix:** Always redeploy after changing env vars — e.g. `vercel redeploy <latest-prod-url> --scope a47-media`. (This doc originally said `vercel --prod`; that deploys your *local* tree straight to production, bypassing git — redeploy the existing production deployment instead.)
 
 ### 4. Credits Not Added on Localhost
 **Symptom:** Payment succeeds, card charged, but credits not added when testing locally.
@@ -74,7 +75,7 @@ export function getStripePriceId(tierName: string): string | undefined {
 ## Prevention
 
 - **Always use `printf` (not `echo`) when piping values to `vercel env add`** to avoid trailing newlines.
-- **Always set `NEXT_PUBLIC_SITE_URL`** to the custom domain for any redirect-based flow (OAuth, Stripe, etc.).
+- **Set `NEXT_PUBLIC_SITE_URL` to the canonical host** for any redirect-based flow (OAuth, Stripe, etc.) — and when two hosts are live (www + apex), a fixed value alone is not enough: derive browser-return origins from the request host and canonicalize the other host with a redirect (see [stripe-checkout-www-apex-cookie-host-mismatch.md](./stripe-checkout-www-apex-cookie-host-mismatch.md)).
 - **Always redeploy after changing Vercel env vars** — they're baked at build time.
 - **Credit amounts must be derived server-side** from `PRICING_TIERS`, never from the client request body (prevents manipulation).
 - **Webhook idempotency** via unique partial index on `stripe_payment_id` + `EXCEPTION WHEN unique_violation` handler in `add_credits()`.
@@ -85,6 +86,7 @@ export function getStripePriceId(tierName: string): string | undefined {
 - `src/lib/stripe.ts` — Stripe client + price mapping
 - `src/app/api/checkout/session/route.ts` — Checkout session creation
 - `src/app/api/webhook/stripe/route.ts` — Webhook handler
-- `supabase/migrations/20260312_add_credits_purchase_function.sql` — `add_credits()` function
+- `supabase/migrations-archive/20260312_add_credits_purchase_function.sql` — `add_credits()` function
 - `src/components/settings/BillingTab.tsx` — Buy Credits UI
 - `src/lib/credits/constants.ts` — PRICING_TIERS (shared client/server)
+- [stripe-checkout-www-apex-cookie-host-mismatch.md](./stripe-checkout-www-apex-cookie-host-mismatch.md) — the ENG-28 successor incident (www/apex cookie-jar split; canonical host flipped to apex, 2026-07-22)
