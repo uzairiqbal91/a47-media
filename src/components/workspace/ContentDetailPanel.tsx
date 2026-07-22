@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { RichText } from '@/components/content-display/RichText'
 import { CopyArticleButton } from '@/components/content-display/CopyArticleButton'
+import { DownloadDocxButton } from '@/components/content-display/DownloadDocxButton'
 import { resolveArticleBody } from '@/lib/content/article-body'
 
 interface DetailSlide {
@@ -138,6 +139,7 @@ function DetailBody({ detail }: { detail: ContentDetail }) {
         <>
           <div className="flex items-center gap-4 border-b border-black/10 pb-2">
             <CopyArticleButton markdown={article.body} />
+            <DownloadDocxButton markdown={article.body} title={detail.title} />
           </div>
           <RichText className="text-[14px]">{article.body}</RichText>
         </>
