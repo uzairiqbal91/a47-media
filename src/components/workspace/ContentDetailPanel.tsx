@@ -5,6 +5,7 @@ import { ArrowLeft, Loader2, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { RichText } from '@/components/content-display/RichText'
+import { CopyArticleButton } from '@/components/content-display/CopyArticleButton'
 import { resolveArticleBody } from '@/lib/content/article-body'
 
 interface DetailSlide {
@@ -134,7 +135,12 @@ function DetailBody({ detail }: { detail: ContentDetail }) {
     <div className="max-w-[640px] mx-auto space-y-3">
       {detail.audioFile?.file_url && <audio src={detail.audioFile.file_url} controls className="w-full" />}
       {article ? (
-        <RichText className="text-[14px]">{article.body}</RichText>
+        <>
+          <div className="flex items-center gap-4 border-b border-black/10 pb-2">
+            <CopyArticleButton markdown={article.body} />
+          </div>
+          <RichText className="text-[14px]">{article.body}</RichText>
+        </>
       ) : (
         <pre className="whitespace-pre-wrap text-xs text-muted-foreground">
           {JSON.stringify(detail.content, null, 2)}
