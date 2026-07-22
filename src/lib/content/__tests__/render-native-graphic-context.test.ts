@@ -100,4 +100,27 @@ describe('loadNativeGraphicContext — ad-hoc reference read-back', () => {
     ]
     expect(opts.adHocReferences).toEqual([])
   })
+
+  it('an expectedWorkspaceId that MATCHES the run proceeds and loads brand', async () => {
+    const ctx = await loadNativeGraphicContext(
+      'run-1',
+      makeClient({ ad_hoc_references: [`agent-chat-attachments/${WS}/att-1.png`] }),
+      WS,
+    )
+    expect(ctx).not.toBeNull()
+    expect(loadBrandIdentityMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('a MISMATCHED expectedWorkspaceId (tampered run.client_workspace_id) refuses the render', async () => {
+    // regenerate-slide authorizes on content_outputs.client_workspace_id, but the run row carries a
+    // CLIENT-WRITABLE client_workspace_id; a caller who PATCHed their run to a victim must NOT get
+    // the victim's brand kit loaded or a victim object signed into their slide.
+    const ctx = await loadNativeGraphicContext(
+      'run-1',
+      makeClient({ ad_hoc_references: [`agent-chat-attachments/${WS}/att-1.png`] }),
+      SIBLING,
+    )
+    expect(ctx).toBeNull()
+    expect(loadBrandIdentityMock).not.toHaveBeenCalled()
+  })
 })

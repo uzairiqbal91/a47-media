@@ -33,6 +33,7 @@ import { executeAgentTool, AGENT_TOOL_DEFINITIONS } from '@/lib/agent/agent-tool
 import { resolveEnabledTools } from '@/lib/agent/tool-policy'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveWorkspaceReference, TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-references'
+import { MAX_CHAT_ATTACHMENT_BYTES } from '@/lib/agent/chat-attachments'
 import { isAllowedImageHost } from '@/lib/ai/ai-image-models'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -42,27 +43,46 @@ const USER = 'user-1'
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...Buffer.alloc(32)])
 const HOTLINK_URL = 'https://i.pinimg.com/originals/ab/cd/abcdef.jpg'
 
-function imageResponse() {
-  return {
-    ok: true,
-    status: 200,
-    arrayBuffer: async () => PNG.buffer.slice(PNG.byteOffset, PNG.byteOffset + PNG.byteLength),
-  }
+// A REAL Response (not a hand-rolled { arrayBuffer } stub): production safeFetch returns one, and
+// rehostExternalImage now STREAMS res.body with a hard size cap — a body-less stub would make the
+// reader throw 'empty body' and never exercise the streaming/cap path this tool depends on.
+function bodyResponse(buf: Buffer, status = 200): Response {
+  // Node Buffer isn't in TS's BodyInit union; a plain Uint8Array view is (and is what the stream
+  // reader yields anyway).
+  return new Response(new Uint8Array(buf), { status })
+}
+function imageResponse(): Response {
+  return bodyResponse(PNG)
 }
 
-function makeClient(callLog: string[], opts?: { insufficientCredits?: boolean }) {
+interface ClientOpts {
+  insufficientCredits?: boolean
+  /** storage.upload returns an error → RehostError('store_failed'). */
+  uploadError?: boolean
+  /** createSignedUrl returns { data: null } (no signedUrl) → refund-and-refuse. */
+  signUrlNull?: boolean
+  /** createSignedUrl THROWS a raw error (network/storage outage) → must still refund (F5). */
+  signUrlThrow?: boolean
+}
+
+function makeClient(callLog: string[], opts?: ClientOpts) {
   const uploads: Array<{ bucket: string; path: string; contentType: string }> = []
   const client = {
     storage: {
       from: (bucket: string) => ({
-        upload: async (path: string, _body: unknown, opts: { contentType: string }) => {
-          uploads.push({ bucket, path, contentType: opts.contentType })
+        upload: async (path: string, _body: unknown, o: { contentType: string }) => {
+          if (opts?.uploadError) return { error: { message: 'storage unavailable' } }
+          uploads.push({ bucket, path, contentType: o.contentType })
           return { error: null }
         },
-        createSignedUrl: async (path: string) => ({
-          data: { signedUrl: `${SUPABASE}/storage/v1/object/sign/${TRANSIENT_ATTACHMENT_BUCKET}/${path}?token=t` },
-          error: null,
-        }),
+        createSignedUrl: async (path: string) => {
+          if (opts?.signUrlThrow) throw new Error('connection reset by peer')
+          if (opts?.signUrlNull) return { data: null, error: { message: 'sign failed' } }
+          return {
+            data: { signedUrl: `${SUPABASE}/storage/v1/object/sign/${TRANSIENT_ATTACHMENT_BUCKET}/${path}?token=t` },
+            error: null,
+          }
+        },
       }),
     },
     rpc: async (fn: string, args: Record<string, unknown>) => {
@@ -77,6 +97,13 @@ function makeClient(callLog: string[], opts?: { insufficientCredits?: boolean })
   return { client: client as unknown as SupabaseClient, uploads }
 }
 
+/** Point resolveWorkspaceActor + the tool at a specific mock client. */
+function useClient(client: SupabaseClient) {
+  vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+    ok: true, client, actorUserId: USER, workspaceId: WS, via: 'owner',
+  } as never)
+}
+
 let callLog: string[]
 let uploads: Array<{ bucket: string; path: string; contentType: string }>
 let currentClient: SupabaseClient
@@ -88,13 +115,7 @@ beforeEach(() => {
   const c = makeClient(callLog)
   uploads = c.uploads
   currentClient = c.client
-  vi.mocked(resolveWorkspaceActor).mockResolvedValue({
-    ok: true,
-    client: c.client,
-    actorUserId: USER,
-    workspaceId: WS,
-    via: 'owner',
-  } as never)
+  useClient(c.client)
   // Default: the first fetch 403s (hotlink protection), the second succeeds.
   safeFetchMock
     .mockResolvedValueOnce({ ok: false, status: 403 })
@@ -154,11 +175,7 @@ describe('refusals — no spend, no store', () => {
   it('a 200 that is NOT an image (HTML interstitial) is refused before charging', async () => {
     safeFetchMock.mockReset()
     const html = Buffer.from('<html><body>hotlink denied</body></html>')
-    safeFetchMock.mockResolvedValue({
-      ok: true,
-      status: 200,
-      arrayBuffer: async () => html.buffer.slice(html.byteOffset, html.byteOffset + html.byteLength),
-    })
+    safeFetchMock.mockResolvedValue(bodyResponse(html))
     const res = await executeAgentTool('read_image_url', { url: 'https://example.com/fake.jpg' }, WS, USER, currentClient)
     expect(res.success).toBe(false)
     expect(res.error).toMatch(/did not return a supported image/)
@@ -174,14 +191,40 @@ describe('refusals — no spend, no store', () => {
     expect(res.error).toMatch(/Could not fetch/)
     expect(callLog).toHaveLength(0)
   })
+
+  it('an over-cap body is refused (streamed, cancelled) BEFORE any charge — no OOM, no spend', async () => {
+    // Buffer the response PAST the 10MB cap: rehostExternalImage must reject on the streamed byte
+    // count, never buffer the whole thing (a gzip-bomb / multi-hundred-MB body would OOM otherwise).
+    safeFetchMock.mockReset()
+    const oversized = Buffer.alloc(MAX_CHAT_ATTACHMENT_BYTES + 1024)
+    // start it with the PNG magic so ONLY the size check (not the sniff) can be what refuses it
+    PNG.copy(oversized, 0, 0, 8)
+    safeFetchMock.mockResolvedValue(bodyResponse(oversized))
+    const res = await executeAgentTool('read_image_url', { url: HOTLINK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/over 10MB/)
+    expect(callLog).toHaveLength(0) // never charged
+    expect(uploads).toHaveLength(0) // never stored
+    expect(visionMock).not.toHaveBeenCalled()
+  })
+
+  it('a storage-write failure surfaces store_failed (not the fetch-failure text) with no charge', async () => {
+    const c = makeClient(callLog, { uploadError: true })
+    useClient(c.client)
+    safeFetchMock.mockReset()
+    safeFetchMock.mockResolvedValue(imageResponse())
+    const res = await executeAgentTool('read_image_url', { url: HOTLINK_URL }, WS, USER, c.client)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/could not save it/)
+    expect(res.error).not.toMatch(/Could not fetch/)
+    expect(callLog).toHaveLength(0) // store fails before the meter
+  })
 })
 
 describe('metering (KTD4)', () => {
   it('over-quota (insufficient credits) refuses the call BEFORE the vendor request', async () => {
     const c = makeClient(callLog, { insufficientCredits: true })
-    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
-      ok: true, client: c.client, actorUserId: USER, workspaceId: WS, via: 'owner',
-    } as never)
+    useClient(c.client)
 
     const res = await executeAgentTool('read_image_url', { url: HOTLINK_URL }, WS, USER, c.client)
     expect(res.success).toBe(false)
@@ -196,6 +239,30 @@ describe('metering (KTD4)', () => {
     expect(res.success).toBe(false)
     expect(res.error).toMatch(/refunded/)
     expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+  })
+
+  it('a signing NULL-return after the charge refunds the credit', async () => {
+    const c = makeClient(callLog, { signUrlNull: true })
+    useClient(c.client)
+    safeFetchMock.mockReset()
+    safeFetchMock.mockResolvedValue(imageResponse())
+    const res = await executeAgentTool('read_image_url', { url: HOTLINK_URL }, WS, USER, c.client)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/refunded/)
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+    expect(visionMock).not.toHaveBeenCalled()
+  })
+
+  it('a signing THROW after the charge still refunds — never strands the credit (F5)', async () => {
+    const c = makeClient(callLog, { signUrlThrow: true })
+    useClient(c.client)
+    safeFetchMock.mockReset()
+    safeFetchMock.mockResolvedValue(imageResponse())
+    const res = await executeAgentTool('read_image_url', { url: HOTLINK_URL }, WS, USER, c.client)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/refunded/)
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+    expect(visionMock).not.toHaveBeenCalled()
   })
 })
 

@@ -119,6 +119,12 @@ interface PendingAttachment {
   uploading: boolean
 }
 
+/** Free a chip's local object-URL preview. A signed/https previewUrl isn't a blob so this no-ops for
+ *  it, and revokeObjectURL on an already-freed blob is harmless — safe to call on any discard. */
+function revokeBlobPreview(a: PendingAttachment) {
+  if (a.previewUrl.startsWith('blob:')) URL.revokeObjectURL(a.previewUrl)
+}
+
 export function ChatPanel() {
   const { workspace, viewerName, bumpFeedRefresh, setPendingGeneration, setActiveConversationId } = useWorkspace()
   const [messages, setMessages] = useState<ChatMessageData[]>([])
@@ -233,6 +239,12 @@ export function ChatPanel() {
     setConversationTitle(conv.title)
     setCanReply(conv.canReply ?? true)
     setMessages([]) // Clear while loading
+    // Staged (unsent) attachments belong to the chat you staged them in — never let them ride into a
+    // different conversation on switch.
+    setAttachments((prev) => {
+      prev.forEach(revokeBlobPreview)
+      return []
+    })
 
     try {
       const res = await fetch(
@@ -253,6 +265,10 @@ export function ChatPanel() {
     setConversationTitle(null)
     setCanReply(true) // a fresh chat is always yours to type in
     setMessages([])
+    setAttachments((prev) => {
+      prev.forEach(revokeBlobPreview)
+      return []
+    })
     setDropdownOpen(false)
     inputRef.current?.focus()
   }, [])
@@ -321,7 +337,11 @@ export function ChatPanel() {
   )
 
   const removeAttachment = useCallback((id: string) => {
-    setAttachments((prev) => prev.filter((a) => a.id !== id))
+    setAttachments((prev) => {
+      const target = prev.find((a) => a.id === id)
+      if (target) revokeBlobPreview(target)
+      return prev.filter((a) => a.id !== id)
+    })
   }, [])
 
   // U5: promote a sent attachment into the durable brand kit. Server-side content-hash dedupe
@@ -639,7 +659,23 @@ export function ChatPanel() {
   }
 
   return (
-    <div className="w-full h-full bg-card border-r border-black/10 flex flex-col">
+    <div
+      className="w-full h-full bg-card border-r border-black/10 flex flex-col"
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return
+        e.preventDefault() // stop the browser navigating to a file dropped ANYWHERE in the panel
+        if (canReply && !streaming) setDragOver(true)
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false)
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return
+        e.preventDefault() // ALWAYS swallow a file drop so a stray drop never replaces the app tab
+        setDragOver(false)
+        if (canReply && !streaming) addFiles(e.dataTransfer.files)
+      }}
+    >
       {/* Header with conversation dropdown */}
       <div className="px-4 py-3 border-b border-black/10 flex items-center justify-between flex-shrink-0 gap-2">
         <div className="relative flex-1 min-w-0" ref={dropdownRef}>
@@ -729,27 +765,11 @@ export function ChatPanel() {
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Input */}
+      {/* Input — drag/drop is handled at the panel root so a stray drop can't navigate the tab away */}
       <div
         className={`border-t flex-shrink-0 transition-colors ${
           dragOver ? 'border-primary/60 bg-primary/5' : 'border-black/10'
         }`}
-        onDragOver={(e) => {
-          if (!canReply || streaming) return
-          if (e.dataTransfer.types.includes('Files')) {
-            e.preventDefault()
-            setDragOver(true)
-          }
-        }}
-        onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false)
-        }}
-        onDrop={(e) => {
-          e.preventDefault()
-          setDragOver(false)
-          if (!canReply || streaming) return
-          addFiles(e.dataTransfer.files)
-        }}
       >
         {!canReply && (
           <div className="px-4 pt-2.5 text-[11px] text-muted-foreground leading-snug">

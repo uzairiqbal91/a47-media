@@ -337,10 +337,14 @@ async function executeGenerateFullPipeline(
   // client-writable). Bounded at intake like every other input.
   const rawReferenceImages = Array.isArray(args.reference_images) ? args.reference_images : []
   let adHocReferences: string[] | undefined
+  // Bound what the model can hand us before the workspace guard runs — a few above the 4 render
+  // slots (MAX_REFERENCE_IMAGES) so it can over-supply and let the blend pick, but never an
+  // unbounded list to validate.
+  const MAX_TOOL_REFERENCE_IMAGES = 6
   if (rawReferenceImages.length > 0) {
     const strings = rawReferenceImages
       .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
-      .slice(0, 6)
+      .slice(0, MAX_TOOL_REFERENCE_IMAGES)
     const checked = resolveWorkspaceReferences(strings, workspaceId)
     if (!checked.ok) {
       return {
@@ -1627,16 +1631,31 @@ async function executeReadImageUrl(
     rehosted = await rehostExternalImage(serviceClient, url, scoped.workspaceId)
   } catch (e) {
     if (e instanceof RehostError) {
-      const message =
-        e.code === 'blocked'
-          ? `That URL isn't allowed — it resolves somewhere private or blocked.`
-          : e.code === 'invalid_url'
-            ? 'That is not a valid http(s) image URL.'
-            : e.code === 'not_an_image'
-              ? 'That URL did not return a supported image (PNG, JPEG, WebP, or GIF).'
-              : e.code === 'too_large'
-                ? 'That image is over 10MB.'
-                : `Could not fetch that image — ${e.message}`
+      // Explicit per-code messages: 'store_failed' must NOT fall through to the fetch-failure text
+      // (the fetch succeeded; the re-host write is what failed), and 'fetch_failed' keeps the host's
+      // status detail.
+      let message: string
+      switch (e.code) {
+        case 'blocked':
+          message = `That URL isn't allowed — it resolves somewhere private or blocked.`
+          break
+        case 'invalid_url':
+          message = 'That is not a valid http(s) image URL.'
+          break
+        case 'not_an_image':
+          message = 'That URL did not return a supported image (PNG, JPEG, WebP, or GIF).'
+          break
+        case 'too_large':
+          message = 'That image is over 10MB.'
+          break
+        case 'store_failed':
+          message = 'Fetched the image but could not save it — try again.'
+          break
+        case 'fetch_failed':
+        default:
+          message = `Could not fetch that image — ${e.message}`
+          break
+      }
       return { success: false, error: message }
     }
     throw e
@@ -1673,18 +1692,21 @@ async function executeReadImageUrl(
     if (error) console.error('[read_image_url] refund failed:', error.message)
   }
 
-  // 3. Sign the re-hosted copy and read it. The vision model fetches OUR URL (the native path's
-  //    host guard already trusts the Supabase host) — never the origin's.
-  const { data: signed } = await serviceClient.storage
-    .from(TRANSIENT_ATTACHMENT_BUCKET)
-    .createSignedUrl(rehosted.objectPath, 3600)
-  const signedUrl = signed?.signedUrl
-  if (!signedUrl) {
-    await refund('signing failed')
-    return { success: false, error: 'Could not prepare the re-hosted image. The credit was refunded.' }
-  }
-
+  // 3. Sign the re-hosted copy and read it. The vision model fetches OUR URL (the native path's host
+  //    guard already trusts the Supabase host) — never the origin's. The ENTIRE post-charge region is
+  //    refund-guarded in ONE try/catch: createSignedUrl re-throws raw network/storage errors (not just
+  //    a {data:null}), so a signing throw must refund too — otherwise it escapes to executeAgentTool's
+  //    outer catch and strands the just-charged credit.
   try {
+    const { data: signed } = await serviceClient.storage
+      .from(TRANSIENT_ATTACHMENT_BUCKET)
+      .createSignedUrl(rehosted.objectPath, 3600)
+    const signedUrl = signed?.signedUrl
+    if (!signedUrl) {
+      await refund('signing failed')
+      return { success: false, error: 'Could not prepare the re-hosted image. The credit was refunded.' }
+    }
+
     const description = await callOpenRouterVision(
       READ_IMAGE_SYSTEM,
       [{ url: signedUrl }],
@@ -1703,10 +1725,10 @@ async function executeReadImageUrl(
       },
     }
   } catch (e) {
-    await refund('vision call failed')
+    await refund('read failed')
     return {
       success: false,
-      error: `The vision read failed (${(e as Error).message}). The credit was refunded.`,
+      error: `The image read failed (${(e as Error).message}). The credit was refunded.`,
     }
   }
 }

@@ -15,9 +15,19 @@ import { TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-reference
 
 export const maxDuration = 120
 
-const TTL_MS =
-  parseInt(process.env.CHAT_ATTACHMENTS_TTL_HOURS || '24', 10) * 60 * 60 * 1000
-const MAX_DELETES_PER_RUN = parseInt(process.env.CHAT_ATTACHMENTS_CLEANUP_MAX || '500', 10)
+// Fail-safe parse: a non-numeric env value must not become NaN — a NaN TTL makes `created < cutoff`
+// always false (silent no-op, nothing ever deleted); a NaN/0 cap breaks the loop guard. Fall back
+// to the default on anything non-positive.
+function envInt(name: string, fallback: number): number {
+  const n = parseInt(process.env[name] || '', 10)
+  return Number.isFinite(n) && n > 0 ? n : fallback
+}
+const TTL_MS = envInt('CHAT_ATTACHMENTS_TTL_HOURS', 24) * 60 * 60 * 1000
+// Raised from 500: at 500/day a workspace producing >500 expirable objects/day can never catch up,
+// so PRIVATE transient objects would outlive their advertised 24h TTL indefinitely. 20k/run (chunked
+// 100/delete) still finishes inside maxDuration, and the per-workspace listing below is now paginated
+// so a busy workspace's tail is enumerated rather than starved.
+const MAX_DELETES_PER_RUN = envInt('CHAT_ATTACHMENTS_CLEANUP_MAX', 20000)
 
 export async function GET(request: NextRequest) {
   const cronSecret = process.env.CRON_SECRET
@@ -56,18 +66,30 @@ export async function GET(request: NextRequest) {
 
   for (const workspaceId of workspaceFolders) {
     if (toDelete.length >= MAX_DELETES_PER_RUN) break
-    const { data: files, error } = await serviceClient.storage
-      .from(TRANSIENT_ATTACHMENT_BUCKET)
-      .list(workspaceId, { limit: 1000 })
-    if (error || !files) continue
+    // Paginate the per-workspace listing (a single limit:1000 leaves a busy workspace's tail never
+    // enumerated). Object names are random UUIDs uncorrelated with age, so an expired object can sort
+    // anywhere — without pagination it could be starved forever behind newer, unexpired uploads.
+    let wsOffset = 0
+    let capReached = false
+    while (!capReached) {
+      const { data: files, error } = await serviceClient.storage
+        .from(TRANSIENT_ATTACHMENT_BUCKET)
+        .list(workspaceId, { limit: PAGE, offset: wsOffset })
+      if (error || !files || files.length === 0) break
 
-    for (const f of files) {
-      scanned++
-      const created = f.created_at ? new Date(f.created_at).getTime() : 0
-      if (created > 0 && created < cutoff) {
-        toDelete.push(`${workspaceId}/${f.name}`)
-        if (toDelete.length >= MAX_DELETES_PER_RUN) break
+      for (const f of files) {
+        scanned++
+        const created = f.created_at ? new Date(f.created_at).getTime() : 0
+        if (created > 0 && created < cutoff) {
+          toDelete.push(`${workspaceId}/${f.name}`)
+          if (toDelete.length >= MAX_DELETES_PER_RUN) {
+            capReached = true
+            break
+          }
+        }
       }
+      if (files.length < PAGE) break
+      wsOffset += PAGE
     }
   }
 

@@ -96,6 +96,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 export async function loadNativeGraphicContext(
   runId: string,
   serviceClient: SupabaseClient,
+  /** When set (the regenerate entry passes the AUTHORIZED `content_outputs.client_workspace_id`),
+   *  refuse if the run's OWN `client_workspace_id` doesn't match. That column is client-writable
+   *  (`runs_update_own` has no WITH CHECK), so a caller could PATCH their run to a victim workspace
+   *  AFTER authz passed on the content_output; without this pin the render would load the victim's
+   *  brand kit and sign a victim object into the caller's own slide. Omitted at generation time
+   *  (fresh run, no divergence possible), so that path is unchanged. */
+  expectedWorkspaceId?: string | null,
 ): Promise<NativeGraphicContext | null> {
   const { data: co } = await serviceClient
     .from('content_outputs')
@@ -119,6 +126,17 @@ export async function loadNativeGraphicContext(
     .single()
   const clientWorkspaceId =
     (runData as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
+
+  // Anchor guard (defense-in-depth): the run's workspace must equal the one the caller was
+  // authorized for. runs.client_workspace_id is client-writable, so a caller who PATCHes their run
+  // to a victim would otherwise have the render load the victim's brand kit + sign a victim object.
+  if (expectedWorkspaceId != null && clientWorkspaceId !== expectedWorkspaceId) {
+    console.error(
+      `[native-graphic] run ${runId} workspace mismatch (run=${clientWorkspaceId}, authorized=${expectedWorkspaceId}) — refusing render`,
+    )
+    return null
+  }
+
   const runLensPayload = (runData as { lens_versions?: { json_payload?: Record<string, unknown> } } | null)
     ?.lens_versions?.json_payload
 

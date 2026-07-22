@@ -113,11 +113,28 @@ export async function rehostExternalImage(
     throw new RehostError('blocked', (e as Error).message)
   }
 
-  const buffer = Buffer.from(await res.arrayBuffer())
-  if (buffer.byteLength === 0) throw new RehostError('fetch_failed', 'The image host returned an empty body')
-  if (buffer.byteLength > MAX_CHAT_ATTACHMENT_BYTES) {
-    throw new RehostError('too_large', 'That image is over 10MB')
+  // Stream the body with a HARD running cap. Buffering `res.arrayBuffer()` first and checking the
+  // size after would let a hostile host (a multi-hundred-MB body inside the 15s window, or a small
+  // `Content-Encoding: gzip` bomb that undici auto-inflates) OOM the function BEFORE the check ever
+  // runs. Mirror `downloadImageAsBase64` (safe-fetch.ts): accumulate, cancel the instant we exceed
+  // the cap. `read_image_url` is a default-enabled tool, so any authenticated actor can point it here.
+  const reader = res.body?.getReader()
+  if (!reader) throw new RehostError('fetch_failed', 'The image host returned an empty body')
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (!value) continue
+    total += value.length
+    if (total > MAX_CHAT_ATTACHMENT_BYTES) {
+      await reader.cancel()
+      throw new RehostError('too_large', 'That image is over 10MB')
+    }
+    chunks.push(value)
   }
+  const buffer = Buffer.concat(chunks)
+  if (buffer.byteLength === 0) throw new RehostError('fetch_failed', 'The image host returned an empty body')
 
   // The BYTES decide. Hotlink protection often answers a "successful" fetch with an HTML
   // interstitial — content-type lies, magic bytes don't. SVG stays rejected here too.

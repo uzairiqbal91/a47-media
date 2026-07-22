@@ -100,16 +100,26 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set())
   const fileInputRef = useRef<HTMLInputElement>(null)
+  // Bumped on every optimistic toggle/delete. A `refresh()` that overlaps a mutation must NOT
+  // overwrite `assets` with its (possibly pre-mutation) snapshot — that revert/resurrect race is
+  // this counter's whole job. runs/identity aren't optimistically mutated, so they always apply.
+  const mutationSeqRef = useRef(0)
 
   const refresh = useCallback(async () => {
+    const seqAtStart = mutationSeqRef.current
     try {
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`)
       if (!res.ok) return
       const data: { assets: Asset[]; runs: IngestRun[]; visualIdentity: VisualIdentity | null } =
         await res.json()
-      setAssets(data.assets ?? [])
       setRuns(data.runs ?? [])
       setIdentity(data.visualIdentity ?? null)
+      // Only sync assets if no optimistic toggle/delete happened while this fetch was in flight —
+      // otherwise a stale snapshot would revert a toggle or resurrect a deleted tile. The next
+      // (non-overlapping) refresh applies the authoritative set.
+      if (mutationSeqRef.current === seqAtStart) {
+        setAssets(data.assets ?? [])
+      }
     } catch {
       /* transient — the poll will try again */
     }
@@ -240,6 +250,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   // without deleting it (loadClientImageBranding's ranked selection skips it).
   async function toggleUsable(asset: Asset) {
     const next = !asset.usable
+    mutationSeqRef.current++ // an in-flight refresh must not clobber this optimistic write
     setBusy(asset.id, true)
     setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, usable: next } : a)))
     try {
@@ -266,6 +277,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   // U6/R16: delete behind an inline confirm. Past posts are untouched — they hold their own
   // rendered images; only future generations lose this reference.
   async function deleteAsset(asset: Asset) {
+    mutationSeqRef.current++ // an in-flight refresh must not resurrect the tile we're deleting
     setBusy(asset.id, true)
     setConfirmingDeleteId(null)
     try {

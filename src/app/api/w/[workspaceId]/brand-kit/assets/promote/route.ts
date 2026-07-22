@@ -94,10 +94,22 @@ export async function POST(
         .select('id')
         .single()
       if (kitError || !newKit) {
-        console.error('[brand-kit/promote] failed to create brand kit:', kitError?.message)
-        return NextResponse.json({ error: 'Failed to create brand kit' }, { status: 500 })
+        // A concurrent promote/upload may have created the kit first — brand_kits has a unique
+        // client_workspace_id, so the losing insert 23505s. Recover the existing row instead of
+        // 500-ing one of two legitimate parallel requests (each attachment has its own Promote).
+        const { data: existingKit } = await client
+          .from('brand_kits')
+          .select('id')
+          .eq('client_workspace_id', workspaceId)
+          .maybeSingle()
+        if (!existingKit) {
+          console.error('[brand-kit/promote] failed to create brand kit:', kitError?.message)
+          return NextResponse.json({ error: 'Failed to create brand kit' }, { status: 500 })
+        }
+        brandKitId = existingKit.id
+      } else {
+        brandKitId = newKit.id
       }
-      brandKitId = newKit.id
       await client.from('client_workspaces').update({ brand_kit_id: brandKitId }).eq('id', workspaceId)
     }
     if (!brandKitId) {

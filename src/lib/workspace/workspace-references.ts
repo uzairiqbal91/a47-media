@@ -176,13 +176,19 @@ export function transientAttachmentPath(workspaceId: string, extension: string):
  * `{bucket}/{path}` form we ourselves stamp — anything else is dropped, not thrown: a poisoned
  * run degrades to brand-only references rather than failing an otherwise-valid generation.
  */
+/** Hard cap on how many persisted ad-hoc entries the read side will even inspect. `runs.metadata`
+ *  is client-writable (runs_update_own RLS has no WITH CHECK), so a forged giant `ad_hoc_references`
+ *  array must not make every render burn CPU (a regex per entry) before the downstream slice discards
+ *  all but a few. Well above the intake cap (6) so a legitimate run is never truncated. */
+const MAX_AD_HOC_REFERENCE_ENTRIES = 8
+
 export function sanitizeAdHocReferencePaths(
   raw: unknown,
   workspaceId: string,
 ): OwnStorageReference[] {
   if (!Array.isArray(raw)) return []
   const out: OwnStorageReference[] = []
-  for (const entry of raw) {
+  for (const entry of raw.slice(0, MAX_AD_HOC_REFERENCE_ENTRIES)) {
     if (typeof entry !== 'string') continue
     const r = resolveWorkspaceReference(entry, workspaceId)
     if (r.ok) out.push(r.ref)
