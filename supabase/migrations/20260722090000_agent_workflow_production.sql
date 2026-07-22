@@ -905,11 +905,18 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public, agent_runtime
 AS $function$
-DECLARE v_effect agent_runtime.effects%ROWTYPE;
+DECLARE
+  v_task_id uuid;
+  v_effect agent_runtime.effects%ROWTYPE;
 BEGIN
-  SELECT * INTO v_effect FROM agent_runtime.effects WHERE id = p_effect_id FOR UPDATE;
+  SELECT task_id INTO v_task_id FROM agent_runtime.effects WHERE id = p_effect_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'effect not found' USING ERRCODE = 'P0002'; END IF;
-  PERFORM 1 FROM public.agent_tasks WHERE id = v_effect.task_id FOR UPDATE;
+  PERFORM 1 FROM public.agent_tasks WHERE id = v_task_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'effect task not found' USING ERRCODE = 'P0002'; END IF;
+  SELECT * INTO v_effect FROM agent_runtime.effects WHERE id = p_effect_id FOR UPDATE;
+  IF NOT FOUND OR v_effect.task_id IS DISTINCT FROM v_task_id THEN
+    RAISE EXCEPTION 'effect identity changed while locking' USING ERRCODE = '40001';
+  END IF;
   IF v_effect.state IS DISTINCT FROM 'claimed' THEN
     RAISE EXCEPTION 'effect is not claimed' USING ERRCODE = '40001';
   END IF;
@@ -946,11 +953,18 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public, agent_runtime
 AS $function$
-DECLARE v_effect agent_runtime.effects%ROWTYPE;
+DECLARE
+  v_task_id uuid;
+  v_effect agent_runtime.effects%ROWTYPE;
 BEGIN
-  SELECT * INTO v_effect FROM agent_runtime.effects WHERE id = p_effect_id FOR UPDATE;
+  SELECT task_id INTO v_task_id FROM agent_runtime.effects WHERE id = p_effect_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'effect not found' USING ERRCODE = 'P0002'; END IF;
-  PERFORM 1 FROM public.agent_tasks WHERE id = v_effect.task_id FOR UPDATE;
+  PERFORM 1 FROM public.agent_tasks WHERE id = v_task_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'effect task not found' USING ERRCODE = 'P0002'; END IF;
+  SELECT * INTO v_effect FROM agent_runtime.effects WHERE id = p_effect_id FOR UPDATE;
+  IF NOT FOUND OR v_effect.task_id IS DISTINCT FROM v_task_id THEN
+    RAISE EXCEPTION 'effect identity changed while locking' USING ERRCODE = '40001';
+  END IF;
   IF v_effect.state IS DISTINCT FROM p_expected_state THEN
     RAISE EXCEPTION 'effect state mismatch: expected %, found %', p_expected_state, v_effect.state
       USING ERRCODE = '40001';
@@ -1172,6 +1186,10 @@ BEGIN
   IF p_expected_state = 'claimed' AND p_new_state IN ('pending','failed')
      AND v_operation.submission_started_at IS NOT NULL THEN
     RAISE EXCEPTION 'post-contact operation outcome is indeterminate' USING ERRCODE = '23514';
+  END IF;
+  IF p_external_id IS NOT NULL
+     AND NOT (p_expected_state = 'claimed' AND p_new_state = 'submitted') THEN
+    RAISE EXCEPTION 'operation external id is immutable after submission' USING ERRCODE = '23514';
   END IF;
   IF NOT (
     (p_expected_state = 'claimed' AND p_new_state IN ('pending','submitted','failed','indeterminate')) OR

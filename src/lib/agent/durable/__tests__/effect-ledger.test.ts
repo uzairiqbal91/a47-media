@@ -103,42 +103,57 @@ describe('canonical effect arguments', () => {
 })
 
 describe('private effect arguments', () => {
-  it('recursively strips credentials, authorization headers, and provider request bodies', () => {
+  it('keeps only explicitly allowed flat scalar recovery fields', () => {
     expect(preparePrivateEffectArgs({
+      requestId: 'req-1',
+      payloadHash: 'sha256:safe',
       resourceId: 'run-1',
-      apiKey: 'secret',
-      credentials: { username: 'private' },
-      providerBody: { raw: 'private' },
-      nested: {
-        access_token: 'secret',
-        label: 'recoverable',
-        headers: { Authorization: 'Bearer secret' },
-      },
-    })).toEqual({
+      attempt: 2,
+      active: true,
+      optional: null,
+      tags: ['one', 2, true, null],
+    }, [
+      'requestId', 'payloadHash', 'resourceId', 'attempt', 'active', 'optional', 'tags',
+    ])).toEqual({
+      requestId: 'req-1',
+      payloadHash: 'sha256:safe',
       resourceId: 'run-1',
-      nested: { label: 'recoverable' },
+      attempt: 2,
+      active: true,
+      optional: null,
+      tags: ['one', 2, true, null],
     })
   })
 
-  it('rejects private arguments larger than 64 KiB after redaction', () => {
-    expect(() => preparePrivateEffectArgs({ recoverableData: 'x'.repeat(65_536) })).toThrow(/64 KiB/)
+  it('requires an explicit allowlist and rejects unknown recovery fields', () => {
+    expect(() => preparePrivateEffectArgs({ requestId: 'req-1' }, [])).toThrow(/not allowlisted/)
+    expect(() => preparePrivateEffectArgs(
+      { requestId: 'req-1', extra: 'nope' },
+      ['requestId'],
+    )).toThrow(/extra.*not allowlisted/)
   })
 
-  it('strips semantic secret and raw provider request key variants', () => {
-    expect(preparePrivateEffectArgs({
-      keep: 'safe',
-      api_token: 'secret',
-      oauthToken: 'secret',
-      xApiKey: 'secret',
-      authHeader: 'secret',
-      sessionCookieValue: 'secret',
-      providerRequest: { prompt: 'private' },
-      rawPayload: { private: true },
-      nested: {
-        clientCredentialValue: 'secret',
-        requestBody: { private: true },
-        keepNested: 1,
-      },
-    })).toEqual({ keep: 'safe', nested: { keepNested: 1 } })
+  it.each([
+    'api_token', 'oauthToken', 'xApiKey', 'authHeader', 'sessionCookieValue',
+    'clientCredentialValue', 'privateKey', 'signingKey', 'serviceKey', 'bearer',
+    'session', 'auth', 'jwt', 'providerRequest', 'providerBody', 'rawPayload', 'rawBody',
+  ])('rejects sensitive recovery alias %s even when explicitly allowlisted', (key) => {
+    expect(() => preparePrivateEffectArgs({ [key]: 'secret' }, [key])).toThrow(/sensitive/)
+  })
+
+  it('rejects nested objects and non-scalar array values before persistence', () => {
+    expect(() => preparePrivateEffectArgs({ value: { nested: true } }, ['value']))
+      .toThrow(/flat/)
+    expect(() => preparePrivateEffectArgs({ value: [['nested']] }, ['value']))
+      .toThrow(/scalar array/)
+    expect(() => preparePrivateEffectArgs(new Date(), []))
+      .toThrow(/plain flat JSON object/)
+  })
+
+  it('rejects private arguments larger than 64 KiB after allowlist validation', () => {
+    expect(() => preparePrivateEffectArgs(
+      { recoverableData: 'x'.repeat(65_536) },
+      ['recoverableData'],
+    )).toThrow(/64 KiB/)
   })
 })

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 
 const MAX_PRIVATE_ARGS_BYTES = 64 * 1024
-const SENSITIVE_KEY_FRAGMENTS = [
+const SENSITIVE_RECOVERY_KEY_FRAGMENTS = [
   'token',
   'secret',
   'credential',
@@ -9,10 +9,12 @@ const SENSITIVE_KEY_FRAGMENTS = [
   'authorization',
   'password',
   'cookie',
-  'header',
-  'request',
-  'body',
-  'payload',
+  'privatekey',
+  'signingkey',
+  'servicekey',
+  'bearer',
+  'session',
+  'jwt',
 ] as const
 
 type CanonicalJson = null | boolean | number | string | CanonicalJson[] | {
@@ -100,49 +102,81 @@ function normalizedKey(key: string): string {
   return key.toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
-function isSensitivePrivateKey(key: string): boolean {
+function isSensitiveRecoveryKey(key: string): boolean {
   const normalized = normalizedKey(key)
-  return SENSITIVE_KEY_FRAGMENTS.some((fragment) => normalized.includes(fragment))
+  if (SENSITIVE_RECOVERY_KEY_FRAGMENTS.some((fragment) => normalized.includes(fragment))) {
+    return true
+  }
+  if (normalized === 'auth' || normalized === 'headers' || normalized.startsWith('auth')) {
+    return true
+  }
+  return (normalized.startsWith('provider') || normalized.startsWith('raw'))
+    && ['request', 'body', 'payload', 'header'].some((fragment) => normalized.includes(fragment))
 }
 
-function redactPrivateValue(value: unknown, seen: WeakSet<object>): CanonicalJson {
-  if (value === undefined || value === null) return null
-  if (typeof value === 'string' || typeof value === 'boolean') return value
+function recoveryScalar(value: unknown, context: string): CanonicalJson {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) throw new Error('Private effect arguments must contain finite numbers')
     return Object.is(value, -0) ? 0 : value
   }
-  if (typeof value !== 'object') {
-    throw new Error(`Private effect arguments contain unsupported ${typeof value} value`)
-  }
-  if (seen.has(value)) throw new Error('Private effect arguments must not contain cycles')
-  seen.add(value)
-  try {
-    if (Array.isArray(value)) return value.map((item) => redactPrivateValue(item, seen))
-    const prototype = Object.getPrototypeOf(value)
-    if (prototype !== Object.prototype && prototype !== null) {
-      throw new Error('Private effect arguments must contain only JSON objects')
-    }
-    const redacted: Record<string, CanonicalJson> = {}
-    for (const key of Object.keys(value).sort()) {
-      if (isSensitivePrivateKey(key)) continue
-      const item = (value as Record<string, unknown>)[key]
-      if (item !== undefined) redacted[key] = redactPrivateValue(item, seen)
-    }
-    return redacted
-  } finally {
-    seen.delete(value)
-  }
+  throw new Error(`${context} must be a bounded scalar`)
 }
 
 /**
- * Redacts recovery-only private arguments before persistence and rejects an oversized document.
+ * Validates a tool-specific, flat recovery document before persistence.
  * Callers should omit privateArgs entirely when canonical domain rows can rebuild the command.
  */
-export function preparePrivateEffectArgs(value: unknown): CanonicalJson {
-  const redacted = redactPrivateValue(value, new WeakSet())
-  if (Buffer.byteLength(JSON.stringify(redacted), 'utf8') > MAX_PRIVATE_ARGS_BYTES) {
+export function preparePrivateEffectArgs(
+  value: unknown,
+  allowedFields: readonly string[],
+): CanonicalJson {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Private effect arguments must be a flat JSON object')
+  }
+  const prototype = Object.getPrototypeOf(value)
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new Error('Private effect arguments must be a plain flat JSON object')
+  }
+  if (!Array.isArray(allowedFields)) {
+    throw new Error('Private effect argument allowed fields are required')
+  }
+  const allowed = new Set<string>()
+  for (const field of allowedFields) {
+    if (typeof field !== 'string' || !field || allowed.has(field)) {
+      throw new Error('Private effect argument allowed fields must be unique non-empty strings')
+    }
+    if (isSensitiveRecoveryKey(field)) {
+      throw new Error(`Private effect argument field ${field} is sensitive and cannot be allowed`)
+    }
+    allowed.add(field)
+  }
+
+  const prepared: Record<string, CanonicalJson> = {}
+  for (const key of Object.keys(value).sort()) {
+    if (!allowed.has(key)) {
+      throw new Error(`Private effect argument field ${key} is not allowlisted`)
+    }
+    if (isSensitiveRecoveryKey(key)) {
+      throw new Error(`Private effect argument field ${key} is sensitive`)
+    }
+    const item = (value as Record<string, unknown>)[key]
+    if (Array.isArray(item)) {
+      prepared[key] = item.map((entry) => {
+        if (Array.isArray(entry) || (entry !== null && typeof entry === 'object')) {
+          throw new Error(`Private effect argument field ${key} must be a scalar array`)
+        }
+        return recoveryScalar(entry, `Private effect argument field ${key}`)
+      })
+    } else if (item !== null && typeof item === 'object') {
+      throw new Error(`Private effect arguments must be flat; ${key} is nested`)
+    } else {
+      prepared[key] = recoveryScalar(item, `Private effect argument field ${key}`)
+    }
+  }
+
+  if (Buffer.byteLength(JSON.stringify(prepared), 'utf8') > MAX_PRIVATE_ARGS_BYTES) {
     throw new Error('Private effect arguments exceed the 64 KiB limit')
   }
-  return redacted
+  return prepared
 }

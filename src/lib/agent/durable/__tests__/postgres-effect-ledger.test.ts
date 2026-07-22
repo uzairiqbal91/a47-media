@@ -182,19 +182,38 @@ describe('PostgresEffectLedger claims', () => {
     expect(observed.effect).not.toHaveProperty('privateArgs')
   })
 
-  it('redacts private recovery arguments before its only database call', async () => {
+  it('persists only explicitly allowlisted private recovery arguments', async () => {
     const query = queryReturning({ ...effectRow(), claim_outcome: 'claimed' })
     const ledger = new PostgresEffectLedger({ query })
 
     await ledger.claimEffect(claimInput({
       privateArgs: {
+        requestId: 'request-1',
+        payloadHash: 'sha256:safe',
         resourceId: 'run-1',
-        apiKey: 'never-persist',
-        providerBody: { prompt: 'never-persist' },
       },
+      privateArgAllowedFields: ['requestId', 'payloadHash', 'resourceId'],
     }))
 
-    expect(query.mock.calls[0]?.[1]?.[8]).toEqual({ resourceId: 'run-1' })
+    expect(query.mock.calls[0]?.[1]?.[8]).toEqual({
+      requestId: 'request-1',
+      payloadHash: 'sha256:safe',
+      resourceId: 'run-1',
+    })
+  })
+
+  it('rejects missing allowlists and sensitive aliases before database I/O', async () => {
+    const query = queryReturning({ ...effectRow(), claim_outcome: 'claimed' })
+    const ledger = new PostgresEffectLedger({ query })
+
+    await expect(ledger.claimEffect(claimInput({
+      privateArgs: { requestId: 'request-1' },
+    }))).rejects.toThrow(/allowed fields/)
+    await expect(ledger.claimEffect(claimInput({
+      privateArgs: { privateKey: 'never-persist' },
+      privateArgAllowedFields: ['privateKey'],
+    }))).rejects.toThrow(/sensitive/)
+    expect(query).not.toHaveBeenCalled()
   })
 
   it('rejects oversized private arguments before opening a database race', async () => {
@@ -203,6 +222,7 @@ describe('PostgresEffectLedger claims', () => {
 
     await expect(ledger.claimEffect(claimInput({
       privateArgs: { recoverableData: 'x'.repeat(65_536) },
+      privateArgAllowedFields: ['recoverableData'],
     }))).rejects.toThrow(/64 KiB/)
     expect(query).not.toHaveBeenCalled()
   })
@@ -495,5 +515,45 @@ describe('PostgresEffectLedger operation checkpoints', () => {
       claimToken: '90000000-0000-4000-8000-000000000009',
     })).toThrow(/externalId is required/)
     expect(query).not.toHaveBeenCalled()
+  })
+
+  it('rejects replacing an operation external id after submission before database I/O', async () => {
+    const query = queryReturning({})
+    const ledger = new PostgresEffectLedger({ query })
+
+    expect(() => ledger.completeOperation({
+      effectId: EFFECT_ID,
+      operationKey: 'provider-submit',
+      expectedState: 'submitted',
+      newState: 'succeeded',
+      parentClaimToken: '80000000-0000-4000-8000-000000000008',
+      externalId: 'replacement-job',
+    })).toThrow(/externalId.*claimed.*submitted/)
+    expect(query).not.toHaveBeenCalled()
+
+    const settleQuery = queryReturning({
+      id: '70000000-0000-4000-8000-000000000007',
+      effect_id: EFFECT_ID,
+      operation_key: 'provider-submit',
+      state: 'succeeded',
+      claim_token: null,
+      claim_attempts: 1,
+      external_id: 'job-original',
+      safe_result: { done: true },
+      safe_error: null,
+      submission_started_at: '2026-07-22T11:00:30.000Z',
+      lease_expires_at: null,
+      created_at: '2026-07-22T11:00:00.000Z',
+      updated_at: '2026-07-22T11:01:00.000Z',
+    })
+    await expect(new PostgresEffectLedger({ query: settleQuery }).completeOperation({
+      effectId: EFFECT_ID,
+      operationKey: 'provider-submit',
+      expectedState: 'submitted',
+      newState: 'succeeded',
+      parentClaimToken: '80000000-0000-4000-8000-000000000008',
+      safeResult: { done: true },
+    })).resolves.toMatchObject({ externalId: 'job-original' })
+    expect(settleQuery.mock.calls[0]?.[1]?.[4]).toBeNull()
   })
 })

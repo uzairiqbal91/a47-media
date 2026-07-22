@@ -112,7 +112,10 @@ export type ClaimEffectInput = Readonly<{
   args: unknown
   claimOwner: string
   leaseSeconds?: number
+  /** Recovery-only values; use canonical domain rows instead whenever possible. */
   privateArgs?: unknown
+  /** Exact tool-specific flat fields permitted in privateArgs; required whenever privateArgs exists. */
+  privateArgAllowedFields?: readonly string[]
   quotedCredits?: number
 }>
 

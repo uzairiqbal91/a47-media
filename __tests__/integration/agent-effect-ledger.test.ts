@@ -77,6 +77,21 @@ async function claimOperation(effectId: unknown, parentClaimToken: unknown, key 
   })
 }
 
+async function waitUntilBlocked(processId: number): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const blocked = await asAdmin(async (db) => {
+      const { rows } = await db.query<{ blocked: boolean }>(
+        `SELECT cardinality(pg_blocking_pids($1)) > 0 AS blocked`,
+        [processId],
+      )
+      return rows[0].blocked
+    })
+    if (blocked) return
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error(`database process ${processId} did not reach the expected lock wait`)
+}
+
 afterAll(closePool)
 
 describe('production effect ledger RPCs', () => {
@@ -95,6 +110,64 @@ describe('production effect ledger RPCs', () => {
     expect(acquired?.claim_token).toMatch(/^[0-9a-f-]{36}$/)
     expect(observed?.claim_token).toBeUndefined()
   })
+
+  it.each(['begin', 'transition'] as const)(
+    'keeps claim/replay and parent %s on one task-to-effect lock order',
+    async (operation) => {
+      const taskId = await seedRunningTask()
+      const effect = await claim(taskId, { owner: 'worker-a' })
+      const taskLocker = await getPool().connect()
+      const effectCaller = await getPool().connect()
+      let taskTransactionOpen = false
+      let competingCall: Promise<{ error?: unknown }> | undefined
+      try {
+        await taskLocker.query('BEGIN')
+        taskTransactionOpen = true
+        await taskLocker.query(`SET LOCAL deadlock_timeout = '100ms'`)
+        await taskLocker.query('SET LOCAL ROLE service_role')
+        await taskLocker.query(`SELECT id FROM agent_tasks WHERE id = $1 FOR UPDATE`, [taskId])
+
+        await effectCaller.query(`SET deadlock_timeout = '100ms'`)
+        await effectCaller.query('SET ROLE service_role')
+        const call = operation === 'begin'
+          ? effectCaller.query(
+              `SELECT public.begin_agent_effect_submission($1, 'worker-a', $2)`,
+              [effect.id, effect.claim_token],
+            )
+          : effectCaller.query(
+              `SELECT public.transition_agent_effect(
+                 $1, 'claimed', 'indeterminate', 'worker-a', NULL, NULL,
+                 '{"code":"TEST_RECONCILE"}'::jsonb, NULL, NULL, NULL, NULL, $2
+               )`,
+              [effect.id, effect.claim_token],
+            )
+        competingCall = call.then(() => ({}), (error: unknown) => ({ error }))
+
+        const effectCallerPid = (effectCaller as PoolClient & { processID: number }).processID
+        await waitUntilBlocked(effectCallerPid)
+
+        const { rows } = await taskLocker.query<{ value: Record<string, unknown> }>(
+          `SELECT public.claim_agent_effect(
+             $1, 'call-1', 'research_topic', 1, $2, $3, 'replay-worker'
+           ) AS value`,
+          [taskId, 'a'.repeat(64), `provider-${taskId}`],
+        )
+        expect(rows[0].value.claim_outcome).toBe('observe_claimed')
+        await taskLocker.query('COMMIT')
+        taskTransactionOpen = false
+
+        const outcome = await competingCall
+        if (outcome.error) throw outcome.error
+      } finally {
+        if (taskTransactionOpen) await taskLocker.query('ROLLBACK').catch(() => {})
+        await competingCall?.catch(() => {})
+        await effectCaller.query('RESET ROLE').catch(() => {})
+        await effectCaller.query('RESET deadlock_timeout').catch(() => {})
+        taskLocker.release()
+        effectCaller.release()
+      }
+    },
+  )
 
   it('rotates the parent claim token on safe reclaim and fences the stale claimant', async () => {
     const taskId = await seedRunningTask()
@@ -284,6 +357,47 @@ describe('production effect ledger RPCs', () => {
        )`,
       [effect.id, effect.claim_token, operation.claim_token],
     ))).rejects.toMatchObject({ code: '22023' })
+  })
+
+  it('rejects child external-id replacement and preserves the submitted provider identity', async () => {
+    const taskId = await seedRunningTask()
+    const effect = await claim(taskId, { owner: 'worker-a' })
+    const operation = await claimOperation(effect.id, effect.claim_token)
+    await serviceConnection(async (db) => {
+      await db.query(
+        `SELECT public.begin_agent_effect_operation_submission($1, 'provider-submit', $2, $3)`,
+        [effect.id, effect.claim_token, operation.claim_token],
+      )
+      await db.query(
+        `SELECT public.transition_agent_effect_operation(
+           $1, 'provider-submit', 'claimed', 'submitted', 'job-original',
+           NULL, NULL, NULL, $2, $3
+         )`,
+        [effect.id, effect.claim_token, operation.claim_token],
+      )
+      await expect(db.query(
+        `SELECT public.transition_agent_effect_operation(
+           $1, 'provider-submit', 'submitted', 'succeeded', 'job-replacement',
+           NULL, NULL, NULL, $2, NULL
+         )`,
+        [effect.id, effect.claim_token],
+      )).rejects.toMatchObject({ code: '23514' })
+      await db.query(
+        `SELECT public.transition_agent_effect_operation(
+           $1, 'provider-submit', 'submitted', 'succeeded', NULL,
+           '{"done":true}'::jsonb, NULL, NULL, $2, NULL
+         )`,
+        [effect.id, effect.claim_token],
+      )
+    })
+
+    await asAdmin(async (db) => {
+      const { rows } = await db.query<{ state: string; external_id: string }>(
+        `SELECT state, external_id FROM agent_runtime.effect_operations WHERE id = $1`,
+        [operation.id],
+      )
+      expect(rows[0]).toEqual({ state: 'succeeded', external_id: 'job-original' })
+    })
   })
 
   it('enforces exact operation transition parity with the TypeScript CAS matrix', async () => {

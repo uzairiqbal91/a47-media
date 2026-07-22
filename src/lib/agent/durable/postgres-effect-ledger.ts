@@ -255,9 +255,15 @@ export class PostgresEffectLedger implements AgentEffectLedger {
       toolVersion: input.toolVersion,
       canonicalArgsHash,
     })
+    if (input.privateArgs === undefined && input.privateArgAllowedFields !== undefined) {
+      throw new Error('privateArgAllowedFields requires privateArgs')
+    }
+    if (input.privateArgs !== undefined && input.privateArgAllowedFields === undefined) {
+      throw new Error('privateArgs requires explicit private argument allowed fields')
+    }
     const privateArgs = input.privateArgs === undefined
       ? null
-      : preparePrivateEffectArgs(input.privateArgs)
+      : preparePrivateEffectArgs(input.privateArgs, input.privateArgAllowedFields ?? [])
     const value = await oneRpc(
       this.db,
       'claim_agent_effect',
@@ -431,6 +437,10 @@ export class PostgresEffectLedger implements AgentEffectLedger {
     if (input.externalId) assertText(input.externalId, 'externalId', 1_000)
     if (input.newState === 'submitted' && !input.externalId?.trim()) {
       throw new Error('externalId is required for a submitted operation')
+    }
+    if (input.externalId !== undefined
+      && !(input.expectedState === 'claimed' && input.newState === 'submitted')) {
+      throw new Error('externalId is allowed only for claimed -> submitted operations')
     }
     assertUuid(input.parentClaimToken, 'parentClaimToken')
     if (input.claimToken) assertUuid(input.claimToken, 'claimToken')
