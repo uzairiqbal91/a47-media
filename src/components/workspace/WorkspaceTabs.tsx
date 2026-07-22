@@ -13,6 +13,7 @@ const TABS = [
   { label: 'Content Library', href: '/library' },
   { label: 'Brand Setup', href: '/brand' },
   { label: 'Automations', href: '/automations' },
+  { label: 'Connectors', href: '/connectors' },
   { label: 'Agent Config', href: '/config' },
 ]
 
