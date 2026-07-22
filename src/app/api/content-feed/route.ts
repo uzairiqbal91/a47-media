@@ -42,9 +42,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'workspace_id is required' }, { status: 400 })
   }
 
-  // Authorize the actor (defense-in-depth alongside RLS). The feed is the surface U1
-  // fills; gating it on the creator alone would have shown a colleague's client an empty
-  // feed forever — the same list-vs-detail disagreement this codebase has shipped before.
+  // Authorize the actor — THE boundary for this route now that the feed query below runs on
+  // the service-role `actor.client` (RLS bypassed). Gating the feed on the creator alone
+  // showed a colleague's client an empty feed forever — the list-vs-detail disagreement this
+  // codebase has shipped before.
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
@@ -54,8 +55,14 @@ export async function GET(req: NextRequest) {
   // service-role client the resolver already authorized.
   const regulated = await isRegulatedWorkspace(actor.client, workspaceId)
 
-  // Build query
-  let query = supabase
+  // Build the query through the ACTOR's service-role client, not the caller's RLS client
+  // (ENG-68). `content_outputs_select_own` is `runs.publisher_id = auth.uid()` with no staff
+  // arm, so an RLS read returns only content whose run the VIEWER personally triggered — a
+  // staff co-viewer saw an empty feed where a colleague had produced everything. The actor is
+  // already authorized for this workspace (`created_by = actor OR is_staff(actor)` above), so
+  // the explicit `client_workspace_id` filter below is the real boundary — the same pattern
+  // active-runs/conversations use, and the one this route's own automation sub-queries use.
+  let query = actor.client
     .from('content_outputs')
     .select(`
       id,
