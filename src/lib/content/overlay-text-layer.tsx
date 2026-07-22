@@ -17,9 +17,40 @@ import React from 'react'
 import { ImageResponse } from 'next/og'
 import { gunzipSync } from 'node:zlib'
 import { MONTSERRAT_700_GZIP_B64, MONTSERRAT_400_GZIP_B64 } from './fonts/montserrat-data'
+import {
+  NOTO_SC_700_GZIP_B64,
+  NOTO_SC_400_GZIP_B64,
+  NOTO_ARABIC_700_GZIP_B64,
+  NOTO_ARABIC_400_GZIP_B64,
+  NOTO_BENGALI_700_GZIP_B64,
+  NOTO_BENGALI_400_GZIP_B64,
+  NOTO_DEVANAGARI_700_GZIP_B64,
+  NOTO_DEVANAGARI_400_GZIP_B64,
+  NOTO_TAMIL_700_GZIP_B64,
+  NOTO_TAMIL_400_GZIP_B64,
+  NOTO_SYMBOLS2_400_GZIP_B64,
+} from './fonts/noto-fallback-data'
 
-/** The single embedded overlay family. All overlay text resolves to this face, so nothing can tofu. */
+/** The primary embedded overlay family (Latin). Fallback faces resolve per-glyph from the stack. */
 export const OVERLAY_FONT_FAMILY = 'Montserrat'
+
+/**
+ * U3: the full CSS family list satori resolves per-glyph, in fallback order. Montserrat (Latin,
+ * incl. Bahasa Malaysia) always wins where it has the glyph; the embedded Noto subsets cover the
+ * scripts the product serves (`content-languages.ts`: zh/ta/ar/ur/hi/bn) plus symbol glyphs
+ * (✓★→…) — before this, every one of those codepoints rendered as a tofu box. Each family is
+ * registered at 400+700 so bold fallback never tofu either (Symbols2 is Regular-only; a
+ * regular-weight ✓ still beats a box).
+ */
+export const OVERLAY_FONT_STACK = [
+  OVERLAY_FONT_FAMILY,
+  'Noto Sans SC',
+  'Noto Sans Arabic',
+  'Noto Sans Bengali',
+  'Noto Sans Devanagari',
+  'Noto Sans Tamil',
+  'Noto Sans Symbols 2',
+].join(', ')
 
 /**
  * satori positions a text box by its TOP edge; the callers' layout math computes an SVG BASELINE.
@@ -36,12 +67,40 @@ function toArrayBuffer(b: Buffer): ArrayBuffer {
   return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer
 }
 
-/** Decode + cache the embedded faces once per process. */
+/** Decode + cache the embedded faces once per process (the ~5MB gunzip runs lazily on first
+ *  render, never at import time — the agent chat path imports this module but may never typeset).
+ *
+ *  CONCURRENCY WARNING: this satori build is NOT reentrant across concurrent ImageResponse
+ *  renders with DIFFERENT font lists (the opentype feature cache cross-indexes between fonts
+ *  and throws spurious "substFormat not supported"). Safe here because EVERY render in the
+ *  process shares this one cached list — never build a second, ad-hoc font list for a render. */
 export function loadOverlayFonts(): OverlayFont[] {
   if (!fontsCache) {
+    const face = (name: string, b64: string, weight: 400 | 700): OverlayFont => ({
+      name,
+      data: toArrayBuffer(gunzipSync(Buffer.from(b64, 'base64'))),
+      weight,
+      style: 'normal',
+    })
     fontsCache = [
-      { name: OVERLAY_FONT_FAMILY, data: toArrayBuffer(gunzipSync(Buffer.from(MONTSERRAT_700_GZIP_B64, 'base64'))), weight: 700, style: 'normal' },
-      { name: OVERLAY_FONT_FAMILY, data: toArrayBuffer(gunzipSync(Buffer.from(MONTSERRAT_400_GZIP_B64, 'base64'))), weight: 400, style: 'normal' },
+      face(OVERLAY_FONT_FAMILY, MONTSERRAT_700_GZIP_B64, 700),
+      face(OVERLAY_FONT_FAMILY, MONTSERRAT_400_GZIP_B64, 400),
+      // The U3 fallback chain — order matches OVERLAY_FONT_STACK.
+      face('Noto Sans SC', NOTO_SC_700_GZIP_B64, 700),
+      face('Noto Sans SC', NOTO_SC_400_GZIP_B64, 400),
+      face('Noto Sans Arabic', NOTO_ARABIC_700_GZIP_B64, 700),
+      face('Noto Sans Arabic', NOTO_ARABIC_400_GZIP_B64, 400),
+      face('Noto Sans Bengali', NOTO_BENGALI_700_GZIP_B64, 700),
+      face('Noto Sans Bengali', NOTO_BENGALI_400_GZIP_B64, 400),
+      face('Noto Sans Devanagari', NOTO_DEVANAGARI_700_GZIP_B64, 700),
+      face('Noto Sans Devanagari', NOTO_DEVANAGARI_400_GZIP_B64, 400),
+      face('Noto Sans Tamil', NOTO_TAMIL_700_GZIP_B64, 700),
+      face('Noto Sans Tamil', NOTO_TAMIL_400_GZIP_B64, 400),
+      // Symbols2 ships Regular-only; register the SAME bytes at 700 too so a bold ✓/★/→
+      // resolves locally — otherwise satori "helpfully" downloads a dynamic fallback font
+      // from Google Fonts mid-render (network dependency inside the render path).
+      face('Noto Sans Symbols 2', NOTO_SYMBOLS2_400_GZIP_B64, 700),
+      face('Noto Sans Symbols 2', NOTO_SYMBOLS2_400_GZIP_B64, 400),
     ]
   }
   return fontsCache
@@ -74,7 +133,7 @@ function absoluteChild(it: AbsoluteTextItem, key: number): React.ReactElement {
     position: 'absolute',
     display: 'flex',
     top,
-    fontFamily: OVERLAY_FONT_FAMILY,
+    fontFamily: OVERLAY_FONT_STACK,
     fontSize: it.fontSize,
     fontWeight: overlayWeight(it.fontWeight),
     color: it.color,
@@ -169,7 +228,7 @@ export async function renderTextBox(
         key: i,
         style: {
           display: 'flex',
-          fontFamily: OVERLAY_FONT_FAMILY,
+          fontFamily: OVERLAY_FONT_STACK,
           fontSize: opts.fontSize,
           fontWeight: overlayWeight(opts.fontWeight),
           color: opts.color,
