@@ -33,6 +33,7 @@ const SERVICE_ONLY_RPCS = [
   'record_agent_approval_resume_attempt',
   'record_agent_input_resume_attempt',
   'claim_agent_effect',
+  'claim_agent_effect_operation',
   'transition_agent_effect',
   'transition_agent_effect_operation',
 ] as const
@@ -48,7 +49,7 @@ async function serviceConnection<T>(fn: (db: PoolClient) => Promise<T>): Promise
   }
 }
 
-async function seedClaimedEffect(toolCallId: string): Promise<string> {
+async function seedClaimedEffect(toolCallId: string): Promise<{ id: string; claimToken: string }> {
   const fixture = await asAdmin(async (db) => {
     const actor = await seedUser(db, { isStaff: true })
     const workspace = await seedWorkspace(db, actor)
@@ -68,13 +69,18 @@ async function seedClaimedEffect(toolCallId: string): Promise<string> {
   })
 
   return serviceConnection(async (db) => {
-    const { rows } = await db.query<{ claim_agent_effect: { id: string } }>(
+    const { rows } = await db.query<{
+      claim_agent_effect: { id: string; claim_token: string }
+    }>(
       `SELECT public.claim_agent_effect(
          $1, $2, 'research_topic', 1, 'sha256:args', $3, 'worker-1'
        )`,
       [fixture.taskId, toolCallId, `provider-${crypto.randomUUID()}`],
     )
-    return rows[0].claim_agent_effect.id
+    return {
+      id: rows[0].claim_agent_effect.id,
+      claimToken: rows[0].claim_agent_effect.claim_token,
+    }
   })
 }
 
@@ -306,20 +312,23 @@ describe('agent runtime grants and RLS', () => {
   })
 
   it('rejects resubmitting a parent effect after an indeterminate external outcome', async () => {
-    const effectId = await seedClaimedEffect('parent-indeterminate')
+    const effect = await seedClaimedEffect('parent-indeterminate')
 
     await serviceConnection(async (db) => {
       await db.query(
-        `SELECT public.transition_agent_effect($1, 'claimed', 'submitted', 'worker-1')`,
-        [effectId],
+        `SELECT public.transition_agent_effect(
+           $1, 'claimed', 'submitted', 'worker-1', NULL, NULL, NULL, NULL,
+           NULL, NULL, NULL, $2
+         )`,
+        [effect.id, effect.claimToken],
       )
       await db.query(
         `SELECT public.transition_agent_effect($1, 'submitted', 'indeterminate')`,
-        [effectId],
+        [effect.id],
       )
       const error = await db.query(
         `SELECT public.transition_agent_effect($1, 'indeterminate', 'submitted')`,
-        [effectId],
+        [effect.id],
       ).then(() => null).catch((caught: unknown) => caught)
 
       expect(pgErrorCode(error)).toBe('23514')
@@ -328,33 +337,36 @@ describe('agent runtime grants and RLS', () => {
     await asAdmin(async (db) => {
       const { rows } = await db.query<{ state: string }>(
         `SELECT state FROM agent_runtime.effects WHERE id = $1`,
-        [effectId],
+        [effect.id],
       )
       expect(rows[0].state).toBe('indeterminate')
     })
   })
 
   it('rejects resubmitting a child operation after an indeterminate external outcome', async () => {
-    const effectId = await seedClaimedEffect('child-indeterminate')
+    const effect = await seedClaimedEffect('child-indeterminate')
 
     await serviceConnection(async (db) => {
+      const { rows } = await db.query<{
+        claim_agent_effect_operation: { claim_token: string }
+      }>(
+        `SELECT public.claim_agent_effect_operation($1, 'submit', 120)`,
+        [effect.id],
+      )
+      const claimToken = rows[0].claim_agent_effect_operation.claim_token
       await db.query(
         `SELECT public.transition_agent_effect_operation(
-           $1, 'submit', NULL, 'claimed', NULL, NULL, NULL, 120
+           $1, 'submit', 'claimed', 'submitted', NULL, NULL, NULL, NULL, $2
          )`,
-        [effectId],
-      )
-      await db.query(
-        `SELECT public.transition_agent_effect_operation($1, 'submit', 'claimed', 'submitted')`,
-        [effectId],
+        [effect.id, claimToken],
       )
       await db.query(
         `SELECT public.transition_agent_effect_operation($1, 'submit', 'submitted', 'indeterminate')`,
-        [effectId],
+        [effect.id],
       )
       const error = await db.query(
         `SELECT public.transition_agent_effect_operation($1, 'submit', 'indeterminate', 'submitted')`,
-        [effectId],
+        [effect.id],
       ).then(() => null).catch((caught: unknown) => caught)
 
       expect(pgErrorCode(error)).toBe('23514')
@@ -364,7 +376,7 @@ describe('agent runtime grants and RLS', () => {
       const { rows } = await db.query<{ state: string }>(
         `SELECT state FROM agent_runtime.effect_operations
           WHERE effect_id = $1 AND operation_key = 'submit'`,
-        [effectId],
+        [effect.id],
       )
       expect(rows[0].state).toBe('indeterminate')
     })

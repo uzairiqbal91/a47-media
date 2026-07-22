@@ -1,0 +1,422 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import {
+  EffectAlreadyClaimedError,
+  escalateIndeterminateEffect,
+} from '../effect-ledger'
+import { PostgresEffectLedger } from '../postgres-effect-ledger'
+
+const EFFECT_ID = '10000000-0000-4000-8000-000000000001'
+const TASK_ID = '20000000-0000-4000-8000-000000000002'
+const ERROR_ID = '30000000-0000-4000-8000-000000000003'
+
+function effectRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: EFFECT_ID,
+    task_id: TASK_ID,
+    tool_call_id: 'call-1',
+    workspace_id: '40000000-0000-4000-8000-000000000004',
+    conversation_id: '50000000-0000-4000-8000-000000000005',
+    actor_user_id: '60000000-0000-4000-8000-000000000006',
+    tool_name: 'generate_full_pipeline',
+    tool_version: 2,
+    canonical_args_hash: 'a'.repeat(64),
+    state: 'claimed',
+    claim_owner: 'worker-a',
+    claim_token: '80000000-0000-4000-8000-000000000008',
+    lease_expires_at: '2026-07-22T12:00:00.000Z',
+    claim_attempts: 1,
+    submit_attempts: 0,
+    cancel_attempts: 0,
+    reconcile_attempts: 0,
+    provider_idempotency_key: 'provider-key',
+    provider_external_id: null,
+    quoted_credits: 4,
+    deducted_credits: 0,
+    refunded_credits: 0,
+    settled_credits: 0,
+    safe_result: null,
+    safe_error: null,
+    error_id: null,
+    submitted_at: null,
+    completed_at: null,
+    cancel_requested_at: null,
+    reconciled_at: null,
+    created_at: '2026-07-22T11:00:00.000Z',
+    updated_at: '2026-07-22T11:00:00.000Z',
+    ...overrides,
+  }
+}
+
+function queryReturning(value: unknown) {
+  return vi.fn(async (_text: string, _values?: unknown[]) => ({ rows: [{ value }] }))
+}
+
+function claimInput(overrides: Record<string, unknown> = {}) {
+  return {
+    taskId: TASK_ID,
+    toolCallId: 'call-1',
+    toolName: 'generate_full_pipeline',
+    toolVersion: 2,
+    args: { sourceId: 'article-1', format: 'video' },
+    claimOwner: 'worker-a',
+    quotedCredits: 4,
+    ...overrides,
+  }
+}
+
+describe('PostgresEffectLedger claims', () => {
+  it('uses the service-role RPC client without requiring the private runtime DSN', async () => {
+    const rpc = vi.fn(async (_name: string, _args: Record<string, unknown>) => ({
+      data: { ...effectRow(), claim_outcome: 'claimed' },
+      error: null,
+    }))
+    const ledger = new PostgresEffectLedger({ rpc })
+
+    await expect(ledger.claimEffect(claimInput())).resolves.toMatchObject({ kind: 'claimed' })
+    expect(rpc).toHaveBeenCalledWith('claim_agent_effect', expect.objectContaining({
+      p_task_id: TASK_ID,
+      p_tool_call_id: 'call-1',
+      p_tool_version: 2,
+      p_claim_owner: 'worker-a',
+    }))
+  })
+
+  it('surfaces service-role RPC errors with operation context', async () => {
+    const rpc = vi.fn(async () => ({
+      data: null,
+      error: { message: 'permission denied' },
+    }))
+    const ledger = new PostgresEffectLedger({ rpc })
+
+    await expect(ledger.claimEffect(claimInput())).rejects.toThrow(
+      'claim effect: permission denied',
+    )
+  })
+
+  it('maps a newly acquired claim and derives deterministic identity server-side', async () => {
+    const query = queryReturning({ ...effectRow(), claim_outcome: 'claimed' })
+    const ledger = new PostgresEffectLedger({ query })
+
+    await expect(ledger.claimEffect(claimInput())).resolves.toMatchObject({
+      kind: 'claimed',
+      effect: { id: EFFECT_ID, state: 'claimed', toolVersion: 2 },
+    })
+    expect(query).toHaveBeenCalledOnce()
+    expect(query).toHaveBeenCalledWith(
+      expect.stringMatching(/public\.claim_agent_effect/),
+      expect.arrayContaining([TASK_ID, 'call-1', 'generate_full_pipeline', 2, 'worker-a']),
+    )
+  })
+
+  it('allows only one of two claimants to execute an active effect', async () => {
+    const queryA = queryReturning({ ...effectRow(), claim_outcome: 'claimed' })
+    const queryB = queryReturning({
+      ...effectRow({ claim_owner: 'worker-a' }),
+      claim_outcome: 'observe_claimed',
+    })
+
+    await expect(new PostgresEffectLedger({ query: queryA }).claimEffect(claimInput()))
+      .resolves.toMatchObject({ kind: 'claimed' })
+    await expect(new PostgresEffectLedger({ query: queryB }).claimEffect(
+      claimInput({ claimOwner: 'worker-b' }),
+    )).rejects.toBeInstanceOf(EffectAlreadyClaimedError)
+  })
+
+  it('returns a stable determinism violation for an args-hash or tool-version mismatch', async () => {
+    const query = queryReturning({
+      kind: 'determinism_violation',
+      effect_id: EFFECT_ID,
+      error_id: ERROR_ID,
+    })
+    const ledger = new PostgresEffectLedger({ query })
+
+    await expect(ledger.claimEffect(claimInput({ toolVersion: 3 }))).resolves.toEqual({
+      kind: 'determinism_violation',
+      effectId: EFFECT_ID,
+      errorId: ERROR_ID,
+    })
+  })
+
+  it('replays a successful effect without creating a new claim', async () => {
+    const query = queryReturning({
+      ...effectRow({ state: 'succeeded', safe_result: { runId: 'run-1' } }),
+      claim_outcome: 'replay_succeeded',
+    })
+
+    await expect(new PostgresEffectLedger({ query }).claimEffect(claimInput()))
+      .resolves.toMatchObject({
+        kind: 'replay_succeeded',
+        effect: { safeResult: { runId: 'run-1' } },
+      })
+    expect(query).toHaveBeenCalledOnce()
+  })
+
+  it('reclaims an expired pre-submit lease as a fresh claim', async () => {
+    const query = queryReturning({
+      ...effectRow({ claim_owner: 'worker-b', claim_attempts: 2 }),
+      claim_outcome: 'claimed',
+    })
+
+    await expect(new PostgresEffectLedger({ query }).claimEffect(
+      claimInput({ claimOwner: 'worker-b' }),
+    )).resolves.toMatchObject({ kind: 'claimed', effect: { claimAttempts: 2 } })
+  })
+
+  it('observes a submitted provider operation instead of resubmitting it', async () => {
+    const query = queryReturning({
+      ...effectRow({ state: 'submitted', provider_external_id: 'provider-77' }),
+      claim_outcome: 'observe_submitted',
+    })
+
+    await expect(new PostgresEffectLedger({ query }).claimEffect(claimInput()))
+      .resolves.toMatchObject({
+        kind: 'observe_submitted',
+        effect: { providerExternalId: 'provider-77' },
+      })
+    const observed = await new PostgresEffectLedger({ query }).claimEffect(claimInput())
+    if (observed.kind !== 'observe_submitted') throw new Error('expected submitted observation')
+    expect(observed.effect).not.toHaveProperty('claimToken')
+    expect(observed.effect).not.toHaveProperty('privateArgs')
+  })
+
+  it('redacts private recovery arguments before its only database call', async () => {
+    const query = queryReturning({ ...effectRow(), claim_outcome: 'claimed' })
+    const ledger = new PostgresEffectLedger({ query })
+
+    await ledger.claimEffect(claimInput({
+      privateArgs: {
+        resourceId: 'run-1',
+        apiKey: 'never-persist',
+        providerBody: { prompt: 'never-persist' },
+      },
+    }))
+
+    expect(query.mock.calls[0]?.[1]?.[8]).toEqual({ resourceId: 'run-1' })
+  })
+
+  it('rejects oversized private arguments before opening a database race', async () => {
+    const query = queryReturning({ ...effectRow(), claim_outcome: 'claimed' })
+    const ledger = new PostgresEffectLedger({ query })
+
+    await expect(ledger.claimEffect(claimInput({
+      privateArgs: { payload: 'x'.repeat(65_536) },
+    }))).rejects.toThrow(/64 KiB/)
+    expect(query).not.toHaveBeenCalled()
+  })
+})
+
+describe('PostgresEffectLedger transitions', () => {
+  it('persists provider acceptance and its external id in the immediate CAS write', async () => {
+    const query = queryReturning(effectRow({
+      state: 'submitted',
+      provider_external_id: 'provider-77',
+      submitted_at: '2026-07-22T11:01:00.000Z',
+    }))
+    const ledger = new PostgresEffectLedger({ query })
+
+    await expect(ledger.markEffectSubmitted({
+      effectId: EFFECT_ID,
+      claimOwner: 'worker-a',
+      claimToken: '80000000-0000-4000-8000-000000000008',
+      providerExternalId: 'provider-77',
+    })).resolves.toMatchObject({ state: 'submitted', providerExternalId: 'provider-77' })
+    expect(query).toHaveBeenCalledOnce()
+    expect(query.mock.calls[0]?.[1]).toEqual([
+      EFFECT_ID, 'claimed', 'submitted', 'worker-a', 'provider-77', null, null, null,
+      null, null, null, '80000000-0000-4000-8000-000000000008',
+    ])
+  })
+
+  it('accepts a late successful completion after cancellation was requested', async () => {
+    const query = queryReturning(effectRow({ state: 'succeeded' }))
+    const ledger = new PostgresEffectLedger({ query })
+
+    await ledger.markEffectSucceeded({
+      effectId: EFFECT_ID,
+      expectedState: 'cancel_requested',
+      safeResult: { providerWonRace: true },
+      settledCredits: 4,
+    })
+
+    expect(query.mock.calls[0]?.[1]).toEqual([
+      EFFECT_ID, 'cancel_requested', 'succeeded', null, null,
+      { providerWonRace: true }, null, null, null, null, 4, null,
+    ])
+  })
+
+  it('persists ambiguous acceptance as indeterminate and returns a reconciliation error', async () => {
+    const query = queryReturning(effectRow({ state: 'indeterminate', error_id: ERROR_ID }))
+    const ledger = new PostgresEffectLedger({ query })
+
+    await expect(escalateIndeterminateEffect(ledger, {
+      effectId: EFFECT_ID,
+      expectedState: 'claimed',
+      claimToken: '80000000-0000-4000-8000-000000000008',
+      safeError: { code: 'PROVIDER_ACCEPTANCE_UNKNOWN' },
+      errorId: ERROR_ID,
+    })).rejects.toMatchObject({
+      name: 'EffectReconciliationRequiredError',
+      effectId: EFFECT_ID,
+      errorId: ERROR_ID,
+    })
+    expect(query).toHaveBeenCalledOnce()
+    expect(query.mock.calls[0]?.[1]?.slice(0, 3)).toEqual([
+      EFFECT_ID, 'claimed', 'indeterminate',
+    ])
+  })
+
+  it('throws unless a transition RPC returns exactly one row', async () => {
+    const ledger = new PostgresEffectLedger({
+      query: vi.fn(async () => ({ rows: [] })),
+    })
+
+    await expect(ledger.markEffectFailed({
+      effectId: EFFECT_ID,
+      expectedState: 'claimed',
+      claimToken: '80000000-0000-4000-8000-000000000008',
+      safeError: { code: 'INVALID_INPUT' },
+    })).rejects.toThrow(/exactly one row/)
+  })
+
+  it('requests cancellation only from a submitted or indeterminate effect', async () => {
+    const query = queryReturning(effectRow({ state: 'cancel_requested' }))
+    const ledger = new PostgresEffectLedger({ query })
+
+    await ledger.requestEffectCancellation({
+      effectId: EFFECT_ID,
+      expectedState: 'indeterminate',
+    })
+
+    expect(query.mock.calls[0]?.[1]?.slice(0, 3)).toEqual([
+      EFFECT_ID, 'indeterminate', 'cancel_requested',
+    ])
+    expect(() => ledger.requestEffectCancellation({
+      effectId: EFFECT_ID,
+      expectedState: 'claimed',
+    })).toThrow(/Illegal effect transition/)
+    expect(query).toHaveBeenCalledOnce()
+  })
+
+  it('marks a proven provider cancellation terminal from cancel_requested', async () => {
+    const query = queryReturning(effectRow({ state: 'cancelled' }))
+    const ledger = new PostgresEffectLedger({ query })
+
+    await expect(ledger.markEffectCancelled({
+      effectId: EFFECT_ID,
+      expectedState: 'cancel_requested',
+      refundedCredits: 4,
+      settledCredits: 0,
+    })).resolves.toMatchObject({ state: 'cancelled' })
+    expect(query).toHaveBeenCalledOnce()
+  })
+})
+
+describe('PostgresEffectLedger operation checkpoints', () => {
+  it('claims one operation through the atomic operation-claim RPC', async () => {
+    const query = queryReturning({
+      id: '70000000-0000-4000-8000-000000000007',
+      effect_id: EFFECT_ID,
+      operation_key: 'provider-submit',
+      state: 'claimed',
+      claim_token: '90000000-0000-4000-8000-000000000009',
+      claim_attempts: 1,
+      external_id: null,
+      safe_result: null,
+      safe_error: null,
+      lease_expires_at: '2026-07-22T12:00:00.000Z',
+      created_at: '2026-07-22T11:00:00.000Z',
+      updated_at: '2026-07-22T11:00:00.000Z',
+      claim_outcome: 'claimed',
+    })
+    const ledger = new PostgresEffectLedger({ query })
+
+    await expect(ledger.claimOperation({
+      effectId: EFFECT_ID,
+      operationKey: 'provider-submit',
+      leaseSeconds: 120,
+    })).resolves.toMatchObject({ kind: 'claimed', operation: { state: 'claimed' } })
+    expect(query).toHaveBeenCalledWith(
+      expect.stringMatching(/public\.claim_agent_effect_operation/),
+      [EFFECT_ID, 'provider-submit', 120],
+    )
+  })
+
+  it('replays a completed operation and rejects a still-active checkpoint', async () => {
+    const succeeded = queryReturning({
+      id: '70000000-0000-4000-8000-000000000007',
+      effect_id: EFFECT_ID,
+      operation_key: 'provider-submit',
+      state: 'succeeded',
+      claim_token: null,
+      claim_attempts: 1,
+      external_id: 'job-1',
+      safe_result: { done: true },
+      safe_error: null,
+      lease_expires_at: null,
+      created_at: '2026-07-22T11:00:00.000Z',
+      updated_at: '2026-07-22T11:01:00.000Z',
+      claim_outcome: 'replay_succeeded',
+    })
+    await expect(new PostgresEffectLedger({ query: succeeded }).claimOperation({
+      effectId: EFFECT_ID,
+      operationKey: 'provider-submit',
+    })).resolves.toMatchObject({
+      kind: 'replay_succeeded',
+      operation: { safeResult: { done: true } },
+    })
+
+    const active = queryReturning({
+      id: '70000000-0000-4000-8000-000000000007',
+      effect_id: EFFECT_ID,
+      operation_key: 'provider-submit',
+      state: 'claimed',
+      claim_token: null,
+      claim_attempts: 1,
+      external_id: null,
+      safe_result: null,
+      safe_error: null,
+      lease_expires_at: '2026-07-22T12:00:00.000Z',
+      created_at: '2026-07-22T11:00:00.000Z',
+      updated_at: '2026-07-22T11:01:00.000Z',
+      claim_outcome: 'observe_claimed',
+    })
+    await expect(new PostgresEffectLedger({ query: active }).claimOperation({
+      effectId: EFFECT_ID,
+      operationKey: 'provider-submit',
+    })).rejects.toBeInstanceOf(EffectAlreadyClaimedError)
+  })
+
+  it('writes a submitted operation checkpoint and external id in one CAS', async () => {
+    const query = queryReturning({
+      id: '70000000-0000-4000-8000-000000000007',
+      effect_id: EFFECT_ID,
+      operation_key: 'provider-submit',
+      state: 'submitted',
+      claim_token: null,
+      claim_attempts: 1,
+      external_id: 'job-1',
+      safe_result: null,
+      safe_error: null,
+      lease_expires_at: null,
+      created_at: '2026-07-22T11:00:00.000Z',
+      updated_at: '2026-07-22T11:01:00.000Z',
+    })
+    const ledger = new PostgresEffectLedger({ query })
+
+    await ledger.completeOperation({
+      effectId: EFFECT_ID,
+      operationKey: 'provider-submit',
+      expectedState: 'claimed',
+      newState: 'submitted',
+      claimToken: '90000000-0000-4000-8000-000000000009',
+      externalId: 'job-1',
+    })
+
+    expect(query).toHaveBeenCalledOnce()
+    expect(query.mock.calls[0]?.[1]).toEqual([
+      EFFECT_ID, 'provider-submit', 'claimed', 'submitted', 'job-1', null, null, null,
+      '90000000-0000-4000-8000-000000000009',
+    ])
+  })
+})

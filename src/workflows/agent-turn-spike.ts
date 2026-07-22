@@ -1,11 +1,9 @@
 import { WorkflowAgent, type ModelCallStreamPart } from '@ai-sdk/workflow'
 import { isStepCount, type ModelMessage } from 'ai'
-import { Pool } from 'pg'
 import { getWritable } from 'workflow'
 import { z } from 'zod'
 
-import { executeClaimedToolCall } from '@/lib/agent/durable/tool-call-ledger'
-import { PostgresToolCallLedger } from '@/lib/agent/durable/postgres-tool-call-ledger'
+import { PostgresEffectLedger } from '@/lib/agent/durable/postgres-effect-ledger'
 import {
   assistantTextFromModelMessages,
   historyToModelMessages,
@@ -39,6 +37,19 @@ interface FakePaidResult {
   label: string
   charged: false
   note: string
+}
+
+function parseFakePaidResult(value: Record<string, unknown> | null): FakePaidResult {
+  if (
+    !value
+    || typeof value.receiptId !== 'string'
+    || typeof value.label !== 'string'
+    || value.charged !== false
+    || typeof value.note !== 'string'
+  ) {
+    throw new Error('Stored fake paid-action result is invalid')
+  }
+  return value as unknown as FakePaidResult
 }
 
 interface TaskRow {
@@ -179,35 +190,44 @@ async function fakePaidActionStep(
   'use step'
 
   await requireCurrentTask(input)
-  const connectionString = process.env.AGENT_RUNTIME_DB_URL
-  if (!connectionString) throw new Error('AGENT_RUNTIME_DB_URL is required for the paid-tool probe')
-
-  const pool = new Pool({ connectionString, max: 1 })
-  try {
-    const ledger = new PostgresToolCallLedger<FakePaidResult>({
-      query: (text, values) => pool.query(text, values),
-    })
-    return await executeClaimedToolCall(
-      { taskId: input.taskId, toolCallId, toolName: 'fake_paid_action' },
-      {
-        ledger,
-        effect: async () => {
-          const receiptId = `fake-${input.taskId}-${toolCallId}`
-          return {
-            externalId: receiptId,
-            result: {
-              receiptId,
-              label: args.label,
-              charged: false,
-              note: 'Probe only: no provider was called and no credits were charged.',
-            },
-          }
-        },
-      },
-    )
-  } finally {
-    await pool.end()
+  const service = await createServiceClient()
+  const ledger = new PostgresEffectLedger(service)
+  const claimOwner = `workflow-spike-${crypto.randomUUID()}`
+  const claim = await ledger.claimEffect({
+    taskId: input.taskId,
+    toolCallId,
+    toolName: 'fake_paid_action',
+    toolVersion: 1,
+    args,
+    claimOwner,
+  })
+  if (claim.kind === 'replay_succeeded') return parseFakePaidResult(claim.effect.safeResult)
+  if (claim.kind === 'determinism_violation') {
+    throw new Error(`Fake paid action determinism violation (${claim.errorId})`)
   }
+  if (claim.kind !== 'claimed') {
+    throw new Error(`Fake paid action requires reconciliation (${claim.effect.id})`)
+  }
+
+  const result: FakePaidResult = {
+    receiptId: `fake-${input.taskId}-${toolCallId}`,
+    label: args.label,
+    charged: false,
+    note: 'Probe only: no provider was called and no credits were charged.',
+  }
+  await ledger.markEffectSubmitted({
+    effectId: claim.effect.id,
+    claimOwner,
+    claimToken: claim.effect.claimToken,
+    providerExternalId: result.receiptId,
+  })
+  await ledger.markEffectSucceeded({
+    effectId: claim.effect.id,
+    expectedState: 'submitted',
+    safeResult: { ...result },
+    settledCredits: 0,
+  })
+  return result
 }
 
 async function verifyApprovalAfterResumeStep(

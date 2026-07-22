@@ -5675,6 +5675,14 @@ export type Database = {
         }
         Returns: Json
       }
+      claim_agent_effect_operation: {
+        Args: {
+          p_effect_id: string
+          p_lease_seconds?: number
+          p_operation_key: string
+        }
+        Returns: Json
+      }
       create_agent_turn: {
         Args: {
           p_actor_user_id: string
@@ -5897,6 +5905,7 @@ export type Database = {
       transition_agent_effect: {
         Args: {
           p_claim_owner?: string
+          p_claim_token?: string
           p_deducted_credits?: number
           p_effect_id: string
           p_error_id?: string
@@ -5912,6 +5921,7 @@ export type Database = {
       }
       transition_agent_effect_operation: {
         Args: {
+          p_claim_token?: string
           p_effect_id: string
           p_expected_state: string
           p_external_id?: string
