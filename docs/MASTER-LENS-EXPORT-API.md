@@ -15,7 +15,7 @@ You need three things: the **base URL**, the **bearer token** (a team lead gives
 ```bash
 curl -sSf \
   -H "Authorization: Bearer $MASTER_LENS_EXPORT_TOKEN" \
-  "https://www.a47media.com/api/v1/clients/$WORKSPACE_ID/master-lens.md"
+  "https://a47media.com/api/v1/clients/$WORKSPACE_ID/master-lens.md"
 ```
 
 Success returns `200` with `Content-Type: text/markdown; charset=utf-8` and a Markdown body starting with `# <Publication> — Brand Voice & Editorial Profile`. Inspect `X-Lens-Version` (integer) and `X-Lens-Updated` (ISO 8601) headers to cache or detect changes.
@@ -29,7 +29,7 @@ That's the entire happy path. Read on for the contract details.
 ## Endpoint
 
 ```
-GET https://www.a47media.com/api/v1/clients/{workspaceId}/master-lens.md
+GET https://a47media.com/api/v1/clients/{workspaceId}/master-lens.md
 ```
 
 - **Method:** `GET` only. `POST`/`PUT`/`DELETE` return 405.
@@ -77,7 +77,7 @@ rm /tmp/.env.prod   # don't leave it on disk
 
 Three reliable ways:
 
-1. **Clients dashboard URL.** Open the workspace in the staff dashboard at `https://www.a47media.com/dashboard/clients/<uuid>/…` — the UUID is the second path segment.
+1. **Clients dashboard URL.** Open the workspace in the staff dashboard at `https://a47media.com/dashboard/clients/<uuid>/…` — the UUID is the second path segment.
 2. **Supabase Studio.** `SELECT id, slug, name FROM client_workspaces WHERE archived_at IS NULL ORDER BY name;`
 3. **From the slug.** If you know the slug, `SELECT id FROM client_workspaces WHERE slug = '<slug>' AND archived_at IS NULL;`. Slugs are not stable for API use — always resolve to a UUID and store the UUID.
 
@@ -187,7 +187,7 @@ Minimal:
 ```bash
 curl -fsS \
   -H "Authorization: Bearer $MASTER_LENS_EXPORT_TOKEN" \
-  "https://www.a47media.com/api/v1/clients/$WORKSPACE_ID/master-lens.md" \
+  "https://a47media.com/api/v1/clients/$WORKSPACE_ID/master-lens.md" \
   -o lens.md
 ```
 
@@ -197,7 +197,7 @@ With header inspection:
 curl -fsS \
   -D headers.txt \
   -H "Authorization: Bearer $MASTER_LENS_EXPORT_TOKEN" \
-  "https://www.a47media.com/api/v1/clients/$WORKSPACE_ID/master-lens.md" \
+  "https://a47media.com/api/v1/clients/$WORKSPACE_ID/master-lens.md" \
   -o lens.md
 
 grep -iE '^(x-lens|last-modified|cache-control)' headers.txt
@@ -211,7 +211,7 @@ Production-shaped client with timeout, typed responses, and distinct error handl
 
 ```ts
 // master-lens-client.ts
-const DEFAULT_BASE_URL = 'https://www.a47media.com';
+const DEFAULT_BASE_URL = 'https://a47media.com';
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 export interface MasterLens {
