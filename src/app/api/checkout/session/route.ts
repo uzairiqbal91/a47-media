@@ -3,14 +3,17 @@ import Stripe from 'stripe'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { PRICING_TIERS } from '@/lib/credits/constants'
 import { getStripe, getStripePriceId } from '@/lib/stripe'
+import { getRequestHost } from '@/lib/net/request-host'
 
 function getSiteUrl(req: Request): string {
-  // Return to the EXACT host the user is browsing. apex (a47media.com) and www
-  // are both served with no canonical redirect, and Supabase auth cookies are
-  // host-only — so redirecting to a fixed NEXT_PUBLIC_SITE_URL can land the user
+  // Return to the host the user is actually browsing. Supabase auth cookies are
+  // host-only, so redirecting to a fixed NEXT_PUBLIC_SITE_URL can land the user
   // on a host without their session cookie, bouncing them to /auth/login after a
   // successful payment. The request's own host is where their cookie lives.
-  const forwardedHost = req.headers.get('x-forwarded-host') ?? req.headers.get('host')
+  // www→apex canonicalization now exists (middleware.ts + the Vercel domain
+  // redirect), so in practice this derivation matters most for preview
+  // deployments and localhost — and for any host the user genuinely browses.
+  const forwardedHost = getRequestHost(req.headers)
   if (forwardedHost) {
     const proto = req.headers.get('x-forwarded-proto') ??
       (forwardedHost.startsWith('localhost') || forwardedHost.startsWith('127.0.0.1') ? 'http' : 'https')

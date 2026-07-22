@@ -1,19 +1,25 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { getRequestHost } from '@/lib/net/request-host'
 
 export async function middleware(request: NextRequest) {
   // Canonicalize host: www.a47media.com → a47media.com (apex is canonical
-  // everywhere in the app). Both hosts are served, and Supabase auth cookies are
-  // host-only, so without this a user's session can split across the two hosts —
-  // making them appear logged out after any cross-host navigation. Redirect early,
-  // preserving path + query. Only the exact www host is matched (no loop on apex,
-  // and preview/vercel.app/localhost hosts are untouched).
-  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host') ?? ''
+  // everywhere in the app). Supabase auth cookies are host-only, so a session
+  // split across the two hosts makes users appear logged out after cross-host
+  // navigation. Redirect early, preserving path + query; only the exact www
+  // host matches (no loop on apex; preview/vercel.app/localhost untouched).
+  // Vercel's domain redirect currently shadows this rule in prod — this block
+  // is the durable in-code owner of canonicalization if that platform config
+  // ever changes. The URL is built by mutating a clone of nextUrl (never by
+  // concatenating path into a base), so a protocol-relative pathname like
+  // '//evil.com/x' stays a path and cannot escape the apex host.
+  const host = getRequestHost(request.headers)
   if (host === 'www.a47media.com') {
-    return NextResponse.redirect(
-      new URL(request.nextUrl.pathname + request.nextUrl.search, 'https://a47media.com'),
-      308
-    )
+    const url = request.nextUrl.clone()
+    url.protocol = 'https:'
+    url.hostname = 'a47media.com'
+    url.port = ''
+    return NextResponse.redirect(url, 308)
   }
 
   let response = NextResponse.next({
