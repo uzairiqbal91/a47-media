@@ -85,8 +85,11 @@ export function TextArticleEditor({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         // baseBody is the concurrency token: the route rejects the write if the stored body changed
-        // since this editor loaded (a concurrent save), instead of silently overwriting it.
-        body: JSON.stringify({ body: markdown, baseBody: baselineRef.current }),
+        // since this editor loaded (a concurrent save). It MUST be the RAW body we loaded
+        // (`initialMarkdown`) — the exact string the route stored and will compare against
+        // resolved.body — NOT the normalized editor baseline, since serialize(parse(x)) !== x would
+        // then 409 every legitimate first save.
+        body: JSON.stringify({ body: markdown, baseBody: initialMarkdown }),
       })
       const data = await res.json().catch(() => ({}))
       // The component may have unmounted (Back-to-feed) while the request was in flight; a

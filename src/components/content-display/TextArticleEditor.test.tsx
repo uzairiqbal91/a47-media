@@ -87,11 +87,16 @@ describe('TextArticleEditor (U5)', () => {
     await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(1))
     const [url, init] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0]
     expect(String(url)).toBe('/api/content-feed/co-1/edit-text')
-    const posted = JSON.parse(String(init?.body)).body as string
+    const parsed = JSON.parse(String(init?.body))
+    const posted = parsed.body as string
     expect(posted).toContain('Extra sentence.')
     // Round-trip preserved the structure and the full Sources: block (R9).
     expect(posted).toMatch(/^#{1,6} Hello world/m)
     for (const s of SOURCES) expect(posted).toContain(s.url)
+    // The concurrency token MUST be the RAW loaded body (what the route stored and compares against
+    // resolved.body), not the normalized editor serialization. INITIAL carries a Sources block, so
+    // serialize(parse(INITIAL)) !== INITIAL — sending the normalized form would 409 every save.
+    expect(parsed.baseBody).toBe(INITIAL)
 
     expect(screen.getByRole('button', { name: /saving/i })).toBeDisabled()
     expect(onSaved).not.toHaveBeenCalled()
