@@ -31,6 +31,7 @@ import { INFOGRAPHIC_FIELD_PROMPT, type ReservedTextZone } from '@/lib/ai/infogr
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { generateSingleImage } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
 import { pickAccent } from '@/lib/content/overlay-slide-text'
 import { wrapAndClampLines, ellipsizeToWidth } from '@/lib/content/text-metrics'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
@@ -80,6 +81,10 @@ export interface GenerateInfographicImageParams {
   storagePath: string
   /** #369 free-form style guidance (agent runs) / accumulated refine instructions. */
   styleGuidance?: string
+  /** Plan 2026-07-22-004 (R8): guard-validated ad-hoc references from the run's metadata —
+   *  they take the priority reference slots while ≥1 brand image is kept. Absent on the
+   *  wizard/refine paths (no chat attachment there), which renders exactly as before. */
+  adHocReferences?: OwnStorageReference[]
 }
 
 /** Hard deadlines. `generateSingleImage`'s own worst case (4 attempts × 90s + backoff
@@ -137,13 +142,16 @@ export async function generateInfographicImage(
 ): Promise<InfographicRenderResult> {
   const {
     graphicStructure, newsTitle, newsSummary, clientWorkspaceId,
-    serviceClient, uploadClient, storagePath, styleGuidance,
+    serviceClient, uploadClient, storagePath, styleGuidance, adHocReferences,
   } = params
 
   const ratio = ASPECT_RATIO_DIMENSIONS[params.ratio] ? params.ratio : '9:16'
   const dims = ASPECT_RATIO_DIMENSIONS[ratio]
 
-  const brand = await loadBrandIdentity(clientWorkspaceId, serviceClient, { withImageBranding: true })
+  const brand = await loadBrandIdentity(clientWorkspaceId, serviceClient, {
+    withImageBranding: true,
+    adHocReferences,
+  })
 
   // U4: the layout is deterministic from (structure, dims, credit), so the SAME text-zone
   // geometry the overlay will paint can steer the background FIRST — the prompt carries the

@@ -18,6 +18,7 @@ import { onContentEdited } from '@/lib/compliance/gate'
 import { callOpenRouter } from '@/lib/ai/openrouter'
 import { generateSingleImage } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import { overlaySlideText, NATIVE_SLIDE_WIDTH, NATIVE_SLIDE_HEIGHT } from '@/lib/content/overlay-slide-text'
 import { classifyImageRenderError, reportSlideRenderFailure } from '@/lib/content/image-render-telemetry'
 
@@ -113,7 +114,7 @@ export async function loadNativeGraphicContext(
   // from the shared Brand Identity, with image branding turned ON.
   const { data: runData } = await serviceClient
     .from('runs')
-    .select('client_workspace_id, lens_versions!runs_lens_version_id_fkey ( json_payload )')
+    .select('client_workspace_id, metadata, lens_versions!runs_lens_version_id_fkey ( json_payload )')
     .eq('id', runId)
     .single()
   const clientWorkspaceId =
@@ -121,7 +122,22 @@ export async function loadNativeGraphicContext(
   const runLensPayload = (runData as { lens_versions?: { json_payload?: Record<string, unknown> } } | null)
     ?.lens_versions?.json_payload
 
-  const brand = await loadBrandIdentity(clientWorkspaceId, serviceClient, { withImageBranding: true })
+  // Plan 2026-07-22-004 (R10/KTD2): the ad-hoc reference arrives ON THE RUN (an in-memory tool
+  // param would not survive this rebuild). Re-validate against the run's own workspace before it
+  // reaches the signer — runs.metadata is client-writable under runs_update_own RLS, so a forged
+  // sibling-workspace entry must degrade to brand-only, never sign a cross-workspace object.
+  const adHocReferences = clientWorkspaceId
+    ? sanitizeAdHocReferencePaths(
+        (runData as { metadata?: { ad_hoc_references?: unknown } } | null)?.metadata
+          ?.ad_hoc_references,
+        clientWorkspaceId,
+      )
+    : []
+
+  const brand = await loadBrandIdentity(clientWorkspaceId, serviceClient, {
+    withImageBranding: true,
+    adHocReferences,
+  })
   let brandContext = buildBrandVoice(runLensPayload)
   if (brand.paletteDirective) {
     brandContext = brandContext ? `${brandContext}\n${brand.paletteDirective}` : brand.paletteDirective

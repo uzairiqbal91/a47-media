@@ -23,6 +23,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { firstOrSelf, type LensWithVersions, type LensVersionRow, type BrandKitRow } from '@/lib/supabase/utils'
 import { loadClientImageBranding } from '@/lib/content/client-image-branding'
+import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { resolveVideoConfig, defaultVideoConfig, type VideoConfig } from './video-config'
@@ -242,8 +243,10 @@ export async function loadBrandIdentity(
   serviceClient: SupabaseClient,
   /** `withImageBranding` signs the client's reference photos + builds the palette directive — needed
    *  by image generation, NOT by the agent prompt (which discards them). Default OFF so the agent's
-   *  hot path never signs URLs it won't use. */
-  opts?: { withImageBranding?: boolean },
+   *  hot path never signs URLs it won't use.
+   *  `adHocReferences` (plan 2026-07-22-004, R8): guard-validated own-storage refs from the run's
+   *  `metadata.ad_hoc_references` — they take the priority slots while ≥1 brand image is kept. */
+  opts?: { withImageBranding?: boolean; adHocReferences?: OwnStorageReference[] },
 ): Promise<BrandIdentity> {
   if (!workspaceId) return emptyIdentity('')
   try {
@@ -265,11 +268,14 @@ export async function loadBrandIdentity(
         .maybeSingle(),
       loadApprovedEditorialGuideline(workspaceId, serviceClient),
       withImageBranding
-        ? loadClientImageBranding(workspaceId, serviceClient)
+        ? loadClientImageBranding(workspaceId, serviceClient, {
+            adHocReferences: opts?.adHocReferences,
+          })
         : Promise.resolve({
             paletteDirective: '',
             referenceImageUrls: [] as string[],
             refTier: 'none' as const,
+            adHocCount: 0,
           }),
     ])
 
