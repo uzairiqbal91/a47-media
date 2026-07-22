@@ -1,9 +1,10 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
 import { useSocialConnections } from '@/hooks/use-social-connections'
 import { SocialConnectModal } from '@/components/settings/SocialConnectModal'
+import { WordPressConnectModal } from '@/components/workspace/WordPressConnectModal'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -16,23 +17,23 @@ import {
   Youtube,
   Globe,
   Loader2,
+  Settings2,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import type { WordPressConnectionPublic } from '@/lib/social/wordpress/wordpress-connection-store'
 
 /**
  * Per-client Connectors tab (`/w/[workspaceId]/connectors`).
  *
- * NOTE (scope): connection state is currently publisher-scoped — the same
- * account set the account owner connects in Settings → Integrations. Binding a
- * distinct account PER client workspace (true per-client) is a follow-up
- * project: it needs `client_workspace_id` threaded through the OAuth
- * round-trip (connect → state → callback → upsert) and workspace-scoped token
- * paths. The DB unique key already supports it:
- * `(publisher_id, client_workspace_id, platform)`. Until then this tab is a
- * per-client VIEW over the account-wide connections + the connect entry point.
+ * WordPress IS per-client: it stores a workspace-scoped connection (site URL +
+ * username + application password, encrypted) in `wordpress_connections`, keyed
+ * by workspace. Each client can connect a different WordPress site and edit its
+ * publish defaults independently.
  *
- * WordPress is shown as a coming-soon card — its connector integration is a
- * separate project (FB/IG/YT/TT go through Post for Me; X/LinkedIn are direct).
+ * The social platforms (FB/IG/YT/TT via Post for Me; X/LinkedIn direct) remain
+ * account-scoped for now — a follow-up threads `client_workspace_id` through the
+ * OAuth round-trip. Until then those cards are a per-client view over the
+ * account-wide connections.
  */
 
 const TikTokIcon = ({ className }: { className?: string }) => (
@@ -46,19 +47,18 @@ type PlatformDef = {
   name: string
   icon: React.ReactNode
   color: string
-  /** Coming soon → no connect flow yet (connector integration is a later project). */
-  comingSoon?: boolean
 }
 
-const PLATFORMS: PlatformDef[] = [
+const SOCIAL_PLATFORMS: PlatformDef[] = [
   { id: 'facebook', name: 'Facebook', icon: <Facebook className="w-5 h-5" />, color: '#1877F2' },
   { id: 'instagram', name: 'Instagram', icon: <Instagram className="w-5 h-5" />, color: '#E4405F' },
   { id: 'youtube', name: 'YouTube', icon: <Youtube className="w-5 h-5" />, color: '#FF0000' },
   { id: 'tiktok', name: 'TikTok', icon: <TikTokIcon className="w-5 h-5" />, color: '#000000' },
   { id: 'x', name: 'X (Twitter)', icon: <Twitter className="w-5 h-5" />, color: '#000000' },
   { id: 'linkedin', name: 'LinkedIn', icon: <Linkedin className="w-5 h-5" />, color: '#0A66C2' },
-  { id: 'wordpress', name: 'WordPress', icon: <Globe className="w-5 h-5" />, color: '#21759B', comingSoon: true },
 ]
+
+const WORDPRESS_COLOR = '#21759B'
 
 export function WorkspaceConnectors() {
   const { workspace } = useWorkspace()
@@ -69,6 +69,31 @@ export function WorkspaceConnectors() {
     platform: null,
   })
   const [disconnecting, setDisconnecting] = useState<string | null>(null)
+
+  // WordPress (per-client) state.
+  const [wpConnection, setWpConnection] = useState<WordPressConnectionPublic | null>(null)
+  const [wpLoading, setWpLoading] = useState(true)
+  const [wpModalOpen, setWpModalOpen] = useState(false)
+  const [wpDisconnecting, setWpDisconnecting] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      setWpLoading(true)
+      try {
+        const res = await fetch(`/api/w/${workspace.id}/connectors/wordpress`)
+        const data = await res.json().catch(() => ({}))
+        if (!cancelled && res.ok) setWpConnection(data.connection ?? null)
+      } catch {
+        // Non-fatal — card renders as "not connected".
+      } finally {
+        if (!cancelled) setWpLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [workspace.id])
 
   const handleDisconnect = async (platformId: string, platformName: string) => {
     setDisconnecting(platformId)
@@ -83,7 +108,6 @@ export function WorkspaceConnectors() {
         throw new Error(data.error || 'Disconnect failed')
       }
       toast.success(`${platformName} disconnected`)
-      // useSocialConnections reads once on mount; reload to reflect the change.
       window.location.reload()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Disconnect failed')
@@ -92,20 +116,114 @@ export function WorkspaceConnectors() {
     }
   }
 
+  const handleWordPressDisconnect = async () => {
+    setWpDisconnecting(true)
+    try {
+      const res = await fetch(`/api/w/${workspace.id}/connectors/wordpress`, { method: 'DELETE' })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        throw new Error(data.error || 'Disconnect failed')
+      }
+      setWpConnection(null)
+      toast.success('WordPress disconnected')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Disconnect failed')
+    } finally {
+      setWpDisconnecting(false)
+    }
+  }
+
+  const wpConnected = !!wpConnection
+
   return (
     <div className="flex-1 flex flex-col p-6 md:p-8 max-w-3xl">
       <h1 className="font-display text-2xl font-semibold text-foreground mb-1">Connectors</h1>
-      <p className="font-sans text-sm text-muted-foreground mb-2">
+      <p className="font-sans text-sm text-muted-foreground mb-8">
         Connect the destinations {workspace.name} publishes to. Approved content can be pushed to
         any connected platform.
       </p>
-      <p className="font-sans text-xs text-muted-foreground mb-8">
-        Connections are managed at the account level for now — per-client accounts are coming.
-      </p>
 
+      {/* WordPress — per-client */}
+      <h2 className="font-sans text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">
+        Publishing
+      </h2>
+      <div className="grid sm:grid-cols-2 gap-4 mb-8">
+        <div className="rounded-lg border p-4 flex items-center justify-between hover:border-primary/30 transition-colors">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                wpConnected ? 'text-white' : 'bg-muted text-muted-foreground'
+              }`}
+              style={wpConnected ? { backgroundColor: WORDPRESS_COLOR } : undefined}
+            >
+              <Globe className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h4 className="font-sans font-bold text-sm text-foreground truncate">WordPress</h4>
+              <p className="text-xs text-muted-foreground truncate">
+                {wpLoading
+                  ? 'Loading…'
+                  : wpConnected
+                    ? `Connected · ${wpConnection?.siteUrl}`
+                    : 'Not connected'}
+              </p>
+            </div>
+          </div>
+
+          {wpConnected ? (
+            <div className="flex items-center gap-2 shrink-0">
+              <Badge variant="outline" className="border-emerald-200 text-emerald-700 font-semibold">
+                Connected
+              </Badge>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setWpModalOpen(true)}
+                className="text-muted-foreground hover:text-foreground h-8 w-8 p-0"
+                title="Edit WordPress settings"
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={handleWordPressDisconnect}
+                disabled={wpDisconnecting}
+                className="text-muted-foreground hover:text-destructive h-8 w-8 p-0"
+                title="Disconnect WordPress"
+              >
+                {wpDisconnecting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Unlink className="w-3.5 h-3.5" />
+                )}
+              </Button>
+            </div>
+          ) : (
+            <Button
+              size="sm"
+              onClick={() => setWpModalOpen(true)}
+              disabled={wpLoading}
+              className="bg-primary hover:bg-primary/85 text-white text-xs shrink-0"
+              title="Connect WordPress"
+            >
+              <LinkIcon className="w-3.5 h-3.5 mr-1.5" />
+              Connect
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Social platforms — account-scoped */}
+      <h2 className="font-sans text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">
+        Social
+      </h2>
+      <p className="font-sans text-xs text-muted-foreground mb-3">
+        Managed at the account level for now — per-client accounts are coming.
+      </p>
       <div className="grid sm:grid-cols-2 gap-4">
-        {PLATFORMS.map((platform) => {
-          const connected = !platform.comingSoon && isConnected(platform.id)
+        {SOCIAL_PLATFORMS.map((platform) => {
+          const connected = isConnected(platform.id)
           const isDisconnecting = disconnecting === platform.id
           const username = connections[platform.id]?.connected
             ? connections[platform.id]?.platform_username ?? null
@@ -130,27 +248,18 @@ export function WorkspaceConnectors() {
                     {platform.name}
                   </h4>
                   <p className="text-xs text-muted-foreground truncate">
-                    {platform.comingSoon
-                      ? 'Coming soon'
-                      : connected
-                        ? username
-                          ? `Connected · ${username}`
-                          : 'Connected'
-                        : loading
-                          ? 'Loading…'
-                          : 'Not connected'}
+                    {connected
+                      ? username
+                        ? `Connected · ${username}`
+                        : 'Connected'
+                      : loading
+                        ? 'Loading…'
+                        : 'Not connected'}
                   </p>
                 </div>
               </div>
 
-              {platform.comingSoon ? (
-                <Badge
-                  variant="outline"
-                  className="border-muted-foreground/25 text-muted-foreground font-semibold shrink-0"
-                >
-                  Coming soon
-                </Badge>
-              ) : connected ? (
+              {connected ? (
                 <div className="flex items-center gap-2 shrink-0">
                   <Badge
                     variant="outline"
@@ -198,6 +307,14 @@ export function WorkspaceConnectors() {
           icon={connectModal.platform.icon}
         />
       )}
+
+      <WordPressConnectModal
+        open={wpModalOpen}
+        onOpenChange={setWpModalOpen}
+        workspaceId={workspace.id}
+        existing={wpConnection}
+        onSaved={(connection) => setWpConnection(connection)}
+      />
     </div>
   )
 }

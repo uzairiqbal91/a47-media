@@ -9,8 +9,6 @@ interface PlatformButtonProps {
   posted: boolean
   uploading?: boolean
   postUrl?: string | null
-  /** Destination surfaced but not yet wired (e.g. WordPress) — disabled + "Coming soon". */
-  comingSoon?: boolean
   onClick?: () => void
 }
 
@@ -64,14 +62,12 @@ function getPlatformName(platform: SocialPlatform): string {
   }
 }
 
-export function PlatformButton({ platform, label, connected, posted, uploading, postUrl, comingSoon, onClick }: PlatformButtonProps) {
+export function PlatformButton({ platform, label, connected, posted, uploading, postUrl, onClick }: PlatformButtonProps) {
   const platformName = getPlatformName(platform)
-  const canPost = !comingSoon && connected && !posted && !uploading
+  const canPost = connected && !posted && !uploading
 
   let title = `Post to ${platformName}`
-  if (comingSoon) {
-    title = `${platformName} publishing is coming soon`
-  } else if (uploading) {
+  if (uploading) {
     title = `Posting to ${platformName}...`
   } else if (posted) {
     title = `Already posted to ${platformName}`
@@ -103,11 +99,6 @@ export function PlatformButton({ platform, label, connected, posted, uploading, 
       )}
       <span className="min-w-0 flex-1 whitespace-normal break-words leading-snug">
         {uploading ? 'Posting...' : posted ? 'Posted' : label}
-        {comingSoon && (
-          <span className="ml-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
-            Soon
-          </span>
-        )}
       </span>
       {hasViewLink && (
         <a

@@ -14,6 +14,7 @@ import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { toast } from 'sonner'
 import { Copy, Download } from 'lucide-react'
 import { UnifiedPostModal } from '@/components/library/UnifiedPostModal'
+import { WordPressPublishModal } from '@/components/library/WordPressPublishModal'
 import { PlatformButton } from '@/components/library/PlatformButton'
 import type { SocialPlatform, PostType } from '@/lib/social/posting-registry'
 import type { ContentOutputDetails } from '@/types/content-output'
@@ -54,6 +55,7 @@ export function PublishModal({
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const [activeModal, setActiveModal] = useState<ActiveModal>(null)
+  const [wordpressOpen, setWordpressOpen] = useState(false)
 
   const bestText = useMemo(() => extractBestText(details), [details])
 
@@ -99,6 +101,9 @@ export function PublishModal({
     () =>
       registryEntries.filter((entry) => {
         const platform = entry.platform
+        // WordPress readiness is per-client site credentials, not a social
+        // connection — always surface it (posted state renders on the button).
+        if (platform === 'wordpress') return true
         const hasPost = !!postsByPlatform[platform]
         return isConnected(platform) || !hasPost
       }),
@@ -283,21 +288,24 @@ export function PublishModal({
                                   : !!post?.status && post.status === 'completed'
 
                     const isUploading = !posted && post?.status === 'uploading'
-                    // WordPress connector is a later project — surfaced but not wired.
-                    const comingSoon = platform === 'wordpress'
+                    const isWordPress = platform === 'wordpress'
 
                     return (
                       <PlatformButton
                         key={platform}
                         platform={platform}
                         label={entry.label}
-                        connected={isConnected(platform)}
+                        // WordPress uses site credentials (per-client connector), not
+                        // an account-level social connection — always treat as ready.
+                        connected={isWordPress ? true : isConnected(platform)}
                         posted={posted}
                         uploading={isUploading}
                         postUrl={post?.url}
-                        comingSoon={comingSoon}
                         onClick={() => {
-                          if (comingSoon) return
+                          if (isWordPress) {
+                            setWordpressOpen(true)
+                            return
+                          }
                           handleOpenModal(entry.platform, entry.postType)
                         }}
                       />
@@ -355,6 +363,17 @@ export function PublishModal({
                 platform={activeModal.platform}
                 postType={activeModal.postType}
                 defaultText={bestText || undefined}
+                articleTitle={articleTitle || undefined}
+                onPosted={() => refresh({ background: true })}
+              />
+            )}
+
+            {/* WordPress publishing (per-client site credentials, not a social OAuth) */}
+            {details && (
+              <WordPressPublishModal
+                open={wordpressOpen}
+                onOpenChange={setWordpressOpen}
+                contentOutputId={details.id}
                 articleTitle={articleTitle || undefined}
                 onPosted={() => refresh({ background: true })}
               />
