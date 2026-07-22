@@ -24,6 +24,7 @@ function normalizeConfig(raw: unknown): WordPressConnectionConfig {
   if (typeof config.postType === 'string' && config.postType.trim()) out.postType = config.postType.trim()
   if (config.authorId === null) out.authorId = null
   else if (typeof config.authorId === 'number' && Number.isInteger(config.authorId)) out.authorId = config.authorId
+  if (typeof config.inlineFeaturedImage === 'boolean') out.inlineFeaturedImage = config.inlineFeaturedImage
   return out
 }
 

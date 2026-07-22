@@ -2,11 +2,40 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connection-store'
-import { publishToWordPress } from '@/lib/social/wordpress/wordpress-client'
-import { extractWordPressContent } from '@/lib/social/wordpress/wordpress-content'
+import { publishToWordPress, type WordPressFeaturedImage } from '@/lib/social/wordpress/wordpress-client'
+import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
+import { safeFetch, MAX_IMAGE_SIZE } from '@/lib/net/safe-fetch'
 import type { ContentOutputDetails } from '@/types/content-output'
 
 export const maxDuration = 120
+
+/**
+ * Download a story's hero image so it can be uploaded to the WordPress media
+ * library. SSRF-guarded (our images are Supabase-hosted, but the URL is treated
+ * as untrusted). Non-fatal: returns null on any failure so the post still
+ * publishes without a featured image.
+ */
+async function fetchFeaturedImage(imageUrl: string, title: string): Promise<WordPressFeaturedImage | null> {
+  try {
+    const res = await safeFetch(imageUrl, { signal: AbortSignal.timeout(30_000) })
+    if (!res.ok) return null
+    const contentType = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim()
+    if (!contentType.startsWith('image/')) return null
+    const buffer = Buffer.from(await res.arrayBuffer())
+    if (buffer.length === 0 || buffer.length > MAX_IMAGE_SIZE) return null
+
+    const ext = contentType.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg'
+    const base = (title || 'story').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'story'
+    return {
+      bytes: new Uint8Array(buffer),
+      filename: `${base}.${ext}`,
+      contentType,
+      altText: title || undefined,
+    }
+  } catch {
+    return null
+  }
+}
 
 /**
  * POST /api/social/wordpress/publish
@@ -75,6 +104,11 @@ export async function POST(req: NextRequest) {
 
     const postStatus = postStatusOverride ?? creds.config.postStatus ?? 'draft'
     const category = categoryOverride ?? creds.config.category
+
+    // Fetch the hero/featured image so it can be uploaded and set as the post
+    // thumbnail. Non-fatal — a missing or failed image still publishes the text.
+    const imageUrl = extractWordPressImageUrl(details)
+    const featuredImage = imageUrl ? await fetchFeaturedImage(imageUrl, wpContent.title) : null
     // content_outputs has no publisher_id (ownership is via runs.publisher_id);
     // the social posting flow records the acting user, so match that here.
     const publisherId = user.id
@@ -106,6 +140,8 @@ export async function POST(req: NextRequest) {
         tags: wpContent.tags,
         postType: creds.config.postType,
         authorId: creds.config.authorId ?? null,
+        featuredImage,
+        inlineFeaturedImage: creds.config.inlineFeaturedImage ?? false,
       })
 
       await service
@@ -115,7 +151,12 @@ export async function POST(req: NextRequest) {
           external_id: result.wordpressPostId ? String(result.wordpressPostId) : null,
           url: result.wordpressLink,
           error_message: null,
-          payload: { mode: result.mode, postStatus: result.status },
+          payload: {
+            mode: result.mode,
+            postStatus: result.status,
+            featuredMediaId: result.featuredMediaId ?? null,
+            ...(result.mediaUploadError ? { mediaUploadError: result.mediaUploadError } : {}),
+          },
         })
         .eq('content_output_id', contentOutputId)
         .eq('platform', 'wordpress')

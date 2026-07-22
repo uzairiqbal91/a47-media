@@ -15,6 +15,27 @@ export interface WordPressContent {
 }
 
 /**
+ * Pick the best featured-image URL from a content_output row. Prefers the hero
+ * image (only when generation finished), then an infographic, then the first
+ * generated image. Returns null when there is nothing usable.
+ */
+export function extractWordPressImageUrl(
+  details: ContentOutputDetails | null | undefined,
+): string | null {
+  if (!details) return null
+  const hero = details.hero_image
+  if (hero?.image_url && (!hero.status || hero.status === 'completed')) {
+    return hero.image_url
+  }
+  if (details.infographic_image?.image_url) return details.infographic_image.image_url
+  const generated = details.generated_image_urls
+  if (Array.isArray(generated) && typeof generated[0] === 'string' && generated[0]) {
+    return generated[0]
+  }
+  return null
+}
+
+/**
  * Turn a content_output row into a title + markdown body suitable for a
  * WordPress post. Blog-post and newsletter outputs reconstruct their sections as
  * markdown headings; other structured/markdown outputs fall back to their body

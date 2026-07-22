@@ -23,6 +23,12 @@ export interface WordPressConnectionConfig {
   category?: string
   postType?: string
   authorId?: number | null
+  /**
+   * Insert the featured image inline at the top of the post body. Enable for
+   * themes that don't render the featured image on single posts. Default off —
+   * the image is set as the post's featured_media (thumbnail) instead.
+   */
+  inlineFeaturedImage?: boolean
 }
 
 /** Browser-safe view of a connection — never includes the encrypted secret. */
