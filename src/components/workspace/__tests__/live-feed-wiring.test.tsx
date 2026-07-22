@@ -234,6 +234,37 @@ describe('live feed wiring (U4)', () => {
     expect(screen.queryByText('Stale initial')).not.toBeInTheDocument()
   })
 
+  it('a FAILED live refetch relinquishes its claim — the in-flight initial load still lands', async () => {
+    let resolveInitial!: (v: Response) => void
+    let rejectLive!: (e: Error) => void
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/content-feed')) {
+        return contentFeedCalls().length === 1
+          ? new Promise<Response>((r) => { resolveInitial = r })
+          : new Promise<Response>((_r, reject) => { rejectLive = reject })
+      }
+      if (url.includes('/active-runs')) {
+        return Promise.resolve(new Response(JSON.stringify({ runs: [] }), { status: 200 }))
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    renderFeed()
+
+    // The live bump fires while the initial load is still in flight — and its fetch FAILS.
+    act(() => insertCallback!())
+    await waitFor(() => expect(contentFeedCalls()).toHaveLength(2), { timeout: 2000 })
+    await act(async () => {
+      rejectLive(new Error('network down'))
+    })
+
+    // The initial load's GOOD response must still apply (not be discarded into an empty feed).
+    await act(async () => {
+      resolveInitial(feedResponse(page([feedItem()])) )
+    })
+    expect(await screen.findByText('My earlier piece')).toBeInTheDocument()
+  })
+
   it('a live bump keeps already-loaded pages 2+ and the tail’s cursor (merge, not collapse)', async () => {
     const p1 = feedItem({ id: 'p1', title: 'Page one' })
     const p2 = feedItem({ id: 'p2', title: 'Page two' })

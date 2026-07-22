@@ -474,6 +474,15 @@ async function executeGenerateFullPipeline(
   }
 }
 
+/** publishers.display_name is user-controlled, uncapped text — and this value lands raw in
+ *  the agent's LLM context via tool results. Cap and strip control characters at the trust
+ *  boundary (the #292 custom-instructions pattern), or a workspace member's "name" becomes
+ *  instruction-shaped text in a colleague's agent session. */
+function sanitizeCreatorName(raw: string | null): string {
+  const cleaned = (raw ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim()
+  return (cleaned || 'Unknown').slice(0, 80)
+}
+
 /** Creator attribution for agent-facing content lists (ENG-68 parity with the human feed):
  *  resolve each item's runs.publisher_id to { id, name } in ONE batch — name only, since an
  *  avatar URL costs the agent context tokens without helping it. Unresolvable (deleted
@@ -503,7 +512,7 @@ async function resolveRunCreators(
     console.error('[agent-tools] Creator attribution lookup failed:', error.message)
   }
   for (const p of (publishers ?? []) as { id: string; display_name: string | null; name: string | null }[]) {
-    creators.set(p.id, { id: p.id, name: p.display_name || p.name || 'Unknown' })
+    creators.set(p.id, { id: p.id, name: sanitizeCreatorName(p.display_name || p.name) })
   }
   return creators
 }
