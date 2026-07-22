@@ -13,6 +13,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { executeAgentTool, type AgentToolName } from './agent-tools'
 import { loadEnabledTools, toolDefinitionsFor } from './tool-policy'
 import { buildAgentSystemPrompt } from './workspace-context'
+import { attachmentManifestFor, type ChatAttachmentRef } from './chat-attachments'
 
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions'
 const AGENT_MODEL = 'anthropic/claude-sonnet-4.5'
@@ -81,6 +82,11 @@ interface AgentLoopInput {
   conversationId: string
   taskId: string
   userMessage: string
+  /** Chat image attachments (plan 2026-07-22-004, U4/R11) — guard-validated `{bucket}/{path}`
+   *  refs from the chat route. Surfaced to the model as a manifest on THIS turn's user message
+   *  (they condition the CURRENT generation, R12) and persisted on the message's metadata so
+   *  the UI can render the chips. */
+  attachments?: ChatAttachmentRef[]
   serviceClient: SupabaseClient
   writer: SSEWriter
   signal?: AbortSignal
@@ -464,6 +470,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
     conversationId,
     taskId,
     userMessage,
+    attachments,
     serviceClient,
     writer,
     signal,
@@ -528,11 +535,17 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
       }
     }
 
-    // Add current user message
-    messages.push({ role: 'user', content: userMessage })
+    // Add current user message. Attachments ride as a TEXT manifest (U4): the model forwards the
+    // paths to generate_full_pipeline.reference_images, where the executor re-validates them
+    // against the workspace (the guard is the boundary; the manifest is just how the model
+    // learns the paths exist). Only THIS turn is annotated — history replays plain content, so
+    // an attachment conditions the current generation (R12), not every later one.
+    messages.push({ role: 'user', content: attachmentManifestFor(userMessage, attachments) })
 
     // Persist user message. `sender_id` is the human who sent it (R11) — server-managed by the U8
     // trigger. Only the human 'user' turn carries a sender; agent/tool/system inserts leave it NULL.
+    // The attachments persist on METADATA (paths only — the messages route re-signs them for
+    // display); the model-facing manifest above is deliberately NOT what we store.
     await serviceClient.from('agent_messages').insert({
       conversation_id: conversationId,
       workspace_id: workspaceId,
@@ -540,6 +553,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
       message_type: 'text',
       content: userMessage,
       sender_id: userId,
+      ...(attachments?.length ? { metadata: { attachments } } : {}),
     })
 
     // Agent loop

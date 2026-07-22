@@ -5,6 +5,11 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { resolveWorkspaceReference } from '@/lib/workspace/workspace-references'
+import {
+  MAX_CHAT_ATTACHMENTS_PER_TURN,
+  type ChatAttachmentRef,
+} from '@/lib/agent/chat-attachments'
 
 export const maxDuration = 300
 // Force the streaming runtime — without this Next can optimize/buffer the response and the SSE
@@ -19,8 +24,11 @@ export const runtime = 'nodejs'
  * Creates conversation + task, runs agent loop inline, streams progress.
  *
  * Body:
- *   message: string — user's chat message
+ *   message: string — user's chat message (may be empty when attachments are present)
  *   conversation_id?: string — existing conversation (or creates new)
+ *   attachments?: Array<{ path: string; name?: string }> — chat image uploads (plan 2026-07-22-004,
+ *     U4/R11). Each `{bucket}/{path}` must pass the workspace reference guard — a sibling
+ *     workspace's path, or anything that is not own-storage, 400s the whole send.
  */
 export async function POST(
   req: NextRequest,
@@ -42,7 +50,18 @@ export async function POST(
   const body = await req.json()
   const { message, conversation_id: existingConversationId } = body
 
-  if (!message || typeof message !== 'string' || message.trim().length === 0) {
+  // Plan 2026-07-22-004 (U4): shape-check attachments here (so an attachment-only send is
+  // legal); the workspace-reference GUARD runs below, AFTER resolveWorkspaceActor (KTD3) —
+  // an unauthorized prober must get the same 403 as always, not a validity oracle.
+  const rawAttachments = Array.isArray(body.attachments) ? body.attachments : []
+  if (rawAttachments.length > MAX_CHAT_ATTACHMENTS_PER_TURN) {
+    return new Response(
+      JSON.stringify({ error: `Too many attachments (max ${MAX_CHAT_ATTACHMENTS_PER_TURN} per message)` }),
+      { status: 400, headers: { 'Content-Type': 'application/json' } },
+    )
+  }
+
+  if (typeof message !== 'string' || (message.trim().length === 0 && rawAttachments.length === 0)) {
     return new Response(JSON.stringify({ error: 'message is required' }), {
       status: 400,
       headers: { 'Content-Type': 'application/json' },
@@ -66,6 +85,25 @@ export async function POST(
   // unaffected. workspaceActorErrorResponse emits the onboarding 403 for `not_onboarded`.
   const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { requireOnboarded: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  // U4 attachment guard — AFTER authorization (KTD3): every attachment must be an own-storage
+  // reference under THIS workspace's prefix. A sibling workspace's path, or anything that is not
+  // own-storage, refuses the whole send before any task is created.
+  const attachments: ChatAttachmentRef[] = []
+  for (const raw of rawAttachments) {
+    const path = typeof raw?.path === 'string' ? raw.path : ''
+    const checked = resolveWorkspaceReference(path, workspaceId)
+    if (!checked.ok) {
+      return new Response(
+        JSON.stringify({ error: 'An attachment is not one of this workspace’s uploads — re-attach it and try again.' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    attachments.push({
+      path: `${checked.ref.bucket}/${checked.ref.path}`,
+      name: typeof raw?.name === 'string' ? raw.name.slice(0, 120) : undefined,
+    })
+  }
 
   const serviceClient = await createServiceClient()
 
@@ -147,7 +185,7 @@ export async function POST(
       conversation_id: conversationId,
       status: 'processing',
       task_type: 'chat_response',
-      input: { message: message.trim() },
+      input: { message: message.trim(), ...(attachments.length > 0 ? { attachments } : {}) },
     })
     .select('id')
     .single()
@@ -191,6 +229,7 @@ export async function POST(
           conversationId,
           taskId: task.id,
           userMessage: message.trim(),
+          attachments: attachments.length > 0 ? attachments : undefined,
           serviceClient,
           writer,
           signal: abortController.signal,

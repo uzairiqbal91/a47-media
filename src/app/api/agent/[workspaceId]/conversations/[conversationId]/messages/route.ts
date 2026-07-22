@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { resolveWorkspaceReference } from '@/lib/workspace/workspace-references'
 
 /**
  * GET /api/agent/[workspaceId]/conversations/[conversationId]/messages
@@ -74,6 +75,48 @@ export async function GET(
     ...m,
     senderName: sender_id ? nameById.get(sender_id) || 'Unknown' : null,
   }))
+
+  // U4: sign chat-attachment previews. Persisted metadata carries `{bucket}/{path}` only (the
+  // bucket is private with zero storage policies), so the browser can't render the chips
+  // without a server-minted URL. Each path is RE-VALIDATED against THIS workspace before
+  // signing — message metadata is client-influenced, and signing with the service client must
+  // never hand back a URL to a sibling workspace's object. Expired objects (the cleanup cron)
+  // simply sign to nothing — the chip renders its fallback instead of a broken image.
+  const attachmentPaths: Array<{ bucket: string; path: string }> = []
+  for (const m of messages) {
+    const atts = (m.metadata as { attachments?: Array<{ path?: unknown }> } | null)?.attachments
+    if (!Array.isArray(atts)) continue
+    for (const a of atts) {
+      if (typeof a?.path !== 'string') continue
+      const checked = resolveWorkspaceReference(a.path, workspaceId)
+      if (checked.ok) attachmentPaths.push(checked.ref)
+    }
+  }
+  if (attachmentPaths.length > 0) {
+    const urlByKey = new Map<string, string>()
+    const pathsByBucket = new Map<string, string[]>()
+    for (const ref of attachmentPaths) {
+      const list = pathsByBucket.get(ref.bucket) ?? []
+      if (!list.includes(ref.path)) list.push(ref.path)
+      pathsByBucket.set(ref.bucket, list)
+    }
+    for (const [bucket, paths] of pathsByBucket) {
+      const { data: signed } = await client.storage.from(bucket).createSignedUrls(paths, 3600)
+      for (const s of signed ?? []) {
+        if (s.signedUrl && s.path) urlByKey.set(`${bucket}/${s.path}`, s.signedUrl)
+      }
+    }
+    for (const m of messages) {
+      const meta = m.metadata as { attachments?: Array<{ path?: unknown; url?: string }> } | null
+      if (!Array.isArray(meta?.attachments)) continue
+      for (const a of meta.attachments) {
+        if (typeof a?.path !== 'string') continue
+        const checked = resolveWorkspaceReference(a.path, workspaceId)
+        const url = checked.ok ? urlByKey.get(`${checked.ref.bucket}/${checked.ref.path}`) : undefined
+        if (url) a.url = url
+      }
+    }
+  }
 
   return NextResponse.json({ messages })
 }
