@@ -1,0 +1,160 @@
+/**
+ * Exact text measurement for the infographic layout engine (U1 of the on-brand-visual plan).
+ *
+ * The old wrap used a flat `charFactor` (~0.5–0.56em) as "average glyph width". Real Montserrat
+ * Bold averages ~0.63em on mixed-case prose and >0.9em on wide caps (`W` = 1.16em), so wrapped
+ * lines ran 10–25% wider than budgeted and satori (`whiteSpace: 'pre'`) painted the overflow
+ * straight past the card's right edge — the verified clipping defect. This module measures with
+ * the font's own `hmtx` advances (baked at build time into `fonts/montserrat-metrics.ts`), so a
+ * wrapped line CANNOT exceed its budget by more than the fallback-codepoint margin — and every
+ * emitted line is additionally hard-clamped (ellipsis) to the budget as a belt-and-braces guard.
+ *
+ * Codepoints Montserrat doesn't cover resolve through conservative class defaults (the satori
+ * layer falls back to the embedded Noto faces for those glyphs): CJK/fullwidth = 1.0em (exact
+ * for Noto CJK), combining marks = 0, everything unknown = 0.8em — deliberately HIGH, because
+ * over-wrapping is safe and under-wrapping is the clip.
+ */
+import { MONTSERRAT_ADVANCES } from './fonts/montserrat-metrics'
+
+export type OverlayTextWeight = 400 | 700
+
+const ELLIPSIS = '…'
+
+/** Advance (font units, UPM 1000) for one codepoint: exact from the face when covered, else a
+ *  conservative class default. Exported for tests. */
+export function advanceUnits(cp: number, weight: OverlayTextWeight): number {
+  const known = MONTSERRAT_ADVANCES[weight][cp]
+  if (known != null) return known
+  // Combining / zero-width marks — no advance.
+  if (
+    (cp >= 0x0300 && cp <= 0x036f) || // combining diacriticals
+    (cp >= 0x0483 && cp <= 0x0489) ||
+    (cp >= 0x0610 && cp <= 0x061a) || // Arabic marks
+    (cp >= 0x064b && cp <= 0x065f) ||
+    cp === 0x0670 ||
+    (cp >= 0x2000 && cp <= 0x200f) || // zero-width spaces/joiners subset handled below too
+    cp === 0x200b || cp === 0x200c || cp === 0x200d ||
+    (cp >= 0x20d0 && cp <= 0x20ff) ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) // variation selectors
+  ) {
+    return 0
+  }
+  // CJK ideographs, kana, hangul, fullwidth forms — Noto faces use a full-em advance.
+  if (
+    (cp >= 0x1100 && cp <= 0x11ff) || // Hangul Jamo
+    (cp >= 0x2e80 && cp <= 0x303e) || // CJK radicals + punctuation
+    (cp >= 0x3041 && cp <= 0x33ff) || // kana + CJK compatibility
+    (cp >= 0x3400 && cp <= 0x4dbf) || // CJK ext A
+    (cp >= 0x4e00 && cp <= 0x9fff) || // CJK unified
+    (cp >= 0xac00 && cp <= 0xd7af) || // Hangul syllables
+    (cp >= 0xf900 && cp <= 0xfaff) || // CJK compat ideographs
+    (cp >= 0xff00 && cp <= 0xff60) // fullwidth forms
+  ) {
+    return 1000
+  }
+  // Unknown: assume wide (p95-ish of Latin faces). Overestimation wraps early — safe.
+  return 800
+}
+
+/** Rendered width (px) of one single-line string: exact advances + letter-spacing. */
+export function measureLineWidth(
+  text: string,
+  fontSize: number,
+  weight: OverlayTextWeight,
+  letterSpacing = 0,
+): number {
+  let units = 0
+  for (const ch of text) {
+    units += advanceUnits(ch.codePointAt(0)!, weight)
+  }
+  // CSS letter-spacing grows each character's advance (incl. the last — a slight overestimate,
+  // which is the safe direction for a fit guarantee).
+  return (units / 1000) * fontSize + letterSpacing * text.length
+}
+
+/**
+ * Greedy word-wrap against EXACT measured widths: every returned line is guaranteed ≤ maxWidth.
+ * A single word wider than maxWidth is hard-clamped with an ellipsis (never returned whole —
+ * that is the overflow path this module exists to close).
+ */
+export function wrapTextToWidth(
+  text: string,
+  maxWidth: number,
+  fontSize: number,
+  weight: OverlayTextWeight,
+  letterSpacing = 0,
+): string[] {
+  const clean = text.trim().replace(/\s+/g, ' ')
+  if (!clean) return []
+  const words = clean.split(' ')
+  const lines: string[] = []
+  let current = ''
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word
+    if (measureLineWidth(candidate, fontSize, weight, letterSpacing) <= maxWidth) {
+      current = candidate
+      continue
+    }
+    if (current) {
+      lines.push(current)
+      current = ''
+    }
+    // The word alone may still be too wide (CJK runs without spaces, hyphen-less compounds).
+    if (measureLineWidth(word, fontSize, weight, letterSpacing) <= maxWidth) {
+      current = word
+    } else {
+      lines.push(ellipsizeToWidth(word, maxWidth, fontSize, weight, letterSpacing))
+    }
+  }
+  if (current) lines.push(current)
+  return lines
+}
+
+/** Longest prefix of `text` that fits `maxWidth` with an ellipsis appended. `…` alone is the
+ *  degenerate floor (a one-char string always "fits" any sane budget). */
+export function ellipsizeToWidth(
+  text: string,
+  maxWidth: number,
+  fontSize: number,
+  weight: OverlayTextWeight,
+  letterSpacing = 0,
+): string {
+  const chars = [...text]
+  let lo = 0
+  let hi = chars.length
+  // Binary search the longest fitting prefix (measure is monotonic in prefix length).
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (measureLineWidth(chars.slice(0, mid).join('') + ELLIPSIS, fontSize, weight, letterSpacing) <= maxWidth) {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  return chars.slice(0, lo).join('') + ELLIPSIS
+}
+
+/**
+ * Wrap + clamp to `maxLines`: content that would overflow the line budget is folded into a
+ * trailing ellipsis on the last line (visible truncation beats silent loss — the old `.slice()`
+ * dropped it invisibly). The remainder re-wraps into the last slot, so the ellipsis carries as
+ * much of the tail as fits.
+ */
+export function wrapAndClampLines(
+  text: string,
+  maxWidth: number,
+  fontSize: number,
+  weight: OverlayTextWeight,
+  maxLines: number,
+  letterSpacing = 0,
+): string[] {
+  if (maxLines <= 0) return []
+  const lines = wrapTextToWidth(text, maxWidth, fontSize, weight, letterSpacing)
+  if (lines.length <= maxLines) return lines
+  const kept = lines.slice(0, maxLines)
+  // The last visible line becomes the longest fitting prefix of EVERYTHING that remained
+  // (its own text + the overflow tail), closed with an ellipsis so truncation is visible.
+  const remaining = lines.slice(maxLines - 1).join(' ')
+  kept[maxLines - 1] = ellipsizeToWidth(remaining, maxWidth, fontSize, weight, letterSpacing)
+  return kept
+}
