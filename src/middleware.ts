@@ -2,6 +2,20 @@ import { createServerClient, type CookieOptions } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
 export async function middleware(request: NextRequest) {
+  // Canonicalize host: www.a47media.com → a47media.com (apex is canonical
+  // everywhere in the app). Both hosts are served, and Supabase auth cookies are
+  // host-only, so without this a user's session can split across the two hosts —
+  // making them appear logged out after any cross-host navigation. Redirect early,
+  // preserving path + query. Only the exact www host is matched (no loop on apex,
+  // and preview/vercel.app/localhost hosts are untouched).
+  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host') ?? ''
+  if (host === 'www.a47media.com') {
+    return NextResponse.redirect(
+      new URL(request.nextUrl.pathname + request.nextUrl.search, 'https://a47media.com'),
+      308
+    )
+  }
+
   let response = NextResponse.next({
     request: {
       headers: request.headers,
