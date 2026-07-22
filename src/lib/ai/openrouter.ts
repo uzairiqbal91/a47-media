@@ -145,8 +145,12 @@ async function callOpenRouterBase(
       lastError = error as Error
       console.error(`OpenRouter ${label} attempt ${attempt + 1} failed:`, error)
 
-      // Skip retries on non-retryable errors or last attempt
-      if (lastError.message.includes('OpenRouter') && isNonRetryable(parseInt(lastError.message.match(/error: (\d+)/)?.[1] || '0'))) {
+      // Skip retries on non-retryable errors or last attempt. Matches BOTH message shapes:
+      // the HTTP path ("... error: 400 - ...") and the wrapped-200 path ("... error 400: ...").
+      // Without the optional colon, a non-retryable wrapped-200 (e.g. a wrong provider pin's
+      // 400 "No allowed providers") slipped past this guard and got retried 3x — burning ~3s
+      // of backoff on a deterministic failure that can never succeed.
+      if (lastError.message.includes('OpenRouter') && isNonRetryable(parseInt(lastError.message.match(/error:? (\d+)/)?.[1] || '0'))) {
         break
       }
       if (attempt < maxRetries - 1) {
@@ -606,6 +610,12 @@ export async function callOpenRouterVision(
  * URL routes to google-vertex (and, empirically, google-ai-studio at small sizes). The caller
  * MUST pass the matching `provider` pin — without one, OpenRouter may route to a provider
  * that cannot accept the input shape. Longer timeout than vision: ingestion is server-side.
+ *
+ * RETRIES: defaults to 1 (a single attempt). Same reasoning as callOpenRouterImageGen's GPT
+ * path — a 240s timeout already sits close to Vercel's 300s maxDuration, so a second full
+ * attempt (480s) can never complete in a serverless window, and retrying a video-ingest
+ * timeout with the same large payload is low-value. Callers with a shorter per-call `timeout`
+ * can opt into more via `maxRetries`.
  */
 export async function callOpenRouterVideo(
   systemPrompt: string,
@@ -617,9 +627,10 @@ export async function callOpenRouterVideo(
     model?: string
     timeout?: number
     provider?: OpenRouterProviderRouting
+    maxRetries?: number
   } = {}
 ): Promise<string> {
-  const { temperature = 0.3, maxTokens = 4096, model, timeout = 240_000, provider } = options
+  const { temperature = 0.3, maxTokens = 4096, model, timeout = 240_000, provider, maxRetries = 1 } = options
 
   const videoPart: VisionContentPart = 'url' in video
     ? { type: 'video_url' as const, video_url: { url: video.url } }
@@ -639,5 +650,5 @@ export async function callOpenRouterVideo(
     ...(provider && { provider }),
   }
 
-  return callOpenRouterBase(payload, timeout, 'Video API')
+  return callOpenRouterBase(payload, timeout, 'Video API', maxRetries)
 }

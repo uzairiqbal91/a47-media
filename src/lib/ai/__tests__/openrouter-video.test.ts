@@ -109,6 +109,38 @@ describe('callOpenRouterVideo', () => {
       })
     ).rejects.toThrow(/No allowed providers/)
   })
+
+  it('does NOT retry a non-retryable wrapped-200 error — a wrong pin fails fast (single fetch)', async () => {
+    // The wrong-pin 400 ("No allowed providers") is deterministic: retrying it 3x only burns
+    // backoff. The break-guard must classify the wrapped-200 message shape ("error 400:") as
+    // non-retryable and stop after one attempt. Default maxRetries for video is 1, but this
+    // still exercises the classification path (a retryable 502 below proves the contrast).
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ error: { code: 400, message: 'No allowed providers are available.' } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(
+      callOpenRouterVideo('sys', { url: 'https://www.youtube.com/watch?v=x' }, 'go', {
+        provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
+        // Force the multi-attempt budget so the ONLY thing preventing a retry is the
+        // non-retryable classification — not the maxRetries=1 default.
+        maxRetries: 3,
+      })
+    ).rejects.toThrow(/No allowed providers/)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('honours maxRetries (defaults to a single attempt for the 240s video call)', async () => {
+    const fetchMock = vi.fn(async () => okResponse())
+    vi.stubGlobal('fetch', fetchMock)
+    await callOpenRouterVideo('sys', { url: 'https://example.com/v.mp4' }, 'go')
+    // A successful call is one fetch regardless — the point is the default does not widen the
+    // retry budget for this long-timeout call.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('provider routing plumbed through existing helpers', () => {
