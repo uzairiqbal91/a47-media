@@ -1,0 +1,89 @@
+/**
+ * Shared resolver for a text content_output's article body.
+ *
+ * Text bodies live in the `content` JSONB column of `content_outputs` as a markdown string, in
+ * one of these shapes:
+ *   - bare string                                  → path []
+ *   - `{ content: "…markdown…" }`                  → path ['content']
+ *   - `{ body | full_text | conclusion: "…" }`     → path [key]
+ *   - `{ content: { body | full_text | conclusion: "…" } }` → path ['content', key]
+ *
+ * Every surface that READS a text body (ContentDetailPanel, copy/DOCX export, the editor) and
+ * the edit-text route that WRITES it must resolve through this one helper so they can never
+ * disagree about which field is authoritative. Precedence matches
+ * `appendFootnoteToTextContent` (the function that decides where the `Sources:` block lives):
+ * the `content` wrapper wins over the root, and within a container `body` → `full_text` →
+ * `conclusion`. The root keys are then checked as a fallback for legacy unwrapped rows.
+ */
+export interface ResolvedArticleBody {
+  /** The markdown body string. */
+  body: string
+  /**
+   * Key path from the content root to the body string. `[]` means the content value itself is
+   * the body (a bare string) — a write replaces the whole column value.
+   */
+  path: string[]
+}
+
+const BODY_KEYS = ['body', 'full_text', 'conclusion'] as const
+
+export function resolveArticleBody(content: unknown): ResolvedArticleBody | null {
+  if (typeof content === 'string') {
+    const body = content.trim()
+    return body ? { body: content, path: [] } : null
+  }
+  if (!content || typeof content !== 'object' || Array.isArray(content)) return null
+
+  const root = content as Record<string, unknown>
+  const wrapper = root.content
+
+  // `{ content: "…" }` — the wrapper itself is the body (see readableText's first branch).
+  if (typeof wrapper === 'string' && wrapper.trim()) {
+    return { body: wrapper, path: ['content'] }
+  }
+
+  // `{ content: { body | full_text | conclusion } }` — the generic text prompt's shape, and the
+  // container appendFootnoteToTextContent targets first.
+  if (wrapper && typeof wrapper === 'object' && !Array.isArray(wrapper)) {
+    const inner = wrapper as Record<string, unknown>
+    for (const key of BODY_KEYS) {
+      const val = inner[key]
+      if (typeof val === 'string' && val.trim()) return { body: val, path: ['content', key] }
+    }
+  }
+
+  // Legacy unwrapped row: `{ body | full_text | conclusion }` at the root.
+  for (const key of BODY_KEYS) {
+    const val = root[key]
+    if (typeof val === 'string' && val.trim()) return { body: val, path: [key] }
+  }
+
+  return null
+}
+
+/**
+ * Return a copy of `content` with `newBody` written back to the same location
+ * `resolveArticleBody` resolved — never a sibling field. For a bare-string body (`path: []`)
+ * the new body string IS the new content value.
+ */
+export function replaceArticleBody(content: unknown, resolved: ResolvedArticleBody, newBody: string): unknown {
+  if (resolved.path.length === 0) return newBody
+
+  const clone = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(clone)
+    if (value && typeof value === 'object') {
+      const out: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = clone(v)
+      return out
+    }
+    return value
+  }
+
+  const next = clone(content) as Record<string, unknown>
+  let cursor: Record<string, unknown> = next
+  for (let i = 0; i < resolved.path.length - 1; i++) {
+    cursor = cursor[resolved.path[i]] as Record<string, unknown>
+  }
+  cursor[resolved.path[resolved.path.length - 1]] = newBody
+  return next
+}

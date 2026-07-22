@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react'
 import { ArrowLeft, Loader2, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { RichText } from '@/components/content-display/RichText'
+import { resolveArticleBody } from '@/lib/content/article-body'
 
 interface DetailSlide {
   content?: { image_url?: string; headline?: string; body?: string } & Record<string, unknown>
@@ -24,23 +26,6 @@ interface ContentDetail {
   audioFile: { file_url?: string; mime_type?: string } | null
   videoUrl: string | null
   videoStatus: string | null
-}
-
-/** Pull readable paragraphs out of a text content_output's `content` jsonb (best-effort). */
-function readableText(content: unknown): string[] {
-  if (!content) return []
-  if (typeof content === 'string') return content.trim() ? [content] : []
-  if (typeof content === 'object') {
-    const obj = content as Record<string, unknown>
-    if (typeof obj.content === 'string') return [obj.content]
-    if (obj.content && typeof obj.content === 'object') return readableText(obj.content)
-    const out: string[] = []
-    for (const v of Object.values(obj)) {
-      if (typeof v === 'string' && v.trim()) out.push(v)
-    }
-    if (out.length) return out
-  }
-  return [JSON.stringify(content, null, 2)]
 }
 
 /**
@@ -141,14 +126,20 @@ function DetailBody({ detail }: { detail: ContentDetail }) {
     )
   }
 
+  // Text article — markdown body rendered as rich text (ENG-32; every text surface routes
+  // through RichText). resolveArticleBody is the same resolver the edit-text write path uses,
+  // so what is displayed here is exactly the field an edit targets.
+  const article = resolveArticleBody(detail.content)
   return (
     <div className="max-w-[640px] mx-auto space-y-3">
       {detail.audioFile?.file_url && <audio src={detail.audioFile.file_url} controls className="w-full" />}
-      {readableText(detail.content).map((para, i) => (
-        <p key={i} className="text-[14px] leading-relaxed whitespace-pre-wrap text-foreground">
-          {para}
-        </p>
-      ))}
+      {article ? (
+        <RichText className="text-[14px]">{article.body}</RichText>
+      ) : (
+        <pre className="whitespace-pre-wrap text-xs text-muted-foreground">
+          {JSON.stringify(detail.content, null, 2)}
+        </pre>
+      )}
     </div>
   )
 }
