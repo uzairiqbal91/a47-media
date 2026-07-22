@@ -1,0 +1,153 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  callOpenRouter,
+  callOpenRouterVideo,
+  callOpenRouterVision,
+  callOpenRouterWithMessages,
+  GEMINI_VIDEO_MODEL,
+  OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO,
+  OPENROUTER_PROVIDER_GOOGLE_VERTEX,
+} from '@/lib/ai/openrouter'
+
+/**
+ * U1 spike follow-through (plan 2026-07-22-005): the OpenRouter client gained a `provider`
+ * routing field and a `video_url` content part after the live probe proved the split —
+ * YouTube URLs → google-ai-studio ONLY (Vertex 404s at the gateway); base64 data URLs →
+ * google-vertex (and empirically google-ai-studio at small sizes). These tests pin the
+ * request-shape contract the probe validated, so a later refactor can't silently drop the
+ * pin and reroute a YouTube URL to a provider that rejects it.
+ */
+
+const okResponse = (content = 'analysis text') =>
+  new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  })
+
+/** Returns the parsed JSON body of the first fetch call. */
+function firstPayload(fetchMock: ReturnType<typeof vi.fn>): Record<string, unknown> {
+  const body = fetchMock.mock.calls[0][1].body as string
+  return JSON.parse(body)
+}
+
+describe('callOpenRouterVideo', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async () => okResponse()))
+    process.env.OPENROUTER_API_KEY = 'test-key'
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    delete process.env.OPENROUTER_API_KEY
+  })
+
+  it('builds a video_url part from a public URL and defaults to the probe-verified model', async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+    const out = await callOpenRouterVideo(
+      'sys',
+      { url: 'https://www.youtube.com/watch?v=jNQXAC9IVRw' },
+      'describe it',
+      { provider: { only: [OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO], allow_fallbacks: false } }
+    )
+    expect(out).toBe('analysis text')
+
+    const payload = firstPayload(fetchMock)
+    expect(payload.model).toBe(GEMINI_VIDEO_MODEL)
+    expect(payload.provider).toEqual({ only: ['google-ai-studio'], allow_fallbacks: false })
+
+    const messages = payload.messages as Array<{ role: string; content: unknown }>
+    expect(messages[0]).toEqual({ role: 'system', content: 'sys' })
+    expect(messages[1].content).toEqual([
+      { type: 'video_url', video_url: { url: 'https://www.youtube.com/watch?v=jNQXAC9IVRw' } },
+      { type: 'text', text: 'describe it' },
+    ])
+  })
+
+  it('builds a video_url data-URL part from base64 (default mp4 mime)', async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+    await callOpenRouterVideo('sys', { base64: 'QUJD' }, 'describe it', {
+      provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
+    })
+
+    const payload = firstPayload(fetchMock)
+    const messages = payload.messages as Array<{ content: unknown }>
+    expect((messages[1].content as Array<unknown>)[0]).toEqual({
+      type: 'video_url',
+      video_url: { url: 'data:video/mp4;base64,QUJD' },
+    })
+    expect(payload.provider).toEqual({ only: ['google-vertex'], allow_fallbacks: false })
+  })
+
+  it('honours an explicit mimeType for base64 clips', async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+    await callOpenRouterVideo('sys', { base64: 'QUJD', mimeType: 'video/webm' }, 'go')
+    const payload = firstPayload(fetchMock)
+    const messages = payload.messages as Array<{ content: unknown }>
+    expect((messages[1].content as Array<unknown>)[0]).toEqual({
+      type: 'video_url',
+      video_url: { url: 'data:video/webm;base64,QUJD' },
+    })
+  })
+
+  it('omits the provider key entirely when no pin is given (backwards compatible)', async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+    await callOpenRouterVideo('sys', { url: 'https://example.com/v.mp4' }, 'go')
+    const payload = firstPayload(fetchMock)
+    expect('provider' in payload).toBe(false)
+  })
+
+  it('surfaces OpenRouter wrapped-200 errors instead of swallowing them', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({ error: { code: 400, message: 'No allowed providers are available for the selected model.' } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    ))
+    await expect(
+      callOpenRouterVideo('sys', { url: 'https://www.youtube.com/watch?v=x' }, 'go', {
+        provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
+      })
+    ).rejects.toThrow(/No allowed providers/)
+  })
+})
+
+describe('provider routing plumbed through existing helpers', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async () => okResponse()))
+    process.env.OPENROUTER_API_KEY = 'test-key'
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    delete process.env.OPENROUTER_API_KEY
+  })
+
+  it('callOpenRouter includes provider when passed, omits it otherwise', async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+    await callOpenRouter('sys', 'user', { provider: { only: ['google-vertex'] } })
+    expect(firstPayload(fetchMock).provider).toEqual({ only: ['google-vertex'] })
+
+    fetchMock.mockClear()
+    await callOpenRouter('sys', 'user')
+    expect('provider' in firstPayload(fetchMock)).toBe(false)
+  })
+
+  it('callOpenRouterWithMessages includes provider when passed', async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+    await callOpenRouterWithMessages([{ role: 'user', content: 'hi' }], {
+      provider: { only: ['google-ai-studio'], allow_fallbacks: false },
+    })
+    expect(firstPayload(fetchMock).provider).toEqual({ only: ['google-ai-studio'], allow_fallbacks: false })
+  })
+
+  it('callOpenRouterVision includes provider when passed, omits it otherwise', async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+    await callOpenRouterVision('sys', [{ url: 'https://example.com/i.jpg' }], 'go', {
+      provider: { order: ['google-vertex'], allow_fallbacks: false },
+    })
+    expect(firstPayload(fetchMock).provider).toEqual({ order: ['google-vertex'], allow_fallbacks: false })
+
+    fetchMock.mockClear()
+    await callOpenRouterVision('sys', [{ url: 'https://example.com/i.jpg' }], 'go')
+    expect('provider' in firstPayload(fetchMock)).toBe(false)
+  })
+})

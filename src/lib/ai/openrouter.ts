@@ -6,6 +6,29 @@ export const VISION_MODEL = 'meta-llama/llama-4-maverick'
 export const YOUTUBE_VISION_MODEL = 'meta-llama/llama-3.2-90b-vision-instruct'
 // For web page URL analysis — Gemini 2.0 Flash (very affordable, fast, great at structured JSON)
 export const GEMINI_FLASH_MODEL = 'google/gemini-2.0-flash-001'
+// For native video analysis ("watch this video"). NOT gemini-2.0-flash-001: that pin has ZERO
+// live endpoints on OpenRouter (probe 2026-07-22 — same dead-pin failure class as Grok). 2.5
+// Flash is served by BOTH google-ai-studio and google-vertex with video input. See
+// scripts/test-gemini-video-openrouter.mjs (U1 spike, plan 2026-07-22-005).
+export const GEMINI_VIDEO_MODEL = 'google/gemini-2.5-flash'
+// Provider slugs for the `provider` routing field. The video split (probe-verified):
+// YouTube URLs → AI Studio ONLY (Vertex 404s); base64 data URLs → BOTH (docs claim AI Studio
+// is YouTube-only — empirically wrong at small sizes).
+export const OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO = 'google-ai-studio'
+export const OPENROUTER_PROVIDER_GOOGLE_VERTEX = 'google-vertex'
+
+/**
+ * OpenRouter provider routing — pins a request to specific upstream providers.
+ * `{ only: [slug], allow_fallbacks: false }` forces exactly one provider; an impossible
+ * route (e.g. a YouTube video_url to Vertex) fails fast with a clean 404 at the gateway
+ * instead of silently rerouting.
+ */
+export interface OpenRouterProviderRouting {
+  only?: string[]
+  order?: string[]
+  allow_fallbacks?: boolean
+  require_parameters?: boolean
+}
 // For Perplexity web search pre-pass (enhance prompt context)
 export const PERPLEXITY_SONAR_MODEL = 'perplexity/sonar'
 // For Grok live web search (the `:online` suffix enables real-time search). This was pinned to
@@ -25,6 +48,9 @@ export interface OpenRouterMessage {
 type VisionContentPart =
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string } }
+  // `url` is a public URL (YouTube → google-ai-studio only) or a base64 data URL
+  // (data:video/mp4;base64,... → google-vertex or google-ai-studio). Probe-verified split.
+  | { type: 'video_url'; video_url: { url: string } }
 
 interface OpenRouterVisionMessage {
   role: 'system' | 'user' | 'assistant'
@@ -146,9 +172,10 @@ export async function callOpenRouterWithMessages(
     model?: string
     timeout?: number
     responseFormat?: { type: 'json_object' }
+    provider?: OpenRouterProviderRouting
   } = {}
 ): Promise<string> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, provider } = options
 
   const payload = {
     model: model || MODEL,
@@ -157,6 +184,7 @@ export async function callOpenRouterWithMessages(
     max_tokens: maxTokens,
     stream: false,
     ...(responseFormat && { response_format: responseFormat }),
+    ...(provider && { provider }),
   }
 
   return callOpenRouterBase(payload, timeout, 'Messages API')
@@ -175,11 +203,12 @@ export async function callOpenRouter(
     timeout?: number
     responseFormat?: { type: 'json_object' }
     maxRetries?: number
+    provider?: OpenRouterProviderRouting
   } = {}
 ): Promise<string> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider } = options
 
-  const payload: OpenRouterRequest & { response_format?: { type: string } } = {
+  const payload: OpenRouterRequest & { response_format?: { type: string }; provider?: OpenRouterProviderRouting } = {
     model: model || MODEL,
     messages: [
       { role: 'system', content: systemPrompt },
@@ -189,6 +218,7 @@ export async function callOpenRouter(
     max_tokens: maxTokens,
     stream: false,
     ...(responseFormat && { response_format: responseFormat }),
+    ...(provider && { provider }),
   }
 
   return callOpenRouterBase(payload, timeout, 'API', maxRetries)
@@ -535,9 +565,10 @@ export async function callOpenRouterVision(
     maxTokens?: number
     model?: string
     timeout?: number
+    provider?: OpenRouterProviderRouting
   } = {}
 ): Promise<string> {
-  const { temperature = 0.3, maxTokens = 4096, model, timeout = 180_000 } = options
+  const { temperature = 0.3, maxTokens = 4096, model, timeout = 180_000, provider } = options
 
   const contentParts: VisionContentPart[] = images.map((img) => {
     if ('url' in img) {
@@ -560,7 +591,53 @@ export async function callOpenRouterVision(
     temperature,
     max_tokens: maxTokens,
     stream: false,
+    ...(provider && { provider }),
   }
 
   return callOpenRouterBase(payload, timeout, 'Vision API')
+}
+
+/**
+ * Call OpenRouter API with a native video input (the "watch this video" path).
+ * Accepts a public URL or a base64 clip and returns the model's analysis text.
+ *
+ * PROVIDER SPLIT (probe-verified 2026-07-22, scripts/test-gemini-video-openrouter.mjs):
+ * a YouTube URL routes ONLY to google-ai-studio (Vertex 404s at the gateway); a base64 data
+ * URL routes to google-vertex (and, empirically, google-ai-studio at small sizes). The caller
+ * MUST pass the matching `provider` pin — without one, OpenRouter may route to a provider
+ * that cannot accept the input shape. Longer timeout than vision: ingestion is server-side.
+ */
+export async function callOpenRouterVideo(
+  systemPrompt: string,
+  video: { url: string } | { base64: string; mimeType?: string },
+  userText: string,
+  options: {
+    temperature?: number
+    maxTokens?: number
+    model?: string
+    timeout?: number
+    provider?: OpenRouterProviderRouting
+  } = {}
+): Promise<string> {
+  const { temperature = 0.3, maxTokens = 4096, model, timeout = 240_000, provider } = options
+
+  const videoPart: VisionContentPart = 'url' in video
+    ? { type: 'video_url' as const, video_url: { url: video.url } }
+    : { type: 'video_url' as const, video_url: { url: `data:${video.mimeType || 'video/mp4'};base64,${video.base64}` } }
+
+  const messages: OpenRouterVisionMessage[] = [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: [videoPart, { type: 'text' as const, text: userText }] },
+  ]
+
+  const payload = {
+    model: model || GEMINI_VIDEO_MODEL,
+    messages,
+    temperature,
+    max_tokens: maxTokens,
+    stream: false,
+    ...(provider && { provider }),
+  }
+
+  return callOpenRouterBase(payload, timeout, 'Video API')
 }
