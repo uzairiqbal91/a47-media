@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
-import { Loader2, Images, Instagram, Youtube, Upload } from 'lucide-react'
+import { Loader2, Images, Instagram, Youtube, Upload, Trash2, Eye, EyeOff } from 'lucide-react'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
 
 /**
@@ -19,6 +19,10 @@ import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
  * has a brand kit (creating a minimal one if not — assets need a parent), then POSTs to the
  * hardened `/api/brand-kits/[id]/ingest`. Status + the mirrored gallery come from
  * `/api/w/[id]/brand-kit/assets`, which signs the private-bucket URLs server-side.
+ *
+ * Plan 2026-07-22-004 (U6): each tile is also MANAGEABLE — a hover overlay toggles whether the
+ * reference feeds generation (`is_usable`, the soft switch) or deletes it outright (behind an
+ * inline confirm; deletion changes future generations only — past posts keep their images).
  */
 
 interface Asset {
@@ -28,6 +32,8 @@ interface Asset {
   sourceUrl: string | null
   /** True when a staff member uploaded this directly, false when it came from the scrape. */
   uploaded: boolean
+  /** False = excluded from generation (`is_usable = false`); the row + object stay. */
+  usable: boolean
   width: number | null
   height: number | null
 }
@@ -89,6 +95,10 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [assets, setAssets] = useState<Asset[]>([])
   const [runs, setRuns] = useState<IngestRun[]>([])
   const [identity, setIdentity] = useState<VisualIdentity | null>(null)
+  // U6: per-tile management. `confirmingDeleteId` arms the inline delete confirm (auto-disarmed
+  // after a few seconds); `busyIds` holds tiles with an in-flight toggle/delete.
+  const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
+  const [busyIds, setBusyIds] = useState<Set<string>>(new Set())
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const refresh = useCallback(async () => {
@@ -207,6 +217,74 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     } finally {
       setUploading(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  // Auto-disarm the delete confirm so a stray arm can't be confirmed accidentally later.
+  useEffect(() => {
+    if (!confirmingDeleteId) return
+    const t = setTimeout(() => setConfirmingDeleteId(null), 4000)
+    return () => clearTimeout(t)
+  }, [confirmingDeleteId])
+
+  function setBusy(id: string, busy: boolean) {
+    setBusyIds((prev) => {
+      const next = new Set(prev)
+      if (busy) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  // U6/R17: the soft switch — `is_usable = false` excludes the reference from future generations
+  // without deleting it (loadClientImageBranding's ranked selection skips it).
+  async function toggleUsable(asset: Asset) {
+    const next = !asset.usable
+    setBusy(asset.id, true)
+    setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, usable: next } : a)))
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: asset.id, is_usable: next }),
+      })
+      if (!res.ok) {
+        setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, usable: !next } : a)))
+        const data = await res.json().catch(() => ({}))
+        toast.error(data.error || 'Could not update the reference')
+        return
+      }
+      toast.success(next ? 'Reference back in rotation' : 'Reference off — future generations will skip it')
+    } catch {
+      setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, usable: !next } : a)))
+      toast.error('Could not update the reference')
+    } finally {
+      setBusy(asset.id, false)
+    }
+  }
+
+  // U6/R16: delete behind an inline confirm. Past posts are untouched — they hold their own
+  // rendered images; only future generations lose this reference.
+  async function deleteAsset(asset: Asset) {
+    setBusy(asset.id, true)
+    setConfirmingDeleteId(null)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: asset.id }),
+      })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        toast.error(data.error || 'Could not delete the reference')
+        return
+      }
+      setAssets((prev) => prev.filter((a) => a.id !== asset.id))
+      toast.success('Reference deleted — past posts are unaffected')
+    } catch {
+      toast.error('Could not delete the reference')
+    } finally {
+      setBusy(asset.id, false)
     }
   }
 
@@ -364,32 +442,110 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         </div>
       ) : null}
 
-      {/* Mirrored gallery */}
-      {assets.length > 0 && (
+      {/* Mirrored gallery — with per-tile management (U6) */}
+      {assets.length > 0 ? (
         <div className="space-y-2">
           <p className="font-sans text-xs text-muted-foreground">
             {assets.length} image{assets.length === 1 ? '' : 's'} in this client&apos;s brand kit
+            {assets.some((a) => !a.usable) ? ` · ${assets.filter((a) => !a.usable).length} off` : ''}
           </p>
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
             {assets.map((a) => (
-              <a
+              <div
                 key={a.id}
-                href={a.sourceUrl ?? a.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="relative aspect-square rounded-md border border-border overflow-hidden bg-muted hover:border-foreground/30 transition-colors"
+                className={`relative aspect-square rounded-md border border-border overflow-hidden bg-muted group transition-colors hover:border-foreground/30 ${
+                  a.usable ? '' : 'opacity-40'
+                }`}
                 title={a.uploaded ? 'Uploaded' : a.kind}
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={a.url} alt={a.kind} loading="lazy" className="h-full w-full object-cover" />
+                <a
+                  href={a.sourceUrl ?? a.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block h-full w-full"
+                  tabIndex={-1}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={a.url} alt={a.kind} loading="lazy" className="h-full w-full object-cover" />
+                </a>
                 {a.uploaded && (
                   <span className="absolute top-1 left-1 rounded bg-black/60 px-1 py-0.5 text-[9px] font-medium text-white">
                     Uploaded
                   </span>
                 )}
-              </a>
+                {!a.usable && (
+                  <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 text-[9px] font-medium text-white">
+                    Off
+                  </span>
+                )}
+
+                {/* Hover controls: usable toggle + delete (armed confirm) */}
+                {confirmingDeleteId !== a.id && (
+                  <div className="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <button
+                      type="button"
+                      disabled={busyIds.has(a.id)}
+                      onClick={() => toggleUsable(a)}
+                      title={a.usable ? 'Turn off — future generations skip this image' : 'Turn on — future generations may use this image'}
+                      className="h-6 w-6 rounded bg-black/60 text-white flex items-center justify-center hover:bg-black/80 disabled:opacity-60"
+                    >
+                      {busyIds.has(a.id) ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : a.usable ? (
+                        <Eye className="h-3 w-3" />
+                      ) : (
+                        <EyeOff className="h-3 w-3" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyIds.has(a.id)}
+                      onClick={() => setConfirmingDeleteId(a.id)}
+                      title="Delete this reference"
+                      className="h-6 w-6 rounded bg-black/60 text-white flex items-center justify-center hover:bg-destructive disabled:opacity-60"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Inline delete confirm (R16): can't be undone; past posts unaffected */}
+                {confirmingDeleteId === a.id && (
+                  <div className="absolute inset-0 bg-black/80 flex flex-col items-center justify-center gap-1.5 p-2 text-center">
+                    <p className="text-[10px] text-white leading-tight">
+                      Delete? Can&apos;t be undone — past posts keep their images.
+                    </p>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busyIds.has(a.id)}
+                        onClick={() => deleteAsset(a)}
+                        className="rounded bg-destructive px-2 py-1 text-[10px] font-medium text-white hover:opacity-90 disabled:opacity-60 flex items-center gap-1"
+                      >
+                        {busyIds.has(a.id) && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
+                        Delete
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmingDeleteId(null)}
+                        className="rounded bg-white/15 px-2 py-1 text-[10px] font-medium text-white hover:bg-white/25"
+                      >
+                        Keep
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             ))}
           </div>
+        </div>
+      ) : (
+        // U6 empty state — the management surface reads as intended even with nothing to manage.
+        <div className="rounded-lg border border-dashed border-border bg-muted/20 p-4 text-center">
+          <p className="font-sans text-xs text-muted-foreground">
+            No references yet. Scrape a source above or upload your own — the agent uses these to
+            match the client&apos;s look.
+          </p>
         </div>
       )}
     </section>
