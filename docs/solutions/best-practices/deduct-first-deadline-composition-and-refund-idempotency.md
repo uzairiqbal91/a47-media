@@ -5,9 +5,8 @@ category: best-practices
 tags: [credits, deduct-credits, refund-credits, maxDuration, vercel, deadline, idempotency, seedream, infographics]
 components:
   - "src/lib/content/infographic-image.ts"
-  - "src/app/api/runs/[id]/content/refine/route.ts"
-  - "src/app/api/runs/[id]/content/route.ts"
 related_features: ["#346 native infographics", "deduct-first crash window"]
+last_refreshed: 2026-07-23
 ---
 
 # Deduct-first money path — deadline composition + refund idempotency
@@ -46,6 +45,14 @@ await withDeadline(downloadOverlayUpload(render), 60_000, 'post')          // �
 must be provably `≤ maxDuration - headroom`. Adding a per-leg timer does not help if the
 timers add up past the wall clock. Timing out THROWS, which is what lets the refund run —
 a Vercel kill does not.
+
+**Agent-tool corollary.** The same "provably `≤ maxDuration`" bound applies to *agent tools*
+reachable from the headless automation runner, but there it is enforced by the
+`PAID_TOOL_MIN_MS` deadline-budget registry (`paidToolExceedsDeadline`) instead of a per-route
+`withDeadline`. That registry is fail-open — a paid tool omitted from it is never gated, so it
+can start late in a turn and let its own vendor timeout outlive the function ceiling: same
+stranded-charge outcome, different surface. See
+[`paid-agent-tool-missing-from-headless-deadline-budget`](../logic-errors/paid-agent-tool-missing-from-headless-deadline-budget.md).
 
 ## 2. Do NOT retry a refund RPC that has no dedupe key
 
