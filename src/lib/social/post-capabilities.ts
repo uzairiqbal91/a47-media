@@ -15,9 +15,9 @@ export interface ContentOutputCapabilities {
 
 /** Which platforms support each content kind. Used by getPostablePlatforms(). */
 export const PLATFORM_CONTENT_MATRIX: Record<PostContentKind, string[]> = {
-  video: ['youtube', 'tiktok', 'facebook', 'x', 'instagram'],
-  text: ['linkedin', 'x'],
-  image: ['facebook', 'x', 'instagram', 'linkedin'],
+  video: ['youtube', 'tiktok', 'facebook', 'x', 'instagram', 'wordpress'],
+  text: ['linkedin', 'x', 'wordpress'],
+  image: ['facebook', 'x', 'instagram', 'linkedin', 'wordpress'],
   carousel: ['instagram', 'facebook', 'linkedin'],
 }
 

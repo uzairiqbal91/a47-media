@@ -87,6 +87,8 @@ export function PublishModal({
             entry.postType === 'single_image_li' ||
             entry.postType === 'multi_image_li'
           )
+        case 'wordpress':
+          return entry.postType === 'blog_post'
         default:
           return false
       }
@@ -281,6 +283,8 @@ export function PublishModal({
                                   : !!post?.status && post.status === 'completed'
 
                     const isUploading = !posted && post?.status === 'uploading'
+                    // WordPress connector is a later project — surfaced but not wired.
+                    const comingSoon = platform === 'wordpress'
 
                     return (
                       <PlatformButton
@@ -291,7 +295,11 @@ export function PublishModal({
                         posted={posted}
                         uploading={isUploading}
                         postUrl={post?.url}
-                        onClick={() => handleOpenModal(entry.platform, entry.postType)}
+                        comingSoon={comingSoon}
+                        onClick={() => {
+                          if (comingSoon) return
+                          handleOpenModal(entry.platform, entry.postType)
+                        }}
                       />
                     )
                   })}

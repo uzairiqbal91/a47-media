@@ -6,6 +6,7 @@ interface SocialConnection {
   connected: boolean
   connected_at: string | null
   postforme_account_id: string | null
+  platform_username: string | null
 }
 
 export function useSocialConnections() {
@@ -22,7 +23,7 @@ export function useSocialConnections() {
 
       const { data, error } = await supabase
         .from("social_connections")
-        .select("platform, connected, connected_at, postforme_account_id")
+        .select("platform, connected, connected_at, postforme_account_id, platform_username")
         .eq("publisher_id", user.id)
 
       if (!error && data) {

@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button'
-import { Youtube, Facebook, Twitter, Instagram, Linkedin, Loader2 } from 'lucide-react'
+import { Youtube, Facebook, Twitter, Instagram, Linkedin, Globe, Loader2 } from 'lucide-react'
 import type { SocialPlatform } from '@/lib/social/posting-registry'
 
 interface PlatformButtonProps {
@@ -9,6 +9,8 @@ interface PlatformButtonProps {
   posted: boolean
   uploading?: boolean
   postUrl?: string | null
+  /** Destination surfaced but not yet wired (e.g. WordPress) — disabled + "Coming soon". */
+  comingSoon?: boolean
   onClick?: () => void
 }
 
@@ -34,6 +36,8 @@ function getPlatformIcon(platform: SocialPlatform) {
       return <Instagram className="w-4 h-4 text-[#E4405F]" />
     case 'linkedin':
       return <Linkedin className="w-4 h-4 text-[#0A66C2]" />
+    case 'wordpress':
+      return <Globe className="w-4 h-4 text-[#21759B]" />
     default:
       return null
   }
@@ -53,17 +57,21 @@ function getPlatformName(platform: SocialPlatform): string {
       return 'Instagram'
     case 'linkedin':
       return 'LinkedIn'
+    case 'wordpress':
+      return 'WordPress'
     default:
       return platform
   }
 }
 
-export function PlatformButton({ platform, label, connected, posted, uploading, postUrl, onClick }: PlatformButtonProps) {
+export function PlatformButton({ platform, label, connected, posted, uploading, postUrl, comingSoon, onClick }: PlatformButtonProps) {
   const platformName = getPlatformName(platform)
-  const canPost = connected && !posted && !uploading
+  const canPost = !comingSoon && connected && !posted && !uploading
 
   let title = `Post to ${platformName}`
-  if (uploading) {
+  if (comingSoon) {
+    title = `${platformName} publishing is coming soon`
+  } else if (uploading) {
     title = `Posting to ${platformName}...`
   } else if (posted) {
     title = `Already posted to ${platformName}`
@@ -95,6 +103,11 @@ export function PlatformButton({ platform, label, connected, posted, uploading, 
       )}
       <span className="min-w-0 flex-1 whitespace-normal break-words leading-snug">
         {uploading ? 'Posting...' : posted ? 'Posted' : label}
+        {comingSoon && (
+          <span className="ml-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+            Soon
+          </span>
+        )}
       </span>
       {hasViewLink && (
         <a

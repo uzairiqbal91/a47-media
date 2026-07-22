@@ -3,7 +3,7 @@ import type { ContentOutputDetails } from '@/types/content-output'
 
 export type { ContentOutputDetails }
 
-export type SocialPlatform = 'youtube' | 'tiktok' | 'facebook' | 'x' | 'instagram' | 'linkedin'
+export type SocialPlatform = 'youtube' | 'tiktok' | 'facebook' | 'x' | 'instagram' | 'linkedin' | 'wordpress'
 
 export type PostType =
   | 'video'
@@ -18,6 +18,7 @@ export type PostType =
   | 'text'
   | 'single_image_li'
   | 'multi_image_li'
+  | 'blog_post'
 
 export interface PostingRegistryEntry {
   platform: SocialPlatform
@@ -58,6 +59,12 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
       platform: 'instagram',
       postType: 'reel',
       label: 'Publish as Reel',
+      validator: (o) => o.video_status === 'completed' && !!o.video_url,
+    },
+    {
+      platform: 'wordpress',
+      postType: 'blog_post',
+      label: 'Publish to WordPress',
       validator: (o) => o.video_status === 'completed' && !!o.video_url,
     },
   ],
@@ -155,10 +162,19 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
     },
   ]
 
-  // Other text formats: no in-app posting (Blog Post Long/Short, Newsletter, etc.)
-  POSTING_REGISTRY['text::Blog Post Long'] = []
-  POSTING_REGISTRY['text::Blog Post Short'] = []
-  POSTING_REGISTRY['text::Newsletter'] = []
+  // Long-form text formats → WordPress (CMS target). Connector integration is a
+  // later project; the entry surfaces WordPress as a publish destination.
+  const blogKeys = ['text::Blog Post Long', 'text::Blog Post Short', 'text::Newsletter'] as const
+  for (const key of blogKeys) {
+    POSTING_REGISTRY[key] = [
+      {
+        platform: 'wordpress',
+        postType: 'blog_post',
+        label: 'Publish to WordPress',
+        validator: hasAnyText,
+      },
+    ]
+  }
 
   // LinkedIn Post: only LinkedIn options (no X/Twitter)
   POSTING_REGISTRY['text::LinkedIn Post'] = [
@@ -190,6 +206,7 @@ const POST_TYPE_PRIORITY: Record<PostType, number> = {
   single_image_li: 60,
   text_thread: 50,
   text: 40,
+  blog_post: 30,
 }
 
 export function getRegistryEntries(format: string, specName: string): PostingRegistryEntry[] {
