@@ -416,9 +416,11 @@ SET search_path = pg_catalog, public
 AS $function$
 DECLARE v_workspace_id uuid;
 BEGIN
-  SELECT workspace_id INTO v_workspace_id FROM public.agent_tasks WHERE id = p_task_id FOR UPDATE;
+  SELECT workspace_id INTO v_workspace_id FROM public.agent_tasks WHERE id = p_task_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'task not found' USING ERRCODE = 'P0002'; END IF;
   PERFORM 1 FROM public.client_workspaces WHERE id = v_workspace_id FOR UPDATE;
+  PERFORM 1 FROM public.agent_tasks WHERE id = p_task_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'task not found' USING ERRCODE = 'P0002'; END IF;
   DELETE FROM public.agent_workspace_compute_slots
    WHERE task_id = p_task_id AND claim_owner = p_claim_owner;
   RETURN FOUND;
@@ -436,11 +438,14 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $function$
-DECLARE v_task public.agent_tasks%ROWTYPE; v_sequence integer;
+DECLARE v_workspace_id uuid; v_task public.agent_tasks%ROWTYPE; v_sequence integer;
 BEGIN
   IF p_status_reason NOT IN ('approval','external_job','user_input') THEN
     RAISE EXCEPTION 'invalid wait reason' USING ERRCODE = '22023';
   END IF;
+  SELECT workspace_id INTO v_workspace_id FROM public.agent_tasks WHERE id = p_task_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'task not found' USING ERRCODE = 'P0002'; END IF;
+  PERFORM 1 FROM public.client_workspaces WHERE id = v_workspace_id FOR UPDATE;
   SELECT * INTO v_task FROM public.agent_tasks WHERE id = p_task_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'task not found' USING ERRCODE = 'P0002'; END IF;
   IF v_task.status IS DISTINCT FROM p_expected_status OR v_task.status NOT IN ('dispatching','running') THEN
@@ -468,11 +473,13 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $function$
-DECLARE v_task public.agent_tasks%ROWTYPE; v_created_by uuid;
+DECLARE v_workspace_id uuid; v_task public.agent_tasks%ROWTYPE; v_created_by uuid;
 BEGIN
+  SELECT workspace_id INTO v_workspace_id FROM public.agent_tasks WHERE id = p_task_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'task not found' USING ERRCODE = 'P0002'; END IF;
+  SELECT created_by INTO v_created_by FROM public.client_workspaces WHERE id = v_workspace_id FOR UPDATE;
   SELECT * INTO v_task FROM public.agent_tasks WHERE id = p_task_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'task not found' USING ERRCODE = 'P0002'; END IF;
-  SELECT created_by INTO v_created_by FROM public.client_workspaces WHERE id = v_task.workspace_id FOR UPDATE;
   IF v_created_by IS DISTINCT FROM p_requested_by AND NOT public.is_staff(p_requested_by) THEN
     RAISE EXCEPTION 'workspace access denied' USING ERRCODE = '42501';
   END IF;
@@ -593,7 +600,7 @@ BEGIN
     (p_expected_state = 'claimed' AND p_new_state IN ('pending','submitted','failed')) OR
     (p_expected_state = 'submitted' AND p_new_state IN ('succeeded','failed','indeterminate','cancel_requested')) OR
     (p_expected_state = 'cancel_requested' AND p_new_state IN ('cancelled','succeeded','failed','indeterminate')) OR
-    (p_expected_state = 'indeterminate' AND p_new_state IN ('submitted','succeeded','failed','cancel_requested'))
+    (p_expected_state = 'indeterminate' AND p_new_state IN ('succeeded','failed','cancel_requested'))
   ) THEN
     RAISE EXCEPTION 'illegal effect transition % -> %', p_expected_state, p_new_state USING ERRCODE = '23514';
   END IF;
@@ -670,7 +677,7 @@ BEGIN
     (p_expected_state = 'claimed' AND p_new_state IN ('pending','submitted','failed')) OR
     (p_expected_state = 'submitted' AND p_new_state IN ('succeeded','failed','indeterminate','cancel_requested')) OR
     (p_expected_state = 'cancel_requested' AND p_new_state IN ('cancelled','succeeded','failed','indeterminate')) OR
-    (p_expected_state = 'indeterminate' AND p_new_state IN ('submitted','succeeded','failed','cancel_requested'))
+    (p_expected_state = 'indeterminate' AND p_new_state IN ('succeeded','failed','cancel_requested'))
   ) THEN
     RAISE EXCEPTION 'illegal operation transition % -> %', p_expected_state, p_new_state USING ERRCODE = '23514';
   END IF;

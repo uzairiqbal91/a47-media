@@ -55,6 +55,46 @@ async function serviceConnection<T>(fn: (db: PoolClient) => Promise<T>): Promise
   }
 }
 
+async function waitForBackendLock(pid: number, timeoutMs = 1_500): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const { rows } = await getPool().query<{ wait_event_type: string | null }>(
+      `SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1`,
+      [pid],
+    )
+    if (rows[0]?.wait_event_type === 'Lock') return true
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  return false
+}
+
+async function seedRunningTaskWithSlot() {
+  const fixture = await asAdmin(async (db) => {
+    const actor = await seedUser(db, { isStaff: true })
+    const workspace = await seedWorkspace(db, actor)
+    const conversation = await seedConversation(db, workspace, actor)
+    return { actor, workspace, conversation }
+  })
+  const task = await serviceConnection((db) =>
+    createTurn(db, {
+      workspaceId: fixture.workspace,
+      conversationId: fixture.conversation,
+      actorUserId: fixture.actor,
+      clientRequestId: crypto.randomUUID(),
+    }),
+  )
+  const claimOwner = `worker-${task.task_id}`
+  const acquired = await serviceConnection(async (db) => {
+    const { rows } = await db.query<{ acquire_agent_compute_slot: boolean }>(
+      `SELECT public.acquire_agent_compute_slot($1, $2, 120)`,
+      [task.task_id, claimOwner],
+    )
+    return rows[0].acquire_agent_compute_slot
+  })
+  if (!acquired) throw new Error('failed to arrange active compute slot')
+  return { ...fixture, taskId: task.task_id, claimOwner }
+}
+
 afterAll(closePool)
 
 describe('production WorkflowAgent task foundation', () => {
@@ -163,6 +203,157 @@ describe('production WorkflowAgent task foundation', () => {
         [fixture.workspace],
       )
       expect(rows[0].count).toBe('3')
+    })
+  })
+
+  it('serializes release behind the workspace lock before taking the task lock', async () => {
+    const fixture = await seedRunningTaskWithSlot()
+    const workspaceLocker = await getPool().connect()
+    const releaser = await getPool().connect()
+    let releasePromise: Promise<unknown> | undefined
+
+    try {
+      await workspaceLocker.query('SET ROLE service_role')
+      await releaser.query('SET ROLE service_role')
+      await workspaceLocker.query('BEGIN')
+      await workspaceLocker.query(
+        `SELECT 1 FROM client_workspaces WHERE id = $1 FOR UPDATE`,
+        [fixture.workspace],
+      )
+
+      releasePromise = releaser.query(
+        `SELECT public.release_agent_compute_slot($1, $2)`,
+        [fixture.taskId, fixture.claimOwner],
+      )
+      expect(await waitForBackendLock(releaser.processID)).toBe(true)
+
+      const acquireError = await workspaceLocker.query(
+        `SELECT public.acquire_agent_compute_slot($1, $2, 120)`,
+        [fixture.taskId, fixture.claimOwner],
+      ).then(() => null).catch((caught: unknown) => caught)
+      await workspaceLocker.query('COMMIT')
+      const releaseError = await releasePromise.then(() => null).catch((caught: unknown) => caught)
+
+      expect(acquireError).toBeNull()
+      expect(releaseError).toBeNull()
+    } finally {
+      await workspaceLocker.query('ROLLBACK').catch(() => {})
+      await releasePromise?.catch(() => {})
+      await workspaceLocker.query('RESET ROLE').catch(() => {})
+      await releaser.query('RESET ROLE').catch(() => {})
+      workspaceLocker.release()
+      releaser.release()
+    }
+
+    await asAdmin(async (db) => {
+      const { rows } = await db.query<{ count: string }>(
+        `SELECT count(*)::text AS count FROM agent_workspace_compute_slots WHERE task_id = $1`,
+        [fixture.taskId],
+      )
+      expect(rows[0].count).toBe('0')
+    })
+  })
+
+  it('serializes begin-wait capacity deletion behind the workspace lock', async () => {
+    const fixture = await seedRunningTaskWithSlot()
+    const workspaceLocker = await getPool().connect()
+    const waiter = await getPool().connect()
+    let waitPromise: Promise<{ rows: Array<{ begin_agent_wait: number }> }> | undefined
+
+    try {
+      await workspaceLocker.query('SET ROLE service_role')
+      await waiter.query('SET ROLE service_role')
+      await workspaceLocker.query('BEGIN')
+      await workspaceLocker.query(
+        `SELECT 1 FROM client_workspaces WHERE id = $1 FOR UPDATE`,
+        [fixture.workspace],
+      )
+
+      waitPromise = waiter.query<{ begin_agent_wait: number }>(
+        `SELECT public.begin_agent_wait($1, 'running', 'external_job', 'provider_wait')`,
+        [fixture.taskId],
+      )
+      const blockedOnWorkspace = await waitForBackendLock(waiter.processID)
+      await workspaceLocker.query('COMMIT')
+      const { rows } = await waitPromise
+
+      expect(blockedOnWorkspace).toBe(true)
+      expect(rows[0].begin_agent_wait).toBe(1)
+    } finally {
+      await workspaceLocker.query('ROLLBACK').catch(() => {})
+      await waitPromise?.catch(() => {})
+      await workspaceLocker.query('RESET ROLE').catch(() => {})
+      await waiter.query('RESET ROLE').catch(() => {})
+      workspaceLocker.release()
+      waiter.release()
+    }
+
+    await asAdmin(async (db) => {
+      const { rows } = await db.query<{ status: string; slots: string }>(
+        `SELECT t.status,
+                count(s.task_id)::text AS slots
+           FROM agent_tasks t
+           LEFT JOIN agent_workspace_compute_slots s ON s.task_id = t.id
+          WHERE t.id = $1
+          GROUP BY t.status`,
+        [fixture.taskId],
+      )
+      expect(rows[0]).toEqual({ status: 'waiting', slots: '0' })
+    })
+  })
+
+  it('serializes cancellation behind the workspace lock before taking the task lock', async () => {
+    const fixture = await seedRunningTaskWithSlot()
+    const workspaceLocker = await getPool().connect()
+    const canceller = await getPool().connect()
+    let cancellationPromise: Promise<unknown> | undefined
+
+    try {
+      await workspaceLocker.query('SET ROLE service_role')
+      await canceller.query('SET ROLE service_role')
+      await workspaceLocker.query('BEGIN')
+      await workspaceLocker.query(
+        `SELECT 1 FROM client_workspaces WHERE id = $1 FOR UPDATE`,
+        [fixture.workspace],
+      )
+
+      cancellationPromise = canceller.query(
+        `SELECT public.request_agent_cancellation($1, $2, 'test cancellation')`,
+        [fixture.taskId, fixture.actor],
+      )
+      expect(await waitForBackendLock(canceller.processID)).toBe(true)
+
+      const acquireError = await workspaceLocker.query(
+        `SELECT public.acquire_agent_compute_slot($1, $2, 120)`,
+        [fixture.taskId, fixture.claimOwner],
+      ).then(() => null).catch((caught: unknown) => caught)
+      await workspaceLocker.query('COMMIT')
+      const cancellationError = await cancellationPromise
+        .then(() => null)
+        .catch((caught: unknown) => caught)
+
+      expect(acquireError).toBeNull()
+      expect(cancellationError).toBeNull()
+    } finally {
+      await workspaceLocker.query('ROLLBACK').catch(() => {})
+      await cancellationPromise?.catch(() => {})
+      await workspaceLocker.query('RESET ROLE').catch(() => {})
+      await canceller.query('RESET ROLE').catch(() => {})
+      workspaceLocker.release()
+      canceller.release()
+    }
+
+    await asAdmin(async (db) => {
+      const { rows } = await db.query<{ status: string; slots: string }>(
+        `SELECT t.status,
+                count(s.task_id)::text AS slots
+           FROM agent_tasks t
+           LEFT JOIN agent_workspace_compute_slots s ON s.task_id = t.id
+          WHERE t.id = $1
+          GROUP BY t.status`,
+        [fixture.taskId],
+      )
+      expect(rows[0]).toEqual({ status: 'cancelling', slots: '0' })
     })
   })
 

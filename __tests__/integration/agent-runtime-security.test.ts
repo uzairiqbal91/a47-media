@@ -43,6 +43,36 @@ async function serviceConnection<T>(fn: (db: PoolClient) => Promise<T>): Promise
   }
 }
 
+async function seedClaimedEffect(toolCallId: string): Promise<string> {
+  const fixture = await asAdmin(async (db) => {
+    const actor = await seedUser(db, { isStaff: true })
+    const workspace = await seedWorkspace(db, actor)
+    const { rows: conversation } = await db.query<{ id: string }>(
+      `INSERT INTO agent_conversations (workspace_id, started_by) VALUES ($1, $2) RETURNING id`,
+      [workspace, actor],
+    )
+    const { rows: task } = await db.query<{ id: string }>(
+      `INSERT INTO agent_tasks
+        (workspace_id, triggered_by, trigger_type, conversation_id, status, task_type,
+         runtime, runtime_version)
+       VALUES ($1, $2, 'chat', $3, 'running', 'agent_turn', 'workflow-agent-v1', 1)
+       RETURNING id`,
+      [workspace, actor, conversation[0].id],
+    )
+    return { taskId: task[0].id }
+  })
+
+  return serviceConnection(async (db) => {
+    const { rows } = await db.query<{ claim_agent_effect: { id: string } }>(
+      `SELECT public.claim_agent_effect(
+         $1, $2, 'research_topic', 1, 'sha256:args', $3, 'worker-1'
+       )`,
+      [fixture.taskId, toolCallId, `provider-${crypto.randomUUID()}`],
+    )
+    return rows[0].claim_agent_effect.id
+  })
+}
+
 afterAll(closePool)
 
 describe('agent runtime grants and RLS', () => {
@@ -268,6 +298,71 @@ describe('agent runtime grants and RLS', () => {
       ).then(() => null).catch((caught: unknown) => caught)
     })
     expect(pgErrorCode(error)).toBe('23514')
+  })
+
+  it('rejects resubmitting a parent effect after an indeterminate external outcome', async () => {
+    const effectId = await seedClaimedEffect('parent-indeterminate')
+
+    await serviceConnection(async (db) => {
+      await db.query(
+        `SELECT public.transition_agent_effect($1, 'claimed', 'submitted', 'worker-1')`,
+        [effectId],
+      )
+      await db.query(
+        `SELECT public.transition_agent_effect($1, 'submitted', 'indeterminate')`,
+        [effectId],
+      )
+      const error = await db.query(
+        `SELECT public.transition_agent_effect($1, 'indeterminate', 'submitted')`,
+        [effectId],
+      ).then(() => null).catch((caught: unknown) => caught)
+
+      expect(pgErrorCode(error)).toBe('23514')
+    })
+
+    await asAdmin(async (db) => {
+      const { rows } = await db.query<{ state: string }>(
+        `SELECT state FROM agent_runtime.effects WHERE id = $1`,
+        [effectId],
+      )
+      expect(rows[0].state).toBe('indeterminate')
+    })
+  })
+
+  it('rejects resubmitting a child operation after an indeterminate external outcome', async () => {
+    const effectId = await seedClaimedEffect('child-indeterminate')
+
+    await serviceConnection(async (db) => {
+      await db.query(
+        `SELECT public.transition_agent_effect_operation(
+           $1, 'submit', NULL, 'claimed', NULL, NULL, NULL, 120
+         )`,
+        [effectId],
+      )
+      await db.query(
+        `SELECT public.transition_agent_effect_operation($1, 'submit', 'claimed', 'submitted')`,
+        [effectId],
+      )
+      await db.query(
+        `SELECT public.transition_agent_effect_operation($1, 'submit', 'submitted', 'indeterminate')`,
+        [effectId],
+      )
+      const error = await db.query(
+        `SELECT public.transition_agent_effect_operation($1, 'submit', 'indeterminate', 'submitted')`,
+        [effectId],
+      ).then(() => null).catch((caught: unknown) => caught)
+
+      expect(pgErrorCode(error)).toBe('23514')
+    })
+
+    await asAdmin(async (db) => {
+      const { rows } = await db.query<{ state: string }>(
+        `SELECT state FROM agent_runtime.effect_operations
+          WHERE effect_id = $1 AND operation_key = 'submit'`,
+        [effectId],
+      )
+      expect(rows[0].state).toBe('indeterminate')
+    })
   })
 })
 
