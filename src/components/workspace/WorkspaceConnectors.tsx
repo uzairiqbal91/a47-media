@@ -147,8 +147,8 @@ export function WorkspaceConnectors() {
       <h2 className="font-sans text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">
         Publishing
       </h2>
-      <div className="grid sm:grid-cols-2 gap-4 mb-8">
-        <div className="rounded-lg border p-4 flex items-center justify-between hover:border-primary/30 transition-colors">
+      <div className="mb-8">
+        <div className="rounded-lg border p-4 flex items-center justify-between gap-3 hover:border-primary/30 transition-colors">
           <div className="flex items-center gap-3 min-w-0">
             <div
               className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
@@ -159,13 +159,19 @@ export function WorkspaceConnectors() {
               <Globe className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h4 className="font-sans font-bold text-sm text-foreground truncate">WordPress</h4>
+              <h4 className="font-sans font-bold text-sm text-foreground truncate">
+                {wpConnected ? wpConnection?.siteUrl : 'WordPress'}
+              </h4>
               <p className="text-xs text-muted-foreground truncate">
                 {wpLoading
                   ? 'Loading…'
                   : wpConnected
-                    ? `Connected · ${wpConnection?.siteUrl}`
-                    : 'Not connected'}
+                    ? `WordPress · ${
+                        wpConnection?.config?.postStatus === 'publish'
+                          ? 'Publishes live'
+                          : 'Saves as draft'
+                      }`
+                    : 'Not connected · connect a site to publish approved content'}
               </p>
             </div>
           </div>
