@@ -110,7 +110,8 @@ export function wrapTextToWidth(
   return lines
 }
 
-/** Longest prefix of `text` that fits `maxWidth` with an ellipsis appended. `…` alone is the
+/** Longest prefix of `text` that fits `maxWidth`, closed with an ellipsis when truncated.
+ *  Text that already fits is returned UNCHANGED (no spurious ellipsis). `…` alone is the
  *  degenerate floor (a one-char string always "fits" any sane budget). */
 export function ellipsizeToWidth(
   text: string,
@@ -119,6 +120,7 @@ export function ellipsizeToWidth(
   weight: OverlayTextWeight,
   letterSpacing = 0,
 ): string {
+  if (measureLineWidth(text, fontSize, weight, letterSpacing) <= maxWidth) return text
   const chars = [...text]
   let lo = 0
   let hi = chars.length

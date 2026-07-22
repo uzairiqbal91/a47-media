@@ -239,6 +239,10 @@ describe('text-metrics', () => {
   it('ellipsizeToWidth degrades to a bare ellipsis under absurd budgets', () => {
     expect(ellipsizeToWidth('anything', 1, 40, 400)).toBe('…')
   })
+
+  it('ellipsizeToWidth leaves fitting text untouched (no spurious ellipsis)', () => {
+    expect(ellipsizeToWidth('BERITA KS', 952, 22, 700, 1.5)).toBe('BERITA KS')
+  })
 })
 
 /* ─────────────────── U2/U5 overlay composite ─────────────────── */
