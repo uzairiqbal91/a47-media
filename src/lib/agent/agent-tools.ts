@@ -474,6 +474,45 @@ async function executeGenerateFullPipeline(
   }
 }
 
+/** Creator attribution for agent-facing content lists (ENG-68 parity with the human feed):
+ *  resolve each item's runs.publisher_id to { id, name } in ONE batch — name only, since an
+ *  avatar URL costs the agent context tokens without helping it. Unresolvable (deleted
+ *  account, legacy NULL publisher_id) → the item simply gets creator: null. */
+async function resolveRunCreators(
+  scoped: WorkspaceActorSession,
+  items: Array<{ runs: unknown }>
+): Promise<Map<string, { id: string; name: string }>> {
+  const creators = new Map<string, { id: string; name: string }>()
+  const publisherIds = Array.from(
+    new Set(
+      items
+        .map((item) => {
+          const run = Array.isArray(item.runs) ? item.runs[0] : item.runs
+          return (run as { publisher_id?: string | null } | null)?.publisher_id ?? null
+        })
+        .filter((p): p is string => !!p)
+    )
+  )
+  if (publisherIds.length === 0) return creators
+  const { data: publishers, error } = await scoped.client
+    .from('publishers')
+    .select('id, display_name, name')
+    .in('id', publisherIds)
+  if (error) {
+    // Degrade to creator:null — but never silently.
+    console.error('[agent-tools] Creator attribution lookup failed:', error.message)
+  }
+  for (const p of (publishers ?? []) as { id: string; display_name: string | null; name: string | null }[]) {
+    creators.set(p.id, { id: p.id, name: p.display_name || p.name || 'Unknown' })
+  }
+  return creators
+}
+
+function creatorForRun(run: unknown, creators: Map<string, { id: string; name: string }>) {
+  const publisherId = (run as { publisher_id?: string | null } | null)?.publisher_id ?? null
+  return publisherId ? (creators.get(publisherId) ?? null) : null
+}
+
 async function executeGetWorkspaceStatus(
   scoped: WorkspaceActorSession
 ): Promise<ToolExecutionResult> {
@@ -486,11 +525,13 @@ async function executeGetWorkspaceStatus(
   // Get recent content with titles and formats
   const { data: recentContent } = await scoped.client
     .from('content_outputs')
-    .select('id, review_status, confidence_score, created_at, runs(format_specs(spec_name), news(title))')
+    .select('id, review_status, confidence_score, created_at, runs(publisher_id, format_specs(spec_name), news(title))')
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
     .limit(5)
+
+  const creators = await resolveRunCreators(scoped, recentContent ?? [])
 
   return {
     success: true,
@@ -507,6 +548,7 @@ async function executeGetWorkspaceStatus(
           status: c.review_status,
           confidenceScore: c.confidence_score,
           createdAt: c.created_at,
+          creator: creatorForRun(run, creators),
         }
       }),
     },
@@ -595,7 +637,7 @@ async function executeListContentFeed(
 
   let query = scoped.client
     .from('content_outputs')
-    .select('id, review_status, confidence_score, created_at, runs(format_specs(spec_name), news(title, summary))')
+    .select('id, review_status, confidence_score, created_at, runs(publisher_id, format_specs(spec_name), news(title, summary))')
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
@@ -609,6 +651,8 @@ async function executeListContentFeed(
   if (error) {
     return { success: false, error: 'Failed to fetch content feed' }
   }
+
+  const creators = await resolveRunCreators(scoped, items ?? [])
 
   const formatted = (items ?? []).map((item) => {
     const run = Array.isArray(item.runs) ? item.runs[0] : item.runs
@@ -630,6 +674,7 @@ async function executeListContentFeed(
       status: item.review_status,
       confidenceScore: item.confidence_score,
       createdAt: item.created_at,
+      creator: creatorForRun(run, creators),
     }
   }).filter(Boolean)
 

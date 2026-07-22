@@ -96,12 +96,14 @@ COMMENT ON FUNCTION public.prevent_self_update_full_platform_access() IS
   'BEFORE INSERT OR UPDATE trigger on publishers. Allowlist: only service_role (or a claim-less ops session) may birth or flip full_platform_access.';
 
 -- Re-attach as BEFORE INSERT OR UPDATE (CREATE TRIGGER has no OR REPLACE).
-DROP TRIGGER trg_protect_is_staff ON public.publishers;
+-- IF EXISTS matches the repo's hand-run convention (20260716_client_onboarding_status_block_writes
+-- and siblings) so a retried operator apply doesn't error on the second DROP.
+DROP TRIGGER IF EXISTS trg_protect_is_staff ON public.publishers;
 CREATE TRIGGER trg_protect_is_staff
   BEFORE INSERT OR UPDATE ON public.publishers
   FOR EACH ROW EXECUTE FUNCTION public.prevent_self_update_is_staff();
 
-DROP TRIGGER trg_protect_full_platform_access ON public.publishers;
+DROP TRIGGER IF EXISTS trg_protect_full_platform_access ON public.publishers;
 CREATE TRIGGER trg_protect_full_platform_access
   BEFORE INSERT OR UPDATE ON public.publishers
   FOR EACH ROW EXECUTE FUNCTION public.prevent_self_update_full_platform_access();

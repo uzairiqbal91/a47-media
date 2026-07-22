@@ -23,6 +23,10 @@ export interface WorkspaceContextValue {
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
 
+/** Trailing-edge debounce on realtime INSERT bumps — a burst of content_outputs inserts
+ *  (cron automation cycle) collapses to one feed refetch instead of one per event per tab. */
+const LIVE_BUMP_DEBOUNCE_MS = 400
+
 export function WorkspaceProvider({
   workspace,
   stats,
@@ -55,6 +59,15 @@ export function WorkspaceProvider({
   // migration is not yet applied this degrades gracefully to own-rows-only. No leak: the policy
   // fails closed for non-members even against a forged filter (pinned in rls-smoke.test.ts).
   useEffect(() => {
+    // Coalesce a burst of INSERTs (one cron cycle can land several automation outputs at once)
+    // into ONE feed refetch — a raw per-event bump refetches page 1 per event per open tab.
+    // Trailing edge, so a lone event still lands in well under a second.
+    let bumpTimer: ReturnType<typeof setTimeout> | null = null
+    const scheduleFeedBump = () => {
+      if (bumpTimer) clearTimeout(bumpTimer)
+      bumpTimer = setTimeout(bumpFeedRefresh, LIVE_BUMP_DEBOUNCE_MS)
+    }
+
     const channel = supabase
       .channel(`content:${workspaceId}`)
       .on(
@@ -65,7 +78,7 @@ export function WorkspaceProvider({
           table: 'content_outputs',
           filter: `client_workspace_id=eq.${workspaceId}`,
         },
-        () => bumpFeedRefresh(),
+        scheduleFeedBump,
       )
       .subscribe()
 
@@ -78,6 +91,7 @@ export function WorkspaceProvider({
     })
 
     return () => {
+      if (bumpTimer) clearTimeout(bumpTimer)
       supabase.removeChannel(channel)
       authSub.subscription.unsubscribe()
     }

@@ -102,7 +102,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function' as const,
     function: {
       name: 'get_workspace_status',
-      description: 'Get current production status for this client workspace — counts of content by status, recent activity.',
+      description: 'Get current production status for this client workspace — counts of content by status, recent activity, and who produced it.',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -126,7 +126,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function' as const,
     function: {
       name: 'list_content_feed',
-      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status.',
+      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, review status, and who produced each item.',
       parameters: {
         type: 'object',
         properties: {

@@ -181,26 +181,9 @@ export async function GET(req: NextRequest) {
     const run = Array.isArray(item.runs) ? item.runs[0] : item.runs
     return (run as { conversation_id?: string | null } | null)?.conversation_id ?? null
   }
-  if (!automationConvIds) {
-    const pageConvIds = Array.from(
-      new Set(feedItems.map(convIdOf).filter((c): c is string => !!c)),
-    )
-    if (pageConvIds.length > 0) {
-      const { data: autoTasks } = await actor.client
-        .from('agent_tasks')
-        .select('conversation_id')
-        .eq('workspace_id', workspaceId)
-        .eq('trigger_type', 'automation')
-        .in('conversation_id', pageConvIds)
-      automationConvIds = new Set(
-        ((autoTasks ?? []) as { conversation_id: string | null }[])
-          .map((t) => t.conversation_id)
-          .filter((c): c is string => !!c),
-      )
-    } else {
-      automationConvIds = new Set()
-    }
-  }
+  const pageConvIds = automationConvIds
+    ? null
+    : Array.from(new Set(feedItems.map(convIdOf).filter((c): c is string => !!c)))
 
   // Creator attribution (ENG-68 R4): resolve the producing run's publisher for every item on
   // this page to a display name + avatar in ONE page-bounded batch — the same Set/Map
@@ -214,11 +197,42 @@ export async function GET(req: NextRequest) {
   const pagePublisherIds = Array.from(
     new Set(feedItems.map(publisherIdOf).filter((p): p is string => !!p)),
   )
-  if (pagePublisherIds.length > 0) {
-    const { data: publishers } = await actor.client
-      .from('publishers')
-      .select('id, display_name, name, avatar_url')
-      .in('id', pagePublisherIds)
+
+  // The two enrichment lookups are independent of each other — issue them in parallel to save a
+  // PostgREST round-trip per feed request. PostgREST resolves { data, error } rather than
+  // rejecting, so Promise.all preserves each lookup's independent graceful degradation.
+  const [autoTasksRes, publishersRes] = await Promise.all([
+    pageConvIds && pageConvIds.length > 0
+      ? actor.client
+          .from('agent_tasks')
+          .select('conversation_id')
+          .eq('workspace_id', workspaceId)
+          .eq('trigger_type', 'automation')
+          .in('conversation_id', pageConvIds)
+      : Promise.resolve(null),
+    pagePublisherIds.length > 0
+      ? actor.client
+          .from('publishers')
+          .select('id, display_name, name, avatar_url')
+          .in('id', pagePublisherIds)
+      : Promise.resolve(null),
+  ])
+
+  if (!automationConvIds) {
+    automationConvIds = new Set(
+      (((autoTasksRes?.data ?? []) as { conversation_id: string | null }[])
+        .map((t) => t.conversation_id)
+        .filter((c): c is string => !!c)),
+    )
+  }
+
+  if (publishersRes) {
+    const { data: publishers, error: publishersError } = publishersRes
+    if (publishersError) {
+      // Degrade to creator:null rather than fail the feed — but never silently: a sustained
+      // attribution outage is otherwise indistinguishable from "every publisher deleted".
+      console.error('[content-feed] Creator attribution lookup failed:', publishersError.message)
+    }
     for (const p of (publishers ?? []) as {
       id: string
       display_name: string | null

@@ -41,7 +41,7 @@ database can never disagree about who may see what (KTD3).
 | 4 | Mirrors the `resolveWorkspaceActor` predicate? | **Yes.** | Resolver: `created_by = actor OR is_staff(actor)` (`src/lib/workspace/resolve-workspace-actor.ts:132-148`). Policy arms (1)+(2) are exactly that; arm (0) preserves the legacy own-content path. |
 | 5 | Cross-workspace isolation (R5)? | **Passes.** | Non-staff non-member SELECTs 0 rows (harness). The workspace arm subqueries `client_workspaces` UNDER the caller's RLS — `owner_all` requires `created_by AND is_staff`, so the arm resolves rows only for staff creators; for non-staff it is inert (`non-staff workspace creator … own runs only`). |
 | 6 | is_staff forge-ability via this change? | **Not changed.** `is_staff` flips are guarded by `trg_protect_is_staff` (BEFORE UPDATE, service_role-only). See "Pre-existing finding" below for an adjacent INSERT-side gap this review surfaced — NOT introduced by this change. |
-| 7 | Realtime payload scope | **Acceptable.** INSERT ships the full row to any staff browser subscribed to that workspace — the same data the staff-authorized feed route already serves. The refreshed table `COMMENT` keeps the "no sensitive columns" warning truthful. |
+| 7 | Realtime payload scope | **Acceptable — with a corrected premise.** INSERT ships the FULL row to any staff browser subscribed to that workspace. That is a SUPERSET of what the feed route serves: the route's select list omits `regeneration_feedback`, `video_stage`, `video_progress`, and `language`, and `infographic_image`/`hero_image` carry generation prompts + model info (baseline column comments). These are staff-visible operational fields, so the acceptance stands — but it is now informed: the "no sensitive columns" warning in the refreshed table `COMMENT` is load-bearing for every future column, and if a realtime-only field is ever judged sensitive the fix is a column-allowlist view/publication (the client-side filter cannot restrict columns). |
 | 8 | NULL `client_workspace_id` rows | **Safe.** `NULL IN (…)` is not true → falls through to the owner arm, i.e. legacy workspace-less rows behave exactly as before. |
 | 9 | Planner/perf | **Fine.** All three arms are InitPlan-cached `(SELECT auth.uid())` / STABLE-function calls; the `runs` subquery is unchanged. Per-event realtime evaluation adds one STABLE function call over the old qual. |
 | 10 | Harness/CI replay fidelity | **Verified.** `ALTER POLICY` replays onto the baseline (policy exists there); filename sorts last; the global-setup policy-count floor is unaffected (net 0 policies). `npm run test:integration`: 70/70 green. |
@@ -55,8 +55,16 @@ service-role routes already grant staff, so the DB now agrees with the app inste
 contradicting it. Writes through those components remain publisher-scoped (RLS UPDATE
 unchanged), so a staff member cannot e.g. hijack `is_current` on a colleague's content.
 
-For **non-staff** accounts, visibility is bit-for-bit identical to before (harness-proven:
-owner arm only; the workspace arm is inert under `client_workspaces` RLS).
+For **non-staff** accounts, DB-layer visibility is bit-for-bit identical to before
+(harness-proven: owner arm only; the workspace arm is inert under `client_workspaces` RLS).
+One layer up, the U1 feed route now serves a non-staff workspace **owner** every item in
+their own workspace — including staff-produced drafts — through the service-role
+`actor.client`. That is the resolver's `created_by = actor` arm applied exactly as
+active-runs/conversations already apply it, over content the owner owns by definition — not
+a cross-workspace leak. Note the deliberate divergence it leaves: owners get the broadened
+fetch but no live delivery, since the realtime arm stays staff-only for them. Closing that
+gap (a SECURITY DEFINER membership lookup so the workspace arm resolves for owners too) is
+deferred follow-up, not part of this arm.
 
 ## Adversarial second pass — verdict: APPROVE
 

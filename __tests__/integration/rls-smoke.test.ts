@@ -1551,7 +1551,10 @@ describe('content_outputs SELECT staff/workspace arm (ENG-40, plan 2026-07-22-00
   it('leaves a non-staff workspace creator’s visibility exactly as before — own runs only', async () => {
     // The workspace arm subqueries client_workspaces UNDER the caller's RLS, and owner_all
     // requires is_staff — so for a non-staff creator it resolves zero rows and only the
-    // unchanged owner arm applies. This pins "non-staff/owner scoping unchanged" (R5).
+    // unchanged owner arm applies. This pins "non-staff/owner scoping unchanged" (R5) AT THE
+    // DB LAYER — the U1 feed route separately serves owners every item in their own workspace
+    // through the service-role actor.client (the resolver's created_by arm, same pattern as
+    // active-runs/conversations), while realtime delivery stays staff-only for them.
     const { owner, staffContentId, ownContentId } = await asAdmin(async (db) => {
       const staff = await seedUser(db, { isStaff: true })
       const owner = await seedUser(db) // legacy self-serve: created_by non-staff

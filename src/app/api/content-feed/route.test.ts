@@ -49,7 +49,7 @@ type RecordedQuery = {
   awaited: boolean
 }
 
-function makeQuery(data: unknown[], recorded: RecordedQuery) {
+function makeQuery(data: unknown[], recorded: RecordedQuery, error: { message: string } | null = null) {
   const q: Record<string, unknown> = {}
   q.select = () => q
   q.eq = (k: string, v: unknown) => {
@@ -72,7 +72,8 @@ function makeQuery(data: unknown[], recorded: RecordedQuery) {
   }
   q.then = (resolve: (v: unknown) => unknown) => {
     recorded.awaited = true
-    return Promise.resolve({ data, error: null }).then(resolve)
+    // PostgREST shape: an errored query resolves { data: null, error } — never rejects.
+    return Promise.resolve(error ? { data: null, error } : { data, error: null }).then(resolve)
   }
   return q
 }
@@ -81,6 +82,9 @@ function makeActorClient(fixtures: {
   contentOutputs?: unknown[]
   agentTasks?: unknown[]
   publishers?: unknown[]
+  /** When set, the content_outputs / publishers queries resolve with this postgrest error. */
+  contentOutputsError?: { message: string }
+  publishersError?: { message: string }
 }) {
   const queries: RecordedQuery[] = []
   const client = {
@@ -93,9 +97,15 @@ function makeActorClient(fixtures: {
             : table === 'publishers'
               ? (fixtures.publishers ?? [])
               : []
+      const error =
+        table === 'content_outputs'
+          ? (fixtures.contentOutputsError ?? null)
+          : table === 'publishers'
+            ? (fixtures.publishersError ?? null)
+            : null
       const recorded: RecordedQuery = { table, eq: [], in: [], lt: [], limit: [], awaited: false }
       queries.push(recorded)
-      return makeQuery(data, recorded)
+      return makeQuery(data, recorded, error)
     },
   }
   return { client: client as never, queries }
@@ -259,6 +269,23 @@ describe('GET /api/content-feed — cross-staff visibility (U1)', () => {
     expect(queries.some((q) => q.table === 'agent_tasks')).toBe(true)
     expect(queries.some((q) => q.table === 'content_outputs' && q.awaited)).toBe(false)
   })
+
+  it('source=automation WITH a matching task: item carries fromAutomation AND creator, with no second agent_tasks query', async () => {
+    const { client, queries } = makeActorClient({
+      agentTasks: [{ conversation_id: CONV_A, trigger_type: 'automation' }],
+      contentOutputs: [coItem()],
+      publishers: [publisher('staff-a')],
+    })
+    authorize(client)
+
+    const body = await (await GET(req({ source: 'automation' }))).json()
+    expect(body.items).toHaveLength(1)
+    expect(body.items[0].fromAutomation).toBe(true)
+    expect(body.items[0].creator.name).toBe('Alice A')
+    // The automation id-set lookup ran once (early); the parallel enrichment block reuses it.
+    expect(queries.filter((q) => q.table === 'agent_tasks')).toHaveLength(1)
+    expect(queries.filter((q) => q.table === 'publishers')).toHaveLength(1)
+  })
 })
 
 describe('GET /api/content-feed — creator attribution (U2)', () => {
@@ -340,5 +367,39 @@ describe('GET /api/content-feed — creator attribution (U2)', () => {
     const body = await (await GET(req())).json()
     expect(body.items[0].creator).toBeNull()
     expect(queries.some((q) => q.table === 'publishers')).toBe(false)
+  })
+
+  it("falls back to 'Unknown' when BOTH display_name and name are null", async () => {
+    const { client } = makeActorClient({
+      contentOutputs: [coItem()],
+      publishers: [publisher('staff-a', { display_name: null, name: null })],
+    })
+    authorize(client)
+
+    const body = await (await GET(req())).json()
+    expect(body.items[0].creator.name).toBe('Unknown')
+  })
+})
+
+describe('GET /api/content-feed — error contract', () => {
+  it('500s when the primary content_outputs query errors', async () => {
+    const { client } = makeActorClient({ contentOutputsError: { message: 'relation dropped' } })
+    authorize(client)
+
+    const res = await GET(req())
+    expect(res.status).toBe(500)
+  })
+
+  it('degrades to creator:null (never a 500) when the publishers attribution lookup errors', async () => {
+    const { client } = makeActorClient({
+      contentOutputs: [coItem()],
+      publishersError: { message: 'postgrest down' },
+    })
+    authorize(client)
+
+    const res = await GET(req())
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.items[0].creator).toBeNull()
   })
 })

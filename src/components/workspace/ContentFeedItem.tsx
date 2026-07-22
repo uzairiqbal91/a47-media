@@ -125,6 +125,25 @@ function CreatorLabel({ creator }: { creator: NonNullable<FeedItem['creator']> }
   )
 }
 
+/** Timestamp + creator mark — shared by the list and grid footers (mirrors ItemActions). */
+function ItemFooterMeta({ item, className }: { item: FeedItem; className?: string }) {
+  return (
+    <div className={cn('text-[11px] flex items-center gap-1.5', item.reviewStatus === 'rejected' ? 'text-destructive' : 'text-muted-foreground', className)}>
+      <span className="flex-shrink-0">
+        {item.reviewStatus === 'rejected' && item.reviewedAt
+          ? `Rejected ${timeAgo(item.reviewedAt)}`
+          : `Generated ${timeAgo(item.createdAt)}`}
+      </span>
+      {item.creator && (
+        <>
+          <span aria-hidden>·</span>
+          <CreatorLabel creator={item.creator} />
+        </>
+      )}
+    </div>
+  )
+}
+
 /** Approve / reject / publish controls — shared by the list and grid layouts. */
 function ItemActions({
   item,
@@ -243,19 +262,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             <div className="text-xs text-muted-foreground line-clamp-2">
               {item.rejectionReason ? `Rejected — ${item.rejectionReason}` : item.summary || item.formatName}
             </div>
-            <div className={cn('text-[11px] mt-1 flex items-center gap-1.5', item.reviewStatus === 'rejected' ? 'text-destructive' : 'text-muted-foreground')}>
-              <span className="flex-shrink-0">
-                {item.reviewStatus === 'rejected' && item.reviewedAt
-                  ? `Rejected ${timeAgo(item.reviewedAt)}`
-                  : `Generated ${timeAgo(item.createdAt)}`}
-              </span>
-              {item.creator && (
-                <>
-                  <span aria-hidden>·</span>
-                  <CreatorLabel creator={item.creator} />
-                </>
-              )}
-            </div>
+            <ItemFooterMeta item={item} className="mt-1" />
           </div>
         </button>
         <div className="px-3 pb-3 mt-auto flex items-center justify-between gap-2">
@@ -331,24 +338,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             ? `Rejected — ${item.rejectionReason}`
             : item.summary || item.formatName}
         </div>
-        <div
-          className={cn(
-            'text-[11px] flex items-center gap-1.5',
-            item.reviewStatus === 'rejected' ? 'text-destructive' : 'text-muted-foreground'
-          )}
-        >
-          <span className="flex-shrink-0">
-            {item.reviewStatus === 'rejected' && item.reviewedAt
-              ? `Rejected ${timeAgo(item.reviewedAt)}`
-              : `Generated ${timeAgo(item.createdAt)}`}
-          </span>
-          {item.creator && (
-            <>
-              <span aria-hidden>·</span>
-              <CreatorLabel creator={item.creator} />
-            </>
-          )}
-        </div>
+        <ItemFooterMeta item={item} />
         </div>
       </button>
 
