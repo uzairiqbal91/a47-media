@@ -27,7 +27,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
-import { INFOGRAPHIC_FIELD_PROMPT } from '@/lib/ai/infographic-prompts'
+import { INFOGRAPHIC_FIELD_PROMPT, type ReservedTextZone } from '@/lib/ai/infographic-prompts'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { generateSingleImage } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
@@ -145,10 +145,17 @@ export async function generateInfographicImage(
 
   const brand = await loadBrandIdentity(clientWorkspaceId, serviceClient, { withImageBranding: true })
 
+  // U4: the layout is deterministic from (structure, dims, credit), so the SAME text-zone
+  // geometry the overlay will paint can steer the background FIRST — the prompt carries the
+  // reserved rects as keep-calm regions and detail clusters in the visible gutters.
+  const promptLayout = computeInfographicLayout({
+    graphicStructure, width: dims.width, height: dims.height, credit: brand.name,
+  })
   const prompt = INFOGRAPHIC_FIELD_PROMPT(
     graphicStructure, newsTitle, newsSummary, ratio,
     brand.paletteDirective || undefined,
     styleGuidance,
+    reservedTextZones(promptLayout, dims.width, dims.height),
   )
 
   // #347 — a non-moderation failure THROWS (the caller refunds, per the wizard's
@@ -438,6 +445,29 @@ function layoutAtScale(
   }
 
   return layout
+}
+
+/**
+ * U4: the text zones as normalized canvas fractions (0–1) for the field prompt's keep-calm
+ * guidance — title band, each card, credit strip, top to bottom. Empty when there are no
+ * sections (no text zones exist). Pure + exported for tests.
+ */
+export function reservedTextZones(
+  layout: InfographicLayout,
+  width: number,
+  height: number,
+): ReservedTextZone[] {
+  const norm = (r: { x: number; y: number; w: number; h: number }): ReservedTextZone => ({
+    x: Math.round((r.x / width) * 1000) / 1000,
+    y: Math.round((r.y / height) * 1000) / 1000,
+    w: Math.round((r.w / width) * 1000) / 1000,
+    h: Math.round((r.h / height) * 1000) / 1000,
+  })
+  const zones: ReservedTextZone[] = []
+  if (layout.titleZone.h > 0) zones.push(norm(layout.titleZone))
+  for (const card of layout.cards) zones.push(norm(card))
+  if (layout.creditZone) zones.push(norm(layout.creditZone))
+  return zones
 }
 
 /**
