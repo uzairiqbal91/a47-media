@@ -161,3 +161,134 @@ describe('TextArticleEditor (U5)', () => {
     await waitFor(() => expect(onDirtyChange).toHaveBeenCalledWith(true))
   })
 })
+
+describe('SelectionRewritePopover (U6)', () => {
+  const THREE_PARAS = 'First paragraph stays.\n\nSecond paragraph gets rewritten.\n\nThird paragraph stays.'
+
+  /** Select the inner text of the nth top-level paragraph. */
+  function selectParagraph(editor: Editor, n: number) {
+    let count = 0
+    let range: { from: number; to: number } | null = null
+    editor.state.doc.descendants((node, pos) => {
+      if (range) return false
+      if (node.type.name === 'paragraph') {
+        count++
+        if (count === n) {
+          range = { from: pos + 1, to: pos + node.nodeSize - 1 }
+          return false
+        }
+      }
+      return true
+    })
+    expect(range).not.toBeNull()
+    act(() => {
+      editor.commands.setTextSelection(range!)
+    })
+  }
+
+  function mockFetchRoutes(handlers: Record<string, () => Promise<Response> | Response>) {
+    global.fetch = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url)
+      for (const [needle, handler] of Object.entries(handlers)) {
+        if (u.includes(needle)) return handler()
+      }
+      return new Response('{}', { status: 404 })
+    }) as unknown as typeof fetch
+  }
+
+  it('AE3: rewrites only the selected paragraph; the rest is untouched; the save flows through edit-text', async () => {
+    mockFetchRoutes({
+      'rewrite-selection': () => new Response(JSON.stringify({ rewritten: 'Second paragraph, rewritten.' }), { status: 200 }),
+      'edit-text': () => new Response(JSON.stringify({ success: true }), { status: 200 }),
+    })
+    const { getEditor, onSaved } = setup(THREE_PARAS)
+    const editor = await waitForEditor(getEditor)
+
+    selectParagraph(editor, 2)
+    const input = await screen.findByLabelText('Rewrite instruction')
+    // Focus moved into the instruction input on open.
+    await waitFor(() => expect(document.activeElement).toBe(input))
+
+    fireEvent.change(input, { target: { value: 'make this punchier' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    // Loading state freezes the input while the request is in flight…
+    // (the mock resolves immediately, so assert the end state)
+    await waitFor(() => expect(editor.getText()).toContain('Second paragraph, rewritten.'))
+
+    // Only the selection changed; the surrounding paragraphs are untouched.
+    const text = editor.getText()
+    expect(text).toContain('First paragraph stays.')
+    expect(text).toContain('Third paragraph stays.')
+    expect(text).not.toContain('Second paragraph gets rewritten.')
+
+    // The route received just the selected passage + the instruction.
+    const rewriteCall = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.find((c) => String(c[0]).includes('rewrite-selection'))
+    const rewriteBody = JSON.parse(String(rewriteCall![1]?.body))
+    expect(rewriteBody.selectionText).toContain('Second paragraph gets rewritten.')
+    expect(rewriteBody.selectionText).not.toContain('First paragraph stays.')
+    expect(rewriteBody.instruction).toBe('make this punchier')
+
+    // The subsequent full-document save flows through the U4 edit-text path (guard + void).
+    fireEvent.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    const saveCall = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.find((c) => String(c[0]).includes('edit-text'))
+    expect(JSON.parse(String(saveCall![1]?.body)).body).toContain('Second paragraph, rewritten.')
+  })
+
+  it('a collapsed selection shows no popover and makes no call', async () => {
+    mockFetchRoutes({ 'rewrite-selection': () => new Response('{}', { status: 200 }) })
+    const { getEditor } = setup(THREE_PARAS)
+    await waitForEditor(getEditor)
+
+    expect(screen.queryByRole('dialog', { name: 'Rewrite selection' })).not.toBeInTheDocument()
+    expect(global.fetch).not.toHaveBeenCalled()
+  })
+
+  it('a route failure shows an inline error with Retry and leaves the selection unchanged', async () => {
+    mockFetchRoutes({
+      'rewrite-selection': () => new Response(JSON.stringify({ error: 'Rewrite failed — please try again' }), { status: 502 }),
+    })
+    const { getEditor } = setup(THREE_PARAS)
+    const editor = await waitForEditor(getEditor)
+
+    selectParagraph(editor, 2)
+    const input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'shorten' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await screen.findByText('Rewrite failed — please try again')
+    expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument()
+    expect(editor.getText()).toContain('Second paragraph gets rewritten.')
+  })
+
+  it('a preset submits with its instruction', async () => {
+    mockFetchRoutes({
+      'rewrite-selection': () => new Response(JSON.stringify({ rewritten: 'Short second.' }), { status: 200 }),
+    })
+    const { getEditor } = setup(THREE_PARAS)
+    const editor = await waitForEditor(getEditor)
+
+    selectParagraph(editor, 2)
+    await screen.findByLabelText('Rewrite instruction')
+    fireEvent.click(screen.getByRole('button', { name: 'Shorter' }))
+
+    await waitFor(() => expect(editor.getText()).toContain('Short second.'))
+    const call = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0]
+    expect(JSON.parse(String(call[1]?.body)).instruction).toBe('Make this shorter')
+  })
+
+  it('Escape dismisses the popover and returns focus to the editor; the selection is unchanged', async () => {
+    const { getEditor } = setup(THREE_PARAS)
+    const editor = await waitForEditor(getEditor)
+
+    selectParagraph(editor, 2)
+    const input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.keyDown(input, { key: 'Escape' })
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Rewrite selection' })).not.toBeInTheDocument())
+    // The document is untouched and the selection is still the original range.
+    expect(editor.getText()).toContain('Second paragraph gets rewritten.')
+    expect(editor.state.selection.empty).toBe(false)
+  })
+})

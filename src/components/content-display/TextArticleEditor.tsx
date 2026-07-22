@@ -1,9 +1,9 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { EditorContent, useEditor } from '@tiptap/react'
 import type { Editor } from '@tiptap/core'
-import { AlertCircle, Check, Loader2, X } from 'lucide-react'
+import { AlertCircle, Check, Loader2, Sparkles, X } from 'lucide-react'
 import { createTextArticleExtensions, serializeTextArticleMarkdown } from '@/lib/editor/text-article-editor'
 import { RICH_TEXT_CLASSES } from './RichText'
 import { cn } from '@/lib/utils'
@@ -124,6 +124,8 @@ export function TextArticleEditor({
         </div>
       )}
 
+      {editor && !saving && <SelectionRewritePopover editor={editor} contentId={contentId} />}
+
       <div className="flex items-center gap-3">
         <button
           type="button"
@@ -154,6 +156,214 @@ export function TextArticleEditor({
         </button>
         {dirty && !saving && <span className="text-[12px] text-muted-foreground">Unsaved changes</span>}
       </div>
+    </div>
+  )
+}
+
+/** Preset instructions offered by the selection rewrite popover (R12). */
+const REWRITE_PRESETS = [
+  { label: 'Shorter', instruction: 'Make this shorter' },
+  { label: 'Expand', instruction: 'Expand this with more detail' },
+  { label: 'Punchier', instruction: 'Make this punchier' },
+] as const
+
+interface SelectionMenu {
+  from: number
+  to: number
+  top: number
+  left: number
+}
+
+/**
+ * Selection-scoped AI rewrite (ENG-33, R12/R13): highlight a passage, instruct, and the AI
+ * rewrites ONLY that selection, swapped in place. A custom selection-anchored popover (rather
+ * than the BubbleMenu extension) so focus, keyboard, and the async loading/error states are
+ * fully controlled: focus moves into the instruction input on open, Enter submits, Escape
+ * dismisses and returns focus to the editor.
+ *
+ * The rewrite route never writes — the swapped selection is reviewed in the editor (undo works)
+ * and persisted by the ordinary Save, which is where the citation guard and approval-void run.
+ */
+function SelectionRewritePopover({ editor, contentId }: { editor: Editor; contentId: string }) {
+  const [menu, setMenu] = useState<SelectionMenu | null>(null)
+  const [instruction, setInstruction] = useState('')
+  const [phase, setPhase] = useState<'input' | 'loading' | 'error'>('input')
+  const [errorMessage, setErrorMessage] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+  const dismissedRef = useRef(false)
+  const loadingRef = useRef(false)
+  const lastRangeRef = useRef<{ from: number; to: number } | null>(null)
+
+  useEffect(() => {
+    const update = () => {
+      const { from, to, empty } = editor.state.selection
+      if (empty || !editor.isEditable) {
+        setMenu(null)
+        lastRangeRef.current = null
+        dismissedRef.current = false
+        return
+      }
+      const last = lastRangeRef.current
+      const isNew = !last || last.from !== from || last.to !== to
+      if (isNew) {
+        dismissedRef.current = false
+        lastRangeRef.current = { from, to }
+      }
+      if (dismissedRef.current) {
+        setMenu(null)
+        return
+      }
+      if (!isNew) return
+      // A new selection resets the popover to a fresh input state.
+      setInstruction('')
+      setPhase('input')
+      setErrorMessage('')
+      const start = editor.view.coordsAtPos(from)
+      const end = editor.view.coordsAtPos(to)
+      setMenu({ from, to, top: start.top, left: (start.left + end.left) / 2 })
+    }
+    editor.on('selectionUpdate', update)
+    return () => {
+      editor.off('selectionUpdate', update)
+    }
+  }, [editor])
+
+  // Focus moves into the instruction input when the popover opens.
+  useEffect(() => {
+    if (menu) inputRef.current?.focus()
+  }, [menu])
+
+  function dismiss() {
+    dismissedRef.current = true
+    setMenu(null)
+    // Focus returns to the editor; the ProseMirror selection itself is untouched.
+    editor.commands.focus()
+  }
+
+  async function submit(overrideInstruction?: string) {
+    if (!menu || loadingRef.current) return
+    const text = (overrideInstruction ?? instruction).trim()
+    if (!text) return
+    const { from, to } = menu
+    // The selection as markdown (slice closed at the boundaries), so structure survives the trip.
+    const sliceJson = editor.state.doc.slice(from, to).content.toJSON()
+    const selectionMarkdown = editor.markdown.serialize({ type: 'doc', content: sliceJson })
+
+    loadingRef.current = true
+    setPhase('loading')
+    setErrorMessage('')
+    try {
+      const res = await fetch(`/api/content-feed/${contentId}/rewrite-selection`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ selectionText: selectionMarkdown, instruction: text }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Rewrite failed — try again')
+      const rewritten = String(data.rewritten ?? '').trim()
+      if (!rewritten) throw new Error('Rewrite came back empty — try again')
+
+      // Swap ONLY the selected range, parsing the returned markdown back into nodes.
+      const parsed = editor.markdown.parse(rewritten)
+      editor
+        .chain()
+        .focus()
+        .insertContentAt({ from, to }, parsed.content ?? [])
+        .run()
+      setMenu((cur) => (cur && cur.from === from && cur.to === to ? null : cur))
+      setInstruction('')
+      setPhase('input')
+    } catch (err) {
+      // The selection is left exactly as it was — the popover offers Retry.
+      setErrorMessage(err instanceof Error ? err.message : 'Rewrite failed — try again')
+      setPhase('error')
+    } finally {
+      loadingRef.current = false
+    }
+  }
+
+  if (!menu) return null
+
+  return (
+    <div
+      role="dialog"
+      aria-label="Rewrite selection"
+      className="fixed z-50 w-72 -translate-x-1/2 -translate-y-full rounded-lg border border-black/10 bg-card p-2 shadow-sm"
+      style={{ top: menu.top - 8, left: menu.left }}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          void submit()
+        }}
+        className="space-y-2"
+      >
+        <div className="flex items-center gap-1.5">
+          <Sparkles className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+          <input
+            ref={inputRef}
+            type="text"
+            value={instruction}
+            onChange={(e) => setInstruction(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                dismiss()
+              } else if (e.key === 'Enter') {
+                // Explicit so keyboard submission doesn't depend on implicit form behavior.
+                e.preventDefault()
+                void submit()
+              }
+            }}
+            placeholder="Rewrite this selection…"
+            aria-label="Rewrite instruction"
+            disabled={phase === 'loading'}
+            className="flex-1 min-w-0 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground disabled:opacity-60"
+          />
+          {phase === 'loading' ? (
+            <span className="inline-flex items-center gap-1 text-[12px] text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              Rewriting…
+            </span>
+          ) : (
+            <button
+              type="submit"
+              disabled={!instruction.trim()}
+              className="text-[12px] font-semibold text-primary hover:brightness-110 disabled:opacity-50"
+            >
+              Rewrite
+            </button>
+          )}
+        </div>
+
+        {phase !== 'loading' && (
+          <div className="flex items-center gap-1">
+            {REWRITE_PRESETS.map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => void submit(preset.instruction)}
+                className="rounded border border-black/10 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:border-black/25 transition-colors"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {phase === 'error' && (
+          <div className="flex items-center justify-between gap-2 text-[12px] text-destructive">
+            <span className="min-w-0 truncate">{errorMessage}</span>
+            <button
+              type="button"
+              onClick={() => void submit()}
+              className="shrink-0 font-semibold text-foreground hover:underline"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+      </form>
     </div>
   )
 }
