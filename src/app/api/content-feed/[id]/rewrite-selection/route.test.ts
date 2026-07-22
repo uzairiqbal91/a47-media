@@ -106,4 +106,18 @@ describe('POST content-feed/[id]/rewrite-selection (U6)', () => {
     llmResult = '   '
     expect((await POST(req(validBody), ctx)).status).toBe(502)
   })
+
+  it('400 on an oversized selection or instruction — before any model call', async () => {
+    expect((await POST(req({ selectionText: 'x'.repeat(10_001), instruction: 'go' }), ctx)).status).toBe(400)
+    expect((await POST(req({ selectionText: 'ok', instruction: 'x'.repeat(501) }), ctx)).status).toBe(400)
+    expect(llmCalls).toHaveLength(0)
+  })
+
+  it('caps the model call under maxDuration=60 (explicit timeout + single attempt)', async () => {
+    await POST(req(validBody), ctx)
+    const opts = llmCalls[0].opts as { timeout?: number; maxRetries?: number }
+    // Default is 180s x 3 retries, which Vercel would kill at maxDuration=60. Must be bounded.
+    expect(opts.timeout).toBeLessThanOrEqual(50_000)
+    expect(opts.maxRetries).toBe(1)
+  })
 })

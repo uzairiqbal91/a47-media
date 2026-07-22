@@ -48,6 +48,13 @@ describe('resolveArticleBody', () => {
     expect(resolveArticleBody({ title: 'only a title' })).toBeNull()
     expect(resolveArticleBody({ slides: [] })).toBeNull()
   })
+
+  it('rejects the bare format sentinels — a carousel/infographic row is not an editable text body', () => {
+    // These are format discriminators (gate.ts reads `content === 'CAROUSEL_FORMAT'`), not prose;
+    // resolving them as text would let edit-text overwrite the row's own format signal.
+    expect(resolveArticleBody('CAROUSEL_FORMAT')).toBeNull()
+    expect(resolveArticleBody('INFOGRAPHIC_FORMAT')).toBeNull()
+  })
 })
 
 describe('replaceArticleBody', () => {

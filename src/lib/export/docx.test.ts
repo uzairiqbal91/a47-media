@@ -71,6 +71,31 @@ describe('buildArticleDocumentChildren (U3)', () => {
     const { documentXml } = await packAndUnzip('   \n  ')
     expect(documentXml).toContain('<w:document')
   })
+
+  it('preserves the text of a link nested inside another link (no silent content loss)', async () => {
+    // docx drops an ExternalHyperlink nested in another hyperlink's children — the inner link's
+    // text must survive by being flattened to a hyperlink-styled run under the outer link.
+    const md = 'Read the [full report (see [methodology](https://example.com/method)) here](https://example.com/report) for details.'
+    const { documentXml, relsXml } = await packAndUnzip(md)
+    expect(documentXml).toContain('methodology')
+    expect(documentXml).toContain('full report')
+    // The outer link's href is registered as a real hyperlink relationship.
+    expect(relsXml).toContain('https://example.com/report')
+  })
+
+  it('keeps every paragraph of a loose list item (2nd+ paragraphs are not dropped)', async () => {
+    const md = [
+      '- First item first paragraph.',
+      '',
+      '  First item SECOND paragraph.',
+      '',
+      '- Second item.',
+    ].join('\n')
+    const { documentXml } = await packAndUnzip(md)
+    expect(documentXml).toContain('First item first paragraph.')
+    expect(documentXml).toContain('First item SECOND paragraph.')
+    expect(documentXml).toContain('Second item.')
+  })
 })
 
 describe('articleDocxFilename', () => {

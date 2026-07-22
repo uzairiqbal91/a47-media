@@ -1,14 +1,29 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import dynamic from 'next/dynamic'
 import { ArrowLeft, Loader2, Pencil, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { RichText } from '@/components/content-display/RichText'
 import { CopyArticleButton } from '@/components/content-display/CopyArticleButton'
 import { DownloadDocxButton } from '@/components/content-display/DownloadDocxButton'
-import { TextArticleEditor } from '@/components/content-display/TextArticleEditor'
 import { replaceArticleBody, resolveArticleBody } from '@/lib/content/article-body'
+
+// The Tiptap/ProseMirror editor stack (~167KB gzip) is only reachable behind the Edit toggle, so
+// code-split it out of the workspace bundle — it loads on first edit, not on every panel open.
+// ssr:false must live in a client component (Next 16); mirrors StoryStudioWorkspace's canvas.
+const TextArticleEditor = dynamic(
+  () => import('@/components/content-display/TextArticleEditor').then((m) => m.TextArticleEditor),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex min-h-[280px] items-center justify-center rounded-xl border border-black/10 bg-card">
+        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+      </div>
+    ),
+  },
+)
 
 interface DetailSlide {
   content?: { image_url?: string; headline?: string; body?: string } & Record<string, unknown>

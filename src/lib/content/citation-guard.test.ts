@@ -77,4 +77,33 @@ describe('citationDropError', () => {
     expect(result).not.toBeNull()
     expect(result!.droppedUrls).toHaveLength(2)
   })
+
+  // Trailing-content classes: the editor lets the publisher keep typing after the footnote.
+  it('does NOT false-409 when a trailing paragraph merely mentions the word "Sources:" in prose', () => {
+    // The real footnote is intact; a later paragraph says "Sources:" as prose. A lastIndexOf-based
+    // guard would re-anchor onto the prose mention (no URLs) and wrongly report both dropped.
+    const next = WITH_SOURCES + '\n\nSources: additional reporting by the desk.'
+    expect(citationDropError(WITH_SOURCES, next)).toBeNull()
+  })
+
+  it('does NOT treat a trailing prose URL (outside the footnote) as a citation', () => {
+    // Add a "See also" paragraph with a URL AFTER the footnote, then delete it: the URL was never a
+    // citation, so removing it must not 409.
+    const withExtra = WITH_SOURCES + '\n\nSee also https://example.com/more for background.'
+    expect(citationDropError(WITH_SOURCES, withExtra)).toBeNull()
+    expect(citationDropError(withExtra, WITH_SOURCES)).toBeNull()
+  })
+
+  it('extractSourceUrls scopes to the footnote block, ignoring trailing prose URLs', () => {
+    const withExtra = WITH_SOURCES + '\n\nSee also https://example.com/more'
+    const urls = extractSourceUrls(withExtra)
+    expect(urls).toEqual(new Set(SOURCES.map((s) => s.url)))
+    expect(urls.has('https://example.com/more')).toBe(false)
+  })
+
+  it('a malformed inline "Sources: … url" sentence is not a valid block (nothing to protect)', () => {
+    // No real footnote structure — a marker inline with a URL in one prose line. Not extractable.
+    const prosey = ARTICLE + '\n\nSources: reporting available at https://example.com/a'
+    expect(extractSourceUrls(prosey)).toEqual(new Set())
+  })
 })

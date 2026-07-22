@@ -31,7 +31,9 @@ export function DownloadDocxButton({
       link.href = url
       link.download = articleDocxFilename(title)
       link.click()
-      URL.revokeObjectURL(url)
+      // Defer the revoke: some browsers (notably Firefox) start the download fetch asynchronously
+      // after click(), and revoking synchronously can cancel it. A short delay lets it start.
+      setTimeout(() => URL.revokeObjectURL(url), 10_000)
       setState('idle')
     } catch (error) {
       console.error('Failed to build .docx:', error)

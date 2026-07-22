@@ -9,6 +9,9 @@ import { formatSourceFootnote } from '@/lib/content/sources'
 let currentUser: { id: string } | null = { id: 'user-1' }
 let actorOk = true
 let contentRow: Record<string, unknown> | null = null
+// The rows the write's `.select('id')` returns — non-empty means the is_current CAS matched.
+let updateResult: Array<{ id: string }> | null = [{ id: 'co-1' }]
+let updateErrorVal: { message: string } | null = null
 const updates: Array<{ vals: Record<string, unknown>; filters: Record<string, unknown> }> = []
 const resolverCalls: Array<[string, string]> = []
 const editedCalls: Array<[unknown, string, string | null]> = []
@@ -19,16 +22,17 @@ vi.mock('@/lib/supabase/server', () => ({
     from: () => {
       const state = { op: 'select', vals: null as Record<string, unknown> | null, filters: {} as Record<string, unknown> }
       const b: Record<string, unknown> = {}
-      b.select = () => b
-      b.update = (vals: Record<string, unknown>) => { state.op = 'update'; state.vals = vals; return b }
-      b.eq = (col: string, val: unknown) => {
-        state.filters[col] = val
+      // `.select()` is the first call of the read chain (returns the builder) and the terminal call
+      // of the write chain (`.update().eq().eq().select('id')` → resolves the update result).
+      b.select = () => {
         if (state.op === 'update') {
           updates.push({ vals: state.vals!, filters: { ...state.filters } })
-          return Promise.resolve({ error: null })
+          return Promise.resolve({ data: updateResult, error: updateErrorVal })
         }
         return b
       }
+      b.update = (vals: Record<string, unknown>) => { state.op = 'update'; state.vals = vals; return b }
+      b.eq = (col: string, val: unknown) => { state.filters[col] = val; return b }
       b.single = async () => ({ data: contentRow, error: contentRow ? null : { code: 'PGRST116' } })
       return b
     },
@@ -67,8 +71,8 @@ const SOURCES = [
 const PROSE = '## Headline\n\nFirst paragraph.\n\nSecond paragraph stays.'
 const WITH_SOURCES = PROSE + formatSourceFootnote(SOURCES)
 
-function rowWith(content: unknown, isCurrent = true) {
-  return { id: 'co-1', client_workspace_id: 'ws-1', content, is_current: isCurrent }
+function rowWith(content: unknown, isCurrent = true, reviewStatus: string | null = 'draft') {
+  return { id: 'co-1', client_workspace_id: 'ws-1', content, is_current: isCurrent, review_status: reviewStatus }
 }
 
 beforeEach(() => {
@@ -78,6 +82,8 @@ beforeEach(() => {
   updates.length = 0
   resolverCalls.length = 0
   editedCalls.length = 0
+  updateResult = [{ id: 'co-1' }]
+  updateErrorVal = null
   contentRow = rowWith({ content: { title: 'T', body: WITH_SOURCES } })
 })
 
@@ -107,11 +113,69 @@ describe('POST content-feed/[id]/edit-text (U4)', () => {
     expect(updates).toHaveLength(1)
     const written = updates[0].vals.content as { content: { body: string } }
     expect(written.content.body).toBe(next)
-    expect(updates[0].filters).toEqual({ id: 'co-1' })
+    // The write is conditioned on the current version (is_current CAS), not just the id.
+    expect(updates[0].filters).toEqual({ id: 'co-1', is_current: true })
     // Approval void runs with the authenticated editor (SoD last-editor prong), not null/system.
     expect(editedCalls).toHaveLength(1)
     expect(editedCalls[0][1]).toBe('co-1')
     expect(editedCalls[0][2]).toBe('user-1')
+  })
+
+  it('R11/AE4: editing an approved non-regulated piece resets content_outputs.review_status to draft', async () => {
+    // No compliance_pieces row exists for a non-regulated workspace, so onContentEdited is a no-op
+    // on review_status — the route must reset it in its own write or the piece stays publishable.
+    contentRow = rowWith({ content: { title: 'T', body: WITH_SOURCES } }, true, 'approved')
+    const next = WITH_SOURCES.replace('First paragraph.', 'Edited.')
+    const res = await POST(req({ body: next }), ctx)
+
+    expect(res.status).toBe(200)
+    expect(updates).toHaveLength(1)
+    expect(updates[0].vals.review_status).toBe('draft')
+  })
+
+  it('does not touch review_status when the piece is already draft', async () => {
+    const next = WITH_SOURCES.replace('First paragraph.', 'Edited.')
+    await POST(req({ body: next }), ctx)
+    expect('review_status' in updates[0].vals).toBe(false)
+  })
+
+  it('409 stale_edit when the is_current CAS matches no row (concurrent supersede)', async () => {
+    updateResult = [] // the .eq('is_current', true) filter matched nothing
+    const next = WITH_SOURCES.replace('First paragraph.', 'Edited.')
+    const res = await POST(req({ body: next }), ctx)
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('stale_edit')
+    expect(editedCalls).toHaveLength(0)
+  })
+
+  it('409 stale_edit when baseBody no longer matches the stored body (concurrent save)', async () => {
+    const next = WITH_SOURCES.replace('First paragraph.', 'Edited.')
+    const res = await POST(req({ body: next, baseBody: 'a body the editor loaded that is now stale' }), ctx)
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('stale_edit')
+    expect(updates).toHaveLength(0)
+    expect(editedCalls).toHaveLength(0)
+  })
+
+  it('proceeds when baseBody matches the current stored body', async () => {
+    const res = await POST(req({ body: WITH_SOURCES.replace('## Headline', '## New'), baseBody: WITH_SOURCES }), ctx)
+    expect(res.status).toBe(200)
+    expect(updates).toHaveLength(1)
+  })
+
+  it('500 when the update itself errors, and approval void does not run', async () => {
+    updateErrorVal = { message: 'db exploded' }
+    const next = WITH_SOURCES.replace('First paragraph.', 'Edited.')
+    expect((await POST(req({ body: next }), ctx)).status).toBe(500)
+    expect(editedCalls).toHaveLength(0)
+  })
+
+  it('400 when body exceeds MAX_BODY_CHARS', async () => {
+    const huge = WITH_SOURCES + 'x'.repeat(100_001)
+    const res = await POST(req({ body: huge }), ctx)
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/too large/)
+    expect(updates).toHaveLength(0)
   })
 
   it('AE2: a body that drops the Sources: block returns 409 and does not write', async () => {
@@ -194,5 +258,18 @@ describe('POST content-feed/[id]/edit-text (U4)', () => {
     contentRow = rowWith({ slides: [] })
     expect((await POST(req({ body: 'y' }), ctx)).status).toBe(400)
     expect(updates).toHaveLength(0)
+  })
+
+  it('400 (never overwrites) when content is a bare format sentinel — carousel/infographic row', async () => {
+    // A carousel row stores `content: 'CAROUSEL_FORMAT'`; resolveArticleBody must reject the
+    // sentinel as non-editable so an edit-text POST can't overwrite the format signal with prose.
+    for (const sentinel of ['CAROUSEL_FORMAT', 'INFOGRAPHIC_FORMAT']) {
+      updates.length = 0
+      contentRow = rowWith(sentinel)
+      const res = await POST(req({ body: 'malicious prose' }), ctx)
+      expect(res.status).toBe(400)
+      expect(updates).toHaveLength(0)
+      expect(editedCalls).toHaveLength(0)
+    }
   })
 })

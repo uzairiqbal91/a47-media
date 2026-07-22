@@ -76,10 +76,16 @@ function inlineRuns(docx: DocxModule, tokens: InlineToken[] | undefined, flags: 
         runs.push(textRun(t.text ?? '', { ...flags, font: 'Consolas' }))
         break
       case 'link': {
+        // A hyperlink's children must be plain TextRuns: docx silently drops an ExternalHyperlink
+        // nested inside another ExternalHyperlink's children, so a link-inside-link (marked emits a
+        // nested `link` token) would lose the inner link's text entirely. Flatten any nested link
+        // to hyperlink-styled text runs instead of recursing into inlineRuns (which would build a
+        // nested ExternalHyperlink). Word can't render a link-within-a-link anyway; keeping the text
+        // visible under the outer link is the faithful degradation.
         const inner = t.tokens?.length
-          ? inlineRuns(docx, t.tokens, { ...flags, hyperlink: true })
+          ? flattenToTextRuns(docx, t.tokens, { ...flags, hyperlink: true })
           : [textRun(t.text ?? t.href ?? '', { ...flags, hyperlink: true })]
-        runs.push(new ExternalHyperlink({ link: t.href ?? '', children: inner as InstanceType<DocxModule['TextRun']>[] }))
+        runs.push(new ExternalHyperlink({ link: t.href ?? '', children: inner }))
         break
       }
       case 'br':
@@ -96,6 +102,46 @@ function inlineRuns(docx: DocxModule, tokens: InlineToken[] | undefined, flags: 
       default:
         if (t.tokens?.length) runs.push(...inlineRuns(docx, t.tokens, flags))
         else runs.push(textRun(t.text ?? ''))
+        break
+    }
+  }
+  return runs
+}
+
+/**
+ * Flatten inline tokens to plain TextRuns only — used for a hyperlink's children, where a nested
+ * ExternalHyperlink would be silently dropped by docx. A nested `link` is rendered as its text (or
+ * href) carrying the hyperlink style, so no content vanishes even for a link-inside-link.
+ */
+function flattenToTextRuns(
+  docx: DocxModule,
+  tokens: InlineToken[] | undefined,
+  flags: RunFlags = {},
+): InstanceType<DocxModule['TextRun']>[] {
+  const { TextRun } = docx
+  const runs: InstanceType<DocxModule['TextRun']>[] = []
+  for (const t of tokens ?? []) {
+    switch (t.type) {
+      case 'strong':
+        runs.push(...flattenToTextRuns(docx, t.tokens, { ...flags, bold: true }))
+        break
+      case 'em':
+        runs.push(...flattenToTextRuns(docx, t.tokens, { ...flags, italics: true }))
+        break
+      case 'del':
+        runs.push(...flattenToTextRuns(docx, t.tokens, { ...flags, strike: true }))
+        break
+      case 'codespan':
+        runs.push(new TextRun({ text: t.text ?? '', font: 'Consolas', style: flags.hyperlink ? 'Hyperlink' : undefined, bold: flags.bold, italics: flags.italics, strike: flags.strike }))
+        break
+      case 'link':
+        // Nested link: keep its (possibly nested) text under the outer hyperlink style.
+        if (t.tokens?.length) runs.push(...flattenToTextRuns(docx, t.tokens, flags))
+        else runs.push(new TextRun({ text: t.text ?? t.href ?? '', style: flags.hyperlink ? 'Hyperlink' : undefined }))
+        break
+      default:
+        if (t.tokens?.length) runs.push(...flattenToTextRuns(docx, t.tokens, flags))
+        else runs.push(new TextRun({ text: t.text ?? '', style: flags.hyperlink ? 'Hyperlink' : undefined, bold: flags.bold, italics: flags.italics, strike: flags.strike }))
         break
     }
   }
@@ -162,11 +208,15 @@ function blockChildren(docx: DocxModule, tokens: BlockToken[], ctx: BlockContext
         )
         break
       case 'list': {
+        const level = Math.min(ctx.listLevel ?? 0, 8)
         for (const item of token.items ?? []) {
           const itemBlocks = (item.tokens ?? []) as BlockToken[]
-          // marked nests a list item's content as block tokens: a leading `text` token (the
-          // item's own line) plus optional nested lists.
-          const textBlock = itemBlocks.find((b) => b.type === 'text' || b.type === 'paragraph')
+          // marked nests a list item's content as block tokens: the item's own text/paragraph
+          // line(s) plus optional nested lists. A LOOSE item (blank line between children) carries
+          // more than one text/paragraph block — take the first as the marked line and emit every
+          // remaining one as an indented continuation paragraph, so nothing is dropped.
+          const textBlocks = itemBlocks.filter((b) => b.type === 'text' || b.type === 'paragraph')
+          const [firstBlock, ...restBlocks] = textBlocks
           const prefix = item.task ? (item.checked ? '☑ ' : '☐ ') : ''
           out.push(
             new Paragraph({
@@ -174,17 +224,29 @@ function blockChildren(docx: DocxModule, tokens: BlockToken[], ctx: BlockContext
                 ...(prefix ? [new TextRun({ text: prefix })] : []),
                 ...inlineRuns(
                   docx,
-                  (textBlock?.tokens as InlineToken[] | undefined) ?? [
-                    { type: 'text', text: textBlock?.text ?? '' },
+                  (firstBlock?.tokens as InlineToken[] | undefined) ?? [
+                    { type: 'text', text: firstBlock?.text ?? '' },
                   ],
                 ),
               ],
               indent,
               ...(token.ordered
-                ? { numbering: { reference: ORDERED_NUMBERING_REFERENCE, level: Math.min(ctx.listLevel ?? 0, 8) } }
-                : { bullet: { level: Math.min(ctx.listLevel ?? 0, 8) } }),
+                ? { numbering: { reference: ORDERED_NUMBERING_REFERENCE, level } }
+                : { bullet: { level } }),
             }),
           )
+          // Continuation paragraphs of a loose item: indent under the marker, no marker of their own.
+          for (const cont of restBlocks) {
+            out.push(
+              new Paragraph({
+                children: inlineRuns(
+                  docx,
+                  (cont.tokens as InlineToken[] | undefined) ?? [{ type: 'text', text: cont.text ?? '' }],
+                ),
+                indent: { left: (ctx.indent ?? 0) + 720 * (level + 1) },
+              }),
+            )
+          }
           for (const nested of itemBlocks.filter((b) => b.type === 'list')) {
             out.push(...blockChildren(docx, [nested], { ...ctx, listLevel: (ctx.listLevel ?? 0) + 1 }))
           }

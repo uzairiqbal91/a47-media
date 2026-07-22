@@ -71,7 +71,11 @@ export async function POST(
   const userPrompt = `Passage to rewrite:\n"""\n${selectionText.trim()}\n"""\n\nInstruction: ${instruction.trim()}`
 
   try {
-    const rewritten = await callOpenRouter(system, userPrompt, { maxTokens: 2048, temperature: 0.5 })
+    // Cap the model call well under maxDuration=60 (mirroring subgenre-recipe): the callOpenRouter
+    // default is a 180s timeout × 3 retries, which Vercel would kill mid-flight, surfacing to the
+    // user as an opaque function timeout instead of the popover's handled 502 + Retry. A single
+    // ~45s attempt leaves headroom for response serialization inside the budget.
+    const rewritten = await callOpenRouter(system, userPrompt, { maxTokens: 2048, temperature: 0.5, timeout: 45_000, maxRetries: 1 })
     const text = (rewritten ?? '').trim()
     if (!text) return NextResponse.json({ error: 'Rewrite came back empty — try again' }, { status: 502 })
     return NextResponse.json({ rewritten: text })

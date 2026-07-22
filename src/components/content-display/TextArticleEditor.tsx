@@ -46,15 +46,25 @@ export function TextArticleEditor({
   const [saveError, setSaveError] = useState<{ kind: 'citation' | 'generic'; message: string } | null>(null)
   const [dirty, setDirty] = useState(false)
   const dirtyRef = useRef(false)
+  // The body the editor started from, captured POST-normalization (serialize(parse(initial))). The
+  // markdown round-trip is normalizing, not identity — bare URLs get linkified, an `hr`/`Sources:`
+  // block is re-spaced — so comparing a fresh serialization against the RAW initialMarkdown reports
+  // a document as dirty even after a type-then-undo. Comparing against the normalized baseline (the
+  // round-trip is a proven fixpoint) means dirty reflects real content change only. It is also the
+  // exact string sent as the concurrency token on save.
+  const baselineRef = useRef<string>('')
 
   const editor = useEditor({
     extensions: createTextArticleExtensions(),
     content: initialMarkdown,
     contentType: 'markdown',
     immediatelyRender: false,
-    onCreate: ({ editor }) => onEditorReady?.(editor),
+    onCreate: ({ editor }) => {
+      baselineRef.current = serializeTextArticleMarkdown(editor)
+      onEditorReady?.(editor)
+    },
     onUpdate: ({ editor }) => {
-      const isDirty = serializeTextArticleMarkdown(editor) !== initialMarkdown
+      const isDirty = serializeTextArticleMarkdown(editor) !== baselineRef.current
       if (isDirty !== dirtyRef.current) {
         dirtyRef.current = isDirty
         setDirty(isDirty)
@@ -74,23 +84,33 @@ export function TextArticleEditor({
       const res = await fetch(`/api/content-feed/${contentId}/edit-text`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ body: markdown }),
+        // baseBody is the concurrency token: the route rejects the write if the stored body changed
+        // since this editor loaded (a concurrent save), instead of silently overwriting it.
+        body: JSON.stringify({ body: markdown, baseBody: baselineRef.current }),
       })
       const data = await res.json().catch(() => ({}))
+      // The component may have unmounted (Back-to-feed) while the request was in flight; a
+      // destroyed editor means we must not touch React state or the editor instance.
+      if (editor.isDestroyed) return
       if (res.ok) {
         onSaved(markdown)
         return
       }
+      // A citation 409 carries code 'citation_dropped'; a stale/superseded 409 carries 'stale_edit'.
+      // Both keep the editor open with the user's content; only the citation case styles as a block.
       setSaveError(
-        res.status === 409
+        res.status === 409 && data.code === 'citation_dropped'
           ? { kind: 'citation', message: data.error || 'This edit drops research sources.' }
           : { kind: 'generic', message: data.error || 'Save failed — your edits are intact; try again.' },
       )
     } catch {
+      if (editor.isDestroyed) return
       setSaveError({ kind: 'generic', message: 'Network error — your edits are intact; try again.' })
     } finally {
-      setSaving(false)
-      editor.setEditable(true)
+      if (!editor.isDestroyed) {
+        setSaving(false)
+        editor.setEditable(true)
+      }
     }
   }
 
@@ -256,6 +276,12 @@ function SelectionRewritePopover({ editor, contentId }: { editor: Editor; conten
     loadingRef.current = true
     setPhase('loading')
     setErrorMessage('')
+    // Freeze the editor for the duration of the request (mirroring handleSave). Without this the
+    // document stays editable while the model call is in flight, so a click-and-type, paste, or
+    // undo shifts positions and the swap lands on the wrong range — and an Escape-dismiss wouldn't
+    // stop the pending swap either. Freezing prevents the drift; the range re-check below is the
+    // backstop for any mutation that still slipped in (e.g. a concurrent programmatic edit).
+    editor.setEditable(false)
     try {
       const res = await fetch(`/api/content-feed/${contentId}/rewrite-selection`, {
         method: 'POST',
@@ -263,9 +289,18 @@ function SelectionRewritePopover({ editor, contentId }: { editor: Editor; conten
         body: JSON.stringify({ selectionText: selectionMarkdown, instruction: text }),
       })
       const data = await res.json().catch(() => ({}))
+      if (editor.isDestroyed) return
       if (!res.ok) throw new Error(data.error || 'Rewrite failed — try again')
       const rewritten = String(data.rewritten ?? '').trim()
       if (!rewritten) throw new Error('Rewrite came back empty — try again')
+
+      // Backstop: only swap if the captured range still holds the exact text we sent. If the
+      // document moved under us, abort rather than corrupt an unrelated range — the selection and
+      // content are left untouched and the user can retry.
+      const docSize = editor.state.doc.content.size
+      if (from > docSize || to > docSize || serializeSelectionMarkdown(editor, from, to) !== selectionMarkdown) {
+        throw new Error('The document changed — reselect the passage and try again')
+      }
 
       // Swap ONLY the selected range, parsing the returned markdown back into nodes.
       editor
@@ -278,10 +313,12 @@ function SelectionRewritePopover({ editor, contentId }: { editor: Editor; conten
       setPhase('input')
     } catch (err) {
       // The selection is left exactly as it was — the popover offers Retry.
+      if (editor.isDestroyed) return
       setErrorMessage(err instanceof Error ? err.message : 'Rewrite failed — try again')
       setPhase('error')
     } finally {
       loadingRef.current = false
+      if (!editor.isDestroyed) editor.setEditable(true)
     }
   }
 
@@ -291,7 +328,7 @@ function SelectionRewritePopover({ editor, contentId }: { editor: Editor; conten
     <div
       role="dialog"
       aria-label="Rewrite selection"
-      className="fixed z-50 w-72 -translate-x-1/2 -translate-y-full rounded-lg border border-black/10 bg-card p-2 shadow-sm"
+      className="fixed z-50 w-72 -translate-x-1/2 -translate-y-full rounded-lg border border-black/15 bg-card p-2"
       style={{ top: menu.top - 8, left: menu.left }}
     >
       <form
@@ -321,7 +358,7 @@ function SelectionRewritePopover({ editor, contentId }: { editor: Editor; conten
             placeholder="Rewrite this selection…"
             aria-label="Rewrite instruction"
             disabled={phase === 'loading'}
-            className="flex-1 min-w-0 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground disabled:opacity-60"
+            className="flex-1 min-w-0 rounded-sm bg-transparent text-[13px] outline-none focus-visible:ring-1 focus-visible:ring-ring placeholder:text-muted-foreground disabled:opacity-60"
           />
           {phase === 'loading' ? (
             <span className="inline-flex items-center gap-1 text-[12px] text-muted-foreground">

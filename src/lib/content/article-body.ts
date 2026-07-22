@@ -27,10 +27,20 @@ export interface ResolvedArticleBody {
 
 const BODY_KEYS = ['body', 'full_text', 'conclusion'] as const
 
+/**
+ * Non-text content_outputs store a bare marker string in `content` as a format discriminator
+ * (see `src/lib/automation/pipeline.ts` and `gate.ts:161`, which reads `content === 'CAROUSEL_FORMAT'`
+ * to classify a row). These are NOT editable article bodies — resolving them as text would let the
+ * edit-text write path overwrite a carousel/infographic row's own format signal with prose. Every
+ * consumer of the resolver (display, export, edit-text) is protected by rejecting them here.
+ */
+const FORMAT_SENTINELS = new Set(['CAROUSEL_FORMAT', 'INFOGRAPHIC_FORMAT'])
+
 export function resolveArticleBody(content: unknown): ResolvedArticleBody | null {
   if (typeof content === 'string') {
     const body = content.trim()
-    return body ? { body: content, path: [] } : null
+    if (!body || FORMAT_SENTINELS.has(body)) return null
+    return { body: content, path: [] }
   }
   if (!content || typeof content !== 'object' || Array.isArray(content)) return null
 
