@@ -17,13 +17,17 @@ class MockClipboardItem {
 }
 
 function stubClipboard(writeImpl?: () => Promise<void>) {
-  const write = vi.fn(writeImpl ?? (async () => {}))
+  const written: unknown[][] = []
+  const write = vi.fn(async (items: unknown[]) => {
+    written.push(items)
+    await writeImpl?.()
+  })
   const writeText = vi.fn(async (_text: string) => {})
   Object.defineProperty(navigator, 'clipboard', {
     value: { write, writeText },
     configurable: true,
   })
-  return { write, writeText }
+  return { write, writeText, written }
 }
 
 async function blobText(v: Promise<Blob> | Blob): Promise<string> {
@@ -44,7 +48,7 @@ afterEach(() => {
 describe('CopyArticleButton (U2)', () => {
   it('writes a ClipboardItem carrying text/html and text/plain; plain equals the source markdown', async () => {
     vi.stubGlobal('ClipboardItem', MockClipboardItem)
-    const { write, writeText } = stubClipboard()
+    const { write, writeText, written } = stubClipboard()
 
     render(<CopyArticleButton markdown={MARKDOWN} />)
     fireEvent.click(screen.getByRole('button', { name: /copy/i }))
@@ -52,7 +56,7 @@ describe('CopyArticleButton (U2)', () => {
     await waitFor(() => expect(write).toHaveBeenCalledTimes(1))
     expect(writeText).not.toHaveBeenCalled()
 
-    const item = write.mock.calls[0][0][0] as MockClipboardItem
+    const item = written[0]![0] as MockClipboardItem
     const flavors = Object.keys(item.data).sort()
     expect(flavors).toEqual(['text/html', 'text/plain'])
     expect(await blobText(item.data['text/plain'])).toBe(MARKDOWN)
@@ -60,13 +64,13 @@ describe('CopyArticleButton (U2)', () => {
 
   it('R4: the HTML flavor contains an <h2> for a `## Heading` body', async () => {
     vi.stubGlobal('ClipboardItem', MockClipboardItem)
-    const { write } = stubClipboard()
+    const { write, written } = stubClipboard()
 
     render(<CopyArticleButton markdown={MARKDOWN} />)
     fireEvent.click(screen.getByRole('button', { name: /copy/i }))
 
     await waitFor(() => expect(write).toHaveBeenCalledTimes(1))
-    const item = write.mock.calls[0][0][0] as MockClipboardItem
+    const item = written[0]![0] as MockClipboardItem
     const html = await blobText(item.data['text/html'])
     expect(html).toContain('<h2>Heading</h2>')
     expect(html).toContain('<strong>bold</strong>')

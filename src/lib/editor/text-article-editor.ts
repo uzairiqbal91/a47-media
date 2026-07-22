@@ -1,4 +1,5 @@
 import { Editor } from '@tiptap/core'
+import type { JSONContent } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { TableKit } from '@tiptap/extension-table'
 import { Markdown } from '@tiptap/markdown'
@@ -25,8 +26,27 @@ export function createTextArticleExtensions() {
   ]
 }
 
+/** The MarkdownManager is present because every editor here is built with the Markdown extension. */
+function markdownManager(editor: Editor) {
+  const manager = editor.markdown
+  if (!manager) {
+    throw new Error('[text-article-editor] Markdown extension is not registered on this editor')
+  }
+  return manager
+}
+
 /** Serialize the editor's current document back to markdown (GFM). */
 export function serializeTextArticleMarkdown(editor: Editor): string {
-  // `editor.markdown` is the MarkdownManager registered by the Markdown extension.
-  return editor.markdown.serialize(editor.getJSON())
+  return markdownManager(editor).serialize(editor.getJSON())
+}
+
+/** Serialize just the [from, to) range as markdown — the slice is closed at the boundaries. */
+export function serializeSelectionMarkdown(editor: Editor, from: number, to: number): string {
+  const sliceJson = editor.state.doc.slice(from, to).content.toJSON()
+  return markdownManager(editor).serialize({ type: 'doc', content: sliceJson })
+}
+
+/** Parse a markdown string into top-level node JSON, ready for `insertContentAt`. */
+export function parseMarkdownToNodes(editor: Editor, markdown: string): JSONContent[] {
+  return markdownManager(editor).parse(markdown).content ?? []
 }

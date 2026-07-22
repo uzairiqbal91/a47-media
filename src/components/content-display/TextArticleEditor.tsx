@@ -4,7 +4,12 @@ import { useEffect, useRef, useState } from 'react'
 import { EditorContent, useEditor } from '@tiptap/react'
 import type { Editor } from '@tiptap/core'
 import { AlertCircle, Check, Loader2, Sparkles, X } from 'lucide-react'
-import { createTextArticleExtensions, serializeTextArticleMarkdown } from '@/lib/editor/text-article-editor'
+import {
+  createTextArticleExtensions,
+  parseMarkdownToNodes,
+  serializeSelectionMarkdown,
+  serializeTextArticleMarkdown,
+} from '@/lib/editor/text-article-editor'
 import { RICH_TEXT_CLASSES } from './RichText'
 import { cn } from '@/lib/utils'
 
@@ -246,8 +251,7 @@ function SelectionRewritePopover({ editor, contentId }: { editor: Editor; conten
     if (!text) return
     const { from, to } = menu
     // The selection as markdown (slice closed at the boundaries), so structure survives the trip.
-    const sliceJson = editor.state.doc.slice(from, to).content.toJSON()
-    const selectionMarkdown = editor.markdown.serialize({ type: 'doc', content: sliceJson })
+    const selectionMarkdown = serializeSelectionMarkdown(editor, from, to)
 
     loadingRef.current = true
     setPhase('loading')
@@ -264,11 +268,10 @@ function SelectionRewritePopover({ editor, contentId }: { editor: Editor; conten
       if (!rewritten) throw new Error('Rewrite came back empty — try again')
 
       // Swap ONLY the selected range, parsing the returned markdown back into nodes.
-      const parsed = editor.markdown.parse(rewritten)
       editor
         .chain()
         .focus()
-        .insertContentAt({ from, to }, parsed.content ?? [])
+        .insertContentAt({ from, to }, parseMarkdownToNodes(editor, rewritten))
         .run()
       setMenu((cur) => (cur && cur.from === from && cur.to === to ? null : cur))
       setInstruction('')
