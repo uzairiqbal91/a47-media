@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ContentDetailPanel } from './ContentDetailPanel'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -83,5 +83,23 @@ describe('ContentDetailPanel text branch (U1)', () => {
     render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Full text heading' })).toBeInTheDocument())
+  })
+
+  it('Edit toggles into the WYSIWYG editor (formatted, no markdown syntax) and Cancel exits', async () => {
+    mockDetailFetch({ content: { body: '## Editable heading\n\nBody copy.' } })
+    const { container } = render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Editable heading' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /^edit$/i }))
+
+    // The editor mounts with formatted content and Save/Cancel controls — the h2 from the
+    // rendered view is now inside the ProseMirror surface.
+    await waitFor(() => expect(container.querySelector('.ProseMirror h2')?.textContent).toBe('Editable heading'))
+    expect(screen.getByRole('button', { name: /save/i })).toBeInTheDocument()
+
+    // No edits → Cancel exits without a confirm, back to the rendered view.
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }))
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Editable heading' })).toBeInTheDocument())
+    expect(container.querySelector('.ProseMirror')).not.toBeInTheDocument()
   })
 })

@@ -1,13 +1,14 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { ArrowLeft, Loader2, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Loader2, Pencil, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { RichText } from '@/components/content-display/RichText'
 import { CopyArticleButton } from '@/components/content-display/CopyArticleButton'
 import { DownloadDocxButton } from '@/components/content-display/DownloadDocxButton'
-import { resolveArticleBody } from '@/lib/content/article-body'
+import { TextArticleEditor } from '@/components/content-display/TextArticleEditor'
+import { replaceArticleBody, resolveArticleBody } from '@/lib/content/article-body'
 
 interface DetailSlide {
   content?: { image_url?: string; headline?: string; body?: string } & Record<string, unknown>
@@ -44,6 +45,15 @@ export function ContentDetailPanel({
   const [detail, setDetail] = useState<ContentDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  // Unsaved WYSIWYG edits in the detail body — guards the exit paths below.
+  const [editDirty, setEditDirty] = useState(false)
+
+  useEffect(() => setEditDirty(false), [contentOutputId])
+
+  function handleClose() {
+    if (editDirty && !window.confirm('Discard your unsaved edits?')) return
+    onClose()
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -72,7 +82,7 @@ export function ContentDetailPanel({
     <div className="flex-1 flex flex-col overflow-hidden">
       <div className="flex items-center gap-2 px-5 py-3 border-b border-black/10 flex-shrink-0">
         <button
-          onClick={onClose}
+          onClick={handleClose}
           className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground"
         >
           <ArrowLeft className="h-4 w-4" />
@@ -88,13 +98,35 @@ export function ContentDetailPanel({
           </div>
         )}
         {error && !loading && <div className="text-sm text-destructive py-8 text-center">{error}</div>}
-        {detail && !loading && <DetailBody detail={detail} />}
+        {detail && !loading && (
+          <DetailBody
+            detail={detail}
+            onEditDirtyChange={setEditDirty}
+            onContentUpdated={(content) => setDetail((prev) => (prev ? { ...prev, content } : prev))}
+          />
+        )}
       </div>
     </div>
   )
 }
 
-function DetailBody({ detail }: { detail: ContentDetail }) {
+function DetailBody({
+  detail,
+  onEditDirtyChange,
+  onContentUpdated,
+}: {
+  detail: ContentDetail
+  onEditDirtyChange: (dirty: boolean) => void
+  onContentUpdated: (content: unknown) => void
+}) {
+  const [editing, setEditing] = useState(false)
+  // A different article in the same panel always exits edit mode (and clears the dirty guard).
+  useEffect(() => {
+    setEditing(false)
+    onEditDirtyChange(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail.id])
+
   const caption = detail.carouselCopy?.caption?.trim()
   const slides = detail.carouselCopy?.slides ?? []
 
@@ -136,13 +168,41 @@ function DetailBody({ detail }: { detail: ContentDetail }) {
     <div className="max-w-[640px] mx-auto space-y-3">
       {detail.audioFile?.file_url && <audio src={detail.audioFile.file_url} controls className="w-full" />}
       {article ? (
-        <>
-          <div className="flex items-center gap-4 border-b border-black/10 pb-2">
-            <CopyArticleButton markdown={article.body} />
-            <DownloadDocxButton markdown={article.body} title={detail.title} />
-          </div>
-          <RichText className="text-[14px]">{article.body}</RichText>
-        </>
+        editing ? (
+          <TextArticleEditor
+            key={detail.id}
+            contentId={detail.id}
+            initialMarkdown={article.body}
+            onSaved={(newBody) => {
+              // Mirror the in-place write locally — the rendered view reflects the edit with no
+              // refetch, and the guard state clears.
+              onContentUpdated(replaceArticleBody(detail.content, article, newBody))
+              setEditing(false)
+              onEditDirtyChange(false)
+            }}
+            onCancel={() => {
+              setEditing(false)
+              onEditDirtyChange(false)
+            }}
+            onDirtyChange={onEditDirtyChange}
+          />
+        ) : (
+          <>
+            <div className="flex items-center gap-4 border-b border-black/10 pb-2">
+              <button
+                type="button"
+                onClick={() => setEditing(true)}
+                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <Pencil className="h-4 w-4" />
+                Edit
+              </button>
+              <CopyArticleButton markdown={article.body} />
+              <DownloadDocxButton markdown={article.body} title={detail.title} />
+            </div>
+            <RichText className="text-[14px]">{article.body}</RichText>
+          </>
+        )
       ) : (
         <pre className="whitespace-pre-wrap text-xs text-muted-foreground">
           {JSON.stringify(detail.content, null, 2)}
