@@ -202,6 +202,37 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // Creator attribution (ENG-68 R4): resolve the producing run's publisher for every item on
+  // this page to a display name + avatar in ONE page-bounded batch — the same Set/Map
+  // enrichment shape as the automation marker above, so a 50-item page costs one extra query,
+  // never N+1. `publisher_id` is already selected by the runs!inner embed.
+  const publisherIdOf = (item: { runs: unknown }): string | null => {
+    const run = Array.isArray(item.runs) ? item.runs[0] : item.runs
+    return (run as { publisher_id?: string | null } | null)?.publisher_id ?? null
+  }
+  const creatorById = new Map<string, { id: string; name: string; avatarUrl: string | null }>()
+  const pagePublisherIds = Array.from(
+    new Set(feedItems.map(publisherIdOf).filter((p): p is string => !!p)),
+  )
+  if (pagePublisherIds.length > 0) {
+    const { data: publishers } = await actor.client
+      .from('publishers')
+      .select('id, display_name, name, avatar_url')
+      .in('id', pagePublisherIds)
+    for (const p of (publishers ?? []) as {
+      id: string
+      display_name: string | null
+      name: string | null
+      avatar_url: string | null
+    }[]) {
+      creatorById.set(p.id, {
+        id: p.id,
+        name: p.display_name || p.name || 'Unknown',
+        avatarUrl: p.avatar_url ?? null,
+      })
+    }
+  }
+
   // Build next cursor from last item
   let nextCursor: string | null = null
   if (hasMore && feedItems.length > 0) {
@@ -232,11 +263,15 @@ export async function GET(req: NextRequest) {
 
     const content = item.content as { title?: string; kind?: string } | null
     const convId = (run as { conversation_id?: string | null } | null)?.conversation_id ?? null
+    const publisherId = (run as { publisher_id?: string | null } | null)?.publisher_id ?? null
 
     return {
       id: item.id,
       runId: item.run_id,
       fromAutomation: !!(convId && automationConvIds?.has(convId)),
+      // Unresolvable publisher (deleted account, legacy row) → null; the card falls back to
+      // rendering without a name rather than mis-attributing.
+      creator: publisherId ? creatorById.get(publisherId) ?? null : null,
       title: news?.title ?? content?.title ?? 'Untitled',
       summary: news?.summary ?? '',
       imageUrl: news?.image_scrape_url ?? null,

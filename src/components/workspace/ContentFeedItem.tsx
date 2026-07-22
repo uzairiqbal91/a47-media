@@ -32,6 +32,9 @@ export interface FeedItem {
   videoStatus?: string | null
   /** Feed triage (U14/R21): true when this draft was produced by an automation run. */
   fromAutomation?: boolean
+  /** Who produced this piece (R4) — the run's publisher. Null when unresolvable (deleted
+   *  account, legacy row): the card then renders without a creator label. */
+  creator?: { id: string; name: string; avatarUrl: string | null } | null
 }
 
 /** Marker for the agent multi-scene storyboard (mirrors AGENT_VIDEO_STORYBOARD_KIND, kept as a literal
@@ -93,6 +96,33 @@ function timeAgo(dateStr: string): string {
   if (hrs < 24) return `${hrs}h ago`
   const days = Math.floor(hrs / 24)
   return `${days}d ago`
+}
+
+/** Compact "who made this" mark (R4): the avatar when one exists, initials otherwise. */
+function CreatorLabel({ creator }: { creator: NonNullable<FeedItem['creator']> }) {
+  const initials = creator.name
+    .split(/\s+/)
+    .map((w) => w[0])
+    .filter(Boolean)
+    .slice(0, 2)
+    .join('')
+    .toUpperCase()
+  return (
+    <span
+      className="inline-flex items-center gap-1 min-w-0 text-muted-foreground"
+      title={`Created by ${creator.name}`}
+    >
+      {creator.avatarUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={creator.avatarUrl} alt="" className="w-4 h-4 rounded-full object-cover flex-shrink-0" />
+      ) : (
+        <span className="w-4 h-4 rounded-full bg-muted flex items-center justify-center text-[8px] font-semibold flex-shrink-0">
+          {initials || '?'}
+        </span>
+      )}
+      <span className="truncate max-w-[120px]">{creator.name}</span>
+    </span>
+  )
 }
 
 /** Approve / reject / publish controls — shared by the list and grid layouts. */
@@ -213,10 +243,18 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             <div className="text-xs text-muted-foreground line-clamp-2">
               {item.rejectionReason ? `Rejected — ${item.rejectionReason}` : item.summary || item.formatName}
             </div>
-            <div className={cn('text-[11px] mt-1', item.reviewStatus === 'rejected' ? 'text-destructive' : 'text-muted-foreground')}>
-              {item.reviewStatus === 'rejected' && item.reviewedAt
-                ? `Rejected ${timeAgo(item.reviewedAt)}`
-                : `Generated ${timeAgo(item.createdAt)}`}
+            <div className={cn('text-[11px] mt-1 flex items-center gap-1.5', item.reviewStatus === 'rejected' ? 'text-destructive' : 'text-muted-foreground')}>
+              <span className="flex-shrink-0">
+                {item.reviewStatus === 'rejected' && item.reviewedAt
+                  ? `Rejected ${timeAgo(item.reviewedAt)}`
+                  : `Generated ${timeAgo(item.createdAt)}`}
+              </span>
+              {item.creator && (
+                <>
+                  <span aria-hidden>·</span>
+                  <CreatorLabel creator={item.creator} />
+                </>
+              )}
             </div>
           </div>
         </button>
@@ -295,13 +333,21 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         </div>
         <div
           className={cn(
-            'text-[11px]',
+            'text-[11px] flex items-center gap-1.5',
             item.reviewStatus === 'rejected' ? 'text-destructive' : 'text-muted-foreground'
           )}
         >
-          {item.reviewStatus === 'rejected' && item.reviewedAt
-            ? `Rejected ${timeAgo(item.reviewedAt)}`
-            : `Generated ${timeAgo(item.createdAt)}`}
+          <span className="flex-shrink-0">
+            {item.reviewStatus === 'rejected' && item.reviewedAt
+              ? `Rejected ${timeAgo(item.reviewedAt)}`
+              : `Generated ${timeAgo(item.createdAt)}`}
+          </span>
+          {item.creator && (
+            <>
+              <span aria-hidden>·</span>
+              <CreatorLabel creator={item.creator} />
+            </>
+          )}
         </div>
         </div>
       </button>
