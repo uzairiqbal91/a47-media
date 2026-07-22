@@ -217,6 +217,13 @@ The feed entry and its anchor run must mirror the generation's real state across
 ### Research provenance
 The record of the external sources an agent consulted to produce a piece, surfaced on the published output — a footnote or byline for text and graphics, a caption for video and audio — and enforced by a hard publish gate: a piece whose claims rest on research cannot publish without its sources attached. Provenance travels with the content across every format (a video carries it via the optional article link), so the source trail is a property of the piece, not of the surface that happens to render it. It is distinct from the compliance gate: provenance answers *where a claim came from*, the compliance gate answers *whether the piece may ship* — a regulated piece must clear both.
 
+## Platform & hosts
+
+### Canonical host
+The single public host the app treats as definitive — the apex domain, with the www alias permanent-redirecting to it. Anything that names the app to an outside system must use it: webhook registrations, OAuth callback URLs, published API documentation, and env-derived absolute URLs. Webhook senders do not follow POST redirects, and HTTP clients drop the Authorization header on the cross-host hop, so naming the wrong twin breaks delivery silently.
+
+Auth session cookies are scoped to the exact host that set them, so the www and apex twins are two separate cookie jars — a user moved across hosts mid-flow appears logged out. Browser-facing flows therefore either return the user to the host they started on or send them to the canonical host, never silently across.
+
 ## Relationships
 
 - A **Schema baseline** must reproduce the auto-grant behaviour that governs every **SECURITY DEFINER function**, or tests written against it are theatre.
