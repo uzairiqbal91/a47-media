@@ -1630,3 +1630,110 @@ describe('content_outputs SELECT staff/workspace arm (ENG-40, plan 2026-07-22-00
     expect(rows.find((r) => r.polname === 'content_outputs_update_own')!.qual).not.toContain('is_staff')
   })
 })
+
+describe('publishers privileged-column guards cover INSERT (P0 — ENG-40 security review)', () => {
+  /**
+   * trg_protect_is_staff / trg_protect_full_platform_access were BEFORE UPDATE only, while
+   * publishers stayed self-INSERTable and self-DELETable — so "only service_role may flip
+   * is_staff" was a lie for any user willing to DELETE their row and re-INSERT it with
+   * is_staff = true. ~15 policies trust that invariant (and the ENG-40 staff arm added one
+   * more prize). These tests prove the DELETE+INSERT chain now dies at the INSERT, that the
+   * UPDATE guard is intact, and that legit births (handle_new_user shape, service role,
+   * claim-less seeding) still work.
+   */
+
+  it('THE EXPLOIT: DELETE own row + re-INSERT with is_staff=true dies at the INSERT (42501)', async () => {
+    const userId = await asAdmin((db) => seedUser(db))
+    const outcome = await asRole('authenticated', userId, async (db) => {
+      // Step 1 of the chain legitimately succeeds — publishers_delete_own allows it.
+      const del = await db.query('DELETE FROM public.publishers WHERE id = $1', [userId])
+      expect(del.rowCount).toBe(1)
+      // Step 2 must die in the guard. A savepoint keeps the txn usable after the RAISE so we
+      // can assert the code rather than let the exception swallow the chain's context.
+      await db.query('SAVEPOINT sp')
+      try {
+        await db.query(
+          `INSERT INTO public.publishers (id, display_name, is_staff) VALUES ($1, 'forged', true)`,
+          [userId],
+        )
+        return 'inserted'
+      } catch (e) {
+        await db.query('ROLLBACK TO SAVEPOINT sp')
+        return pgErrorCode(e)
+      }
+    })
+    expect(outcome).toBe('42501')
+  })
+
+  it('the same chain with full_platform_access=true dies the same way (42501)', async () => {
+    const userId = await asAdmin((db) => seedUser(db))
+    const outcome = await asRole('authenticated', userId, async (db) => {
+      await db.query('DELETE FROM public.publishers WHERE id = $1', [userId])
+      await db.query('SAVEPOINT sp')
+      try {
+        await db.query(
+          `INSERT INTO public.publishers (id, display_name, full_platform_access) VALUES ($1, 'forged', true)`,
+          [userId],
+        )
+        return 'inserted'
+      } catch (e) {
+        await db.query('ROLLBACK TO SAVEPOINT sp')
+        return pgErrorCode(e)
+      }
+    })
+    expect(outcome).toBe('42501')
+  })
+
+  it('the UPDATE arm is intact: flipping is_staff on an existing row still 42501s', async () => {
+    const userId = await asAdmin((db) => seedUser(db))
+    await expect(
+      asRole('authenticated', userId, (db) =>
+        db.query('UPDATE public.publishers SET is_staff = true WHERE id = $1', [userId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('a legit birth passes: INSERT with the default (unprivileged) values — the handle_new_user shape', async () => {
+    // A user with NO publishers row yet (auth trigger shape: only auth.users exists).
+    const userId = await asAdmin(async (db) => {
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO auth.users (email) VALUES ($1) RETURNING id`,
+        [`u${Date.now().toString(36)}-birth@test.local`],
+      )
+      return rows[0].id
+    })
+    const res = await asRole('authenticated', userId, (db) =>
+      db.query(`INSERT INTO public.publishers (id, display_name) VALUES ($1, 'new user')`, [userId]),
+    )
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('the service role can still birth a staff row — the sanctioned promotion path', async () => {
+    const userId = await asAdmin(async (db) => {
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO auth.users (email) VALUES ($1) RETURNING id`,
+        [`u${Date.now().toString(36)}-svc@test.local`],
+      )
+      return rows[0].id
+    })
+    const res = await asRole('service_role', null, (db) =>
+      db.query(
+        `INSERT INTO public.publishers (id, display_name, is_staff) VALUES ($1, 'admin-made staff', true)`,
+        [userId],
+      ),
+    )
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('claim-less seeding is unaffected (asAdmin staff fixtures — the harness itself)', async () => {
+    // Every other suite relies on this implicitly; pin it explicitly so a future guard
+    // "improvement" that drops the auth.role() IS NOT NULL allowance fails HERE, loudly.
+    await asAdmin(async (db) => {
+      const staffId = await seedUser(db, { isStaff: true })
+      const { rows } = await db.query<{ is_staff: boolean }>(
+        'SELECT is_staff FROM public.publishers WHERE id = $1',
+        [staffId],
+      )
+      expect(rows[0].is_staff).toBe(true)
+    })
+  })
+})
