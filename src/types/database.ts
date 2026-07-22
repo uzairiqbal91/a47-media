@@ -5684,10 +5684,24 @@ export type Database = {
           p_workspace_id: string
         }
         Returns: {
+          conversation_id: string
           created: boolean
           message_id: string
           task_id: string
         }[]
+      }
+      decide_agent_approval: {
+        Args: {
+          p_action_hash: string
+          p_approval_id: string
+          p_comment?: string
+          p_decided_by: string
+          p_decision: string
+          p_task_id: string
+          p_tool_call_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
       }
       deduct_credit: {
         Args: {
@@ -5725,6 +5739,16 @@ export type Database = {
         Args: { p_uid: string; p_workspace_id: string }
         Returns: boolean
       }
+      mark_agent_task_terminal: {
+        Args: {
+          p_error_code?: string
+          p_error_message?: string
+          p_output?: Json
+          p_task_id: string
+          p_terminal_status: string
+        }
+        Returns: boolean
+      }
       promote_master_to_definitive: {
         Args: { p_lens_id: string; p_user_id: string; p_version_id: string }
         Returns: {
@@ -5734,6 +5758,33 @@ export type Database = {
           previous_definitive_version_id: string
           status: string
         }[]
+      }
+      record_agent_approval_resume_attempt: {
+        Args: {
+          p_approval_id: string
+          p_last_resume_error?: string
+          p_succeeded: boolean
+        }
+        Returns: Json
+      }
+      record_agent_input_resume_attempt: {
+        Args: {
+          p_input_id: string
+          p_last_resume_error?: string
+          p_succeeded: boolean
+        }
+        Returns: Json
+      }
+      record_agent_task_input: {
+        Args: {
+          p_actor_user_id: string
+          p_client_request_id: string
+          p_content: Json
+          p_task_id: string
+          p_wait_sequence: number
+          p_workspace_id: string
+        }
+        Returns: Json
       }
       refund_avatar_credits: {
         Args: {
@@ -5764,16 +5815,6 @@ export type Database = {
       }
       release_agent_compute_slot: {
         Args: { p_claim_owner: string; p_task_id: string }
-        Returns: boolean
-      }
-      mark_agent_task_terminal: {
-        Args: {
-          p_error_code?: string
-          p_error_message?: string
-          p_output?: Json
-          p_task_id: string
-          p_terminal_status: string
-        }
         Returns: boolean
       }
       release_api_lease: { Args: { p_scope: string }; Returns: boolean }

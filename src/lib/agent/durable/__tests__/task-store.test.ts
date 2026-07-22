@@ -18,7 +18,12 @@ function clientWithRpc(rpc: ReturnType<typeof vi.fn>): AgentTaskStoreClient {
 describe('durable task store', () => {
   it('creates an idempotent server-owned turn through the lifecycle RPC', async () => {
     const rpc = vi.fn().mockResolvedValue({
-      data: [{ task_id: taskId, message_id: 'message-1', created: false }],
+      data: [{
+        task_id: taskId,
+        conversation_id: conversationId,
+        message_id: 'message-1',
+        created: false,
+      }],
       error: null,
     })
     const store = createTaskStore(clientWithRpc(rpc))
@@ -29,12 +34,45 @@ describe('durable task store', () => {
       conversationId,
       clientRequestId,
       instruction: '  produce a brief  ',
-    })).resolves.toEqual({ id: taskId, messageId: 'message-1', created: false })
+    })).resolves.toEqual({
+      id: taskId,
+      conversationId,
+      messageId: 'message-1',
+      created: false,
+    })
 
     expect(rpc).toHaveBeenCalledWith('create_agent_turn', {
       p_workspace_id: workspaceId,
       p_actor_user_id: actorUserId,
       p_conversation_id: conversationId,
+      p_client_request_id: clientRequestId,
+      p_instruction: 'produce a brief',
+    })
+  })
+
+  it('lets the server atomically create and return a conversation when omitted', async () => {
+    const rpc = vi.fn().mockResolvedValue({
+      data: [{
+        task_id: taskId,
+        conversation_id: conversationId,
+        message_id: 'message-1',
+        created: true,
+      }],
+      error: null,
+    })
+    const store = createTaskStore(clientWithRpc(rpc))
+
+    await expect(store.createAgentTurn({
+      workspaceId,
+      actorUserId,
+      clientRequestId,
+      instruction: 'produce a brief',
+    })).resolves.toMatchObject({ conversationId, created: true })
+
+    expect(rpc).toHaveBeenCalledWith('create_agent_turn', {
+      p_workspace_id: workspaceId,
+      p_actor_user_id: actorUserId,
+      p_conversation_id: null,
       p_client_request_id: clientRequestId,
       p_instruction: 'produce a brief',
     })
@@ -92,5 +130,40 @@ describe('durable task store', () => {
       errorMessage: 'Try again later',
     })).resolves.toBe(true)
     expect(() => store.markTaskTerminal({ taskId, status: 'running' as never })).toThrow()
+  })
+
+  it('forwards acquire, release, and cancellation arguments exactly', async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: true, error: null })
+    const store = createTaskStore(clientWithRpc(rpc))
+
+    await expect(store.acquireComputeSlot(taskId, 'worker-1', 300)).resolves.toBe(true)
+    await expect(store.releaseComputeSlot(taskId, 'worker-1')).resolves.toBe(true)
+    await expect(store.requestCancellation(taskId, actorUserId, 'operator request')).resolves.toBe(true)
+
+    expect(rpc).toHaveBeenNthCalledWith(1, 'acquire_agent_compute_slot', {
+      p_task_id: taskId,
+      p_claim_owner: 'worker-1',
+      p_lease_seconds: 300,
+    })
+    expect(rpc).toHaveBeenNthCalledWith(2, 'release_agent_compute_slot', {
+      p_task_id: taskId,
+      p_claim_owner: 'worker-1',
+    })
+    expect(rpc).toHaveBeenNthCalledWith(3, 'request_agent_cancellation', {
+      p_task_id: taskId,
+      p_requested_by: actorUserId,
+      p_reason: 'operator request',
+    })
+  })
+
+  it.each([
+    ['acquire', (store: ReturnType<typeof createTaskStore>) => store.acquireComputeSlot(taskId, 'worker-1')],
+    ['release', (store: ReturnType<typeof createTaskStore>) => store.releaseComputeSlot(taskId, 'worker-1')],
+    ['cancel', (store: ReturnType<typeof createTaskStore>) => store.requestCancellation(taskId, actorUserId)],
+  ])('surfaces %s RPC errors with operation context', async (_name, invoke) => {
+    const rpc = vi.fn().mockResolvedValue({ data: null, error: { message: 'database rejected it' } })
+    const store = createTaskStore(clientWithRpc(rpc))
+
+    await expect(invoke(store)).rejects.toThrow(/database rejected it/)
   })
 })

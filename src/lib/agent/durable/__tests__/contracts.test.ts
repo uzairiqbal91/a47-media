@@ -18,6 +18,15 @@ describe('parseCreateAgentTurnInput', () => {
     })
   })
 
+  it('keeps conversationId optional for atomic server-owned conversation creation', () => {
+    const { conversationId: _conversationId, ...withoutConversation } = validInput
+
+    expect(parseCreateAgentTurnInput(withoutConversation)).toEqual({
+      ...withoutConversation,
+      instruction: 'inspect the workspace',
+    })
+  })
+
   it('rejects client-forged fields and oversized instructions', () => {
     expect(() => parseCreateAgentTurnInput({ ...validInput, taskId: 'forged' })).toThrow()
     expect(() => parseCreateAgentTurnInput({ ...validInput, instruction: 'x'.repeat(10_001) }))

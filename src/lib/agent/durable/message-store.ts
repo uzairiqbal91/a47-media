@@ -1,4 +1,5 @@
 import { createServiceClient } from '@/lib/supabase/server'
+import { z } from 'zod'
 
 export type AgentMessageRole = 'user' | 'agent' | 'system'
 export type AgentMessageStoreClient = Pick<Awaited<ReturnType<typeof createServiceClient>>, 'from'>
@@ -19,19 +20,65 @@ export type UpsertTaskMessageInput = Readonly<{
 const MAX_CONTENT_LENGTH = 100_000
 const MAX_METADATA_BYTES = 16 * 1024
 
-function assertMetadata(metadata: Record<string, unknown>): void {
-  let serialized: string | undefined
-  try { serialized = JSON.stringify(metadata) } catch { throw new Error('metadata must be serializable') }
-  if (!serialized || Buffer.byteLength(serialized, 'utf8') > MAX_METADATA_BYTES) {
+const sourceSchema = z.strictObject({
+  url: z.string().url().max(2048),
+  title: z.string().max(500),
+  source_name: z.string().max(200).optional(),
+  published_date: z.string().max(100).optional(),
+})
+
+const safeResultSchema = z.strictObject({
+  sources: z.array(sourceSchema).max(20).optional(),
+  summary: z.string().max(4000).optional(),
+  outputId: z.string().uuid().optional(),
+  status: z.string().max(100).optional(),
+  url: z.string().url().max(2048).optional(),
+})
+
+/** Every key here is browser-readable through agent_messages RLS. */
+export const agentMessageMetadataSchema = z.strictObject({
+  clientRequestId: z.string().uuid().optional(),
+  taskId: z.string().uuid().optional(),
+  iteration: z.number().int().min(0).max(15).optional(),
+  loop: z.number().int().min(0).max(15).optional(),
+  toolName: z.string().trim().min(1).max(100).optional(),
+  toolCallId: z.string().trim().min(1).max(200).optional(),
+  approvalId: z.string().uuid().optional(),
+  actionType: z.string().trim().min(1).max(100).optional(),
+  safeSummary: z.string().max(1000).optional(),
+  expiresAt: z.string().datetime({ offset: true }).optional(),
+  success: z.boolean().optional(),
+  done: z.boolean().optional(),
+  recoverable: z.boolean().optional(),
+  errorCode: z.string().max(128).optional(),
+  message: z.string().max(4000).optional(),
+  sources: z.array(sourceSchema).max(20).optional(),
+  result: safeResultSchema.optional(),
+})
+
+const nonBlankString = (max: number) => z.string().min(1).max(max)
+  .refine((value) => value.trim().length > 0, 'value cannot be blank')
+
+const messageInputSchema = z.strictObject({
+  taskId: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  conversationId: z.string().uuid(),
+  eventKey: nonBlankString(200),
+  role: z.enum(['user', 'agent', 'system']),
+  content: nonBlankString(MAX_CONTENT_LENGTH),
+  metadata: agentMessageMetadataSchema,
+  messageType: z.enum(['text', 'status', 'content_preview', 'structured_choice', 'error', 'tool_call']).optional(),
+  toolCallId: nonBlankString(200).optional(),
+  senderId: z.string().uuid().optional(),
+})
+
+function parseMessage(input: UpsertTaskMessageInput) {
+  const parsed = messageInputSchema.parse(input)
+  const serialized = JSON.stringify(parsed.metadata)
+  if (Buffer.byteLength(serialized, 'utf8') > MAX_METADATA_BYTES) {
     throw new Error('metadata is too large')
   }
-}
-
-function assertMessage(input: UpsertTaskMessageInput): void {
-  if (!['user', 'agent', 'system'].includes(input.role)) throw new Error('Invalid message role')
-  if (!input.eventKey.trim() || input.eventKey.length > 200) throw new Error('eventKey is invalid')
-  if (!input.content.trim() || input.content.length > MAX_CONTENT_LENGTH) throw new Error('content is invalid')
-  assertMetadata(input.metadata)
+  return parsed
 }
 
 function assertResult<T>(result: { data: T | null; error: { code?: string; message: string } | null }): T {
@@ -47,18 +94,18 @@ export function createMessageStore(client?: AgentMessageStoreClient) {
 
   return {
     async upsertTaskMessage(input: UpsertTaskMessageInput): Promise<Record<string, unknown>> {
-      assertMessage(input)
+      const parsed = parseMessage(input)
       const db = await service()
       const inserted = await db.from('agent_messages').insert({
-        task_id: input.taskId, workspace_id: input.workspaceId, conversation_id: input.conversationId,
-        event_key: input.eventKey, role: input.role, content: input.content, metadata: input.metadata,
-        message_type: input.messageType ?? 'text', tool_call_id: input.toolCallId ?? null,
-        sender_id: input.senderId ?? null,
+        task_id: parsed.taskId, workspace_id: parsed.workspaceId, conversation_id: parsed.conversationId,
+        event_key: parsed.eventKey, role: parsed.role, content: parsed.content, metadata: parsed.metadata,
+        message_type: parsed.messageType ?? 'text', tool_call_id: parsed.toolCallId ?? null,
+        sender_id: parsed.senderId ?? null,
       }).select().single()
       if (!inserted.error) return assertResult(inserted) as Record<string, unknown>
       if (inserted.error.code !== '23505') throw new Error(inserted.error.message)
       const existing = await db.from('agent_messages').select('*')
-        .eq('task_id', input.taskId).eq('event_key', input.eventKey).single()
+        .eq('task_id', parsed.taskId).eq('event_key', parsed.eventKey).single()
       return assertResult(existing) as Record<string, unknown>
     },
   }

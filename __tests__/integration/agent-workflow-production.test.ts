@@ -10,7 +10,12 @@ import {
   seedWorkspace,
 } from './db'
 
-type Turn = { task_id: string; message_id: string; created: boolean }
+type Turn = {
+  task_id: string
+  conversation_id: string
+  message_id: string
+  created: boolean
+}
 
 async function seedConversation(db: PoolClient, workspaceId: string, startedBy: string) {
   const { rows } = await db.query<{ id: string }>(
@@ -25,7 +30,7 @@ async function createTurn(
   db: PoolClient,
   input: {
     workspaceId: string
-    conversationId: string
+    conversationId?: string
     actorUserId: string
     clientRequestId: string
     instruction?: string
@@ -35,7 +40,7 @@ async function createTurn(
     `SELECT * FROM public.create_agent_turn($1, $2, $3, $4, $5)`,
     [
       input.workspaceId,
-      input.conversationId,
+      input.conversationId ?? null,
       input.actorUserId,
       input.clientRequestId,
       input.instruction ?? 'Build the morning brief',
@@ -177,13 +182,93 @@ describe('production WorkflowAgent task foundation', () => {
       expect(first.created).toBe(true)
       expect(replay.created).toBe(false)
 
-      const counts = await db.query<{ tasks: string; messages: string }>(
+      const counts = await db.query<{ tasks: string; messages: string; started_by: string | null }>(
         `SELECT
            (SELECT count(*) FROM agent_tasks WHERE id = $1)::text AS tasks,
-           (SELECT count(*) FROM agent_messages WHERE task_id = $1 AND role = 'user')::text AS messages`,
-        [first.task_id],
+           (SELECT count(*) FROM agent_messages WHERE task_id = $1 AND role = 'user')::text AS messages,
+           (SELECT started_by FROM agent_conversations WHERE id = $2) AS started_by`,
+        [first.task_id, fixture.conversation],
       )
-      expect(counts.rows[0]).toEqual({ tasks: '1', messages: '1' })
+      expect(counts.rows[0]).toEqual({
+        tasks: '1',
+        messages: '1',
+        started_by: fixture.actor,
+      })
+    })
+  })
+
+  it('atomically creates an actor-attributed conversation when omitted and replays by request id', async () => {
+    const fixture = await asAdmin(async (db) => {
+      const actor = await seedUser(db, { isStaff: true })
+      const workspace = await seedWorkspace(db, actor)
+      return { actor, workspace, requestId: crypto.randomUUID() }
+    })
+
+    await serviceConnection(async (db) => {
+      const first = await createTurn(db, {
+        workspaceId: fixture.workspace,
+        actorUserId: fixture.actor,
+        clientRequestId: fixture.requestId,
+      })
+      const replay = await createTurn(db, {
+        workspaceId: fixture.workspace,
+        actorUserId: fixture.actor,
+        clientRequestId: fixture.requestId,
+      })
+
+      expect(first.created).toBe(true)
+      expect(replay).toEqual({ ...first, created: false })
+
+      const { rows } = await db.query<{
+        started_by: string | null
+        conversations: string
+        tasks: string
+        messages: string
+        events: string
+      }>(
+        `SELECT c.started_by,
+                (SELECT count(*) FROM agent_conversations WHERE id = c.id)::text AS conversations,
+                (SELECT count(*) FROM agent_tasks WHERE conversation_id = c.id)::text AS tasks,
+                (SELECT count(*) FROM agent_messages WHERE task_id = $1)::text AS messages,
+                (SELECT count(*) FROM agent_task_events WHERE task_id = $1)::text AS events
+           FROM agent_conversations c
+          WHERE c.id = $2`,
+        [first.task_id, first.conversation_id],
+      )
+      expect(rows[0]).toEqual({
+        started_by: fixture.actor,
+        conversations: '1',
+        tasks: '1',
+        messages: '1',
+        events: '1',
+      })
+    })
+  })
+
+  it('does not let a replayed request id switch an existing conversation', async () => {
+    const fixture = await asAdmin(async (db) => {
+      const actor = await seedUser(db, { isStaff: true })
+      const workspace = await seedWorkspace(db, actor)
+      const firstConversation = await seedConversation(db, workspace, actor)
+      const secondConversation = await seedConversation(db, workspace, actor)
+      return { actor, workspace, firstConversation, secondConversation, requestId: crypto.randomUUID() }
+    })
+
+    await serviceConnection(async (db) => {
+      await createTurn(db, {
+        workspaceId: fixture.workspace,
+        conversationId: fixture.firstConversation,
+        actorUserId: fixture.actor,
+        clientRequestId: fixture.requestId,
+      })
+      const error = await createTurn(db, {
+        workspaceId: fixture.workspace,
+        conversationId: fixture.secondConversation,
+        actorUserId: fixture.actor,
+        clientRequestId: fixture.requestId,
+      }).then(() => null).catch((caught: unknown) => caught)
+
+      expect(pgErrorCode(error)).toBe('23514')
     })
   })
 
@@ -255,6 +340,331 @@ describe('production WorkflowAgent task foundation', () => {
         [fixture.workspace],
       )
       expect(rows[0].count).toBe('3')
+    })
+  })
+
+  it('atomically decides an approval and permits only an identity-compatible replay', async () => {
+    const fixture = await asAdmin(async (db) => {
+      const actor = await seedUser(db, { isStaff: true })
+      const decider = await seedUser(db, { isStaff: true })
+      const otherDecider = await seedUser(db, { isStaff: true })
+      const workspace = await seedWorkspace(db, actor)
+      const conversation = await seedConversation(db, workspace, actor)
+      return { actor, decider, otherDecider, workspace, conversation }
+    })
+    const turn = await serviceConnection((db) => createTurn(db, {
+      workspaceId: fixture.workspace,
+      conversationId: fixture.conversation,
+      actorUserId: fixture.actor,
+      clientRequestId: crypto.randomUUID(),
+    }))
+    const approvalId = await serviceConnection(async (db) => {
+      await db.query(`SELECT public.acquire_agent_compute_slot($1, 'worker-approval', 120)`, [turn.task_id])
+      await db.query(`SELECT public.begin_agent_wait($1, 'running', 'approval', 'approval_requested')`, [turn.task_id])
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO agent_approval_requests
+          (workspace_id, task_id, tool_call_id, action_type, safe_summary, action_hash,
+           requested_by, expires_at)
+         VALUES ($1, $2, 'tool-call-1', 'publish_content', 'Publish approved draft',
+                 'sha256:action', $3, now() + interval '1 hour')
+         RETURNING id`,
+        [fixture.workspace, turn.task_id, fixture.actor],
+      )
+      return rows[0].id
+    })
+
+    const candidates = [
+      [
+        approvalId,
+        fixture.workspace,
+        turn.task_id,
+        'tool-call-1',
+        fixture.decider,
+        'approved',
+        'sha256:action',
+        'Approved for release',
+      ],
+      [
+        approvalId,
+        fixture.workspace,
+        turn.task_id,
+        'tool-call-1',
+        fixture.otherDecider,
+        'rejected',
+        'sha256:action',
+        'Rejected for release',
+      ],
+    ] as const
+    const attempts = await Promise.allSettled(candidates.map((args) =>
+      serviceConnection((db) => db.query<{
+        decide_agent_approval: { status: string; decided_by: string }
+      }>(
+        `SELECT public.decide_agent_approval($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [...args],
+      )),
+    ))
+    const fulfilled = attempts.find((result) => result.status === 'fulfilled')
+    const rejected = attempts.find((result) => result.status === 'rejected')
+    expect(attempts.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    expect(attempts.filter((result) => result.status === 'rejected')).toHaveLength(1)
+    expect(rejected?.status === 'rejected' ? pgErrorCode(rejected.reason) : null).toBe('40001')
+    if (fulfilled?.status !== 'fulfilled') throw new Error('approval race had no winner')
+
+    const committed = fulfilled.value.rows[0].decide_agent_approval
+    const replayArgs = committed.status === 'approved' ? candidates[0] : candidates[1]
+    const replay = await serviceConnection((db) => db.query<{
+      decide_agent_approval: { status: string; decided_by: string }
+    }>(
+      `SELECT public.decide_agent_approval($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [...replayArgs],
+    ))
+    expect(replay.rows[0].decide_agent_approval).toEqual(committed)
+  })
+
+  it('rejects expired and hash-stale approval decisions using database state and time', async () => {
+    const fixture = await asAdmin(async (db) => {
+      const actor = await seedUser(db, { isStaff: true })
+      const decider = await seedUser(db, { isStaff: true })
+      const workspace = await seedWorkspace(db, actor)
+      const conversation = await seedConversation(db, workspace, actor)
+      const { rows: task } = await db.query<{ id: string }>(
+        `INSERT INTO agent_tasks
+          (workspace_id, triggered_by, trigger_type, conversation_id, status, status_reason,
+           wait_sequence, task_type, runtime, runtime_version)
+         VALUES ($1, $2, 'chat', $3, 'waiting', 'approval', 1,
+                 'agent_turn', 'workflow-agent-v1', 1) RETURNING id`,
+        [workspace, actor, conversation],
+      )
+      const { rows: approvals } = await db.query<{ id: string }>(
+        `INSERT INTO agent_approval_requests
+          (workspace_id, task_id, tool_call_id, action_type, safe_summary, action_hash,
+           requested_by, requested_at, expires_at)
+         VALUES
+          ($1, $2, 'expired-call', 'publish_content', 'Expired', 'sha256:expired',
+           $3, now() - interval '2 hours', now() - interval '1 hour'),
+          ($1, $2, 'stale-call', 'publish_content', 'Stale', 'sha256:current',
+           $3, now(), now() + interval '1 hour')
+         RETURNING id`,
+        [workspace, task[0].id, actor],
+      )
+      return { actor, decider, workspace, taskId: task[0].id, approvals }
+    })
+
+    await serviceConnection(async (db) => {
+      const expired = await db.query(
+        `SELECT public.decide_agent_approval($1,$2,$3,'expired-call',$4,'approved','sha256:expired',NULL)`,
+        [fixture.approvals[0].id, fixture.workspace, fixture.taskId, fixture.decider],
+      ).then(() => null).catch((caught: unknown) => caught)
+      const stale = await db.query(
+        `SELECT public.decide_agent_approval($1,$2,$3,'stale-call',$4,'approved','sha256:old',NULL)`,
+        [fixture.approvals[1].id, fixture.workspace, fixture.taskId, fixture.decider],
+      ).then(() => null).catch((caught: unknown) => caught)
+
+      expect(pgErrorCode(expired)).toBe('55000')
+      expect(pgErrorCode(stale)).toBe('23514')
+    })
+  })
+
+  it('atomically consumes one user-input wait and rejects another request for that sequence', async () => {
+    const fixture = await asAdmin(async (db) => {
+      const actor = await seedUser(db, { isStaff: true })
+      const workspace = await seedWorkspace(db, actor)
+      const conversation = await seedConversation(db, workspace, actor)
+      return { actor, workspace, conversation }
+    })
+    const turn = await serviceConnection((db) => createTurn(db, {
+      workspaceId: fixture.workspace,
+      conversationId: fixture.conversation,
+      actorUserId: fixture.actor,
+      clientRequestId: crypto.randomUUID(),
+    }))
+    const waitSequence = await serviceConnection(async (db) => {
+      await db.query(`SELECT public.acquire_agent_compute_slot($1, 'worker-input', 120)`, [turn.task_id])
+      const { rows } = await db.query<{ begin_agent_wait: number }>(
+        `SELECT public.begin_agent_wait($1, 'running', 'user_input', 'input_requested')`,
+        [turn.task_id],
+      )
+      return rows[0].begin_agent_wait
+    })
+    const firstRequestId = crypto.randomUUID()
+
+    await serviceConnection(async (db) => {
+      const args = [
+        fixture.workspace,
+        turn.task_id,
+        fixture.actor,
+        firstRequestId,
+        waitSequence,
+        JSON.stringify({ message: 'Use option two' }),
+      ]
+      const first = await db.query<{ record_agent_task_input: { id: string } }>(
+        `SELECT public.record_agent_task_input($1,$2,$3,$4,$5,$6::jsonb)`,
+        args,
+      )
+      const replay = await db.query<{ record_agent_task_input: { id: string } }>(
+        `SELECT public.record_agent_task_input($1,$2,$3,$4,$5,$6::jsonb)`,
+        args,
+      )
+      expect(replay.rows[0].record_agent_task_input.id)
+        .toBe(first.rows[0].record_agent_task_input.id)
+
+      const consumed = await db.query(
+        `SELECT public.record_agent_task_input($1,$2,$3,$4,$5,$6::jsonb)`,
+        [
+          fixture.workspace,
+          turn.task_id,
+          fixture.actor,
+          crypto.randomUUID(),
+          waitSequence,
+          JSON.stringify({ message: 'Use option one instead' }),
+        ],
+      ).then(() => null).catch((caught: unknown) => caught)
+      expect(pgErrorCode(consumed)).toBe('40001')
+    })
+
+    await asAdmin(async (db) => {
+      const { rows } = await db.query<{ count: string }>(
+        `SELECT count(*)::text AS count FROM agent_task_inputs
+          WHERE task_id = $1 AND wait_sequence = $2`,
+        [turn.task_id, waitSequence],
+      )
+      expect(rows[0].count).toBe('1')
+    })
+  })
+
+  it('requires the conversation starter when recording task input', async () => {
+    const fixture = await asAdmin(async (db) => {
+      const starter = await seedUser(db, { isStaff: true })
+      const colleague = await seedUser(db, { isStaff: true })
+      const workspace = await seedWorkspace(db, starter)
+      const conversation = await seedConversation(db, workspace, starter)
+      const { rows: task } = await db.query<{ id: string }>(
+        `INSERT INTO agent_tasks
+          (workspace_id, triggered_by, trigger_type, conversation_id, status, status_reason,
+           wait_sequence, task_type, runtime, runtime_version)
+         VALUES ($1, $2, 'chat', $3, 'waiting', 'user_input', 1,
+                 'agent_turn', 'workflow-agent-v1', 1) RETURNING id`,
+        [workspace, starter, conversation],
+      )
+      return { starter, colleague, workspace, taskId: task[0].id }
+    })
+
+    const error = await serviceConnection((db) => db.query(
+      `SELECT public.record_agent_task_input($1,$2,$3,$4,1,'{"message":"continue"}'::jsonb)`,
+      [fixture.workspace, fixture.taskId, fixture.colleague, crypto.randomUUID()],
+    )).then(() => null).catch((caught: unknown) => caught)
+    expect(pgErrorCode(error)).toBe('42501')
+  })
+
+  it('keeps approval and input resume bookkeeping monotonic after completion', async () => {
+    const fixture = await asAdmin(async (db) => {
+      const actor = await seedUser(db, { isStaff: true })
+      const decider = await seedUser(db, { isStaff: true })
+      const workspace = await seedWorkspace(db, actor)
+      const conversation = await seedConversation(db, workspace, actor)
+      const { rows: task } = await db.query<{ id: string }>(
+        `INSERT INTO agent_tasks
+          (workspace_id, triggered_by, trigger_type, conversation_id, status, status_reason,
+           wait_sequence, task_type, runtime, runtime_version)
+         VALUES ($1, $2, 'chat', $3, 'waiting', 'user_input', 1,
+                 'agent_turn', 'workflow-agent-v1', 1) RETURNING id`,
+        [workspace, actor, conversation],
+      )
+      const { rows: approval } = await db.query<{ id: string }>(
+        `INSERT INTO agent_approval_requests
+          (workspace_id, task_id, tool_call_id, action_type, safe_summary, action_hash,
+           requested_by, expires_at, status, decided_by, decided_at)
+         VALUES ($1, $2, 'resume-call', 'publish_content', 'Resume approval', 'sha256:resume',
+                 $3, now() + interval '1 hour', 'approved', $4, now()) RETURNING id`,
+        [workspace, task[0].id, actor, decider],
+      )
+      const { rows: input } = await db.query<{ id: string }>(
+        `INSERT INTO agent_task_inputs
+          (workspace_id, task_id, wait_sequence, client_request_id, actor_user_id, content)
+         VALUES ($1, $2, 1, $3, $4, '{"message":"continue"}'::jsonb) RETURNING id`,
+        [workspace, task[0].id, crypto.randomUUID(), actor],
+      )
+      return { approvalId: approval[0].id, inputId: input[0].id }
+    })
+
+    await serviceConnection(async (db) => {
+      await db.query(
+        `SELECT public.record_agent_approval_resume_attempt($1, false, 'temporary failure')`,
+        [fixture.approvalId],
+      )
+      const approvalPreserved = await db.query<{
+        record_agent_approval_resume_attempt: {
+          resume_attempts: number
+          last_resume_error: string | null
+        }
+      }>(
+        `SELECT public.record_agent_approval_resume_attempt($1, false, NULL)`,
+        [fixture.approvalId],
+      )
+      const approvalDone = await db.query<{
+        record_agent_approval_resume_attempt: {
+          resume_attempts: number
+          hook_resumed_at: string
+          last_resume_error: string | null
+        }
+      }>(
+        `SELECT public.record_agent_approval_resume_attempt($1, true, NULL)`,
+        [fixture.approvalId],
+      )
+      const approvalReplay = await db.query<typeof approvalDone.rows[0]>(
+        `SELECT public.record_agent_approval_resume_attempt($1, false, 'late failure')`,
+        [fixture.approvalId],
+      )
+
+      expect(approvalPreserved.rows[0].record_agent_approval_resume_attempt).toMatchObject({
+        resume_attempts: 2,
+        last_resume_error: 'temporary failure',
+      })
+      expect(approvalDone.rows[0].record_agent_approval_resume_attempt).toMatchObject({
+        resume_attempts: 3,
+        last_resume_error: null,
+      })
+      expect(approvalReplay.rows[0].record_agent_approval_resume_attempt)
+        .toEqual(approvalDone.rows[0].record_agent_approval_resume_attempt)
+
+      await db.query(
+        `SELECT public.record_agent_input_resume_attempt($1, false, 'temporary failure')`,
+        [fixture.inputId],
+      )
+      const inputPreserved = await db.query<{
+        record_agent_input_resume_attempt: {
+          resume_attempts: number
+          last_resume_error: string | null
+        }
+      }>(
+        `SELECT public.record_agent_input_resume_attempt($1, false, NULL)`,
+        [fixture.inputId],
+      )
+      const inputDone = await db.query<{
+        record_agent_input_resume_attempt: {
+          resume_attempts: number
+          hook_resumed_at: string
+          last_resume_error: string | null
+        }
+      }>(
+        `SELECT public.record_agent_input_resume_attempt($1, true, NULL)`,
+        [fixture.inputId],
+      )
+      const inputReplay = await db.query<typeof inputDone.rows[0]>(
+        `SELECT public.record_agent_input_resume_attempt($1, false, 'late failure')`,
+        [fixture.inputId],
+      )
+
+      expect(inputPreserved.rows[0].record_agent_input_resume_attempt).toMatchObject({
+        resume_attempts: 2,
+        last_resume_error: 'temporary failure',
+      })
+      expect(inputDone.rows[0].record_agent_input_resume_attempt).toMatchObject({
+        resume_attempts: 3,
+        last_resume_error: null,
+      })
+      expect(inputReplay.rows[0].record_agent_input_resume_attempt)
+        .toEqual(inputDone.rows[0].record_agent_input_resume_attempt)
     })
   })
 

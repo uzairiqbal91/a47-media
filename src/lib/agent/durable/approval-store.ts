@@ -1,37 +1,77 @@
 import { createServiceClient } from '@/lib/supabase/server'
+import { z } from 'zod'
 
-export type AgentApprovalStoreClient = Pick<Awaited<ReturnType<typeof createServiceClient>>, 'from'>
+export type AgentApprovalStoreClient = Pick<
+  Awaited<ReturnType<typeof createServiceClient>>,
+  'from' | 'rpc'
+>
 
-export type PendingApproval = Readonly<{
-  status: string
-  actionHash: string
-  expiresAt: string
-}>
+type StoreResult<T> = { data: T | null; error: { code?: string; message: string } | null }
 
-export type UserInputWait = Readonly<{
-  status: string
-  statusReason: string | null
-  waitSequence: number
-}>
-
-export function assertPendingApprovalHash(approval: PendingApproval, actionHash: string): void {
-  if (approval.status !== 'pending') throw new Error('approval is no longer pending')
-  if (new Date(approval.expiresAt).getTime() <= Date.now()) throw new Error('approval has expired')
-  if (approval.actionHash !== actionHash) throw new Error('approval action hash does not match')
-}
-
-export function assertCurrentUserInputWait(wait: UserInputWait, waitSequence: number): void {
-  if (wait.status !== 'waiting' || wait.statusReason !== 'user_input') {
-    throw new Error('task is not waiting for user input')
-  }
-  if (wait.waitSequence !== waitSequence) throw new Error('input wait sequence is stale')
-}
-
-function assertResult<T>(result: { data: T | null; error: { code?: string; message: string } | null }): T {
-  if (result.error) throw new Error(result.error.message)
-  if (result.data === null) throw new Error('approval store returned no row')
+function assertResult<T>(result: StoreResult<T>, operation: string): T {
+  if (result.error) throw new Error(`${operation}: ${result.error.message}`)
+  if (result.data === null) throw new Error(`${operation}: no row returned`)
   return result.data
 }
+
+const resourceVersionValueSchema = z.union([
+  z.string().trim().min(1).max(500),
+  z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+])
+
+const resourceVersionsSchema = z.record(
+  z.string().min(1).max(100).regex(/^[A-Za-z0-9._:-]+$/),
+  resourceVersionValueSchema,
+).superRefine((value, context) => {
+  if (Object.keys(value).length > 50) {
+    context.addIssue({ code: 'custom', message: 'resourceVersions has too many entries' })
+  }
+  if (Buffer.byteLength(JSON.stringify(value), 'utf8') > 8 * 1024) {
+    context.addIssue({ code: 'custom', message: 'resourceVersions is too large' })
+  }
+})
+
+const createApprovalSchema = z.strictObject({
+  workspaceId: z.string().uuid(),
+  taskId: z.string().uuid(),
+  toolCallId: z.string().trim().min(1).max(200),
+  actionType: z.string().trim().min(1).max(100),
+  safeSummary: z.string().trim().min(1).max(1000),
+  actionHash: z.string().trim().min(1).max(200),
+  requestedBy: z.string().uuid(),
+  expiresAt: z.string().datetime({ offset: true }),
+  resourceVersions: resourceVersionsSchema.optional(),
+  platform: z.string().trim().min(1).max(100).optional(),
+  accountId: z.string().trim().min(1).max(500).optional(),
+  quotedMaxCredits: z.number().int().min(0).max(1_000_000).optional(),
+})
+
+const decideApprovalSchema = z.strictObject({
+  approvalId: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  taskId: z.string().uuid(),
+  toolCallId: z.string().trim().min(1).max(200),
+  decidedBy: z.string().uuid(),
+  decision: z.enum(['approved', 'rejected']),
+  actionHash: z.string().trim().min(1).max(200),
+  comment: z.string().trim().max(1000).optional(),
+})
+
+const recordTaskInputSchema = z.strictObject({
+  workspaceId: z.string().uuid(),
+  taskId: z.string().uuid(),
+  actorUserId: z.string().uuid(),
+  clientRequestId: z.string().uuid(),
+  waitSequence: z.number().int().min(1).max(1000),
+  content: z.strictObject({
+    message: z.string().trim().min(1).max(10_000),
+  }),
+})
+
+const resumeAttemptSchema = z.strictObject({
+  succeeded: z.boolean(),
+  lastResumeError: z.string().trim().min(1).max(1000).optional(),
+})
 
 export type CreateApprovalInput = Readonly<{
   workspaceId: string
@@ -54,16 +94,23 @@ export type RecordTaskInput = Readonly<{
   actorUserId: string
   clientRequestId: string
   waitSequence: number
-  content: Record<string, unknown>
+  content: Readonly<{ message: string }>
 }>
 
 export type DecideApprovalInput = Readonly<{
   approvalId: string
   workspaceId: string
+  taskId: string
+  toolCallId: string
   decidedBy: string
   decision: 'approved' | 'rejected'
   actionHash: string
   comment?: string
+}>
+
+export type RecordResumeAttemptInput = Readonly<{
+  succeeded: boolean
+  lastResumeError?: string
 }>
 
 export function createApprovalStore(client?: AgentApprovalStoreClient) {
@@ -73,102 +120,91 @@ export function createApprovalStore(client?: AgentApprovalStoreClient) {
 
   return {
     async createApproval(input: CreateApprovalInput): Promise<Record<string, unknown>> {
-      if (!input.toolCallId.trim() || !input.actionType.trim() || !input.safeSummary.trim()
-        || !input.actionHash.trim()) throw new Error('approval identity is invalid')
+      const parsed = createApprovalSchema.parse(input)
       const db = await service()
       const row = await db.from('agent_approval_requests').insert({
-        workspace_id: input.workspaceId, task_id: input.taskId, tool_call_id: input.toolCallId,
-        action_type: input.actionType, safe_summary: input.safeSummary, action_hash: input.actionHash,
-        requested_by: input.requestedBy, expires_at: input.expiresAt,
-        resource_versions: input.resourceVersions ?? {}, platform: input.platform ?? null,
-        account_id: input.accountId ?? null, quoted_max_credits: input.quotedMaxCredits ?? 0,
+        workspace_id: parsed.workspaceId,
+        task_id: parsed.taskId,
+        tool_call_id: parsed.toolCallId,
+        action_type: parsed.actionType,
+        safe_summary: parsed.safeSummary,
+        action_hash: parsed.actionHash,
+        requested_by: parsed.requestedBy,
+        expires_at: parsed.expiresAt,
+        resource_versions: parsed.resourceVersions ?? {},
+        platform: parsed.platform ?? null,
+        account_id: parsed.accountId ?? null,
+        quoted_max_credits: parsed.quotedMaxCredits ?? 0,
       }).select().single()
-      if (!row.error) return assertResult(row) as Record<string, unknown>
-      if (row.error.code !== '23505') throw new Error(row.error.message)
-      const existing = await db.from('agent_approval_requests').select('*')
-        .eq('task_id', input.taskId).eq('tool_call_id', input.toolCallId).single()
-      return assertResult(existing) as Record<string, unknown>
+      if (!row.error) return assertResult(row, 'create approval') as Record<string, unknown>
+      if (row.error.code !== '23505') throw new Error(`create approval: ${row.error.message}`)
+
+      const existingResult = await db.from('agent_approval_requests').select('*')
+        .eq('task_id', parsed.taskId).eq('tool_call_id', parsed.toolCallId).single()
+      const existing = assertResult(existingResult, 'replay approval') as Record<string, unknown>
+      if (existing.workspace_id !== parsed.workspaceId
+        || existing.action_type !== parsed.actionType
+        || existing.action_hash !== parsed.actionHash
+        || existing.requested_by !== parsed.requestedBy) {
+        throw new Error('replay approval: identity does not match committed approval')
+      }
+      return existing
     },
 
     async decideApproval(input: DecideApprovalInput): Promise<Record<string, unknown>> {
-      if (input.comment && input.comment.length > 1000) throw new Error('approval comment is too long')
-      const db = await service()
-      const loaded = await db.from('agent_approval_requests')
-        .select('id,workspace_id,status,action_hash,expires_at').eq('id', input.approvalId).single()
-      const approval = assertResult(loaded) as {
-        id: string
-        workspace_id: string
-        status: string
-        action_hash: string
-        expires_at: string
-      }
-      if (approval.workspace_id !== input.workspaceId) throw new Error('approval workspace does not match')
-      assertPendingApprovalHash({
-        status: approval.status, actionHash: approval.action_hash, expiresAt: approval.expires_at,
-      }, input.actionHash)
-      const updated = await db.from('agent_approval_requests').update({
-        status: input.decision,
-        decided_by: input.decidedBy,
-        decided_at: new Date().toISOString(),
-        decision_comment: input.comment ?? null,
-      }).eq('id', input.approvalId).eq('status', 'pending').select().single()
-      return assertResult(updated) as Record<string, unknown>
+      const parsed = decideApprovalSchema.parse(input)
+      const result = await (await service()).rpc('decide_agent_approval', {
+        p_approval_id: parsed.approvalId,
+        p_workspace_id: parsed.workspaceId,
+        p_task_id: parsed.taskId,
+        p_tool_call_id: parsed.toolCallId,
+        p_decided_by: parsed.decidedBy,
+        p_decision: parsed.decision,
+        p_action_hash: parsed.actionHash,
+        p_comment: parsed.comment ?? null,
+      }) as StoreResult<Record<string, unknown>>
+      return assertResult(result, 'decide approval')
     },
 
     async recordTaskInput(input: RecordTaskInput): Promise<Record<string, unknown>> {
-      const db = await service()
-      const task = await db.from('agent_tasks').select('workspace_id,status,status_reason,wait_sequence')
-        .eq('id', input.taskId).single()
-      const current = assertResult(task) as {
-        workspace_id: string
-        status: string
-        status_reason: string | null
-        wait_sequence: number
-      }
-      if (current.workspace_id !== input.workspaceId) throw new Error('task workspace does not match')
-      assertCurrentUserInputWait({
-        status: current.status, statusReason: current.status_reason, waitSequence: current.wait_sequence,
-      }, input.waitSequence)
-
-      const inserted = await db.from('agent_task_inputs').insert({
-        workspace_id: input.workspaceId, task_id: input.taskId, actor_user_id: input.actorUserId,
-        client_request_id: input.clientRequestId, wait_sequence: input.waitSequence, content: input.content,
-      }).select().single()
-      if (!inserted.error) return assertResult(inserted) as Record<string, unknown>
-      if (inserted.error.code !== '23505') throw new Error(inserted.error.message)
-      const existing = await db.from('agent_task_inputs').select('*').eq('task_id', input.taskId)
-        .eq('wait_sequence', input.waitSequence).eq('client_request_id', input.clientRequestId).single()
-      return assertResult(existing) as Record<string, unknown>
+      const parsed = recordTaskInputSchema.parse(input)
+      const result = await (await service()).rpc('record_agent_task_input', {
+        p_workspace_id: parsed.workspaceId,
+        p_task_id: parsed.taskId,
+        p_actor_user_id: parsed.actorUserId,
+        p_client_request_id: parsed.clientRequestId,
+        p_wait_sequence: parsed.waitSequence,
+        p_content: parsed.content,
+      }) as StoreResult<Record<string, unknown>>
+      return assertResult(result, 'record task input')
     },
 
     async recordApprovalResumeAttempt(
       approvalId: string,
-      input: Readonly<{ resumeAttempts: number; lastResumeError?: string; hookResumedAt?: string }>,
+      input: RecordResumeAttemptInput,
     ): Promise<Record<string, unknown>> {
-      if (!Number.isInteger(input.resumeAttempts) || input.resumeAttempts < 0) {
-        throw new Error('resumeAttempts is invalid')
-      }
-      const row = await (await service()).from('agent_approval_requests').update({
-        resume_attempts: input.resumeAttempts,
-        last_resume_error: input.lastResumeError ?? null,
-        hook_resumed_at: input.hookResumedAt ?? null,
-      }).eq('id', approvalId).select().single()
-      return assertResult(row) as Record<string, unknown>
+      const id = z.string().uuid().parse(approvalId)
+      const parsed = resumeAttemptSchema.parse(input)
+      const result = await (await service()).rpc('record_agent_approval_resume_attempt', {
+        p_approval_id: id,
+        p_succeeded: parsed.succeeded,
+        p_last_resume_error: parsed.lastResumeError ?? null,
+      }) as StoreResult<Record<string, unknown>>
+      return assertResult(result, 'record approval resume attempt')
     },
 
     async recordInputResumeAttempt(
       inputId: string,
-      input: Readonly<{ resumeAttempts: number; lastResumeError?: string; hookResumedAt?: string }>,
+      input: RecordResumeAttemptInput,
     ): Promise<Record<string, unknown>> {
-      if (!Number.isInteger(input.resumeAttempts) || input.resumeAttempts < 0) {
-        throw new Error('resumeAttempts is invalid')
-      }
-      const row = await (await service()).from('agent_task_inputs').update({
-        resume_attempts: input.resumeAttempts,
-        last_resume_error: input.lastResumeError ?? null,
-        hook_resumed_at: input.hookResumedAt ?? null,
-      }).eq('id', inputId).select().single()
-      return assertResult(row) as Record<string, unknown>
+      const id = z.string().uuid().parse(inputId)
+      const parsed = resumeAttemptSchema.parse(input)
+      const result = await (await service()).rpc('record_agent_input_resume_attempt', {
+        p_input_id: id,
+        p_succeeded: parsed.succeeded,
+        p_last_resume_error: parsed.lastResumeError ?? null,
+      }) as StoreResult<Record<string, unknown>>
+      return assertResult(result, 'record input resume attempt')
     },
   }
 }

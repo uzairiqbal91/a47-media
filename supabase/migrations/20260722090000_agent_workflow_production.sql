@@ -72,8 +72,8 @@ ALTER TABLE public.agent_tasks
 CREATE UNIQUE INDEX agent_messages_task_event_key_unique
   ON public.agent_messages(task_id, event_key) WHERE task_id IS NOT NULL;
 CREATE UNIQUE INDEX agent_tasks_client_request_unique
-  ON public.agent_tasks(workspace_id, conversation_id, triggered_by, client_request_id)
-  WHERE client_request_id IS NOT NULL;
+  ON public.agent_tasks(workspace_id, triggered_by, client_request_id)
+  WHERE runtime = 'workflow-agent-v1' AND client_request_id IS NOT NULL;
 CREATE UNIQUE INDEX agent_tasks_one_nonterminal_conversation
   ON public.agent_tasks(conversation_id)
   WHERE runtime = 'workflow-agent-v1'
@@ -141,7 +141,7 @@ CREATE TABLE public.agent_task_inputs (
   last_resume_error text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE(task_id, wait_sequence, client_request_id)
+  UNIQUE(task_id, wait_sequence)
 );
 
 -- One row per actively computing task. The workspace row lock inside the acquire RPC serializes
@@ -234,7 +234,7 @@ CREATE OR REPLACE FUNCTION public.create_agent_turn(
   p_client_request_id uuid,
   p_instruction text
 )
-RETURNS TABLE(task_id uuid, message_id uuid, created boolean)
+RETURNS TABLE(task_id uuid, conversation_id uuid, message_id uuid, created boolean)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
@@ -243,6 +243,7 @@ DECLARE
   v_workspace public.client_workspaces%ROWTYPE;
   v_conversation public.agent_conversations%ROWTYPE;
   v_task_id uuid;
+  v_conversation_id uuid;
   v_message_id uuid;
 BEGIN
   IF p_client_request_id IS NULL THEN
@@ -264,36 +265,50 @@ BEGIN
     RAISE EXCEPTION 'workspace access denied' USING ERRCODE = '42501';
   END IF;
 
-  SELECT * INTO v_conversation
-    FROM public.agent_conversations
-   WHERE id = p_conversation_id AND workspace_id = p_workspace_id
-   FOR UPDATE;
-  IF NOT FOUND OR v_conversation.archived_at IS NOT NULL THEN
-    RAISE EXCEPTION 'conversation not found' USING ERRCODE = '42501';
-  END IF;
-  IF v_conversation.started_by IS NOT NULL
-     AND v_conversation.started_by IS DISTINCT FROM p_actor_user_id THEN
-    RAISE EXCEPTION 'only the conversation starter may append a turn' USING ERRCODE = '42501';
+  IF p_conversation_id IS NOT NULL THEN
+    SELECT * INTO v_conversation
+      FROM public.agent_conversations
+     WHERE id = p_conversation_id AND workspace_id = p_workspace_id
+     FOR UPDATE;
+    IF NOT FOUND OR v_conversation.archived_at IS NOT NULL THEN
+      RAISE EXCEPTION 'conversation not found' USING ERRCODE = '42501';
+    END IF;
+    IF v_conversation.started_by IS NOT NULL
+       AND v_conversation.started_by IS DISTINCT FROM p_actor_user_id THEN
+      RAISE EXCEPTION 'only the conversation starter may append a turn' USING ERRCODE = '42501';
+    END IF;
+    v_conversation_id := v_conversation.id;
   END IF;
 
-  SELECT t.id, m.id INTO v_task_id, v_message_id
+  SELECT t.id, t.conversation_id, m.id INTO v_task_id, v_conversation_id, v_message_id
     FROM public.agent_tasks t
     JOIN public.agent_messages m
       ON m.task_id = t.id AND m.event_key = 'user:initial'
    WHERE t.workspace_id = p_workspace_id
-     AND t.conversation_id = p_conversation_id
      AND t.triggered_by = p_actor_user_id
      AND t.client_request_id = p_client_request_id;
   IF FOUND THEN
-    RETURN QUERY SELECT v_task_id, v_message_id, false;
+    IF p_conversation_id IS NOT NULL
+       AND v_conversation_id IS DISTINCT FROM p_conversation_id THEN
+      RAISE EXCEPTION 'client request is already bound to another conversation'
+        USING ERRCODE = '23514';
+    END IF;
+    RETURN QUERY SELECT v_task_id, v_conversation_id, v_message_id, false;
     RETURN;
   END IF;
 
+  v_conversation_id := p_conversation_id;
+  IF p_conversation_id IS NULL THEN
+    INSERT INTO public.agent_conversations(workspace_id, started_by)
+    VALUES (p_workspace_id, p_actor_user_id)
+    RETURNING id INTO v_conversation_id;
+  END IF;
+
   IF EXISTS (
-    SELECT 1 FROM public.agent_tasks
-     WHERE conversation_id = p_conversation_id
-       AND runtime = 'workflow-agent-v1'
-       AND status IN ('queued','dispatching','running','waiting','cancelling','needs_reconciliation')
+    SELECT 1 FROM public.agent_tasks t
+     WHERE t.conversation_id = v_conversation_id
+       AND t.runtime = 'workflow-agent-v1'
+       AND t.status IN ('queued','dispatching','running','waiting','cancelling','needs_reconciliation')
   ) THEN
     RAISE EXCEPTION 'conversation already has a nonterminal task' USING ERRCODE = '23505';
   END IF;
@@ -302,7 +317,7 @@ BEGIN
     workspace_id, triggered_by, trigger_type, conversation_id, status, task_type,
     input, runtime, runtime_version, client_request_id, current_stage
   ) VALUES (
-    p_workspace_id, p_actor_user_id, 'chat', p_conversation_id, 'queued', 'agent_turn',
+    p_workspace_id, p_actor_user_id, 'chat', v_conversation_id, 'queued', 'agent_turn',
     jsonb_build_object('message', p_instruction), 'workflow-agent-v1', 1,
     p_client_request_id, 'queued'
   ) RETURNING id INTO v_task_id;
@@ -311,14 +326,14 @@ BEGIN
     conversation_id, workspace_id, role, content, sender_id,
     task_id, event_key, metadata
   ) VALUES (
-    p_conversation_id, p_workspace_id, 'user', p_instruction, p_actor_user_id,
+    v_conversation_id, p_workspace_id, 'user', p_instruction, p_actor_user_id,
     v_task_id, 'user:initial', jsonb_build_object('clientRequestId', p_client_request_id)
   ) RETURNING id INTO v_message_id;
 
   INSERT INTO public.agent_task_events(workspace_id, task_id, event_key, event_type)
   VALUES (p_workspace_id, v_task_id, 'task:created', 'task_created');
 
-  RETURN QUERY SELECT v_task_id, v_message_id, true;
+  RETURN QUERY SELECT v_task_id, v_conversation_id, v_message_id, true;
 END;
 $function$;
 
@@ -545,6 +560,229 @@ BEGIN
    WHERE id = p_task_id;
   DELETE FROM public.agent_workspace_compute_slots WHERE task_id = p_task_id;
   RETURN true;
+END;
+$function$;
+
+-- Approval decisions are a single locked compare-and-set. Browser authorization and
+-- separation-of-duties checks happen before this service-only boundary; this function makes the
+-- persisted approval identity, expiry and decision atomic under database time.
+CREATE OR REPLACE FUNCTION public.decide_agent_approval(
+  p_approval_id uuid,
+  p_workspace_id uuid,
+  p_task_id uuid,
+  p_tool_call_id text,
+  p_decided_by uuid,
+  p_decision text,
+  p_action_hash text,
+  p_comment text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $function$
+DECLARE
+  v_task public.agent_tasks%ROWTYPE;
+  v_approval public.agent_approval_requests%ROWTYPE;
+BEGIN
+  IF p_decision NOT IN ('approved','rejected')
+     OR p_tool_call_id IS NULL OR length(btrim(p_tool_call_id)) = 0 OR length(p_tool_call_id) > 200
+     OR p_action_hash IS NULL OR length(btrim(p_action_hash)) = 0 OR length(p_action_hash) > 200
+     OR (p_comment IS NOT NULL AND length(p_comment) > 1000) THEN
+    RAISE EXCEPTION 'invalid approval decision' USING ERRCODE = '22023';
+  END IF;
+
+  PERFORM 1 FROM public.client_workspaces WHERE id = p_workspace_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'workspace not found' USING ERRCODE = 'P0002'; END IF;
+  SELECT * INTO v_task FROM public.agent_tasks WHERE id = p_task_id FOR UPDATE;
+  IF NOT FOUND OR v_task.runtime IS DISTINCT FROM 'workflow-agent-v1'
+     OR v_task.workspace_id IS DISTINCT FROM p_workspace_id THEN
+    RAISE EXCEPTION 'workflow task identity mismatch' USING ERRCODE = '42501';
+  END IF;
+  SELECT * INTO v_approval
+    FROM public.agent_approval_requests
+   WHERE id = p_approval_id
+   FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'approval not found' USING ERRCODE = 'P0002'; END IF;
+  IF v_approval.workspace_id IS DISTINCT FROM p_workspace_id
+     OR v_approval.task_id IS DISTINCT FROM p_task_id
+     OR v_approval.tool_call_id IS DISTINCT FROM p_tool_call_id THEN
+    RAISE EXCEPTION 'approval identity mismatch' USING ERRCODE = '42501';
+  END IF;
+  IF v_approval.action_hash IS DISTINCT FROM p_action_hash THEN
+    RAISE EXCEPTION 'approval action hash does not match' USING ERRCODE = '23514';
+  END IF;
+
+  IF v_approval.status <> 'pending' THEN
+    IF v_approval.status = p_decision
+       AND v_approval.decided_by IS NOT DISTINCT FROM p_decided_by
+       AND v_approval.decision_comment IS NOT DISTINCT FROM p_comment THEN
+      RETURN to_jsonb(v_approval);
+    END IF;
+    RAISE EXCEPTION 'approval decision conflicts with committed decision'
+      USING ERRCODE = '40001';
+  END IF;
+  IF v_task.status IS DISTINCT FROM 'waiting'
+     OR v_task.status_reason IS DISTINCT FROM 'approval' THEN
+    RAISE EXCEPTION 'task is not waiting for approval' USING ERRCODE = '40001';
+  END IF;
+  IF v_approval.expires_at <= now() THEN
+    RAISE EXCEPTION 'approval has expired' USING ERRCODE = '55000';
+  END IF;
+
+  UPDATE public.agent_approval_requests
+     SET status = p_decision,
+         decided_by = p_decided_by,
+         decided_at = now(),
+         decision_comment = p_comment,
+         updated_at = now()
+   WHERE id = p_approval_id AND status = 'pending'
+   RETURNING * INTO v_approval;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'approval changed concurrently' USING ERRCODE = '40001';
+  END IF;
+  RETURN to_jsonb(v_approval);
+END;
+$function$;
+
+-- A task lock serializes consumption and the unique (task_id, wait_sequence) key is the final
+-- invariant. A committed request can replay, but another request can never replace its content.
+CREATE OR REPLACE FUNCTION public.record_agent_task_input(
+  p_workspace_id uuid,
+  p_task_id uuid,
+  p_actor_user_id uuid,
+  p_client_request_id uuid,
+  p_wait_sequence integer,
+  p_content jsonb
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $function$
+DECLARE
+  v_task public.agent_tasks%ROWTYPE;
+  v_conversation public.agent_conversations%ROWTYPE;
+  v_input public.agent_task_inputs%ROWTYPE;
+BEGIN
+  IF p_client_request_id IS NULL OR p_wait_sequence < 1 OR p_content IS NULL
+     OR jsonb_typeof(p_content) IS DISTINCT FROM 'object'
+     OR octet_length(p_content::text) > 16384 THEN
+    RAISE EXCEPTION 'invalid task input' USING ERRCODE = '22023';
+  END IF;
+
+  PERFORM 1 FROM public.client_workspaces WHERE id = p_workspace_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'workspace not found' USING ERRCODE = 'P0002'; END IF;
+  SELECT * INTO v_task FROM public.agent_tasks WHERE id = p_task_id FOR UPDATE;
+  IF NOT FOUND OR v_task.runtime IS DISTINCT FROM 'workflow-agent-v1'
+     OR v_task.workspace_id IS DISTINCT FROM p_workspace_id THEN
+    RAISE EXCEPTION 'workflow task identity mismatch' USING ERRCODE = '42501';
+  END IF;
+  SELECT * INTO v_conversation
+    FROM public.agent_conversations
+   WHERE id = v_task.conversation_id;
+  IF NOT FOUND OR v_conversation.archived_at IS NOT NULL
+     OR v_conversation.started_by IS DISTINCT FROM p_actor_user_id THEN
+    RAISE EXCEPTION 'only the conversation starter may provide input' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT * INTO v_input
+    FROM public.agent_task_inputs
+   WHERE task_id = p_task_id AND wait_sequence = p_wait_sequence
+   FOR UPDATE;
+  IF FOUND THEN
+    IF v_input.client_request_id = p_client_request_id
+       AND v_input.actor_user_id = p_actor_user_id
+       AND v_input.content = p_content THEN
+      RETURN to_jsonb(v_input);
+    END IF;
+    RAISE EXCEPTION 'task input wait has already been consumed' USING ERRCODE = '40001';
+  END IF;
+
+  IF v_task.status IS DISTINCT FROM 'waiting'
+     OR v_task.status_reason IS DISTINCT FROM 'user_input'
+     OR v_task.wait_sequence IS DISTINCT FROM p_wait_sequence THEN
+    RAISE EXCEPTION 'task input wait sequence is stale' USING ERRCODE = '40001';
+  END IF;
+
+  INSERT INTO public.agent_task_inputs(
+    workspace_id, task_id, wait_sequence, client_request_id, actor_user_id, content
+  ) VALUES (
+    p_workspace_id, p_task_id, p_wait_sequence, p_client_request_id, p_actor_user_id, p_content
+  ) RETURNING * INTO v_input;
+  RETURN to_jsonb(v_input);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.record_agent_approval_resume_attempt(
+  p_approval_id uuid,
+  p_succeeded boolean,
+  p_last_resume_error text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $function$
+DECLARE v_approval public.agent_approval_requests%ROWTYPE;
+BEGIN
+  IF p_succeeded IS NULL OR (p_last_resume_error IS NOT NULL AND length(p_last_resume_error) > 1000) THEN
+    RAISE EXCEPTION 'invalid approval resume result' USING ERRCODE = '22023';
+  END IF;
+  SELECT * INTO v_approval FROM public.agent_approval_requests
+   WHERE id = p_approval_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'approval not found' USING ERRCODE = 'P0002'; END IF;
+  IF v_approval.status NOT IN ('approved','rejected','expired') THEN
+    RAISE EXCEPTION 'approval has no committed outcome' USING ERRCODE = '23514';
+  END IF;
+  IF v_approval.hook_resumed_at IS NOT NULL THEN RETURN to_jsonb(v_approval); END IF;
+
+  UPDATE public.agent_approval_requests
+     SET resume_attempts = resume_attempts + 1,
+         last_resume_error = CASE
+           WHEN p_succeeded THEN NULL
+           WHEN p_last_resume_error IS NULL THEN last_resume_error
+           ELSE p_last_resume_error
+         END,
+         hook_resumed_at = CASE WHEN p_succeeded THEN now() ELSE hook_resumed_at END,
+         updated_at = now()
+   WHERE id = p_approval_id AND hook_resumed_at IS NULL
+   RETURNING * INTO v_approval;
+  RETURN to_jsonb(v_approval);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.record_agent_input_resume_attempt(
+  p_input_id uuid,
+  p_succeeded boolean,
+  p_last_resume_error text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $function$
+DECLARE v_input public.agent_task_inputs%ROWTYPE;
+BEGIN
+  IF p_succeeded IS NULL OR (p_last_resume_error IS NOT NULL AND length(p_last_resume_error) > 1000) THEN
+    RAISE EXCEPTION 'invalid input resume result' USING ERRCODE = '22023';
+  END IF;
+  SELECT * INTO v_input FROM public.agent_task_inputs WHERE id = p_input_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'task input not found' USING ERRCODE = 'P0002'; END IF;
+  IF v_input.hook_resumed_at IS NOT NULL THEN RETURN to_jsonb(v_input); END IF;
+
+  UPDATE public.agent_task_inputs
+     SET resume_attempts = resume_attempts + 1,
+         last_resume_error = CASE
+           WHEN p_succeeded THEN NULL
+           WHEN p_last_resume_error IS NULL THEN last_resume_error
+           ELSE p_last_resume_error
+         END,
+         hook_resumed_at = CASE WHEN p_succeeded THEN now() ELSE hook_resumed_at END,
+         updated_at = now()
+   WHERE id = p_input_id AND hook_resumed_at IS NULL
+   RETURNING * INTO v_input;
+  RETURN to_jsonb(v_input);
 END;
 $function$;
 
@@ -920,6 +1158,10 @@ REVOKE EXECUTE ON FUNCTION public.create_agent_turn(uuid,uuid,uuid,uuid,text),
   public.begin_agent_wait(uuid,text,text,text),
   public.mark_agent_task_terminal(uuid,text,jsonb,text,text),
   public.request_agent_cancellation(uuid,uuid,text),
+  public.decide_agent_approval(uuid,uuid,uuid,text,uuid,text,text,text),
+  public.record_agent_task_input(uuid,uuid,uuid,uuid,integer,jsonb),
+  public.record_agent_approval_resume_attempt(uuid,boolean,text),
+  public.record_agent_input_resume_attempt(uuid,boolean,text),
   public.claim_agent_effect(uuid,text,text,integer,text,text,text,integer,jsonb,integer),
   public.transition_agent_effect(uuid,text,text,text,text,jsonb,jsonb,uuid,integer,integer,integer),
   public.transition_agent_effect_operation(uuid,text,text,text,text,jsonb,jsonb,integer)
@@ -931,6 +1173,10 @@ GRANT EXECUTE ON FUNCTION public.create_agent_turn(uuid,uuid,uuid,uuid,text),
   public.begin_agent_wait(uuid,text,text,text),
   public.mark_agent_task_terminal(uuid,text,jsonb,text,text),
   public.request_agent_cancellation(uuid,uuid,text),
+  public.decide_agent_approval(uuid,uuid,uuid,text,uuid,text,text,text),
+  public.record_agent_task_input(uuid,uuid,uuid,uuid,integer,jsonb),
+  public.record_agent_approval_resume_attempt(uuid,boolean,text),
+  public.record_agent_input_resume_attempt(uuid,boolean,text),
   public.claim_agent_effect(uuid,text,text,integer,text,text,text,integer,jsonb,integer),
   public.transition_agent_effect(uuid,text,text,text,text,jsonb,jsonb,uuid,integer,integer,integer),
   public.transition_agent_effect_operation(uuid,text,text,text,text,jsonb,jsonb,integer)
@@ -947,6 +1193,10 @@ ALTER FUNCTION public.release_agent_compute_slot(uuid,text) OWNER TO postgres;
 ALTER FUNCTION public.begin_agent_wait(uuid,text,text,text) OWNER TO postgres;
 ALTER FUNCTION public.mark_agent_task_terminal(uuid,text,jsonb,text,text) OWNER TO postgres;
 ALTER FUNCTION public.request_agent_cancellation(uuid,uuid,text) OWNER TO postgres;
+ALTER FUNCTION public.decide_agent_approval(uuid,uuid,uuid,text,uuid,text,text,text) OWNER TO postgres;
+ALTER FUNCTION public.record_agent_task_input(uuid,uuid,uuid,uuid,integer,jsonb) OWNER TO postgres;
+ALTER FUNCTION public.record_agent_approval_resume_attempt(uuid,boolean,text) OWNER TO postgres;
+ALTER FUNCTION public.record_agent_input_resume_attempt(uuid,boolean,text) OWNER TO postgres;
 ALTER FUNCTION public.claim_agent_effect(uuid,text,text,integer,text,text,text,integer,jsonb,integer) OWNER TO postgres;
 ALTER FUNCTION public.transition_agent_effect(uuid,text,text,text,text,jsonb,jsonb,uuid,integer,integer,integer) OWNER TO postgres;
 ALTER FUNCTION public.transition_agent_effect_operation(uuid,text,text,text,text,jsonb,jsonb,integer) OWNER TO postgres;

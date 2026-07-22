@@ -12,7 +12,12 @@ export type AgentTaskStoreClient = Awaited<ReturnType<typeof createServiceClient
 
 type RpcResult<T> = { data: T | null; error: { message: string } | null }
 
-export type CreatedAgentTurn = Readonly<{ id: string; messageId: string; created: boolean }>
+export type CreatedAgentTurn = Readonly<{
+  id: string
+  conversationId: string
+  messageId: string
+  created: boolean
+}>
 
 export type BeginWaitInput = Readonly<{
   taskId: string
@@ -53,20 +58,27 @@ export function createTaskStore(client?: AgentTaskStoreClient) {
   return {
     async createAgentTurn(input: CreateAgentTurnInput): Promise<CreatedAgentTurn> {
       const parsed = parseCreateAgentTurnInput(input)
-      if (!parsed.conversationId) {
-        throw new Error('conversationId is required when creating an agent turn')
-      }
       const db = await service()
       const result = assertRpc(await db.rpc('create_agent_turn', {
         p_workspace_id: parsed.workspaceId,
-        p_conversation_id: parsed.conversationId,
+        p_conversation_id: parsed.conversationId ?? null,
         p_actor_user_id: parsed.actorUserId,
         p_client_request_id: parsed.clientRequestId,
         p_instruction: parsed.instruction,
-      }) as RpcResult<Array<{ task_id: string; message_id: string; created: boolean }>>, 'create agent turn')
+      }) as RpcResult<Array<{
+        task_id: string
+        conversation_id: string
+        message_id: string
+        created: boolean
+      }>>, 'create agent turn')
       const row = result[0]
       if (!row) throw new Error('create agent turn: no row returned')
-      return { id: row.task_id, messageId: row.message_id, created: row.created }
+      return {
+        id: row.task_id,
+        conversationId: row.conversation_id,
+        messageId: row.message_id,
+        created: row.created,
+      }
     },
 
     bindWorkflowRun(taskId: string, runId: string): Promise<BindWorkflowRunResult> {
