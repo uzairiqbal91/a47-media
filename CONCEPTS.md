@@ -48,6 +48,11 @@ The fail-closed control a regulated content piece must pass before it can publis
 ### Compliance piece
 A unit of regulated content tracked through the gate, carrying its own status and version and bound to a workspace and an underlying content output. A piece exists only for regulated workspaces; non-regulated content never enters the gate.
 
+### Review status
+The non-regulated approval representation: a decided/draft/published state carried directly on the content output, distinct from the Compliance piece's status. It is the store the Publish chokepoint reads for non-regulated content — where no Compliance piece exists — set by a legacy review action that explicitly refuses to decide regulated content.
+
+Approval therefore lives in two disjoint stores keyed by regulated-ness: the Compliance piece for regulated content, the review status for everything else. Any action that must void approval on edit has to clear whichever store applies — voiding only the compliance piece leaves a non-regulated output approved and publishable, since the chokepoint reads the review status there.
+
 ### Regulated workspace
 A client workspace whose compliance jurisdiction is configured. Regulated-ness derives from the workspace jurisdiction (and from a piece already existing), never from request input; clearing the jurisdiction after a piece exists does not un-regulate that piece.
 
