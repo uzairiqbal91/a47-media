@@ -1490,3 +1490,143 @@ describe('story_shots motion_board_status — server-managed CAS claim (#364)', 
     expect(res.rowCount).toBe(1)
   })
 })
+
+describe('content_outputs SELECT staff/workspace arm (ENG-40, plan 2026-07-22-001 U3)', () => {
+  /**
+   * Realtime evaluates this exact policy PER EVENT as `authenticated`, so SELECT-visibility
+   * here IS the live-delivery boundary: a staff co-viewer who can SELECT the row receives its
+   * INSERT event; anyone who can't, doesn't. The arm mirrors resolveWorkspaceActor
+   * (created_by = actor OR is_staff(actor)) so DB-level and route-level authorization agree.
+   */
+
+  /** A workspace (created by a staff member) holding one piece of content a colleague made. */
+  async function seedStaffWorkspaceContent() {
+    return asAdmin(async (db) => {
+      const producer = await seedUser(db, { isStaff: true }) // ran the producing run
+      const coViewer = await seedUser(db, { isStaff: true }) // staff, neither producer nor creator
+      const outsider = await seedUser(db) // non-staff, non-member
+      const ws = await seedWorkspace(db, producer)
+      const { runId } = await seedRun(db, producer, { workspaceId: ws })
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO content_outputs (run_id, client_workspace_id, content, version_number, is_current, status)
+         VALUES ($1, $2, '"draft"'::jsonb, 1, true, 'final') RETURNING id`,
+        [runId, ws],
+      )
+      return { producer, coViewer, outsider, ws, outputId: rows[0].id }
+    })
+  }
+
+  it('lets a staff co-viewer SELECT a colleague’s content — the event realtime now delivers (R3)', async () => {
+    const { coViewer, outputId } = await seedStaffWorkspaceContent()
+    const res = await asRole('authenticated', coViewer, (db) =>
+      db.query('SELECT id FROM content_outputs WHERE id = $1', [outputId]),
+    )
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('keeps the producer’s own visibility — the owner arm is preserved', async () => {
+    const { producer, outputId } = await seedStaffWorkspaceContent()
+    const res = await asRole('authenticated', producer, (db) =>
+      db.query('SELECT id FROM content_outputs WHERE id = $1', [outputId]),
+    )
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('denies a non-staff non-member — cross-workspace isolation holds (R5)', async () => {
+    const { outsider, outputId } = await seedStaffWorkspaceContent()
+    const res = await asRole('authenticated', outsider, (db) =>
+      db.query('SELECT id FROM content_outputs WHERE id = $1', [outputId]),
+    )
+    expect(res.rowCount).toBe(0)
+  })
+
+  it('denies anon exactly as before', async () => {
+    const { outputId } = await seedStaffWorkspaceContent()
+    const res = await asRole('anon', null, (db) =>
+      db.query('SELECT id FROM content_outputs WHERE id = $1', [outputId]),
+    )
+    expect(res.rowCount).toBe(0)
+  })
+
+  it('leaves a non-staff workspace creator’s visibility exactly as before — own runs only', async () => {
+    // The workspace arm subqueries client_workspaces UNDER the caller's RLS, and owner_all
+    // requires is_staff — so for a non-staff creator it resolves zero rows and only the
+    // unchanged owner arm applies. This pins "non-staff/owner scoping unchanged" (R5).
+    const { owner, staffContentId, ownContentId } = await asAdmin(async (db) => {
+      const staff = await seedUser(db, { isStaff: true })
+      const owner = await seedUser(db) // legacy self-serve: created_by non-staff
+      const ws = await seedWorkspace(db, owner)
+
+      const { runId: staffRun } = await seedRun(db, staff, { workspaceId: ws })
+      const { rows: s } = await db.query<{ id: string }>(
+        `INSERT INTO content_outputs (run_id, client_workspace_id, content, version_number, is_current, status)
+         VALUES ($1, $2, '"staff-made"'::jsonb, 1, true, 'final') RETURNING id`,
+        [staffRun, ws],
+      )
+      const { runId: ownRun } = await seedRun(db, owner, { workspaceId: ws })
+      const { rows: o } = await db.query<{ id: string }>(
+        `INSERT INTO content_outputs (run_id, client_workspace_id, content, version_number, is_current, status)
+         VALUES ($1, $2, '"own"'::jsonb, 1, true, 'final') RETURNING id`,
+        [ownRun, ws],
+      )
+      return { owner, staffContentId: s[0].id, ownContentId: o[0].id }
+    })
+
+    const staffMade = await asRole('authenticated', owner, (db) =>
+      db.query('SELECT id FROM content_outputs WHERE id = $1', [staffContentId]),
+    )
+    const own = await asRole('authenticated', owner, (db) =>
+      db.query('SELECT id FROM content_outputs WHERE id = $1', [ownContentId]),
+    )
+    expect(staffMade.rowCount).toBe(0) // unchanged: staff-made content still invisible to them
+    expect(own.rowCount).toBe(1) // unchanged: their own run's content still visible
+  })
+
+  it('still denies a staff co-viewer UPDATE — the staff arm is SELECT-only', async () => {
+    const { coViewer, outputId } = await seedStaffWorkspaceContent()
+    const res = await asRole('authenticated', coViewer, (db) =>
+      db.query(`UPDATE content_outputs SET status = 'tampered' WHERE id = $1`, [outputId]),
+    )
+    expect(res.rowCount).toBe(0) // RLS filtered, not an error — the write policies are untouched
+  })
+
+  it('policy audit: same three policies, SELECT carries both new arms, writes untouched, no USING(true)', async () => {
+    const rows = await asAdmin(async (db) => {
+      const { rows } = await db.query<{
+        polname: string
+        qual: string | null
+        with_check: string | null
+        roles: string
+      }>(
+        `SELECT polname,
+                pg_get_expr(polqual, polrelid) AS qual,
+                pg_get_expr(polwithcheck, polrelid) AS with_check,
+                array_to_string(polroles::regrole[], ',') AS roles
+         FROM pg_policy
+         WHERE polrelid = 'public.content_outputs'::regclass
+         ORDER BY polname`,
+      )
+      return rows
+    })
+
+    expect(rows.map((r) => r.polname)).toEqual([
+      'content_outputs_insert_own',
+      'content_outputs_select_own',
+      'content_outputs_update_own',
+    ])
+    for (const r of rows) {
+      expect(r.roles).toContain('authenticated')
+      expect(r.roles).not.toContain('anon')
+    }
+
+    const select = rows.find((r) => r.polname === 'content_outputs_select_own')!
+    expect(select.qual).toContain('publisher_id') // owner arm preserved
+    expect(select.qual).toContain('is_staff') // NEW: staff arm
+    expect(select.qual).toContain('client_workspaces') // NEW: workspace-owner arm
+    expect(select.qual!.toLowerCase()).not.toMatch(/^\(?true\)?$/) // never USING (true)
+
+    // Writes kept their publisher-only shape — no staff arm leaked sideways.
+    expect(rows.find((r) => r.polname === 'content_outputs_insert_own')!.with_check).not.toContain('is_staff')
+    expect(rows.find((r) => r.polname === 'content_outputs_update_own')!.qual).not.toContain('is_staff')
+  })
+})
