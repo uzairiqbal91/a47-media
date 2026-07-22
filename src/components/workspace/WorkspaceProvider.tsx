@@ -41,17 +41,19 @@ export function WorkspaceProvider({
   const supabase = useMemo(() => createClient(), [])
   const workspaceId = workspace.id
 
-  // #348 (R5): per-workspace live feed. Subscribe to INSERTs on content_outputs for THIS workspace so
-  // a card the viewer's own run produced appears without a manual refresh — the fourth trigger for
+  // #348 (R5) + ENG-40: per-workspace live feed. Subscribe to INSERTs on content_outputs for
+  // THIS workspace so new content appears without a manual refresh — the fourth trigger for
   // ContentFeed's `feedRefreshKey` refetch (alongside chat SSE, useInFlightRunWatcher, manual).
   //
-  // INSERT-only on purpose: it avoids the video_progress heartbeat UPDATE firehose and re-shipping the
-  // large `content` jsonb. Delivery boundary (KTD5, NOT parity): browser realtime runs as
-  // `authenticated`, so Supabase evaluates the `content_outputs_select_own` policy per event — it
-  // delivers only rows whose run the VIEWER personally owns (`run.publisher_id = auth.uid()`). A
-  // co-viewer does NOT get a colleague's automation content live; that cross-staff case is the
-  // deferred Option B (needs a workspace-membership arm on the SELECT policy). No leak: the RLS
-  // subquery fails closed even against a forged filter.
+  // INSERT-only on purpose: it avoids the video_progress heartbeat UPDATE firehose and re-shipping
+  // the large `content` jsonb. Delivery boundary: browser realtime runs as `authenticated`, so
+  // Supabase evaluates `content_outputs_select_own` PER EVENT. Since migration
+  // 20260722_content_outputs_select_workspace_staff_arm (ENG-40, the formerly-deferred "Option B")
+  // that policy carries the resolver predicate — is_staff / workspace-owner / run-owner — so a
+  // colleague's or a cron automation's INSERT IS delivered to an authorized staff co-viewer, and
+  // the refetch (via the actor-client feed route) returns it. In an environment where that
+  // migration is not yet applied this degrades gracefully to own-rows-only. No leak: the policy
+  // fails closed for non-members even against a forged filter (pinned in rls-smoke.test.ts).
   useEffect(() => {
     const channel = supabase
       .channel(`content:${workspaceId}`)
