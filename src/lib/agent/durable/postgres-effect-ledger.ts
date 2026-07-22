@@ -5,6 +5,7 @@ import {
 } from './canonical-effect-args'
 import {
   EffectAlreadyClaimedError,
+  isAllowedEffectOperationCasTransition,
   isAllowedEffectTransition,
   type AgentEffect,
   type AgentEffectLedger,
@@ -120,6 +121,8 @@ function mapEffect(value: unknown): AgentEffect {
     safeResult: nullableObject(row, 'safe_result'),
     safeError: nullableObject(row, 'safe_error'),
     errorId: nullableString(row, 'error_id'),
+    determinismErrorId: nullableString(row, 'determinism_error_id'),
+    submissionStartedAt: nullableString(row, 'submission_started_at'),
     submittedAt: nullableString(row, 'submitted_at'),
     completedAt: nullableString(row, 'completed_at'),
     cancelRequestedAt: nullableString(row, 'cancel_requested_at'),
@@ -141,6 +144,7 @@ function mapOperation(value: unknown): AgentEffectOperation {
     safeResult: nullableObject(row, 'safe_result'),
     safeError: nullableObject(row, 'safe_error'),
     leaseExpiresAt: nullableString(row, 'lease_expires_at'),
+    submissionStartedAt: nullableString(row, 'submission_started_at'),
     createdAt: requiredString(row, 'created_at'),
     updatedAt: requiredString(row, 'updated_at'),
   }
@@ -310,6 +314,33 @@ export class PostgresEffectLedger implements AgentEffectLedger {
     })
   }
 
+  async beginEffectSubmission(input: {
+    effectId: string
+    claimOwner: string
+    claimToken: string
+  }) {
+    assertUuid(input.effectId, 'effectId')
+    assertText(input.claimOwner, 'claimOwner', 500)
+    assertUuid(input.claimToken, 'claimToken')
+    const value = await oneRpc(
+      this.db,
+      'begin_agent_effect_submission',
+      {
+        p_effect_id: input.effectId,
+        p_claim_owner: input.claimOwner,
+        p_claim_token: input.claimToken,
+      },
+      `SELECT public.begin_agent_effect_submission($1::uuid, $2::text, $3::uuid) AS value`,
+      [input.effectId, input.claimOwner, input.claimToken],
+      'begin effect submission',
+    )
+    const effect = mapEffect(value)
+    return {
+      ...effect,
+      claimToken: requiredString(record(value, 'begin effect submission'), 'claim_token'),
+    }
+  }
+
   markEffectSucceeded(input: EffectTransitionInput): Promise<AgentEffect> {
     return this.transitionChecked(input, 'succeeded')
   }
@@ -333,10 +364,12 @@ export class PostgresEffectLedger implements AgentEffectLedger {
   async claimOperation(input: {
     effectId: string
     operationKey: string
+    parentClaimToken: string
     leaseSeconds?: number
   }): Promise<EffectOperationClaimResult> {
     assertUuid(input.effectId, 'effectId')
     assertText(input.operationKey, 'operationKey', 200)
+    assertUuid(input.parentClaimToken, 'parentClaimToken')
     const leaseSeconds = input.leaseSeconds ?? 120
     assertLeaseSeconds(leaseSeconds)
     const value = await oneRpc(
@@ -345,29 +378,72 @@ export class PostgresEffectLedger implements AgentEffectLedger {
       {
         p_effect_id: input.effectId,
         p_operation_key: input.operationKey,
+        p_parent_claim_token: input.parentClaimToken,
         p_lease_seconds: leaseSeconds,
       },
       `SELECT public.claim_agent_effect_operation(
-         $1::uuid, $2::text, $3::integer
+         $1::uuid, $2::text, $3::uuid, $4::integer
        ) AS value`,
-      [input.effectId, input.operationKey, leaseSeconds],
+      [input.effectId, input.operationKey, input.parentClaimToken, leaseSeconds],
       'claim effect operation',
     )
     return operationClaimResult(value)
   }
 
-  async completeOperation(input: CompleteOperationInput): Promise<AgentEffectOperation> {
+  async beginOperationSubmission(input: {
+    effectId: string
+    operationKey: string
+    parentClaimToken: string
+    claimToken: string
+  }) {
     assertUuid(input.effectId, 'effectId')
     assertText(input.operationKey, 'operationKey', 200)
-    if (!isAllowedEffectTransition(input.expectedState, input.newState)) {
+    assertUuid(input.parentClaimToken, 'parentClaimToken')
+    assertUuid(input.claimToken, 'claimToken')
+    const value = await oneRpc(
+      this.db,
+      'begin_agent_effect_operation_submission',
+      {
+        p_effect_id: input.effectId,
+        p_operation_key: input.operationKey,
+        p_parent_claim_token: input.parentClaimToken,
+        p_claim_token: input.claimToken,
+      },
+      `SELECT public.begin_agent_effect_operation_submission(
+         $1::uuid, $2::text, $3::uuid, $4::uuid
+       ) AS value`,
+      [input.effectId, input.operationKey, input.parentClaimToken, input.claimToken],
+      'begin effect operation submission',
+    )
+    const operation = mapOperation(value)
+    return {
+      ...operation,
+      claimToken: requiredString(record(value, 'begin effect operation submission'), 'claim_token'),
+    }
+  }
+
+  completeOperation(input: CompleteOperationInput): Promise<AgentEffectOperation> {
+    assertUuid(input.effectId, 'effectId')
+    assertText(input.operationKey, 'operationKey', 200)
+    if (!isAllowedEffectOperationCasTransition(input.expectedState, input.newState)) {
       throw new Error(`Illegal effect operation transition ${input.expectedState} -> ${input.newState}`)
     }
     if (input.externalId) assertText(input.externalId, 'externalId', 1_000)
+    if (input.newState === 'submitted' && !input.externalId?.trim()) {
+      throw new Error('externalId is required for a submitted operation')
+    }
+    assertUuid(input.parentClaimToken, 'parentClaimToken')
     if (input.claimToken) assertUuid(input.claimToken, 'claimToken')
     if (input.expectedState === 'claimed' && !input.claimToken) {
       throw new Error('claimToken is required to transition a claimed operation')
     }
     if (input.leaseSeconds !== undefined) assertLeaseSeconds(input.leaseSeconds)
+    return this.completeOperationValidated(input)
+  }
+
+  private async completeOperationValidated(
+    input: CompleteOperationInput,
+  ): Promise<AgentEffectOperation> {
     const value = await oneRpc(
       this.db,
       'transition_agent_effect_operation',
@@ -380,11 +456,12 @@ export class PostgresEffectLedger implements AgentEffectLedger {
         p_safe_result: input.safeResult ?? null,
         p_safe_error: input.safeError ?? null,
         p_lease_seconds: input.leaseSeconds ?? null,
+        p_parent_claim_token: input.parentClaimToken,
         p_claim_token: input.claimToken ?? null,
       },
       `SELECT public.transition_agent_effect_operation(
          $1::uuid, $2::text, $3::text, $4::text, $5::text,
-         $6::jsonb, $7::jsonb, $8::integer, $9::uuid
+         $6::jsonb, $7::jsonb, $8::integer, $9::uuid, $10::uuid
        ) AS value`,
       [
         input.effectId,
@@ -395,6 +472,7 @@ export class PostgresEffectLedger implements AgentEffectLedger {
         input.safeResult ?? null,
         input.safeError ?? null,
         input.leaseSeconds ?? null,
+        input.parentClaimToken,
         input.claimToken ?? null,
       ],
       'transition effect operation',

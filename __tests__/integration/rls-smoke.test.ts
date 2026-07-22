@@ -1383,14 +1383,14 @@ describe('agent chat attribution — server-managed (U8)', () => {
     ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
   })
 
-  it('still lets the owner write NON-attribution columns (not a blanket block)', async () => {
+  it('keeps conversation and message writes on the server-managed runtime path', async () => {
     const { owner, conversationId, messageId } = await seed()
-    const t = await asRole('authenticated', owner, (db) =>
-      db.query(`UPDATE agent_conversations SET title = 'renamed' WHERE id = $1`, [conversationId]))
-    expect(t.rowCount).toBe(1)
-    const c = await asRole('authenticated', owner, (db) =>
-      db.query(`UPDATE agent_messages SET content = 'edited' WHERE id = $1`, [messageId]))
-    expect(c.rowCount).toBe(1)
+    await expect(asRole('authenticated', owner, (db) =>
+      db.query(`UPDATE agent_conversations SET title = 'renamed' WHERE id = $1`, [conversationId])))
+      .rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    await expect(asRole('authenticated', owner, (db) =>
+      db.query(`UPDATE agent_messages SET content = 'edited' WHERE id = $1`, [messageId])))
+      .rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
   })
 
   it('still lets the real service-role path stamp attribution (proven the other way)', async () => {

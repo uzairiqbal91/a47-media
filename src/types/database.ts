@@ -5647,6 +5647,23 @@ export type Database = {
         }
         Returns: Json
       }
+      begin_agent_effect_operation_submission: {
+        Args: {
+          p_claim_token: string
+          p_effect_id: string
+          p_operation_key: string
+          p_parent_claim_token: string
+        }
+        Returns: Json
+      }
+      begin_agent_effect_submission: {
+        Args: {
+          p_claim_owner: string
+          p_claim_token: string
+          p_effect_id: string
+        }
+        Returns: Json
+      }
       begin_agent_wait: {
         Args: {
           p_current_stage: string
@@ -5680,6 +5697,7 @@ export type Database = {
           p_effect_id: string
           p_lease_seconds?: number
           p_operation_key: string
+          p_parent_claim_token: string
         }
         Returns: Json
       }
@@ -5928,6 +5946,7 @@ export type Database = {
           p_lease_seconds?: number
           p_new_state: string
           p_operation_key: string
+          p_parent_claim_token?: string
           p_safe_error?: Json
           p_safe_result?: Json
         }

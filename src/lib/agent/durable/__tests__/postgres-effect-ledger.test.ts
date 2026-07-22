@@ -38,6 +38,8 @@ function effectRow(overrides: Record<string, unknown> = {}) {
     safe_result: null,
     safe_error: null,
     error_id: null,
+    determinism_error_id: null,
+    submission_started_at: null,
     submitted_at: null,
     completed_at: null,
     cancel_requested_at: null,
@@ -200,13 +202,32 @@ describe('PostgresEffectLedger claims', () => {
     const ledger = new PostgresEffectLedger({ query })
 
     await expect(ledger.claimEffect(claimInput({
-      privateArgs: { payload: 'x'.repeat(65_536) },
+      privateArgs: { recoverableData: 'x'.repeat(65_536) },
     }))).rejects.toThrow(/64 KiB/)
     expect(query).not.toHaveBeenCalled()
   })
 })
 
 describe('PostgresEffectLedger transitions', () => {
+  it('durably fences the pre-provider-contact boundary before submission', async () => {
+    const query = queryReturning(effectRow({
+      submission_started_at: '2026-07-22T11:00:30.000Z',
+    }))
+    const ledger = new PostgresEffectLedger({ query })
+
+    await expect(ledger.beginEffectSubmission({
+      effectId: EFFECT_ID,
+      claimOwner: 'worker-a',
+      claimToken: '80000000-0000-4000-8000-000000000008',
+    })).resolves.toMatchObject({
+      state: 'claimed',
+      submissionStartedAt: '2026-07-22T11:00:30.000Z',
+    })
+    expect(query.mock.calls[0]?.[1]).toEqual([
+      EFFECT_ID, 'worker-a', '80000000-0000-4000-8000-000000000008',
+    ])
+  })
+
   it('persists provider acceptance and its external id in the immediate CAS write', async () => {
     const query = queryReturning(effectRow({
       state: 'submitted',
@@ -324,6 +345,7 @@ describe('PostgresEffectLedger operation checkpoints', () => {
       external_id: null,
       safe_result: null,
       safe_error: null,
+      submission_started_at: null,
       lease_expires_at: '2026-07-22T12:00:00.000Z',
       created_at: '2026-07-22T11:00:00.000Z',
       updated_at: '2026-07-22T11:00:00.000Z',
@@ -334,11 +356,12 @@ describe('PostgresEffectLedger operation checkpoints', () => {
     await expect(ledger.claimOperation({
       effectId: EFFECT_ID,
       operationKey: 'provider-submit',
+      parentClaimToken: '80000000-0000-4000-8000-000000000008',
       leaseSeconds: 120,
     })).resolves.toMatchObject({ kind: 'claimed', operation: { state: 'claimed' } })
     expect(query).toHaveBeenCalledWith(
       expect.stringMatching(/public\.claim_agent_effect_operation/),
-      [EFFECT_ID, 'provider-submit', 120],
+      [EFFECT_ID, 'provider-submit', '80000000-0000-4000-8000-000000000008', 120],
     )
   })
 
@@ -353,6 +376,7 @@ describe('PostgresEffectLedger operation checkpoints', () => {
       external_id: 'job-1',
       safe_result: { done: true },
       safe_error: null,
+      submission_started_at: '2026-07-22T11:00:30.000Z',
       lease_expires_at: null,
       created_at: '2026-07-22T11:00:00.000Z',
       updated_at: '2026-07-22T11:01:00.000Z',
@@ -361,6 +385,7 @@ describe('PostgresEffectLedger operation checkpoints', () => {
     await expect(new PostgresEffectLedger({ query: succeeded }).claimOperation({
       effectId: EFFECT_ID,
       operationKey: 'provider-submit',
+      parentClaimToken: '80000000-0000-4000-8000-000000000008',
     })).resolves.toMatchObject({
       kind: 'replay_succeeded',
       operation: { safeResult: { done: true } },
@@ -371,11 +396,12 @@ describe('PostgresEffectLedger operation checkpoints', () => {
       effect_id: EFFECT_ID,
       operation_key: 'provider-submit',
       state: 'claimed',
-      claim_token: null,
+      claim_token: '90000000-0000-4000-8000-000000000009',
       claim_attempts: 1,
       external_id: null,
       safe_result: null,
       safe_error: null,
+      submission_started_at: null,
       lease_expires_at: '2026-07-22T12:00:00.000Z',
       created_at: '2026-07-22T11:00:00.000Z',
       updated_at: '2026-07-22T11:01:00.000Z',
@@ -384,6 +410,7 @@ describe('PostgresEffectLedger operation checkpoints', () => {
     await expect(new PostgresEffectLedger({ query: active }).claimOperation({
       effectId: EFFECT_ID,
       operationKey: 'provider-submit',
+      parentClaimToken: '80000000-0000-4000-8000-000000000008',
     })).rejects.toBeInstanceOf(EffectAlreadyClaimedError)
   })
 
@@ -398,6 +425,7 @@ describe('PostgresEffectLedger operation checkpoints', () => {
       external_id: 'job-1',
       safe_result: null,
       safe_error: null,
+      submission_started_at: '2026-07-22T11:00:30.000Z',
       lease_expires_at: null,
       created_at: '2026-07-22T11:00:00.000Z',
       updated_at: '2026-07-22T11:01:00.000Z',
@@ -409,6 +437,7 @@ describe('PostgresEffectLedger operation checkpoints', () => {
       operationKey: 'provider-submit',
       expectedState: 'claimed',
       newState: 'submitted',
+      parentClaimToken: '80000000-0000-4000-8000-000000000008',
       claimToken: '90000000-0000-4000-8000-000000000009',
       externalId: 'job-1',
     })
@@ -416,7 +445,55 @@ describe('PostgresEffectLedger operation checkpoints', () => {
     expect(query).toHaveBeenCalledOnce()
     expect(query.mock.calls[0]?.[1]).toEqual([
       EFFECT_ID, 'provider-submit', 'claimed', 'submitted', 'job-1', null, null, null,
+      '80000000-0000-4000-8000-000000000008',
       '90000000-0000-4000-8000-000000000009',
     ])
+  })
+
+  it('fences child provider contact with both parent and operation tokens', async () => {
+    const query = queryReturning({
+      id: '70000000-0000-4000-8000-000000000007',
+      effect_id: EFFECT_ID,
+      operation_key: 'provider-submit',
+      state: 'claimed',
+      claim_token: '90000000-0000-4000-8000-000000000009',
+      claim_attempts: 1,
+      external_id: null,
+      safe_result: null,
+      safe_error: null,
+      submission_started_at: '2026-07-22T11:00:30.000Z',
+      lease_expires_at: '2026-07-22T12:00:00.000Z',
+      created_at: '2026-07-22T11:00:00.000Z',
+      updated_at: '2026-07-22T11:00:30.000Z',
+    })
+    const ledger = new PostgresEffectLedger({ query })
+
+    await ledger.beginOperationSubmission({
+      effectId: EFFECT_ID,
+      operationKey: 'provider-submit',
+      parentClaimToken: '80000000-0000-4000-8000-000000000008',
+      claimToken: '90000000-0000-4000-8000-000000000009',
+    })
+    expect(query.mock.calls[0]?.[1]).toEqual([
+      EFFECT_ID,
+      'provider-submit',
+      '80000000-0000-4000-8000-000000000008',
+      '90000000-0000-4000-8000-000000000009',
+    ])
+  })
+
+  it('rejects submitted operation checkpoints without an external id before database I/O', () => {
+    const query = queryReturning({})
+    const ledger = new PostgresEffectLedger({ query })
+
+    expect(() => ledger.completeOperation({
+      effectId: EFFECT_ID,
+      operationKey: 'provider-submit',
+      expectedState: 'claimed',
+      newState: 'submitted',
+      parentClaimToken: '80000000-0000-4000-8000-000000000008',
+      claimToken: '90000000-0000-4000-8000-000000000009',
+    })).toThrow(/externalId is required/)
+    expect(query).not.toHaveBeenCalled()
   })
 })

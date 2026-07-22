@@ -33,7 +33,9 @@ const SERVICE_ONLY_RPCS = [
   'record_agent_approval_resume_attempt',
   'record_agent_input_resume_attempt',
   'claim_agent_effect',
+  'begin_agent_effect_submission',
   'claim_agent_effect_operation',
+  'begin_agent_effect_operation_submission',
   'transition_agent_effect',
   'transition_agent_effect_operation',
 ] as const
@@ -158,6 +160,28 @@ describe('agent runtime grants and RLS', () => {
            ) AS has_default_table_grant`,
       )
       expect(rows[0]).toEqual({ can_create: false, has_default_table_grant: false })
+
+      for (const table of ['effects', 'effect_operations']) {
+        const { rows: privileges } = await db.query<{
+          select: boolean
+          insert: boolean
+          update: boolean
+          delete: boolean
+        }>(
+          `SELECT
+             has_table_privilege('agent_runtime_role', $1, 'SELECT') AS select,
+             has_table_privilege('agent_runtime_role', $1, 'INSERT') AS insert,
+             has_table_privilege('agent_runtime_role', $1, 'UPDATE') AS update,
+             has_table_privilege('agent_runtime_role', $1, 'DELETE') AS delete`,
+          [`agent_runtime.${table}`],
+        )
+        expect(privileges[0], table).toEqual({
+          select: true,
+          insert: false,
+          update: false,
+          delete: false,
+        })
+      }
     })
   })
 
@@ -295,7 +319,9 @@ describe('agent runtime grants and RLS', () => {
     })
 
     const error = await serviceConnection(async (db) => {
-      const { rows } = await db.query<{ claim_agent_effect: { id: string } }>(
+      const { rows } = await db.query<{
+        claim_agent_effect: { id: string; claim_token: string }
+      }>(
         `SELECT public.claim_agent_effect(
            $1, 'tool-1', 'research_topic', 1, 'sha256:args', 'provider-key-1', 'worker-1'
          )`,
@@ -303,12 +329,12 @@ describe('agent runtime grants and RLS', () => {
       )
       return db.query(
         `SELECT public.transition_agent_effect_operation(
-           $1, 'submit', NULL, 'succeeded', 'external-1'
+           $1, 'submit', NULL, 'succeeded', 'external-1', NULL, NULL, NULL, $2, NULL
          )`,
-        [rows[0].claim_agent_effect.id],
+        [rows[0].claim_agent_effect.id, rows[0].claim_agent_effect.claim_token],
       ).then(() => null).catch((caught: unknown) => caught)
     })
-    expect(pgErrorCode(error)).toBe('23514')
+    expect(pgErrorCode(error)).toBe('P0002')
   })
 
   it('rejects resubmitting a parent effect after an indeterminate external outcome', async () => {
@@ -316,8 +342,12 @@ describe('agent runtime grants and RLS', () => {
 
     await serviceConnection(async (db) => {
       await db.query(
+        `SELECT public.begin_agent_effect_submission($1, 'worker-1', $2)`,
+        [effect.id, effect.claimToken],
+      )
+      await db.query(
         `SELECT public.transition_agent_effect(
-           $1, 'claimed', 'submitted', 'worker-1', NULL, NULL, NULL, NULL,
+           $1, 'claimed', 'submitted', 'worker-1', 'external-1', NULL, NULL, NULL,
            NULL, NULL, NULL, $2
          )`,
         [effect.id, effect.claimToken],
@@ -350,23 +380,31 @@ describe('agent runtime grants and RLS', () => {
       const { rows } = await db.query<{
         claim_agent_effect_operation: { claim_token: string }
       }>(
-        `SELECT public.claim_agent_effect_operation($1, 'submit', 120)`,
-        [effect.id],
+        `SELECT public.claim_agent_effect_operation($1, 'submit', $2, 120)`,
+        [effect.id, effect.claimToken],
       )
       const claimToken = rows[0].claim_agent_effect_operation.claim_token
       await db.query(
-        `SELECT public.transition_agent_effect_operation(
-           $1, 'submit', 'claimed', 'submitted', NULL, NULL, NULL, NULL, $2
-         )`,
-        [effect.id, claimToken],
+        `SELECT public.begin_agent_effect_operation_submission($1, 'submit', $2, $3)`,
+        [effect.id, effect.claimToken, claimToken],
       )
       await db.query(
-        `SELECT public.transition_agent_effect_operation($1, 'submit', 'submitted', 'indeterminate')`,
-        [effect.id],
+        `SELECT public.transition_agent_effect_operation(
+           $1, 'submit', 'claimed', 'submitted', 'external-1', NULL, NULL, NULL, $2, $3
+         )`,
+        [effect.id, effect.claimToken, claimToken],
+      )
+      await db.query(
+        `SELECT public.transition_agent_effect_operation(
+           $1, 'submit', 'submitted', 'indeterminate', NULL, NULL, NULL, NULL, $2, NULL
+         )`,
+        [effect.id, effect.claimToken],
       )
       const error = await db.query(
-        `SELECT public.transition_agent_effect_operation($1, 'submit', 'indeterminate', 'submitted')`,
-        [effect.id],
+        `SELECT public.transition_agent_effect_operation(
+           $1, 'submit', 'indeterminate', 'submitted', NULL, NULL, NULL, NULL, $2, NULL
+         )`,
+        [effect.id, effect.claimToken],
       ).then(() => null).catch((caught: unknown) => caught)
 
       expect(pgErrorCode(error)).toBe('23514')

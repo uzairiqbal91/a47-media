@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   AGENT_EFFECT_STATES,
   isAllowedEffectTransition,
+  isAllowedEffectOperationCasTransition,
   type AgentEffectState,
 } from '../effect-ledger'
 import {
@@ -52,6 +53,16 @@ describe('agent effect state machine', () => {
       'cancel_requested',
       'cancelled',
     ])
+  })
+
+  it.each(
+    AGENT_EFFECT_STATES.flatMap((from) =>
+      AGENT_EFFECT_STATES.map((to) => ({ from, to })),
+    ),
+  )('keeps operation CAS $from -> $to behind claim RPC acquisition', ({ from, to }) => {
+    expect(isAllowedEffectOperationCasTransition(from, to)).toBe(
+      ALLOWED_TRANSITIONS.has(`${from}->${to}`) && `${from}->${to}` !== 'pending->claimed',
+    )
   })
 })
 
@@ -110,6 +121,24 @@ describe('private effect arguments', () => {
   })
 
   it('rejects private arguments larger than 64 KiB after redaction', () => {
-    expect(() => preparePrivateEffectArgs({ payload: 'x'.repeat(65_536) })).toThrow(/64 KiB/)
+    expect(() => preparePrivateEffectArgs({ recoverableData: 'x'.repeat(65_536) })).toThrow(/64 KiB/)
+  })
+
+  it('strips semantic secret and raw provider request key variants', () => {
+    expect(preparePrivateEffectArgs({
+      keep: 'safe',
+      api_token: 'secret',
+      oauthToken: 'secret',
+      xApiKey: 'secret',
+      authHeader: 'secret',
+      sessionCookieValue: 'secret',
+      providerRequest: { prompt: 'private' },
+      rawPayload: { private: true },
+      nested: {
+        clientCredentialValue: 'secret',
+        requestBody: { private: true },
+        keepNested: 1,
+      },
+    })).toEqual({ keep: 'safe', nested: { keepNested: 1 } })
   })
 })

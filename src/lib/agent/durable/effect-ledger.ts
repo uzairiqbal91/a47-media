@@ -29,6 +29,14 @@ export function isAllowedEffectTransition(
   return EFFECT_TRANSITIONS[from].includes(to)
 }
 
+/** Operation acquisition is exclusively owned by claimOperation; CAS settles acquired rows. */
+export function isAllowedEffectOperationCasTransition(
+  from: AgentEffectState,
+  to: AgentEffectState,
+): boolean {
+  return from !== 'pending' && isAllowedEffectTransition(from, to)
+}
+
 export type AgentEffect = Readonly<{
   id: string
   taskId: string
@@ -55,6 +63,8 @@ export type AgentEffect = Readonly<{
   safeResult: Record<string, unknown> | null
   safeError: Record<string, unknown> | null
   errorId: string | null
+  determinismErrorId: string | null
+  submissionStartedAt: string | null
   submittedAt: string | null
   completedAt: string | null
   cancelRequestedAt: string | null
@@ -73,6 +83,7 @@ export type AgentEffectOperation = Readonly<{
   safeResult: Record<string, unknown> | null
   safeError: Record<string, unknown> | null
   leaseExpiresAt: string | null
+  submissionStartedAt: string | null
   createdAt: string
   updatedAt: string
 }>
@@ -123,6 +134,7 @@ export type CompleteOperationInput = Readonly<{
   operationKey: string
   expectedState: AgentEffectState
   newState: AgentEffectState
+  parentClaimToken: string
   claimToken?: string
   externalId?: string
   safeResult?: Record<string, unknown>
@@ -132,6 +144,11 @@ export type CompleteOperationInput = Readonly<{
 
 export interface AgentEffectLedger {
   claimEffect(input: ClaimEffectInput): Promise<EffectClaimResult>
+  beginEffectSubmission(input: {
+    effectId: string
+    claimOwner: string
+    claimToken: string
+  }): Promise<ClaimedAgentEffect>
   markEffectSubmitted(input: {
     effectId: string
     claimOwner: string
@@ -146,8 +163,15 @@ export interface AgentEffectLedger {
   claimOperation(input: {
     effectId: string
     operationKey: string
+    parentClaimToken: string
     leaseSeconds?: number
   }): Promise<EffectOperationClaimResult>
+  beginOperationSubmission(input: {
+    effectId: string
+    operationKey: string
+    parentClaimToken: string
+    claimToken: string
+  }): Promise<ClaimedAgentEffectOperation>
   completeOperation(input: CompleteOperationInput): Promise<AgentEffectOperation>
 }
 

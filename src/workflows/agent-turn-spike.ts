@@ -209,6 +209,11 @@ async function fakePaidActionStep(
     throw new Error(`Fake paid action requires reconciliation (${claim.effect.id})`)
   }
 
+  await ledger.beginEffectSubmission({
+    effectId: claim.effect.id,
+    claimOwner,
+    claimToken: claim.effect.claimToken,
+  })
   const result: FakePaidResult = {
     receiptId: `fake-${input.taskId}-${toolCallId}`,
     label: args.label,

@@ -1,25 +1,19 @@
 import { createHash } from 'node:crypto'
 
 const MAX_PRIVATE_ARGS_BYTES = 64 * 1024
-const REDACTED_KEYS = new Set([
-  'authorization',
-  'cookie',
-  'setcookie',
-  'headers',
-  'credential',
-  'credentials',
-  'apikey',
-  'secret',
-  'clientsecret',
-  'password',
+const SENSITIVE_KEY_FRAGMENTS = [
   'token',
-  'accesstoken',
-  'refreshtoken',
-  'providerbody',
-  'providerrequestbody',
-  'requestbody',
-  'rawbody',
-])
+  'secret',
+  'credential',
+  'apikey',
+  'authorization',
+  'password',
+  'cookie',
+  'header',
+  'request',
+  'body',
+  'payload',
+] as const
 
 type CanonicalJson = null | boolean | number | string | CanonicalJson[] | {
   [key: string]: CanonicalJson
@@ -106,6 +100,11 @@ function normalizedKey(key: string): string {
   return key.toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
+function isSensitivePrivateKey(key: string): boolean {
+  const normalized = normalizedKey(key)
+  return SENSITIVE_KEY_FRAGMENTS.some((fragment) => normalized.includes(fragment))
+}
+
 function redactPrivateValue(value: unknown, seen: WeakSet<object>): CanonicalJson {
   if (value === undefined || value === null) return null
   if (typeof value === 'string' || typeof value === 'boolean') return value
@@ -126,7 +125,7 @@ function redactPrivateValue(value: unknown, seen: WeakSet<object>): CanonicalJso
     }
     const redacted: Record<string, CanonicalJson> = {}
     for (const key of Object.keys(value).sort()) {
-      if (REDACTED_KEYS.has(normalizedKey(key))) continue
+      if (isSensitivePrivateKey(key)) continue
       const item = (value as Record<string, unknown>)[key]
       if (item !== undefined) redacted[key] = redactPrivateValue(item, seen)
     }
