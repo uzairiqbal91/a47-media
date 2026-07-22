@@ -1,0 +1,98 @@
+import { describe, expect, it } from 'vitest'
+import { replaceArticleBody, resolveArticleBody } from './article-body'
+
+/**
+ * The resolver is the single source of truth for WHERE a text body lives — the U1 display, the
+ * U2/U3 exports, and the U4 edit-text write all go through it. If resolution and write-back ever
+ * disagreed, an edit would orphan the original body (and its `Sources:` block) in a stale
+ * sibling field — the failure mode the plan calls out in Dependencies/Assumptions.
+ */
+describe('resolveArticleBody', () => {
+  it('resolves a bare-string body at path []', () => {
+    expect(resolveArticleBody('## Hello')).toEqual({ body: '## Hello', path: [] })
+  })
+
+  it('resolves `{ content: "…" }` (wrapper string)', () => {
+    expect(resolveArticleBody({ content: 'body text' })).toEqual({ body: 'body text', path: ['content'] })
+  })
+
+  it('resolves `{ content: { body } }` (generic text prompt shape)', () => {
+    const content = { content: { title: 'T', body: 'the body', metadata: {} } }
+    expect(resolveArticleBody(content)).toEqual({ body: 'the body', path: ['content', 'body'] })
+  })
+
+  it('resolves root-level `body` (legacy unwrapped row)', () => {
+    expect(resolveArticleBody({ title: 'T', body: 'root body' })).toEqual({ body: 'root body', path: ['body'] })
+  })
+
+  it('resolves `full_text` and `conclusion` (appendFootnoteToTextContent targets)', () => {
+    expect(resolveArticleBody({ full_text: 'ft' })?.path).toEqual(['full_text'])
+    expect(resolveArticleBody({ content: { conclusion: 'cc' } })?.path).toEqual(['content', 'conclusion'])
+  })
+
+  it('prefers the wrapper over the root, matching appendFootnoteToTextContent precedence', () => {
+    const content = { body: 'root body', content: { body: 'wrapper body' } }
+    expect(resolveArticleBody(content)?.body).toBe('wrapper body')
+  })
+
+  it('prefers `body` over `full_text` within one container', () => {
+    expect(resolveArticleBody({ body: 'b', full_text: 'f' })?.body).toBe('b')
+  })
+
+  it('returns null for empty, non-string, or bodiless content', () => {
+    expect(resolveArticleBody('')).toBeNull()
+    expect(resolveArticleBody('   ')).toBeNull()
+    expect(resolveArticleBody(null)).toBeNull()
+    expect(resolveArticleBody(undefined)).toBeNull()
+    expect(resolveArticleBody(42)).toBeNull()
+    expect(resolveArticleBody({ title: 'only a title' })).toBeNull()
+    expect(resolveArticleBody({ slides: [] })).toBeNull()
+  })
+
+  it('rejects the bare format sentinels — a carousel/infographic row is not an editable text body', () => {
+    // These are format discriminators (gate.ts reads `content === 'CAROUSEL_FORMAT'`), not prose;
+    // resolving them as text would let edit-text overwrite the row's own format signal.
+    expect(resolveArticleBody('CAROUSEL_FORMAT')).toBeNull()
+    expect(resolveArticleBody('INFOGRAPHIC_FORMAT')).toBeNull()
+  })
+})
+
+describe('replaceArticleBody', () => {
+  it('replaces the whole value for a bare-string body', () => {
+    const resolved = resolveArticleBody('old')!
+    expect(replaceArticleBody('old', resolved, 'new')).toBe('new')
+  })
+
+  it('writes back to the SAME wrapper key, leaving siblings untouched', () => {
+    const content = { content: { title: 'T', body: 'old', metadata: { words: 3 } }, other: 1 }
+    const resolved = resolveArticleBody(content)!
+    const next = replaceArticleBody(content, resolved, 'new') as typeof content
+
+    expect(next.content.body).toBe('new')
+    expect(next.content.title).toBe('T')
+    expect(next.content.metadata).toEqual({ words: 3 })
+    expect(next.other).toBe(1)
+    // No new root `body` key appeared.
+    expect('body' in next).toBe(false)
+    // Input not mutated.
+    expect(content.content.body).toBe('old')
+  })
+
+  it('writes back to `full_text`, not a new `body` key', () => {
+    const content = { content: { full_text: 'old ft' } }
+    const resolved = resolveArticleBody(content)!
+    const next = replaceArticleBody(content, resolved, 'new ft') as typeof content
+
+    expect(next.content.full_text).toBe('new ft')
+    expect('body' in next.content).toBe(false)
+  })
+
+  it('writes back to a root-level key without touching the wrapper', () => {
+    const content = { body: 'old root', content: { title: 'T' } }
+    const resolved = resolveArticleBody(content)!
+    const next = replaceArticleBody(content, resolved, 'new root') as typeof content
+
+    expect(next.body).toBe('new root')
+    expect(next.content).toEqual({ title: 'T' })
+  })
+})
