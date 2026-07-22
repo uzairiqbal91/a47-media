@@ -1,0 +1,144 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`characterization: current layout geometry is pinned > dense storyboard uses the scale-down ladder before dropping 1`] = `
+{
+  "cardCount": 7,
+  "droppedSections": [],
+  "scale": 1.44,
+}
+`;
+
+exports[`characterization: current layout geometry is pinned > long-headline storyboard geometry 1`] = `
+{
+  "cardCount": 2,
+  "droppedSections": [],
+  "titleLines": [
+    "LIM GUAN ENG",
+    "ANNOUNCES A",
+    "COMPREHENSIVE NATION…",
+    "The works minister said the programme would be funded",
+    "through a realignment of existing federal allocations rather",
+    "than new borrowing.",
+  ],
+}
+`;
+
+exports[`characterization: current layout geometry is pinned > typical storyboard at 1:1 1`] = `
+{
+  "cardCount": 4,
+  "cards": [
+    {
+      "h": 208,
+      "lines": 1,
+      "w": 1904,
+      "x": 128,
+      "y": 821,
+    },
+    {
+      "h": 208,
+      "lines": 1,
+      "w": 1904,
+      "x": 128,
+      "y": 1108,
+    },
+    {
+      "h": 208,
+      "lines": 1,
+      "w": 1904,
+      "x": 128,
+      "y": 1396,
+    },
+    {
+      "h": 208,
+      "lines": 1,
+      "w": 1904,
+      "x": 128,
+      "y": 1683,
+    },
+  ],
+  "droppedSections": [],
+  "scale": 2,
+  "scrimBottom": 853,
+  "titleLineCount": 4,
+}
+`;
+
+exports[`characterization: current layout geometry is pinned > typical storyboard at 9:16 1`] = `
+{
+  "cardCount": 4,
+  "cards": [
+    {
+      "h": 364,
+      "lines": 3,
+      "w": 1904,
+      "x": 128,
+      "y": 821,
+    },
+    {
+      "h": 364,
+      "lines": 3,
+      "w": 1904,
+      "x": 128,
+      "y": 1528,
+    },
+    {
+      "h": 364,
+      "lines": 3,
+      "w": 1904,
+      "x": 128,
+      "y": 2236,
+    },
+    {
+      "h": 364,
+      "lines": 3,
+      "w": 1904,
+      "x": 128,
+      "y": 2943,
+    },
+  ],
+  "droppedSections": [],
+  "scale": 2,
+  "scrimBottom": 853,
+  "titleLineCount": 4,
+}
+`;
+
+exports[`characterization: current layout geometry is pinned > typical storyboard at 16:9 1`] = `
+{
+  "cardCount": 4,
+  "cards": [
+    {
+      "h": 208,
+      "lines": 1,
+      "w": 3584,
+      "x": 128,
+      "y": 596,
+    },
+    {
+      "h": 208,
+      "lines": 1,
+      "w": 3584,
+      "x": 128,
+      "y": 940,
+    },
+    {
+      "h": 208,
+      "lines": 1,
+      "w": 3584,
+      "x": 128,
+      "y": 1283,
+    },
+    {
+      "h": 208,
+      "lines": 1,
+      "w": 3584,
+      "x": 128,
+      "y": 1627,
+    },
+  ],
+  "droppedSections": [],
+  "scale": 2,
+  "scrimBottom": 628,
+  "titleLineCount": 2,
+}
+`;
