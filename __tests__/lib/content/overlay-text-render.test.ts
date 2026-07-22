@@ -42,10 +42,16 @@ describe('overlay text render (U1 — real glyphs, not string assert)', () => {
   it('resolves the bundled Montserrat family (700 + 400) with real font bytes', () => {
     expect(OVERLAY_FONT_FAMILY).toBe('Montserrat')
     const fonts = loadOverlayFonts()
-    expect(fonts.map((f) => f.weight).sort()).toEqual([400, 700])
-    for (const f of fonts) {
-      expect(f.name).toBe('Montserrat')
+    const montserrat = fonts.filter((f) => f.name === 'Montserrat')
+    expect(montserrat.map((f) => f.weight).sort()).toEqual([400, 700])
+    for (const f of montserrat) {
       expect(f.data.byteLength).toBeGreaterThan(50_000) // a real TTF, not an empty buffer
+    }
+    // U3: the non-Latin/symbol fallback chain is registered alongside (Latin still resolves to
+    // Montserrat first; per-family coverage is asserted in overlay-text-layer.test.ts).
+    const families = new Set(fonts.map((f) => f.name))
+    for (const fallback of ['Noto Sans SC', 'Noto Sans Arabic', 'Noto Sans Bengali', 'Noto Sans Devanagari', 'Noto Sans Tamil', 'Noto Sans Symbols 2']) {
+      expect(families.has(fallback), fallback).toBe(true)
     }
   })
 
