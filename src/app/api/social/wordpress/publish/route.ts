@@ -4,10 +4,20 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connection-store'
 import { publishToWordPress, type WordPressFeaturedImage } from '@/lib/social/wordpress/wordpress-client'
 import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
-import { safeFetch, MAX_IMAGE_SIZE } from '@/lib/net/safe-fetch'
+import { safeFetch } from '@/lib/net/safe-fetch'
+import sharp from 'sharp'
 import type { ContentOutputDetails } from '@/types/content-output'
 
 export const maxDuration = 120
+
+// Hero images are full-resolution PNGs and routinely run 10–15 MB — well over the
+// 5 MB generic download cap. Use a generous ceiling so they aren't silently dropped
+// before we downscale them.
+const MAX_WP_IMAGE_SIZE = 30 * 1024 * 1024
+// Featured images are downscaled to a web-appropriate size before upload so they
+// publish reliably even over XML-RPC (base64) on hosts with a small post_max_size.
+const WP_IMAGE_MAX_WIDTH = 1600
+const WP_IMAGE_JPEG_QUALITY = 82
 
 /**
  * Download a story's hero image so it can be uploaded to the WordPress media
@@ -21,16 +31,34 @@ async function fetchFeaturedImage(imageUrl: string, title: string): Promise<Word
     if (!res.ok) return null
     const contentType = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim()
     if (!contentType.startsWith('image/')) return null
-    const buffer = Buffer.from(await res.arrayBuffer())
-    if (buffer.length === 0 || buffer.length > MAX_IMAGE_SIZE) return null
+    const original = Buffer.from(await res.arrayBuffer())
+    if (original.length === 0 || original.length > MAX_WP_IMAGE_SIZE) return null
 
-    const ext = contentType.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg'
     const base = (title || 'story').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'story'
-    return {
-      bytes: new Uint8Array(buffer),
-      filename: `${base}.${ext}`,
-      contentType,
-      altText: title || undefined,
+
+    // Downscale + compress to a web-appropriate JPEG. Keeps the upload small enough
+    // for XML-RPC/base64 on hosts with a tight post_max_size. Falls back to the
+    // original bytes if sharp can't process it (e.g. an unusual format).
+    try {
+      const jpeg = await sharp(original)
+        .rotate()
+        .resize({ width: WP_IMAGE_MAX_WIDTH, withoutEnlargement: true })
+        .jpeg({ quality: WP_IMAGE_JPEG_QUALITY, mozjpeg: true })
+        .toBuffer()
+      return {
+        bytes: new Uint8Array(jpeg),
+        filename: `${base}.jpg`,
+        contentType: 'image/jpeg',
+        altText: title || undefined,
+      }
+    } catch {
+      const ext = contentType.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg'
+      return {
+        bytes: new Uint8Array(original),
+        filename: `${base}.${ext}`,
+        contentType,
+        altText: title || undefined,
+      }
     }
   } catch {
     return null
