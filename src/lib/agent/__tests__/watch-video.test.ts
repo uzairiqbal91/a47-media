@@ -1,0 +1,241 @@
+/**
+ * watch_video (plan 2026-07-22-005, U3 YouTube leg — R19/R20/R22, AE2/AE5).
+ *
+ * The YouTube URL is HOST-VALIDATED before anything is spent or forwarded to Gemini (AE5), the
+ * call is pinned to google-ai-studio, and a transcript + structural breakdown returns into the
+ * conversation with no signed URL persisted (AE2/R20). Metered before the vendor call, refunded
+ * when the watch fails after the charge (R22/KTD4).
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+// agent-tools pulls in ai-image-models transitively, which computes its host allowlist from this
+// env AT IMPORT — set it before any import so module eval never sees an empty value.
+vi.hoisted(() => {
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+})
+
+// Spread the REAL openrouter module and override only callOpenRouterVideo — this keeps
+// OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO and GEMINI_VIDEO_MODEL as their real values, so the
+// provider-pin assertion below checks against the constant the production code actually uses.
+const videoMock = vi.fn(
+  async (..._a: unknown[]) =>
+    '## TRANSCRIPT\nAlright, so here we are at the zoo.\n\n## BREAKDOWN\n**Hook:** elephants fill the frame.\n**Pacing:** slow, one long take.\n**On-screen text:** none.\n**Composition:** wide, handheld.\n**Overall:** a candid piece to camera; copy the direct address.',
+)
+vi.mock('@/lib/ai/openrouter', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ai/openrouter')>()
+  return { ...actual, callOpenRouterVideo: (...a: unknown[]) => videoMock(...a) }
+})
+vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
+  const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
+  return { ...actual, resolveWorkspaceActor: vi.fn() }
+})
+vi.mock('@/lib/agent/tool-policy', async (orig) => {
+  const actual = await orig<typeof import('@/lib/agent/tool-policy')>()
+  return { ...actual, assertToolEnabled: vi.fn(async () => {}) }
+})
+
+import { executeAgentTool, AGENT_TOOL_DEFINITIONS } from '@/lib/agent/agent-tools'
+import { resolveEnabledTools } from '@/lib/agent/tool-policy'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import {
+  validateYouTubeUrl,
+  splitAnalysis,
+  WATCH_VIDEO_CREDIT_COST,
+} from '@/lib/agent/watch-video'
+import { OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+const WS = '11111111-1111-1111-1111-111111111111'
+const USER = 'user-1'
+const OK_URL = 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
+
+function makeClient(callLog: string[], opts?: { insufficientCredits?: boolean }) {
+  const client = {
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      callLog.push(`rpc:${fn}`)
+      if (fn === 'deduct_credits') {
+        if (opts?.insufficientCredits) return { data: null, error: { message: 'Insufficient credits' } }
+        if (args.p_amount !== WATCH_VIDEO_CREDIT_COST) throw new Error(`unexpected amount ${args.p_amount}`)
+      }
+      return { data: null, error: null }
+    },
+  }
+  return { client: client as unknown as SupabaseClient }
+}
+
+function useClient(client: SupabaseClient) {
+  vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+    ok: true, client, actorUserId: USER, workspaceId: WS, via: 'owner',
+  } as never)
+}
+
+let callLog: string[]
+let currentClient: SupabaseClient
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  callLog = []
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+  const c = makeClient(callLog)
+  currentClient = c.client
+  useClient(c.client)
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AE5 — host validation (pure). This is the security boundary: the URL is handed to Gemini, so a
+// non-YouTube host MUST be refused before the call, and a private-IP / non-http scheme with it.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('AE5 — validateYouTubeUrl', () => {
+  const accepted = [
+    'https://www.youtube.com/watch?v=jNQXAC9IVRw',
+    'https://youtube.com/watch?v=abc',
+    'https://m.youtube.com/watch?v=abc',
+    'https://music.youtube.com/watch?v=abc',
+    'https://youtu.be/jNQXAC9IVRw',
+    'https://www.youtube-nocookie.com/embed/abc',
+    'http://youtube.com/watch?v=abc', // http host is what matters, not the scheme
+  ]
+  it.each(accepted)('accepts %s', (u) => {
+    expect(validateYouTubeUrl(u)).toMatchObject({ ok: true })
+  })
+
+  const rejected: Array<[string, 'bad_host' | 'invalid_url']> = [
+    ['https://vimeo.com/12345', 'bad_host'],
+    ['https://www.tiktok.com/@x/video/1', 'bad_host'],
+    ['https://www.instagram.com/reel/abc', 'bad_host'],
+    ['https://youtube.evil.com/watch?v=abc', 'bad_host'], // subdomain-of-attacker
+    ['https://notyoutube.com/watch', 'bad_host'],
+    ['https://youtube.com.evil.com/watch', 'bad_host'], // suffix trick
+    ['https://youtube.com./watch?v=abc', 'bad_host'], // trailing-dot host, fail-closed
+    ['http://169.254.169.254/latest/meta-data', 'bad_host'], // SSRF target, refused at the host gate
+    ['javascript:alert(1)', 'invalid_url'],
+    ['data:text/html,hi', 'invalid_url'],
+    ['not a url', 'invalid_url'],
+    ['', 'invalid_url'],
+  ]
+  it.each(rejected)('rejects %s as %s', (u, code) => {
+    const r = validateYouTubeUrl(u)
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.code).toBe(code)
+  })
+
+  it('a non-YouTube host is refused through the tool with NO charge and NO vendor call', async () => {
+    const res = await executeAgentTool('watch_video', { url: 'https://vimeo.com/12345' }, WS, USER, currentClient)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/Only YouTube/)
+    expect(callLog).toHaveLength(0) // never metered
+    expect(videoMock).not.toHaveBeenCalled() // never reached Gemini
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AE2 — happy path: transcript + breakdown returned, pinned to AI Studio, no signed URL (R20).
+// ─────────────────────────────────────────────────────────────────────────────
+describe('AE2 — a YouTube URL returns transcript + structural breakdown', () => {
+  it('returns both parts, pins google-ai-studio, and persists no signed URL', async () => {
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(true)
+
+    const data = res.data as { transcript: string; breakdown: string; source_url: string; model: string }
+    expect(data.transcript).toContain('zoo')
+    expect(data.breakdown).toContain('Hook')
+    expect(data.breakdown).toContain('## BREAKDOWN')
+    expect(data.model).toBe(GEMINI_VIDEO_MODEL)
+
+    // R20: only the PUBLIC source URL is echoed; nothing signed/token-bearing anywhere in the result.
+    expect(data.source_url).toBe(OK_URL)
+    expect(JSON.stringify(res.data)).not.toMatch(/token=|\/object\/sign\/|storage\/v1/)
+
+    // Provider pin + video arg shape (the U1 contract).
+    expect(videoMock).toHaveBeenCalledTimes(1)
+    const call = videoMock.mock.calls[0] as [unknown, { url: string }, unknown, { provider: unknown; maxTokens: number }]
+    expect(call[1]).toEqual({ url: OK_URL })
+    expect(call[3].provider).toEqual({ only: [OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO], allow_fallbacks: false })
+    expect(call[3].maxTokens).toBeGreaterThanOrEqual(8192) // long transcripts must not truncate
+
+    // Charge landed BEFORE the vendor call, and no refund on success.
+    expect(callLog).toEqual(['rpc:deduct_credits'])
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Metering (R22 / KTD4).
+// ─────────────────────────────────────────────────────────────────────────────
+describe('metering', () => {
+  it('over-quota (insufficient credits) refuses BEFORE the vendor call, with no refund', async () => {
+    const c = makeClient(callLog, { insufficientCredits: true })
+    useClient(c.client)
+    const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/abc' }, WS, USER, c.client)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/Not enough credits/)
+    expect(videoMock).not.toHaveBeenCalled()
+    expect(callLog).toEqual(['rpc:deduct_credits']) // deduct attempted, nothing to refund
+  })
+
+  it('a vendor failure AFTER the charge refunds the credits', async () => {
+    videoMock.mockRejectedValueOnce(new Error('upstream 502'))
+    const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/abc' }, WS, USER, currentClient)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/refunded/)
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+  })
+
+  it('a private/unavailable video (upstream 404) is a clean error and refunds', async () => {
+    videoMock.mockRejectedValueOnce(new Error('Video API error 404: no allowed providers / not found'))
+    const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/private' }, WS, USER, currentClient)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/private|removed|region-locked|could not be read/i)
+    expect(res.error).toMatch(/refunded/)
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+  })
+
+  it('an empty model reply refunds and errors (never a silent success)', async () => {
+    videoMock.mockResolvedValueOnce('   ')
+    const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/abc' }, WS, USER, currentClient)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/refunded/)
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Sentinel split — the transcript/breakdown boundary, and its no-data-loss fallback.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('splitAnalysis', () => {
+  it('splits on the ## BREAKDOWN sentinel and strips the transcript heading', () => {
+    const { transcript, breakdown } = splitAnalysis('## TRANSCRIPT\nhi there\n\n## BREAKDOWN\n**Hook:** x')
+    expect(transcript).toBe('hi there')
+    expect(breakdown).toContain('## BREAKDOWN')
+    expect(breakdown).toContain('Hook')
+  })
+
+  it('a malformed reply with no sentinel keeps everything as the breakdown (no data loss)', () => {
+    const { transcript, breakdown } = splitAnalysis('the model rambled with no headings')
+    expect(transcript).toBe('')
+    expect(breakdown).toBe('the model rambled with no headings')
+  })
+
+  it('through the tool, a malformed reply still succeeds with the analysis preserved', async () => {
+    videoMock.mockResolvedValueOnce('no headings, just prose about the video')
+    const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/abc' }, WS, USER, currentClient)
+    expect(res.success).toBe(true)
+    const data = res.data as { transcript: string; breakdown: string }
+    expect(data.transcript).toBe('')
+    expect(data.breakdown).toContain('prose about the video')
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Registration (R22).
+// ─────────────────────────────────────────────────────────────────────────────
+describe('registration (R22)', () => {
+  it('watch_video is in the registry and the DEFAULT enabled set', () => {
+    expect(AGENT_TOOL_DEFINITIONS.some((d) => d.function.name === 'watch_video')).toBe(true)
+    expect(resolveEnabledTools([]).has('watch_video')).toBe(true) // empty config = defaults
+  })
+
+  it('a workspace whose custom allowlist omits watch_video does not get it', () => {
+    const enabled = resolveEnabledTools({ enabledTools: ['research_topic'] })
+    expect(enabled.has('watch_video')).toBe(false)
+  })
+})

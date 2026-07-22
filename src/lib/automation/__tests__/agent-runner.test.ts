@@ -160,4 +160,12 @@ describe('paidToolExceedsDeadline (dynamic paid-tool budget)', () => {
     const now = 1_000_000
     expect(paidToolExceedsDeadline('complete_task', now, now + 100)).toBe(false)
   })
+
+  it('gates watch_video (a ~200s vendor call) so a late start cannot outlive the function and strand the charge', () => {
+    const now = 1_000_000
+    // watch_video's own timeout is 200s; started with less than that left it would be killed mid-call
+    // before the refund runs. Refused unless the full budget remains.
+    expect(paidToolExceedsDeadline('watch_video', now, now + 120_000)).toBe(true)
+    expect(paidToolExceedsDeadline('watch_video', now, now + 205_000)).toBe(false)
+  })
 })

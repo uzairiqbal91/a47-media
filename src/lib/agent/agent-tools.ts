@@ -46,7 +46,13 @@ import {
   RehostError,
   READ_IMAGE_URL_CREDIT_COST,
 } from './read-image-url'
-import { callOpenRouterVision } from '@/lib/ai/openrouter'
+import {
+  validateYouTubeUrl,
+  analyzeYouTubeVideo,
+  WatchVideoError,
+  WATCH_VIDEO_CREDIT_COST,
+} from './watch-video'
+import { callOpenRouterVision, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
 import { decideVideoRoute } from './video/route-video'
 import { submitSingleScene } from './video/submit-single-scene'
 import { buildAgentStoryboard, StoryboardError } from './video/build-storyboard'
@@ -168,6 +174,9 @@ export async function executeAgentTool(
 
       case 'read_image_url':
         return await executeReadImageUrl(args, scoped, serviceClient)
+
+      case 'watch_video':
+        return await executeWatchVideo(args, scoped, serviceClient)
 
       case 'complete_task':
         return { success: true, completed: true, data: { summary: args.summary } }
@@ -1730,5 +1739,84 @@ async function executeReadImageUrl(
       success: false,
       error: `The image read failed (${(e as Error).message}). The credit was refunded.`,
     }
+  }
+}
+
+/**
+ * watch_video (plan 2026-07-22-005, U3 YouTube leg / R19, R20, R22) — "watch" a YouTube video and
+ * return a transcript + structural/style breakdown into the conversation.
+ *
+ * Order mirrors read_image_url: HOST-VALIDATE first (a non-YouTube host costs nothing and is
+ * refused before the URL is ever forwarded to Gemini — AE5), then METER before the vendor call
+ * (KTD4/R22), then refund if the watch fails after the charge landed. The analysis is EPHEMERAL —
+ * nothing is persisted, and only the PUBLIC source URL is echoed back; no signed/transient URL is
+ * ever created here, so none can leak into the transcript (R20).
+ */
+async function executeWatchVideo(
+  args: Record<string, unknown>,
+  scoped: WorkspaceActorSession,
+  serviceClient: SupabaseClient,
+): Promise<ToolExecutionResult> {
+  const rawUrl = String(args.url ?? '').trim().slice(0, 2048)
+  if (!rawUrl) return { success: false, error: 'url is required — the public YouTube link to watch.' }
+  const focus = String(args.focus ?? args.question ?? '').trim().slice(0, 500)
+
+  // 1. Host-validate BEFORE any spend or vendor call (AE5). A non-YouTube host is refused here and
+  //    is NEVER forwarded to Gemini.
+  const check = validateYouTubeUrl(rawUrl)
+  if (!check.ok) return { success: false, error: check.message }
+
+  // 2. Meter BEFORE the vendor call (KTD4/R22), billed to the acting human like every other agent
+  //    render. deduct_credits is atomic: an error means NO charge landed (no refund needed).
+  const callId = crypto.randomUUID()
+  const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+    p_publisher_id: scoped.actorUserId,
+    p_amount: WATCH_VIDEO_CREDIT_COST,
+    p_description: 'Agent video watch (watch_video)',
+    p_related_id: null,
+    p_dedupe_id: callId,
+  })
+  if (deductError) {
+    const insufficient = Boolean(deductError.message?.includes('Insufficient credits'))
+    return {
+      success: false,
+      error: insufficient
+        ? `Not enough credits to watch that video (${WATCH_VIDEO_CREDIT_COST} credits). Top up and try again.`
+        : 'The credit charge failed — try again.',
+    }
+  }
+
+  const refund = async (reason: string) => {
+    const { error } = await serviceClient.rpc('refund_credits', {
+      p_publisher_id: scoped.actorUserId,
+      p_amount: WATCH_VIDEO_CREDIT_COST,
+      p_description: `watch_video refund — ${reason}`,
+      p_related_id: null,
+      p_video_gen_id: null,
+    })
+    if (error) console.error('[watch_video] refund failed:', error.message)
+  }
+
+  // 3. Watch it. The ENTIRE post-charge region is refund-guarded in ONE try/catch: an unavailable
+  //    video, a vendor error, or a timeout all refund the just-charged credits.
+  try {
+    const analysis = await analyzeYouTubeVideo(check.url, focus)
+    return {
+      success: true,
+      data: {
+        transcript: analysis.transcript,
+        breakdown: analysis.breakdown,
+        source_url: check.url,
+        model: GEMINI_VIDEO_MODEL,
+        note: 'This analysis is ephemeral context for drafting — the transcript and breakdown are not saved anywhere. Use them to write "something like this".',
+      },
+    }
+  } catch (e) {
+    await refund(e instanceof WatchVideoError ? e.code : 'watch failed')
+    const message =
+      e instanceof WatchVideoError
+        ? `${e.message} The credits were refunded.`
+        : `The video analysis failed (${(e as Error).message}). The credits were refunded.`
+    return { success: false, error: message }
   }
 }

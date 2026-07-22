@@ -51,6 +51,12 @@ const PAID_TOOL_MIN_MS: Partial<Record<AgentToolName, number>> = {
   generate_full_pipeline: 60_000,
   generate_video: 30_000,
   render_video: 60_000,
+  // watch_video charges upfront then runs a single Gemini video-ingest call with its OWN 200s
+  // timeout (not tied to the run's AbortSignal). Started late in a headless turn, that call would
+  // outlive the 300s function ceiling, get killed mid-flight, and strand the just-deducted credits
+  // (the refund never runs). Gate it at its true worst-case cost so it only starts with enough
+  // budget to finish AND refund. Matches the `timeout` in watch-video.ts's analyzeYouTubeVideo.
+  watch_video: 200_000,
 }
 
 /**
