@@ -1,0 +1,197 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const oidc = vi.hoisted(() => ({
+  getVercelOidcToken: vi.fn(),
+}))
+
+vi.mock('@vercel/oidc', () => ({
+  getVercelOidcToken: oidc.getVercelOidcToken,
+}))
+
+import {
+  AgentEffectClientError,
+  sendAgentEffectCommand,
+} from '../client'
+import {
+  AGENT_EFFECT_PROTOCOL_VERSION,
+  agentEffectCommandSchema,
+} from '../command-contracts'
+
+const TASK_ID = '10000000-0000-4000-8000-000000000001'
+const EFFECT_ID = '20000000-0000-4000-8000-000000000002'
+const TOKEN = 'header.payload.signature'
+const AUDIENCE = 'urn:a47:agent-effect-executor'
+
+const command = {
+  version: AGENT_EFFECT_PROTOCOL_VERSION,
+  taskId: TASK_ID,
+  toolCallId: 'call-1',
+  toolName: 'research_topic',
+  toolVersion: 1,
+  operationKey: 'research',
+  args: { topic: 'Malaysia energy policy' },
+} as const
+
+const successResponse = {
+  version: AGENT_EFFECT_PROTOCOL_VERSION,
+  ok: true,
+  state: 'succeeded',
+  effectId: EFFECT_ID,
+  replayed: false,
+  result: {
+    success: true,
+    data: {
+      article_id: 'article-1',
+      title: 'Energy policy',
+      summary: 'Summary',
+      source_count: 0,
+      sources: [],
+    },
+  },
+} as const
+
+const clientEnv = {
+  A47_DEPLOYMENT_ROLE: 'control-plane',
+  AGENT_EFFECT_EXECUTOR_URL: 'https://agent-effects.example',
+  AGENT_EFFECT_EXECUTOR_AUDIENCE: AUDIENCE,
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks()
+  oidc.getVercelOidcToken.mockReset()
+  oidc.getVercelOidcToken.mockResolvedValue(TOKEN)
+})
+
+describe('agent effect command contract', () => {
+  it('does not accept actor or workspace as command authority', () => {
+    expect(agentEffectCommandSchema.safeParse({
+      ...command,
+      actorUserId: '30000000-0000-4000-8000-000000000003',
+    }).success).toBe(false)
+    expect(agentEffectCommandSchema.safeParse({
+      ...command,
+      workspaceId: '40000000-0000-4000-8000-000000000004',
+    }).success).toBe(false)
+  })
+
+  it('rejects unsupported protocol versions and oversized arguments', () => {
+    expect(agentEffectCommandSchema.safeParse({ ...command, version: 2 }).success).toBe(false)
+    expect(agentEffectCommandSchema.safeParse({
+      ...command,
+      args: { topic: 'x'.repeat(70_000) },
+    }).success).toBe(false)
+  })
+})
+
+describe('control-plane effect client', () => {
+  it('sends one short-lived audience token in both headers with no redirects', async () => {
+    const fetchImpl = vi.fn(async () => Response.json(successResponse))
+
+    await expect(sendAgentEffectCommand(command, {
+      env: clientEnv,
+      fetchImpl,
+    })).resolves.toEqual(successResponse)
+
+    expect(oidc.getVercelOidcToken).toHaveBeenCalledWith({ audience: AUDIENCE })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'https://agent-effects.example/api/internal/agent-effects',
+      expect.objectContaining({
+        method: 'POST',
+        redirect: 'error',
+        headers: expect.objectContaining({
+          authorization: `Bearer ${TOKEN}`,
+          'x-vercel-trusted-oidc-idp-token': TOKEN,
+          'content-type': 'application/json',
+        }),
+        signal: expect.any(AbortSignal),
+      }),
+    )
+  })
+
+  it('uses the registered tool timeout when the caller does not override it', async () => {
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+    const fetchImpl = vi.fn(async () => Response.json(successResponse))
+
+    await sendAgentEffectCommand(command, { env: clientEnv, fetchImpl })
+
+    expect(timeoutSpy).toHaveBeenCalledWith(expect.any(Function), 180_000)
+  })
+
+  it('aborts a request at the explicit timeout', async () => {
+    vi.useFakeTimers()
+    const fetchImpl = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>(
+      (_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+      },
+    ))
+    const pending = sendAgentEffectCommand(command, {
+      env: clientEnv,
+      fetchImpl,
+      timeoutMs: 100,
+    })
+    const rejection = expect(pending).rejects.toMatchObject({
+      code: 'EXECUTOR_TIMEOUT',
+    })
+
+    await vi.advanceTimersByTimeAsync(101)
+    await rejection
+    vi.useRealTimers()
+  })
+
+  it.each([
+    'http://agent-effects.example',
+    'https://localhost',
+    'https://127.0.0.1',
+    'https://10.1.2.3',
+    'https://169.254.169.254',
+    'https://[::1]',
+    'https://user:password@agent-effects.example',
+    'https://agent-effects.example/path',
+    'https://agent-effects.example?secret=value',
+  ])('rejects unsafe executor base URL %s before fetching a token', async (baseUrl) => {
+    const fetchImpl = vi.fn()
+    await expect(sendAgentEffectCommand(command, {
+      env: { ...clientEnv, AGENT_EFFECT_EXECUTOR_URL: baseUrl },
+      fetchImpl,
+    })).rejects.toMatchObject({ code: 'CLIENT_MISCONFIGURED' })
+    expect(oidc.getVercelOidcToken).not.toHaveBeenCalled()
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['redirect', new Response(null, { status: 307, headers: { location: 'https://other.example' } })],
+    ['malformed JSON', new Response('{nope', { headers: { 'content-type': 'application/json' } })],
+    ['wrong version', Response.json({ ...successResponse, version: 2 })],
+    ['unversioned body', Response.json({ ok: true })],
+    ['misleading content type', new Response(JSON.stringify(successResponse), {
+      headers: { 'content-type': 'text/application/jsonfake' },
+    })],
+    ['oversized body', new Response(JSON.stringify({ padding: 'x'.repeat(70_000) }), {
+      headers: { 'content-type': 'application/json' },
+    })],
+  ])('rejects %s responses', async (_name, response) => {
+    const fetchImpl = vi.fn(async () => response)
+    await expect(sendAgentEffectCommand(command, {
+      env: clientEnv,
+      fetchImpl,
+    })).rejects.toBeInstanceOf(AgentEffectClientError)
+  })
+
+  it('never includes the OIDC token or executor response body in client errors', async () => {
+    const providerSecret = 'provider-secret-must-not-leak'
+    const fetchImpl = vi.fn(async () => new Response(
+      JSON.stringify({ error: providerSecret, token: TOKEN }),
+      { status: 500, headers: { 'content-type': 'application/json' } },
+    ))
+
+    let thrown: unknown
+    try {
+      await sendAgentEffectCommand(command, { env: clientEnv, fetchImpl })
+    } catch (error) {
+      thrown = error
+    }
+    const message = thrown instanceof Error ? thrown.message : String(thrown)
+    expect(message).not.toContain(TOKEN)
+    expect(message).not.toContain(providerSecret)
+  })
+})
