@@ -9,6 +9,7 @@ import {
   AgentEffectExecutorError,
   executeAgentEffectCommand,
 } from '@/lib/agent/effects/executor'
+import { resolveAgentEffectApprovalAction } from '@/lib/agent/effects/approval-actions'
 import { CONTENT_EFFECT_HANDLERS } from '@/lib/agent/effects/handlers/content'
 import { MEDIA_EFFECT_HANDLERS } from '@/lib/agent/effects/handlers/media'
 import { SOCIAL_EFFECT_HANDLERS } from '@/lib/agent/effects/handlers/social'
@@ -121,6 +122,7 @@ export async function handleAgentEffectRequest(
             ...MEDIA_EFFECT_HANDLERS,
             ...SOCIAL_EFFECT_HANDLERS,
           },
+          resolveCurrentApprovalAction: resolveAgentEffectApprovalAction,
         })
     return jsonResponse(result, 200)
   } catch (error) {

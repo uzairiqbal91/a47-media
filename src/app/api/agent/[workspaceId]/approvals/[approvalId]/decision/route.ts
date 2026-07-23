@@ -34,7 +34,7 @@ export async function POST(
 
   const { data: approval, error } = await service
     .from('agent_approval_requests')
-    .select('id, workspace_id, task_id, tool_call_id, requested_by, action_hash, wait_sequence')
+    .select('id, workspace_id, task_id, tool_call_id, requested_by, action_hash')
     .eq('id', approvalId)
     .eq('workspace_id', workspaceId)
     .maybeSingle()
@@ -43,6 +43,13 @@ export async function POST(
   if (approval.requested_by === user.id) {
     return Response.json({ error: 'Approval requires a different human approver' }, { status: 403 })
   }
+  const { data: task, error: taskError } = await service
+    .from('agent_tasks')
+    .select('wait_sequence')
+    .eq('id', approval.task_id)
+    .eq('workspace_id', workspaceId)
+    .maybeSingle()
+  if (taskError || !task) return Response.json({ error: 'Task lookup failed' }, { status: 500 })
 
   try {
     const result = await resumeApprovalAfterDecision({
@@ -58,7 +65,7 @@ export async function POST(
         actionHash: approval.action_hash,
         comment: parsed.data.comment,
       },
-      waitSequence: Number(approval.wait_sequence ?? 1),
+      waitSequence: Number(task.wait_sequence),
     })
     return Response.json({ success: true, result })
   } catch (resumeError) {

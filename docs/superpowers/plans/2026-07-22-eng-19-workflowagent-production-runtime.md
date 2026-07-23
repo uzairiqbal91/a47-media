@@ -768,24 +768,28 @@ git commit -m "feat(agent): add durable human waits"
 - Create: `src/workflows/agent-turn.ts`
 - Create: `src/workflows/agent-tool-adapters.ts`
 - Create: `src/workflows/__tests__/agent-turn.test.ts`
+- Create: `src/lib/agent/effects/approval-actions.ts`
+- Create: `src/lib/agent/effects/__tests__/approval-actions.test.ts`
 - Modify: `src/lib/ai/openrouter-workflow-model.ts`
 - Modify: `src/lib/agent/durable/workflow-messages.ts`
 - Modify: `src/lib/agent/durable/__tests__/workflow-messages.test.ts`
+- Modify: `src/app/api/internal/agent-effects/route.ts`
+- Modify: `src/app/api/agent/[workspaceId]/approvals/[approvalId]/decision/route.ts`
 
 **Interfaces:**
 
 - Consumes: `{ taskId }`, task/message stores, workspace context, canonical registry, effect client, durable waits, WorkflowAgent stream writable.
 - Produces: one durable turn with binding race protection, 15-iteration/active-time limits, stable step persistence, approval/external/user waits, and terminal task state.
 
-**Status 2026-07-23:** Core WorkflowAgent turn implemented in `src/workflows/agent-turn.ts`, with task-only input, workflow binding loser exit, actor reauthorization, bounded history/input, 15-step model limit, active-compute lease acquisition, 30-minute active-time accounting outside waits, replay-safe assistant/tool step persistence in `onStepEnd`, and external effect sleep/reobserve loops that release/reacquire compute capacity. `src/workflows/agent-tool-adapters.ts` preserves all registry tool names, sends external/async operations through the OIDC effect client with the original `toolCallId`, and never calls provider SDKs from workflow code. Focused tests pass. Remaining caveat: exact approval waits are not fully wired in the turn because this branch has approval decision/resume hooks and executor-side approval enforcement, but no production workflow-side approval request/action resolver that can create the authoritative approval row before waiting. Do not mark Task 10 fully complete until that approval-request creation path is added.
+**Status 2026-07-23:** Complete. Production WorkflowAgent turn is implemented in `src/workflows/agent-turn.ts`, with task-only input, workflow binding loser exit, actor reauthorization, bounded history/input, 15-step model limit, active-compute lease acquisition, 30-minute active-time accounting outside waits, replay-safe assistant/tool step persistence in `onStepEnd`, exact approval waits, user-visible refusal values for rejected/expired approvals, external effect sleep/reobserve loops that release/reacquire compute capacity, and best-effort conversation title generation through the centralized OpenRouter adapter. `src/workflows/agent-tool-adapters.ts` preserves all registry tool names, sends external/async operations through the OIDC effect client with the original `toolCallId`, and never calls provider SDKs from workflow code. `src/lib/agent/effects/approval-actions.ts` is shared by workflow-side approval request creation and executor-side approval revalidation.
 
-- [ ] Write failing workflow tests for: duplicate start loser exits before model call; revoked/offboarded actor fails before tools; read tool; local CAS tool; external effect; approval wait; external-job sleep; capacity reacquisition; step replay without message duplication; 15-iteration limit; 30 active-minute limit excluding waits; and terminal persistence after stream disconnect.
+- [x] Write failing workflow tests for: duplicate start loser exits before model call; revoked/offboarded actor fails before tools; read tool; local CAS tool; external effect; approval wait; external-job sleep; capacity reacquisition; step replay without message duplication; 15-iteration limit; 30 active-minute limit excluding waits; and terminal persistence after stream disconnect.
 
 Run: `npm run test:run -- src/workflows/__tests__/agent-turn.test.ts`
 
 Expected: FAIL because only the spike workflow exists.
 
-- [ ] Implement the production entry point with no security context in its input:
+- [x] Implement the production entry point with no security context in its input:
 
 ```ts
 export async function agentTurnWorkflow(
@@ -803,19 +807,19 @@ export async function agentTurnWorkflow(
 
 The first durable step calls the same binding CAS as dispatch. A losing run returns before loading model context or executing tools.
 
-- [ ] Build WorkflowAgent tools from Task 4. Read/local operations execute in durable steps. External/async operations call the OIDC effect client with the unchanged tool call ID and loop by observation/wait; they never invoke provider SDKs in workflow code.
+- [x] Build WorkflowAgent tools from Task 4. Read/local operations execute in durable steps. External/async operations call the OIDC effect client with the unchanged tool call ID and loop by observation/wait; they never invoke provider SDKs in workflow code.
 
-- [ ] Use custom Task 9 hooks for approval/user input instead of treating WorkflowAgent's generic `needsApproval` payload as product authorization. The database action hash remains authoritative.
+- [x] Use custom Task 9 hooks for approval/user input instead of treating WorkflowAgent's generic `needsApproval` payload as product authorization. The database action hash remains authoritative.
 
-- [ ] Pass `getWritable<ModelCallStreamPart>()` to `WorkflowAgent.stream`. Do not call `getWriter()` in workflow scope. Persist every completed assistant/tool step in `onStepEnd` through a durable step using stable keys derived from task, loop index, message role, and tool call ID.
+- [x] Pass `getWritable<ModelCallStreamPart>()` to `WorkflowAgent.stream`. Do not call `getWriter()` in workflow scope. Persist every completed assistant/tool step in `onStepEnd` through a durable step using stable keys derived from task, loop index, message role, and tool call ID.
 
-- [ ] Load bounded persisted history/context, enforce 10,000-character input and 15 loop iterations, track 30 minutes of active execution outside waits, and mark completed/failed/reconciliation terminal states with safe errors and events. Generate the conversation title through the existing centralized OpenRouter adapter.
+- [x] Load bounded persisted history/context, enforce 10,000-character input and 15 loop iterations, track 30 minutes of active execution outside waits, and mark completed/failed/reconciliation terminal states with safe errors and events. Generate the conversation title through the existing centralized OpenRouter adapter.
 
 Run: `npm run test:run -- src/workflows/__tests__/agent-turn.test.ts`
 
 Expected: PASS.
 
-- [ ] Commit.
+- [x] Commit.
 
 ```bash
 git add src/workflows/agent-turn.ts src/workflows/agent-tool-adapters.ts src/workflows/__tests__/agent-turn.test.ts src/lib/ai/openrouter-workflow-model.ts src/lib/agent/durable/workflow-messages.ts src/lib/agent/durable/__tests__/workflow-messages.test.ts

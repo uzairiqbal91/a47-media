@@ -33,10 +33,25 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
     resolveActor: vi.fn(async () => ({ ok: true as const })),
     buildSystemPrompt: vi.fn(async () => 'System prompt'),
     loadHistory: vi.fn(async () => []),
+    generateConversationTitle: vi.fn(async () => 'Generated title'),
     upsertMessage: vi.fn(async () => ({})),
     appendEvent: vi.fn(async () => ({})),
     markTaskTerminal: vi.fn(async () => true),
     beginWait: vi.fn(async () => 1),
+    createApprovalRequest: vi.fn(async () => ({ id: '55555555-5555-4555-8555-555555555555' })),
+    loadApprovalRequest: vi.fn(async () => ({
+      id: '55555555-5555-4555-8555-555555555555',
+      task_id: taskId,
+      tool_call_id: 'model-call-123',
+      action_hash: 'sha256:approved',
+      status: 'approved',
+      expires_at: '2026-07-24T00:00:00.000Z',
+    })),
+    waitForApprovalDecision: vi.fn(async () => ({
+      outcome: 'approved' as const,
+      approvalId: '55555555-5555-4555-8555-555555555555',
+      actionHash: 'sha256:approved',
+    })),
     acquireComputeSlot: vi.fn(async () => true),
     releaseComputeSlot: vi.fn(async () => true),
     runAgentStream: vi.fn(async (input) => {
@@ -87,6 +102,24 @@ function step(overrides: Partial<WorkflowAgentStep> = {}): WorkflowAgentStep {
     toolResults: [],
     ...overrides,
   }
+}
+
+function approvalClient() {
+  const row = {
+    id: 'out-1',
+    client_workspace_id: workspaceId,
+    version_number: 3,
+    review_status: 'approved',
+    status: 'completed',
+    video_status: null,
+    updated_at: '2026-07-23T00:00:00.000Z',
+  }
+  const single = vi.fn(async () => ({ data: row, error: null }))
+  const eqWorkspace = vi.fn(() => ({ single }))
+  const eqId = vi.fn(() => ({ eq: eqWorkspace }))
+  const select = vi.fn(() => ({ eq: eqId }))
+  const from = vi.fn(() => ({ select }))
+  return { from }
 }
 
 describe('production agent turn', () => {
@@ -143,6 +176,19 @@ describe('production agent turn', () => {
     expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
       status: 'completed',
     }))
+  })
+
+  it('generates a best-effort conversation title from the user instruction after success', async () => {
+    const deps = runtime()
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    expect(deps.generateConversationTitle).toHaveBeenCalledWith(
+      conversationId,
+      'Write the story',
+    )
   })
 
   it('persists tool step results with stable keys that include the original toolCallId', async () => {
@@ -211,6 +257,92 @@ describe('production agent turn', () => {
       reason: 'external_job',
       currentStage: 'render_video:submit_render',
     })
+    expect(deps.acquireComputeSlot).toHaveBeenCalledTimes(2)
+    expect(deps.releaseComputeSlot).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails safely when active execution exceeds the 30 minute budget outside waits', async () => {
+    const base = Date.parse('2026-07-23T00:00:00.000Z')
+    const deps = runtime({
+      now: vi.fn()
+        .mockReturnValueOnce(new Date(base))
+        .mockReturnValueOnce(new Date(base))
+        .mockReturnValueOnce(new Date(base + 31 * 60 * 1_000)),
+      runAgentStream: vi.fn(async () => ({
+        messages: [{ role: 'user' as const, content: 'Write the story' }],
+        inputMessageCount: 1,
+      })),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps }))
+      .rejects.toThrow('Agent active execution time exceeded 30 minutes')
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'failed',
+      errorCode: 'workflow_agent_failed',
+    }))
+  })
+
+  it('creates an exact approval request, waits, re-reads the committed decision, and reacquires capacity', async () => {
+    const events: string[] = []
+    const deps = runtime({
+      beginWait: vi.fn(async (input) => {
+        events.push(`begin:${input.reason}`)
+        return 7
+      }),
+      createApprovalRequest: vi.fn(async () => {
+        events.push('create-approval')
+        return { id: '55555555-5555-4555-8555-555555555555' }
+      }),
+      waitForApprovalDecision: vi.fn(async () => {
+        events.push('hook')
+        return {
+          outcome: 'approved' as const,
+          approvalId: '55555555-5555-4555-8555-555555555555',
+          actionHash: 'sha256:approved',
+        }
+      }),
+      loadApprovalRequest: vi.fn(async () => {
+        events.push('reload-approval')
+        return {
+          id: '55555555-5555-4555-8555-555555555555',
+          task_id: taskId,
+          tool_call_id: 'model-call-123',
+          action_hash: 'sha256:approved',
+          status: 'approved',
+          expires_at: '2026-07-24T00:00:00.000Z',
+        }
+      }),
+      runAgentStream: vi.fn(async (input) => {
+        const result = await input.requestApproval?.({
+          toolName: 'publish_content',
+          toolCallId: 'model-call-123',
+          actionType: 'publish_content',
+          safeSummary: 'Publish approved content to youtube',
+          actionHash: 'sha256:approved',
+          resourceVersions: { contentOutputId: 'out-1', version: 3 },
+          platform: null,
+          accountId: null,
+          quotedMaxCredits: 0,
+        })
+        expect(result).toEqual({ outcome: 'approved' })
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    expect(events).toEqual(['begin:approval', 'create-approval', 'hook', 'reload-approval'])
+    expect(deps.createApprovalRequest).toHaveBeenCalledWith(expect.objectContaining({
+      taskId,
+      toolCallId: 'model-call-123',
+      actionHash: 'sha256:approved',
+      requestedBy: actorUserId,
+    }))
     expect(deps.acquireComputeSlot).toHaveBeenCalledTimes(2)
     expect(deps.releaseComputeSlot).toHaveBeenCalledTimes(1)
   })
@@ -311,5 +443,66 @@ describe('workflow tool adapters', () => {
       toolCallId: 'model-call-123',
       operationKey: 'observe_render',
     }))
+  })
+
+  it('requests approval before approved external tools and then sends the unchanged toolCallId', async () => {
+    const events: string[] = []
+    const requestApproval = vi.fn(async () => {
+      events.push('approval')
+      return { outcome: 'approved' as const }
+    })
+    const sendEffectCommand = vi.fn(async () => {
+      events.push('effect')
+      return {
+        version: 1 as const,
+        ok: true as const,
+        state: 'succeeded' as const,
+        effectId: 'effect-1',
+        replayed: false,
+        result: { success: true, data: { contentOutputId: 'out-1', platforms: ['youtube'], status: 'published' } },
+      }
+    })
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      serviceClient: approvalClient() as never,
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+      requestApproval,
+    })
+
+    await adapters.publish_content.execute(
+      { content_output_id: 'out-1', platforms: ['youtube'] },
+      { toolCallId: 'model-call-123' },
+    )
+
+    expect(events).toEqual(['approval', 'effect', 'effect', 'effect', 'effect', 'effect', 'effect'])
+    expect(requestApproval).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'publish_content',
+      toolCallId: 'model-call-123',
+    }))
+    expect(sendEffectCommand).toHaveBeenCalledWith(expect.objectContaining({
+      toolCallId: 'model-call-123',
+      toolName: 'publish_content',
+    }))
+  })
+
+  it('returns a refusal value without executor effects when approval is rejected', async () => {
+    const sendEffectCommand = vi.fn()
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      serviceClient: approvalClient() as never,
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+      requestApproval: vi.fn(async () => ({ outcome: 'rejected' as const })),
+    })
+
+    await expect(adapters.publish_content.execute(
+      { content_output_id: 'out-1', platforms: ['youtube'] },
+      { toolCallId: 'model-call-123' },
+    )).resolves.toEqual({
+      success: false,
+      error: 'Human approval was rejected.',
+    })
+    expect(sendEffectCommand).not.toHaveBeenCalled()
   })
 })

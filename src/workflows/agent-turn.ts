@@ -22,9 +22,16 @@ import {
   type UpsertTaskMessageInput,
 } from '@/lib/agent/durable/message-store'
 import {
+  createApprovalStore,
+  type CreateApprovalInput,
+} from '@/lib/agent/durable/approval-store'
+import {
   appendTaskEvent,
   type AppendTaskEventInput,
 } from '@/lib/agent/durable/task-event-store'
+import type { AgentApprovalWakeResult } from './agent-turn-hooks'
+import { createApprovalWaitHook } from './agent-turn-hooks'
+import { deriveWaitToken } from '@/lib/agent/durable/wait-tokens'
 import {
   assistantTextFromModelMessages,
   historyToModelMessages,
@@ -33,6 +40,7 @@ import {
   workflowToolResultEventKey,
   type AgentHistoryRow,
 } from '@/lib/agent/durable/workflow-messages'
+import { callOpenRouter } from '@/lib/ai'
 import { createOpenRouterWorkflowModel } from '@/lib/ai/openrouter-workflow-model'
 import { buildAgentSystemPrompt } from '@/lib/agent/workspace-context'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -42,6 +50,7 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import {
   createWorkflowToolAdapters,
+  type RequestWorkflowApproval,
   type WaitForSubmittedWorkflowEffect,
 } from './agent-tool-adapters'
 
@@ -50,6 +59,7 @@ const MAX_CONVERSATION_MESSAGES = 20
 const ACTIVE_LEASE_SECONDS = 120
 const MAX_ACTIVE_EXECUTION_MS = 30 * 60 * 1_000
 const EXTERNAL_EFFECT_SLEEP_SECONDS = 5
+const APPROVAL_EXPIRY_HOURS = 24
 
 const agentTurnWorkflowInputSchema = z.strictObject({
   taskId: z.string().uuid(),
@@ -73,6 +83,7 @@ export type LoadedProductionAgentTurn = {
   systemPrompt: string
   messages: ModelMessage[]
   inputMessageCount: number
+  userInstruction: string
 }
 
 export type WorkflowAgentStep = Pick<
@@ -81,6 +92,15 @@ export type WorkflowAgentStep = Pick<
 >
 
 export type WorkflowAgentStepEnd = (step: WorkflowAgentStep) => Promise<void>
+
+export type ApprovalRequestRow = Record<string, unknown> & {
+  id: string
+  task_id?: string
+  tool_call_id?: string
+  action_hash?: string
+  status?: string
+  expires_at?: string
+}
 
 export interface ProductionAgentRuntime {
   bindWorkflowRun: typeof bindWorkflowRun
@@ -94,10 +114,20 @@ export interface ProductionAgentRuntime {
     actorUserId: string,
   ) => Promise<string>
   loadHistory: (conversationId: string | null) => Promise<AgentHistoryRow[]>
+  generateConversationTitle: (
+    conversationId: string,
+    userInstruction: string,
+  ) => Promise<string | null>
   upsertMessage: (input: UpsertTaskMessageInput) => Promise<unknown>
   appendEvent: (input: AppendTaskEventInput) => Promise<unknown>
   markTaskTerminal: (input: MarkTaskTerminalInput) => Promise<boolean>
   beginWait: (input: BeginWaitInput) => Promise<number>
+  createApprovalRequest: (input: CreateApprovalInput) => Promise<ApprovalRequestRow>
+  loadApprovalRequest: (approvalId: string) => Promise<ApprovalRequestRow | null>
+  waitForApprovalDecision: (input: {
+    taskId: string
+    waitSequence: number
+  }) => Promise<AgentApprovalWakeResult>
   acquireComputeSlot: (taskId: string, claimOwner: string, leaseSeconds?: number) => Promise<boolean>
   releaseComputeSlot: (taskId: string, claimOwner: string) => Promise<boolean>
   runAgentStream: (
@@ -105,6 +135,7 @@ export interface ProductionAgentRuntime {
       writable?: WritableStream<ModelCallStreamPart>
       onStepEnd?: WorkflowAgentStepEnd
       waitForSubmittedEffect?: WaitForSubmittedWorkflowEffect
+      requestApproval?: RequestWorkflowApproval
     },
   ) => Promise<{ messages: ModelMessage[]; inputMessageCount: number }>
   now: () => Date
@@ -187,11 +218,39 @@ async function loadHistoryFromDatabase(conversationId: string | null): Promise<A
   return ([...(data ?? [])].reverse()) as AgentHistoryRow[]
 }
 
+async function generateConversationTitleFromDatabase(
+  conversationId: string,
+  userInstruction: string,
+): Promise<string | null> {
+  const service = await createServiceClient()
+  const { data: conversation, error } = await service
+    .from('agent_conversations')
+    .select('title')
+    .eq('id', conversationId)
+    .single()
+  if (error || conversation?.title) return null
+
+  const result = await callOpenRouter(
+    'You generate short conversation titles. Return ONLY the title, nothing else.',
+    `Generate a 5-8 word title for this conversation:\n\n"${userInstruction.slice(0, 200)}"`,
+    { maxTokens: 30, temperature: 0.3 },
+  )
+  const title = result?.trim().slice(0, 100)
+  if (!title) return null
+
+  await service
+    .from('agent_conversations')
+    .update({ title })
+    .eq('id', conversationId)
+  return title
+}
+
 async function runWorkflowAgentStream(
   loaded: LoadedProductionAgentTurn & {
     writable?: WritableStream<ModelCallStreamPart>
     onStepEnd?: WorkflowAgentStepEnd
     waitForSubmittedEffect?: WaitForSubmittedWorkflowEffect
+    requestApproval?: RequestWorkflowApproval
   },
 ): Promise<{ messages: ModelMessage[]; inputMessageCount: number }> {
   const service = await createServiceClient()
@@ -208,6 +267,7 @@ async function runWorkflowAgentStream(
       },
       serviceClient: service,
       waitForSubmittedEffect: loaded.waitForSubmittedEffect,
+      requestApproval: loaded.requestApproval,
     }) as any,
     stopWhen: isStepCount(15),
     temperature: 0.7,
@@ -222,6 +282,29 @@ async function runWorkflowAgentStream(
     messages: result.messages,
     inputMessageCount: loaded.inputMessageCount,
   }
+}
+
+async function loadApprovalRequestFromDatabase(approvalId: string): Promise<ApprovalRequestRow | null> {
+  const service = await createServiceClient()
+  const { data, error } = await service
+    .from('agent_approval_requests')
+    .select('id, task_id, tool_call_id, action_hash, status, expires_at')
+    .eq('id', approvalId)
+    .maybeSingle()
+  if (error) throw new Error(`Failed to load approval request: ${error.message}`)
+  return data as ApprovalRequestRow | null
+}
+
+async function waitForApprovalDecisionFromHook(input: {
+  taskId: string
+  waitSequence: number
+}): Promise<AgentApprovalWakeResult> {
+  const token = deriveWaitToken({
+    taskId: input.taskId,
+    waitType: 'approval',
+    waitSequence: input.waitSequence,
+  })
+  return await createApprovalWaitHook(token)
 }
 
 async function persistAssistantText(input: {
@@ -311,10 +394,14 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
     resolveActor: resolveActorFromDatabase,
     buildSystemPrompt: buildSystemPromptFromDatabase,
     loadHistory: loadHistoryFromDatabase,
+    generateConversationTitle: generateConversationTitleFromDatabase,
     upsertMessage: upsertTaskMessage,
     appendEvent: appendTaskEvent,
     markTaskTerminal,
     beginWait,
+    createApprovalRequest: (approval) => createApprovalStore().createApproval(approval) as Promise<ApprovalRequestRow>,
+    loadApprovalRequest: loadApprovalRequestFromDatabase,
+    waitForApprovalDecision: waitForApprovalDecisionFromHook,
     acquireComputeSlot,
     releaseComputeSlot,
     runAgentStream: runWorkflowAgentStream,
@@ -380,6 +467,7 @@ async function loadProductionAgentTurn(
     systemPrompt,
     messages,
     inputMessageCount: messages.length,
+    userInstruction: instruction,
   }
 }
 
@@ -400,6 +488,69 @@ export async function runProductionAgent(input: {
     if (activeExecutionMs > MAX_ACTIVE_EXECUTION_MS) {
       throw new Error('Agent active execution time exceeded 30 minutes')
     }
+  }
+
+  async function reacquireAfterWait(): Promise<void> {
+    const reacquired = await runtime.acquireComputeSlot(
+      input.taskId,
+      claimOwner,
+      ACTIVE_LEASE_SECONDS,
+    )
+    if (!reacquired) throw new Error('Workspace agent capacity is full')
+    computeSlotHeld = true
+    activeWindowStartedAt = runtime.now().getTime()
+  }
+
+  async function requestApproval(
+    loaded: LoadedProductionAgentTurn,
+    approval: Parameters<RequestWorkflowApproval>[0],
+  ): Promise<Awaited<ReturnType<RequestWorkflowApproval>>> {
+    accountActiveExecution()
+    const waitSequence = await runtime.beginWait({
+      taskId: input.taskId,
+      expectedStatus: 'running',
+      reason: 'approval',
+      currentStage: `approval:${approval.toolName}`,
+    })
+    computeSlotHeld = false
+    const expiresAt = new Date(
+      runtime.now().getTime() + APPROVAL_EXPIRY_HOURS * 60 * 60 * 1_000,
+    ).toISOString()
+    const created = await runtime.createApprovalRequest({
+      workspaceId: loaded.task.workspaceId,
+      taskId: loaded.task.id,
+      toolCallId: approval.toolCallId,
+      actionType: approval.actionType,
+      safeSummary: approval.safeSummary,
+      actionHash: approval.actionHash,
+      requestedBy: loaded.task.actorUserId,
+      expiresAt,
+      resourceVersions: approval.resourceVersions,
+      platform: approval.platform ?? undefined,
+      accountId: approval.accountId ?? undefined,
+      quotedMaxCredits: approval.quotedMaxCredits,
+    })
+    const decision = await runtime.waitForApprovalDecision({
+      taskId: loaded.task.id,
+      waitSequence,
+    })
+    await reacquireAfterWait()
+
+    if (decision.outcome !== 'approved') return { outcome: decision.outcome }
+    const reloaded = await runtime.loadApprovalRequest(decision.approvalId)
+    if (
+      !reloaded
+      || reloaded.id !== created.id
+      || reloaded.task_id !== loaded.task.id
+      || reloaded.tool_call_id !== approval.toolCallId
+      || reloaded.action_hash !== approval.actionHash
+      || reloaded.status !== 'approved'
+      || decision.actionHash !== approval.actionHash
+      || Date.parse(String(reloaded.expires_at ?? '')) <= runtime.now().getTime()
+    ) {
+      throw new Error('Approval decision no longer matches the requested action')
+    }
+    return { outcome: 'approved' }
   }
 
   try {
@@ -434,15 +585,9 @@ export async function runProductionAgent(input: {
         })
         computeSlotHeld = false
         await sleep(`${EXTERNAL_EFFECT_SLEEP_SECONDS}s`)
-        const reacquired = await runtime.acquireComputeSlot(
-          input.taskId,
-          claimOwner,
-          ACTIVE_LEASE_SECONDS,
-        )
-        if (!reacquired) throw new Error('Workspace agent capacity is full')
-        computeSlotHeld = true
-        activeWindowStartedAt = runtime.now().getTime()
+        await reacquireAfterWait()
       },
+      requestApproval: async (approval) => await requestApproval(loaded, approval),
     })
     accountActiveExecution()
     const assistantTexts = assistantTextFromModelMessages(
@@ -460,6 +605,12 @@ export async function runProductionAgent(input: {
         done: index === assistantTexts.length - 1,
       })
       persistedAssistantCount += 1
+    }
+    if (loaded.task.conversationId) {
+      await runtime.generateConversationTitle(
+        loaded.task.conversationId,
+        loaded.userInstruction,
+      ).catch(() => null)
     }
     await runtime.markTaskTerminal({
       taskId: input.taskId,
