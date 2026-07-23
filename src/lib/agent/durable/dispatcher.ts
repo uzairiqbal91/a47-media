@@ -1,0 +1,86 @@
+import { getRun, start } from 'workflow/api'
+
+import { agentTurnWorkflow } from '@/workflows/agent-turn'
+import { createServiceClient } from '@/lib/supabase/server'
+
+import { bindWorkflowRun } from './task-store'
+
+export type DispatchAgentTaskResult = Readonly<{
+  taskId: string
+  runId: string
+  started: boolean
+  won: boolean | null
+}>
+
+function assertUuid(value: string): void {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
+    throw new Error('taskId must be a UUID')
+  }
+}
+
+function safeErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.slice(0, 1000)
+}
+
+async function loadBoundRunId(taskId: string): Promise<string | null> {
+  const service = await createServiceClient()
+  const { data, error } = await service
+    .from('agent_tasks')
+    .select('id, external_run_id')
+    .eq('id', taskId)
+    .maybeSingle()
+  if (error) throw new Error(`load agent task: ${error.message}`)
+  if (!data) throw new Error('Agent task not found')
+  return data.external_run_id ?? null
+}
+
+async function markStartFailureRepairable(taskId: string, error: unknown): Promise<void> {
+  const service = await createServiceClient()
+  await service
+    .from('agent_tasks')
+    .update({
+      status: 'needs_reconciliation',
+      reconciliation_reason: 'workflow_start_failed',
+      last_error_code: 'workflow_start_failed',
+      last_error_message: safeErrorMessage(error),
+    })
+    .eq('id', taskId)
+    .is('external_run_id', null)
+    .in('status', ['queued', 'dispatching', 'needs_reconciliation'])
+}
+
+async function cancelCandidateRun(runId: string): Promise<void> {
+  const run = getRun(runId) as { cancel?: () => Promise<void> | void }
+  await run.cancel?.()
+}
+
+export async function dispatchAgentTask(taskId: string): Promise<DispatchAgentTaskResult> {
+  assertUuid(taskId)
+
+  const existingRunId = await loadBoundRunId(taskId)
+  if (existingRunId) {
+    return { taskId, runId: existingRunId, started: false, won: null }
+  }
+
+  let candidateRunId: string
+  try {
+    const run = await start(agentTurnWorkflow, [{ taskId }])
+    candidateRunId = run.runId
+  } catch (error) {
+    await markStartFailureRepairable(taskId, error).catch(() => undefined)
+    throw error
+  }
+
+  const binding = await bindWorkflowRun(taskId, candidateRunId)
+  if (!binding.won) {
+    await cancelCandidateRun(candidateRunId).catch(() => undefined)
+  }
+
+  return {
+    taskId,
+    runId: binding.runId,
+    started: true,
+    won: binding.won,
+  }
+}

@@ -846,15 +846,15 @@ git commit -m "feat(agent): add production WorkflowAgent turn"
 - Consumes: `createAgentTurn`, `start(agentTurnWorkflow, [{taskId}])`, binding CAS, Workflow run readable stream.
 - Produces: idempotent start response, authorized A47-task stream proxy, and cross-device active-task recovery document.
 
-- [ ] Rewrite/add failing route tests for forged actor/workspace rejection, onboarding, conversation `started_by` attribution, 10K limit, clientRequestId replay, conversation/workspace concurrency, start failure after DB commit, duplicate start binding, task-addressed reconnect, invalid cursor, unauthorized stream, and active approval/input state.
+- [x] Rewrite/add failing route tests for forged actor/workspace rejection, onboarding, conversation `started_by` attribution, 10K limit, clientRequestId replay, conversation/workspace concurrency, start failure after DB commit, duplicate start binding, task-addressed reconnect, invalid cursor, unauthorized stream, and active approval/input state.
 
 Run: `npm run test:run -- 'src/app/api/agent/[workspaceId]/chat/route.test.ts' 'src/app/api/agent/[workspaceId]/tasks/[taskId]/stream/route.test.ts' 'src/app/api/agent/[workspaceId]/conversations/[conversationId]/active-task/route.test.ts' src/lib/agent/durable/__tests__/dispatcher.test.ts`
 
 Expected: FAIL against the legacy request-bound chat route.
 
-- [ ] Implement `dispatchAgentTask(taskId)` as the shared chat/reconciler dispatcher: return an already-bound run when present; otherwise start one `{ taskId }` candidate, CAS-bind it, cancel a loser, and return the winning run ID. A start failure leaves the committed task repairable.
+- [x] Implement `dispatchAgentTask(taskId)` as the shared chat/reconciler dispatcher: return an already-bound run when present; otherwise start one `{ taskId }` candidate, CAS-bind it, cancel a loser, and return the winning run ID. A start failure leaves the committed task repairable.
 
-- [ ] Replace inline execution and return the winning run's readable stream while using the A47 task ID as WorkflowChatTransport's opaque public run handle:
+- [x] Replace inline execution and return the winning run's readable stream while using the A47 task ID as WorkflowChatTransport's opaque public run handle:
 
 ```ts
 const task = await createAgentTurn({
@@ -877,15 +877,15 @@ return createUIMessageStreamResponse({
 
 If start/bind fails, leave a repairable committed task and safe dispatch error fields; do not delete it or run inline.
 
-- [ ] The stream route resolves current access and task ownership, maps `task.external_run_id` server-side, validates `startIndex` as a bounded integer, calls `getRun(runId).getReadable({ startIndex })`, obtains the tail index, and passes the readable through `createModelCallToUIChunkTransform()`/`createUIMessageStreamResponse()`. Return the A47 task ID as `x-workflow-run-id` plus the real `x-workflow-stream-tail-index`; never accept or expose a browser-supplied vendor run ID.
+- [x] The stream route resolves current access and task ownership, maps `task.external_run_id` server-side, validates `startIndex` as a bounded integer, calls `getRun(runId).getReadable({ startIndex })`, obtains the tail index, and passes the readable through `createModelCallToUIChunkTransform()`/`createUIMessageStreamResponse()`. Return the A47 task ID as `x-workflow-run-id` plus the real `x-workflow-stream-tail-index`; never accept or expose a browser-supplied vendor run ID.
 
-- [ ] The active-task route returns the nonterminal task, current stage/wait reason, latest persisted event cursor, pending approval safe summaries/IDs, and input wait sequence. It excludes hook tokens, provider credentials, private args, and private effect data.
+- [x] The active-task route returns the nonterminal task, current stage/wait reason, latest persisted event cursor, pending approval safe summaries/IDs, and input wait sequence. It excludes hook tokens, provider credentials, private args, and private effect data.
 
 Run: `npm run test:run -- 'src/app/api/agent/[workspaceId]/chat/route.test.ts' 'src/app/api/agent/[workspaceId]/tasks/[taskId]/stream/route.test.ts' 'src/app/api/agent/[workspaceId]/conversations/[conversationId]/active-task/route.test.ts' src/lib/agent/durable/__tests__/dispatcher.test.ts`
 
-Expected: PASS.
+Expected: PASS. Verified 2026-07-23 with `npx vitest run 'src/app/api/agent/[workspaceId]/chat/route.test.ts' 'src/app/api/agent/[workspaceId]/tasks/[taskId]/stream/route.test.ts' 'src/app/api/agent/[workspaceId]/conversations/[conversationId]/active-task/route.test.ts' src/lib/agent/durable/__tests__/dispatcher.test.ts`.
 
-- [ ] Commit.
+- [x] Commit.
 
 ```bash
 git add 'src/app/api/agent/[workspaceId]/chat' 'src/app/api/agent/[workspaceId]/tasks/[taskId]/stream' 'src/app/api/agent/[workspaceId]/conversations/[conversationId]/active-task' src/lib/agent/durable/dispatcher.ts src/lib/agent/durable/__tests__/dispatcher.test.ts

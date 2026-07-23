@@ -1,227 +1,82 @@
-import { NextRequest } from 'next/server'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { runAgentLoop, type AgentSSEEvent } from '@/lib/agent/agent-loop'
+import { createModelCallToUIChunkTransform } from '@ai-sdk/workflow'
+import { createUIMessageStreamResponse } from 'ai'
+import { getRun } from 'workflow/api'
+import { ZodError } from 'zod'
+
+import { parseWorkflowChatRequest } from '@/lib/agent/durable/chat-request'
+import { dispatchAgentTask } from '@/lib/agent/durable/dispatcher'
+import { createAgentTurn } from '@/lib/agent/durable/task-store'
+import { createClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
 
 export const maxDuration = 300
-// Force the streaming runtime — without this Next can optimize/buffer the response and the SSE
-// events don't flush live.
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
-/**
- * POST /api/agent/[workspaceId]/chat
- *
- * SSE streaming endpoint for agent chat.
- * Creates conversation + task, runs agent loop inline, streams progress.
- *
- * Body:
- *   message: string — user's chat message
- *   conversation_id?: string — existing conversation (or creates new)
- */
+function errorStatus(error: unknown): number {
+  const message = error instanceof Error ? error.message : String(error)
+  if (error instanceof ZodError) return 400
+  if (/too long|required|invalid|uuid/i.test(message)) return 400
+  if (/started by someone else|conversation starter/i.test(message)) return 403
+  if (/too many|active task|nonterminal|already has/i.test(message)) return 429
+  if (/not found/i.test(message)) return 404
+  return 500
+}
+
+function safeErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  return message || 'Agent chat failed'
+}
+
 export async function POST(
-  req: NextRequest,
-  { params }: { params: Promise<{ workspaceId: string }> }
+  request: Request,
+  { params }: { params: Promise<{ workspaceId: string }> },
 ) {
   const { workspaceId } = await params
   const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 })
 
-  if (!user) {
-    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-      status: 401,
-      headers: { 'Content-Type': 'application/json' },
-    })
+  let parsed
+  try {
+    parsed = parseWorkflowChatRequest(await request.json().catch(() => null))
+  } catch (error) {
+    return Response.json({ error: safeErrorMessage(error) }, { status: 400 })
   }
 
-  const body = await req.json()
-  const { message, conversation_id: existingConversationId } = body
-
-  if (!message || typeof message !== 'string' || message.trim().length === 0) {
-    return new Response(JSON.stringify({ error: 'message is required' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    })
-  }
-
-  // P2 fix: message length limit (prevents token cost abuse + DB bloat)
-  if (message.trim().length > 10000) {
-    return new Response(JSON.stringify({ error: 'Message too long (max 10,000 characters)' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    })
-  }
-
-  // Authorize the actor explicitly — everything below this line runs on a service client,
-  // which bypasses RLS. `created_by = actor OR is_staff(actor)`: the workspace layout is
-  // already cross-staff, so gating the chat on the creator alone 404'd eight of ten staff
-  // on a workspace they could see.
-  // O6 hard gate folded into the resolve (#361): a workspace still onboarding cannot be driven by the
-  // agent, even by a crafted request that skips the UI redirect. Grandfathered clients are 'onboarded' →
-  // unaffected. workspaceActorErrorResponse emits the onboarding 403 for `not_onboarded`.
-  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { requireOnboarded: true })
+  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, {
+    requireOnboarded: true,
+  })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
-  const serviceClient = await createServiceClient()
-
-  // P2 fix: per-workspace concurrent task limit (prevents cost amplification)
-  const MAX_CONCURRENT_TASKS = 3
-  const { count: activeTasks } = await serviceClient
-    .from('agent_tasks')
-    .select('*', { count: 'exact', head: true })
-    .eq('workspace_id', workspaceId)
-    .in('status', ['pending', 'processing', 'executing'])
-
-  if (activeTasks && activeTasks >= MAX_CONCURRENT_TASKS) {
-    return new Response(JSON.stringify({
-      error: `Too many active tasks (max ${MAX_CONCURRENT_TASKS}). Wait for current tasks to complete.`,
-    }), {
-      status: 429,
-      headers: { 'Content-Type': 'application/json' },
+  try {
+    const task = await createAgentTurn({
+      workspaceId,
+      actorUserId: user.id,
+      conversationId: parsed.conversationId,
+      clientRequestId: parsed.clientRequestId,
+      instruction: parsed.instruction,
     })
-  }
+    const dispatch = await dispatchAgentTask(task.id)
+    const readable = getRun(dispatch.runId).getReadable({ startIndex: -50 })
 
-  // Get or create conversation
-  let conversationId: string
-
-  if (existingConversationId) {
-    // Verify conversation belongs to workspace + read its owner for the staff post-guardrail (R13).
-    const { data: conv } = await serviceClient
-      .from('agent_conversations')
-      .select('id, started_by')
-      .eq('id', existingConversationId)
-      .eq('workspace_id', workspaceId)
-      .single()
-
-    if (!conv) {
-      return new Response(JSON.stringify({ error: 'Conversation not found' }), {
-        status: 404,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    }
-    // R13: a STAFF actor may only post into a conversation they started. The owner (`via: 'owner'`)
-    // is unaffected on their own conversations. A legacy NULL `started_by` (pre-attribution thread)
-    // is treated as open — a deliberate, bounded fail-open (matches the pre-migration state where
-    // staff could post anywhere; the U7 migration lands before this deploys so new threads are owned).
-    if (actor.via === 'staff' && conv.started_by && conv.started_by !== user.id) {
-      return new Response(
-        JSON.stringify({ error: 'This conversation was started by someone else — start a new chat to reply.' }),
-        { status: 403, headers: { 'Content-Type': 'application/json' } },
-      )
-    }
-    conversationId = conv.id
-  } else {
-    // Stamp the starter (R12). Server-managed: the U8 trigger blocks any non-service-role write of
-    // `started_by`, so a client can neither forge nor clear it.
-    const { data: newConv, error: convError } = await serviceClient
-      .from('agent_conversations')
-      .insert({ workspace_id: workspaceId, started_by: user.id })
-      .select('id')
-      .single()
-
-    if (convError || !newConv) {
-      return new Response(JSON.stringify({ error: 'Failed to create conversation' }), {
-        status: 500,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    }
-    conversationId = newConv.id
-  }
-
-  // Create agent task (status: pending → processing).
-  // `triggered_by` is the actor — the human who sent this message, never the workspace
-  // creator. Every actor-scoped write downstream reads it (runs.publisher_id,
-  // compliance_pieces.created_by), and the compliance gate's separation-of-duties check
-  // needs it to be a real person, or "a different human approved this" means nothing.
-  const { data: task, error: taskError } = await serviceClient
-    .from('agent_tasks')
-    .insert({
-      workspace_id: workspaceId,
-      triggered_by: user.id,
-      trigger_type: 'chat',
-      conversation_id: conversationId,
-      status: 'processing',
-      task_type: 'chat_response',
-      input: { message: message.trim() },
+    return createUIMessageStreamResponse({
+      stream: readable.pipeThrough(createModelCallToUIChunkTransform()),
+      headers: {
+        'x-workflow-run-id': task.id,
+        'x-a47-agent-task-id': task.id,
+        'x-a47-task-id': task.id,
+        'x-a47-conversation-id': task.conversationId,
+        'x-a47-agent-task-created': String(task.created),
+      },
     })
-    .select('id')
-    .single()
-
-  if (taskError || !task) {
-    return new Response(JSON.stringify({ error: 'Failed to create task' }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' },
-    })
+  } catch (error) {
+    return Response.json(
+      { error: safeErrorMessage(error) },
+      { status: errorStatus(error) },
+    )
   }
-
-  // Create SSE stream with abort detection
-  const encoder = new TextEncoder()
-  const abortController = new AbortController()
-  const stream = new ReadableStream({
-    async start(controller) {
-      const writer = {
-        write(event: AgentSSEEvent) {
-          try {
-            const data = JSON.stringify(event)
-            controller.enqueue(encoder.encode(`data: ${data}\n\n`))
-          } catch {
-            // Stream might be closed
-          }
-        },
-      }
-
-      // Send conversation/task IDs as first event
-      writer.write({
-        type: 'status',
-        message: JSON.stringify({
-          conversationId,
-          taskId: task.id,
-        }),
-      })
-
-      try {
-        await runAgentLoop({
-          workspaceId,
-          userId: user.id,
-          conversationId,
-          taskId: task.id,
-          userMessage: message.trim(),
-          serviceClient,
-          writer,
-          signal: abortController.signal,
-        })
-      } catch (error) {
-        writer.write({
-          type: 'error',
-          message: 'Agent loop failed unexpectedly',
-          recoverable: false,
-        })
-        writer.write({ type: 'done', messageId: '' })
-      }
-
-      controller.close()
-    },
-    cancel() {
-      // Client disconnected — abort the agent loop to stop wasting compute
-      abortController.abort()
-    },
-  })
-
-  return new Response(stream, {
-    headers: {
-      'Content-Type': 'text/event-stream',
-      // `no-transform` stops proxies from gzip-buffering the stream; `X-Accel-Buffering: no`
-      // tells nginx/Vercel not to buffer it. Without these the whole event-stream is held until
-      // the stream closes, so live status/tool/token events never render — the reply only appears
-      // on a page refresh (which re-reads the persisted messages). This is the core fix.
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    },
-  })
 }
