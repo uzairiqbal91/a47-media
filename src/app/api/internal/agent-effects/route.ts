@@ -10,6 +10,7 @@ import {
   executeAgentEffectCommand,
 } from '@/lib/agent/effects/executor'
 import { CONTENT_EFFECT_HANDLERS } from '@/lib/agent/effects/handlers/content'
+import { MEDIA_EFFECT_HANDLERS } from '@/lib/agent/effects/handlers/media'
 import {
   AgentEffectOidcError,
   verifyAgentEffectRequest,
@@ -114,7 +115,10 @@ export async function handleAgentEffectRequest(
     const result = dependencies.execute
       ? await dependencies.execute(parsed.data)
       : await executeAgentEffectCommand(parsed.data, {
-          handlers: CONTENT_EFFECT_HANDLERS,
+          handlers: {
+            ...CONTENT_EFFECT_HANDLERS,
+            ...MEDIA_EFFECT_HANDLERS,
+          },
         })
     return jsonResponse(result, 200)
   } catch (error) {
