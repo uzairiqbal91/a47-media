@@ -12,6 +12,7 @@ import type {
 } from '@/lib/agent/durable/effect-ledger'
 import { EffectAlreadyClaimedError } from '@/lib/agent/durable/effect-ledger'
 import { PostgresEffectLedger } from '@/lib/agent/durable/postgres-effect-ledger'
+import { projectSafeEffectResult } from '@/lib/agent/durable/safe-effect-result'
 import {
   getAgentToolRegistration,
   type AgentToolName,
@@ -136,6 +137,8 @@ export type AgentEffectHandlerContext = Readonly<{
   effect: ClaimedAgentEffect
   operation: ClaimedAgentEffectOperation
   ledger: AgentEffectLedger
+  projectOperationResult: (value: unknown) => Record<string, unknown>
+  projectFinalResult: (value: unknown) => Record<string, unknown>
   client: SupabaseClient
 }>
 
@@ -457,6 +460,7 @@ export async function executeAgentEffectCommand(
     claimOwner: owner,
     quotedCredits: maximumCredits,
     operationKey: command.operationKey,
+    operationPlan: registration.operationKeys,
     priorOperationKeys: registration.operationKeys.slice(0, operationIndex),
   }
   let claim
@@ -505,6 +509,10 @@ export async function executeAgentEffectCommand(
     if (
       claim.operation.state !== 'succeeded'
       || !['claimed', 'succeeded'].includes(claim.effect.state)
+      || (
+        claim.effect.state === 'succeeded'
+        && operationIndex !== registration.operationKeys.length - 1
+      )
     ) {
       throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
     }
@@ -527,6 +535,19 @@ export async function executeAgentEffectCommand(
   }
 
   let outcome: AgentEffectHandlerOutcome
+  const projectFinalResult = (value: unknown): Record<string, unknown> => {
+    const output = registration.outputSchema.safeParse(value)
+    if (!output.success) {
+      throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+    }
+    projectSafeEffectResult(output.data)
+    const rendered = registration.renderSafeResult(output.data)
+    const renderedOutput = registration.outputSchema.safeParse(rendered)
+    if (!renderedOutput.success) {
+      throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+    }
+    return projectSafeEffectResult(renderedOutput.data)
+  }
   try {
     outcome = await handler({
       command: { ...command, args },
@@ -540,6 +561,8 @@ export async function executeAgentEffectCommand(
       effect: claim.effect,
       operation: claim.operation,
       ledger: effectLedger,
+      projectOperationResult: projectSafeEffectResult,
+      projectFinalResult,
       client: authorization.client,
     })
   } catch (error) {
@@ -582,6 +605,12 @@ export async function executeAgentEffectCommand(
     }
   }
   if (persisted.kind !== 'replay_succeeded') {
+    throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+  }
+  if (
+    persisted.effect.state === 'succeeded'
+    && operationIndex !== registration.operationKeys.length - 1
+  ) {
     throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
   }
   const output = registration.outputSchema.safeParse(

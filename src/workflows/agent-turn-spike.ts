@@ -4,6 +4,7 @@ import { getWritable } from 'workflow'
 import { z } from 'zod'
 
 import { PostgresEffectLedger } from '@/lib/agent/durable/postgres-effect-ledger'
+import { projectSafeEffectResult } from '@/lib/agent/durable/safe-effect-result'
 import {
   assistantTextFromModelMessages,
   historyToModelMessages,
@@ -229,7 +230,7 @@ async function fakePaidActionStep(
   await ledger.markEffectSucceeded({
     effectId: claim.effect.id,
     expectedState: 'submitted',
-    safeResult: { ...result },
+    safeResult: projectSafeEffectResult(result),
     settledCredits: 0,
   })
   return result

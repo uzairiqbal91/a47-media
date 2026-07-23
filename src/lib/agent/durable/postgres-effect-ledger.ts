@@ -3,6 +3,7 @@ import {
   hashEffectArgs,
   preparePrivateEffectArgs,
 } from './canonical-effect-args'
+import { projectSafeEffectResult } from './safe-effect-result'
 import {
   EffectAlreadyClaimedError,
   isAllowedEffectOperationCasTransition,
@@ -342,12 +343,22 @@ export class PostgresEffectLedger implements AgentEffectLedger {
     assertText(input.claimOwner, 'claimOwner', 500)
     assertText(input.operationKey, 'operationKey', 200)
     if (
-      input.priorOperationKeys.length > 100
+      input.operationPlan.length === 0
+      || input.operationPlan.length > 100
+      || new Set(input.operationPlan).size !== input.operationPlan.length
+      || !input.operationPlan.includes(input.operationKey)
+      || input.priorOperationKeys.length
+        !== input.operationPlan.indexOf(input.operationKey)
+      || input.priorOperationKeys.some(
+        (key, index) => input.operationPlan[index] !== key,
+      )
+      || input.priorOperationKeys.length > 100
       || new Set(input.priorOperationKeys).size !== input.priorOperationKeys.length
       || input.priorOperationKeys.includes(input.operationKey)
     ) {
-      throw new Error('priorOperationKeys is invalid')
+      throw new Error('operationPlan or priorOperationKeys is invalid')
     }
+    for (const key of input.operationPlan) assertText(key, 'operationPlanKey', 200)
     for (const key of input.priorOperationKeys) assertText(key, 'priorOperationKey', 200)
     const leaseSeconds = input.leaseSeconds ?? 120
     const quotedCredits = input.quotedCredits ?? 0
@@ -381,6 +392,7 @@ export class PostgresEffectLedger implements AgentEffectLedger {
         p_provider_idempotency_key: providerIdempotencyKey,
         p_claim_owner: input.claimOwner,
         p_operation_key: input.operationKey,
+        p_operation_plan: Array.from(input.operationPlan),
         p_prior_operation_keys: Array.from(input.priorOperationKeys),
         p_lease_seconds: leaseSeconds,
         p_private_args: privateArgs,
@@ -388,7 +400,8 @@ export class PostgresEffectLedger implements AgentEffectLedger {
       },
       `SELECT public.claim_agent_effect_operation_command(
          $1::uuid, $2::text, $3::text, $4::integer, $5::text, $6::text,
-         $7::text, $8::text, $9::text[], $10::integer, $11::jsonb, $12::integer
+         $7::text, $8::text, $9::text[], $10::text[], $11::integer, $12::jsonb,
+         $13::integer
        ) AS value`,
       [
         input.taskId,
@@ -399,6 +412,7 @@ export class PostgresEffectLedger implements AgentEffectLedger {
         providerIdempotencyKey,
         input.claimOwner,
         input.operationKey,
+        Array.from(input.operationPlan),
         Array.from(input.priorOperationKeys),
         leaseSeconds,
         privateArgs,
@@ -412,41 +426,26 @@ export class PostgresEffectLedger implements AgentEffectLedger {
   async finalizeEffectCommand(input: {
     effectId: string
     parentClaimToken: string
-    requiredOperationKeys: readonly string[]
     safeResult: Record<string, unknown>
   }): Promise<AgentEffect> {
     assertUuid(input.effectId, 'effectId')
     assertUuid(input.parentClaimToken, 'parentClaimToken')
-    if (
-      input.requiredOperationKeys.length === 0
-      || input.requiredOperationKeys.length > 100
-      || new Set(input.requiredOperationKeys).size !== input.requiredOperationKeys.length
-    ) {
-      throw new Error('requiredOperationKeys is invalid')
-    }
-    for (const key of input.requiredOperationKeys) {
-      assertText(key, 'requiredOperationKey', 200)
-    }
-    if (Buffer.byteLength(JSON.stringify(input.safeResult), 'utf8') > 32 * 1024) {
-      throw new Error('safeResult exceeds 32 KiB')
-    }
+    const safeResult = projectSafeEffectResult(input.safeResult)
     const value = await oneRpc(
       this.db,
       'finalize_agent_effect_command',
       {
         p_effect_id: input.effectId,
         p_parent_claim_token: input.parentClaimToken,
-        p_required_operation_keys: Array.from(input.requiredOperationKeys),
-        p_safe_result: input.safeResult,
+        p_safe_result: safeResult,
       },
       `SELECT public.finalize_agent_effect_command(
-         $1::uuid, $2::uuid, $3::text[], $4::jsonb
+         $1::uuid, $2::uuid, $3::jsonb
        ) AS value`,
       [
         input.effectId,
         input.parentClaimToken,
-        Array.from(input.requiredOperationKeys),
-        input.safeResult,
+        safeResult,
       ],
       'finalize effect command',
     )
@@ -607,6 +606,9 @@ export class PostgresEffectLedger implements AgentEffectLedger {
   private async completeOperationValidated(
     input: CompleteOperationInput,
   ): Promise<AgentEffectOperation> {
+    const safeResult = input.safeResult === undefined
+      ? null
+      : projectSafeEffectResult(input.safeResult)
     const value = await oneRpc(
       this.db,
       'transition_agent_effect_operation',
@@ -616,7 +618,7 @@ export class PostgresEffectLedger implements AgentEffectLedger {
         p_expected_state: input.expectedState,
         p_new_state: input.newState,
         p_external_id: input.externalId ?? null,
-        p_safe_result: input.safeResult ?? null,
+        p_safe_result: safeResult,
         p_safe_error: input.safeError ?? null,
         p_lease_seconds: input.leaseSeconds ?? null,
         p_parent_claim_token: input.parentClaimToken,
@@ -632,7 +634,7 @@ export class PostgresEffectLedger implements AgentEffectLedger {
         input.expectedState,
         input.newState,
         input.externalId ?? null,
-        input.safeResult ?? null,
+        safeResult,
         input.safeError ?? null,
         input.leaseSeconds ?? null,
         input.parentClaimToken,
@@ -655,6 +657,9 @@ export class PostgresEffectLedger implements AgentEffectLedger {
     newState: AgentEffectState
     providerExternalId?: string
   }): Promise<AgentEffect> {
+    const safeResult = input.safeResult === undefined
+      ? null
+      : projectSafeEffectResult(input.safeResult)
     const value = await oneRpc(
       this.db,
       'transition_agent_effect',
@@ -664,7 +669,7 @@ export class PostgresEffectLedger implements AgentEffectLedger {
         p_new_state: input.newState,
         p_claim_owner: input.claimOwner ?? null,
         p_provider_external_id: input.providerExternalId ?? null,
-        p_safe_result: input.safeResult ?? null,
+        p_safe_result: safeResult,
         p_safe_error: input.safeError ?? null,
         p_error_id: input.errorId ?? null,
         p_deducted_credits: input.deductedCredits ?? null,
@@ -683,7 +688,7 @@ export class PostgresEffectLedger implements AgentEffectLedger {
         input.newState,
         input.claimOwner ?? null,
         input.providerExternalId ?? null,
-        input.safeResult ?? null,
+        safeResult,
         input.safeError ?? null,
         input.errorId ?? null,
         input.deductedCredits ?? null,

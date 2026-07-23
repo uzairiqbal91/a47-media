@@ -5707,6 +5707,7 @@ export type Database = {
           p_claim_owner: string
           p_lease_seconds?: number
           p_operation_key: string
+          p_operation_plan: string[]
           p_prior_operation_keys?: string[]
           p_private_args?: Json
           p_provider_idempotency_key: string
@@ -5791,7 +5792,6 @@ export type Database = {
         Args: {
           p_effect_id: string
           p_parent_claim_token: string
-          p_required_operation_keys: string[]
           p_safe_result: Json
         }
         Returns: Json

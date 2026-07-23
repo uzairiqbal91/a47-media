@@ -132,6 +132,7 @@ export type ClaimEffectInput = Readonly<{
 
 export type ClaimEffectOperationCommandInput = ClaimEffectInput & Readonly<{
   operationKey: string
+  operationPlan: readonly string[]
   priorOperationKeys: readonly string[]
 }>
 
@@ -169,7 +170,6 @@ export interface AgentEffectLedger {
   finalizeEffectCommand(input: {
     effectId: string
     parentClaimToken: string
-    requiredOperationKeys: readonly string[]
     safeResult: Record<string, unknown>
   }): Promise<AgentEffect>
   beginEffectSubmission(input: {

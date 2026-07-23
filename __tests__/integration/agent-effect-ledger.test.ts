@@ -17,6 +17,12 @@ const OPERATION_CAS_TRANSITIONS = new Set([
   'cancel_requested->failed', 'cancel_requested->indeterminate',
 ])
 
+const PIPELINE_OPERATION_PLAN = [
+  'prepare', 'generate-angles', 'select-angle', 'build-storyboard',
+  'generate-content', 'run-compliance', 'render-carousel',
+  'synthesize-audio', 'finalize',
+] as const
+
 async function serviceConnection<T>(fn: (db: PoolClient) => Promise<T>): Promise<T> {
   const db = await getPool().connect()
   try {
@@ -86,7 +92,7 @@ async function claimOperationCommand(
     const { rows } = await db.query<{ value: Record<string, unknown> }>(
       `SELECT public.claim_agent_effect_operation_command(
          $1, 'pipeline-call', 'generate_full_pipeline', 1, $2, $3,
-         $4, $5, $6::text[], 120, NULL, 1
+         $4, $5, $6::text[], $7::text[], 120, NULL, 1
        ) AS value`,
       [
         taskId,
@@ -94,6 +100,7 @@ async function claimOperationCommand(
         `pipeline-${taskId}`,
         `agent-effect-executor:${taskId}:pipeline-call`,
         operationKey,
+        PIPELINE_OPERATION_PLAN,
         priorOperationKeys,
       ],
     )
@@ -183,11 +190,7 @@ describe('production effect ledger RPCs', () => {
 
   it('runs nine sequential operation commands with token rotation and no control-plane token', async () => {
     const taskId = await seedRunningTask()
-    const operations = [
-      'prepare', 'generate-angles', 'select-angle', 'build-storyboard',
-      'generate-content', 'run-compliance', 'render-carousel',
-      'synthesize-audio', 'finalize',
-    ]
+    const operations = PIPELINE_OPERATION_PLAN
     let previousParentToken: unknown
     for (let index = 0; index < operations.length; index += 1) {
       const result = await claimOperationCommand(taskId, operations[index], operations.slice(0, index))
@@ -231,12 +234,11 @@ describe('production effect ledger RPCs', () => {
     const finalized = await serviceConnection(async (db) => {
       const { rows } = await db.query<{ value: Record<string, unknown> }>(
         `SELECT public.finalize_agent_effect_command(
-           $1, $2, $3::text[], '{"success":true}'::jsonb
+           $1, $2, '{"success":true}'::jsonb
          ) AS value`,
         [
           (await claimOperationCommand(taskId, 'finalize', operations.slice(0, -1))).effect.id,
           previousParentToken,
-          operations,
         ],
       )
       return rows[0].value
@@ -249,6 +251,121 @@ describe('production effect ledger RPCs', () => {
       effect: { state: 'succeeded', safe_result: { success: true } },
       operation: { state: 'succeeded', safe_result: { index: 8 } },
     })
+  })
+
+  it('cannot finalize a nine-operation parent after only prepare succeeded', async () => {
+    const taskId = await seedRunningTask()
+    const first = await claimOperationCommand(taskId, 'prepare')
+    await serviceConnection(async (db) => {
+      await db.query(
+        `SELECT public.begin_agent_effect_operation_submission($1, 'prepare', $2, $3)`,
+        [first.effect.id, first.effect.claim_token, first.operation.claim_token],
+      )
+      await db.query(
+        `SELECT public.transition_agent_effect_operation(
+           $1, 'prepare', 'claimed', 'submitted', 'job-prepare',
+           NULL, NULL, NULL, $2, $3
+         )`,
+        [first.effect.id, first.effect.claim_token, first.operation.claim_token],
+      )
+      await db.query(
+        `SELECT public.transition_agent_effect_operation(
+           $1, 'prepare', 'submitted', 'succeeded', NULL,
+           '{"success":true}'::jsonb, NULL, NULL, $2, NULL
+         )`,
+        [first.effect.id, first.effect.claim_token],
+      )
+    })
+
+    await expect(serviceConnection((db) => db.query(
+      `SELECT public.finalize_agent_effect_command(
+         $1, $2, '{"success":true}'::jsonb
+       )`,
+      [first.effect.id, first.effect.claim_token],
+    ))).rejects.toMatchObject({ code: '40001' })
+  })
+
+  it('returns a determinism failure when a replay changes the canonical operation plan', async () => {
+    const taskId = await seedRunningTask()
+    const first = await claimOperationCommand(taskId, 'prepare')
+    const mismatchedPlan = [
+      PIPELINE_OPERATION_PLAN[0],
+      ...PIPELINE_OPERATION_PLAN.slice(1).reverse(),
+    ]
+
+    const replay = await serviceConnection(async (db) => {
+      const { rows } = await db.query<{ value: Record<string, unknown> }>(
+        `SELECT public.claim_agent_effect_operation_command(
+           $1, 'pipeline-call', 'generate_full_pipeline', 1, $2, $3,
+           $4, 'prepare', $5::text[], $6::text[], 120, NULL, 1
+         ) AS value`,
+        [
+          taskId,
+          'c'.repeat(64),
+          `pipeline-${taskId}`,
+          `agent-effect-executor:${taskId}:pipeline-call`,
+          mismatchedPlan,
+          [],
+        ],
+      )
+      return rows[0].value
+    })
+
+    expect(replay).toMatchObject({
+      claim_outcome: 'determinism_violation',
+      effect_id: first.effect.id,
+    })
+  })
+
+  it('rejects oversized safe results in operation and parent SQL transitions', async () => {
+    const taskId = await seedRunningTask()
+    const first = await claimOperationCommand(taskId, 'prepare')
+    const oversized = { data: 'x'.repeat(33 * 1024) }
+
+    await serviceConnection(async (db) => {
+      await db.query(
+        `SELECT public.begin_agent_effect_operation_submission($1, 'prepare', $2, $3)`,
+        [first.effect.id, first.effect.claim_token, first.operation.claim_token],
+      )
+      await db.query(
+        `SELECT public.transition_agent_effect_operation(
+           $1, 'prepare', 'claimed', 'submitted', 'job-prepare',
+           NULL, NULL, NULL, $2, $3
+         )`,
+        [first.effect.id, first.effect.claim_token, first.operation.claim_token],
+      )
+    })
+
+    await expect(serviceConnection((db) => db.query(
+      `SELECT public.transition_agent_effect_operation(
+         $1, 'prepare', 'submitted', 'succeeded', NULL,
+         $2::jsonb, NULL, NULL, $3, NULL
+       )`,
+      [first.effect.id, oversized, first.effect.claim_token],
+    ))).rejects.toMatchObject({ code: '22023' })
+
+    const parentTaskId = await seedRunningTask()
+    const parent = await claim(parentTaskId, { owner: 'worker-parent' })
+    await serviceConnection(async (db) => {
+      await db.query(
+        `SELECT public.begin_agent_effect_submission($1, 'worker-parent', $2)`,
+        [parent.id, parent.claim_token],
+      )
+      await db.query(
+        `SELECT public.transition_agent_effect(
+           $1, 'claimed', 'submitted', 'worker-parent', 'job-parent',
+           NULL, NULL, NULL, NULL, NULL, NULL, $2
+         )`,
+        [parent.id, parent.claim_token],
+      )
+    })
+    await expect(serviceConnection((db) => db.query(
+      `SELECT public.transition_agent_effect(
+         $1, 'submitted', 'succeeded', NULL, NULL,
+         $2::jsonb, NULL, NULL, NULL, NULL, NULL, NULL
+       )`,
+      [parent.id, oversized],
+    ))).rejects.toMatchObject({ code: '22023' })
   })
 
   it('keeps concurrent duplicate operation commands busy without rotating parent or child tokens', async () => {
@@ -354,13 +471,14 @@ describe('production effect ledger RPCs', () => {
       const pending = caller.query(
         `SELECT public.claim_agent_effect_operation_command(
            $1, 'pipeline-call', 'generate_full_pipeline', 1, $2, $3, $4,
-           'prepare', '{}'::text[], 120, NULL, 1
+           'prepare', $5::text[], '{}'::text[], 120, NULL, 1
          )`,
         [
           taskId,
           'c'.repeat(64),
           `pipeline-${taskId}`,
           `agent-effect-executor:${taskId}:pipeline-call`,
+          PIPELINE_OPERATION_PLAN,
         ],
       )
       const callerPid = (caller as PoolClient & { processID: number }).processID

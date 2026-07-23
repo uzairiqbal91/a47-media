@@ -210,3 +210,94 @@ documented pre-existing test errors: three `PoolClient.processID` properties,
 two research-topic mock tuples, and three X access-token fixtures. There are
 no changed-file TypeScript errors. `git diff --check` is clean, and
 `experimentalServices` is absent.
+
+## Second reviewer follow-up
+
+The second review closes the remaining persistence and completion-control
+gaps:
+
+- `safe_result` writes now cross one durable projection boundary before any
+  RPC. The projection accepts only plain finite JSON objects, bounds depth,
+  collection sizes, keys, strings, and the final UTF-8 representation, rejects
+  secret-bearing key names and non-JSON values, and deep-copies accepted data.
+  It is applied to parent transitions, child transitions, and explicit parent
+  finalization. SQL independently rejects parent and child `safe_result`
+  values over 32 KiB.
+- Handler context exposes separate operation and final-result projectors. The
+  final projector first validates the registered output contract, rejects an
+  unsafe/oversized value, applies `renderSafeResult`, validates the rendered
+  value again, and returns the durable projection. The production Postgres
+  ledger also projects every result itself, so a handler cannot bypass the
+  boundary by passing raw provider output to a ledger method.
+- The exact ordered registry operation plan is persisted in the private
+  `agent_runtime.effects.operation_plan` column by the first atomic command
+  claim. Every later claim compares the full plan and reports a durable
+  determinism violation on mismatch. The caller-supplied predecessor list
+  must be the exact prefix of that plan.
+- `finalize_agent_effect_command` no longer accepts operation keys. It locks
+  task, parent, then children; reads the stored plan; and succeeds only when
+  every planned child exists and is succeeded and no unplanned child exists.
+  The executor also treats a succeeded parent observed on a non-final
+  operation command as reconciliation-required.
+- Approval creation and decision now preserve exact nonblank tool-call ID
+  bytes and share the command contract's 256-character maximum.
+
+The operation plan stays in the private schema and is removed from every RPC
+response. Public database types were regenerated from the freshly migrated
+integration database through a temporary Postgres Meta instance. Only the
+public RPC signatures changed: command claim gained required
+`p_operation_plan`, and finalization lost caller-controlled
+`p_required_operation_keys`.
+
+### Second follow-up RED evidence
+
+Before the fixes, the focused run had six failures:
+
+- secret-bearing, non-JSON, and oversized operation results reached database
+  I/O;
+- parent finalization still required caller-supplied operation keys;
+- approval IDs were trimmed and capped at 200; and
+- a succeeded nine-operation parent was accepted from the first `prepare`
+  command.
+
+The real-Postgres run had two failures: a single succeeded `prepare` child
+could finalize a nine-operation parent by passing `['prepare']`, and a 33-KiB
+child result was persisted.
+
+### Second follow-up GREEN evidence
+
+```text
+Focused Task 3–5 unit regressions
+Test Files  6 passed (6)
+Tests       279 passed (279)
+
+Agent and internal-effect unit surface
+Test Files  37 passed (37)
+Tests       574 passed (574)
+
+Real-Postgres effect-ledger integration
+Test Files  1 passed (1)
+Tests       27 passed (27)
+
+Full integration suite
+Test Files  5 passed (5)
+Tests       150 passed (150)
+
+Full unit suite
+Test Files  269 passed | 7 skipped
+Tests       2538 passed | 186 todo
+
+Production build with local public Supabase placeholders
+Result      success
+```
+
+The real-Postgres suite now proves that a partial plan cannot finalize, a
+changed ordered plan is a determinism failure, the exact complete nine-step
+plan can finalize, oversized parent and child results fail in SQL, and all
+previous fencing, cancellation, race, and indeterminate-outcome guarantees
+remain intact.
+
+`npx tsc --noEmit --pretty false` again reports only the same eight documented
+pre-existing test errors and no changed-file error. `git diff --check` is
+clean, `agent_runtime` remains absent from generated public types, and
+`experimentalServices` remains absent.

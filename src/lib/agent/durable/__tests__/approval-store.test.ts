@@ -45,6 +45,80 @@ describe('durable approval and input store', () => {
     }))
   })
 
+  it('preserves exact nonblank toolCallId bytes through create and decide', async () => {
+    const exactToolCallId = ` ${'c'.repeat(254)} `
+    const insert = vi.fn().mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        single: vi.fn().mockResolvedValue({ data: { id: approvalId }, error: null }),
+      }),
+    })
+    const from = vi.fn().mockReturnValue({ insert })
+    const rpc = vi.fn().mockResolvedValue({
+      data: { id: approvalId, status: 'approved' },
+      error: null,
+    })
+    const store = createApprovalStore({ from, rpc } as unknown as AgentApprovalStoreClient)
+
+    await store.createApproval({
+      workspaceId,
+      taskId,
+      toolCallId: exactToolCallId,
+      actionType: 'publish_content',
+      safeSummary: 'Publish the approved draft',
+      actionHash: 'sha256:action',
+      requestedBy: actorUserId,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    })
+    await store.decideApproval({
+      approvalId,
+      workspaceId,
+      taskId,
+      toolCallId: exactToolCallId,
+      decidedBy: actorUserId,
+      decision: 'approved',
+      actionHash: 'sha256:action',
+    })
+
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({
+      tool_call_id: exactToolCallId,
+    }))
+    expect(rpc).toHaveBeenCalledWith(
+      'decide_agent_approval',
+      expect.objectContaining({ p_tool_call_id: exactToolCallId }),
+    )
+  })
+
+  it.each([' '.repeat(3), 'c'.repeat(257)])(
+    'rejects invalid toolCallId %j before database I/O',
+    async (invalidToolCallId) => {
+      const from = vi.fn()
+      const rpc = vi.fn()
+      const store = createApprovalStore({ from, rpc } as unknown as AgentApprovalStoreClient)
+      const common = {
+        workspaceId,
+        taskId,
+        toolCallId: invalidToolCallId,
+        actionHash: 'sha256:action',
+      }
+
+      await expect(store.createApproval({
+        ...common,
+        actionType: 'publish_content',
+        safeSummary: 'Publish the approved draft',
+        requestedBy: actorUserId,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      })).rejects.toThrow()
+      await expect(store.decideApproval({
+        ...common,
+        approvalId,
+        decidedBy: actorUserId,
+        decision: 'approved',
+      })).rejects.toThrow()
+      expect(from).not.toHaveBeenCalled()
+      expect(rpc).not.toHaveBeenCalled()
+    },
+  )
+
   it.each([
     ['too many versions', Object.fromEntries(Array.from({ length: 51 }, (_, index) => [`v${index}`, index]))],
     ['oversized version value', { draft: 'x'.repeat(501) }],

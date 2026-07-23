@@ -94,6 +94,7 @@ describe('PostgresEffectLedger claims', () => {
     await expect(ledger.claimEffectOperationCommand({
       ...claimInput(),
       operationKey: 'prepare',
+      operationPlan: ['prepare', 'finalize'],
       priorOperationKeys: [],
     })).resolves.toMatchObject({
       kind: 'claimed',
@@ -102,7 +103,13 @@ describe('PostgresEffectLedger claims', () => {
     })
     expect(query).toHaveBeenCalledWith(
       expect.stringMatching(/claim_agent_effect_operation_command/),
-      expect.arrayContaining([TASK_ID, 'call-1', 'prepare', []]),
+      expect.arrayContaining([
+        TASK_ID,
+        'call-1',
+        'prepare',
+        ['prepare', 'finalize'],
+        [],
+      ]),
     )
   })
 
@@ -117,7 +124,6 @@ describe('PostgresEffectLedger claims', () => {
     await expect(ledger.finalizeEffectCommand({
       effectId: EFFECT_ID,
       parentClaimToken: '80000000-0000-4000-8000-000000000008',
-      requiredOperationKeys: ['prepare', 'finalize'],
       safeResult: { success: true },
     })).resolves.toMatchObject({ state: 'succeeded', safeResult: { success: true } })
     expect(query).toHaveBeenCalledWith(
@@ -125,10 +131,47 @@ describe('PostgresEffectLedger claims', () => {
       [
         EFFECT_ID,
         '80000000-0000-4000-8000-000000000008',
-        ['prepare', 'finalize'],
         { success: true },
       ],
     )
+  })
+
+  it.each([
+    ['secret-bearing', { success: true, authorization: 'Bearer private-token' }],
+    ['non-JSON', { success: true, createdAt: new Date() }],
+    ['oversized', { success: true, data: 'x'.repeat(33 * 1024) }],
+  ])('rejects a %s operation safe result before database I/O', async (_name, safeResult) => {
+    const query = queryReturning({})
+    const ledger = new PostgresEffectLedger({ query })
+
+    await expect(ledger.completeOperation({
+      effectId: EFFECT_ID,
+      operationKey: 'provider-submit',
+      expectedState: 'submitted',
+      newState: 'succeeded',
+      parentClaimToken: '80000000-0000-4000-8000-000000000008',
+      safeResult,
+    })).rejects.toThrow(/safe result/i)
+    expect(query).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['secret-bearing', { success: true, apiKey: 'private-key' }],
+    ['non-JSON', { success: true, createdAt: new Date() }],
+    ['oversized', {
+      success: true,
+      chunks: Array.from({ length: 5 }, () => 'x'.repeat(7_000)),
+    }],
+  ])('rejects a %s parent safe result before database I/O', async (_name, safeResult) => {
+    const query = queryReturning({})
+    const ledger = new PostgresEffectLedger({ query })
+
+    await expect(ledger.finalizeEffectCommand({
+      effectId: EFFECT_ID,
+      parentClaimToken: '80000000-0000-4000-8000-000000000008',
+      safeResult,
+    })).rejects.toThrow(/safe result/i)
+    expect(query).not.toHaveBeenCalled()
   })
 
   it('uses the service-role RPC client without requiring the private runtime DSN', async () => {

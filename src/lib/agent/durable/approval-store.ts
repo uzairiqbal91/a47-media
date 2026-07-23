@@ -34,7 +34,8 @@ const resourceVersionsSchema = z.record(
 const createApprovalSchema = z.strictObject({
   workspaceId: z.string().uuid(),
   taskId: z.string().uuid(),
-  toolCallId: z.string().trim().min(1).max(200),
+  toolCallId: z.string().min(1).max(256)
+    .refine((value) => value.trim().length > 0, 'toolCallId must not be blank'),
   actionType: z.string().trim().min(1).max(100),
   safeSummary: z.string().trim().min(1).max(1000),
   actionHash: z.string().trim().min(1).max(200),
@@ -50,7 +51,8 @@ const decideApprovalSchema = z.strictObject({
   approvalId: z.string().uuid(),
   workspaceId: z.string().uuid(),
   taskId: z.string().uuid(),
-  toolCallId: z.string().trim().min(1).max(200),
+  toolCallId: z.string().min(1).max(256)
+    .refine((value) => value.trim().length > 0, 'toolCallId must not be blank'),
   decidedBy: z.string().uuid(),
   decision: z.enum(['approved', 'rejected']),
   actionHash: z.string().trim().min(1).max(200),

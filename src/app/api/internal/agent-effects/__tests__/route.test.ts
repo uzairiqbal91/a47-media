@@ -154,8 +154,8 @@ function ledger(
     kind: 'replay_succeeded',
     effect: {
       ...claimed().effect,
-      state: 'succeeded',
-      safeResult: persistedResearchResult,
+      state: 'claimed',
+      safeResult: null,
     } as never,
   },
 ): AgentEffectLedger {
@@ -243,6 +243,7 @@ describe('executeAgentEffectCommand', () => {
       toolVersion: 1,
       args: { topic: 'Malaysia energy policy' },
       quotedCredits: 1,
+      operationPlan: ['research', 'persist_article'],
     }))
     expect(effectLedger.claimEffectOperationCommand).toHaveBeenCalledWith(
       expect.not.objectContaining({ privateArgs: expect.anything() }),
@@ -423,18 +424,9 @@ describe('executeAgentEffectCommand', () => {
         kind: 'replay_succeeded' as const,
         effect: {
           ...claimed().effect,
-          state: 'succeeded' as const,
+          state: 'claimed' as const,
           claimToken: undefined,
-          safeResult: {
-            success: true,
-            data: {
-              article_id: 'article-1',
-              title: 'Energy policy',
-              summary: 'Summary',
-              source_count: 0,
-              sources: [],
-            },
-          },
+          safeResult: null,
         },
       },
     ]) {
@@ -444,6 +436,59 @@ describe('executeAgentEffectCommand', () => {
       })
       expect(handler).not.toHaveBeenCalled()
     }
+  })
+
+  it('rejects a succeeded parent observed from a non-final operation command', async () => {
+    const command: AgentEffectCommand = {
+      version: 1,
+      taskId: TASK_ID,
+      toolCallId: 'pipeline-call',
+      toolName: 'generate_full_pipeline',
+      toolVersion: 1,
+      operationKey: 'prepare',
+      args: {
+        article_id: 'article-1',
+        modality: 'text',
+        format_description: 'A concise briefing',
+      },
+    }
+    const safeResult = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'text',
+        reviewStatus: 'draft',
+        confidenceScore: 0.9,
+        article: 'Briefing',
+        gatedForApproval: false,
+      },
+    }
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        kind: 'replay_succeeded',
+        effect: {
+          ...claimed('generate_full_pipeline').effect,
+          toolCallId: 'pipeline-call',
+          canonicalArgsHash: hashEffectArgs(command.args, 1),
+          state: 'succeeded',
+          safeResult,
+        },
+        operation: {
+          ...operation('succeeded', safeResult),
+          operationKey: 'prepare',
+        },
+      })
+    const handler = vi.fn()
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: { generate_full_pipeline: handler },
+    })
+
+    await expect(executeAgentEffectCommand(command, dependencies))
+      .rejects.toMatchObject({ code: 'EFFECT_RECONCILIATION_REQUIRED' })
+    expect(handler).not.toHaveBeenCalled()
   })
 
   it('rejects an observed submitted operation without a persisted external id', async () => {
@@ -483,14 +528,15 @@ describe('executeAgentEffectCommand', () => {
     ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
     ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
       .mockResolvedValueOnce(commandResult(claimed()))
-      .mockResolvedValueOnce(commandResult({
+      .mockResolvedValueOnce({
         kind: 'replay_succeeded',
         effect: {
           ...claimed().effect,
-          state: 'succeeded',
-          safeResult: persisted,
-        } as never,
-      }))
+          state: 'claimed',
+          safeResult: null,
+        },
+        operation: operation('succeeded', persisted),
+      })
     const { dependencies } = executorDeps({
       ledger: effectLedger,
       handlers: {
