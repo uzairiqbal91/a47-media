@@ -12,9 +12,11 @@ import {
   type AgentEffectOperation,
   type AgentEffectState,
   type ClaimEffectInput,
+  type ClaimEffectOperationCommandInput,
   type CompleteOperationInput,
   type EffectClaimResult,
   type EffectOperationClaimResult,
+  type EffectOperationCommandClaimResult,
   type EffectTransitionInput,
 } from './effect-ledger'
 
@@ -216,6 +218,37 @@ function operationClaimResult(value: unknown): EffectOperationClaimResult {
   }
 }
 
+function operationCommandClaimResult(value: unknown): EffectOperationCommandClaimResult {
+  const row = record(value, 'claim effect operation command')
+  if (row.claim_outcome === 'determinism_violation') {
+    return {
+      kind: 'determinism_violation',
+      effectId: requiredString(row, 'effect_id'),
+      errorId: requiredString(row, 'error_id'),
+    }
+  }
+  const effectRow = record(row.effect, 'claim effect operation command effect')
+  const operationRow = record(row.operation, 'claim effect operation command operation')
+  const effect = mapEffect(effectRow)
+  const operation = mapOperation(operationRow)
+  switch (row.claim_outcome) {
+    case 'claimed':
+      return {
+        kind: 'claimed',
+        effect: { ...effect, claimToken: requiredString(effectRow, 'claim_token') },
+        operation: {
+          ...operation,
+          claimToken: requiredString(operationRow, 'claim_token'),
+        },
+      }
+    case 'replay_succeeded': return { kind: 'replay_succeeded', effect, operation }
+    case 'observe_submitted': return { kind: 'observe_submitted', effect, operation }
+    case 'terminal_failure': return { kind: 'terminal_failure', effect, operation }
+    case 'observe_claimed': throw new EffectAlreadyClaimedError(effect.id)
+    default: throw new Error('claim effect operation command: missing explicit claim outcome')
+  }
+}
+
 function assertTransition(input: EffectTransitionInput, newState: AgentEffectState): void {
   assertUuid(input.effectId, 'effectId')
   if (!isAllowedEffectTransition(input.expectedState, newState)) {
@@ -298,6 +331,126 @@ export class PostgresEffectLedger implements AgentEffectLedger {
       'claim effect',
     )
     return claimResult(value)
+  }
+
+  async claimEffectOperationCommand(
+    input: ClaimEffectOperationCommandInput,
+  ): Promise<EffectOperationCommandClaimResult> {
+    assertUuid(input.taskId, 'taskId')
+    assertText(input.toolCallId, 'toolCallId', 500)
+    assertText(input.toolName, 'toolName', 128)
+    assertText(input.claimOwner, 'claimOwner', 500)
+    assertText(input.operationKey, 'operationKey', 200)
+    if (
+      input.priorOperationKeys.length > 100
+      || new Set(input.priorOperationKeys).size !== input.priorOperationKeys.length
+      || input.priorOperationKeys.includes(input.operationKey)
+    ) {
+      throw new Error('priorOperationKeys is invalid')
+    }
+    for (const key of input.priorOperationKeys) assertText(key, 'priorOperationKey', 200)
+    const leaseSeconds = input.leaseSeconds ?? 120
+    const quotedCredits = input.quotedCredits ?? 0
+    assertLeaseSeconds(leaseSeconds)
+    assertNonNegativeInteger(quotedCredits, 'quotedCredits')
+    const canonicalArgsHash = hashEffectArgs(input.args, input.toolVersion)
+    const providerIdempotencyKey = deriveProviderIdempotencyKey({
+      taskId: input.taskId,
+      toolCallId: input.toolCallId,
+      toolVersion: input.toolVersion,
+      canonicalArgsHash,
+    })
+    if (input.privateArgs === undefined && input.privateArgAllowedFields !== undefined) {
+      throw new Error('privateArgAllowedFields requires privateArgs')
+    }
+    if (input.privateArgs !== undefined && input.privateArgAllowedFields === undefined) {
+      throw new Error('privateArgs requires explicit private argument allowed fields')
+    }
+    const privateArgs = input.privateArgs === undefined
+      ? null
+      : preparePrivateEffectArgs(input.privateArgs, input.privateArgAllowedFields ?? [])
+    const value = await oneRpc(
+      this.db,
+      'claim_agent_effect_operation_command',
+      {
+        p_task_id: input.taskId,
+        p_tool_call_id: input.toolCallId,
+        p_tool_name: input.toolName,
+        p_tool_version: input.toolVersion,
+        p_canonical_args_hash: canonicalArgsHash,
+        p_provider_idempotency_key: providerIdempotencyKey,
+        p_claim_owner: input.claimOwner,
+        p_operation_key: input.operationKey,
+        p_prior_operation_keys: Array.from(input.priorOperationKeys),
+        p_lease_seconds: leaseSeconds,
+        p_private_args: privateArgs,
+        p_quoted_credits: quotedCredits,
+      },
+      `SELECT public.claim_agent_effect_operation_command(
+         $1::uuid, $2::text, $3::text, $4::integer, $5::text, $6::text,
+         $7::text, $8::text, $9::text[], $10::integer, $11::jsonb, $12::integer
+       ) AS value`,
+      [
+        input.taskId,
+        input.toolCallId,
+        input.toolName,
+        input.toolVersion,
+        canonicalArgsHash,
+        providerIdempotencyKey,
+        input.claimOwner,
+        input.operationKey,
+        Array.from(input.priorOperationKeys),
+        leaseSeconds,
+        privateArgs,
+        quotedCredits,
+      ],
+      'claim effect operation command',
+    )
+    return operationCommandClaimResult(value)
+  }
+
+  async finalizeEffectCommand(input: {
+    effectId: string
+    parentClaimToken: string
+    requiredOperationKeys: readonly string[]
+    safeResult: Record<string, unknown>
+  }): Promise<AgentEffect> {
+    assertUuid(input.effectId, 'effectId')
+    assertUuid(input.parentClaimToken, 'parentClaimToken')
+    if (
+      input.requiredOperationKeys.length === 0
+      || input.requiredOperationKeys.length > 100
+      || new Set(input.requiredOperationKeys).size !== input.requiredOperationKeys.length
+    ) {
+      throw new Error('requiredOperationKeys is invalid')
+    }
+    for (const key of input.requiredOperationKeys) {
+      assertText(key, 'requiredOperationKey', 200)
+    }
+    if (Buffer.byteLength(JSON.stringify(input.safeResult), 'utf8') > 32 * 1024) {
+      throw new Error('safeResult exceeds 32 KiB')
+    }
+    const value = await oneRpc(
+      this.db,
+      'finalize_agent_effect_command',
+      {
+        p_effect_id: input.effectId,
+        p_parent_claim_token: input.parentClaimToken,
+        p_required_operation_keys: Array.from(input.requiredOperationKeys),
+        p_safe_result: input.safeResult,
+      },
+      `SELECT public.finalize_agent_effect_command(
+         $1::uuid, $2::uuid, $3::text[], $4::jsonb
+       ) AS value`,
+      [
+        input.effectId,
+        input.parentClaimToken,
+        Array.from(input.requiredOperationKeys),
+        input.safeResult,
+      ],
+      'finalize effect command',
+    )
+    return mapEffect(value)
   }
 
   markEffectSubmitted(input: {

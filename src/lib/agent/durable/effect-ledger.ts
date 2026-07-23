@@ -104,6 +104,17 @@ export type EffectOperationClaimResult =
   | { kind: 'observe_submitted'; operation: AgentEffectOperation }
   | { kind: 'terminal_failure'; operation: AgentEffectOperation }
 
+export type EffectOperationCommandClaimResult =
+  | {
+      kind: 'claimed'
+      effect: ClaimedAgentEffect
+      operation: ClaimedAgentEffectOperation
+    }
+  | { kind: 'replay_succeeded'; effect: AgentEffect; operation: AgentEffectOperation }
+  | { kind: 'observe_submitted'; effect: AgentEffect; operation: AgentEffectOperation }
+  | { kind: 'terminal_failure'; effect: AgentEffect; operation: AgentEffectOperation }
+  | { kind: 'determinism_violation'; effectId: string; errorId: string }
+
 export type ClaimEffectInput = Readonly<{
   taskId: string
   toolCallId: string
@@ -117,6 +128,11 @@ export type ClaimEffectInput = Readonly<{
   /** Exact tool-specific flat fields permitted in privateArgs; required whenever privateArgs exists. */
   privateArgAllowedFields?: readonly string[]
   quotedCredits?: number
+}>
+
+export type ClaimEffectOperationCommandInput = ClaimEffectInput & Readonly<{
+  operationKey: string
+  priorOperationKeys: readonly string[]
 }>
 
 export type EffectTransitionInput = Readonly<{
@@ -147,6 +163,15 @@ export type CompleteOperationInput = Readonly<{
 
 export interface AgentEffectLedger {
   claimEffect(input: ClaimEffectInput): Promise<EffectClaimResult>
+  claimEffectOperationCommand(
+    input: ClaimEffectOperationCommandInput,
+  ): Promise<EffectOperationCommandClaimResult>
+  finalizeEffectCommand(input: {
+    effectId: string
+    parentClaimToken: string
+    requiredOperationKeys: readonly string[]
+    safeResult: Record<string, unknown>
+  }): Promise<AgentEffect>
   beginEffectSubmission(input: {
     effectId: string
     claimOwner: string

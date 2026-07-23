@@ -53,6 +53,7 @@ const successResponse = {
 const clientEnv = {
   A47_DEPLOYMENT_ROLE: 'control-plane',
   AGENT_EFFECT_EXECUTOR_URL: 'https://agent-effects.example',
+  AGENT_EFFECT_EXECUTOR_ALLOWED_HOSTS: 'agent-effects.example',
   AGENT_EFFECT_EXECUTOR_AUDIENCE: AUDIENCE,
 }
 
@@ -80,6 +81,13 @@ describe('agent effect command contract', () => {
       ...command,
       args: { topic: 'x'.repeat(70_000) },
     }).success).toBe(false)
+  })
+
+  it('preserves the exact nonblank tool call identity', () => {
+    const exact = agentEffectCommandSchema.parse({ ...command, toolCallId: ' call-1 ' })
+    expect(exact.toolCallId).toBe(' call-1 ')
+    expect(agentEffectCommandSchema.safeParse({ ...command, toolCallId: '   ' }).success)
+      .toBe(false)
   })
 })
 
@@ -148,6 +156,9 @@ describe('control-plane effect client', () => {
     'https://user:password@agent-effects.example',
     'https://agent-effects.example/path',
     'https://agent-effects.example?secret=value',
+    'https://localhost.',
+    'https://service.internal.',
+    'https://unapproved.example',
   ])('rejects unsafe executor base URL %s before fetching a token', async (baseUrl) => {
     const fetchImpl = vi.fn()
     await expect(sendAgentEffectCommand(command, {
@@ -156,6 +167,58 @@ describe('control-plane effect client', () => {
     })).rejects.toMatchObject({ code: 'CLIENT_MISCONFIGURED' })
     expect(oidc.getVercelOidcToken).not.toHaveBeenCalled()
     expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('allows a trusted Vercel deployment hostname without a custom allowlist', async () => {
+    const fetchImpl = vi.fn(async () => Response.json(successResponse))
+    await expect(sendAgentEffectCommand(command, {
+      env: {
+        ...clientEnv,
+        AGENT_EFFECT_EXECUTOR_URL: 'https://a47-effects-production.vercel.app',
+        AGENT_EFFECT_EXECUTOR_ALLOWED_HOSTS: undefined,
+      },
+      fetchImpl,
+    })).resolves.toEqual(successResponse)
+  })
+
+  it('surfaces only a validated versioned non-2xx executor error', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({
+      version: 1,
+      ok: false,
+      error: {
+        code: 'EFFECT_BUSY',
+        message: 'The effect is already being executed.',
+        errorId: '30000000-0000-4000-8000-000000000003',
+        retryable: true,
+      },
+    }, { status: 409 }))
+
+    await expect(sendAgentEffectCommand(command, { env: clientEnv, fetchImpl }))
+      .rejects.toMatchObject({
+        code: 'EFFECT_BUSY',
+        status: 409,
+        errorId: '30000000-0000-4000-8000-000000000003',
+        retryable: true,
+      })
+  })
+
+  it('keeps malformed and oversized non-2xx responses generic', async () => {
+    for (const response of [
+      new Response('not-json', { status: 503, headers: { 'content-type': 'application/json' } }),
+      new Response(JSON.stringify({ padding: 'x'.repeat(70_000) }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+      }),
+    ]) {
+      await expect(sendAgentEffectCommand(command, {
+        env: clientEnv,
+        fetchImpl: vi.fn(async () => response),
+      })).rejects.toMatchObject({
+        code: 'EXECUTOR_REJECTED',
+        status: 503,
+        retryable: true,
+      })
+    }
   })
 
   it.each([

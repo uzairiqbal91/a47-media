@@ -1,11 +1,14 @@
+import { createHash } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
+  canonicalizeEffectArgs,
   hashEffectArgs,
 } from '@/lib/agent/durable/canonical-effect-args'
 import type {
   AgentEffectLedger,
   ClaimedAgentEffect,
+  ClaimedAgentEffectOperation,
 } from '@/lib/agent/durable/effect-ledger'
 import { EffectAlreadyClaimedError } from '@/lib/agent/durable/effect-ledger'
 import { PostgresEffectLedger } from '@/lib/agent/durable/postgres-effect-ledger'
@@ -15,6 +18,8 @@ import {
 } from '@/lib/agent/tool-registry'
 import {
   assertToolEnabled as assertWorkspaceToolEnabled,
+  ToolNotEnabledError,
+  ToolPolicyReadError,
 } from '@/lib/agent/tool-policy'
 import { createServiceClient } from '@/lib/supabase/server'
 import {
@@ -35,18 +40,21 @@ export type AgentEffectExecutorErrorCode =
   | 'TASK_NOT_EXECUTABLE'
   | 'ACTOR_NOT_AUTHORIZED'
   | 'TOOL_DISABLED'
+  | 'POLICY_UNAVAILABLE'
   | 'TOOL_VERSION_UNSUPPORTED'
   | 'TOOL_NOT_EXECUTOR_EFFECT'
   | 'OPERATION_UNSUPPORTED'
   | 'INVALID_TOOL_ARGUMENTS'
   | 'APPROVAL_REQUIRED'
   | 'APPROVAL_STALE'
+  | 'APPROVAL_ACTION_UNAVAILABLE'
   | 'SPEND_LIMIT_EXCEEDED'
   | 'DETERMINISM_VIOLATION'
   | 'EFFECT_TERMINAL'
   | 'EFFECT_BUSY'
   | 'HANDLER_NOT_IMPLEMENTED'
   | 'INVALID_HANDLER_RESULT'
+  | 'EFFECT_RECONCILIATION_REQUIRED'
   | 'DATABASE_UNAVAILABLE'
   | 'LEDGER_UNAVAILABLE'
   | 'EXECUTION_FAILED'
@@ -57,18 +65,21 @@ const ERROR_MESSAGES: Record<AgentEffectExecutorErrorCode, string> = {
   TASK_NOT_EXECUTABLE: 'The agent task cannot execute effects.',
   ACTOR_NOT_AUTHORIZED: 'The task actor is not authorized for this workspace.',
   TOOL_DISABLED: 'The tool is not enabled for this workspace.',
+  POLICY_UNAVAILABLE: 'The workspace tool policy is unavailable.',
   TOOL_VERSION_UNSUPPORTED: 'The tool version is not supported.',
   TOOL_NOT_EXECUTOR_EFFECT: 'This tool does not execute in the effect executor.',
   OPERATION_UNSUPPORTED: 'The effect operation is not registered.',
   INVALID_TOOL_ARGUMENTS: 'The tool arguments are invalid.',
   APPROVAL_REQUIRED: 'A current approval is required for this effect.',
   APPROVAL_STALE: 'The effect approval is stale or does not match this action.',
+  APPROVAL_ACTION_UNAVAILABLE: 'The current approval action cannot be resolved.',
   SPEND_LIMIT_EXCEEDED: 'The effect exceeds its registered credit limit.',
   DETERMINISM_VIOLATION: 'The effect identity conflicts with a committed command.',
   EFFECT_TERMINAL: 'The effect is already terminal.',
   EFFECT_BUSY: 'The effect is already being executed.',
   HANDLER_NOT_IMPLEMENTED: 'The effect handler is not available.',
   INVALID_HANDLER_RESULT: 'The effect handler returned an invalid result.',
+  EFFECT_RECONCILIATION_REQUIRED: 'The effect outcome could not be reconciled with durable state.',
   DATABASE_UNAVAILABLE: 'The effect database is unavailable.',
   LEDGER_UNAVAILABLE: 'The effect ledger is unavailable.',
   EXECUTION_FAILED: 'The effect could not be executed.',
@@ -101,8 +112,13 @@ export type AgentEffectApproval = Readonly<{
   taskId: string
   toolCallId: string
   requestedBy: string
+  decidedBy: string | null
   status: string
+  actionType: string
   actionHash: string
+  resourceVersions: Record<string, unknown>
+  platform: string | null
+  accountId: string | null
   expiresAt: string
   decidedAt: string | null
   quotedMaxCredits: number
@@ -118,6 +134,7 @@ export type AgentEffectHandlerContext = Readonly<{
   maxCredits: number
   privateArgAllowedFields: readonly string[]
   effect: ClaimedAgentEffect
+  operation: ClaimedAgentEffectOperation
   ledger: AgentEffectLedger
   client: SupabaseClient
 }>
@@ -131,6 +148,15 @@ export type AgentEffectHandler = (
 ) => Promise<AgentEffectHandlerOutcome>
 
 type ExecutorHandlers = Partial<Record<AgentToolName, AgentEffectHandler>>
+
+export type ResolvedApprovalAction = Readonly<{
+  actionType: string
+  action: unknown
+  resourceVersions: Record<string, unknown>
+  platform: string | null
+  accountId: string | null
+  maxCredits: number
+}>
 
 export interface AgentEffectExecutorDependencies {
   client?: SupabaseClient
@@ -150,6 +176,13 @@ export interface AgentEffectExecutorDependencies {
     taskId: string
     toolCallId: string
   }) => Promise<AgentEffectApproval | null>
+  resolveCurrentApprovalAction?: (input: {
+    toolName: AgentToolName
+    operationKey: string
+    args: Record<string, unknown>
+    task: AgentEffectTask
+    client: SupabaseClient
+  }) => Promise<ResolvedApprovalAction>
   ledger?: AgentEffectLedger
   handlers?: ExecutorHandlers
   claimOwner?: string
@@ -190,7 +223,7 @@ async function loadApprovalFromDatabase(
   const { data, error } = await client
     .from('agent_approval_requests')
     .select(
-      'id, workspace_id, task_id, tool_call_id, requested_by, status, action_hash, expires_at, decided_at, quoted_max_credits',
+      'id, workspace_id, task_id, tool_call_id, requested_by, decided_by, status, action_type, action_hash, resource_versions, platform, account_id, expires_at, decided_at, quoted_max_credits',
     )
     .eq('workspace_id', input.workspaceId)
     .eq('task_id', input.taskId)
@@ -204,8 +237,19 @@ async function loadApprovalFromDatabase(
     taskId: data.task_id,
     toolCallId: data.tool_call_id,
     requestedBy: data.requested_by,
+    decidedBy: data.decided_by,
     status: data.status,
+    actionType: data.action_type,
     actionHash: data.action_hash,
+    resourceVersions: (
+      data.resource_versions
+      && typeof data.resource_versions === 'object'
+      && !Array.isArray(data.resource_versions)
+        ? data.resource_versions
+        : {}
+    ) as Record<string, unknown>,
+    platform: data.platform,
+    accountId: data.account_id,
     expiresAt: data.expires_at,
     decidedAt: data.decided_at,
     quotedMaxCredits: data.quoted_max_credits,
@@ -221,11 +265,9 @@ function approvalRequired(
   return true
 }
 
-function claimOwner(env: Record<string, string | undefined>): string {
-  const identifier = env.VERCEL_DEPLOYMENT_ID ?? env.VERCEL_GIT_COMMIT_SHA
-  return identifier && identifier.length <= 400
-    ? `agent-effect-executor:${identifier}`
-    : 'agent-effect-executor'
+function stableClaimOwner(taskId: string, toolCallId: string): string {
+  const toolCallHash = createHash('sha256').update(toolCallId).digest('hex').slice(0, 32)
+  return `agent-effect-executor:${taskId}:${toolCallHash}`
 }
 
 function asExecutorError(
@@ -318,8 +360,14 @@ export async function executeAgentEffectCommand(
       task.workspaceId,
       authorization.client,
     )
-  } catch {
-    throw new AgentEffectExecutorError('TOOL_DISABLED', 403)
+  } catch (error) {
+    if (error instanceof ToolNotEnabledError) {
+      throw new AgentEffectExecutorError('TOOL_DISABLED', 403)
+    }
+    if (error instanceof ToolPolicyReadError) {
+      throw new AgentEffectExecutorError('POLICY_UNAVAILABLE', 503)
+    }
+    throw new AgentEffectExecutorError('POLICY_UNAVAILABLE', 503)
   }
 
   let maximumCredits = registration.maxCredits
@@ -344,7 +392,22 @@ export async function executeAgentEffectCommand(
       throw new AgentEffectExecutorError('DATABASE_UNAVAILABLE', 503)
     }
     if (!approval) throw new AgentEffectExecutorError('APPROVAL_REQUIRED', 409)
-    const actionHash = hashEffectArgs(args, registration.version)
+    if (!dependencies.resolveCurrentApprovalAction) {
+      throw new AgentEffectExecutorError('APPROVAL_ACTION_UNAVAILABLE', 503)
+    }
+    let currentAction: ResolvedApprovalAction
+    try {
+      currentAction = await dependencies.resolveCurrentApprovalAction({
+        toolName: command.toolName,
+        operationKey: command.operationKey,
+        args,
+        task,
+        client: authorization.client,
+      })
+    } catch {
+      throw new AgentEffectExecutorError('APPROVAL_ACTION_UNAVAILABLE', 503)
+    }
+    const actionHash = hashEffectArgs(currentAction.action, registration.version)
     const now = (dependencies.now ?? (() => new Date()))().getTime()
     const expiresAt = Date.parse(approval.expiresAt)
     if (
@@ -352,9 +415,18 @@ export async function executeAgentEffectCommand(
       || approval.taskId !== task.id
       || approval.toolCallId !== command.toolCallId
       || approval.requestedBy !== task.actorUserId
+      || !approval.decidedBy
+      || approval.decidedBy === approval.requestedBy
+      || approval.decidedBy === task.actorUserId
       || approval.status !== 'approved'
       || !approval.decidedAt
+      || approval.actionType !== currentAction.actionType
       || approval.actionHash !== actionHash
+      || canonicalizeEffectArgs(approval.resourceVersions, 1)
+        !== canonicalizeEffectArgs(currentAction.resourceVersions, 1)
+      || approval.platform !== currentAction.platform
+      || approval.accountId !== currentAction.accountId
+      || approval.quotedMaxCredits !== currentAction.maxCredits
       || !Number.isFinite(expiresAt)
       || expiresAt <= now
     ) {
@@ -364,6 +436,8 @@ export async function executeAgentEffectCommand(
       !Number.isSafeInteger(approval.quotedMaxCredits)
       || approval.quotedMaxCredits < 0
       || approval.quotedMaxCredits > registration.maxCredits
+      || !Number.isSafeInteger(currentAction.maxCredits)
+      || currentAction.maxCredits < 0
     ) {
       throw new AgentEffectExecutorError('SPEND_LIMIT_EXCEEDED', 409)
     }
@@ -371,17 +445,23 @@ export async function executeAgentEffectCommand(
   }
 
   const effectLedger = dependencies.ledger ?? new PostgresEffectLedger(client)
+  const operationIndex = registration.operationKeys.indexOf(command.operationKey)
+  const owner = dependencies.claimOwner
+    ?? stableClaimOwner(task.id, command.toolCallId)
+  const claimInput = {
+    taskId: task.id,
+    toolCallId: command.toolCallId,
+    toolName: command.toolName,
+    toolVersion: registration.version,
+    args,
+    claimOwner: owner,
+    quotedCredits: maximumCredits,
+    operationKey: command.operationKey,
+    priorOperationKeys: registration.operationKeys.slice(0, operationIndex),
+  }
   let claim
   try {
-    claim = await effectLedger.claimEffect({
-      taskId: task.id,
-      toolCallId: command.toolCallId,
-      toolName: command.toolName,
-      toolVersion: registration.version,
-      args,
-      claimOwner: dependencies.claimOwner ?? claimOwner(process.env),
-      quotedCredits: maximumCredits,
-    })
+    claim = await effectLedger.claimEffectOperationCommand(claimInput)
   } catch (error) {
     if (error instanceof EffectAlreadyClaimedError) {
       throw new AgentEffectExecutorError('EFFECT_BUSY', 409)
@@ -407,6 +487,12 @@ export async function executeAgentEffectCommand(
     throw new AgentEffectExecutorError('DETERMINISM_VIOLATION', 409)
   }
   if (claim.kind === 'observe_submitted') {
+    if (
+      !['submitted', 'cancel_requested'].includes(claim.operation.state)
+      || !claim.operation.externalId
+    ) {
+      throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+    }
     return {
       version: AGENT_EFFECT_PROTOCOL_VERSION,
       ok: true,
@@ -416,7 +502,17 @@ export async function executeAgentEffectCommand(
     }
   }
   if (claim.kind === 'replay_succeeded') {
-    const output = registration.outputSchema.safeParse(claim.effect.safeResult)
+    if (
+      claim.operation.state !== 'succeeded'
+      || !['claimed', 'succeeded'].includes(claim.effect.state)
+    ) {
+      throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+    }
+    const output = registration.outputSchema.safeParse(
+      claim.effect.state === 'succeeded'
+        ? claim.effect.safeResult
+        : claim.operation.safeResult,
+    )
     if (!output.success) {
       throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
     }
@@ -442,6 +538,7 @@ export async function executeAgentEffectCommand(
       maxCredits: maximumCredits,
       privateArgAllowedFields: registration.privateArgAllowedFields,
       effect: claim.effect,
+      operation: claim.operation,
       ledger: effectLedger,
       client: authorization.client,
     })
@@ -451,7 +548,31 @@ export async function executeAgentEffectCommand(
       new AgentEffectExecutorError('EXECUTION_FAILED', 500),
     )
   }
+  let persisted
+  try {
+    persisted = await effectLedger.claimEffectOperationCommand(claimInput)
+  } catch {
+    throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+  }
+  if (
+    persisted.kind === 'determinism_violation'
+  ) {
+    throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+  }
+  if (
+    persisted.effect.canonicalArgsHash !== canonicalArgsHash
+    || persisted.effect.id !== claim.effect.id
+    || persisted.operation.id !== claim.operation.id
+  ) {
+    throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+  }
   if (outcome.state === 'submitted') {
+    if (
+      persisted.kind !== 'observe_submitted'
+      || !persisted.operation.externalId
+    ) {
+      throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+    }
     return {
       version: AGENT_EFFECT_PROTOCOL_VERSION,
       ok: true,
@@ -460,7 +581,14 @@ export async function executeAgentEffectCommand(
       replayed: false,
     }
   }
-  const output = registration.outputSchema.safeParse(outcome.result)
+  if (persisted.kind !== 'replay_succeeded') {
+    throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+  }
+  const output = registration.outputSchema.safeParse(
+    persisted.effect.state === 'succeeded'
+      ? persisted.effect.safeResult
+      : persisted.operation.safeResult,
+  )
   if (!output.success) {
     throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
   }

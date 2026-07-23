@@ -20,9 +20,15 @@ export type AgentEffectClientErrorCode =
   | 'EXECUTOR_UNAVAILABLE'
   | 'INVALID_EXECUTOR_RESPONSE'
   | 'EXECUTOR_REJECTED'
+  | (string & {})
 
 export class AgentEffectClientError extends Error {
-  constructor(readonly code: AgentEffectClientErrorCode) {
+  constructor(
+    readonly code: AgentEffectClientErrorCode,
+    readonly status = 0,
+    readonly errorId?: string,
+    readonly retryable = false,
+  ) {
     const messages: Record<AgentEffectClientErrorCode, string> = {
       CLIENT_MISCONFIGURED: 'Agent effect client is not configured.',
       EXECUTOR_AUTH_FAILED: 'Agent effect identity could not be created.',
@@ -31,7 +37,7 @@ export class AgentEffectClientError extends Error {
       INVALID_EXECUTOR_RESPONSE: 'Agent effect executor returned an invalid response.',
       EXECUTOR_REJECTED: 'Agent effect executor rejected the command.',
     }
-    super(messages[code])
+    super(messages[code as keyof typeof messages] ?? 'Agent effect executor rejected the command.')
     this.name = 'AgentEffectClientError'
   }
 }
@@ -60,7 +66,14 @@ function clientConfig(env: ClientEnvironment): {
   } catch {
     throw new AgentEffectClientError('CLIENT_MISCONFIGURED')
   }
-  const hostname = base.hostname.toLowerCase()
+  const hostname = base.hostname.toLowerCase().replace(/\.+$/, '')
+  const allowedHosts = new Set(
+    (env.AGENT_EFFECT_EXECUTOR_ALLOWED_HOSTS ?? '')
+      .split(',')
+      .map((host) => host.trim().toLowerCase().replace(/\.+$/, ''))
+      .filter(Boolean),
+  )
+  const trustedVercelDeployment = hostname.endsWith('.vercel.app')
   if (
     base.protocol !== 'https:'
     || Boolean(base.username)
@@ -74,9 +87,11 @@ function clientConfig(env: ClientEnvironment): {
     || hostname.endsWith('.localhost')
     || hostname.endsWith('.local')
     || hostname.endsWith('.internal')
+    || (!allowedHosts.has(hostname) && !trustedVercelDeployment)
   ) {
     throw new AgentEffectClientError('CLIENT_MISCONFIGURED')
   }
+  base.hostname = hostname
   return {
     endpoint: new URL('/api/internal/agent-effects', base).toString(),
     audience,
@@ -162,9 +177,32 @@ export async function sendAgentEffectCommand(
   }
 
   if (response.redirected || response.status >= 300) {
-    throw new AgentEffectClientError(
-      response.status === 401 ? 'EXECUTOR_AUTH_FAILED' : 'EXECUTOR_REJECTED',
-    )
+    if (response.redirected || response.status < 400) {
+      throw new AgentEffectClientError('EXECUTOR_REJECTED', response.status)
+    }
+    try {
+      const contentType = response.headers.get('content-type') ?? ''
+      if (!/^application\/json(?:\s*;|$)/i.test(contentType)) throw new Error()
+      const parsed = agentEffectResponseSchema.safeParse(
+        JSON.parse(await readBoundedText(response)),
+      )
+      if (!parsed.success || parsed.data.ok) throw new Error()
+      throw new AgentEffectClientError(
+        parsed.data.error.code,
+        response.status,
+        parsed.data.error.errorId,
+        parsed.data.error.retryable,
+      )
+    } catch (error) {
+      if (error instanceof AgentEffectClientError
+        && error.code !== 'INVALID_EXECUTOR_RESPONSE') throw error
+      throw new AgentEffectClientError(
+        response.status === 401 ? 'EXECUTOR_AUTH_FAILED' : 'EXECUTOR_REJECTED',
+        response.status,
+        undefined,
+        response.status === 429 || response.status >= 500,
+      )
+    }
   }
   const contentType = response.headers.get('content-type') ?? ''
   if (!/^application\/json(?:\s*;|$)/i.test(contentType)) {
@@ -179,7 +217,14 @@ export async function sendAgentEffectCommand(
   }
   const parsed = agentEffectResponseSchema.safeParse(raw)
   if (!parsed.success) throw new AgentEffectClientError('INVALID_EXECUTOR_RESPONSE')
-  if (!parsed.data.ok) throw new AgentEffectClientError('EXECUTOR_REJECTED')
+  if (!parsed.data.ok) {
+    throw new AgentEffectClientError(
+      parsed.data.error.code,
+      response.status,
+      parsed.data.error.errorId,
+      parsed.data.error.retryable,
+    )
+  }
   if (parsed.data.state === 'succeeded') {
     const output = registration.outputSchema.safeParse(parsed.data.result)
     if (!output.success) throw new AgentEffectClientError('INVALID_EXECUTOR_RESPONSE')

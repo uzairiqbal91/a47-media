@@ -5701,6 +5701,23 @@ export type Database = {
         }
         Returns: Json
       }
+      claim_agent_effect_operation_command: {
+        Args: {
+          p_canonical_args_hash: string
+          p_claim_owner: string
+          p_lease_seconds?: number
+          p_operation_key: string
+          p_prior_operation_keys?: string[]
+          p_private_args?: Json
+          p_provider_idempotency_key: string
+          p_quoted_credits?: number
+          p_task_id: string
+          p_tool_call_id: string
+          p_tool_name: string
+          p_tool_version: number
+        }
+        Returns: Json
+      }
       create_agent_turn: {
         Args: {
           p_actor_user_id: string
@@ -5769,6 +5786,15 @@ export type Database = {
           centroid_id: string
           similarity: number
         }[]
+      }
+      finalize_agent_effect_command: {
+        Args: {
+          p_effect_id: string
+          p_parent_claim_token: string
+          p_required_operation_keys: string[]
+          p_safe_result: Json
+        }
+        Returns: Json
       }
       immutable_array_to_text: { Args: { arr: string[] }; Returns: string }
       is_staff: { Args: { uid: string }; Returns: boolean }

@@ -77,6 +77,34 @@ async function claimOperation(effectId: unknown, parentClaimToken: unknown, key 
   })
 }
 
+async function claimOperationCommand(
+  taskId: string,
+  operationKey: string,
+  priorOperationKeys: readonly string[] = [],
+) {
+  return serviceConnection(async (db) => {
+    const { rows } = await db.query<{ value: Record<string, unknown> }>(
+      `SELECT public.claim_agent_effect_operation_command(
+         $1, 'pipeline-call', 'generate_full_pipeline', 1, $2, $3,
+         $4, $5, $6::text[], 120, NULL, 1
+       ) AS value`,
+      [
+        taskId,
+        'c'.repeat(64),
+        `pipeline-${taskId}`,
+        `agent-effect-executor:${taskId}:pipeline-call`,
+        operationKey,
+        priorOperationKeys,
+      ],
+    )
+    return rows[0].value as {
+      claim_outcome: string
+      effect: Record<string, unknown>
+      operation: Record<string, unknown>
+    }
+  })
+}
+
 async function waitUntilBlocked(processId: number): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const blocked = await asAdmin(async (db) => {
@@ -95,6 +123,346 @@ async function waitUntilBlocked(processId: number): Promise<void> {
 afterAll(closePool)
 
 describe('production effect ledger RPCs', () => {
+  it('observes submitted effects while cancelling but rejects every new pre-submit claim', async () => {
+    const submittedTask = await seedRunningTask()
+    const submitted = await claim(submittedTask, { owner: 'worker-a' })
+    await serviceConnection(async (db) => {
+      await db.query(
+        `SELECT public.begin_agent_effect_submission($1, 'worker-a', $2)`,
+        [submitted.id, submitted.claim_token],
+      )
+      await db.query(
+        `SELECT public.transition_agent_effect(
+           $1, 'claimed', 'submitted', 'worker-a', 'job-1', NULL, NULL, NULL,
+           NULL, NULL, NULL, $2
+         )`,
+        [submitted.id, submitted.claim_token],
+      )
+    })
+    await asAdmin((db) => db.query(
+      `UPDATE agent_tasks
+          SET status = 'cancelling', cancel_requested_at = now()
+        WHERE id = $1`,
+      [submittedTask],
+    ))
+    await expect(claim(submittedTask, { owner: 'observer' })).resolves.toMatchObject({
+      claim_outcome: 'observe_submitted',
+      state: 'submitted',
+      provider_external_id: 'job-1',
+    })
+
+    const newTask = await seedRunningTask()
+    await asAdmin((db) => db.query(
+      `UPDATE agent_tasks
+          SET status = 'cancelling', cancel_requested_at = now()
+        WHERE id = $1`,
+      [newTask],
+    ))
+    await expect(claim(newTask, { owner: 'worker-new' }))
+      .rejects.toMatchObject({ code: '23514' })
+
+    const expiredTask = await seedRunningTask()
+    const expired = await claim(expiredTask, { owner: 'worker-expired' })
+    await asAdmin(async (db) => {
+      await db.query(
+        `UPDATE agent_runtime.effects
+            SET lease_expires_at = now() - interval '1 second'
+          WHERE id = $1`,
+        [expired.id],
+      )
+      await db.query(
+        `UPDATE agent_tasks
+            SET status = 'cancelling', cancel_requested_at = now()
+          WHERE id = $1`,
+        [expiredTask],
+      )
+    })
+    await expect(claim(expiredTask, { owner: 'reclaimer' }))
+      .rejects.toMatchObject({ code: '23514' })
+  })
+
+  it('runs nine sequential operation commands with token rotation and no control-plane token', async () => {
+    const taskId = await seedRunningTask()
+    const operations = [
+      'prepare', 'generate-angles', 'select-angle', 'build-storyboard',
+      'generate-content', 'run-compliance', 'render-carousel',
+      'synthesize-audio', 'finalize',
+    ]
+    let previousParentToken: unknown
+    for (let index = 0; index < operations.length; index += 1) {
+      const result = await claimOperationCommand(taskId, operations[index], operations.slice(0, index))
+      expect(result.claim_outcome).toBe('claimed')
+      expect(result.effect.claim_token).toMatch(/^[0-9a-f-]{36}$/)
+      expect(result.operation.claim_token).toMatch(/^[0-9a-f-]{36}$/)
+      if (previousParentToken) expect(result.effect.claim_token).not.toBe(previousParentToken)
+      previousParentToken = result.effect.claim_token
+
+      await serviceConnection(async (db) => {
+        await db.query(
+          `SELECT public.begin_agent_effect_operation_submission($1, $2, $3, $4)`,
+          [
+            result.effect.id,
+            operations[index],
+            result.effect.claim_token,
+            result.operation.claim_token,
+          ],
+        )
+        await db.query(
+          `SELECT public.transition_agent_effect_operation(
+             $1, $2, 'claimed', 'submitted', $3, NULL, NULL, NULL, $4, $5
+           )`,
+          [
+            result.effect.id,
+            operations[index],
+            `job-${index}`,
+            result.effect.claim_token,
+            result.operation.claim_token,
+          ],
+        )
+        await db.query(
+          `SELECT public.transition_agent_effect_operation(
+             $1, $2, 'submitted', 'succeeded', NULL, $3, NULL, NULL, $4, NULL
+           )`,
+          [result.effect.id, operations[index], { index }, result.effect.claim_token],
+        )
+      })
+    }
+
+    const finalized = await serviceConnection(async (db) => {
+      const { rows } = await db.query<{ value: Record<string, unknown> }>(
+        `SELECT public.finalize_agent_effect_command(
+           $1, $2, $3::text[], '{"success":true}'::jsonb
+         ) AS value`,
+        [
+          (await claimOperationCommand(taskId, 'finalize', operations.slice(0, -1))).effect.id,
+          previousParentToken,
+          operations,
+        ],
+      )
+      return rows[0].value
+    })
+    expect(finalized).toMatchObject({ state: 'succeeded', safe_result: { success: true } })
+
+    const replay = await claimOperationCommand(taskId, 'finalize', operations.slice(0, -1))
+    expect(replay).toMatchObject({
+      claim_outcome: 'replay_succeeded',
+      effect: { state: 'succeeded', safe_result: { success: true } },
+      operation: { state: 'succeeded', safe_result: { index: 8 } },
+    })
+  })
+
+  it('keeps concurrent duplicate operation commands busy without rotating parent or child tokens', async () => {
+    const taskId = await seedRunningTask()
+    const outcomes = await Promise.all([
+      claimOperationCommand(taskId, 'prepare'),
+      claimOperationCommand(taskId, 'prepare'),
+    ])
+    const first = outcomes.find((outcome) => outcome.claim_outcome === 'claimed')
+    const duplicate = outcomes.find((outcome) => outcome.claim_outcome === 'observe_claimed')
+    expect(first).toBeDefined()
+    expect(duplicate).toBeDefined()
+    expect(duplicate).toMatchObject({
+      claim_outcome: 'observe_claimed',
+      effect: { id: first?.effect.id },
+      operation: { id: first?.operation.id },
+    })
+    expect(duplicate?.effect.claim_token).toBeUndefined()
+    expect(duplicate?.operation.claim_token).toBeUndefined()
+  })
+
+  it('fences stale parent and child tokens after a sequential handoff', async () => {
+    const taskId = await seedRunningTask()
+    const first = await claimOperationCommand(taskId, 'prepare')
+    await serviceConnection(async (db) => {
+      await db.query(
+        `SELECT public.begin_agent_effect_operation_submission($1, 'prepare', $2, $3)`,
+        [first.effect.id, first.effect.claim_token, first.operation.claim_token],
+      )
+      await db.query(
+        `SELECT public.transition_agent_effect_operation(
+           $1, 'prepare', 'claimed', 'submitted', 'job-prepare',
+           NULL, NULL, NULL, $2, $3
+         )`,
+        [first.effect.id, first.effect.claim_token, first.operation.claim_token],
+      )
+      await db.query(
+        `SELECT public.transition_agent_effect_operation(
+           $1, 'prepare', 'submitted', 'succeeded', NULL,
+           '{"done":true}'::jsonb, NULL, NULL, $2, NULL
+         )`,
+        [first.effect.id, first.effect.claim_token],
+      )
+    })
+    const second = await claimOperationCommand(taskId, 'generate-angles', ['prepare'])
+    expect(second.effect.claim_token).not.toBe(first.effect.claim_token)
+    await expect(serviceConnection((db) => db.query(
+      `SELECT public.begin_agent_effect_operation_submission(
+         $1, 'generate-angles', $2, $3
+       )`,
+      [second.effect.id, first.effect.claim_token, second.operation.claim_token],
+    ))).rejects.toMatchObject({ code: '42501' })
+    await expect(serviceConnection((db) => db.query(
+      `SELECT public.begin_agent_effect_operation_submission(
+         $1, 'generate-angles', $2, $3
+       )`,
+      [second.effect.id, second.effect.claim_token, first.operation.claim_token],
+    ))).rejects.toMatchObject({ code: '42501' })
+  })
+
+  it('does not hand off a new child after cancellation of a partially completed parent', async () => {
+    const taskId = await seedRunningTask()
+    const first = await claimOperationCommand(taskId, 'prepare')
+    await serviceConnection(async (db) => {
+      await db.query(
+        `SELECT public.begin_agent_effect_operation_submission($1, 'prepare', $2, $3)`,
+        [first.effect.id, first.effect.claim_token, first.operation.claim_token],
+      )
+      await db.query(
+        `SELECT public.transition_agent_effect_operation(
+           $1, 'prepare', 'claimed', 'submitted', 'job-prepare',
+           NULL, NULL, NULL, $2, $3
+         )`,
+        [first.effect.id, first.effect.claim_token, first.operation.claim_token],
+      )
+      await db.query(
+        `SELECT public.transition_agent_effect_operation(
+           $1, 'prepare', 'submitted', 'succeeded', NULL,
+           '{"done":true}'::jsonb, NULL, NULL, $2, NULL
+         )`,
+        [first.effect.id, first.effect.claim_token],
+      )
+    })
+    await asAdmin((db) => db.query(
+      `UPDATE agent_tasks
+          SET status = 'cancelling', cancel_requested_at = now()
+        WHERE id = $1`,
+      [taskId],
+    ))
+    await expect(claimOperationCommand(taskId, 'generate-angles', ['prepare']))
+      .rejects.toMatchObject({ code: '23514' })
+  })
+
+  it('does not claim or begin a new operation after Stop wins the task lock race', async () => {
+    const taskId = await seedRunningTask()
+    const locker = await getPool().connect()
+    const caller = await getPool().connect()
+    try {
+      await locker.query('BEGIN')
+      await locker.query('SET LOCAL ROLE service_role')
+      await locker.query(`SELECT id FROM agent_tasks WHERE id = $1 FOR UPDATE`, [taskId])
+      await caller.query('SET ROLE service_role')
+      const pending = caller.query(
+        `SELECT public.claim_agent_effect_operation_command(
+           $1, 'pipeline-call', 'generate_full_pipeline', 1, $2, $3, $4,
+           'prepare', '{}'::text[], 120, NULL, 1
+         )`,
+        [
+          taskId,
+          'c'.repeat(64),
+          `pipeline-${taskId}`,
+          `agent-effect-executor:${taskId}:pipeline-call`,
+        ],
+      )
+      const callerPid = (caller as PoolClient & { processID: number }).processID
+      await waitUntilBlocked(callerPid)
+      await locker.query(
+        `UPDATE agent_tasks
+            SET status = 'cancelling', cancel_requested_at = now()
+          WHERE id = $1`,
+        [taskId],
+      )
+      await locker.query('COMMIT')
+      await expect(pending).rejects.toMatchObject({ code: '23514' })
+    } finally {
+      await locker.query('ROLLBACK').catch(() => {})
+      await caller.query('RESET ROLE').catch(() => {})
+      locker.release()
+      caller.release()
+    }
+  })
+
+  it('does not begin provider contact after Stop wins the begin lock race', async () => {
+    const taskId = await seedRunningTask()
+    const claimedCommand = await claimOperationCommand(taskId, 'prepare')
+    const locker = await getPool().connect()
+    const caller = await getPool().connect()
+    try {
+      await locker.query('BEGIN')
+      await locker.query('SET LOCAL ROLE service_role')
+      await locker.query(`SELECT id FROM agent_tasks WHERE id = $1 FOR UPDATE`, [taskId])
+      await caller.query('SET ROLE service_role')
+      const pending = caller.query(
+        `SELECT public.begin_agent_effect_operation_submission($1, 'prepare', $2, $3)`,
+        [
+          claimedCommand.effect.id,
+          claimedCommand.effect.claim_token,
+          claimedCommand.operation.claim_token,
+        ],
+      )
+      const callerPid = (caller as PoolClient & { processID: number }).processID
+      await waitUntilBlocked(callerPid)
+      await locker.query(
+        `UPDATE agent_tasks
+            SET status = 'cancelling', cancel_requested_at = now()
+          WHERE id = $1`,
+        [taskId],
+      )
+      await locker.query('COMMIT')
+      await expect(pending).rejects.toMatchObject({ code: '23514' })
+      const { rows } = await asAdmin((db) => db.query<{ submission_started_at: Date | null }>(
+        `SELECT submission_started_at
+           FROM agent_runtime.effect_operations
+          WHERE id = $1`,
+        [claimedCommand.operation.id],
+      ))
+      expect(rows[0].submission_started_at).toBeNull()
+    } finally {
+      await locker.query('ROLLBACK').catch(() => {})
+      await caller.query('RESET ROLE').catch(() => {})
+      locker.release()
+      caller.release()
+    }
+  })
+
+  it('also fences the parent submission boundary after cancellation', async () => {
+    const taskId = await seedRunningTask()
+    const effect = await claim(taskId, { owner: 'worker-parent' })
+    await asAdmin((db) => db.query(
+      `UPDATE agent_tasks
+          SET status = 'cancelling', cancel_requested_at = now()
+        WHERE id = $1`,
+      [taskId],
+    ))
+    await expect(serviceConnection((db) => db.query(
+      `SELECT public.begin_agent_effect_submission($1, 'worker-parent', $2)`,
+      [effect.id, effect.claim_token],
+    ))).rejects.toMatchObject({ code: '23514' })
+    const { rows } = await asAdmin((db) => db.query<{ submission_started_at: Date | null }>(
+      `SELECT submission_started_at FROM agent_runtime.effects WHERE id = $1`,
+      [effect.id],
+    ))
+    expect(rows[0].submission_started_at).toBeNull()
+  })
+
+  it('marks expired post-contact operation commands indeterminate instead of reclaiming', async () => {
+    const taskId = await seedRunningTask()
+    const first = await claimOperationCommand(taskId, 'prepare')
+    await serviceConnection((db) => db.query(
+      `SELECT public.begin_agent_effect_operation_submission($1, 'prepare', $2, $3)`,
+      [first.effect.id, first.effect.claim_token, first.operation.claim_token],
+    ))
+    await asAdmin((db) => db.query(
+      `UPDATE agent_runtime.effect_operations
+          SET lease_expires_at = now() - interval '1 second'
+        WHERE id = $1`,
+      [first.operation.id],
+    ))
+    const replay = await claimOperationCommand(taskId, 'prepare')
+    expect(replay).toMatchObject({
+      claim_outcome: 'terminal_failure',
+      operation: { state: 'indeterminate' },
+    })
+  })
   it('lets exactly one concurrent claimant acquire the lease, even with the same owner', async () => {
     const taskId = await seedRunningTask()
     const outcomes = await Promise.all([

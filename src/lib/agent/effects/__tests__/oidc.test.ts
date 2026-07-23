@@ -54,10 +54,12 @@ async function token(
     projectId?: string
     environment?: string
     expirationTime?: number
+    issuedAt?: number
+    notBefore?: number | null
   } = {},
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000)
-  return new SignJWT({
+  let builder = new SignJWT({
     owner_id: 'team_owner_123',
     project_id: overrides.projectId ?? PROJECT_ID,
     environment: overrides.environment ?? ENVIRONMENT,
@@ -66,9 +68,12 @@ async function token(
     .setIssuer(overrides.issuer ?? ISSUER)
     .setAudience(overrides.audience ?? AUDIENCE)
     .setSubject(overrides.subject ?? SUBJECT)
-    .setIssuedAt(now)
+    .setIssuedAt(overrides.issuedAt ?? now)
     .setExpirationTime(overrides.expirationTime ?? now + 60)
-    .sign(privateKey)
+  if (overrides.notBefore !== null) {
+    builder = builder.setNotBefore(overrides.notBefore ?? now - 5)
+  }
+  return builder.sign(privateKey)
 }
 
 describe('agent effect OIDC verification', () => {
@@ -115,6 +120,28 @@ describe('agent effect OIDC verification', () => {
         jwks,
       })).rejects.toMatchObject({ code: 'EXECUTOR_MISCONFIGURED' })
     }
+  })
+
+  it.each([
+    ['missing nbf', () => token({ notBefore: null })],
+    ['future nbf', () => token({ notBefore: Math.floor(Date.now() / 1000) + 60 })],
+  ])('rejects %s', async (_name, makeToken) => {
+    await expect(verifyAgentEffectOidcToken(await makeToken(), {
+      env: verifierEnv,
+      jwks,
+    })).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+  })
+
+  it('accepts an unexpired token issued eleven minutes ago', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    await expect(verifyAgentEffectOidcToken(await token({
+      issuedAt: now - (11 * 60),
+      notBefore: now - (11 * 60),
+      expirationTime: now + (49 * 60),
+    }), {
+      env: verifierEnv,
+      jwks,
+    })).resolves.toMatchObject({ subject: SUBJECT })
   })
 })
 

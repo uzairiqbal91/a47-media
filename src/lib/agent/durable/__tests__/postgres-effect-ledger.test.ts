@@ -68,6 +68,69 @@ function claimInput(overrides: Record<string, unknown> = {}) {
 }
 
 describe('PostgresEffectLedger claims', () => {
+  it('atomically claims a parent and one operation command without exposing tokens to control plane', async () => {
+    const operation = {
+      id: '70000000-0000-4000-8000-000000000007',
+      effect_id: EFFECT_ID,
+      operation_key: 'prepare',
+      state: 'claimed',
+      claim_token: '90000000-0000-4000-8000-000000000009',
+      claim_attempts: 1,
+      external_id: null,
+      safe_result: null,
+      safe_error: null,
+      submission_started_at: null,
+      lease_expires_at: '2026-07-22T12:00:00.000Z',
+      created_at: '2026-07-22T11:00:00.000Z',
+      updated_at: '2026-07-22T11:00:00.000Z',
+    }
+    const query = queryReturning({
+      claim_outcome: 'claimed',
+      effect: effectRow(),
+      operation,
+    })
+    const ledger = new PostgresEffectLedger({ query })
+
+    await expect(ledger.claimEffectOperationCommand({
+      ...claimInput(),
+      operationKey: 'prepare',
+      priorOperationKeys: [],
+    })).resolves.toMatchObject({
+      kind: 'claimed',
+      effect: { claimToken: '80000000-0000-4000-8000-000000000008' },
+      operation: { claimToken: '90000000-0000-4000-8000-000000000009' },
+    })
+    expect(query).toHaveBeenCalledWith(
+      expect.stringMatching(/claim_agent_effect_operation_command/),
+      expect.arrayContaining([TASK_ID, 'call-1', 'prepare', []]),
+    )
+  })
+
+  it('finalizes the parent only through an explicit all-operations-succeeded RPC', async () => {
+    const query = queryReturning(effectRow({
+      state: 'succeeded',
+      claim_token: null,
+      safe_result: { success: true },
+    }))
+    const ledger = new PostgresEffectLedger({ query })
+
+    await expect(ledger.finalizeEffectCommand({
+      effectId: EFFECT_ID,
+      parentClaimToken: '80000000-0000-4000-8000-000000000008',
+      requiredOperationKeys: ['prepare', 'finalize'],
+      safeResult: { success: true },
+    })).resolves.toMatchObject({ state: 'succeeded', safeResult: { success: true } })
+    expect(query).toHaveBeenCalledWith(
+      expect.stringMatching(/finalize_agent_effect_command/),
+      [
+        EFFECT_ID,
+        '80000000-0000-4000-8000-000000000008',
+        ['prepare', 'finalize'],
+        { success: true },
+      ],
+    )
+  })
+
   it('uses the service-role RPC client without requiring the private runtime DSN', async () => {
     const rpc = vi.fn(async (_name: string, _args: Record<string, unknown>) => ({
       data: { ...effectRow(), claim_outcome: 'claimed' },

@@ -12,6 +12,10 @@ import {
 } from '@/lib/agent/durable/effect-ledger'
 import type { AgentToolName } from '@/lib/agent/tool-registry'
 import {
+  ToolNotEnabledError,
+  ToolPolicyReadError,
+} from '@/lib/agent/tool-policy'
+import {
   AGENT_EFFECT_PROTOCOL_VERSION,
   type AgentEffectCommand,
 } from '@/lib/agent/effects/command-contracts'
@@ -25,6 +29,9 @@ const ACTOR_ID = '30000000-0000-4000-8000-000000000003'
 const EFFECT_ID = '40000000-0000-4000-8000-000000000004'
 const CLAIM_TOKEN = '50000000-0000-4000-8000-000000000005'
 const APPROVAL_ID = '60000000-0000-4000-8000-000000000006'
+const APPROVER_ID = '70000000-0000-4000-8000-000000000007'
+const OPERATION_ID = '80000000-0000-4000-8000-000000000008'
+const OPERATION_TOKEN = '90000000-0000-4000-8000-000000000009'
 
 const researchCommand: AgentEffectCommand = {
   version: AGENT_EFFECT_PROTOCOL_VERSION,
@@ -91,9 +98,74 @@ function claimed(
   }
 }
 
-function ledger(result: EffectClaimResult = claimed()): AgentEffectLedger {
+const persistedResearchResult = {
+  success: true,
+  data: {
+    article_id: 'article-1',
+    title: 'Energy policy',
+    summary: 'Summary',
+    source_count: 0,
+    sources: [],
+  },
+}
+
+function operation(state = 'claimed', safeResult: Record<string, unknown> | null = null) {
+  const now = new Date().toISOString()
+  return {
+    id: OPERATION_ID,
+    effectId: EFFECT_ID,
+    operationKey: 'research',
+    state,
+    claimAttempts: 1,
+    externalId: state === 'submitted' ? 'provider-operation-1' : null,
+    safeResult,
+    safeError: null,
+    leaseExpiresAt: state === 'claimed' ? now : null,
+    submissionStartedAt: state === 'claimed' ? null : now,
+    createdAt: now,
+    updatedAt: now,
+    ...(state === 'claimed' ? { claimToken: OPERATION_TOKEN } : {}),
+  }
+}
+
+function commandResult(result: EffectClaimResult) {
+  if (result.kind === 'determinism_violation') return result
+  return {
+    kind: result.kind,
+    effect: result.effect,
+    operation: operation(
+      result.kind === 'replay_succeeded'
+        ? 'succeeded'
+        : result.kind === 'observe_submitted'
+          ? 'submitted'
+          : result.kind === 'terminal_failure'
+            ? 'failed'
+            : 'claimed',
+      result.kind === 'replay_succeeded'
+        ? result.effect.safeResult ?? persistedResearchResult
+        : null,
+    ),
+  }
+}
+
+function ledger(
+  result: EffectClaimResult = claimed(),
+  reconciled: EffectClaimResult = {
+    kind: 'replay_succeeded',
+    effect: {
+      ...claimed().effect,
+      state: 'succeeded',
+      safeResult: persistedResearchResult,
+    } as never,
+  },
+): AgentEffectLedger {
+  const claimEffectOperationCommand = vi.fn()
+    .mockResolvedValueOnce(commandResult(result))
+    .mockResolvedValue(commandResult(reconciled))
   return {
     claimEffect: vi.fn(async () => result),
+    claimEffectOperationCommand,
+    finalizeEffectCommand: vi.fn(),
     beginEffectSubmission: vi.fn(),
     markEffectSubmitted: vi.fn(),
     markEffectSucceeded: vi.fn(),
@@ -164,7 +236,7 @@ describe('executeAgentEffectCommand', () => {
       WORKSPACE_ID,
       expect.anything(),
     )
-    expect(effectLedger.claimEffect).toHaveBeenCalledWith(expect.objectContaining({
+    expect(effectLedger.claimEffectOperationCommand).toHaveBeenCalledWith(expect.objectContaining({
       taskId: TASK_ID,
       toolCallId: 'call-1',
       toolName: 'research_topic',
@@ -172,10 +244,12 @@ describe('executeAgentEffectCommand', () => {
       args: { topic: 'Malaysia energy policy' },
       quotedCredits: 1,
     }))
-    expect(effectLedger.claimEffect).toHaveBeenCalledWith(
+    expect(effectLedger.claimEffectOperationCommand).toHaveBeenCalledWith(
       expect.not.objectContaining({ privateArgs: expect.anything() }),
     )
-    expect(handler).toHaveBeenCalledAfter(effectLedger.claimEffect as ReturnType<typeof vi.fn>)
+    expect(handler).toHaveBeenCalledAfter(
+      effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>,
+    )
     expect(handler).toHaveBeenCalledWith(expect.objectContaining({
       task,
       workspaceId: WORKSPACE_ID,
@@ -194,15 +268,14 @@ describe('executeAgentEffectCommand', () => {
   ])('rejects %s before a ledger claim', async (_name, command) => {
     const { dependencies, effectLedger, handler } = executorDeps()
     await expect(executeAgentEffectCommand(command, dependencies)).rejects.toBeDefined()
-    expect(effectLedger.claimEffect).not.toHaveBeenCalled()
+    expect(effectLedger.claimEffectOperationCommand).not.toHaveBeenCalled()
     expect(handler).not.toHaveBeenCalled()
   })
 
   it('rejects a disabled tool before the ledger claim', async () => {
-    const secret = 'database-detail-must-not-leak'
     const { dependencies, effectLedger } = executorDeps({
       assertToolEnabled: vi.fn(async () => {
-        throw new Error(secret)
+        throw new ToolNotEnabledError('research_topic')
       }),
     })
     let thrown: unknown
@@ -212,8 +285,27 @@ describe('executeAgentEffectCommand', () => {
       thrown = error
     }
     expect(thrown).toMatchObject({ code: 'TOOL_DISABLED' })
-    expect(thrown instanceof Error ? thrown.message : String(thrown)).not.toContain(secret)
-    expect(effectLedger.claimEffect).not.toHaveBeenCalled()
+    expect(effectLedger.claimEffectOperationCommand).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['disabled', new ToolNotEnabledError('research_topic'), 'TOOL_DISABLED', 403],
+    ['database failure', new ToolPolicyReadError('database read failed'), 'POLICY_UNAVAILABLE', 503],
+    ['malformed policy', new ToolPolicyReadError('workspace agent_config is malformed'), 'POLICY_UNAVAILABLE', 503],
+  ])('maps %s policy errors without conflating authorization and availability', async (
+    _name,
+    policyError,
+    code,
+    status,
+  ) => {
+    const { dependencies, effectLedger } = executorDeps({
+      assertToolEnabled: vi.fn(async () => {
+        throw policyError
+      }),
+    })
+    await expect(executeAgentEffectCommand(researchCommand, dependencies))
+      .rejects.toMatchObject({ code, status })
+    expect(effectLedger.claimEffectOperationCommand).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -227,7 +319,7 @@ describe('executeAgentEffectCommand', () => {
     await expect(executeAgentEffectCommand(researchCommand, dependencies))
       .rejects.toMatchObject({ code: 'TASK_NOT_EXECUTABLE' })
     expect(dependencies.resolveActor).not.toHaveBeenCalled()
-    expect(effectLedger.claimEffect).not.toHaveBeenCalled()
+    expect(effectLedger.claimEffectOperationCommand).not.toHaveBeenCalled()
   })
 
   it('requires a current exact approval and enforces the registry credit cap', async () => {
@@ -255,14 +347,27 @@ describe('executeAgentEffectCommand', () => {
           taskId: TASK_ID,
           toolCallId: 'delete-call',
           requestedBy: ACTOR_ID,
+          decidedBy: APPROVER_ID,
           decidedAt: '2026-07-22T20:00:00.000Z',
+          actionType: 'delete_avatar',
+          resourceVersions: { avatar: 3 },
+          platform: null,
+          accountId: null,
           ...approval,
+        })),
+        resolveCurrentApprovalAction: vi.fn(async () => ({
+          actionType: 'delete_avatar',
+          action: command.args,
+          resourceVersions: { avatar: 3 },
+          platform: null,
+          accountId: null,
+          maxCredits: 0,
         })),
         ledger: ledger(claimed('delete_avatar')),
         handlers: { delete_avatar: vi.fn() },
       })
       await expect(executeAgentEffectCommand(command, dependencies)).rejects.toBeDefined()
-      expect(effectLedger.claimEffect).not.toHaveBeenCalled()
+      expect(effectLedger.claimEffectOperationCommand).not.toHaveBeenCalled()
     }
   })
 
@@ -282,7 +387,7 @@ describe('executeAgentEffectCommand', () => {
   it('reports an active pre-submit claim as busy without reclaiming it', async () => {
     const effectLedger = {
       ...ledger(),
-      claimEffect: vi.fn(async () => {
+      claimEffectOperationCommand: vi.fn(async () => {
         throw new EffectAlreadyClaimedError(EFFECT_ID)
       }),
     } as AgentEffectLedger
@@ -341,6 +446,310 @@ describe('executeAgentEffectCommand', () => {
     }
   })
 
+  it('rejects an observed submitted operation without a persisted external id', async () => {
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        kind: 'observe_submitted',
+        effect: { ...claimed().effect, state: 'claimed' },
+        operation: { ...operation('submitted'), externalId: null },
+      })
+    const { dependencies, handler } = executorDeps({ ledger: effectLedger })
+
+    await expect(executeAgentEffectCommand(researchCommand, dependencies))
+      .rejects.toMatchObject({ code: 'EFFECT_RECONCILIATION_REQUIRED' })
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('refuses handler success when no durable ledger transition occurred', async () => {
+    const { dependencies } = executorDeps({ ledger: ledger(claimed(), claimed()) })
+    await expect(executeAgentEffectCommand(researchCommand, dependencies))
+      .rejects.toMatchObject({ code: 'EFFECT_RECONCILIATION_REQUIRED' })
+  })
+
+  it('returns the persisted safe result instead of the handler return value', async () => {
+    const persisted = {
+      success: true,
+      data: {
+        article_id: 'persisted-article',
+        title: 'Persisted title',
+        summary: 'Persisted summary',
+        source_count: 0,
+        sources: [],
+      },
+    }
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(commandResult(claimed()))
+      .mockResolvedValueOnce(commandResult({
+        kind: 'replay_succeeded',
+        effect: {
+          ...claimed().effect,
+          state: 'succeeded',
+          safeResult: persisted,
+        } as never,
+      }))
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: {
+        research_topic: vi.fn(async () => ({
+          state: 'succeeded',
+          result: {
+            success: true,
+            data: {
+              article_id: 'untrusted-handler-value',
+              title: 'Wrong',
+              summary: 'Wrong',
+              source_count: 0,
+              sources: [],
+            },
+          },
+        } as const)),
+      },
+    })
+
+    await expect(executeAgentEffectCommand(researchCommand, dependencies))
+      .resolves.toMatchObject({ result: persisted, replayed: false })
+    expect(effectLedger.claimEffectOperationCommand).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns submitted only after the operation external id is persisted', async () => {
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(commandResult(claimed()))
+      .mockResolvedValueOnce({
+        kind: 'observe_submitted',
+        effect: { ...claimed().effect, state: 'claimed' },
+        operation: {
+          ...operation('submitted'),
+          externalId: 'provider-job-1',
+        },
+      })
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: {
+        research_topic: vi.fn(async () => ({ state: 'submitted' as const })),
+      },
+    })
+
+    await expect(executeAgentEffectCommand(researchCommand, dependencies))
+      .resolves.toMatchObject({
+        state: 'submitted',
+        effectId: EFFECT_ID,
+        replayed: false,
+      })
+  })
+
+  it('uses one stable executor owner while handing sequential operation commands forward', async () => {
+    const args = {
+      article_id: 'article-1',
+      modality: 'text',
+      format_description: 'A concise briefing',
+    }
+    const commands: AgentEffectCommand[] = [
+      {
+        version: 1,
+        taskId: TASK_ID,
+        toolCallId: 'pipeline-call',
+        toolName: 'generate_full_pipeline',
+        toolVersion: 1,
+        operationKey: 'prepare',
+        args,
+      },
+      {
+        version: 1,
+        taskId: TASK_ID,
+        toolCallId: 'pipeline-call',
+        toolName: 'generate_full_pipeline',
+        toolVersion: 1,
+        operationKey: 'generate-angles',
+        args,
+      },
+    ]
+    const safeResult = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'text',
+        reviewStatus: 'draft',
+        confidenceScore: 0.9,
+        article: 'Briefing',
+        gatedForApproval: false,
+      },
+    }
+    const effect = {
+      ...claimed().effect,
+      toolCallId: 'pipeline-call',
+      toolName: 'generate_full_pipeline',
+      canonicalArgsHash: hashEffectArgs(args, 1),
+    }
+    const claimCommand = vi.fn(async (input: {
+      operationKey: string
+      priorOperationKeys: readonly string[]
+      claimOwner: string
+    }) => {
+      const isObservation = claimCommand.mock.calls
+        .filter(([call]) => call.operationKey === input.operationKey).length % 2 === 0
+      const index = input.operationKey === 'prepare' ? 1 : 2
+      return isObservation
+        ? {
+            kind: 'replay_succeeded' as const,
+            effect: { ...effect, state: 'claimed' as const },
+            operation: {
+              ...operation('succeeded', safeResult),
+              id: `${index}0000000-0000-4000-8000-000000000008`,
+              operationKey: input.operationKey,
+            },
+          }
+        : {
+            kind: 'claimed' as const,
+            effect: {
+              ...effect,
+              claimToken: `${index}0000000-0000-4000-8000-000000000005`,
+            },
+            operation: {
+              ...operation(),
+              id: `${index}0000000-0000-4000-8000-000000000008`,
+              operationKey: input.operationKey,
+              claimToken: `${index}0000000-0000-4000-8000-000000000009`,
+            },
+          }
+    })
+    const effectLedger = {
+      ...ledger(),
+      claimEffectOperationCommand: claimCommand,
+    } as AgentEffectLedger
+    const { dependencies } = executorDeps({
+      claimOwner: undefined,
+      ledger: effectLedger,
+      handlers: {
+        generate_full_pipeline: vi.fn(async () => ({
+          state: 'succeeded' as const,
+          result: { ignored: true },
+        })),
+      },
+    })
+
+    for (const command of commands) {
+      await expect(executeAgentEffectCommand(command, dependencies))
+        .resolves.toMatchObject({ state: 'succeeded', result: safeResult })
+    }
+    const acquisitions = claimCommand.mock.calls.map(([input]) => input)
+    expect(acquisitions[0]).toMatchObject({ priorOperationKeys: [] })
+    expect(acquisitions[2]).toMatchObject({ priorOperationKeys: ['prepare'] })
+    expect(new Set(acquisitions.map((input) => input.claimOwner))).toHaveLength(1)
+    expect(acquisitions[0].claimOwner).toMatch(
+      new RegExp(`^agent-effect-executor:${TASK_ID}:`),
+    )
+  })
+
+  it('requires an approval resolver and rejects self-approval', async () => {
+    const command: AgentEffectCommand = {
+      version: 1,
+      taskId: TASK_ID,
+      toolCallId: 'delete-call',
+      toolName: 'delete_avatar',
+      toolVersion: 1,
+      operationKey: 'delete_asset',
+      args: { avatar_id: 'avatar-1' },
+    }
+    const approved = {
+      id: APPROVAL_ID,
+      workspaceId: WORKSPACE_ID,
+      taskId: TASK_ID,
+      toolCallId: 'delete-call',
+      requestedBy: ACTOR_ID,
+      decidedBy: ACTOR_ID,
+      status: 'approved',
+      actionType: 'delete_avatar',
+      actionHash: hashEffectArgs(command.args, 1),
+      resourceVersions: { avatar: 3 },
+      platform: null,
+      accountId: null,
+      expiresAt: '2026-07-24T00:00:00.000Z',
+      decidedAt: '2026-07-22T20:00:00.000Z',
+      quotedMaxCredits: 0,
+    }
+    const missingResolver = executorDeps({
+      loadApproval: vi.fn(async () => ({ ...approved, decidedBy: APPROVER_ID })),
+      ledger: ledger(claimed('delete_avatar')),
+      handlers: { delete_avatar: vi.fn() },
+    })
+    await expect(executeAgentEffectCommand(command, missingResolver.dependencies))
+      .rejects.toMatchObject({ code: 'APPROVAL_ACTION_UNAVAILABLE' })
+
+    const selfApproval = executorDeps({
+      loadApproval: vi.fn(async () => approved),
+      resolveCurrentApprovalAction: vi.fn(async () => ({
+        actionType: 'delete_avatar',
+        action: command.args,
+        resourceVersions: { avatar: 3 },
+        platform: null,
+        accountId: null,
+        maxCredits: 0,
+      })) as never,
+      ledger: ledger(claimed('delete_avatar')),
+      handlers: { delete_avatar: vi.fn() },
+    } as never)
+    await expect(executeAgentEffectCommand(command, selfApproval.dependencies))
+      .rejects.toMatchObject({ code: 'APPROVAL_STALE' })
+  })
+
+  it.each([
+    ['resource version', { resourceVersions: { avatar: 4 } }],
+    ['account', { accountId: 'account-2' }],
+    ['platform', { platform: 'x' }],
+    ['cost', { maxCredits: 1 }],
+  ])('invalidates approval after the current %s changes', async (_name, changed) => {
+    const command: AgentEffectCommand = {
+      version: 1,
+      taskId: TASK_ID,
+      toolCallId: 'delete-call',
+      toolName: 'delete_avatar',
+      toolVersion: 1,
+      operationKey: 'delete_asset',
+      args: { avatar_id: 'avatar-1' },
+    }
+    const current = {
+      actionType: 'delete_avatar',
+      action: command.args,
+      resourceVersions: { avatar: 3 },
+      platform: null,
+      accountId: null,
+      maxCredits: 0,
+      ...changed,
+    }
+    const { dependencies, effectLedger } = executorDeps({
+      loadApproval: vi.fn(async () => ({
+        id: APPROVAL_ID,
+        workspaceId: WORKSPACE_ID,
+        taskId: TASK_ID,
+        toolCallId: 'delete-call',
+        requestedBy: ACTOR_ID,
+        decidedBy: APPROVER_ID,
+        status: 'approved',
+        actionType: 'delete_avatar',
+        actionHash: hashEffectArgs(command.args, 1),
+        resourceVersions: { avatar: 3 },
+        platform: null,
+        accountId: null,
+        expiresAt: '2026-07-24T00:00:00.000Z',
+        decidedAt: '2026-07-22T20:00:00.000Z',
+        quotedMaxCredits: 0,
+      })),
+      resolveCurrentApprovalAction: vi.fn(async () => current),
+      ledger: ledger(claimed('delete_avatar')),
+      handlers: { delete_avatar: vi.fn() },
+    } as never)
+
+    await expect(executeAgentEffectCommand(command, dependencies))
+      .rejects.toMatchObject({ code: 'APPROVAL_STALE' })
+    expect(effectLedger.claimEffectOperationCommand).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['database', {
       loadTask: vi.fn(async () => {
@@ -350,7 +759,7 @@ describe('executeAgentEffectCommand', () => {
     ['ledger', {
       ledger: {
         ...ledger(),
-        claimEffect: vi.fn(async () => {
+        claimEffectOperationCommand: vi.fn(async () => {
           throw new Error('ledger-secret')
         }),
       } as AgentEffectLedger,

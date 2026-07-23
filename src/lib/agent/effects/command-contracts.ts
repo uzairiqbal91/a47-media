@@ -29,7 +29,8 @@ const boundedArgsSchema = z.record(z.string().min(1).max(200), z.unknown())
 export const agentEffectCommandSchema = z.strictObject({
   version: z.literal(AGENT_EFFECT_PROTOCOL_VERSION),
   taskId: z.string().uuid(),
-  toolCallId: z.string().trim().min(1).max(256),
+  toolCallId: z.string().min(1).max(256)
+    .refine((value) => value.trim().length > 0, 'toolCallId must not be blank'),
   toolName: agentToolNameSchema,
   toolVersion: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   operationKey: z.string().trim().min(1).max(100),
@@ -63,6 +64,7 @@ const errorResponseSchema = z.strictObject({
     code: z.string().min(1).max(100).regex(/^[A-Z][A-Z0-9_]*$/),
     message: z.string().min(1).max(500),
     errorId: z.string().uuid().optional(),
+    retryable: z.boolean(),
   }),
 })
 

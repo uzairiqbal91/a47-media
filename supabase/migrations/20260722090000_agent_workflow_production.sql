@@ -825,10 +825,6 @@ BEGIN
   IF NOT FOUND OR v_task.runtime IS DISTINCT FROM 'workflow-agent-v1' THEN
     RAISE EXCEPTION 'workflow task not found' USING ERRCODE = 'P0002';
   END IF;
-  IF v_task.status NOT IN ('running','cancelling','needs_reconciliation') THEN
-    RAISE EXCEPTION 'task cannot claim an effect from status %', v_task.status USING ERRCODE = '23514';
-  END IF;
-
   SELECT * INTO v_effect FROM agent_runtime.effects
    WHERE task_id = p_task_id AND tool_call_id = p_tool_call_id FOR UPDATE;
   IF FOUND THEN
@@ -860,6 +856,10 @@ BEGIN
     IF v_effect.state = 'pending'
        OR (v_effect.state = 'claimed' AND v_effect.lease_expires_at <= now()
            AND v_effect.submission_started_at IS NULL) THEN
+      IF v_task.status IS DISTINCT FROM 'running' OR v_task.cancel_requested_at IS NOT NULL THEN
+        RAISE EXCEPTION 'task cannot claim new effect work from status %', v_task.status
+          USING ERRCODE = '23514';
+      END IF;
       UPDATE agent_runtime.effects
          SET state = 'claimed', claim_owner = p_claim_owner,
              claim_token = gen_random_uuid(),
@@ -879,6 +879,10 @@ BEGIN
     );
   END IF;
 
+  IF v_task.status IS DISTINCT FROM 'running' OR v_task.cancel_requested_at IS NOT NULL THEN
+    RAISE EXCEPTION 'task cannot claim new effect work from status %', v_task.status
+      USING ERRCODE = '23514';
+  END IF;
   INSERT INTO agent_runtime.effects(
     task_id, tool_call_id, workspace_id, conversation_id, actor_user_id,
     tool_name, tool_version, canonical_args_hash, private_args, state,
@@ -895,6 +899,338 @@ BEGIN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.claim_agent_effect_operation_command(
+  p_task_id uuid,
+  p_tool_call_id text,
+  p_tool_name text,
+  p_tool_version integer,
+  p_canonical_args_hash text,
+  p_provider_idempotency_key text,
+  p_claim_owner text,
+  p_operation_key text,
+  p_prior_operation_keys text[] DEFAULT '{}'::text[],
+  p_lease_seconds integer DEFAULT 120,
+  p_private_args jsonb DEFAULT NULL,
+  p_quoted_credits integer DEFAULT 0
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, agent_runtime
+AS $function$
+DECLARE
+  v_task public.agent_tasks%ROWTYPE;
+  v_effect agent_runtime.effects%ROWTYPE;
+  v_operation agent_runtime.effect_operations%ROWTYPE;
+  v_claim_token uuid;
+  v_effect_created boolean := false;
+BEGIN
+  IF p_tool_call_id IS NULL OR length(p_tool_call_id) = 0 OR length(p_tool_call_id) > 500
+     OR p_tool_name IS NULL OR length(btrim(p_tool_name)) = 0
+     OR p_tool_version < 1
+     OR p_canonical_args_hash IS NULL OR length(p_canonical_args_hash) = 0
+     OR p_provider_idempotency_key IS NULL OR length(p_provider_idempotency_key) = 0
+     OR p_claim_owner IS NULL OR length(btrim(p_claim_owner)) = 0
+     OR p_operation_key IS NULL OR length(btrim(p_operation_key)) = 0
+     OR p_prior_operation_keys IS NULL
+     OR cardinality(p_prior_operation_keys) > 100
+     OR p_operation_key = ANY(p_prior_operation_keys)
+     OR EXISTS (
+       SELECT 1 FROM unnest(p_prior_operation_keys) AS key
+        WHERE key IS NULL OR length(btrim(key)) = 0
+     )
+     OR (SELECT count(*) FROM unnest(p_prior_operation_keys))
+        IS DISTINCT FROM (SELECT count(DISTINCT key) FROM unnest(p_prior_operation_keys) AS key)
+     OR p_lease_seconds < 1 OR p_lease_seconds > 3600
+     OR p_quoted_credits < 0
+     OR (p_private_args IS NOT NULL AND octet_length(p_private_args::text) > 65536) THEN
+    RAISE EXCEPTION 'invalid effect operation command claim' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT * INTO v_task FROM public.agent_tasks WHERE id = p_task_id FOR UPDATE;
+  IF NOT FOUND OR v_task.runtime IS DISTINCT FROM 'workflow-agent-v1' THEN
+    RAISE EXCEPTION 'workflow task not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  SELECT * INTO v_effect FROM agent_runtime.effects
+   WHERE task_id = p_task_id AND tool_call_id = p_tool_call_id FOR UPDATE;
+  IF FOUND THEN
+    IF v_effect.canonical_args_hash IS DISTINCT FROM p_canonical_args_hash
+       OR v_effect.tool_name IS DISTINCT FROM p_tool_name
+       OR v_effect.tool_version IS DISTINCT FROM p_tool_version
+       OR v_effect.provider_idempotency_key IS DISTINCT FROM p_provider_idempotency_key THEN
+      UPDATE agent_runtime.effects
+         SET determinism_error_id = COALESCE(determinism_error_id, gen_random_uuid()),
+             updated_at = now()
+       WHERE id = v_effect.id
+       RETURNING * INTO v_effect;
+      RETURN jsonb_build_object(
+        'claim_outcome', 'determinism_violation',
+        'effect_id', v_effect.id,
+        'error_id', v_effect.determinism_error_id
+      );
+    END IF;
+  ELSE
+    IF v_task.status IS DISTINCT FROM 'running' OR v_task.cancel_requested_at IS NOT NULL THEN
+      RAISE EXCEPTION 'task cannot claim new effect work from status %', v_task.status
+        USING ERRCODE = '23514';
+    END IF;
+    v_claim_token := gen_random_uuid();
+    INSERT INTO agent_runtime.effects(
+      task_id, tool_call_id, workspace_id, conversation_id, actor_user_id,
+      tool_name, tool_version, canonical_args_hash, private_args, state,
+      claim_owner, claim_token, lease_expires_at, claim_attempts,
+      provider_idempotency_key, quoted_credits
+    ) VALUES (
+      p_task_id, p_tool_call_id, v_task.workspace_id, v_task.conversation_id,
+      v_task.triggered_by, p_tool_name, p_tool_version, p_canonical_args_hash,
+      p_private_args, 'claimed', p_claim_owner, v_claim_token,
+      now() + make_interval(secs => p_lease_seconds), 1,
+      p_provider_idempotency_key, p_quoted_credits
+    ) RETURNING * INTO v_effect;
+    v_effect_created := true;
+  END IF;
+
+  SELECT * INTO v_operation FROM agent_runtime.effect_operations
+   WHERE effect_id = v_effect.id AND operation_key = p_operation_key FOR UPDATE;
+  IF FOUND THEN
+    IF v_operation.state = 'claimed' AND v_operation.lease_expires_at <= now()
+       AND v_operation.submission_started_at IS NOT NULL THEN
+      UPDATE agent_runtime.effect_operations
+         SET state = 'indeterminate', claim_token = NULL, lease_expires_at = NULL,
+             safe_error = COALESCE(safe_error, '{"code":"SUBMISSION_OUTCOME_UNKNOWN"}'::jsonb),
+             updated_at = now()
+       WHERE id = v_operation.id RETURNING * INTO v_operation;
+      RETURN jsonb_build_object(
+        'claim_outcome', 'terminal_failure',
+        'effect', to_jsonb(v_effect) - 'private_args' - 'claim_token',
+        'operation', to_jsonb(v_operation) - 'claim_token'
+      );
+    END IF;
+    IF v_operation.state = 'claimed' AND v_operation.lease_expires_at > now() THEN
+      RETURN jsonb_build_object(
+        'claim_outcome', 'observe_claimed',
+        'effect', to_jsonb(v_effect) - 'private_args' - 'claim_token',
+        'operation', to_jsonb(v_operation) - 'claim_token'
+      );
+    END IF;
+    IF v_operation.state = 'succeeded' THEN
+      RETURN jsonb_build_object(
+        'claim_outcome', CASE
+          WHEN v_effect.state IN ('claimed','succeeded') THEN 'replay_succeeded'
+          ELSE 'terminal_failure'
+        END,
+        'effect', to_jsonb(v_effect) - 'private_args' - 'claim_token',
+        'operation', to_jsonb(v_operation) - 'claim_token'
+      );
+    END IF;
+    IF v_operation.state IN ('submitted','cancel_requested') THEN
+      RETURN jsonb_build_object(
+        'claim_outcome', CASE
+          WHEN v_effect.state IN ('claimed','submitted','cancel_requested') THEN 'observe_submitted'
+          ELSE 'terminal_failure'
+        END,
+        'effect', to_jsonb(v_effect) - 'private_args' - 'claim_token',
+        'operation', to_jsonb(v_operation) - 'claim_token'
+      );
+    END IF;
+    IF v_operation.state NOT IN ('pending','claimed') THEN
+      RETURN jsonb_build_object(
+        'claim_outcome', 'terminal_failure',
+        'effect', to_jsonb(v_effect) - 'private_args' - 'claim_token',
+        'operation', to_jsonb(v_operation) - 'claim_token'
+      );
+    END IF;
+  END IF;
+
+  IF v_effect.state IS DISTINCT FROM 'claimed'
+     OR v_task.status IS DISTINCT FROM 'running'
+     OR v_task.cancel_requested_at IS NOT NULL THEN
+    RAISE EXCEPTION 'task cannot claim a new effect operation' USING ERRCODE = '23514';
+  END IF;
+  IF NOT v_effect_created
+     AND v_effect.submission_started_at IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM agent_runtime.effect_operations existing
+        WHERE existing.effect_id = v_effect.id
+     ) THEN
+    IF v_effect.lease_expires_at <= now() THEN
+      UPDATE agent_runtime.effects
+         SET state = 'indeterminate', claim_token = NULL, lease_expires_at = NULL,
+             safe_error = COALESCE(safe_error, '{"code":"SUBMISSION_OUTCOME_UNKNOWN"}'::jsonb),
+             error_id = COALESCE(error_id, gen_random_uuid()), updated_at = now()
+       WHERE id = v_effect.id RETURNING * INTO v_effect;
+    END IF;
+    RETURN jsonb_build_object(
+      'claim_outcome', CASE
+        WHEN v_effect.state = 'indeterminate' THEN 'terminal_failure'
+        ELSE 'observe_claimed'
+      END,
+      'effect', to_jsonb(v_effect) - 'private_args' - 'claim_token',
+      'operation', jsonb_build_object(
+        'id', gen_random_uuid(),
+        'effect_id', v_effect.id,
+        'operation_key', p_operation_key,
+        'state', 'pending',
+        'claim_attempts', 0,
+        'external_id', NULL,
+        'safe_result', NULL,
+        'safe_error', NULL,
+        'lease_expires_at', NULL,
+        'submission_started_at', NULL,
+        'created_at', now(),
+        'updated_at', now()
+      )
+    );
+  END IF;
+  IF NOT v_effect_created
+     AND NOT EXISTS (
+       SELECT 1 FROM agent_runtime.effect_operations existing
+        WHERE existing.effect_id = v_effect.id
+     )
+     AND v_effect.lease_expires_at > now() THEN
+    RETURN jsonb_build_object(
+      'claim_outcome', 'observe_claimed',
+      'effect', to_jsonb(v_effect) - 'private_args' - 'claim_token',
+      'operation', jsonb_build_object(
+        'id', gen_random_uuid(),
+        'effect_id', v_effect.id,
+        'operation_key', p_operation_key,
+        'state', 'pending',
+        'claim_attempts', 0,
+        'external_id', NULL,
+        'safe_result', NULL,
+        'safe_error', NULL,
+        'lease_expires_at', NULL,
+        'submission_started_at', NULL,
+        'created_at', now(),
+        'updated_at', now()
+      )
+    );
+  END IF;
+  IF EXISTS (
+    SELECT 1
+      FROM unnest(p_prior_operation_keys) AS prior_key
+      LEFT JOIN agent_runtime.effect_operations prior
+        ON prior.effect_id = v_effect.id AND prior.operation_key = prior_key
+     WHERE prior.id IS NULL OR prior.state IS DISTINCT FROM 'succeeded'
+  ) THEN
+    RAISE EXCEPTION 'prior effect operation is not succeeded' USING ERRCODE = '40001';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM agent_runtime.effect_operations other
+     WHERE other.effect_id = v_effect.id
+       AND other.operation_key <> p_operation_key
+       AND other.state IN ('claimed','submitted','indeterminate','cancel_requested')
+  ) THEN
+    RAISE EXCEPTION 'another effect operation is not terminal' USING ERRCODE = '40001';
+  END IF;
+
+  v_claim_token := gen_random_uuid();
+  UPDATE agent_runtime.effects
+     SET claim_owner = p_claim_owner,
+         claim_token = v_claim_token,
+         lease_expires_at = now() + make_interval(secs => p_lease_seconds),
+         claim_attempts = claim_attempts + CASE WHEN v_effect_created THEN 0 ELSE 1 END,
+         updated_at = now()
+   WHERE id = v_effect.id
+   RETURNING * INTO v_effect;
+
+  IF FOUND AND v_operation.id IS NOT NULL THEN
+    UPDATE agent_runtime.effect_operations
+       SET state = 'claimed', claim_token = gen_random_uuid(),
+           claim_attempts = claim_attempts + 1,
+           lease_expires_at = now() + make_interval(secs => p_lease_seconds),
+           updated_at = now()
+     WHERE id = v_operation.id
+     RETURNING * INTO v_operation;
+  ELSE
+    INSERT INTO agent_runtime.effect_operations(
+      effect_id, operation_key, state, claim_token, claim_attempts, lease_expires_at
+    ) VALUES (
+      v_effect.id, p_operation_key, 'claimed', gen_random_uuid(), 1,
+      now() + make_interval(secs => p_lease_seconds)
+    ) RETURNING * INTO v_operation;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'claim_outcome', 'claimed',
+    'effect', to_jsonb(v_effect) - 'private_args',
+    'operation', to_jsonb(v_operation)
+  );
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.finalize_agent_effect_command(
+  p_effect_id uuid,
+  p_parent_claim_token uuid,
+  p_required_operation_keys text[],
+  p_safe_result jsonb
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, agent_runtime
+AS $function$
+DECLARE
+  v_task_id uuid;
+  v_effect agent_runtime.effects%ROWTYPE;
+BEGIN
+  IF p_required_operation_keys IS NULL OR cardinality(p_required_operation_keys) = 0
+     OR cardinality(p_required_operation_keys) > 100
+     OR p_safe_result IS NULL OR octet_length(p_safe_result::text) > 32768
+     OR EXISTS (
+       SELECT 1 FROM unnest(p_required_operation_keys) AS required_key
+        WHERE required_key IS NULL OR length(btrim(required_key)) = 0
+     )
+     OR (SELECT count(*) FROM unnest(p_required_operation_keys))
+        IS DISTINCT FROM (
+          SELECT count(DISTINCT required_key)
+            FROM unnest(p_required_operation_keys) AS required_key
+        ) THEN
+    RAISE EXCEPTION 'invalid effect finalization' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT task_id INTO v_task_id FROM agent_runtime.effects WHERE id = p_effect_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'effect not found' USING ERRCODE = 'P0002'; END IF;
+  PERFORM 1 FROM public.agent_tasks WHERE id = v_task_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'effect task not found' USING ERRCODE = 'P0002'; END IF;
+  SELECT * INTO v_effect FROM agent_runtime.effects WHERE id = p_effect_id FOR UPDATE;
+  IF v_effect.state IS DISTINCT FROM 'claimed'
+     OR p_parent_claim_token IS NULL
+     OR v_effect.claim_token IS DISTINCT FROM p_parent_claim_token THEN
+    RAISE EXCEPTION 'current parent claim authority required' USING ERRCODE = '42501';
+  END IF;
+  PERFORM 1 FROM agent_runtime.effect_operations
+   WHERE effect_id = p_effect_id ORDER BY operation_key FOR UPDATE;
+  IF EXISTS (
+    SELECT 1
+      FROM unnest(p_required_operation_keys) AS required_key
+      LEFT JOIN agent_runtime.effect_operations operation
+        ON operation.effect_id = p_effect_id
+       AND operation.operation_key = required_key
+     WHERE operation.id IS NULL OR operation.state IS DISTINCT FROM 'succeeded'
+  ) OR EXISTS (
+    SELECT 1 FROM agent_runtime.effect_operations operation
+     WHERE operation.effect_id = p_effect_id
+       AND NOT (operation.operation_key = ANY(p_required_operation_keys))
+  ) THEN
+    RAISE EXCEPTION 'effect operations are not exactly succeeded' USING ERRCODE = '40001';
+  END IF;
+
+  UPDATE agent_runtime.effects
+     SET state = 'succeeded',
+         safe_result = p_safe_result,
+         completed_at = now(),
+         claim_token = NULL,
+         lease_expires_at = NULL,
+         updated_at = now()
+   WHERE id = p_effect_id
+   RETURNING * INTO v_effect;
+  RETURN to_jsonb(v_effect) - 'private_args' - 'claim_token';
+END;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.begin_agent_effect_submission(
   p_effect_id uuid,
   p_claim_owner text,
@@ -907,12 +1243,16 @@ SET search_path = pg_catalog, public, agent_runtime
 AS $function$
 DECLARE
   v_task_id uuid;
+  v_task public.agent_tasks%ROWTYPE;
   v_effect agent_runtime.effects%ROWTYPE;
 BEGIN
   SELECT task_id INTO v_task_id FROM agent_runtime.effects WHERE id = p_effect_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'effect not found' USING ERRCODE = 'P0002'; END IF;
-  PERFORM 1 FROM public.agent_tasks WHERE id = v_task_id FOR UPDATE;
+  SELECT * INTO v_task FROM public.agent_tasks WHERE id = v_task_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'effect task not found' USING ERRCODE = 'P0002'; END IF;
+  IF v_task.status IS DISTINCT FROM 'running' OR v_task.cancel_requested_at IS NOT NULL THEN
+    RAISE EXCEPTION 'task cannot begin effect submission' USING ERRCODE = '23514';
+  END IF;
   SELECT * INTO v_effect FROM agent_runtime.effects WHERE id = p_effect_id FOR UPDATE;
   IF NOT FOUND OR v_effect.task_id IS DISTINCT FROM v_task_id THEN
     RAISE EXCEPTION 'effect identity changed while locking' USING ERRCODE = '40001';
@@ -1102,9 +1442,18 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public, agent_runtime
 AS $function$
 DECLARE
+  v_task_id uuid;
+  v_task public.agent_tasks%ROWTYPE;
   v_effect agent_runtime.effects%ROWTYPE;
   v_operation agent_runtime.effect_operations%ROWTYPE;
 BEGIN
+  SELECT task_id INTO v_task_id FROM agent_runtime.effects WHERE id = p_effect_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'effect not found' USING ERRCODE = 'P0002'; END IF;
+  SELECT * INTO v_task FROM public.agent_tasks WHERE id = v_task_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'effect task not found' USING ERRCODE = 'P0002'; END IF;
+  IF v_task.status IS DISTINCT FROM 'running' OR v_task.cancel_requested_at IS NOT NULL THEN
+    RAISE EXCEPTION 'task cannot begin effect operation submission' USING ERRCODE = '23514';
+  END IF;
   SELECT * INTO v_effect FROM agent_runtime.effects WHERE id = p_effect_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'effect not found' USING ERRCODE = 'P0002'; END IF;
   IF v_effect.state IS DISTINCT FROM 'claimed'
@@ -1393,6 +1742,8 @@ REVOKE EXECUTE ON FUNCTION public.create_agent_turn(uuid,uuid,uuid,uuid,text),
   public.record_agent_approval_resume_attempt(uuid,boolean,text),
   public.record_agent_input_resume_attempt(uuid,boolean,text),
   public.claim_agent_effect(uuid,text,text,integer,text,text,text,integer,jsonb,integer),
+  public.claim_agent_effect_operation_command(uuid,text,text,integer,text,text,text,text,text[],integer,jsonb,integer),
+  public.finalize_agent_effect_command(uuid,uuid,text[],jsonb),
   public.begin_agent_effect_submission(uuid,text,uuid),
   public.claim_agent_effect_operation(uuid,text,uuid,integer),
   public.begin_agent_effect_operation_submission(uuid,text,uuid,uuid),
@@ -1411,6 +1762,8 @@ GRANT EXECUTE ON FUNCTION public.create_agent_turn(uuid,uuid,uuid,uuid,text),
   public.record_agent_approval_resume_attempt(uuid,boolean,text),
   public.record_agent_input_resume_attempt(uuid,boolean,text),
   public.claim_agent_effect(uuid,text,text,integer,text,text,text,integer,jsonb,integer),
+  public.claim_agent_effect_operation_command(uuid,text,text,integer,text,text,text,text,text[],integer,jsonb,integer),
+  public.finalize_agent_effect_command(uuid,uuid,text[],jsonb),
   public.begin_agent_effect_submission(uuid,text,uuid),
   public.claim_agent_effect_operation(uuid,text,uuid,integer),
   public.begin_agent_effect_operation_submission(uuid,text,uuid,uuid),
@@ -1434,6 +1787,8 @@ ALTER FUNCTION public.record_agent_task_input(uuid,uuid,uuid,uuid,integer,jsonb)
 ALTER FUNCTION public.record_agent_approval_resume_attempt(uuid,boolean,text) OWNER TO postgres;
 ALTER FUNCTION public.record_agent_input_resume_attempt(uuid,boolean,text) OWNER TO postgres;
 ALTER FUNCTION public.claim_agent_effect(uuid,text,text,integer,text,text,text,integer,jsonb,integer) OWNER TO postgres;
+ALTER FUNCTION public.claim_agent_effect_operation_command(uuid,text,text,integer,text,text,text,text,text[],integer,jsonb,integer) OWNER TO postgres;
+ALTER FUNCTION public.finalize_agent_effect_command(uuid,uuid,text[],jsonb) OWNER TO postgres;
 ALTER FUNCTION public.begin_agent_effect_submission(uuid,text,uuid) OWNER TO postgres;
 ALTER FUNCTION public.claim_agent_effect_operation(uuid,text,uuid,integer) OWNER TO postgres;
 ALTER FUNCTION public.begin_agent_effect_operation_submission(uuid,text,uuid,uuid) OWNER TO postgres;

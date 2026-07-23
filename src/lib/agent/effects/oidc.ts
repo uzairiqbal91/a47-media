@@ -127,8 +127,7 @@ export async function verifyAgentEffectOidcToken(
       issuer: config.issuer,
       audience: config.audience,
       subject: config.subject,
-      maxTokenAge: '10 minutes',
-      requiredClaims: ['exp', 'iat', 'owner_id', 'project_id', 'environment'],
+      requiredClaims: ['exp', 'iat', 'nbf', 'owner_id', 'project_id', 'environment'],
     })
     if (
       payload.project_id !== config.projectId

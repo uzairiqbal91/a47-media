@@ -49,6 +49,7 @@ function errorResponse(
       code,
       message,
       ...(errorId ? { errorId } : {}),
+      retryable: status === 429 || status >= 500 || code === 'EFFECT_BUSY',
     },
   }, status)
 }
