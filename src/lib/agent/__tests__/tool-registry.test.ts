@@ -14,6 +14,128 @@ import {
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
 
+const SAFE_SUCCESS_DATA: Record<string, unknown> = {
+  research_topic: {
+    article_id: 'a',
+    title: 't',
+    summary: 's',
+    source_count: 1,
+    sources: [{ url: 'https://example.com', title: 'Source', source_name: 'Example' }],
+  },
+  search_articles: {
+    articles: [{ id: 'a', title: 't', summary: 's', date: '2026-07-23' }],
+    count: 1,
+  },
+  generate_full_pipeline: {
+    runId: 'r',
+    format: 'text',
+    reviewStatus: 'draft',
+    confidenceScore: 1,
+    article: 'a',
+    gatedForApproval: false,
+  },
+  get_workspace_status: {
+    stats: {
+      draft_count: 1,
+      pending_review_count: 2,
+      approved_count: 3,
+      published_count: 4,
+    },
+    recentContent: [{
+      id: 'c',
+      title: 't',
+      format: 'text',
+      status: 'draft',
+      confidenceScore: 0.9,
+      createdAt: '2026-07-23T00:00:00.000Z',
+    }],
+  },
+  review_content: {
+    contentOutputId: 'c',
+    action: 'approve',
+    newStatus: 'approved',
+    reason: null,
+  },
+  list_content_feed: {
+    items: [{
+      id: 'c',
+      title: 't',
+      summary: 's',
+      format: 'text',
+      status: 'draft',
+      confidenceScore: 0.9,
+      createdAt: '2026-07-23T00:00:00.000Z',
+    }],
+    count: 1,
+  },
+  publish_content: { contentOutputId: 'c', platforms: ['x'], status: 'published' },
+  get_video_assembly: {
+    id: 'c',
+    assemblyId: 'c',
+    version: 1,
+    title: 't',
+    format: 'video',
+    videoUrl: null,
+    totalDuration: 1,
+    sceneCount: 1,
+    reviewStatus: 'draft',
+    videoStatus: 'storyboarding',
+    videoStage: null,
+    assemblyState: 'draft',
+    counts: { completed: 0, failed: 0, pending: 1 },
+    partialAccept: null,
+    scenes: [{
+      index: 0,
+      sceneId: '00000000-0000-4000-8000-000000000003',
+      title: 'Scene',
+      duration: 1,
+      renderStatus: null,
+      error: null,
+      clipReady: false,
+      narrationReady: false,
+      clipUrl: null,
+      narrationUrl: null,
+    }],
+    sceneDetails: [{
+      index: 0,
+      sceneId: '00000000-0000-4000-8000-000000000003',
+      startTime: 0,
+      caption: 'Caption',
+      confidence: null,
+    }],
+  },
+  reorder_video_scenes: {
+    assemblyId: '00000000-0000-4000-8000-000000000001',
+    previousVersion: 1,
+    version: 2,
+    orderedSceneIds: ['00000000-0000-4000-8000-000000000003'],
+  },
+  render_video: { contentOutputId: 'c', status: 'rendering' },
+  generate_video: {
+    route: 'single_scene',
+    generationId: 'g',
+    contentOutputId: 'c',
+    message: 'Submitted.',
+  },
+  generate_avatar: { id: 'a', status: 'pending' },
+  get_avatar_status: { id: 'a', status: 'pending' },
+  list_avatars: { avatars: [{ id: 'a', status: 'pending' }], count: 1 },
+  delete_avatar: { id: 'a', deleted: true },
+  resolve_partial_video: { contentOutputId: 'c', action: 'retry_failed' },
+  complete_task: { summary: 'done' },
+}
+
+function injectUnknownFields(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(injectUnknownFields)
+  if (!value || typeof value !== 'object') return value
+  return {
+    ...Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, injectUnknownFields(item)]),
+    ),
+    providerPayloadMarker: 'must-never-survive',
+  }
+}
+
 describe('production agent tool registry', () => {
   it('is the exact duplicate-free 17-tool inventory', () => {
     const names = AGENT_TOOL_REGISTRY.map((tool) => tool.name)
@@ -27,6 +149,7 @@ describe('production agent tool registry', () => {
       expect(tool.version).toBeGreaterThanOrEqual(1)
       expect(tool.inputSchema).toBeInstanceOf(z.ZodType)
       expect(tool.outputSchema).toBeInstanceOf(z.ZodType)
+      expect(tool.safeOutputSchema).toBeInstanceOf(z.ZodType)
       expect(['read', 'local_cas', 'external_effect', 'async_effect', 'control']).toContain(tool.executionClass)
       expect(['never', 'publish_exact_action', 'destructive_external', 'accept_partial']).toContain(tool.approval)
       expect(['bounded_read', 'proven_pre_submit_only', 'observe_existing', 'none']).toContain(tool.retry)
@@ -266,34 +389,104 @@ describe('production agent tool registry', () => {
   })
 
   it('validates representative success and invalid success results for all 17 tools', () => {
-    const successData: Record<string, unknown> = {
-      research_topic: { article_id: 'a', title: 't', summary: 's', source_count: 0, sources: [] },
-      search_articles: { articles: [], count: 0 },
-      generate_full_pipeline: { runId: 'r', format: 'text', reviewStatus: 'draft', confidenceScore: 1, article: 'a', gatedForApproval: false },
-      get_workspace_status: { stats: {}, recentContent: [] },
-      review_content: { contentOutputId: 'c', action: 'approve', newStatus: 'approved', reason: null },
-      list_content_feed: { items: [], count: 0 },
-      publish_content: { contentOutputId: 'c', platforms: ['x'], status: 'published' },
-      get_video_assembly: { id: 'c', assemblyId: 'c', version: 1, title: 't', format: 'video', videoUrl: null, totalDuration: 0, sceneCount: 0, reviewStatus: 'draft', videoStatus: 'storyboarding', videoStage: null, assemblyState: 'storyboarding', scenes: [], sceneDetails: [] },
-      reorder_video_scenes: { assemblyId: '00000000-0000-4000-8000-000000000001', previousVersion: 1, version: 2, orderedSceneIds: ['00000000-0000-4000-8000-000000000003'] },
-      render_video: { contentOutputId: 'c', status: 'rendering' },
-      generate_video: { route: 'single_scene', generationId: 'g' },
-      generate_avatar: { id: 'a', status: 'pending' },
-      get_avatar_status: { id: 'a', status: 'pending' },
-      list_avatars: { avatars: [], count: 0 },
-      delete_avatar: { id: 'a', deleted: true },
-      resolve_partial_video: { contentOutputId: 'c', action: 'retry_failed' },
-      complete_task: { summary: 'done' },
-    }
     for (const tool of AGENT_TOOL_REGISTRY) {
       const envelope = {
         success: true,
         ...(tool.name === 'complete_task' ? { completed: true } : {}),
-        data: successData[tool.name],
+        data: SAFE_SUCCESS_DATA[tool.name],
       }
       expect(tool.outputSchema.safeParse(envelope).success, tool.name).toBe(true)
       expect(tool.outputSchema.safeParse({ success: true, data: { wrong: true } }).success, tool.name).toBe(false)
     }
+  })
+
+  it('strictly projects every tool result through an exhaustive nested safe contract', () => {
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      const envelope = {
+        success: true,
+        ...(tool.name === 'complete_task' ? { completed: true } : {}),
+        data: SAFE_SUCCESS_DATA[tool.name],
+      }
+      const adversarial = injectUnknownFields(envelope)
+      const rendered = tool.renderSafeResult(adversarial as never)
+      const safeOutputSchema = (tool as unknown as {
+        safeOutputSchema?: z.ZodType<unknown>
+      }).safeOutputSchema
+
+      expect(safeOutputSchema, tool.name).toBeInstanceOf(z.ZodType)
+      if (!safeOutputSchema) continue
+      expect(safeOutputSchema.safeParse(rendered).success, tool.name).toBe(true)
+      expect(JSON.stringify(rendered), tool.name).not.toContain('providerPayloadMarker')
+      expect(JSON.stringify(rendered), tool.name).not.toContain('must-never-survive')
+      expect(safeOutputSchema.safeParse(adversarial).success, tool.name).toBe(false)
+
+      const failed = tool.renderSafeResult({
+        success: false,
+        error: 'safe refusal',
+        providerPayloadMarker: 'must-never-survive',
+      } as never)
+      expect(safeOutputSchema.safeParse(failed).success, `${tool.name}:failure`).toBe(true)
+      expect(JSON.stringify(failed)).not.toContain('providerPayloadMarker')
+    }
+  })
+
+  it('drops raw provider envelope fields from every external and async tool result', () => {
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      if (tool.executionClass !== 'external_effect' && tool.executionClass !== 'async_effect') {
+        continue
+      }
+      const rendered = tool.renderSafeResult({
+        success: true,
+        data: {
+          ...SAFE_SUCCESS_DATA[tool.name] as object,
+          id: 'provider-id',
+          status: 'provider-completed',
+          output: { raw: true },
+          usage: { tokens: 1000 },
+        },
+      } as never)
+      const safeOutputSchema = (tool as unknown as {
+        safeOutputSchema?: z.ZodType<unknown>
+      }).safeOutputSchema
+      expect(safeOutputSchema, tool.name).toBeInstanceOf(z.ZodType)
+      if (!safeOutputSchema) continue
+      expect(safeOutputSchema.safeParse(rendered).success, tool.name).toBe(true)
+      expect(JSON.stringify(rendered), tool.name).not.toContain('"output"')
+      expect(JSON.stringify(rendered), tool.name).not.toContain('"usage"')
+      if (tool.name === 'generate_video') {
+        expect(rendered).toEqual({
+          success: true,
+          data: SAFE_SUCCESS_DATA.generate_video,
+        })
+      }
+    }
+  })
+
+  it('keeps only intended citation fields in nested research sources', () => {
+    const research = getAgentToolRegistration('research_topic')!
+    const safeOutputSchema = (research as unknown as {
+      safeOutputSchema?: z.ZodType<unknown>
+    }).safeOutputSchema
+    const rendered = research.renderSafeResult({
+      success: true,
+      data: {
+        ...SAFE_SUCCESS_DATA.research_topic as object,
+        sources: [{
+          url: 'https://example.com',
+          title: 'Source',
+          source_name: 'Example',
+          providerPayload: { raw: true },
+          credentialLabel: 'internal',
+        }],
+      },
+    }) as Record<string, unknown>
+
+    expect(rendered).toEqual({
+      success: true,
+      data: SAFE_SUCCESS_DATA.research_topic,
+    })
+    expect(safeOutputSchema).toBeInstanceOf(z.ZodType)
+    expect(safeOutputSchema?.safeParse(rendered).success).toBe(true)
   })
 
   it('derives media credit ceilings from enforced domain constants', () => {

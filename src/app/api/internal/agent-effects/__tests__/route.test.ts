@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   executeAgentEffectCommand,
+  type AgentEffectHandlerContext,
+  type AgentEffectHandlerEffects,
   type AgentEffectExecutorDependencies,
 } from '@/lib/agent/effects/executor'
 import { hashEffectArgs } from '@/lib/agent/durable/canonical-effect-args'
@@ -32,6 +34,38 @@ const APPROVAL_ID = '60000000-0000-4000-8000-000000000006'
 const APPROVER_ID = '70000000-0000-4000-8000-000000000007'
 const OPERATION_ID = '80000000-0000-4000-8000-000000000008'
 const OPERATION_TOKEN = '90000000-0000-4000-8000-000000000009'
+
+type Equal<A, B> = (
+  (<T>() => T extends A ? 1 : 2) extends
+  (<T>() => T extends B ? 1 : 2) ? true : false
+)
+type Assert<T extends true> = T
+type ExpectedHandlerContextKeys =
+  | 'command'
+  | 'task'
+  | 'workspaceId'
+  | 'actorUserId'
+  | 'operationKey'
+  | 'canonicalArgsHash'
+  | 'maxCredits'
+  | 'privateArgAllowedFields'
+  | 'effect'
+  | 'operation'
+  | 'effects'
+type _HandlerContextHasOnlyExpectedKeys = Assert<
+  Equal<keyof AgentEffectHandlerContext, ExpectedHandlerContextKeys>
+>
+type ExpectedHandlerEffectsKeys =
+  | 'beginSubmission'
+  | 'markSubmitted'
+  | 'markSucceeded'
+  | 'markFailed'
+  | 'markCancelled'
+  | 'finalize'
+  | 'getPriorCheckpoint'
+type _HandlerEffectsHaveOnlyExpectedKeys = Assert<
+  Equal<keyof AgentEffectHandlerEffects, ExpectedHandlerEffectsKeys>
+>
 
 const researchCommand: AgentEffectCommand = {
   version: AGENT_EFFECT_PROTOCOL_VERSION,
@@ -650,7 +684,24 @@ describe('executeAgentEffectCommand', () => {
     await expect(executeAgentEffectCommand(researchCommand, dependencies)).resolves.toMatchObject({
       state: 'submitted',
     })
+    expect(Object.keys(captured ?? {})).toEqual([
+      'command',
+      'task',
+      'workspaceId',
+      'actorUserId',
+      'operationKey',
+      'canonicalArgsHash',
+      'maxCredits',
+      'privateArgAllowedFields',
+      'effect',
+      'operation',
+      'effects',
+    ])
     expect(captured).not.toHaveProperty('ledger')
+    expect(captured).not.toHaveProperty('client')
+    expect(captured).not.toHaveProperty('rpc')
+    expect(captured).not.toHaveProperty('from')
+    expect(captured).not.toHaveProperty('schema')
     expect(captured).not.toHaveProperty('projectOperationResult')
     expect(captured).not.toHaveProperty('projectFinalResult')
     expect(captured?.effect).not.toHaveProperty('claimToken')
@@ -683,6 +734,69 @@ describe('executeAgentEffectCommand', () => {
       'state',
       'externalId',
     ])
+    for (const surface of [
+      captured,
+      captured?.effect,
+      captured?.operation,
+      captured?.effects,
+    ]) {
+      for (const forbidden of [
+        'rpc',
+        'from',
+        'schema',
+        'ledger',
+        'claimToken',
+        'claimEffect',
+        'claimEffectOperationCommand',
+        'completeOperation',
+        'finalizeEffectCommand',
+      ]) {
+        expect(surface).not.toHaveProperty(forbidden)
+      }
+    }
+  })
+
+  it('rejects a persisted final result that is outside the strict safe contract', async () => {
+    const command = pipelineCommand('finalize')
+    const unsafePersisted = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'text',
+        reviewStatus: 'draft',
+        confidenceScore: 0.9,
+        article: 'Briefing',
+        gatedForApproval: false,
+        output: { raw: true },
+      },
+    }
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        kind: 'replay_succeeded',
+        effect: {
+          ...claimed('generate_full_pipeline').effect,
+          toolCallId: 'pipeline-call',
+          canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+          state: 'succeeded',
+          safeResult: unsafePersisted,
+        },
+        operation: {
+          ...operation('succeeded', {
+            runId: 'run-1',
+            contentOutputId: 'content-1',
+          }),
+          operationKey: 'finalize',
+        },
+      })
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: { generate_full_pipeline: vi.fn() },
+    })
+
+    await expect(executeAgentEffectCommand(command, dependencies))
+      .rejects.toMatchObject({ code: 'INVALID_HANDLER_RESULT' })
   })
 
   it('fences begin and submitted persistence to the current child operation', async () => {
@@ -941,6 +1055,93 @@ describe('executeAgentEffectCommand', () => {
     expect(effectLedger.completeOperation).not.toHaveBeenCalled()
   })
 
+  it('rejects provider fields in handler failures before a ledger write', async () => {
+    const effectLedger = ledger()
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: {
+        research_topic: vi.fn(async (context) => {
+          await context.effects.markFailed({
+            code: 'PROVIDER_FAILED',
+            message: 'The provider rejected the request.',
+            provider: {
+              id: 'provider-1',
+              status: 'failed',
+              output: { private: true },
+              usage: { credits: 1 },
+            },
+          })
+          return { state: 'succeeded' as const, result: { ignored: true } }
+        }),
+      },
+    })
+
+    await expect(executeAgentEffectCommand(researchCommand, dependencies))
+      .rejects.toMatchObject({ code: 'INVALID_HANDLER_RESULT' })
+    expect(effectLedger.completeOperation).not.toHaveBeenCalled()
+  })
+
+  it('persists only the strict handler failure envelope', async () => {
+    const effectLedger = ledger()
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: {
+        research_topic: vi.fn(async (context) => {
+          await context.effects.markFailed({
+            code: 'PROVIDER_FAILED',
+            message: 'The provider rejected the request.',
+            retryable: true,
+            errorId: '11111111-1111-4111-8111-111111111111',
+          })
+          return { state: 'succeeded' as const, result: { ignored: true } }
+        }),
+      },
+    })
+
+    await expect(executeAgentEffectCommand(researchCommand, dependencies))
+      .resolves.toMatchObject({ state: 'succeeded' })
+    expect(effectLedger.completeOperation).toHaveBeenCalledWith(expect.objectContaining({
+      newState: 'failed',
+      safeError: {
+        code: 'PROVIDER_FAILED',
+        message: 'The provider rejected the request.',
+        retryable: true,
+        errorId: '11111111-1111-4111-8111-111111111111',
+      },
+    }))
+  })
+
+  it('rejects provider fields in handler cancellation errors before a ledger write', async () => {
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        ...commandResult(claimed()),
+        operation: operation('cancel_requested'),
+      })
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: {
+        research_topic: vi.fn(async (context) => {
+          await context.effects.markCancelled({
+            code: 'CANCELLED',
+            provider: {
+              id: 'provider-1',
+              status: 'cancelled',
+              output: { private: true },
+              usage: { credits: 1 },
+            },
+          })
+          return { state: 'succeeded' as const, result: { ignored: true } }
+        }),
+      },
+    })
+
+    await expect(executeAgentEffectCommand(researchCommand, dependencies))
+      .rejects.toMatchObject({ code: 'INVALID_HANDLER_RESULT' })
+    expect(effectLedger.completeOperation).not.toHaveBeenCalled()
+  })
+
   it('requires explicit parent finalization when the final child replays succeeded', async () => {
     const command = pipelineCommand('finalize')
     const effectLedger = ledger()
@@ -1073,7 +1274,15 @@ describe('executeAgentEffectCommand', () => {
             runId: 'run-1',
             contentOutputId: 'content-1',
           })
-          await context.effects.finalize(finalResult)
+          await context.effects.finalize({
+            ...finalResult,
+            data: {
+              ...finalResult.data,
+              output: { raw: true },
+              usage: { tokens: 1_000 },
+            },
+            providerRequestId: 'provider-request-1',
+          })
           return { state: 'succeeded' as const, result: { ignored: true } }
         }),
       },

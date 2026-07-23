@@ -396,3 +396,88 @@ no general `lint` script; `npm run lint:rpc-guard` passes. `git diff --check` is
 clean, `experimentalServices` remains absent, and the build-time private
 manifest fetch fell back to the committed snapshot before the successful
 production build.
+
+## Fourth/final reviewer follow-up
+
+The final review closes the remaining privileged-client and durable-output
+boundaries:
+
+- `AgentEffectHandlerContext` no longer exposes any Supabase client. A handler
+  receives only immutable command metadata and the frozen, operation-scoped
+  effects facade. It cannot call `.rpc`, `.from`, or `.schema`, reach private
+  ledger RPCs, switch schemas, or inspect either claim token. Compile-time and
+  runtime exact-key tests pin both the context and facade inventories.
+- Every tool registration now has an explicit final-result contract with two
+  layers: a recursive projection strips fields outside the allowlist, and a
+  recursively strict schema validates the durable/HTTP representation. Nested
+  objects are strict too; provider additions cannot silently become durable
+  state or workflow output.
+- Fresh handler results still pass their operational output contract first,
+  then the explicit safe projection and strict schema. Persisted final replays
+  and HTTP responses validate against the strict safe schema directly instead
+  of the broader operational contract.
+- All 17 tools have exhaustive projection tests that recursively inject
+  unknown fields at every object level. External and asynchronous tools have
+  adversarial provider-payload coverage. `generate_video` cannot retain the
+  generic provider `{ id, status, output, usage }` envelope, and research
+  sources retain only the intended citation fields.
+- `resolve_partial_video` explicitly allows both action outcomes:
+  accept-partial stitch counts/indexes and retry-failed submitted/remaining
+  counts. This preserves the public tool contract without admitting unknown
+  fields.
+
+### Fourth follow-up RED evidence
+
+Before implementation, seven focused tests failed: three registrations lacked
+safe schemas, nested research provider data survived, a nested unsafe HTTP
+result was accepted, handler context exposed the service client, and an unsafe
+persisted final replay was accepted. Two compile-time assertions also failed:
+the handler-context key inventory was not exact and registrations had no
+`safeOutputSchema`.
+
+### Fourth follow-up GREEN evidence
+
+```text
+Targeted final-boundary regressions
+Test Files  4 passed (4)
+Tests       99 passed (99)
+
+Focused Task 3–5 durable/effect/tool surface
+Test Files  15 passed (15)
+Tests       365 passed (365)
+
+Real-Postgres effect-ledger integration
+Test Files  1 passed (1)
+Tests       27 passed (27)
+
+Full unit suite
+Test Files  269 passed | 7 skipped
+Tests       2558 passed | 186 todo
+
+Full integration suite
+Test Files  5 passed (5)
+Tests       150 passed (150)
+
+Production build with local public Supabase placeholders
+Result      success
+
+RPC guard
+Result      success
+```
+
+`npx tsc --noEmit --pretty false` reports only the same eight documented
+pre-existing test-fixture errors and no changed-file error. `git diff --check`
+is clean, `experimentalServices` remains absent, and the expected unauthenticated
+private-manifest 404 fell back to the committed snapshot before the successful
+production build.
+
+The independent completion review found one remaining Important issue and no
+Critical issues: handler failure and cancellation values still crossed the
+generic bounded JSON projector, so arbitrary non-sensitive provider fields
+could reach `safe_error`. The confirmed issue was fixed before commit.
+`markFailed` and `markCancelled` now accept only the strict bounded
+`{ code, message?, errorId?, retryable? }` envelope; provider payloads fail
+before ledger I/O. Three RED/GREEN regressions cover adversarial failure and
+cancellation objects plus exact persistence of the allowed envelope. The
+post-review focused run passed 376/376 tests, followed by the full unit,
+integration, RPC-guard, typecheck-baseline, and production-build reruns above.

@@ -47,6 +47,7 @@ export interface AgentToolRegistration<I, O> {
   readonly description: string
   readonly inputSchema: z.ZodType<I>
   readonly outputSchema: z.ZodType<O>
+  readonly safeOutputSchema: z.ZodType<unknown>
   readonly executionClass: ToolExecutionClass
   readonly approval: ApprovalPolicy
   readonly availability: ToolAvailability
@@ -199,6 +200,300 @@ const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     action: z.enum(['retry_failed', 'accept_partial']),
   })),
   complete_task: outputSchema(z.object({ summary: z.string() }), { completed: true }),
+}
+
+type SafeShape = Readonly<{
+  projection: z.ZodTypeAny
+  strict: z.ZodTypeAny
+}>
+
+type SafeOutputContract = Readonly<{
+  projectionSchema: z.ZodType<unknown>
+  safeOutputSchema: z.ZodType<unknown>
+}>
+
+function safeValue(schema: z.ZodTypeAny): SafeShape {
+  return { projection: schema, strict: schema }
+}
+
+function safeString(max: number, min = 0): SafeShape {
+  return {
+    projection: z.string().min(min).transform((value) => value.slice(0, max)),
+    strict: z.string().min(min).max(max),
+  }
+}
+
+function safeObject(fields: Readonly<Record<string, SafeShape>>): SafeShape {
+  const projection: Record<string, z.ZodTypeAny> = {}
+  const strict: Record<string, z.ZodTypeAny> = {}
+  for (const [key, field] of Object.entries(fields)) {
+    projection[key] = field.projection
+    strict[key] = field.strict
+  }
+  return {
+    projection: z.object(projection),
+    strict: z.object(strict).strict(),
+  }
+}
+
+function safeArray(item: SafeShape, max = 100): SafeShape {
+  return {
+    projection: z.array(item.projection).max(max),
+    strict: z.array(item.strict).max(max),
+  }
+}
+
+function safeOptional(item: SafeShape): SafeShape {
+  return {
+    projection: item.projection.optional(),
+    strict: item.strict.optional(),
+  }
+}
+
+function safeNullable(item: SafeShape): SafeShape {
+  return {
+    projection: item.projection.nullable(),
+    strict: item.strict.nullable(),
+  }
+}
+
+function safeNullish(item: SafeShape): SafeShape {
+  return {
+    projection: item.projection.nullish(),
+    strict: item.strict.nullish(),
+  }
+}
+
+function safeUnion(items: readonly SafeShape[]): SafeShape {
+  const projection = items.map((item) => item.projection)
+  const strict = items.map((item) => item.strict)
+  return {
+    projection: z.union(projection as [z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]]),
+    strict: z.union(strict as [z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]]),
+  }
+}
+
+function safeOutputContract(
+  data: SafeShape,
+  options?: { completed?: boolean },
+): SafeOutputContract {
+  const success = safeObject({
+    success: safeValue(z.literal(true)),
+    ...(options?.completed ? { completed: safeValue(z.literal(true)) } : {}),
+    data,
+  })
+  const failure = safeObject({
+    success: safeValue(z.literal(false)),
+    error: safeString(8_000, 1),
+    errorId: safeOptional(safeValue(z.string().uuid())),
+  })
+  return {
+    projectionSchema: z.union([success.projection, failure.projection]),
+    safeOutputSchema: z.union([success.strict, failure.strict]),
+  }
+}
+
+const safeId = safeString(500, 1)
+const safeStatus = safeString(500)
+const safeShortText = safeString(1_000)
+const safeText = safeString(8_000)
+const safeUrl = safeString(4_000)
+const safeCount = safeValue(z.number().int().nonnegative().max(1_000_000_000))
+const safeNumber = safeValue(z.number().finite())
+const safeBoolean = safeValue(z.boolean())
+const safeUuid = safeValue(z.string().uuid())
+
+const safeSource = safeObject({
+  url: safeUrl,
+  title: safeOptional(safeShortText),
+  source_name: safeOptional(safeShortText),
+})
+const safeArticleSummary = safeObject({
+  id: safeId,
+  title: safeShortText,
+  summary: safeNullish(safeText),
+  date: safeNullish(safeStatus),
+})
+const safeFeedItem = safeObject({
+  id: safeId,
+  title: safeShortText,
+  summary: safeOptional(safeShortText),
+  format: safeStatus,
+  status: safeStatus,
+  confidenceScore: safeNullish(safeNumber),
+  createdAt: safeNullish(safeStatus),
+})
+const safeRecentContent = safeObject({
+  id: safeId,
+  title: safeShortText,
+  format: safeStatus,
+  status: safeStatus,
+  confidenceScore: safeNullish(safeNumber),
+  createdAt: safeNullish(safeStatus),
+})
+const safeCounts = safeObject({
+  completed: safeCount,
+  failed: safeCount,
+  pending: safeCount,
+})
+const safePartialAccept = safeObject({
+  droppedIndexes: safeArray(safeValue(z.number().int().nonnegative()), 100),
+  acceptedBy: safeId,
+  acceptedAt: safeStatus,
+  via: safeValue(z.enum(['route', 'agent'])),
+  agentTaskId: safeNullish(safeId),
+})
+const safeVideoScene = safeObject({
+  index: safeValue(z.number().int().nonnegative()),
+  sceneId: safeUuid,
+  title: safeOptional(safeShortText),
+  duration: safeOptional(safeValue(z.number().nonnegative().finite())),
+  renderStatus: safeOptional(safeNullable(safeStatus)),
+  error: safeOptional(safeNullable(safeText)),
+  clipReady: safeOptional(safeBoolean),
+  narrationReady: safeOptional(safeBoolean),
+  clipUrl: safeOptional(safeNullable(safeUrl)),
+  narrationUrl: safeOptional(safeNullable(safeUrl)),
+})
+const safeVideoSceneDetails = safeObject({
+  index: safeValue(z.number().int().nonnegative()),
+  sceneId: safeUuid,
+  startTime: safeOptional(safeValue(z.number().nonnegative().finite())),
+  caption: safeOptional(safeShortText),
+  confidence: safeOptional(safeNullable(safeNumber)),
+})
+
+const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContract> = {
+  research_topic: safeOutputContract(safeObject({
+    article_id: safeId,
+    title: safeShortText,
+    summary: safeText,
+    source_count: safeCount,
+    sources: safeArray(safeSource),
+  })),
+  search_articles: safeOutputContract(safeObject({
+    articles: safeArray(safeArticleSummary),
+    count: safeCount,
+  })),
+  generate_full_pipeline: safeOutputContract(safeObject({
+    runId: safeId,
+    format: safeStatus,
+    reviewStatus: safeStatus,
+    confidenceScore: safeNumber,
+    article: safeText,
+    gatedForApproval: safeBoolean,
+  })),
+  get_workspace_status: safeOutputContract(safeObject({
+    stats: safeObject({
+      draft_count: safeNullish(safeCount),
+      pending_review_count: safeNullish(safeCount),
+      approved_count: safeNullish(safeCount),
+      published_count: safeNullish(safeCount),
+    }),
+    recentContent: safeArray(safeRecentContent, 10),
+  })),
+  review_content: safeOutputContract(safeObject({
+    contentOutputId: safeId,
+    action: safeValue(z.enum(['approve', 'reject'])),
+    newStatus: safeStatus,
+    reason: safeNullable(safeString(2_000)),
+  })),
+  list_content_feed: safeOutputContract(safeObject({
+    items: safeArray(safeFeedItem, 10),
+    count: safeCount,
+  })),
+  publish_content: safeOutputContract(safeObject({
+    contentOutputId: safeId,
+    platforms: safeArray(safeStatus, 6),
+    status: safeStatus,
+  })),
+  get_video_assembly: safeOutputContract(safeObject({
+    id: safeId,
+    assemblyId: safeId,
+    version: safeValue(z.number().int().positive()),
+    title: safeShortText,
+    format: safeStatus,
+    videoUrl: safeNullable(safeUrl),
+    totalDuration: safeValue(z.number().nonnegative().finite()),
+    sceneCount: safeCount,
+    reviewStatus: safeNullable(safeStatus),
+    videoStatus: safeNullable(safeStatus),
+    videoStage: safeNullable(safeStatus),
+    assemblyState: safeStatus,
+    counts: safeOptional(safeCounts),
+    partialAccept: safeOptional(safeNullable(safePartialAccept)),
+    scenes: safeArray(safeVideoScene),
+    sceneDetails: safeArray(safeVideoSceneDetails),
+  })),
+  reorder_video_scenes: safeOutputContract(safeObject({
+    assemblyId: safeId,
+    previousVersion: safeValue(z.number().int().positive()),
+    version: safeValue(z.number().int().positive()),
+    orderedSceneIds: safeArray(safeUuid),
+  })),
+  render_video: safeOutputContract(safeObject({
+    contentOutputId: safeId,
+    status: safeStatus,
+  })),
+  generate_video: safeOutputContract(safeObject({
+    route: safeValue(z.enum(['multi_scene', 'avatar', 'single_scene'])),
+    generationId: safeOptional(safeId),
+    contentOutputId: safeOptional(safeId),
+    needsReview: safeOptional(safeBoolean),
+    sceneCount: safeOptional(safeCount),
+    reason: safeOptional(safeShortText),
+    message: safeOptional(safeText),
+  })),
+  generate_avatar: safeOutputContract(safeObject({
+    id: safeId,
+    status: safeStatus,
+  })),
+  get_avatar_status: safeOutputContract(safeObject({
+    id: safeId,
+    status: safeStatus,
+    avatarSource: safeOptional(safeNullable(safeStatus)),
+    presetId: safeOptional(safeNullable(safeId)),
+    voiceSlug: safeOptional(safeNullable(safeId)),
+    videoUrl: safeOptional(safeNullable(safeUrl)),
+    thumbnailUrl: safeOptional(safeNullable(safeUrl)),
+    durationSec: safeOptional(safeNullable(safeValue(z.number().nonnegative().finite()))),
+    errorCode: safeOptional(safeNullable(safeStatus)),
+    errorMessage: safeOptional(safeNullable(safeText)),
+    createdAt: safeOptional(safeNullable(safeStatus)),
+    completedAt: safeOptional(safeNullable(safeStatus)),
+  })),
+  list_avatars: safeOutputContract(safeObject({
+    avatars: safeArray(safeObject({
+      id: safeId,
+      status: safeStatus,
+      avatarSource: safeOptional(safeNullable(safeStatus)),
+      presetId: safeOptional(safeNullable(safeId)),
+      voiceSlug: safeOptional(safeNullable(safeId)),
+      videoUrl: safeOptional(safeNullable(safeUrl)),
+      thumbnailUrl: safeOptional(safeNullable(safeUrl)),
+      createdAt: safeOptional(safeNullable(safeStatus)),
+    }), 20),
+    count: safeCount,
+  })),
+  delete_avatar: safeOutputContract(safeUnion([
+    safeObject({ id: safeId, deleted: safeValue(z.literal(true)) }),
+    safeObject({ id: safeId, status: safeStatus }),
+  ])),
+  resolve_partial_video: safeOutputContract(safeObject({
+    contentOutputId: safeId,
+    action: safeValue(z.enum(['retry_failed', 'accept_partial'])),
+    alreadyStitching: safeOptional(safeValue(z.boolean())),
+    stitchedScenes: safeOptional(safeCount),
+    droppedScenes: safeOptional(safeCount),
+    droppedIndexes: safeOptional(safeArray(safeValue(z.number().int().nonnegative()), 100)),
+    submitted: safeOptional(safeCount),
+    remaining: safeOptional(safeCount),
+    message: safeOptional(safeText),
+  })),
+  complete_task: safeOutputContract(
+    safeObject({ summary: safeString(4_000) }),
+    { completed: true },
+  ),
 }
 
 const skippedArtifactCheckpoint = z.union([
@@ -370,7 +665,7 @@ function redactValidatedResult(output: unknown): unknown {
 }
 
 type RegistrationInput = Omit<AgentToolRegistration<unknown, unknown>,
-  'version' | 'outputSchema' | 'operationCheckpoints'
+  'version' | 'outputSchema' | 'safeOutputSchema' | 'operationCheckpoints'
   | 'privateArgAllowedFields' | 'renderSafeResult'> & {
   version?: number
   privateArgAllowedFields?: readonly string[]
@@ -378,6 +673,7 @@ type RegistrationInput = Omit<AgentToolRegistration<unknown, unknown>,
 
 function register(input: RegistrationInput): AgentToolRegistration<unknown, unknown> {
   const registeredOutputSchema = TOOL_OUTPUT_SCHEMAS[input.name]
+  const safeContract = TOOL_SAFE_OUTPUT_CONTRACTS[input.name]
   const checkpointSchemas = TOOL_OPERATION_CHECKPOINT_SCHEMAS[input.name]
   const checkpointKeys = Object.keys(checkpointSchemas)
   if (
@@ -405,11 +701,19 @@ function register(input: RegistrationInput): AgentToolRegistration<unknown, unkn
   return Object.freeze({
     version: 1,
     outputSchema: registeredOutputSchema,
+    safeOutputSchema: safeContract.safeOutputSchema,
     operationCheckpoints,
     privateArgAllowedFields: Object.freeze([] as string[]),
     renderSafeResult: (output: unknown) => {
       const parsed = registeredOutputSchema.safeParse(output)
-      return parsed.success ? redactValidatedResult(parsed.data) : INVALID_TOOL_RESULT
+      if (!parsed.success) return INVALID_TOOL_RESULT
+      const projected = safeContract.projectionSchema.safeParse(parsed.data)
+      if (!projected.success) return INVALID_TOOL_RESULT
+      const safe = safeContract.safeOutputSchema.safeParse(projected.data)
+      if (!safe.success) return INVALID_TOOL_RESULT
+      return Buffer.byteLength(JSON.stringify(safe.data), 'utf8') <= MAX_SAFE_RESULT_BYTES
+        ? safe.data
+        : INVALID_TOOL_RESULT
     },
     ...input,
   })

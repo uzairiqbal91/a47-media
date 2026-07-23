@@ -226,7 +226,7 @@ export async function sendAgentEffectCommand(
     )
   }
   if (parsed.data.state === 'succeeded') {
-    const output = registration.outputSchema.safeParse(parsed.data.result)
+    const output = registration.safeOutputSchema.safeParse(parsed.data.result)
     if (!output.success) throw new AgentEffectClientError('INVALID_EXECUTOR_RESPONSE')
     return { ...parsed.data, result: output.data }
   }

@@ -125,6 +125,26 @@ describe('control-plane effect client', () => {
     expect(timeoutSpy).toHaveBeenCalledWith(expect.any(Function), 180_000)
   })
 
+  it('rejects a succeeded HTTP result outside the strict safe output contract', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({
+      ...successResponse,
+      result: {
+        ...successResponse.result,
+        data: {
+          ...successResponse.result.data,
+          sources: [{
+            url: 'https://example.com',
+            title: 'Source',
+            providerPayload: { raw: true },
+          }],
+        },
+      },
+    }))
+
+    await expect(sendAgentEffectCommand(command, { env: clientEnv, fetchImpl }))
+      .rejects.toMatchObject({ code: 'INVALID_EXECUTOR_RESPONSE' })
+  })
+
   it('aborts a request at the explicit timeout', async () => {
     vi.useFakeTimers()
     const fetchImpl = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>(

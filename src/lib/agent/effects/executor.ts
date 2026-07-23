@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { z } from 'zod'
 
 import {
   canonicalizeEffectArgs,
@@ -147,7 +148,6 @@ export type AgentEffectHandlerContext = Readonly<{
     externalId: string | null
   }>
   effects: AgentEffectHandlerEffects
-  client: SupabaseClient
 }>
 
 export type AgentEffectHandlerEffects = Readonly<{
@@ -302,18 +302,40 @@ function projectRegisteredValue(
   value: unknown,
   schema: { safeParse(value: unknown): { success: true; data: unknown } | { success: false } },
   render: (value: unknown) => unknown,
+  renderedSchema: {
+    safeParse(value: unknown): { success: true; data: unknown } | { success: false }
+  } = schema,
 ): Record<string, unknown> {
   const parsed = schema.safeParse(value)
   if (!parsed.success) {
     throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
   }
   const rendered = render(parsed.data)
-  const renderedOutput = schema.safeParse(rendered)
+  const renderedOutput = renderedSchema.safeParse(rendered)
   if (!renderedOutput.success) {
     throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
   }
   try {
     return projectSafeEffectResult(renderedOutput.data)
+  } catch {
+    throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+  }
+}
+
+const handlerSafeErrorSchema = z.object({
+  code: z.string().min(1).max(200),
+  message: z.string().min(1).max(8_000).optional(),
+  errorId: z.string().uuid().optional(),
+  retryable: z.boolean().optional(),
+}).strict()
+
+function projectHandlerSafeError(value: unknown): Record<string, unknown> {
+  const parsed = handlerSafeErrorSchema.safeParse(value)
+  if (!parsed.success) {
+    throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+  }
+  try {
+    return projectSafeEffectResult(parsed.data)
   } catch {
     throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
   }
@@ -327,10 +349,9 @@ function renderPersistedSuccess(
       schema: { safeParse(value: unknown): { success: true; data: unknown } | { success: false } }
       renderSafeCheckpoint(value: unknown): Record<string, unknown>
     }
-    outputSchema: {
+    safeOutputSchema: {
       safeParse(value: unknown): { success: true; data: unknown } | { success: false }
     }
-    renderSafeResult(value: unknown): unknown
   },
 ): Record<string, unknown> {
   if (claim.operation.state !== 'succeeded') {
@@ -342,8 +363,8 @@ function renderPersistedSuccess(
     }
     return projectRegisteredValue(
       claim.effect.safeResult,
-      input.outputSchema,
-      input.renderSafeResult,
+      input.safeOutputSchema,
+      (value) => value,
     )
   }
   if (claim.effect.state !== 'claimed') {
@@ -426,7 +447,7 @@ function createHandlerEffects(input: {
       operationState = 'succeeded'
     },
     async markFailed(error: unknown) {
-      const safeError = projectSafeEffectResult(error)
+      const safeError = projectHandlerSafeError(error)
       if (
         !['claimed', 'submitted', 'indeterminate', 'cancel_requested'].includes(operationState)
       ) {
@@ -446,7 +467,7 @@ function createHandlerEffects(input: {
       if (operationState !== 'cancel_requested') {
         throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
       }
-      const safeError = error === undefined ? undefined : projectSafeEffectResult(error)
+      const safeError = error === undefined ? undefined : projectHandlerSafeError(error)
       await input.ledger.completeOperation({
         ...transitionInput(),
         newState: 'cancelled',
@@ -710,8 +731,7 @@ export async function executeAgentEffectCommand(
       result: renderPersistedSuccess(claim, {
         finalOperation,
         checkpoint,
-        outputSchema: registration.outputSchema,
-        renderSafeResult: registration.renderSafeResult,
+        safeOutputSchema: registration.safeOutputSchema,
       }),
     }
   }
@@ -726,6 +746,7 @@ export async function executeAgentEffectCommand(
     value,
     registration.outputSchema,
     registration.renderSafeResult,
+    registration.safeOutputSchema,
   )
   const effects = createHandlerEffects({
     ledger: effectLedger,
@@ -764,8 +785,7 @@ export async function executeAgentEffectCommand(
       return renderPersistedSuccess(priorClaim, {
         finalOperation: false,
         checkpoint: priorCheckpoint,
-        outputSchema: registration.outputSchema,
-        renderSafeResult: registration.renderSafeResult,
+        safeOutputSchema: registration.safeOutputSchema,
       })
     },
   })
@@ -790,7 +810,6 @@ export async function executeAgentEffectCommand(
         externalId: claim.operation.externalId,
       }),
       effects,
-      client: authorization.client,
     })
   } catch (error) {
     throw asExecutorError(
@@ -843,8 +862,7 @@ export async function executeAgentEffectCommand(
     result: renderPersistedSuccess(persisted, {
       finalOperation,
       checkpoint,
-      outputSchema: registration.outputSchema,
-      renderSafeResult: registration.renderSafeResult,
+      safeOutputSchema: registration.safeOutputSchema,
     }),
   }
 }
