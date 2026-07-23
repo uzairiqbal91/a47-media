@@ -302,6 +302,14 @@ const safeCount = safeValue(z.number().int().nonnegative().max(1_000_000_000))
 const safeNumber = safeValue(z.number().finite())
 const safeBoolean = safeValue(z.boolean())
 const safeUuid = safeValue(z.string().uuid())
+const safeAvatarStatus = safeValue(z.enum([
+  'pending',
+  'processing',
+  'downloading',
+  'completed',
+  'failed',
+  'cancelled',
+]))
 
 const safeSource = safeObject({
   url: safeUrl,
@@ -362,6 +370,52 @@ const safeVideoSceneDetails = safeObject({
   caption: safeOptional(safeShortText),
   confidence: safeOptional(safeNullable(safeNumber)),
 })
+const safeGenerateVideo: SafeShape = {
+  projection: z.discriminatedUnion('route', [
+    z.object({
+      route: z.literal('avatar'),
+      id: safeId.projection,
+      status: safeAvatarStatus.projection,
+    }),
+    z.object({
+      route: z.literal('single_scene'),
+      generationId: safeId.projection,
+    }),
+    z.object({
+      route: z.literal('multi_scene'),
+      needsReview: z.literal(true),
+      contentOutputId: safeId.projection,
+      sceneCount: safeCount.projection,
+      reason: safeShortText.projection,
+      message: safeText.projection,
+    }),
+  ]).transform((value) => value.route === 'avatar'
+    ? {
+        route: value.route,
+        generationId: value.id,
+        status: value.status,
+      }
+    : value),
+  strict: z.discriminatedUnion('route', [
+    z.object({
+      route: z.literal('avatar'),
+      generationId: safeId.strict,
+      status: safeAvatarStatus.strict,
+    }).strict(),
+    z.object({
+      route: z.literal('single_scene'),
+      generationId: safeId.strict,
+    }).strict(),
+    z.object({
+      route: z.literal('multi_scene'),
+      needsReview: z.literal(true),
+      contentOutputId: safeId.strict,
+      sceneCount: safeCount.strict,
+      reason: safeShortText.strict,
+      message: safeText.strict,
+    }).strict(),
+  ]),
+}
 
 const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContract> = {
   research_topic: safeOutputContract(safeObject({
@@ -435,15 +489,7 @@ const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContract> = {
     contentOutputId: safeId,
     status: safeStatus,
   })),
-  generate_video: safeOutputContract(safeObject({
-    route: safeValue(z.enum(['multi_scene', 'avatar', 'single_scene'])),
-    generationId: safeOptional(safeId),
-    contentOutputId: safeOptional(safeId),
-    needsReview: safeOptional(safeBoolean),
-    sceneCount: safeOptional(safeCount),
-    reason: safeOptional(safeShortText),
-    message: safeOptional(safeText),
-  })),
+  generate_video: safeOutputContract(safeGenerateVideo),
   generate_avatar: safeOutputContract(safeObject({
     id: safeId,
     status: safeStatus,
@@ -856,7 +902,7 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
   register({
     name: 'generate_video',
     description:
-      'Make a video for this client from chat. Reads the workspace Brand Kit video defaults and routes automatically to an avatar, a single scene, or a reviewable multi-scene storyboard. Defaults to 9:16 vertical unless overridden. Returns immediately; poll generation status separately.',
+      'Make a video for this client from chat. Reads the workspace Brand Kit video defaults and routes automatically to an avatar, a single scene, or a reviewable multi-scene storyboard. Defaults to 9:16 vertical unless overridden. The avatar route returns generationId; pass it as avatar_id to get_avatar_status. Returns immediately; poll generation status separately.',
     inputSchema: z.object({
       prompt: z.string().trim().min(1).max(8_000).describe('What the video is about — the subject/content. Required.'),
       article_id: id('Optional backing research article ID for source citations').optional(),
@@ -893,7 +939,11 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
   register({
     name: 'get_avatar_status',
     description: 'Poll the status of an avatar generation by id.',
-    inputSchema: z.object({ avatar_id: id('The avatar generation id returned by generate_avatar') }),
+    inputSchema: z.object({
+      avatar_id: id(
+        'The avatar generation id returned by generate_avatar, or generationId from the generate_video avatar route',
+      ),
+    }),
     executionClass: 'read', approval: 'never', availability: 'default',
     maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
   }),

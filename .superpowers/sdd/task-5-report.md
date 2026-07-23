@@ -481,3 +481,73 @@ before ledger I/O. Three RED/GREEN regressions cover adversarial failure and
 cancellation objects plus exact persistence of the allowed envelope. The
 post-review focused run passed 376/376 tests, followed by the full unit,
 integration, RPC-guard, typecheck-baseline, and production-build reruns above.
+
+## Final compatibility follow-up
+
+Formal compatibility review found that the strict `generate_video` projection
+closed provider-payload leaks but also removed the legitimate avatar polling
+handoff. The live agent tool returns avatar
+`{ route: 'avatar', id, status }`; the original shared optional-field safe
+object recognized only `generationId`, so both `id` and `status` disappeared
+before the model could call `get_avatar_status`.
+
+The safe contract is now route-discriminated:
+
+- avatar input `{ route: 'avatar', id, status }` normalizes to canonical
+  `{ route: 'avatar', generationId: id, status }`;
+- status is restricted to the database avatar states `pending`, `processing`,
+  `downloading`, `completed`, `failed`, and `cancelled`;
+- single-scene output retains only `{ route, generationId }`; and
+- multi-scene output retains only `{ route, needsReview, contentOutputId,
+  sceneCount, reason, message }`.
+
+Unknown `id`, `status`, `output`, and `usage` fields on single- and multi-scene
+results are still stripped recursively. The tool descriptions now tell the
+model to pass an avatar-route `generationId` as `avatar_id` to
+`get_avatar_status`.
+
+### Compatibility RED/GREEN evidence
+
+Before the fix, both new route-contract tests failed because the avatar result
+rendered as only `{ route: 'avatar' }`. A separate handoff-description test
+also failed because neither tool documented the `generationId → avatar_id`
+mapping.
+
+```text
+Focused registry
+Test Files  1 passed (1)
+Tests       18 passed (18)
+
+Focused registry, executor, client, and agent tools
+Test Files  4 passed (4)
+Tests       114 passed (114)
+
+Broader agent surface
+Test Files  37 passed (37)
+Tests       597 passed (597)
+
+Full unit suite
+Test Files  269 passed | 7 skipped
+Tests       2561 passed | 186 todo
+
+Full integration suite
+Test Files  5 passed (5)
+Tests       150 passed (150)
+
+Production build with local public Supabase placeholders
+Result      success
+
+RPC guard
+Result      success
+```
+
+`npx tsc --noEmit --pretty false` continues to report only the same eight
+documented pre-existing test-fixture errors and no changed-file error. The
+expected unauthenticated private-manifest 404 fell back to the committed
+snapshot before the successful production build.
+
+The independent completion review reported no Critical or Important findings.
+Its sole Minor suggestion was an additional end-to-end persisted-avatar replay
+assertion; the route-specific projection, strict schema, and generic
+executor/client replay boundaries are already covered, so no out-of-scope
+change was made.

@@ -114,8 +114,9 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
   generate_video: {
     route: 'single_scene',
     generationId: 'g',
-    contentOutputId: 'c',
-    message: 'Submitted.',
+    creditCost: 5,
+    durationSec: 5,
+    model: 'seedance-2-0',
   },
   generate_avatar: { id: 'a', status: 'pending' },
   get_avatar_status: { id: 'a', status: 'pending' },
@@ -456,10 +457,139 @@ describe('production agent tool registry', () => {
       if (tool.name === 'generate_video') {
         expect(rendered).toEqual({
           success: true,
-          data: SAFE_SUCCESS_DATA.generate_video,
+          data: {
+            route: 'single_scene',
+            generationId: 'g',
+          },
         })
       }
     }
+  })
+
+  it('normalizes actual generate_video route outputs through discriminated safe contracts', () => {
+    const registration = getAgentToolRegistration('generate_video')!
+    const safeOutputSchema = registration.safeOutputSchema
+
+    const avatar = registration.renderSafeResult({
+      success: true,
+      data: {
+        route: 'avatar',
+        id: 'avatar-generation-1',
+        status: 'processing',
+        output: { provider: 'private' },
+        usage: { credits: 5 },
+      },
+    })
+    expect(avatar).toEqual({
+      success: true,
+      data: {
+        route: 'avatar',
+        generationId: 'avatar-generation-1',
+        status: 'processing',
+      },
+    })
+    expect(safeOutputSchema.safeParse(avatar).success).toBe(true)
+    expect(safeOutputSchema.safeParse({
+      success: true,
+      data: { route: 'avatar', id: 'avatar-generation-1', status: 'processing' },
+    }).success).toBe(false)
+
+    const singleScene = registration.renderSafeResult({
+      success: true,
+      data: {
+        route: 'single_scene',
+        generationId: 'video-generation-1',
+        creditCost: 5,
+        durationSec: 5,
+        model: 'seedance-2-0',
+        id: 'injected-provider-id',
+        status: 'provider-completed',
+        output: { provider: 'private' },
+        usage: { tokens: 1_000 },
+      },
+    })
+    expect(singleScene).toEqual({
+      success: true,
+      data: {
+        route: 'single_scene',
+        generationId: 'video-generation-1',
+      },
+    })
+    expect(safeOutputSchema.safeParse(singleScene).success).toBe(true)
+
+    const multiScene = registration.renderSafeResult({
+      success: true,
+      data: {
+        route: 'multi_scene',
+        needsReview: true,
+        contentOutputId: 'content-output-1',
+        sceneCount: 2,
+        reason: 'non-trivial → storyboard review',
+        scenes: [
+          { index: 0, title: 'Opening', durationSec: 6, narration: 'Line one.' },
+          { index: 1, title: 'Close', durationSec: 6, narration: 'Line two.' },
+        ],
+        message: 'Storyboard ready for review: 2 scenes, nothing charged yet.',
+        id: 'injected-provider-id',
+        status: 'provider-completed',
+        output: { provider: 'private' },
+        usage: { tokens: 1_000 },
+      },
+    })
+    expect(multiScene).toEqual({
+      success: true,
+      data: {
+        route: 'multi_scene',
+        needsReview: true,
+        contentOutputId: 'content-output-1',
+        sceneCount: 2,
+        reason: 'non-trivial → storyboard review',
+        message: 'Storyboard ready for review: 2 scenes, nothing charged yet.',
+      },
+    })
+    expect(safeOutputSchema.safeParse(multiScene).success).toBe(true)
+    expect(JSON.stringify([singleScene, multiScene])).not.toContain('injected-provider-id')
+    expect(JSON.stringify([singleScene, multiScene])).not.toContain('"status"')
+    expect(JSON.stringify([avatar, singleScene, multiScene])).not.toContain('"output"')
+    expect(JSON.stringify([avatar, singleScene, multiScene])).not.toContain('"usage"')
+  })
+
+  it('allows only bounded avatar statuses in the generate_video handoff', () => {
+    const registration = getAgentToolRegistration('generate_video')!
+    const statuses = ['pending', 'processing', 'downloading', 'completed', 'failed', 'cancelled']
+
+    for (const status of statuses) {
+      expect(registration.renderSafeResult({
+        success: true,
+        data: { route: 'avatar', id: 'avatar-generation-1', status },
+      })).toEqual({
+        success: true,
+        data: { route: 'avatar', generationId: 'avatar-generation-1', status },
+      })
+    }
+    expect(registration.renderSafeResult({
+      success: true,
+      data: {
+        route: 'avatar',
+        id: 'avatar-generation-1',
+        status: 'provider-private-state',
+      },
+    })).toEqual({
+      success: false,
+      error: 'Tool result did not match its registered output contract.',
+    })
+  })
+
+  it('documents how the avatar route generationId feeds get_avatar_status', () => {
+    const generateVideo = getAgentToolRegistration('generate_video')!
+    const getAvatarStatus = getAgentToolRegistration('get_avatar_status')!
+    const statusInput = z.toJSONSchema(getAvatarStatus.inputSchema) as {
+      properties?: { avatar_id?: { description?: string } }
+    }
+
+    expect(generateVideo.description).toMatch(/avatar.*generationId.*get_avatar_status/i)
+    expect(statusInput.properties?.avatar_id?.description)
+      .toMatch(/generationId.*generate_video/i)
   })
 
   it('keeps only intended citation fields in nested research sources', () => {
@@ -543,6 +673,7 @@ describe('production agent tool registry', () => {
       success: true,
       data: {
         route: 'single_scene',
+        generationId: 'video-generation-1',
         diagnostics: 'x'.repeat(80_000),
         apiKey: secret,
       },
