@@ -82,6 +82,7 @@ export async function GET(
     carouselCopy: row.carousel_copy ?? null,
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
     infographicImage: row.infographic_image ?? null,
+    heroImage: row.hero_image ?? null,
     audioFile,
     videoUrl: row.video_url ?? null,
     videoStatus: row.video_status ?? null,

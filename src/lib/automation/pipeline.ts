@@ -25,7 +25,7 @@ import {
   buildHeroImagePrompt,
 } from '@/lib/ai'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
-import { renderHeroImageBytes } from '@/lib/content/hero-image'
+import { renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL } from '@/lib/content/hero-image'
 import { normalizeSources, appendFootnoteToTextContent } from '@/lib/content/sources'
 import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
@@ -948,7 +948,31 @@ Transform this storyboard into publish-ready content that matches the creator's 
         lensMarkdown
       )
 
-      const { bytes: imageBytes, mimeType } = await renderHeroImageBytes(prompt)
+      // Prefer the REAL source photo (#hero-from-source): the article's share image captured on
+      // `news.image_scrape_url` during research. Falls back to the Seedream AI illustration when
+      // there's no source photo or it isn't usable (too small, a logo, download/SSRF failure), so a
+      // story never ends up without a hero.
+      let imageBytes: Uint8Array
+      let mimeType: 'image/png'
+      let heroModel = SEEDREAM_MODEL
+      let heroSourceUrl: string | null = null
+
+      let sourceHero: { bytes: Uint8Array; mimeType: 'image/png' } | null = null
+      if (news?.image_scrape_url) {
+        sourceHero = await renderSourceHeroBytes(news.image_scrape_url)
+      }
+
+      if (sourceHero) {
+        imageBytes = sourceHero.bytes
+        mimeType = sourceHero.mimeType
+        heroModel = SOURCE_HERO_MODEL
+        heroSourceUrl = news.image_scrape_url
+      } else {
+        const generated = await renderHeroImageBytes(prompt)
+        imageBytes = generated.bytes
+        mimeType = generated.mimeType
+      }
+
       const storagePath = `${runId}/hero-v1.png`
 
       const { error: uploadError } = await client.storage
@@ -965,18 +989,21 @@ Transform this storyboard into publish-ready content that matches the creator's 
         .from('content_outputs')
         .update({
           hero_image: {
-            status: 'completed',
+            status: 'completed' as const,
             image_url: urlData.publicUrl,
             storage_path: storagePath,
-            prompt_used: prompt,
-            model: SEEDREAM_MODEL,
+            // A source-photo hero records its origin URL; an AI hero records the prompt.
+            ...(heroSourceUrl ? { source_url: heroSourceUrl } : { prompt_used: prompt }),
+            model: heroModel,
             mime_type: mimeType,
             generated_at: new Date().toISOString(),
           },
         })
         .eq('id', insertedRow.id)
 
-      console.log(`[generateContentForRun] Hero image generated for run ${runId}`)
+      console.log(
+        `[generateContentForRun] Hero image ${heroModel === SOURCE_HERO_MODEL ? 'from source photo' : 'AI-generated'} for run ${runId}`
+      )
     } catch (heroErr) {
       console.error(`[generateContentForRun] Hero image failed for run ${runId}:`, heroErr)
       await client

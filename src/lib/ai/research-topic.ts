@@ -7,6 +7,7 @@ import {
   TOPIC_RESEARCH_SYSTEM_PROMPT,
   TOPIC_SYNTHESIS_PROMPT,
 } from '@/lib/ai'
+import { resolveSourceImageUrl } from '@/lib/content/source-image'
 
 /**
  * Research a topic with LIVE web search and persist a synthesized source article.
@@ -220,6 +221,12 @@ Synthesize the above into a structured reference article about "${topic}".
       ...(s.published_date ? { published_date: s.published_date } : {}),
     }))
 
+  // Source hero photo (#hero-from-source): walk the cited sources in order and grab the first
+  // article's share photo (og:image), stored on `image_scrape_url` exactly like a scraped feed
+  // article. The hero-image step prefers this real photo (watermarked) over an AI illustration and
+  // falls back to AI when it's null. Best-effort — never blocks the article from being saved.
+  const imageScrapeUrl = await resolveSourceImageUrl(sources)
+
   // ── Step 3: persist as a `news` source article ──
   const newsId = crypto.randomUUID()
   const safeId = Math.floor(Date.now() / 1000) + Math.floor(Math.random() * 1000)
@@ -232,6 +239,7 @@ Synthesize the above into a structured reference article about "${topic}".
     deep_research_article: synthesizedArticle,
     category: 'Business', // default — the generation pipeline doesn't gate on it
     'Geo region': 'Global',
+    ...(imageScrapeUrl ? { image_scrape_url: imageScrapeUrl } : {}),
     sources,
     date: new Date().toISOString(),
     trending_velocity: 'medium',
