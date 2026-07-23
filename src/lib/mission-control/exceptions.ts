@@ -17,7 +17,16 @@ import { createServiceClient } from '@/lib/supabase/server'
  * so an item that appears here always opens.
  */
 
-export type ExceptionKind = 'compliance_approval' | 'content_review' | 'failed_run'
+export type ExceptionKind =
+  | 'compliance_approval'
+  | 'content_review'
+  | 'failed_run'
+  | 'agent_dispatch_stuck'
+  | 'agent_wait_stuck'
+  | 'agent_effect_indeterminate'
+  | 'agent_cancel_pending'
+  | 'agent_partial_publish'
+  | 'agent_configuration_failed'
 
 export interface WorkspaceException {
   id: string
@@ -36,6 +45,12 @@ const KIND_PRIORITY: Record<ExceptionKind, number> = {
   compliance_approval: 0,
   content_review: 1,
   failed_run: 2,
+  agent_dispatch_stuck: 3,
+  agent_wait_stuck: 0,
+  agent_effect_indeterminate: 0,
+  agent_cancel_pending: 1,
+  agent_partial_publish: 0,
+  agent_configuration_failed: 0,
 }
 
 /**
@@ -51,6 +66,59 @@ const KIND_PRIORITY: Record<ExceptionKind, number> = {
  * get newer"), so the cap and the sort agree rather than fight.
  */
 const LANE_LIMIT = 100
+
+function agentExceptionKind(row: {
+  status: string | null
+  status_reason: string | null
+  reconciliation_reason: string | null
+  current_stage: string | null
+}): ExceptionKind {
+  const reason = row.reconciliation_reason ?? ''
+  if (row.status === 'cancelling' || reason.includes('cancel')) return 'agent_cancel_pending'
+  if (row.status === 'waiting' || row.status_reason === 'approval' || row.status_reason === 'user_input') {
+    return 'agent_wait_stuck'
+  }
+  if (reason.includes('partial_publish')) return 'agent_partial_publish'
+  if (reason.includes('configuration')) return 'agent_configuration_failed'
+  if (reason.includes('effect') || row.current_stage?.includes('effect')) return 'agent_effect_indeterminate'
+  return 'agent_dispatch_stuck'
+}
+
+const AGENT_KIND_TITLE: Record<
+  Extract<ExceptionKind,
+    | 'agent_dispatch_stuck'
+    | 'agent_wait_stuck'
+    | 'agent_effect_indeterminate'
+    | 'agent_cancel_pending'
+    | 'agent_partial_publish'
+    | 'agent_configuration_failed'>,
+  string
+> = {
+  agent_dispatch_stuck: 'Agent dispatch stuck',
+  agent_wait_stuck: 'Agent waiting on resume',
+  agent_effect_indeterminate: 'Agent effect indeterminate',
+  agent_cancel_pending: 'Agent cancellation pending',
+  agent_partial_publish: 'Agent partial publish',
+  agent_configuration_failed: 'Agent configuration failed',
+}
+
+function safeAgentDetail(row: {
+  status: string | null
+  status_reason: string | null
+  reconciliation_reason: string | null
+  current_stage: string | null
+  last_error_code: string | null
+  external_run_id: string | null
+  error_id: string | null
+}): string {
+  return [
+    row.reconciliation_reason || row.last_error_code || row.status || 'agent_task_exception',
+    row.current_stage ? `stage=${row.current_stage}` : null,
+    row.status_reason ? `wait=${row.status_reason}` : null,
+    row.external_run_id ? `workflow=${row.external_run_id}` : null,
+    row.error_id ? `error=${row.error_id}` : null,
+  ].filter(Boolean).join(' · ')
+}
 
 export interface ExceptionQueue {
   exceptions: WorkspaceException[]
@@ -97,7 +165,7 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
 
   // `count: 'exact'` gives the TRUE size of each lane even though we only fetch LANE_LIMIT of it.
   // That is what lets the cap be honest instead of silent.
-  const [approvals, reviews, failures] = await Promise.all([
+  const [approvals, reviews, failures, agentTasks] = await Promise.all([
     service
       .from('compliance_pieces')
       .select('id, client_workspace_id, created_at, language', { count: 'exact' })
@@ -120,6 +188,17 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
       .select('id, client_workspace_id, created_at, skip_reason', { count: 'exact' })
       .in('client_workspace_id', workspaceIds)
       .eq('status', 'failed')
+      .order('created_at', { ascending: true })
+      .limit(LANE_LIMIT),
+
+    service
+      .from('agent_tasks')
+      .select(
+        'id, workspace_id, status, status_reason, reconciliation_reason, current_stage, external_run_id, error_id, last_error_code, created_at',
+        { count: 'exact' },
+      )
+      .in('workspace_id', workspaceIds)
+      .in('status', ['waiting', 'cancelling', 'needs_reconciliation'])
       .order('created_at', { ascending: true })
       .limit(LANE_LIMIT),
   ])
@@ -189,8 +268,35 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
     })
   }
 
+  for (const task of (agentTasks.data ?? []) as Array<{
+    id: string
+    workspace_id: string
+    status: string | null
+    status_reason: string | null
+    reconciliation_reason: string | null
+    current_stage: string | null
+    external_run_id: string | null
+    error_id: string | null
+    last_error_code: string | null
+    created_at: string
+  }>) {
+    const name = workspaces.get(task.workspace_id)
+    if (!name) continue
+    const kind = agentExceptionKind(task) as keyof typeof AGENT_KIND_TITLE
+    exceptions.push({
+      id: `agent-task:${task.id}`,
+      kind,
+      workspaceId: task.workspace_id,
+      workspaceName: name,
+      title: AGENT_KIND_TITLE[kind],
+      detail: safeAgentDetail(task),
+      href: `/w/${task.workspace_id}?task=${encodeURIComponent(task.id)}`,
+      createdAt: task.created_at,
+    })
+  }
+
   // The true size of every lane, BEFORE the cap — so a truncated queue can say so.
-  const total = (approvals.count ?? 0) + (reviews.count ?? 0) + (failures.count ?? 0)
+  const total = (approvals.count ?? 0) + (reviews.count ?? 0) + (failures.count ?? 0) + (agentTasks.count ?? 0)
 
   return { exceptions: sortExceptions(exceptions), total }
 }

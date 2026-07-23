@@ -1022,13 +1022,15 @@ git commit -m "feat(agent): reconnect chat through durable tasks"
 - Consumes: tasks, Workflow run status/stream binding, waits, effects, capacity leases, `reportOpsAlert()`.
 - Produces: once-per-minute repair of known cross-system windows and actionable Mission Control records for ambiguous states.
 
-- [ ] Write failing tests for committed-undispatched task, unbound candidate run, terminal Workflow missing final DB write, approval/input wake retry, stale pre-submit claim, submitted effect polling, cancellation settlement, stale capacity release, and indeterminate escalation. Assert no repair resubmits an external effect.
+**Status 2026-07-23:** Complete. Added a bounded agent reconciliation cron at `/api/cron/agent-reconcile`, a dependency-injected reconciler with per-task isolation, Mission Control rows for six agent exception kinds, safe task deep links, and `vercel.json` minute-by-minute scheduling. Repair actions remain limited to dispatch, binding repair, terminal mirroring, wait resume, pre-submit reclaim, submitted-effect observation, cancellation settlement, capacity release, or escalation; submitted external effects are observed, not resubmitted.
+
+- [x] Write failing tests for committed-undispatched task, unbound candidate run, terminal Workflow missing final DB write, approval/input wake retry, stale pre-submit claim, submitted effect polling, cancellation settlement, stale capacity release, and indeterminate escalation. Assert no repair resubmits an external effect.
 
 Run: `npm run test:run -- src/lib/agent/durable/__tests__/reconciler.test.ts src/app/api/cron/agent-reconcile/route.test.ts __tests__/lib/mission-control/exceptions.test.ts`
 
 Expected: FAIL because agent workflow reconciliation is absent.
 
-- [ ] Implement bounded batches with per-item error isolation and stable event keys. Reconciliation actions are limited to: dispatch idempotently, bind/cancel duplicate run, mirror terminal state, retry private hook resume, reclaim proven pre-submit lease, observe submitted canonical jobs, settle cancellation, release stale capacity, or escalate.
+- [x] Implement bounded batches with per-item error isolation and stable event keys. Reconciliation actions are limited to: dispatch idempotently, bind/cancel duplicate run, mirror terminal state, retry private hook resume, reclaim proven pre-submit lease, observe submitted canonical jobs, settle cancellation, release stale capacity, or escalate.
 
 ```ts
 export type ReconciliationAction =
@@ -1050,15 +1052,20 @@ export interface ReconciliationResult {
 }
 ```
 
-- [ ] Add Mission Control exception types for `agent_dispatch_stuck`, `agent_wait_stuck`, `agent_effect_indeterminate`, `agent_cancel_pending`, `agent_partial_publish`, and `agent_configuration_failed`. Include safe deep links to task, canonical resource, and Vercel trace; do not include tokens/raw payloads.
+- [x] Add Mission Control exception types for `agent_dispatch_stuck`, `agent_wait_stuck`, `agent_effect_indeterminate`, `agent_cancel_pending`, `agent_partial_publish`, and `agent_configuration_failed`. Include safe deep links to task, canonical resource, and Vercel trace; do not include tokens/raw payloads.
 
-- [ ] Register the authenticated cron in `vercel.json` at `* * * * *`. Emit `reportOpsAlert()` for new/escalated exceptions with task/workflow/tool/effect/error identifiers.
+- [x] Register the authenticated cron in `vercel.json` at `* * * * *`. Emit `reportOpsAlert()` for new/escalated exceptions with task/workflow/tool/effect/error identifiers.
 
 Run: `npm run test:run -- src/lib/agent/durable/__tests__/reconciler.test.ts src/app/api/cron/agent-reconcile/route.test.ts __tests__/lib/mission-control/exceptions.test.ts`
 
 Expected: PASS.
 
-- [ ] Commit.
+Verified:
+
+- `npm run test:run -- src/lib/agent/durable/__tests__/reconciler.test.ts src/app/api/cron/agent-reconcile/route.test.ts __tests__/lib/mission-control/exceptions.test.ts` PASS (23 tests).
+- `npx tsc --noEmit --pretty false` still fails on pre-existing unrelated test typings in `__tests__/integration/agent-workflow-production.test.ts`, `__tests__/lib/ai/research-topic.test.ts`, and `src/app/api/x/__tests__/access-token.test.ts`; no Task 14 files are reported.
+
+- [x] Commit.
 
 ```bash
 git add src/lib/agent/durable/reconciler.ts src/lib/agent/durable/__tests__/reconciler.test.ts src/app/api/cron/agent-reconcile src/lib/mission-control/exceptions.ts src/components/mission-control/ExceptionQueue.tsx __tests__/lib/mission-control/exceptions.test.ts vercel.json

@@ -37,6 +37,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/agent-reconcile",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/poll-postforme-posts",
       "schedule": "* * * * *"
     },
