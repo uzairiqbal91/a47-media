@@ -9,7 +9,8 @@ const EFFECT_STATES = [
 ] as const
 
 const OPERATION_CAS_TRANSITIONS = new Set([
-  'claimed->pending', 'claimed->submitted', 'claimed->failed', 'claimed->indeterminate',
+  'claimed->pending', 'claimed->submitted', 'claimed->succeeded',
+  'claimed->failed', 'claimed->indeterminate',
   'submitted->succeeded', 'submitted->failed', 'submitted->indeterminate',
   'submitted->cancel_requested',
   'indeterminate->succeeded', 'indeterminate->failed', 'indeterminate->cancel_requested',
@@ -843,6 +844,14 @@ describe('production effect ledger RPCs', () => {
        )`,
       [effect.id, effect.claim_token, operation.claim_token],
     ))).rejects.toMatchObject({ code: '22023' })
+
+    await expect(serviceConnection((db) => db.query(
+      `SELECT public.transition_agent_effect_operation(
+         $1, 'provider-submit', 'claimed', 'succeeded', NULL,
+         '{"resourceId":"provider-1"}'::jsonb, NULL, NULL, $2, $3
+       )`,
+      [effect.id, effect.claim_token, operation.claim_token],
+    ))).rejects.toMatchObject({ code: '23514' })
   })
 
   it('rejects child external-id replacement and preserves the submitted provider identity', async () => {

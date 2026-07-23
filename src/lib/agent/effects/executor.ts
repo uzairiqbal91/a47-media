@@ -7,8 +7,10 @@ import {
 } from '@/lib/agent/durable/canonical-effect-args'
 import type {
   AgentEffectLedger,
+  AgentEffectState,
   ClaimedAgentEffect,
   ClaimedAgentEffectOperation,
+  EffectOperationCommandClaimResult,
 } from '@/lib/agent/durable/effect-ledger'
 import { EffectAlreadyClaimedError } from '@/lib/agent/durable/effect-ledger'
 import { PostgresEffectLedger } from '@/lib/agent/durable/postgres-effect-ledger'
@@ -134,12 +136,28 @@ export type AgentEffectHandlerContext = Readonly<{
   canonicalArgsHash: string
   maxCredits: number
   privateArgAllowedFields: readonly string[]
-  effect: ClaimedAgentEffect
-  operation: ClaimedAgentEffectOperation
-  ledger: AgentEffectLedger
-  projectOperationResult: (value: unknown) => Record<string, unknown>
-  projectFinalResult: (value: unknown) => Record<string, unknown>
+  effect: Readonly<{
+    id: string
+    providerIdempotencyKey: string
+  }>
+  operation: Readonly<{
+    id: string
+    operationKey: string
+    state: AgentEffectState
+    externalId: string | null
+  }>
+  effects: AgentEffectHandlerEffects
   client: SupabaseClient
+}>
+
+export type AgentEffectHandlerEffects = Readonly<{
+  beginSubmission: () => Promise<void>
+  markSubmitted: (externalId: string) => Promise<void>
+  markSucceeded: (checkpoint: unknown) => Promise<void>
+  markFailed: (error: unknown) => Promise<void>
+  markCancelled: (error?: unknown) => Promise<void>
+  finalize: (result: unknown) => Promise<void>
+  getPriorCheckpoint: (operationKey: string) => Promise<Record<string, unknown>>
 }>
 
 export type AgentEffectHandlerOutcome =
@@ -278,6 +296,178 @@ function asExecutorError(
   fallback: AgentEffectExecutorError,
 ): AgentEffectExecutorError {
   return error instanceof AgentEffectExecutorError ? error : fallback
+}
+
+function projectRegisteredValue(
+  value: unknown,
+  schema: { safeParse(value: unknown): { success: true; data: unknown } | { success: false } },
+  render: (value: unknown) => unknown,
+): Record<string, unknown> {
+  const parsed = schema.safeParse(value)
+  if (!parsed.success) {
+    throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+  }
+  const rendered = render(parsed.data)
+  const renderedOutput = schema.safeParse(rendered)
+  if (!renderedOutput.success) {
+    throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+  }
+  try {
+    return projectSafeEffectResult(renderedOutput.data)
+  } catch {
+    throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+  }
+}
+
+function renderPersistedSuccess(
+  claim: Exclude<EffectOperationCommandClaimResult, { kind: 'determinism_violation' }>,
+  input: {
+    finalOperation: boolean
+    checkpoint: {
+      schema: { safeParse(value: unknown): { success: true; data: unknown } | { success: false } }
+      renderSafeCheckpoint(value: unknown): Record<string, unknown>
+    }
+    outputSchema: {
+      safeParse(value: unknown): { success: true; data: unknown } | { success: false }
+    }
+    renderSafeResult(value: unknown): unknown
+  },
+): Record<string, unknown> {
+  if (claim.operation.state !== 'succeeded') {
+    throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+  }
+  if (input.finalOperation) {
+    if (claim.effect.state !== 'succeeded') {
+      throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+    }
+    return projectRegisteredValue(
+      claim.effect.safeResult,
+      input.outputSchema,
+      input.renderSafeResult,
+    )
+  }
+  if (claim.effect.state !== 'claimed') {
+    throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+  }
+  return projectRegisteredValue(
+    claim.operation.safeResult,
+    input.checkpoint.schema,
+    input.checkpoint.renderSafeCheckpoint,
+  )
+}
+
+function createHandlerEffects(input: {
+  ledger: AgentEffectLedger
+  effect: ClaimedAgentEffect
+  operation: ClaimedAgentEffectOperation
+  finalOperation: boolean
+  projectCheckpoint(value: unknown): Record<string, unknown>
+  projectFinal(value: unknown): Record<string, unknown>
+  getPriorCheckpoint(operationKey: string): Promise<Record<string, unknown>>
+}): AgentEffectHandlerEffects {
+  let operationState: AgentEffectState = input.operation.state
+  let submissionStarted = input.operation.submissionStartedAt !== null
+  let finalized = false
+
+  function transitionInput() {
+    return {
+      effectId: input.effect.id,
+      operationKey: input.operation.operationKey,
+      expectedState: operationState,
+      parentClaimToken: input.effect.claimToken,
+      ...(operationState === 'claimed'
+        ? { claimToken: input.operation.claimToken }
+        : {}),
+    }
+  }
+
+  return Object.freeze({
+    async beginSubmission() {
+      if (operationState !== 'claimed' || submissionStarted) {
+        throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+      }
+      await input.ledger.beginOperationSubmission({
+        effectId: input.effect.id,
+        operationKey: input.operation.operationKey,
+        parentClaimToken: input.effect.claimToken,
+        claimToken: input.operation.claimToken,
+      })
+      submissionStarted = true
+    },
+    async markSubmitted(externalId: string) {
+      if (
+        operationState !== 'claimed'
+        || !submissionStarted
+        || typeof externalId !== 'string'
+        || externalId.trim().length === 0
+      ) {
+        throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+      }
+      await input.ledger.completeOperation({
+        ...transitionInput(),
+        newState: 'submitted',
+        externalId,
+      })
+      operationState = 'submitted'
+    },
+    async markSucceeded(checkpoint: unknown) {
+      const safeResult = input.projectCheckpoint(checkpoint)
+      if (
+        !['claimed', 'submitted', 'indeterminate', 'cancel_requested'].includes(operationState)
+        || (operationState === 'claimed' && submissionStarted)
+      ) {
+        throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+      }
+      await input.ledger.completeOperation({
+        ...transitionInput(),
+        newState: 'succeeded',
+        safeResult,
+      })
+      operationState = 'succeeded'
+    },
+    async markFailed(error: unknown) {
+      const safeError = projectSafeEffectResult(error)
+      if (
+        !['claimed', 'submitted', 'indeterminate', 'cancel_requested'].includes(operationState)
+      ) {
+        throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+      }
+      const newState = operationState === 'claimed' && submissionStarted
+        ? 'indeterminate'
+        : 'failed'
+      await input.ledger.completeOperation({
+        ...transitionInput(),
+        newState,
+        safeError,
+      })
+      operationState = newState
+    },
+    async markCancelled(error?: unknown) {
+      if (operationState !== 'cancel_requested') {
+        throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+      }
+      const safeError = error === undefined ? undefined : projectSafeEffectResult(error)
+      await input.ledger.completeOperation({
+        ...transitionInput(),
+        newState: 'cancelled',
+        ...(safeError ? { safeError } : {}),
+      })
+      operationState = 'cancelled'
+    },
+    async finalize(result: unknown) {
+      const safeResult = input.projectFinal(result)
+      if (!input.finalOperation || operationState !== 'succeeded' || finalized) {
+        throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+      }
+      await input.ledger.finalizeEffectCommand({
+        effectId: input.effect.id,
+        parentClaimToken: input.effect.claimToken,
+        safeResult,
+      })
+      finalized = true
+    },
+    getPriorCheckpoint: input.getPriorCheckpoint,
+  })
 }
 
 export async function executeAgentEffectCommand(
@@ -449,6 +639,11 @@ export async function executeAgentEffectCommand(
 
   const effectLedger = dependencies.ledger ?? new PostgresEffectLedger(client)
   const operationIndex = registration.operationKeys.indexOf(command.operationKey)
+  const finalOperation = operationIndex === registration.operationKeys.length - 1
+  const checkpoint = registration.operationCheckpoints[command.operationKey]
+  if (!checkpoint) {
+    throw new AgentEffectExecutorError('OPERATION_UNSUPPORTED', 400)
+  }
   const owner = dependencies.claimOwner
     ?? stableClaimOwner(task.id, command.toolCallId)
   const claimInput = {
@@ -506,48 +701,74 @@ export async function executeAgentEffectCommand(
     }
   }
   if (claim.kind === 'replay_succeeded') {
-    if (
-      claim.operation.state !== 'succeeded'
-      || !['claimed', 'succeeded'].includes(claim.effect.state)
-      || (
-        claim.effect.state === 'succeeded'
-        && operationIndex !== registration.operationKeys.length - 1
-      )
-    ) {
-      throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
-    }
-    const output = registration.outputSchema.safeParse(
-      claim.effect.state === 'succeeded'
-        ? claim.effect.safeResult
-        : claim.operation.safeResult,
-    )
-    if (!output.success) {
-      throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
-    }
     return {
       version: AGENT_EFFECT_PROTOCOL_VERSION,
       ok: true,
       state: 'succeeded',
       effectId: claim.effect.id,
       replayed: true,
-      result: registration.renderSafeResult(output.data),
+      result: renderPersistedSuccess(claim, {
+        finalOperation,
+        checkpoint,
+        outputSchema: registration.outputSchema,
+        renderSafeResult: registration.renderSafeResult,
+      }),
     }
   }
 
   let outcome: AgentEffectHandlerOutcome
-  const projectFinalResult = (value: unknown): Record<string, unknown> => {
-    const output = registration.outputSchema.safeParse(value)
-    if (!output.success) {
-      throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
-    }
-    projectSafeEffectResult(output.data)
-    const rendered = registration.renderSafeResult(output.data)
-    const renderedOutput = registration.outputSchema.safeParse(rendered)
-    if (!renderedOutput.success) {
-      throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
-    }
-    return projectSafeEffectResult(renderedOutput.data)
-  }
+  const projectCheckpoint = (value: unknown) => projectRegisteredValue(
+    value,
+    checkpoint.schema,
+    checkpoint.renderSafeCheckpoint,
+  )
+  const projectFinal = (value: unknown) => projectRegisteredValue(
+    value,
+    registration.outputSchema,
+    registration.renderSafeResult,
+  )
+  const effects = createHandlerEffects({
+    ledger: effectLedger,
+    effect: claim.effect,
+    operation: claim.operation,
+    finalOperation,
+    projectCheckpoint,
+    projectFinal,
+    async getPriorCheckpoint(operationKey: string) {
+      const priorIndex = registration.operationKeys.indexOf(operationKey)
+      if (priorIndex < 0 || priorIndex >= operationIndex) {
+        throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+      }
+      const priorCheckpoint = registration.operationCheckpoints[operationKey]
+      if (!priorCheckpoint) {
+        throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+      }
+      let priorClaim
+      try {
+        priorClaim = await effectLedger.claimEffectOperationCommand({
+          ...claimInput,
+          operationKey,
+          priorOperationKeys: registration.operationKeys.slice(0, priorIndex),
+        })
+      } catch {
+        throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+      }
+      if (
+        priorClaim.kind !== 'replay_succeeded'
+        || priorClaim.effect.id !== claim.effect.id
+        || priorClaim.effect.canonicalArgsHash !== canonicalArgsHash
+        || priorClaim.operation.operationKey !== operationKey
+      ) {
+        throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+      }
+      return renderPersistedSuccess(priorClaim, {
+        finalOperation: false,
+        checkpoint: priorCheckpoint,
+        outputSchema: registration.outputSchema,
+        renderSafeResult: registration.renderSafeResult,
+      })
+    },
+  })
   try {
     outcome = await handler({
       command: { ...command, args },
@@ -558,11 +779,17 @@ export async function executeAgentEffectCommand(
       canonicalArgsHash,
       maxCredits: maximumCredits,
       privateArgAllowedFields: registration.privateArgAllowedFields,
-      effect: claim.effect,
-      operation: claim.operation,
-      ledger: effectLedger,
-      projectOperationResult: projectSafeEffectResult,
-      projectFinalResult,
+      effect: Object.freeze({
+        id: claim.effect.id,
+        providerIdempotencyKey: claim.effect.providerIdempotencyKey,
+      }),
+      operation: Object.freeze({
+        id: claim.operation.id,
+        operationKey: claim.operation.operationKey,
+        state: claim.operation.state,
+        externalId: claim.operation.externalId,
+      }),
+      effects,
       client: authorization.client,
     })
   } catch (error) {
@@ -607,26 +834,17 @@ export async function executeAgentEffectCommand(
   if (persisted.kind !== 'replay_succeeded') {
     throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
   }
-  if (
-    persisted.effect.state === 'succeeded'
-    && operationIndex !== registration.operationKeys.length - 1
-  ) {
-    throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
-  }
-  const output = registration.outputSchema.safeParse(
-    persisted.effect.state === 'succeeded'
-      ? persisted.effect.safeResult
-      : persisted.operation.safeResult,
-  )
-  if (!output.success) {
-    throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
-  }
   return {
     version: AGENT_EFFECT_PROTOCOL_VERSION,
     ok: true,
     state: 'succeeded',
     effectId: claim.effect.id,
     replayed: false,
-    result: registration.renderSafeResult(output.data),
+    result: renderPersistedSuccess(persisted, {
+      finalOperation,
+      checkpoint,
+      outputSchema: registration.outputSchema,
+      renderSafeResult: registration.renderSafeResult,
+    }),
   }
 }

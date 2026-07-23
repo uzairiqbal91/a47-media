@@ -1551,7 +1551,7 @@ BEGIN
     RAISE EXCEPTION 'submitted operation requires begun submission and external id'
       USING ERRCODE = '22023';
   END IF;
-  IF p_expected_state = 'claimed' AND p_new_state IN ('pending','failed')
+  IF p_expected_state = 'claimed' AND p_new_state IN ('pending','failed','succeeded')
      AND v_operation.submission_started_at IS NOT NULL THEN
     RAISE EXCEPTION 'post-contact operation outcome is indeterminate' USING ERRCODE = '23514';
   END IF;
@@ -1560,7 +1560,7 @@ BEGIN
     RAISE EXCEPTION 'operation external id is immutable after submission' USING ERRCODE = '23514';
   END IF;
   IF NOT (
-    (p_expected_state = 'claimed' AND p_new_state IN ('pending','submitted','failed','indeterminate')) OR
+    (p_expected_state = 'claimed' AND p_new_state IN ('pending','submitted','succeeded','failed','indeterminate')) OR
     (p_expected_state = 'submitted' AND p_new_state IN ('succeeded','failed','indeterminate','cancel_requested')) OR
     (p_expected_state = 'cancel_requested' AND p_new_state IN ('cancelled','succeeded','failed','indeterminate')) OR
     (p_expected_state = 'indeterminate' AND p_new_state IN ('succeeded','failed','cancel_requested'))

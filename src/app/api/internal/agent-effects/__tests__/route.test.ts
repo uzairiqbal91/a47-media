@@ -43,6 +43,24 @@ const researchCommand: AgentEffectCommand = {
   args: { topic: 'Malaysia energy policy' },
 }
 
+const pipelineArgs = {
+  article_id: 'article-1',
+  modality: 'text',
+  format_description: 'A concise briefing',
+}
+
+function pipelineCommand(operationKey: string): AgentEffectCommand {
+  return {
+    version: AGENT_EFFECT_PROTOCOL_VERSION,
+    taskId: TASK_ID,
+    toolCallId: 'pipeline-call',
+    toolName: 'generate_full_pipeline',
+    toolVersion: 1,
+    operationKey,
+    args: pipelineArgs,
+  }
+}
+
 const task = {
   id: TASK_ID,
   workspaceId: WORKSPACE_ID,
@@ -109,6 +127,10 @@ const persistedResearchResult = {
   },
 }
 
+const persistedResearchCheckpoint = {
+  sourceIds: ['source-1'],
+}
+
 function operation(state = 'claimed', safeResult: Record<string, unknown> | null = null) {
   const now = new Date().toISOString()
   return {
@@ -142,7 +164,7 @@ function commandResult(result: EffectClaimResult) {
             ? 'failed'
             : 'claimed',
       result.kind === 'replay_succeeded'
-        ? result.effect.safeResult ?? persistedResearchResult
+        ? result.effect.safeResult ?? persistedResearchCheckpoint
         : null,
     ),
   }
@@ -438,20 +460,41 @@ describe('executeAgentEffectCommand', () => {
     }
   })
 
+  it('replays a non-final operation through its checkpoint contract', async () => {
+    const command = pipelineCommand('prepare')
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        kind: 'replay_succeeded',
+        effect: {
+          ...claimed('generate_full_pipeline').effect,
+          toolCallId: 'pipeline-call',
+          canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+          state: 'claimed',
+          safeResult: null,
+        },
+        operation: {
+          ...operation('succeeded', { runId: 'run-1' }),
+          operationKey: 'prepare',
+        },
+      })
+    const handler = vi.fn()
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: { generate_full_pipeline: handler },
+    })
+
+    await expect(executeAgentEffectCommand(command, dependencies)).resolves.toMatchObject({
+      state: 'succeeded',
+      result: { runId: 'run-1' },
+      replayed: true,
+    })
+    expect(handler).not.toHaveBeenCalled()
+  })
+
   it('rejects a succeeded parent observed from a non-final operation command', async () => {
-    const command: AgentEffectCommand = {
-      version: 1,
-      taskId: TASK_ID,
-      toolCallId: 'pipeline-call',
-      toolName: 'generate_full_pipeline',
-      toolVersion: 1,
-      operationKey: 'prepare',
-      args: {
-        article_id: 'article-1',
-        modality: 'text',
-        format_description: 'A concise briefing',
-      },
-    }
+    const command = pipelineCommand('prepare')
     const safeResult = {
       success: true,
       data: {
@@ -471,7 +514,7 @@ describe('executeAgentEffectCommand', () => {
         effect: {
           ...claimed('generate_full_pipeline').effect,
           toolCallId: 'pipeline-call',
-          canonicalArgsHash: hashEffectArgs(command.args, 1),
+          canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
           state: 'succeeded',
           safeResult,
         },
@@ -514,16 +557,7 @@ describe('executeAgentEffectCommand', () => {
   })
 
   it('returns the persisted safe result instead of the handler return value', async () => {
-    const persisted = {
-      success: true,
-      data: {
-        article_id: 'persisted-article',
-        title: 'Persisted title',
-        summary: 'Persisted summary',
-        source_count: 0,
-        sources: [],
-      },
-    }
+    const persisted = { sourceIds: ['persisted-source'] }
     const effectLedger = ledger()
     ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
     ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
@@ -589,12 +623,516 @@ describe('executeAgentEffectCommand', () => {
       })
   })
 
-  it('uses one stable executor owner while handing sequential operation commands forward', async () => {
-    const args = {
-      article_id: 'article-1',
-      modality: 'text',
-      format_description: 'A concise briefing',
+  it('exposes only a current-operation fenced effects facade to handlers', async () => {
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(commandResult(claimed()))
+      .mockResolvedValueOnce({
+        kind: 'observe_submitted',
+        effect: { ...claimed().effect, state: 'claimed' },
+        operation: {
+          ...operation('submitted'),
+          externalId: 'provider-job-1',
+        },
+      })
+    let captured: Record<string, unknown> | undefined
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: {
+        research_topic: vi.fn(async (context) => {
+          captured = context as unknown as Record<string, unknown>
+          return { state: 'submitted' as const }
+        }),
+      },
+    })
+
+    await expect(executeAgentEffectCommand(researchCommand, dependencies)).resolves.toMatchObject({
+      state: 'submitted',
+    })
+    expect(captured).not.toHaveProperty('ledger')
+    expect(captured).not.toHaveProperty('projectOperationResult')
+    expect(captured).not.toHaveProperty('projectFinalResult')
+    expect(captured?.effect).not.toHaveProperty('claimToken')
+    expect(captured?.operation).not.toHaveProperty('claimToken')
+    expect(captured?.effects).toMatchObject({
+      beginSubmission: expect.any(Function),
+      markSubmitted: expect.any(Function),
+      markSucceeded: expect.any(Function),
+      markFailed: expect.any(Function),
+      markCancelled: expect.any(Function),
+      finalize: expect.any(Function),
+      getPriorCheckpoint: expect.any(Function),
+    })
+    expect(Object.keys(captured?.effects as object)).toEqual([
+      'beginSubmission',
+      'markSubmitted',
+      'markSucceeded',
+      'markFailed',
+      'markCancelled',
+      'finalize',
+      'getPriorCheckpoint',
+    ])
+    expect(Object.keys(captured?.effect as object)).toEqual([
+      'id',
+      'providerIdempotencyKey',
+    ])
+    expect(Object.keys(captured?.operation as object)).toEqual([
+      'id',
+      'operationKey',
+      'state',
+      'externalId',
+    ])
+  })
+
+  it('fences begin and submitted persistence to the current child operation', async () => {
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(commandResult(claimed()))
+      .mockResolvedValueOnce({
+        kind: 'observe_submitted',
+        effect: { ...claimed().effect, state: 'claimed' },
+        operation: {
+          ...operation('submitted'),
+          externalId: 'provider-job-1',
+        },
+      })
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: {
+        research_topic: vi.fn(async (context) => {
+          await context.effects.beginSubmission()
+          await context.effects.markSubmitted('provider-job-1')
+          return { state: 'submitted' as const }
+        }),
+      },
+    })
+
+    await expect(executeAgentEffectCommand(researchCommand, dependencies)).resolves.toMatchObject({
+      state: 'submitted',
+    })
+    expect(effectLedger.beginOperationSubmission).toHaveBeenCalledWith({
+      effectId: EFFECT_ID,
+      operationKey: 'research',
+      parentClaimToken: CLAIM_TOKEN,
+      claimToken: OPERATION_TOKEN,
+    })
+    expect(effectLedger.completeOperation).toHaveBeenCalledWith({
+      effectId: EFFECT_ID,
+      operationKey: 'research',
+      expectedState: 'claimed',
+      newState: 'submitted',
+      parentClaimToken: CLAIM_TOKEN,
+      claimToken: OPERATION_TOKEN,
+      externalId: 'provider-job-1',
+    })
+  })
+
+  it('validates and stores the exact current-operation checkpoint through the facade', async () => {
+    const command = pipelineCommand('prepare')
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        ...commandResult(claimed('generate_full_pipeline')),
+        effect: {
+          ...claimed('generate_full_pipeline').effect,
+          toolCallId: 'pipeline-call',
+          canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+        },
+        operation: {
+          ...operation(),
+          operationKey: 'prepare',
+        },
+      })
+      .mockResolvedValueOnce({
+        kind: 'replay_succeeded',
+        effect: {
+          ...claimed('generate_full_pipeline').effect,
+          toolCallId: 'pipeline-call',
+          canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+          state: 'claimed',
+        },
+        operation: {
+          ...operation('succeeded', { runId: 'run-1' }),
+          operationKey: 'prepare',
+        },
+      })
+    const handler = vi.fn(async (context: unknown) => {
+      const effects = (context as {
+        effects?: { markSucceeded(checkpoint: unknown): Promise<void> }
+      }).effects
+      await effects?.markSucceeded({ runId: 'run-1' })
+      return { state: 'succeeded' as const, result: { ignored: true } }
+    })
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: { generate_full_pipeline: handler },
+    })
+
+    await expect(executeAgentEffectCommand(command, dependencies)).resolves.toMatchObject({
+      state: 'succeeded',
+      result: { runId: 'run-1' },
+    })
+    expect(effectLedger.completeOperation).toHaveBeenCalledWith({
+      effectId: EFFECT_ID,
+      operationKey: 'prepare',
+      expectedState: 'claimed',
+      newState: 'succeeded',
+      parentClaimToken: CLAIM_TOKEN,
+      claimToken: OPERATION_TOKEN,
+      safeResult: { runId: 'run-1' },
+    })
+  })
+
+  it('reads only a validated prior checkpoint for a later pipeline operation', async () => {
+    const command = pipelineCommand('generate-angles')
+    const effectRow = {
+      ...claimed('generate_full_pipeline').effect,
+      toolCallId: 'pipeline-call',
+      canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
     }
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        kind: 'claimed',
+        effect: effectRow,
+        operation: {
+          ...operation(),
+          operationKey: 'generate-angles',
+        },
+      })
+      .mockResolvedValueOnce({
+        kind: 'replay_succeeded',
+        effect: { ...effectRow, state: 'claimed', claimToken: undefined },
+        operation: {
+          ...operation('succeeded', { runId: 'run-1' }),
+          operationKey: 'prepare',
+        },
+      })
+      .mockResolvedValueOnce({
+        kind: 'replay_succeeded',
+        effect: { ...effectRow, state: 'claimed', claimToken: undefined },
+        operation: {
+          ...operation('succeeded', {
+            runId: 'run-1',
+            angleIds: ['angle-1'],
+          }),
+          operationKey: 'generate-angles',
+        },
+      })
+    const handler = vi.fn(async (context: unknown) => {
+      const checkpoint = await (context as {
+        effects: {
+          getPriorCheckpoint?(operationKey: string): Promise<Record<string, unknown>>
+        }
+      }).effects.getPriorCheckpoint?.('prepare')
+      expect(checkpoint).toEqual({ runId: 'run-1' })
+      return { state: 'succeeded' as const, result: { ignored: true } }
+    })
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: { generate_full_pipeline: handler },
+    })
+
+    await expect(executeAgentEffectCommand(command, dependencies)).resolves.toMatchObject({
+      state: 'succeeded',
+      result: { runId: 'run-1', angleIds: ['angle-1'] },
+    })
+    expect(effectLedger.claimEffectOperationCommand).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        operationKey: 'prepare',
+        priorOperationKeys: [],
+        operationPlan: [
+          'prepare',
+          'generate-angles',
+          'select-angle',
+          'build-storyboard',
+          'generate-content',
+          'run-compliance',
+          'render-carousel',
+          'synthesize-audio',
+          'finalize',
+        ],
+      }),
+    )
+  })
+
+  it('rejects current, future, and unplanned checkpoint reads before ledger I/O', async () => {
+    for (const operationKey of ['generate-angles', 'finalize', 'not-planned']) {
+      const command = pipelineCommand('generate-angles')
+      const effectLedger = ledger()
+      ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+      ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({
+          kind: 'claimed',
+          effect: {
+            ...claimed('generate_full_pipeline').effect,
+            toolCallId: 'pipeline-call',
+            canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+          },
+          operation: {
+            ...operation(),
+            operationKey: 'generate-angles',
+          },
+        })
+      const { dependencies } = executorDeps({
+        ledger: effectLedger,
+        handlers: {
+          generate_full_pipeline: vi.fn(async (context: unknown) => {
+            const effects = (context as {
+              effects: {
+                getPriorCheckpoint?(key: string): Promise<Record<string, unknown>>
+              }
+            }).effects
+            await effects.getPriorCheckpoint?.(operationKey)
+            return { state: 'succeeded' as const, result: { ignored: true } }
+          }),
+        },
+      })
+
+      await expect(executeAgentEffectCommand(command, dependencies))
+        .rejects.toMatchObject({ code: 'INVALID_HANDLER_RESULT' })
+      expect(effectLedger.claimEffectOperationCommand).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('rejects raw provider payloads before a checkpoint persistence RPC', async () => {
+    const command = pipelineCommand('prepare')
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        ...commandResult(claimed('generate_full_pipeline')),
+        effect: {
+          ...claimed('generate_full_pipeline').effect,
+          toolCallId: 'pipeline-call',
+          canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+        },
+        operation: {
+          ...operation(),
+          operationKey: 'prepare',
+        },
+      })
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: {
+        generate_full_pipeline: vi.fn(async (context: unknown) => {
+          const effects = (context as {
+            effects?: { markSucceeded(checkpoint: unknown): Promise<void> }
+          }).effects
+          await effects?.markSucceeded({
+            runId: 'run-1',
+            id: 'provider-1',
+            status: 'completed',
+            output: { internal: true },
+            usage: { credits: 1 },
+          })
+          return { state: 'succeeded' as const, result: { ignored: true } }
+        }),
+      },
+    })
+
+    await expect(executeAgentEffectCommand(command, dependencies))
+      .rejects.toMatchObject({ code: 'INVALID_HANDLER_RESULT' })
+    expect(effectLedger.completeOperation).not.toHaveBeenCalled()
+  })
+
+  it('requires explicit parent finalization when the final child replays succeeded', async () => {
+    const command = pipelineCommand('finalize')
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        kind: 'replay_succeeded',
+        effect: {
+          ...claimed('generate_full_pipeline').effect,
+          toolCallId: 'pipeline-call',
+          canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+          state: 'claimed',
+          safeResult: null,
+        },
+        operation: {
+          ...operation('succeeded', {
+            runId: 'run-1',
+            contentOutputId: 'content-1',
+          }),
+          operationKey: 'finalize',
+        },
+      })
+    const { dependencies, handler } = executorDeps({
+      ledger: effectLedger,
+      handlers: { generate_full_pipeline: vi.fn() },
+    })
+
+    await expect(executeAgentEffectCommand(command, dependencies))
+      .rejects.toMatchObject({ code: 'EFFECT_RECONCILIATION_REQUIRED' })
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('requires explicit parent finalization after a fresh final-child handler', async () => {
+    const command = pipelineCommand('finalize')
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        ...commandResult(claimed('generate_full_pipeline')),
+        effect: {
+          ...claimed('generate_full_pipeline').effect,
+          toolCallId: 'pipeline-call',
+          canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+        },
+        operation: {
+          ...operation(),
+          operationKey: 'finalize',
+        },
+      })
+      .mockResolvedValueOnce({
+        kind: 'replay_succeeded',
+        effect: {
+          ...claimed('generate_full_pipeline').effect,
+          toolCallId: 'pipeline-call',
+          canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+          state: 'claimed',
+        },
+        operation: {
+          ...operation('succeeded', {
+            runId: 'run-1',
+            contentOutputId: 'content-1',
+          }),
+          operationKey: 'finalize',
+        },
+      })
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: {
+        generate_full_pipeline: vi.fn(async () => ({
+          state: 'succeeded' as const,
+          result: { ignored: true },
+        })),
+      },
+    })
+
+    await expect(executeAgentEffectCommand(command, dependencies))
+      .rejects.toMatchObject({ code: 'EFFECT_RECONCILIATION_REQUIRED' })
+  })
+
+  it('allows the final handler to complete its child and explicitly finalize the parent', async () => {
+    const command = pipelineCommand('finalize')
+    const finalResult = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'text',
+        reviewStatus: 'draft',
+        confidenceScore: 0.9,
+        article: 'Briefing',
+        gatedForApproval: false,
+      },
+    }
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        ...commandResult(claimed('generate_full_pipeline')),
+        effect: {
+          ...claimed('generate_full_pipeline').effect,
+          toolCallId: 'pipeline-call',
+          canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+        },
+        operation: {
+          ...operation(),
+          operationKey: 'finalize',
+        },
+      })
+      .mockResolvedValueOnce({
+        kind: 'replay_succeeded',
+        effect: {
+          ...claimed('generate_full_pipeline').effect,
+          toolCallId: 'pipeline-call',
+          canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+          state: 'succeeded',
+          safeResult: finalResult,
+        },
+        operation: {
+          ...operation('succeeded', {
+            runId: 'run-1',
+            contentOutputId: 'content-1',
+          }),
+          operationKey: 'finalize',
+        },
+      })
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: {
+        generate_full_pipeline: vi.fn(async (context) => {
+          await context.effects.markSucceeded({
+            runId: 'run-1',
+            contentOutputId: 'content-1',
+          })
+          await context.effects.finalize(finalResult)
+          return { state: 'succeeded' as const, result: { ignored: true } }
+        }),
+      },
+    })
+
+    await expect(executeAgentEffectCommand(command, dependencies)).resolves.toMatchObject({
+      state: 'succeeded',
+      result: finalResult,
+    })
+    expect(effectLedger.finalizeEffectCommand).toHaveBeenCalledWith({
+      effectId: EFFECT_ID,
+      parentClaimToken: CLAIM_TOKEN,
+      safeResult: finalResult,
+    })
+  })
+
+  it('rejects a raw final provider payload before the parent finalization RPC', async () => {
+    const command = pipelineCommand('finalize')
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        ...commandResult(claimed('generate_full_pipeline')),
+        effect: {
+          ...claimed('generate_full_pipeline').effect,
+          toolCallId: 'pipeline-call',
+          canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+        },
+        operation: {
+          ...operation(),
+          operationKey: 'finalize',
+        },
+      })
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: {
+        generate_full_pipeline: vi.fn(async (context) => {
+          await context.effects.markSucceeded({
+            runId: 'run-1',
+            contentOutputId: 'content-1',
+          })
+          await context.effects.finalize({
+            id: 'provider-1',
+            status: 'completed',
+            output: { private: true },
+            usage: { credits: 1 },
+          })
+          return { state: 'succeeded' as const, result: { ignored: true } }
+        }),
+      },
+    })
+
+    await expect(executeAgentEffectCommand(command, dependencies))
+      .rejects.toMatchObject({ code: 'INVALID_HANDLER_RESULT' })
+    expect(effectLedger.finalizeEffectCommand).not.toHaveBeenCalled()
+  })
+
+  it('uses one stable executor owner while handing sequential operation commands forward', async () => {
+    const args = pipelineArgs
     const commands: AgentEffectCommand[] = [
       {
         version: 1,
@@ -615,16 +1153,9 @@ describe('executeAgentEffectCommand', () => {
         args,
       },
     ]
-    const safeResult = {
-      success: true,
-      data: {
-        runId: 'run-1',
-        format: 'text',
-        reviewStatus: 'draft',
-        confidenceScore: 0.9,
-        article: 'Briefing',
-        gatedForApproval: false,
-      },
+    const safeResults = {
+      prepare: { runId: 'run-1' },
+      'generate-angles': { runId: 'run-1', angleIds: ['angle-1'] },
     }
     const effect = {
       ...claimed().effect,
@@ -645,7 +1176,10 @@ describe('executeAgentEffectCommand', () => {
             kind: 'replay_succeeded' as const,
             effect: { ...effect, state: 'claimed' as const },
             operation: {
-              ...operation('succeeded', safeResult),
+              ...operation(
+                'succeeded',
+                safeResults[input.operationKey as keyof typeof safeResults],
+              ),
               id: `${index}0000000-0000-4000-8000-000000000008`,
               operationKey: input.operationKey,
             },
@@ -681,7 +1215,10 @@ describe('executeAgentEffectCommand', () => {
 
     for (const command of commands) {
       await expect(executeAgentEffectCommand(command, dependencies))
-        .resolves.toMatchObject({ state: 'succeeded', result: safeResult })
+        .resolves.toMatchObject({
+          state: 'succeeded',
+          result: safeResults[command.operationKey as keyof typeof safeResults],
+        })
     }
     const acquisitions = claimCommand.mock.calls.map(([input]) => input)
     expect(acquisitions[0]).toMatchObject({ priorOperationKeys: [] })

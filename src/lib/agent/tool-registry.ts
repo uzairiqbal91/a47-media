@@ -36,6 +36,11 @@ export type ToolRetryPolicy =
   | 'bounded_read' | 'proven_pre_submit_only' | 'observe_existing' | 'none'
 export type ToolAvailability = 'default' | 'gated' | 'always'
 
+export interface AgentEffectCheckpointContract {
+  readonly schema: z.ZodType<unknown>
+  readonly renderSafeCheckpoint: (checkpoint: unknown) => Record<string, unknown>
+}
+
 export interface AgentToolRegistration<I, O> {
   readonly name: AgentToolName
   readonly version: number
@@ -49,12 +54,15 @@ export interface AgentToolRegistration<I, O> {
   readonly timeoutMs: number
   readonly retry: ToolRetryPolicy
   readonly operationKeys: readonly string[]
+  readonly operationCheckpoints: Readonly<Record<string, AgentEffectCheckpointContract>>
   /** Empty unless recovery truly cannot rebuild the command from canonical domain rows. */
   readonly privateArgAllowedFields: readonly string[]
   readonly renderSafeResult: (output: O) => unknown
 }
 
 const id = (description: string) => z.string().trim().min(1).max(500).describe(description)
+const checkpointId = z.string().trim().min(1).max(500)
+const checkpointIdList = z.array(checkpointId).max(100)
 
 const failureOutputSchema = z.object({
   success: z.literal(false),
@@ -193,6 +201,128 @@ const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
   complete_task: outputSchema(z.object({ summary: z.string() }), { completed: true }),
 }
 
+const skippedArtifactCheckpoint = z.union([
+  z.object({
+    runId: checkpointId,
+    contentOutputId: checkpointId,
+    artifactId: checkpointId,
+  }).strict(),
+  z.object({
+    runId: checkpointId,
+    contentOutputId: checkpointId,
+    skipped: z.literal(true),
+  }).strict(),
+])
+
+const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
+  AgentToolName,
+  Readonly<Record<string, z.ZodType<unknown>>>
+> = {
+  research_topic: {
+    research: z.object({ sourceIds: checkpointIdList }).strict(),
+    persist_article: z.object({ articleId: checkpointId }).strict(),
+  },
+  search_articles: {},
+  generate_full_pipeline: {
+    prepare: z.object({ runId: checkpointId }).strict(),
+    'generate-angles': z.object({
+      runId: checkpointId,
+      angleIds: checkpointIdList.min(1),
+    }).strict(),
+    'select-angle': z.object({
+      runId: checkpointId,
+      selectedAngleId: checkpointId,
+    }).strict(),
+    'build-storyboard': z.object({
+      runId: checkpointId,
+      storyboardId: checkpointId,
+    }).strict(),
+    'generate-content': z.object({
+      runId: checkpointId,
+      contentOutputId: checkpointId,
+    }).strict(),
+    'run-compliance': z.object({
+      runId: checkpointId,
+      contentOutputId: checkpointId,
+      compliancePieceId: checkpointId.nullable(),
+    }).strict(),
+    'render-carousel': skippedArtifactCheckpoint,
+    'synthesize-audio': skippedArtifactCheckpoint,
+    finalize: z.object({
+      runId: checkpointId,
+      contentOutputId: checkpointId,
+    }).strict(),
+  },
+  get_workspace_status: {},
+  review_content: {
+    review_status: z.object({
+      contentOutputId: checkpointId,
+      newStatus: checkpointId,
+    }).strict(),
+  },
+  list_content_feed: {},
+  publish_content: Object.fromEntries(
+    ['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'].map((platform) => [
+      platform,
+      z.object({
+        platform: z.literal(platform),
+        status: z.enum(['published', 'already_published', 'skipped']),
+        postId: checkpointId.nullish(),
+      }).strict(),
+    ]),
+  ),
+  get_video_assembly: {},
+  reorder_video_scenes: {
+    reorder: z.object({
+      assemblyId: checkpointId,
+      version: z.number().int().positive(),
+    }).strict(),
+  },
+  render_video: {
+    submit_render: z.object({ resourceId: checkpointId }).strict(),
+    observe_render: z.object({ resourceId: checkpointId }).strict(),
+  },
+  generate_video: {
+    route: z.object({
+      route: z.enum(['multi_scene', 'avatar', 'single_scene']),
+    }).strict(),
+    submit_generation: z.object({ resourceId: checkpointId }).strict(),
+    observe_generation: z.object({ resourceId: checkpointId }).strict(),
+  },
+  generate_avatar: {
+    synthesize_voice: z.object({ resourceId: checkpointId }).strict(),
+    submit_avatar: z.object({ resourceId: checkpointId }).strict(),
+    observe_avatar: z.object({ resourceId: checkpointId }).strict(),
+  },
+  get_avatar_status: {},
+  list_avatars: {},
+  delete_avatar: {
+    cancel_provider: z.object({
+      resourceId: checkpointId,
+      cancelled: z.boolean(),
+    }).strict(),
+    refund: z.object({
+      resourceId: checkpointId,
+      refundedCredits: z.number().int().nonnegative(),
+    }).strict(),
+    delete_asset: z.object({
+      resourceId: checkpointId,
+      deleted: z.boolean(),
+    }).strict(),
+  },
+  resolve_partial_video: {
+    retry_failed_scenes: z.object({
+      contentOutputId: checkpointId,
+      action: z.literal('retry_failed'),
+    }).strict(),
+    accept_partial_stitch: z.object({
+      contentOutputId: checkpointId,
+      action: z.literal('accept_partial'),
+    }).strict(),
+  },
+  complete_task: {},
+}
+
 export const INVALID_TOOL_RESULT = Object.freeze({
   success: false as const,
   error: 'Tool result did not match its registered output contract.',
@@ -240,16 +370,42 @@ function redactValidatedResult(output: unknown): unknown {
 }
 
 type RegistrationInput = Omit<AgentToolRegistration<unknown, unknown>,
-  'version' | 'outputSchema' | 'privateArgAllowedFields' | 'renderSafeResult'> & {
+  'version' | 'outputSchema' | 'operationCheckpoints'
+  | 'privateArgAllowedFields' | 'renderSafeResult'> & {
   version?: number
   privateArgAllowedFields?: readonly string[]
 }
 
 function register(input: RegistrationInput): AgentToolRegistration<unknown, unknown> {
   const registeredOutputSchema = TOOL_OUTPUT_SCHEMAS[input.name]
+  const checkpointSchemas = TOOL_OPERATION_CHECKPOINT_SCHEMAS[input.name]
+  const checkpointKeys = Object.keys(checkpointSchemas)
+  if (
+    checkpointKeys.length !== input.operationKeys.length
+    || checkpointKeys.some((key, index) => key !== input.operationKeys[index])
+  ) {
+    throw new Error(`Operation checkpoint contract mismatch for ${input.name}`)
+  }
+  const operationCheckpoints = Object.freeze(Object.fromEntries(
+    Object.entries(checkpointSchemas).map(([operationKey, schema]) => [
+      operationKey,
+      Object.freeze({
+        schema,
+        renderSafeCheckpoint: (checkpoint: unknown): Record<string, unknown> => {
+          const parsed = schema.safeParse(checkpoint)
+          if (!parsed.success) return {}
+          const rendered = redactValidatedResult(parsed.data)
+          return rendered && typeof rendered === 'object' && !Array.isArray(rendered)
+            ? rendered as Record<string, unknown>
+            : {}
+        },
+      }),
+    ]),
+  ))
   return Object.freeze({
     version: 1,
     outputSchema: registeredOutputSchema,
+    operationCheckpoints,
     privateArgAllowedFields: Object.freeze([] as string[]),
     renderSafeResult: (output: unknown) => {
       const parsed = registeredOutputSchema.safeParse(output)

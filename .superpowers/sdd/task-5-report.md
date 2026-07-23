@@ -301,3 +301,98 @@ remain intact.
 pre-existing test errors and no changed-file error. `git diff --check` is
 clean, `agent_runtime` remains absent from generated public types, and
 `experimentalServices` remains absent.
+
+## Third reviewer follow-up
+
+The third review closes the child-checkpoint and handler-authority gaps:
+
+- Every registered operation now has a strict, bounded checkpoint contract
+  keyed exactly and in the same order as `operationKeys`. Registration fails
+  closed if those inventories diverge. Tests exercise the exact contract for
+  every operation and the complete Task 6 pipeline shapes, including
+  `prepare: { runId }`; provider fields and final-output envelopes are rejected.
+- Non-final replay and fresh completion render only the child operation's
+  registered checkpoint. The final tool output contract is used only when the
+  command is the final planned operation and the parent effect is durably
+  `succeeded`.
+- A succeeded final child with a still-claimed parent is now reconciliation
+  required on both replay and post-handler observation. The handler must call
+  explicit parent finalization after settling the final child.
+- Handler context no longer exposes the raw ledger, either claim token, or
+  generic result projectors. It exposes tokenless current-effect/current-child
+  metadata plus a frozen, operation-scoped facade for submission begin,
+  submitted, succeeded, failed, cancelled, and final parent completion. The
+  facade captures only the current child IDs and fences in its closure.
+- The same facade exposes a prefix-scoped checkpoint reader for later planned
+  operations. It can read only already-planned predecessors, reclaims them
+  through the same canonical command identity, and returns only the
+  predecessor's validated/rendered checkpoint. Current, future, and unplanned
+  keys fail before ledger I/O, so Task 6 can safely carry `runId` forward and
+  Task 7 can carry canonical resource IDs from submit to observe.
+- Child success and parent finalization accept `unknown`, validate through the
+  operation checkpoint or final output contract, render through the registered
+  safe projector, revalidate, and pass the bounded projection to the private
+  ledger. Raw `{ id, status, output, usage }` provider objects are rejected
+  before the corresponding RPC.
+- Operation CAS now permits `claimed -> succeeded` for local, pre-contact
+  checkpoints required by Task 6. SQL allows it only while
+  `submission_started_at IS NULL`; after provider contact the same transition
+  remains rejected as indeterminate-risk. Parent transitions are unchanged.
+
+### Third follow-up RED evidence
+
+Before the fixes, the focused run had ten executor failures plus two registry
+failures. Child `safe_result` values were parsed as final tool output, the
+handler still received the raw ledger and tokens, strict provider payloads
+could not be rejected at a typed facade boundary, and final-child completion
+without parent finalization produced the wrong error.
+
+### Third follow-up GREEN evidence
+
+```text
+Focused registry, executor, and ledger unit regressions
+Test Files  4 passed (4)
+Tests       244 passed (244)
+
+Full unit suite
+Test Files  269 passed | 7 skipped
+Tests       2550 passed | 186 todo
+
+Real-Postgres effect-ledger integration
+Test Files  1 passed (1)
+Tests       27 passed (27)
+
+Full integration suite
+Test Files  5 passed (5)
+Tests       150 passed (150)
+
+Production build with local public Supabase placeholders
+Result      success
+
+RPC guard
+Result      success
+```
+
+The real-Postgres suite now covers the pre-contact-only local checkpoint
+transition as part of exact TypeScript/SQL transition parity and separately
+proves that a begun provider submission cannot jump directly from claimed to
+succeeded.
+
+A fresh completion review found that removing raw ledger access also removed
+the only prior-checkpoint handoff. The added RED regressions failed on the
+missing facade method and proved that no safe `prepare -> generate-angles`
+handoff existed. The GREEN tests now cover validated predecessor reading plus
+pre-I/O rejection of current, future, and unplanned operation keys. The
+reviewer's separate concern about the privileged domain client is intentionally
+not changed here: handlers need the service client for canonical domain helpers,
+and this repository's documented executor boundary requires those helpers to
+bind workspace and actor filters on every call. The effect ledger, private
+schema, and all claim tokens remain unavailable through that client context;
+the concrete cross-workspace tests belong with each Task 6–8 domain handler.
+
+`npx tsc --noEmit --pretty false` continues to report only the same eight
+pre-existing test-fixture errors and no changed-file error. The repository has
+no general `lint` script; `npm run lint:rpc-guard` passes. `git diff --check` is
+clean, `experimentalServices` remains absent, and the build-time private
+manifest fetch fell back to the committed snapshot before the successful
+production build.

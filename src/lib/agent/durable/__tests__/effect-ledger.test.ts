@@ -61,7 +61,10 @@ describe('agent effect state machine', () => {
     ),
   )('keeps operation CAS $from -> $to behind claim RPC acquisition', ({ from, to }) => {
     expect(isAllowedEffectOperationCasTransition(from, to)).toBe(
-      ALLOWED_TRANSITIONS.has(`${from}->${to}`) && `${from}->${to}` !== 'pending->claimed',
+      (
+        ALLOWED_TRANSITIONS.has(`${from}->${to}`)
+        && `${from}->${to}` !== 'pending->claimed'
+      ) || `${from}->${to}` === 'claimed->succeeded',
     )
   })
 })

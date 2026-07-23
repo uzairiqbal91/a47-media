@@ -34,7 +34,10 @@ export function isAllowedEffectOperationCasTransition(
   from: AgentEffectState,
   to: AgentEffectState,
 ): boolean {
-  return from !== 'pending' && isAllowedEffectTransition(from, to)
+  return from !== 'pending' && (
+    (from === 'claimed' && to === 'succeeded')
+    || isAllowedEffectTransition(from, to)
+  )
 }
 
 export type AgentEffect = Readonly<{

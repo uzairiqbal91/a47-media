@@ -33,8 +33,13 @@ describe('production agent tool registry', () => {
       expect(tool.maxCredits).toBeGreaterThanOrEqual(0)
       expect(tool.timeoutMs).toBeGreaterThan(0)
       expect(Array.isArray(tool.operationKeys)).toBe(true)
+      expect(Object.keys(tool.operationCheckpoints)).toEqual(tool.operationKeys)
       expect(tool.privateArgAllowedFields).toEqual([])
       expect(typeof tool.renderSafeResult).toBe('function')
+      for (const operationKey of tool.operationKeys) {
+        expect(tool.operationCheckpoints[operationKey]?.schema).toBeInstanceOf(z.ZodType)
+        expect(typeof tool.operationCheckpoints[operationKey]?.renderSafeCheckpoint).toBe('function')
+      }
     }
   })
 
@@ -94,7 +99,8 @@ describe('production agent tool registry', () => {
   })
 
   it('declares the exact replay checkpoints Task 6 will implement', () => {
-    expect(getAgentToolRegistration('generate_full_pipeline')?.operationKeys).toEqual([
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    expect(pipeline.operationKeys).toEqual([
       'prepare',
       'generate-angles',
       'select-angle',
@@ -105,6 +111,143 @@ describe('production agent tool registry', () => {
       'synthesize-audio',
       'finalize',
     ])
+
+    const examples: Record<string, unknown> = {
+      prepare: { runId: 'run-1' },
+      'generate-angles': { runId: 'run-1', angleIds: ['angle-1'] },
+      'select-angle': { runId: 'run-1', selectedAngleId: 'angle-1' },
+      'build-storyboard': { runId: 'run-1', storyboardId: 'storyboard-1' },
+      'generate-content': { runId: 'run-1', contentOutputId: 'content-1' },
+      'run-compliance': {
+        runId: 'run-1',
+        contentOutputId: 'content-1',
+        compliancePieceId: 'compliance-1',
+      },
+      'render-carousel': {
+        runId: 'run-1',
+        contentOutputId: 'content-1',
+        artifactId: 'carousel-1',
+      },
+      'synthesize-audio': {
+        runId: 'run-1',
+        contentOutputId: 'content-1',
+        skipped: true,
+      },
+      finalize: { runId: 'run-1', contentOutputId: 'content-1' },
+    }
+
+    for (const operationKey of pipeline.operationKeys) {
+      const contract = pipeline.operationCheckpoints[operationKey]!
+      expect(contract.schema.safeParse(examples[operationKey]).success, operationKey).toBe(true)
+      expect(contract.renderSafeCheckpoint(examples[operationKey])).toEqual(examples[operationKey])
+      expect(contract.schema.safeParse({ ...examples[operationKey] as object, extra: true }).success)
+        .toBe(false)
+    }
+
+    const prepare = pipeline.operationCheckpoints.prepare!
+    expect(prepare.schema.safeParse({
+      runId: 'run-1',
+      id: 'provider-1',
+      status: 'completed',
+      output: { unsafe: true },
+      usage: { credits: 1 },
+    }).success).toBe(false)
+    expect(prepare.schema.safeParse({
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'text',
+        reviewStatus: 'draft',
+        confidenceScore: 1,
+        article: 'article',
+        gatedForApproval: false,
+      },
+    }).success).toBe(false)
+  })
+
+  it('enforces an exact bounded contract for every registered operation', () => {
+    const examples: Record<string, Record<string, unknown>> = {
+      research_topic: {
+        research: { sourceIds: ['source-1'] },
+        persist_article: { articleId: 'article-1' },
+      },
+      generate_full_pipeline: {
+        prepare: { runId: 'run-1' },
+        'generate-angles': { runId: 'run-1', angleIds: ['angle-1'] },
+        'select-angle': { runId: 'run-1', selectedAngleId: 'angle-1' },
+        'build-storyboard': { runId: 'run-1', storyboardId: 'storyboard-1' },
+        'generate-content': { runId: 'run-1', contentOutputId: 'content-1' },
+        'run-compliance': {
+          runId: 'run-1',
+          contentOutputId: 'content-1',
+          compliancePieceId: null,
+        },
+        'render-carousel': {
+          runId: 'run-1',
+          contentOutputId: 'content-1',
+          skipped: true,
+        },
+        'synthesize-audio': {
+          runId: 'run-1',
+          contentOutputId: 'content-1',
+          artifactId: 'audio-1',
+        },
+        finalize: { runId: 'run-1', contentOutputId: 'content-1' },
+      },
+      review_content: {
+        review_status: { contentOutputId: 'content-1', newStatus: 'approved' },
+      },
+      publish_content: Object.fromEntries(
+        ['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'].map((platform) => [
+          platform,
+          { platform, status: 'published', postId: `post-${platform}` },
+        ]),
+      ),
+      reorder_video_scenes: {
+        reorder: { assemblyId: 'assembly-1', version: 2 },
+      },
+      render_video: {
+        submit_render: { resourceId: 'render-1' },
+        observe_render: { resourceId: 'render-1' },
+      },
+      generate_video: {
+        route: { route: 'single_scene' },
+        submit_generation: { resourceId: 'video-1' },
+        observe_generation: { resourceId: 'video-1' },
+      },
+      generate_avatar: {
+        synthesize_voice: { resourceId: 'audio-1' },
+        submit_avatar: { resourceId: 'avatar-1' },
+        observe_avatar: { resourceId: 'avatar-1' },
+      },
+      delete_avatar: {
+        cancel_provider: { resourceId: 'avatar-1', cancelled: true },
+        refund: { resourceId: 'avatar-1', refundedCredits: 1 },
+        delete_asset: { resourceId: 'avatar-1', deleted: true },
+      },
+      resolve_partial_video: {
+        retry_failed_scenes: {
+          contentOutputId: 'content-1',
+          action: 'retry_failed',
+        },
+        accept_partial_stitch: {
+          contentOutputId: 'content-1',
+          action: 'accept_partial',
+        },
+      },
+    }
+
+    for (const registration of AGENT_TOOL_REGISTRY) {
+      for (const operationKey of registration.operationKeys) {
+        const example = examples[registration.name]?.[operationKey]
+        expect(example, `${registration.name}:${operationKey}`).toBeDefined()
+        const contract = registration.operationCheckpoints[operationKey]!
+        expect(contract.schema.safeParse(example).success).toBe(true)
+        expect(contract.renderSafeCheckpoint(example)).toEqual(example)
+        expect(contract.schema.safeParse({ ...example as object, unexpected: true }).success)
+          .toBe(false)
+      }
+    }
   })
 
   it('uses a distinct, meaningful output contract for every tool', () => {
