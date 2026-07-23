@@ -519,6 +519,9 @@ git commit -m "feat(agent): isolate effects behind Vercel OIDC"
 - Consumes: executor/ledger, `prepareRun`, current routing/content/compliance/carousel/TTS services, stable task/tool identity.
 - Produces: ledgered `research_topic`, `generate_full_pipeline`, and paid portions of `review_content`, with resumable operation checkpoints and stable canonical run IDs.
 
+> **Status (2026-07-23): Implemented in commit `9bcf8304` (`feat(agent): make content effects replay safe`).**
+> Added `content.ts`, operation tests, extracted explicit content pipeline operations in `orchestrator.ts`, registered content effect handlers with the internal executor route, and adjusted executor checkpoint completion after a pre-submit fence. Verified with `npm run test:run -- src/lib/agent/effects/handlers/__tests__/content.test.ts src/lib/automation/__tests__/agent-pipeline-operations.test.ts src/app/api/internal/agent-effects/__tests__/route.test.ts`.
+
 - [ ] Write failing tests that inject a crash after each pipeline phase and prove a replay observes the same `runs.id`, skips completed operations, submits each paid operation once, and produces one charge. Add tests for business refusal versus transient pre-submit failure versus indeterminate submission.
 
 Run: `npm run test:run -- src/lib/agent/effects/handlers/__tests__/content.test.ts src/lib/automation/__tests__/agent-pipeline-operations.test.ts`
@@ -585,6 +588,9 @@ git commit -m "feat(agent): make content effects replay safe"
 - Consumes: existing video/avatar/render tables, workers, pollers, callbacks, credit helpers, provider cancellation capabilities.
 - Produces: stable submit-once media effects that observe canonical domain rows and expose explicit cancellation/partial-output semantics.
 
+> **Status (2026-07-23): Handler checkpoint layer implemented in commit `626888d4` (`feat(agent): ledger media and avatar effects`).**
+> Added `media.ts`, media handler tests, and registered media effect handlers with the internal executor route. The committed layer proves operation checkpointing/fencing for render/video/avatar/delete/partial tools. Remaining provider-domain command wiring is still needed: default media capabilities currently fail closed until the concrete provider/table adapters are connected.
+
 - [ ] Write failing table-driven tests for `render_video`, `generate_video`, `generate_avatar`, `delete_avatar`, and `resolve_partial_video`: duplicate call, crash before submission, provider accepted then response lost, callback/poll race, cancel before claim, cancel after submission, non-cancellable completion, late callback, refund settlement, and partial acceptance approval.
 
 Run: `npm run test:run -- src/lib/agent/effects/handlers/__tests__/media.test.ts`
@@ -643,6 +649,9 @@ git commit -m "feat(agent): ledger media and avatar effects"
 
 - Consumes: maintained social routes/helpers, `content_output_posts`, compliance guards, connected account state, approval hash, parent/operation ledger.
 - Produces: shared server publishing commands for UI and executor, one replay-safe operation per platform, immediate external-post-ID recording, and bounded partial results.
+
+> **Status (2026-07-23): Approval hash contract and social handler layer implemented in commit `65c7bc95` (`feat(agent): publish through approved provider commands`).**
+> Added `publish-content-output.ts`, publish action hashing tests, `social.ts`, social handler tests, and registered social effect handlers with the internal executor route. Remaining provider-domain command extraction is still needed: direct X/LinkedIn/PostForMe route logic has not yet been moved into shared server-only commands, and default social capabilities fail closed until wired.
 
 - [ ] Write failing tests for exact action hashing over content version, caption, ordered media IDs, platform, account, and cost; approval invalidation after any change; regulated compliance; per-platform partial success; accepted-post replay; and proven-unsubmitted retry.
 
@@ -703,6 +712,9 @@ git commit -m "feat(agent): publish through approved provider commands"
 
 - Consumes: Task 2 decision/input stores and HMAC tokens, Workflow `createHook`, action hashes from the registry/handlers.
 - Produces: DB-first approval and user-input outboxes with private resumable hooks and monotonic wait sequences.
+
+> **Status (2026-07-23): Core durable wait orchestration and routes implemented in commit `79261b7f` (`feat(agent): add durable human waits`).**
+> Added `agent-turn-hooks.ts`, `waits.ts`, waits tests, approval decision route, and task input route. Verified DB-first resume behavior with `npm run test:run -- src/lib/agent/durable/__tests__/waits.test.ts src/lib/agent/durable/__tests__/approval-store.test.ts`. Dedicated route tests for the new production wait endpoints are still pending.
 
 - [ ] Write failing tests for hook registration ordering, decision idempotency, rejected/expired approval, separation of duties, changed action hash, DB commit with failed hook resume, reconciler retry fields, duplicate task input, and wrong wait sequence.
 
