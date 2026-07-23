@@ -6,6 +6,7 @@ import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 import type { AgentVideoMeta } from '@/lib/agent/video/stitch'
 
 type RouteParams = { params: Promise<{ workspaceId: string; id: string }> }
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 /**
  * GET /api/w/[workspaceId]/video/[id]/assembly
@@ -56,10 +57,17 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
   const storyboard = run?.storyboard as any
 
   const storedSections = storyboard?.sections || storyboard?.graphic_structure?.sections || []
-  if (storedSections.length > 0) {
+  if (!Number.isInteger(storyboard?.assembly_version) || Number(storyboard.assembly_version) < 1) {
+    return NextResponse.json({ error: 'Storyboard has an invalid assembly version' }, { status: 409 })
+  }
+  if (storedSections.length === 0) {
+    return NextResponse.json({ error: 'Storyboard has no stored scene identities' }, { status: 409 })
+  }
+  {
     const storedSceneIds = storedSections.map((section: Record<string, unknown>) => section.scene_id)
     if (
-      storedSceneIds.some((sceneId: unknown) => typeof sceneId !== 'string' || !sceneId)
+      storedSceneIds.some((sceneId: unknown) =>
+        typeof sceneId !== 'string' || sceneId !== sceneId.trim() || !UUID_RE.test(sceneId))
       || new Set(storedSceneIds).size !== storedSceneIds.length
     ) {
       return NextResponse.json(
@@ -87,14 +95,14 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
   return NextResponse.json({
     id: contentOutput.id,
     assemblyId: contentOutput.id,
-    version:
-      Number.isInteger(storyboard?.assembly_version) && Number(storyboard?.assembly_version) >= 1
-        ? Number(storyboard.assembly_version)
-        : 1,
+    version: Number(storyboard.assembly_version),
     title: news?.title ?? 'Untitled Video',
     format: (formatSpec as any)?.spec_name ?? 'video',
     videoUrl: contentOutput.video_url,
     videoStatus: contentOutput.video_status,
+    videoStage: status.videoStage,
+    reviewStatus: status.reviewStatus,
+    partialAccept: status.partialAccept,
     totalDuration: scenes.reduce((acc, s) => acc + s.duration, 0),
     scenes,
     status,
@@ -120,27 +128,6 @@ interface Scene {
 function extractScenes(storyboard: any, content: any, assemblyId: string): Scene[] {
   // Try to extract scenes from storyboard structure
   const sections = storyboard?.sections || storyboard?.graphic_structure?.sections || []
-
-  if (sections.length === 0) {
-    // Fallback: create a single scene from the content
-    return [
-      {
-        sceneId: `${assemblyId}:full-video`,
-        index: 0,
-        title: 'Full Video',
-        duration: 60,
-        startTime: 0,
-        caption: content?.script || content?.caption || '',
-        clipUrl: null,
-        thumbnailUrl: null,
-        confidence: null,
-        narration: content?.script || content?.caption || '',
-        imagePrompt: '',
-        renderStatus: null,
-        narrationUrl: null,
-      },
-    ]
-  }
 
   let currentTime = 0
   return sections.map((section: any, i: number) => {

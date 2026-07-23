@@ -42,7 +42,7 @@ describe('reorder_video_scenes', () => {
         assemblyId: ASSEMBLY_ID,
         previousVersion: 4,
         version: 5,
-        orderedSceneIds: ['scene-c', 'scene-a', 'scene-b'],
+        orderedSceneIds: ['00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b'],
       },
       error: null,
     })
@@ -52,7 +52,7 @@ describe('reorder_video_scenes', () => {
       {
         assemblyId: ASSEMBLY_ID,
         expectedVersion: 4,
-        orderedSceneIds: ['scene-c', 'scene-a', 'scene-b'],
+        orderedSceneIds: ['00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b'],
       },
       WORKSPACE_ID,
       ACTOR_ID,
@@ -65,7 +65,7 @@ describe('reorder_video_scenes', () => {
       p_assembly_id: ASSEMBLY_ID,
       p_workspace_id: WORKSPACE_ID,
       p_expected_version: 4,
-      p_ordered_scene_ids: ['scene-c', 'scene-a', 'scene-b'],
+      p_ordered_scene_ids: ['00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b'],
     })
     expect(resolveWorkspaceActor).toHaveBeenCalledWith(
       WORKSPACE_ID,
@@ -84,7 +84,7 @@ describe('reorder_video_scenes', () => {
       {
         assemblyId: ASSEMBLY_ID,
         expectedVersion: 2,
-        orderedSceneIds: ['scene-a', 'scene-a'],
+        orderedSceneIds: ['00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a'],
       },
       WORKSPACE_ID,
       ACTOR_ID,
@@ -107,7 +107,7 @@ describe('reorder_video_scenes', () => {
       {
         assemblyId: ASSEMBLY_ID,
         expectedVersion: 3,
-        orderedSceneIds: ['scene-b', 'scene-a'],
+        orderedSceneIds: ['00000000-0000-4000-8000-00000000000b', '00000000-0000-4000-8000-00000000000a'],
       },
       WORKSPACE_ID,
       ACTOR_ID,

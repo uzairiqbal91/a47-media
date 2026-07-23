@@ -43,6 +43,7 @@ import { executeAgentTool, AGENT_TOOL_DEFINITIONS } from '@/lib/agent/agent-tool
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { buildAgentSystemPrompt } from '@/lib/agent/workspace-context'
 import { PRESET_AVATARS } from '@/lib/ai/ai-avatar-models'
+import { AvatarSubmitError } from '@/lib/ai/avatar-submit'
 
 const USER_ID = 'user-123'
 const WORKSPACE_ID = 'ws-456'
@@ -405,9 +406,10 @@ describe('tool policy gate (U1)', () => {
         USER_ID,
         client,
       )
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         success: false,
-        error: expect.stringMatching(/tool policy/i),
+        error: expect.stringMatching(/reference/i),
+        errorId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
       })
       expect(result.completed).toBeUndefined()
     },
@@ -462,6 +464,53 @@ describe('tool policy gate (U1)', () => {
 })
 
 describe('registered output boundary', () => {
+  it('normalizes nullable database review status to a stable model-facing value', async () => {
+    const scopedClient = {
+      from(table: string) {
+        const builder: Record<string, unknown> = {}
+        const chain = () => builder
+        builder.select = chain
+        builder.eq = chain
+        builder.order = chain
+        builder.single = async () => ({
+          data: table === 'workspace_content_stats' ? {} : null,
+          error: null,
+        })
+        builder.limit = async () => ({
+          data: table === 'content_outputs'
+            ? [{
+                id: 'co-null',
+                review_status: null,
+                confidence_score: null,
+                created_at: '2026-07-23T00:00:00Z',
+                runs: { format_specs: { spec_name: 'text' }, news: { title: 'Draft' } },
+              }]
+            : [],
+          error: null,
+        })
+        return builder
+      },
+    }
+    vi.mocked(resolveWorkspaceActor).mockResolvedValueOnce({
+      ok: true,
+      workspaceId: WORKSPACE_ID,
+      actorUserId: USER_ID,
+      via: 'owner',
+      workspace: { id: WORKSPACE_ID, created_by: USER_ID },
+      client: scopedClient,
+    } as never)
+    const result = await executeAgentTool(
+      'get_workspace_status',
+      {},
+      WORKSPACE_ID,
+      USER_ID,
+      makeServiceClient(),
+    )
+    expect(result.success).toBe(true)
+    expect((result.data as { recentContent: Array<{ status: string }> }).recentContent[0].status)
+      .toBe('unknown')
+  })
+
   it('replaces a malformed handler success with an opaque contract error', async () => {
     const policyClient = makeServiceClient()
     const malformedScopedClient = {
@@ -497,11 +546,86 @@ describe('registered output boundary', () => {
       USER_ID,
       policyClient,
     )
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       success: false,
-      error: 'Tool result did not match its registered output contract.',
+      error: expect.stringMatching(/reference/i),
+      errorId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
     })
     expect(JSON.stringify(result)).not.toContain('must-not-render')
+  })
+
+  it('never exposes exception text and returns a bounded opaque reference', async () => {
+    const secret = `provider-secret-${'x'.repeat(40_000)}`
+    const client = makeServiceClient({ policyError: { message: secret } })
+    const result = await executeAgentTool(
+      'complete_task',
+      { summary: 'done' },
+      WORKSPACE_ID,
+      USER_ID,
+      client,
+    )
+
+    expect(result).toMatchObject({
+      success: false,
+      errorId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+      error: expect.stringMatching(/reference/i),
+    })
+    expect(JSON.stringify(result)).not.toContain('provider-secret')
+    expect(Buffer.byteLength(JSON.stringify(result), 'utf8')).toBeLessThan(1_000)
+  })
+
+  it('does not expose a secret-bearing handler failure result', async () => {
+    submitMock.mockRejectedValue(
+      new AvatarSubmitError(`provider-secret-${'x'.repeat(20_000)}`, 502),
+    )
+    const result = await executeAgentTool(
+      'generate_avatar',
+      { avatar_source: 'preset', preset_id: VALID_PRESET, script: 'Hello', voice_slug: VALID_VOICE },
+      WORKSPACE_ID,
+      USER_ID,
+      makeServiceClient(),
+    )
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/^Avatar generation failed Reference: /)
+    expect(JSON.stringify(result)).not.toContain('provider-secret')
+    expect(Buffer.byteLength(JSON.stringify(result), 'utf8')).toBeLessThan(1_000)
+  })
+
+  it('keeps an oversized completed effect successful after safe truncation', async () => {
+    submitMock.mockReset()
+    submitMock.mockResolvedValue({
+      id: 'x'.repeat(80_000),
+      status: 'processing',
+      apiKey: 'must-not-render',
+    })
+    const result = await executeAgentTool(
+      'generate_avatar',
+      { avatar_source: 'preset', preset_id: VALID_PRESET, script: 'Hello', voice_slug: VALID_VOICE },
+      WORKSPACE_ID,
+      USER_ID,
+      makeServiceClient(),
+    )
+
+    expect(result.success).toBe(true)
+    expect((result.data as { id: string }).id.length).toBeLessThanOrEqual(8_000)
+    expect(JSON.stringify(result)).not.toContain('must-not-render')
+    expect(submitMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('bounds unknown runtime tool failures behind the same opaque envelope', async () => {
+    const result = await executeAgentTool(
+      'not_registered' as never,
+      { injected: 'secret' },
+      WORKSPACE_ID,
+      USER_ID,
+      makeServiceClient(),
+    )
+    expect(result).toMatchObject({
+      success: false,
+      errorId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+      error: expect.stringMatching(/reference/i),
+    })
+    expect(JSON.stringify(result)).not.toContain('not_registered')
   })
 })
 

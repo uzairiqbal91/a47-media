@@ -77,7 +77,7 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     )
     // We short-circuit at prepareRun, so success is false with the sentinel reason.
     expect(res.success).toBe(false)
-    expect(res.error).toBe('test-shortcircuit')
+    expect(res.error).toMatch(/^Content generation could not be prepared\. Reference: /)
 
     // The resolved run carries the free-form intent, NOT a flattened short Text Post.
     expect(prepareRunMock).toHaveBeenCalledTimes(1)
@@ -127,7 +127,7 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
       makeClient(),
     )
     // Short-circuits at the mocked prepareRun (sentinel), proving it passed validation + spec resolution.
-    expect(res.error).toBe('test-shortcircuit')
+    expect(res.error).toMatch(/^Content generation could not be prepared\. Reference: /)
     expect(prepareRunMock).toHaveBeenCalledTimes(1)
     const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
     expect(arg.formatIntent).toMatchObject({ modality: 'carousel', slides: 7 })

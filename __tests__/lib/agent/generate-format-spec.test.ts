@@ -174,7 +174,7 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
   it('preserves the legacy format alias before registry validation', async () => {
     const rec: { eqs?: Array<[string, unknown]> } = {}
     const result = await run({ format: 'infographic', format_description: 'a stat card', article_id: 'a1' }, rec)
-    expect(result.error).toBe('stubbed-in-test')
+    expect(result.error).toMatch(/^Content generation could not be prepared\. Reference: /)
     expect(prepareRunMock).toHaveBeenCalledTimes(1)
     expect(rec.eqs).toEqual(expect.arrayContaining([['spec_name', 'Infographic']]))
   })

@@ -143,6 +143,10 @@ export function SmartAssembly({
     if (!Array.isArray(data.scenes) || !Number.isInteger(data.version)) return false
     setScenes(data.scenes as ReviewScene[])
     setAssemblyVersion(data.version)
+    setReviewStatus(data.reviewStatus)
+    setVideoStatus(data.videoStatus)
+    setVideoStage(data.videoStage ?? null)
+    setPartialAccept(data.partialAccept ?? null)
     setSelectedIndex((current) => Math.min(current, Math.max(data.scenes.length - 1, 0)))
     return true
   }, [workspaceId, contentOutputId])
@@ -215,6 +219,9 @@ export function SmartAssembly({
       setAssemblyVersion(data.version)
       setScenes((prev) => prev.map((s, i) => (i === selectedIndex ? { ...s, narration: draftNarration, caption: draftNarration, imagePrompt: draftPrompt } : s)))
       toast.success(`Scene ${selectedIndex + 1} saved`)
+    } catch {
+      await refreshAssembly()
+      toast.error('Unable to save scene. Refreshed the latest version.')
     } finally {
       setSaving(false)
     }

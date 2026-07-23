@@ -7,7 +7,11 @@ import {
   getAgentToolRegistration,
 } from '@/lib/agent/tool-registry'
 import { AGENT_TOOL_DEFINITIONS } from '@/lib/agent/tool-definitions'
-import { AVATAR_CREDITS_PER_SECOND, MAX_SCRIPT_CHARS } from '@/lib/ai/ai-avatar-models'
+import {
+  calculateAvatarCreditCost,
+  MAX_AVATAR_DURATION_SECONDS,
+} from '@/lib/ai/ai-avatar-models'
+import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
 
 describe('production agent tool registry', () => {
@@ -128,7 +132,7 @@ describe('production agent tool registry', () => {
       list_content_feed: { items: [], count: 0 },
       publish_content: { contentOutputId: 'c', platforms: ['x'], status: 'published' },
       get_video_assembly: { id: 'c', assemblyId: 'c', version: 1, title: 't', format: 'video', videoUrl: null, totalDuration: 0, sceneCount: 0, reviewStatus: 'draft', videoStatus: 'storyboarding', videoStage: null, assemblyState: 'storyboarding', scenes: [], sceneDetails: [] },
-      reorder_video_scenes: { assemblyId: '00000000-0000-4000-8000-000000000001', previousVersion: 1, version: 2, orderedSceneIds: ['s'] },
+      reorder_video_scenes: { assemblyId: '00000000-0000-4000-8000-000000000001', previousVersion: 1, version: 2, orderedSceneIds: ['00000000-0000-4000-8000-000000000003'] },
       render_video: { contentOutputId: 'c', status: 'rendering' },
       generate_video: { route: 'single_scene', generationId: 'g' },
       generate_avatar: { id: 'a', status: 'pending' },
@@ -150,14 +154,66 @@ describe('production agent tool registry', () => {
   })
 
   it('derives media credit ceilings from enforced domain constants', () => {
-    const avatarCap = MAX_SCRIPT_CHARS * AVATAR_CREDITS_PER_SECOND
+    const avatarCap = calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS)
+    const storyboardCap = calculateVideoCreditCost(
+      'seedance-2-0',
+      MAX_SCENES * MAX_SCENE_SECONDS,
+      '720p',
+    )
     expect(getAgentToolRegistration('generate_avatar')?.maxCredits).toBe(avatarCap)
     expect(getAgentToolRegistration('generate_video')?.maxCredits).toBe(
-      Math.max(avatarCap, MAX_SCENES * MAX_SCENE_SECONDS),
+      Math.max(avatarCap, storyboardCap),
     )
     expect(getAgentToolRegistration('resolve_partial_video')?.maxCredits).toBe(
-      MAX_SCENES * MAX_SCENE_SECONDS,
+      storyboardCap,
     )
     expect(getAgentToolRegistration('render_video')?.maxCredits).toBe(0)
+  })
+
+  it('requires canonical UUID scene identities in reorder and assembly contracts', () => {
+    const reorder = getAgentToolRegistration('reorder_video_scenes')!
+    expect(reorder.inputSchema.safeParse({
+      assemblyId: '00000000-0000-4000-8000-000000000001',
+      expectedVersion: 1,
+      orderedSceneIds: [' scene-a '],
+    }).success).toBe(false)
+
+    const assembly = getAgentToolRegistration('get_video_assembly')!
+    expect(assembly.outputSchema.safeParse({
+      success: true,
+      data: {
+        id: 'c',
+        assemblyId: '00000000-0000-4000-8000-000000000002',
+        version: 1,
+        title: 't',
+        format: 'video',
+        videoUrl: null,
+        totalDuration: 1,
+        sceneCount: 1,
+        reviewStatus: null,
+        videoStatus: 'storyboarding',
+        videoStage: null,
+        assemblyState: 'storyboarding',
+        scenes: [{ index: 0, sceneId: 'not-a-uuid' }],
+        sceneDetails: [{ index: 0, sceneId: 'not-a-uuid' }],
+      },
+    }).success).toBe(false)
+  })
+
+  it('keeps oversized successful results successful while bounding and redacting them', () => {
+    const registration = getAgentToolRegistration('generate_video')!
+    const secret = 'should-never-reach-the-model'
+    const rendered = registration.renderSafeResult({
+      success: true,
+      data: {
+        route: 'single_scene',
+        diagnostics: 'x'.repeat(80_000),
+        apiKey: secret,
+      },
+    }) as Record<string, unknown>
+
+    expect(rendered.success).toBe(true)
+    expect(JSON.stringify(rendered)).not.toContain(secret)
+    expect(Buffer.byteLength(JSON.stringify(rendered), 'utf8')).toBeLessThanOrEqual(32 * 1024)
   })
 })

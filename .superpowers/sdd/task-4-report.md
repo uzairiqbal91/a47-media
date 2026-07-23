@@ -305,3 +305,87 @@ wrong kind, wrong video/review state, missing/duplicate/foreign IDs, authoring-f
 field preservation, and edit-vs-reorder same-version concurrency (exactly one writer commits).
 It also proves a valid-version row with only a legacy `id` is repaired to `scene_id` without changing
 its version, while an already-valid row is not rewritten.
+
+## Second re-review: final registry safety contracts
+
+### Result finalization
+
+- Every executor exit now passes through either the registered safe-result renderer or the same
+  bounded opaque failure finalizer. Unknown tools, validation/auth/policy refusals, handler
+  failures, invalid registered outputs, and thrown exceptions all receive a UUID `errorId`.
+- Intentionally authored business refusals remain actionable and bounded. Unexpected exceptions
+  expose only a generic message plus reference; exception text is neither returned nor logged.
+- Registered successful outputs are rendered at runtime after schema validation. An oversized
+  successful effect remains `success:true` with bounded data, preventing a false retry signal.
+
+### Enforced cost and identity bounds
+
+- Avatar WAV duration is finite, positive, and capped at
+  `MAX_AVATAR_DURATION_SECONDS = 300` before any row, credit, upload, or provider action.
+- Avatar, aggregate-video, and partial-video registry ceilings use the production credit helpers,
+  including ceil billing at the duration boundary.
+- Scene identity is a trimmed canonical UUID end to end. The migration preserves only valid UUIDs,
+  repairs invalid/missing/duplicate identities, and the RPCs, GET route, page, tool input, and tool
+  output fail closed on invalid identity or assembly version. Read paths no longer invent version 1.
+
+### Backfill scope and UI/status reconciliation
+
+- Both backfill CTEs require a current `content_outputs` row whose exact kind is
+  `agent_video_storyboard`; a real-PostgreSQL test proves unrelated carousel-shaped storyboard
+  JSON retains the same `xmin` and payload.
+- The scope predicate is supported by existing `idx_content_outputs_current (run_id, is_current)
+  WHERE is_current=true`; no broad index was added.
+- Assembly refresh reconciles review/video/stage/partial-accept state as well as scenes/version.
+  Scene-save and reorder network failures refetch the authoritative assembly.
+- Nullable database `review_status` is normalized to the explicit model-facing value `unknown`.
+
+### Second-round verification evidence
+
+```text
+Focused registry/avatar/UI/identity/status suite:
+Test Files  9 passed (9)
+Tests       69 passed (69)
+
+Real-PostgreSQL reorder/backfill suite:
+Test Files  1 passed (1)
+Tests       31 passed (31)
+
+Full real-PostgreSQL suite:
+Test Files  5 passed (5)
+Tests       136 passed (136)
+
+Full unit/component suite:
+Test Files  266 passed | 7 skipped (273)
+Tests       2446 passed | 186 todo (2632)
+```
+
+`npx tsc --noEmit` remains blocked by eight pre-existing test-only type errors in
+`agent-workflow-production.test.ts`, `research-topic.test.ts`, and the X access-token tests; no
+reported error points at a Task 4 changed production file.
+
+`npm run build` compiled and completed its TypeScript phase, then stopped during page-data
+collection because `NEXT_PUBLIC_SUPABASE_URL` is absent in this worktree environment. The prebuild
+also used the committed manifest fallback after the unauthenticated GitHub request hit rate limits.
+
+## Final commit audit
+
+The closing audit found and corrected one parse typo in the strict server-page scene mapping
+(`sections.map(...)` had been closed with `}]` instead of `})`). TypeScript first reproduced the
+two syntax diagnostics at that line. After the correction:
+
+```text
+npx tsc --noEmit --pretty false
+# Only the same eight pre-existing test-only errors listed above; no Task 4 production error.
+
+npm run test:run -- __tests__/lib/agent/agent-tools.test.ts \
+  src/lib/agent/__tests__/tool-registry.test.ts \
+  src/lib/ai/__tests__/avatar-duration-cap.test.ts \
+  __tests__/components/video-assembly-cas-contract.test.ts \
+  src/app/api/w/[workspaceId]/video/[id]/assembly/route.test.ts \
+  __tests__/lib/agent/reorder-video-scenes.test.ts \
+  __tests__/lib/agent/scene-status-parity.test.ts \
+  __tests__/lib/agent/generate-format-spec.test.ts \
+  src/lib/agent/__tests__/generate-pipeline-format-intent.test.ts
+# Test Files  9 passed (9)
+# Tests       69 passed (69)
+```

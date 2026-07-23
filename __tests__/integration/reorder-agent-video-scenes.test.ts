@@ -24,9 +24,9 @@ async function seedAssembly() {
     const storyboard = {
       assembly_version: 7,
       sections: [
-        { scene_id: 'scene-a', title: 'A', duration: 5, narration: 'A', image_prompt: 'A' },
-        { scene_id: 'scene-b', title: 'B', duration: 5, narration: 'B', image_prompt: 'B' },
-        { scene_id: 'scene-c', title: 'C', duration: 5, narration: 'C', image_prompt: 'C' },
+        { scene_id: '00000000-0000-4000-8000-00000000000a', title: 'A', duration: 5, narration: 'A', image_prompt: 'A' },
+        { scene_id: '00000000-0000-4000-8000-00000000000b', title: 'B', duration: 5, narration: 'B', image_prompt: 'B' },
+        { scene_id: '00000000-0000-4000-8000-00000000000c', title: 'C', duration: 5, narration: 'C', image_prompt: 'C' },
       ],
     }
     await db.query('UPDATE runs SET storyboard = $2 WHERE id = $1', [runId, storyboard])
@@ -101,21 +101,34 @@ describe('reorder_agent_video_scenes RPC', () => {
       const modern = await seedRun(db, actorId, { workspaceId })
       const legacy = await seedRun(db, actorId, { workspaceId })
       const idOnly = await seedRun(db, actorId, { workspaceId })
+      const preservedId = crypto.randomUUID()
+      const duplicateId = crypto.randomUUID()
+      const legacyKeptId = crypto.randomUUID()
+      const legacyCopiedId = crypto.randomUUID()
       await db.query('UPDATE runs SET storyboard = $2 WHERE id = $1', [modern.runId, {
         sections: [
-          { id: 'preserved-old-id', title: 'A' },
-          { scene_id: 'duplicate-id', title: 'B' },
-          { scene_id: 'duplicate-id', title: 'C' },
+          { id: preservedId, title: 'A' },
+          { scene_id: duplicateId, title: 'B' },
+          { scene_id: duplicateId, title: 'C' },
           { title: 'D' },
         ],
       }])
       await db.query('UPDATE runs SET storyboard = $2 WHERE id = $1', [legacy.runId, {
-        graphic_structure: { sections: [{ heading: 'One' }, { scene_id: 'legacy-kept', heading: 'Two' }] },
+        graphic_structure: { sections: [{ heading: 'One' }, { scene_id: legacyKeptId, heading: 'Two' }] },
       }])
       await db.query('UPDATE runs SET storyboard = $2 WHERE id = $1', [idOnly.runId, {
         assembly_version: 4,
-        sections: [{ id: 'legacy-id-to-copy', title: 'ID only' }],
+        sections: [{ id: legacyCopiedId, title: 'ID only' }],
       }])
+      for (const runId of [modern.runId, legacy.runId, idOnly.runId]) {
+        await db.query(
+          `INSERT INTO content_outputs
+             (run_id, client_workspace_id, content, language, review_status, video_status, is_current)
+           VALUES ($1, $2, '{"kind":"agent_video_storyboard"}'::jsonb, 'en',
+                   'pending_review', 'storyboarding', true)`,
+          [runId, workspaceId],
+        )
+      }
 
       const migration = readFileSync(
         join(process.cwd(), 'supabase/migrations/20260722170048_agent_video_scene_reorder_cas.sql'),
@@ -124,14 +137,22 @@ describe('reorder_agent_video_scenes RPC', () => {
       const backfill = migration.match(/-- Stable scene identity[\s\S]*?(?=CREATE OR REPLACE FUNCTION)/)?.[0]
       expect(backfill).toBeTruthy()
       await db.query(backfill!)
-      return { modern: modern.runId, legacy: legacy.runId, idOnly: idOnly.runId }
+      return {
+        modern: modern.runId,
+        legacy: legacy.runId,
+        idOnly: idOnly.runId,
+        preservedId,
+        duplicateId,
+        legacyKeptId,
+        legacyCopiedId,
+      }
     })
 
     const modern = await currentStoryboard(seeded.modern)
     const modernIds = (modern.sections as Array<{ scene_id: string }>).map((scene) => scene.scene_id)
     expect(modern.assembly_version).toBe(1)
-    expect(modernIds[0]).toBe('preserved-old-id')
-    expect(modernIds[1]).toBe('duplicate-id')
+    expect(modernIds[0]).toBe(seeded.preservedId)
+    expect(modernIds[1]).toBe(seeded.duplicateId)
     expect(modernIds[2]).toMatch(/^[0-9a-f-]{36}$/)
     expect(modernIds[3]).toMatch(/^[0-9a-f-]{36}$/)
     expect(new Set(modernIds).size).toBe(modernIds.length)
@@ -142,11 +163,11 @@ describe('reorder_agent_video_scenes RPC', () => {
     ).map((scene) => scene.scene_id)
     expect(legacy.assembly_version).toBe(1)
     expect(legacyIds[0]).toMatch(/^[0-9a-f-]{36}$/)
-    expect(legacyIds[1]).toBe('legacy-kept')
+    expect(legacyIds[1]).toBe(seeded.legacyKeptId)
 
     const idOnly = await currentStoryboard(seeded.idOnly)
     expect(idOnly.assembly_version).toBe(4)
-    expect((idOnly.sections as Array<{ scene_id: string }>)[0].scene_id).toBe('legacy-id-to-copy')
+    expect((idOnly.sections as Array<{ scene_id: string }>)[0].scene_id).toBe(seeded.legacyCopiedId)
   })
 
   it('atomically reorders the full stable-ID set and increments the version', async () => {
@@ -154,19 +175,19 @@ describe('reorder_agent_video_scenes RPC', () => {
     const result = await reorder({
       ...seed,
       expectedVersion: 7,
-      orderedSceneIds: ['scene-c', 'scene-a', 'scene-b'],
+      orderedSceneIds: ['00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b'],
     })
 
     expect(result).toMatchObject({
       assemblyId: seed.assemblyId,
       previousVersion: 7,
       version: 8,
-      orderedSceneIds: ['scene-c', 'scene-a', 'scene-b'],
+      orderedSceneIds: ['00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b'],
     })
     const storyboard = await currentStoryboard(seed.runId)
     expect(storyboard.assembly_version).toBe(8)
     expect((storyboard.sections as Array<{ scene_id: string }>).map((scene) => scene.scene_id)).toEqual(
-      ['scene-c', 'scene-a', 'scene-b'],
+      ['00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b'],
     )
   })
 
@@ -191,11 +212,47 @@ describe('reorder_agent_video_scenes RPC', () => {
     })
   })
 
+  it('does not scan or rewrite storyboard-shaped runs outside current agent-video outputs', async () => {
+    await asAdmin(async (db) => {
+      const actorId = await seedUser(db)
+      const workspaceId = await seedWorkspace(db, actorId)
+      const unrelated = await seedRun(db, actorId, { workspaceId })
+      await db.query('UPDATE runs SET storyboard = $2 WHERE id = $1', [
+        unrelated.runId,
+        { sections: [{ scene_id: 'not-a-uuid', title: 'Text carousel section' }] },
+      ])
+      await db.query(
+        `INSERT INTO content_outputs
+           (run_id, client_workspace_id, content, language, review_status, is_current)
+         VALUES ($1, $2, '{"kind":"carousel"}'::jsonb, 'en', 'draft', true)`,
+        [unrelated.runId, workspaceId],
+      )
+      const before = await db.query<{ xmin: string }>(
+        'SELECT xmin::text FROM runs WHERE id = $1',
+        [unrelated.runId],
+      )
+      const migration = readFileSync(
+        join(process.cwd(), 'supabase/migrations/20260722170048_agent_video_scene_reorder_cas.sql'),
+        'utf8',
+      )
+      const backfill = migration.match(/-- Stable scene identity[\s\S]*?(?=CREATE OR REPLACE FUNCTION)/)?.[0]
+      await db.query(backfill!)
+      const after = await db.query<{ xmin: string; storyboard: Record<string, unknown> }>(
+        'SELECT xmin::text, storyboard FROM runs WHERE id = $1',
+        [unrelated.runId],
+      )
+      expect(after.rows[0].xmin).toBe(before.rows[0].xmin)
+      expect(after.rows[0].storyboard).toEqual({
+        sections: [{ scene_id: 'not-a-uuid', title: 'Text carousel section' }],
+      })
+    })
+  })
+
   it('allows exactly one concurrent reorder at the same expected version', async () => {
     const seed = await seedAssembly()
     const outcomes = await Promise.allSettled([
-      reorder({ ...seed, expectedVersion: 7, orderedSceneIds: ['scene-c', 'scene-a', 'scene-b'] }),
-      reorder({ ...seed, expectedVersion: 7, orderedSceneIds: ['scene-b', 'scene-c', 'scene-a'] }),
+      reorder({ ...seed, expectedVersion: 7, orderedSceneIds: ['00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b'] }),
+      reorder({ ...seed, expectedVersion: 7, orderedSceneIds: ['00000000-0000-4000-8000-00000000000b', '00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000a'] }),
     ])
 
     expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1)
@@ -213,8 +270,8 @@ describe('reorder_agent_video_scenes RPC', () => {
            'graphic_structure', jsonb_build_object('sections', $2::jsonb)
          ) WHERE id = $1`,
         [seed.runId, JSON.stringify([
-          { scene_id: 'legacy-a', heading: 'A' },
-          { scene_id: 'legacy-b', heading: 'B' },
+          { scene_id: '00000000-0000-4000-8000-00000000001a', heading: 'A' },
+          { scene_id: '00000000-0000-4000-8000-00000000001b', heading: 'B' },
         ])],
       )
     })
@@ -222,7 +279,7 @@ describe('reorder_agent_video_scenes RPC', () => {
     await reorder({
       ...seed,
       expectedVersion: 2,
-      orderedSceneIds: ['legacy-b', 'legacy-a'],
+      orderedSceneIds: ['00000000-0000-4000-8000-00000000001b', '00000000-0000-4000-8000-00000000001a'],
     })
 
     const storyboard = await currentStoryboard(seed.runId)
@@ -231,18 +288,18 @@ describe('reorder_agent_video_scenes RPC', () => {
     expect(
       ((storyboard.graphic_structure as { sections: Array<{ scene_id: string }> }).sections)
         .map((scene) => scene.scene_id),
-    ).toEqual(['legacy-b', 'legacy-a'])
+    ).toEqual(['00000000-0000-4000-8000-00000000001b', '00000000-0000-4000-8000-00000000001a'])
   })
 
   it.each([
     {
       label: 'missing stored ID',
-      sections: [{ scene_id: 'scene-a' }, { title: 'missing' }],
+      sections: [{ scene_id: '00000000-0000-4000-8000-00000000000a' }, { title: 'missing' }],
       error: /without a stable scene ID/i,
     },
     {
       label: 'duplicate stored ID',
-      sections: [{ scene_id: 'scene-a' }, { scene_id: 'scene-a' }],
+      sections: [{ scene_id: '00000000-0000-4000-8000-00000000000a' }, { scene_id: '00000000-0000-4000-8000-00000000000a' }],
       error: /duplicate stable scene IDs/i,
     },
   ])('fails closed for a storyboard with $label', async ({ sections, error }) => {
@@ -259,17 +316,17 @@ describe('reorder_agent_video_scenes RPC', () => {
     await expect(reorder({
       ...seed,
       expectedVersion: 7,
-      orderedSceneIds: ['scene-a', 'scene-b'],
+      orderedSceneIds: ['00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b'],
     })).rejects.toThrow(error)
     expect((await currentStoryboard(seed.runId)).assembly_version).toBe(7)
   })
 
   it.each([
-    { label: 'stale version', version: 6, ids: ['scene-c', 'scene-a', 'scene-b'] },
-    { label: 'duplicate IDs', version: 7, ids: ['scene-a', 'scene-a', 'scene-c'] },
-    { label: 'missing ID', version: 7, ids: ['scene-a', 'scene-b'] },
-    { label: 'foreign ID', version: 7, ids: ['scene-a', 'scene-b', 'scene-x'] },
-    { label: 'blank ID', version: 7, ids: ['scene-a', 'scene-b', '   '] },
+    { label: 'stale version', version: 6, ids: ['00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b'] },
+    { label: 'duplicate IDs', version: 7, ids: ['00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000c'] },
+    { label: 'missing ID', version: 7, ids: ['00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b'] },
+    { label: 'foreign ID', version: 7, ids: ['00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b', '00000000-0000-4000-8000-00000000000f'] },
+    { label: 'blank ID', version: 7, ids: ['00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b', '   '] },
   ])('rejects $label without mutation', async ({ version, ids }) => {
     const seed = await seedAssembly()
     await expect(
@@ -279,7 +336,7 @@ describe('reorder_agent_video_scenes RPC', () => {
     const storyboard = await currentStoryboard(seed.runId)
     expect(storyboard.assembly_version).toBe(7)
     expect((storyboard.sections as Array<{ scene_id: string }>).map((scene) => scene.scene_id)).toEqual(
-      ['scene-a', 'scene-b', 'scene-c'],
+      ['00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b', '00000000-0000-4000-8000-00000000000c'],
     )
   })
 
@@ -325,7 +382,7 @@ describe('reorder_agent_video_scenes RPC', () => {
       ...seed,
       workspaceId,
       expectedVersion: 7,
-      orderedSceneIds: ['scene-c', 'scene-a', 'scene-b'],
+      orderedSceneIds: ['00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b'],
     })).rejects.toThrow()
     expect((await currentStoryboard(seed.runId)).assembly_version).toBe(7)
   })
@@ -339,7 +396,7 @@ describe('reorder_agent_video_scenes RPC', () => {
         db.query('SELECT public.reorder_agent_video_scenes($1, $2, 7, $3)', [
           seed.assemblyId,
           seed.workspaceId,
-          ['scene-c', 'scene-b', 'scene-a'],
+          ['00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000b', '00000000-0000-4000-8000-00000000000a'],
         ]),
       ).rejects.toMatchObject({ code: '42501' })
     } finally {
@@ -366,7 +423,7 @@ describe('edit_agent_video_scene RPC', () => {
     const result = await editScene({
       ...seed,
       expectedVersion: 7,
-      sceneId: 'scene-b',
+      sceneId: '00000000-0000-4000-8000-00000000000b',
       narration: 'Updated narration',
       imagePrompt: 'Updated prompt',
     })
@@ -374,12 +431,12 @@ describe('edit_agent_video_scene RPC', () => {
       assemblyId: seed.assemblyId,
       previousVersion: 7,
       version: 8,
-      sceneId: 'scene-b',
+      sceneId: '00000000-0000-4000-8000-00000000000b',
     })
     const storyboard = await currentStoryboard(seed.runId)
     const scene = (storyboard.sections as Array<Record<string, unknown>>)[1]
     expect(scene).toMatchObject({
-      scene_id: 'scene-b',
+      scene_id: '00000000-0000-4000-8000-00000000000b',
       narration: 'Updated narration',
       image_prompt: 'Updated prompt',
       render_status: 'queued',
@@ -391,8 +448,8 @@ describe('edit_agent_video_scene RPC', () => {
   it('allows exactly one edit/reorder writer at the same expected version', async () => {
     const seed = await seedAssembly()
     const outcomes = await Promise.allSettled([
-      editScene({ ...seed, expectedVersion: 7, sceneId: 'scene-a', narration: 'winner' }),
-      reorder({ ...seed, expectedVersion: 7, orderedSceneIds: ['scene-c', 'scene-a', 'scene-b'] }),
+      editScene({ ...seed, expectedVersion: 7, sceneId: '00000000-0000-4000-8000-00000000000a', narration: 'winner' }),
+      reorder({ ...seed, expectedVersion: 7, orderedSceneIds: ['00000000-0000-4000-8000-00000000000c', '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b'] }),
     ])
     expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1)
     expect(outcomes.filter((outcome) => outcome.status === 'rejected')).toHaveLength(1)
@@ -400,12 +457,12 @@ describe('edit_agent_video_scene RPC', () => {
   })
 
   it.each([
-    ['stale version', { expectedVersion: 6, sceneId: 'scene-a', narration: 'x' }],
-    ['foreign scene', { expectedVersion: 7, sceneId: 'scene-x', narration: 'x' }],
-    ['no patch', { expectedVersion: 7, sceneId: 'scene-a' }],
-    ['empty image prompt', { expectedVersion: 7, sceneId: 'scene-a', imagePrompt: '   ' }],
-    ['overlong narration', { expectedVersion: 7, sceneId: 'scene-a', narration: 'x'.repeat(601) }],
-    ['overlong image prompt', { expectedVersion: 7, sceneId: 'scene-a', imagePrompt: 'x'.repeat(951) }],
+    ['stale version', { expectedVersion: 6, sceneId: '00000000-0000-4000-8000-00000000000a', narration: 'x' }],
+    ['foreign scene', { expectedVersion: 7, sceneId: '00000000-0000-4000-8000-00000000000f', narration: 'x' }],
+    ['no patch', { expectedVersion: 7, sceneId: '00000000-0000-4000-8000-00000000000a' }],
+    ['empty image prompt', { expectedVersion: 7, sceneId: '00000000-0000-4000-8000-00000000000a', imagePrompt: '   ' }],
+    ['overlong narration', { expectedVersion: 7, sceneId: '00000000-0000-4000-8000-00000000000a', narration: 'x'.repeat(601) }],
+    ['overlong image prompt', { expectedVersion: 7, sceneId: '00000000-0000-4000-8000-00000000000a', imagePrompt: 'x'.repeat(951) }],
   ])('rejects %s without mutation', async (_label, patch) => {
     const seed = await seedAssembly()
     await expect(editScene({ ...seed, ...patch })).rejects.toThrow()
@@ -426,7 +483,7 @@ describe('edit_agent_video_scene RPC', () => {
     await expect(editScene({
       ...seed,
       expectedVersion: 7,
-      sceneId: 'scene-a',
+      sceneId: '00000000-0000-4000-8000-00000000000a',
       narration: 'x',
     })).rejects.toThrow()
     expect((await currentStoryboard(seed.runId)).assembly_version).toBe(7)
@@ -441,7 +498,7 @@ describe('edit_agent_video_scene RPC', () => {
         db.query('SELECT public.edit_agent_video_scene($1, $2, 7, $3, $4, NULL)', [
           seed.assemblyId,
           seed.workspaceId,
-          'scene-a',
+          '00000000-0000-4000-8000-00000000000a',
           'x',
         ]),
       ).rejects.toMatchObject({ code: '42501' })

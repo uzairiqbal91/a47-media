@@ -27,6 +27,15 @@ describe('SmartAssembly CAS contract', () => {
     expect(source).toMatch(/setAssemblyVersion/)
   })
 
+  it('reconciles all control-driving state and refetches after scene-save network failure', () => {
+    expect(source).toMatch(/setReviewStatus\(data\.reviewStatus\)/)
+    expect(source).toMatch(/setVideoStatus\(data\.videoStatus\)/)
+    expect(source).toMatch(/setVideoStage\(data\.videoStage\s*\?\?\s*null\)/)
+    expect(source).toMatch(/setPartialAccept\(data\.partialAccept\s*\?\?\s*null\)/)
+    expect(source).toMatch(/catch\s*\{\s*await refreshAssembly\(\)/)
+    expect(source).toContain('Unable to save scene. Refreshed the latest version.')
+  })
+
   it('does not invent position-derived scene IDs in the server-rendered review surface', () => {
     expect(pageSource).not.toContain('`${id}:scene:${i}`')
     expect(pageSource).toMatch(/scene_id/)

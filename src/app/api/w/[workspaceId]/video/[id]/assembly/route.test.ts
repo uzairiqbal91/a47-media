@@ -14,9 +14,10 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 
 const WS = '00000000-0000-4000-8000-000000000001'
 const CO = '00000000-0000-4000-8000-000000000002'
+const SCENE = '00000000-0000-4000-8000-000000000003'
 
 function client(sections: Array<Record<string, unknown>> = [{
-  scene_id: 'scene-stable',
+  scene_id: SCENE,
   title: 'Opening',
   duration: 5,
   narration: 'Line',
@@ -75,7 +76,7 @@ describe('GET assembly CAS contract', () => {
       assemblyId: CO,
       version: 7,
       scenes: [{
-        sceneId: 'scene-stable',
+        sceneId: SCENE,
         narration: 'Line',
         imagePrompt: 'Frame',
       }],
@@ -94,5 +95,36 @@ describe('GET assembly CAS contract', () => {
     })
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({ error: expect.stringMatching(/stable scene id/i) })
+  })
+
+  it('fails closed for invalid stored scene UUIDs and assembly versions', async () => {
+    vi.mocked(resolveWorkspaceActor).mockResolvedValueOnce({
+      ok: true,
+      client: client([{ scene_id: ' not-a-uuid ', title: 'Invalid' }]),
+      actorUserId: 'human-1',
+      workspaceId: WS,
+    } as never)
+    const invalidId = await GET({} as never, {
+      params: Promise.resolve({ workspaceId: WS, id: CO }),
+    })
+    expect(invalidId.status).toBe(409)
+
+    const invalidVersionClient = client()
+    const originalSingle = (invalidVersionClient as never as { single: () => Promise<{ data: any }> }).single
+    ;(invalidVersionClient as never as { single: () => Promise<{ data: any }> }).single = async () => {
+      const value = await originalSingle()
+      value.data.runs.storyboard.assembly_version = 0
+      return value
+    }
+    vi.mocked(resolveWorkspaceActor).mockResolvedValueOnce({
+      ok: true,
+      client: invalidVersionClient,
+      actorUserId: 'human-1',
+      workspaceId: WS,
+    } as never)
+    const invalidVersion = await GET({} as never, {
+      params: Promise.resolve({ workspaceId: WS, id: CO }),
+    })
+    expect(invalidVersion.status).toBe(409)
   })
 })

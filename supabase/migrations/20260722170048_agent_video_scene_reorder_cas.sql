@@ -34,7 +34,13 @@ WITH normalized AS (
               SELECT
                 scene,
                 ordinality,
-                COALESCE(NULLIF(scene->>'scene_id', ''), NULLIF(scene->>'id', '')) AS candidate_id
+                CASE
+                  WHEN btrim(scene->>'scene_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+                    THEN lower(btrim(scene->>'scene_id'))
+                  WHEN btrim(scene->>'id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+                    THEN lower(btrim(scene->>'id'))
+                  ELSE NULL
+                END AS candidate_id
               FROM jsonb_array_elements(r.storyboard->'sections') WITH ORDINALITY AS e(scene, ordinality)
             ) source
           ) item
@@ -51,13 +57,21 @@ WITH normalized AS (
     ) AS storyboard
   FROM public.runs r
   WHERE jsonb_typeof(r.storyboard) = 'object'
+    AND EXISTS (
+      SELECT 1 FROM public.content_outputs co
+      WHERE co.run_id = r.id AND co.is_current = true
+        AND co.content->>'kind' = 'agent_video_storyboard'
+    )
     AND jsonb_typeof(r.storyboard->'sections') = 'array'
     AND (
       NOT COALESCE((r.storyboard->>'assembly_version') ~ '^[1-9][0-9]*$', false)
       OR EXISTS (
         SELECT 1
         FROM jsonb_array_elements(r.storyboard->'sections') scene
-        WHERE NULLIF(scene->>'scene_id', '') IS NULL
+        WHERE NOT COALESCE(
+          btrim(scene->>'scene_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+          false
+        )
       )
       OR EXISTS (
         SELECT 1
@@ -105,7 +119,13 @@ WITH normalized AS (
               SELECT
                 scene,
                 ordinality,
-                COALESCE(NULLIF(scene->>'scene_id', ''), NULLIF(scene->>'id', '')) AS candidate_id
+                CASE
+                  WHEN btrim(scene->>'scene_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+                    THEN lower(btrim(scene->>'scene_id'))
+                  WHEN btrim(scene->>'id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+                    THEN lower(btrim(scene->>'id'))
+                  ELSE NULL
+                END AS candidate_id
               FROM jsonb_array_elements(r.storyboard->'graphic_structure'->'sections')
                 WITH ORDINALITY AS e(scene, ordinality)
             ) source
@@ -123,6 +143,11 @@ WITH normalized AS (
     ) AS storyboard
   FROM public.runs r
   WHERE jsonb_typeof(r.storyboard) = 'object'
+    AND EXISTS (
+      SELECT 1 FROM public.content_outputs co
+      WHERE co.run_id = r.id AND co.is_current = true
+        AND co.content->>'kind' = 'agent_video_storyboard'
+    )
     AND jsonb_typeof(r.storyboard->'sections') IS DISTINCT FROM 'array'
     AND jsonb_typeof(r.storyboard->'graphic_structure'->'sections') = 'array'
     AND (
@@ -130,7 +155,10 @@ WITH normalized AS (
       OR EXISTS (
         SELECT 1
         FROM jsonb_array_elements(r.storyboard->'graphic_structure'->'sections') scene
-        WHERE NULLIF(scene->>'scene_id', '') IS NULL
+        WHERE NOT COALESCE(
+          btrim(scene->>'scene_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+          false
+        )
       )
       OR EXISTS (
         SELECT 1
@@ -178,6 +206,13 @@ BEGIN
   IF p_ordered_scene_ids IS NULL OR cardinality(p_ordered_scene_ids) = 0
      OR array_position(p_ordered_scene_ids, NULL) IS NOT NULL THEN
     RAISE EXCEPTION 'orderedSceneIds must be a non-empty array of scene IDs' USING ERRCODE = '22023';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM unnest(p_ordered_scene_ids) scene_id
+    WHERE scene_id <> btrim(scene_id)
+       OR scene_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+  ) THEN
+    RAISE EXCEPTION 'orderedSceneIds must contain canonical UUIDs' USING ERRCODE = '22023';
   END IF;
   IF EXISTS (
     SELECT 1 FROM unnest(p_ordered_scene_ids) scene_id
@@ -241,7 +276,11 @@ BEGIN
   SELECT array_agg(scene->>'scene_id' ORDER BY ordinality)
     INTO v_scene_ids
     FROM jsonb_array_elements(v_sections) WITH ORDINALITY AS e(scene, ordinality);
-  IF array_position(v_scene_ids, NULL) IS NOT NULL OR array_position(v_scene_ids, '') IS NOT NULL THEN
+  IF array_position(v_scene_ids, NULL) IS NOT NULL OR EXISTS (
+    SELECT 1 FROM unnest(v_scene_ids) scene_id
+    WHERE scene_id <> btrim(scene_id)
+       OR scene_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+  ) THEN
     RAISE EXCEPTION 'Storyboard contains a scene without a stable scene ID' USING ERRCODE = '55000';
   END IF;
   IF EXISTS (
@@ -316,7 +355,8 @@ BEGIN
   IF p_expected_version IS NULL OR p_expected_version < 1 THEN
     RAISE EXCEPTION 'expectedVersion must be a positive integer' USING ERRCODE = '22023';
   END IF;
-  IF p_scene_id IS NULL OR btrim(p_scene_id) = '' OR char_length(p_scene_id) > 500 THEN
+  IF p_scene_id IS NULL OR p_scene_id <> btrim(p_scene_id)
+     OR p_scene_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' THEN
     RAISE EXCEPTION 'sceneId is required and must be 500 characters or fewer'
       USING ERRCODE = '22023';
   END IF;
@@ -385,7 +425,11 @@ BEGIN
   SELECT array_agg(scene->>'scene_id' ORDER BY ordinality)
     INTO v_scene_ids
     FROM jsonb_array_elements(v_sections) WITH ORDINALITY AS e(scene, ordinality);
-  IF array_position(v_scene_ids, NULL) IS NOT NULL OR array_position(v_scene_ids, '') IS NOT NULL THEN
+  IF array_position(v_scene_ids, NULL) IS NOT NULL OR EXISTS (
+    SELECT 1 FROM unnest(v_scene_ids) scene_id
+    WHERE scene_id <> btrim(scene_id)
+       OR scene_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+  ) THEN
     RAISE EXCEPTION 'Storyboard contains a scene without a stable scene ID' USING ERRCODE = '55000';
   END IF;
   IF EXISTS (

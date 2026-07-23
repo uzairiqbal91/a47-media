@@ -11,12 +11,13 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { randomUUID } from 'node:crypto'
 import {
   resolveWorkspaceActor,
   type WorkspaceActorSession,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { assertToolEnabled } from './tool-policy'
-import { getAgentToolRegistration, INVALID_TOOL_RESULT } from './tool-registry'
+import { assertToolEnabled, ToolNotEnabledError } from './tool-policy'
+import { getAgentToolRegistration } from './tool-registry'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
@@ -75,7 +76,31 @@ export interface ToolExecutionResult {
   success: boolean
   data?: unknown
   error?: string
+  errorId?: string
   completed?: boolean
+}
+
+function finalizeToolFailure(
+  registration: ReturnType<typeof getAgentToolRegistration>,
+  failureClass: string,
+  safeMessage = 'Tool execution could not be completed.',
+): ToolExecutionResult {
+  const errorId = randomUUID()
+  const loggedClass = /^[a-z0-9_-]{1,64}$/i.test(failureClass)
+    ? failureClass
+    : 'unexpected_error'
+  const boundedMessage = safeMessage.trim().slice(0, 1_000) || 'Tool execution could not be completed.'
+  console.error('[executeAgentTool] safe failure', {
+    toolName: registration?.name ?? 'unregistered',
+    failureClass: loggedClass,
+    errorId,
+  })
+  const result: ToolExecutionResult = {
+    success: false,
+    error: `${boundedMessage} Reference: ${errorId}`,
+    errorId,
+  }
+  return (registration?.renderSafeResult(result) ?? result) as ToolExecutionResult
 }
 
 export async function executeAgentTool(
@@ -90,11 +115,11 @@ export async function executeAgentTool(
   /** Audit context (the agent task id) for tools that stamp provenance. Absent for non-chat callers. */
   context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
+  const registration = getAgentToolRegistration(toolName)
   try {
     // Registry lookup and schema validation happen before any authorization or database work. The
     // runtime receives model strings, despite this public TypeScript signature being narrowed.
-    const registration = getAgentToolRegistration(toolName)
-    if (!registration) return { success: false, error: `Unknown tool: ${toolName}` }
+    if (!registration) return finalizeToolFailure(undefined, 'unknown_tool')
 
     const rawPipelineModality = toolName === 'generate_full_pipeline'
       ? args.modality ?? args.format
@@ -109,7 +134,11 @@ export async function executeAgentTool(
       : args
     const parsedArgs = registration.inputSchema.safeParse(argsForValidation)
     if (!parsedArgs.success) {
-      return { success: false, error: toolInputError(toolName, args, parsedArgs.error.issues[0]?.message) }
+      return finalizeToolFailure(
+        registration,
+        'input_validation',
+        toolInputError(toolName, args, parsedArgs.error.issues[0]?.message),
+      )
     }
     const validatedArgs = parsedArgs.data as Record<string, unknown>
 
@@ -125,13 +154,13 @@ export async function executeAgentTool(
       requiresOnboarded ? { requireOnboarded: true } : undefined,
     )
     if (!actor.ok) {
-      return {
-        success: false,
-        error:
-          actor.reason === 'infra_error'
-            ? 'Workspace access check failed. Try again.'
-            : 'Workspace not found or access denied',
-      }
+      return finalizeToolFailure(
+        registration,
+        `workspace_${actor.reason}`,
+        actor.reason === 'infra_error'
+          ? 'Workspace access check failed. Try again.'
+          : 'Workspace not found or access denied.',
+      )
     }
     const scoped: WorkspaceActorSession = actor
 
@@ -199,20 +228,34 @@ export async function executeAgentTool(
     }
 
     const result = await executeRegisteredHandler()
+    if (!result.success) {
+      return finalizeToolFailure(
+        registration,
+        'authored_refusal',
+        result.error ?? 'Tool execution could not be completed.',
+      )
+    }
     const validatedResult = registration.outputSchema.safeParse(result)
     if (!validatedResult.success) {
       console.error('[executeAgentTool] invalid registered output', {
         toolName,
         issues: validatedResult.error.issues.map((issue) => issue.path.join('.')).slice(0, 10),
       })
-      return INVALID_TOOL_RESULT
+      return finalizeToolFailure(registration, 'invalid_registered_output')
     }
-    return validatedResult.data as ToolExecutionResult
+    return registration.renderSafeResult(validatedResult.data) as ToolExecutionResult
   } catch (error) {
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : 'Tool execution failed',
+    if (error instanceof ToolNotEnabledError) {
+      return finalizeToolFailure(
+        registration,
+        'tool_disabled',
+        'This tool is not enabled for this workspace.',
+      )
     }
+    return finalizeToolFailure(
+      registration,
+      error instanceof Error ? error.name : typeof error,
+    )
   }
 }
 
@@ -258,7 +301,7 @@ async function executeResearchTopic(
 
   const result = await researchTopicToArticle({ topic, userId, serviceClient })
   if (!result.ok) {
-    return { success: false, error: result.error }
+    return { success: false, error: 'Live research could not be completed.' }
   }
 
   return {
@@ -314,7 +357,7 @@ async function executeSearchArticles(
   const { data: articles, error } = await query.order('date', { ascending: false }).limit(10)
 
   if (error) {
-    return { success: false, error: error.message }
+    return { success: false, error: 'Article search is temporarily unavailable.' }
   }
 
   return {
@@ -481,7 +524,7 @@ async function executeGenerateFullPipeline(
   )
 
   if (prepResult.skipped) {
-    return { success: false, error: prepResult.reason }
+    return { success: false, error: 'Content generation could not be prepared.' }
   }
 
   let contentResult: Awaited<ReturnType<typeof routeByFormat>>
@@ -569,7 +612,7 @@ async function executeGetWorkspaceStatus(
           id: c.id,
           title: (news as Record<string, unknown> | null)?.title ?? 'Untitled',
           format: (formatSpec as Record<string, unknown> | null)?.spec_name ?? 'unknown',
-          status: c.review_status,
+          status: c.review_status ?? 'unknown',
           confidenceScore: c.confidence_score,
           createdAt: c.created_at,
         }
@@ -692,7 +735,7 @@ async function executeListContentFeed(
       title: newsObj?.title ?? 'Untitled',
       summary: ((newsObj?.summary as string) ?? '').slice(0, 100),
       format: specName ?? 'unknown',
-      status: item.review_status,
+      status: item.review_status ?? 'unknown',
       confidenceScore: item.confidence_score,
       createdAt: item.created_at,
     }
@@ -752,7 +795,12 @@ async function executePublishContent(
       await assertPublishAllowed(serviceClient, contentOutputId, userId)
     } catch (e) {
       const mapped = publishBlockedToHttp(e)
-      return { success: false, error: mapped ? `Compliance gate blocked publish: ${mapped.body.error}` : (e as Error).message }
+      return {
+        success: false,
+        error: mapped
+          ? `Compliance gate blocked publish: ${mapped.body.error}`
+          : 'Compliance gate could not verify this publish request.',
+      }
     }
   }
 
@@ -838,6 +886,19 @@ async function executeGetVideoAssembly(
   const modernSections = Array.isArray(storyboard?.sections) ? (storyboard!.sections as StoryboardSection[]) : null
   const legacySections = ((storyboard?.graphic_structure as Record<string, unknown> | undefined)?.sections ?? []) as Array<Record<string, unknown>>
   const sections = (modernSections ?? legacySections) as Array<Record<string, unknown>>
+  const assemblyVersion = storyboard?.assembly_version
+  const sceneIds = sections.map((section) => section.scene_id)
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+  if (
+    !Number.isInteger(assemblyVersion)
+    || Number(assemblyVersion) < 1
+    || sections.length === 0
+    || sceneIds.some((sceneId) =>
+      typeof sceneId !== 'string' || sceneId !== sceneId.trim() || !uuidPattern.test(sceneId))
+    || new Set(sceneIds).size !== sceneIds.length
+  ) {
+    return { success: false, error: 'Video assembly has invalid stored identity or version' }
+  }
 
   const agentVideo = ((run?.metadata as { agent_video?: AgentVideoMeta } | null)?.agent_video ?? null)
   const status = modernSections
@@ -857,7 +918,7 @@ async function executeGetVideoAssembly(
         assemblyState: deriveAssemblyState({ videoStatus: contentOutput.video_status, failedCount: 0 }),
         scenes: legacySections.map((s, i) => ({
           index: i,
-          ...(typeof s.scene_id === 'string' && s.scene_id ? { sceneId: s.scene_id } : {}),
+          sceneId: s.scene_id as string,
           title: (s.title || s.heading || `Scene ${i + 1}`) as string,
           duration: (s.duration || s.estimated_duration || 12) as number,
         })),
@@ -870,11 +931,7 @@ async function executeGetVideoAssembly(
     const duration = (section.duration || section.estimated_duration || 12) as number
     const scene = {
       index: i,
-      ...(
-        typeof section.scene_id === 'string' && section.scene_id
-          ? { sceneId: section.scene_id }
-          : {}
-      ),
+      sceneId: section.scene_id as string,
       startTime: currentTime,
       caption: ((section.script || section.narration || section.caption || '') as string).slice(0, 150),
       confidence: (section.confidence as number) ?? null,
@@ -888,10 +945,7 @@ async function executeGetVideoAssembly(
     data: {
       id: contentOutput.id,
       assemblyId: contentOutput.id,
-      version:
-        Number.isInteger(storyboard?.assembly_version) && Number(storyboard?.assembly_version) >= 1
-          ? Number(storyboard?.assembly_version)
-          : 1,
+      version: Number(assemblyVersion),
       title: (news as Record<string, unknown> | null)?.title ?? 'Untitled Video',
       format: (formatSpec as Record<string, unknown> | null)?.spec_name ?? 'video',
       videoUrl: contentOutput.video_url,
@@ -917,7 +971,8 @@ async function executeReorderVideoScenes(
     p_ordered_scene_ids: orderedSceneIds,
   })
   if (error || !data) {
-    return { success: false, error: error?.message ?? 'Failed to save scene order' }
+    const stale = error?.message?.match(/stale assembly version[^.]{0,160}/i)?.[0]
+    return { success: false, error: stale ?? 'Failed to save scene order' }
   }
   return { success: true, data }
 }
@@ -977,7 +1032,9 @@ async function executeRenderVideo(
         }),
       })
     } catch (error) {
-      console.error('[AgentRenderVideo] Worker request failed:', error)
+      console.error('[AgentRenderVideo] worker request failed', {
+        errorClass: error instanceof Error ? error.name : typeof error,
+      })
     }
   }
 
@@ -1040,7 +1097,14 @@ async function executeResolvePartialVideo(
       actor: { userId, via: 'agent', agentTaskId: context?.agentTaskId ?? null },
       mode: 'accept_partial',
     })
-    if (!result.ok) return { success: false, error: result.reason }
+    if (!result.ok) {
+      return {
+        success: false,
+        error: result.status === 409
+          ? 'A render is in progress for this video — try again shortly.'
+          : 'Partial-video action could not be completed.',
+      }
+    }
     return {
       success: true,
       data: {
@@ -1098,8 +1162,8 @@ async function executeResolvePartialVideo(
     visualStyle: (meta?.visualStyle ?? null) as VisualStyle | null,
     retryFailed: true,
   })
-  if (render.refused) return { success: false, error: `Retry refused: ${render.reason}` }
-  if (!render.ok) return { success: false, error: render.reason ?? 'Another render is in progress — try again shortly.' }
+  if (render.refused) return { success: false, error: 'Retry request was refused.' }
+  if (!render.ok) return { success: false, error: 'Another render is in progress — try again shortly.' }
   return {
     success: true,
     data: {
@@ -1199,7 +1263,9 @@ async function executeGenerateVideo(
       })
       sections = built.sections
     } catch (err) {
-      const message = err instanceof StoryboardError ? err.message : 'Failed to build a storyboard.'
+      const message = err instanceof StoryboardError
+        ? 'The requested storyboard could not be built.'
+        : 'Failed to build a storyboard.'
       return { success: false, error: message }
     }
 
@@ -1217,7 +1283,7 @@ async function executeGenerateVideo(
       researchDerived,
     })
     if (!persisted.ok) {
-      return { success: false, error: `Storyboard could not be saved: ${persisted.reason ?? 'unknown'}` }
+      return { success: false, error: 'Storyboard could not be saved.' }
     }
 
     return {
@@ -1274,7 +1340,12 @@ async function executeGenerateVideo(
     researchDerived,
   })
   if (scene.status !== 202) {
-    return { success: false, error: typeof scene.body.error === 'string' ? scene.body.error : 'Scene submission failed' }
+    return {
+      success: false,
+      error: scene.status === 402
+        ? 'Insufficient credits for this video.'
+        : 'Scene submission failed',
+    }
   }
   return { success: true, data: { route: 'single_scene', ...scene.body } }
 }
@@ -1386,15 +1457,36 @@ async function executeGenerateAvatar(
         console.warn('[executeGenerateAvatar] feed link skipped:', link.reason)
       }
     } catch (bridgeErr) {
-      console.error('[executeGenerateAvatar] feed link failed:', bridgeErr instanceof Error ? bridgeErr.message : bridgeErr)
+      console.error('[executeGenerateAvatar] feed link failed', {
+        errorClass: bridgeErr instanceof Error ? bridgeErr.name : typeof bridgeErr,
+      })
     }
 
     return { success: true, data: { id: result.id, status: result.status } }
   } catch (err) {
     if (err instanceof AvatarSubmitError) {
-      return { success: false, error: err.message }
+      const safeMessages = [
+        'AI Avatars is temporarily unavailable',
+        'Unknown avatar',
+        'Generate an avatar first',
+        'A script is required',
+        'A voice is required',
+        'Selected voice is unavailable',
+        'Insufficient credits',
+        'Hourly limit reached. Please try again later.',
+        'Studio busy — all avatar slots are in use. Try again shortly.',
+        'Studio busy — please retry in a moment.',
+        'Studio busy — try again shortly.',
+        'This avatar photo could not be used. Please pick a clear, front-facing avatar.',
+      ]
+      const safeMessage = safeMessages.includes(err.message)
+        || /^Script must be \d+ characters or fewer$/.test(err.message)
+        || /^Synthesized audio duration is invalid/.test(err.message)
+        ? err.message
+        : 'Avatar generation failed'
+      return { success: false, error: safeMessage }
     }
-    return { success: false, error: err instanceof Error ? err.message : 'Avatar generation failed' }
+    return { success: false, error: 'Avatar generation failed' }
   }
 }
 

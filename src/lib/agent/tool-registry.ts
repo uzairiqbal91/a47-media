@@ -1,5 +1,10 @@
 import { z } from 'zod'
-import { AVATAR_CREDITS_PER_SECOND, MAX_SCRIPT_CHARS } from '@/lib/ai/ai-avatar-models'
+import {
+  calculateAvatarCreditCost,
+  MAX_AVATAR_DURATION_SECONDS,
+  MAX_SCRIPT_CHARS,
+} from '@/lib/ai/ai-avatar-models'
+import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
 
 export const EXPECTED_AGENT_TOOLS = [
@@ -54,6 +59,7 @@ const id = (description: string) => z.string().trim().min(1).max(500).describe(d
 const failureOutputSchema = z.object({
   success: z.literal(false),
   error: z.string().min(1).max(8_000),
+  errorId: z.string().uuid().optional(),
 })
 const sourceOutputSchema = z.looseObject({
   url: z.string(),
@@ -142,14 +148,20 @@ const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     videoStatus: z.string().nullable(),
     videoStage: z.string().nullable(),
     assemblyState: z.string(),
-    scenes: z.array(z.looseObject({ index: z.number().int().nonnegative() })),
-    sceneDetails: z.array(z.looseObject({ index: z.number().int().nonnegative() })),
+    scenes: z.array(z.looseObject({
+      index: z.number().int().nonnegative(),
+      sceneId: z.string().uuid(),
+    })),
+    sceneDetails: z.array(z.looseObject({
+      index: z.number().int().nonnegative(),
+      sceneId: z.string().uuid(),
+    })),
   })),
   reorder_video_scenes: outputSchema(z.object({
     assemblyId: z.string(),
     previousVersion: z.number().int().positive(),
     version: z.number().int().positive(),
-    orderedSceneIds: z.array(z.string()),
+    orderedSceneIds: z.array(z.string().uuid()),
   })),
   render_video: outputSchema(z.object({
     contentOutputId: z.string(),
@@ -190,7 +202,7 @@ const SENSITIVE_RESULT_KEYS = [
   'token', 'secret', 'credential', 'apikey', 'authorization', 'password', 'cookie',
   'privatekey', 'signingkey', 'servicekey', 'bearer', 'session', 'jwt', 'headers',
 ] as const
-const MAX_SAFE_RESULT_BYTES = 32 * 1024
+export const MAX_SAFE_RESULT_BYTES = 32 * 1024
 
 function sensitiveResultKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -214,7 +226,17 @@ function redactValidatedResult(output: unknown): unknown {
   const redacted = redactResult(output)
   const encoded = JSON.stringify(redacted ?? null)
   if (Buffer.byteLength(encoded, 'utf8') <= MAX_SAFE_RESULT_BYTES) return redacted
-  return { truncated: true }
+  if (redacted && typeof redacted === 'object' && (redacted as { success?: unknown }).success === true) {
+    return {
+      success: true,
+      ...((redacted as { completed?: unknown }).completed === true ? { completed: true } : {}),
+      data: {
+        truncated: true,
+        message: 'Successful tool result exceeded the safe response limit.',
+      },
+    }
+  }
+  return INVALID_TOOL_RESULT
 }
 
 type RegistrationInput = Omit<AgentToolRegistration<unknown, unknown>,
@@ -356,7 +378,7 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
     inputSchema: z.object({
       assemblyId: z.string().uuid().describe('The assembly/content output ID returned by get_video_assembly'),
       expectedVersion: z.number().int().min(1).describe('The current assembly version returned by get_video_assembly'),
-      orderedSceneIds: z.array(z.string().trim().min(1).max(500)).min(1).max(100)
+      orderedSceneIds: z.array(z.string().uuid()).min(1).max(100)
         .refine((values) => new Set(values).size === values.length, 'orderedSceneIds must contain unique scene IDs')
         .describe('Every scene ID exactly once, in the desired order'),
     }),
@@ -386,8 +408,8 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
     }),
     executionClass: 'async_effect', approval: 'never', availability: 'default',
     maxCredits: Math.max(
-      MAX_SCRIPT_CHARS * AVATAR_CREDITS_PER_SECOND,
-      MAX_SCENES * MAX_SCENE_SECONDS,
+      calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS),
+      calculateVideoCreditCost('seedance-2-0', MAX_SCENES * MAX_SCENE_SECONDS, '720p'),
     ), timeoutMs: 300_000, retry: 'observe_existing',
     operationKeys: ['route', 'submit_generation', 'observe_generation'],
   }),
@@ -404,7 +426,7 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
       article_id: id('Optional backing research article ID for source citations').optional(),
     }),
     executionClass: 'async_effect', approval: 'never', availability: 'default',
-    maxCredits: MAX_SCRIPT_CHARS * AVATAR_CREDITS_PER_SECOND,
+    maxCredits: calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS),
     timeoutMs: 300_000, retry: 'observe_existing',
     operationKeys: ['synthesize_voice', 'submit_avatar', 'observe_avatar'],
   }),
@@ -442,7 +464,11 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
       confirm: z.literal(true).describe('Must be true only after the human explicitly chose this action.'),
     }),
     executionClass: 'async_effect', approval: 'accept_partial', availability: 'default',
-    maxCredits: MAX_SCENES * MAX_SCENE_SECONDS,
+    maxCredits: calculateVideoCreditCost(
+      'seedance-2-0',
+      MAX_SCENES * MAX_SCENE_SECONDS,
+      '720p',
+    ),
     timeoutMs: 300_000, retry: 'observe_existing',
     operationKeys: ['retry_failed_scenes', 'accept_partial_stitch'],
   }),

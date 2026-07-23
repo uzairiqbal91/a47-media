@@ -15,6 +15,8 @@ export const AVATAR_ASPECT_RATIO = '9:16' as const
 // Limits & pricing (env-overridable)
 // ============================================================
 export const MAX_SCRIPT_CHARS = 900
+/** Hard provider/billing safety ceiling for the synthesized WAV and resulting avatar video. */
+export const MAX_AVATAR_DURATION_SECONDS = 300
 
 /** User-facing credit rate. Avatar IV ≈ $0.067/s → 2 cr/s ≈ 79–86% margin. */
 export const AVATAR_CREDITS_PER_SECOND =
@@ -40,6 +42,18 @@ export function isAvatarStudioEnabled(): boolean {
 /** credits = ceil(audio seconds) × rate. Audio length determines video length. */
 export function calculateAvatarCreditCost(audioDurationSec: number): number {
   return Math.max(1, Math.ceil(audioDurationSec)) * AVATAR_CREDITS_PER_SECOND
+}
+
+/** Fail closed before persistence, billing, upload, or provider submission. */
+export function assertAvatarDurationWithinLimit(audioDurationSec: number): number {
+  if (
+    !Number.isFinite(audioDurationSec)
+    || audioDurationSec <= 0
+    || audioDurationSec > MAX_AVATAR_DURATION_SECONDS
+  ) {
+    throw new Error(`Avatar audio duration must be between 0 and ${MAX_AVATAR_DURATION_SECONDS} seconds`)
+  }
+  return audioDurationSec
 }
 
 /** Generating an avatar portrait (GPT Image 2, 9:16) costs this many credits. */
