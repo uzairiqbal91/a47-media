@@ -49,8 +49,12 @@ WITH normalized AS (
       ),
       '{assembly_version}',
       CASE
-        WHEN (r.storyboard->>'assembly_version') ~ '^[1-9][0-9]*$'
-          THEN to_jsonb((r.storyboard->>'assembly_version')::integer)
+        WHEN (r.storyboard->>'assembly_version') ~ '^[1-9][0-9]*$' THEN
+          CASE
+            WHEN (r.storyboard->>'assembly_version')::numeric <= 2147483647
+              THEN to_jsonb((r.storyboard->>'assembly_version')::integer)
+            ELSE '1'::jsonb
+          END
         ELSE '1'::jsonb
       END,
       true
@@ -64,20 +68,40 @@ WITH normalized AS (
     )
     AND jsonb_typeof(r.storyboard->'sections') = 'array'
     AND (
-      NOT COALESCE((r.storyboard->>'assembly_version') ~ '^[1-9][0-9]*$', false)
-      OR EXISTS (
-        SELECT 1
-        FROM jsonb_array_elements(r.storyboard->'sections') scene
-        WHERE NOT COALESCE(
-          btrim(scene->>'scene_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
-          false
-        )
+      NOT COALESCE(
+        CASE
+          WHEN jsonb_typeof(r.storyboard->'assembly_version') = 'number' THEN
+            CASE
+              WHEN (r.storyboard->>'assembly_version') ~ '^[1-9][0-9]*$'
+                THEN (r.storyboard->>'assembly_version')::numeric <= 2147483647
+              ELSE false
+            END
+          ELSE false
+        END,
+        false
       )
       OR EXISTS (
         SELECT 1
         FROM jsonb_array_elements(r.storyboard->'sections') scene
-        WHERE COALESCE(NULLIF(scene->>'scene_id', ''), NULLIF(scene->>'id', '')) IS NOT NULL
-        GROUP BY COALESCE(NULLIF(scene->>'scene_id', ''), NULLIF(scene->>'id', ''))
+        WHERE NOT COALESCE(
+          btrim(scene->>'scene_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+          AND scene->>'scene_id' = lower(btrim(scene->>'scene_id')),
+          false
+        )
+      )
+      OR EXISTS (
+        SELECT 1 FROM (
+          SELECT CASE
+            WHEN btrim(scene->>'scene_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+              THEN lower(btrim(scene->>'scene_id'))
+            WHEN btrim(scene->>'id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+              THEN lower(btrim(scene->>'id'))
+            ELSE NULL
+          END AS canonical_id
+          FROM jsonb_array_elements(r.storyboard->'sections') scene
+        ) normalized_scene
+        WHERE canonical_id IS NOT NULL
+        GROUP BY canonical_id
         HAVING count(*) > 1
       )
     )
@@ -135,8 +159,12 @@ WITH normalized AS (
       ),
       '{assembly_version}',
       CASE
-        WHEN (r.storyboard->>'assembly_version') ~ '^[1-9][0-9]*$'
-          THEN to_jsonb((r.storyboard->>'assembly_version')::integer)
+        WHEN (r.storyboard->>'assembly_version') ~ '^[1-9][0-9]*$' THEN
+          CASE
+            WHEN (r.storyboard->>'assembly_version')::numeric <= 2147483647
+              THEN to_jsonb((r.storyboard->>'assembly_version')::integer)
+            ELSE '1'::jsonb
+          END
         ELSE '1'::jsonb
       END,
       true
@@ -151,20 +179,40 @@ WITH normalized AS (
     AND jsonb_typeof(r.storyboard->'sections') IS DISTINCT FROM 'array'
     AND jsonb_typeof(r.storyboard->'graphic_structure'->'sections') = 'array'
     AND (
-      NOT COALESCE((r.storyboard->>'assembly_version') ~ '^[1-9][0-9]*$', false)
-      OR EXISTS (
-        SELECT 1
-        FROM jsonb_array_elements(r.storyboard->'graphic_structure'->'sections') scene
-        WHERE NOT COALESCE(
-          btrim(scene->>'scene_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
-          false
-        )
+      NOT COALESCE(
+        CASE
+          WHEN jsonb_typeof(r.storyboard->'assembly_version') = 'number' THEN
+            CASE
+              WHEN (r.storyboard->>'assembly_version') ~ '^[1-9][0-9]*$'
+                THEN (r.storyboard->>'assembly_version')::numeric <= 2147483647
+              ELSE false
+            END
+          ELSE false
+        END,
+        false
       )
       OR EXISTS (
         SELECT 1
         FROM jsonb_array_elements(r.storyboard->'graphic_structure'->'sections') scene
-        WHERE COALESCE(NULLIF(scene->>'scene_id', ''), NULLIF(scene->>'id', '')) IS NOT NULL
-        GROUP BY COALESCE(NULLIF(scene->>'scene_id', ''), NULLIF(scene->>'id', ''))
+        WHERE NOT COALESCE(
+          btrim(scene->>'scene_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+          AND scene->>'scene_id' = lower(btrim(scene->>'scene_id')),
+          false
+        )
+      )
+      OR EXISTS (
+        SELECT 1 FROM (
+          SELECT CASE
+            WHEN btrim(scene->>'scene_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+              THEN lower(btrim(scene->>'scene_id'))
+            WHEN btrim(scene->>'id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+              THEN lower(btrim(scene->>'id'))
+            ELSE NULL
+          END AS canonical_id
+          FROM jsonb_array_elements(r.storyboard->'graphic_structure'->'sections') scene
+        ) normalized_scene
+        WHERE canonical_id IS NOT NULL
+        GROUP BY canonical_id
         HAVING count(*) > 1
       )
     )

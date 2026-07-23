@@ -389,3 +389,34 @@ npm run test:run -- __tests__/lib/agent/agent-tools.test.ts \
 # Test Files  9 passed (9)
 # Tests       69 passed (69)
 ```
+
+## Final Minor: canonical backfill storage
+
+The backfill now distinguishes merely parseable legacy values from canonical persisted values:
+
+- a positive integer stored as a JSON string is selected and rewritten as a JSON number while
+  preserving its value when it fits the RPC's PostgreSQL `integer` contract;
+- canonical scene IDs are stored as exact trimmed lowercase UUID strings;
+- padded and/or mixed-case aliases are normalized before duplicate detection, so only the first
+  canonical identity survives and later duplicates receive fresh UUIDs;
+- already canonical agent-video storyboards still retain their `xmin`, and unrelated current
+  content kinds remain outside the backfill.
+
+Test-first real-PostgreSQL evidence:
+
+```text
+npm run test:integration -- __tests__/integration/reorder-agent-video-scenes.test.ts
+# RED: Test Files 1 failed; Tests 2 failed | 31 passed
+# GREEN: Test Files 1 passed; Tests 33 passed
+
+npm run test:run -- src/lib/agent/__tests__/tool-registry.test.ts \
+  __tests__/lib/agent/reorder-video-scenes.test.ts \
+  __tests__/lib/agent/scene-status-parity.test.ts \
+  src/app/api/w/[workspaceId]/video/[id]/assembly/route.test.ts \
+  __tests__/components/video-assembly-cas-contract.test.ts
+# Test Files  5 passed (5)
+# Tests       25 passed (25)
+
+git diff --check
+# exit 0
+```

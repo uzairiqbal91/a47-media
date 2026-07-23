@@ -212,6 +212,80 @@ describe('reorder_agent_video_scenes RPC', () => {
     })
   })
 
+  it('canonicalizes a JSON-string assembly version while preserving its positive value', async () => {
+    await asAdmin(async (db) => {
+      const seed = await seedAssembly()
+      await db.query(
+        `UPDATE runs
+            SET storyboard = jsonb_set(storyboard, '{assembly_version}', '"7"'::jsonb, false)
+          WHERE id = $1`,
+        [seed.runId],
+      )
+      const before = await db.query<{ xmin: string }>(
+        'SELECT xmin::text FROM runs WHERE id = $1',
+        [seed.runId],
+      )
+      const migration = readFileSync(
+        join(process.cwd(), 'supabase/migrations/20260722170048_agent_video_scene_reorder_cas.sql'),
+        'utf8',
+      )
+      const backfill = migration.match(/-- Stable scene identity[\s\S]*?(?=CREATE OR REPLACE FUNCTION)/)?.[0]
+      await db.query(backfill!)
+      const after = await db.query<{
+        xmin: string
+        versionType: string
+        versionValue: number
+      }>(
+        `SELECT xmin::text,
+                jsonb_typeof(storyboard->'assembly_version') AS "versionType",
+                (storyboard->>'assembly_version')::integer AS "versionValue"
+           FROM runs
+          WHERE id = $1`,
+        [seed.runId],
+      )
+      expect(after.rows[0].xmin).not.toBe(before.rows[0].xmin)
+      expect(after.rows[0].versionType).toBe('number')
+      expect(after.rows[0].versionValue).toBe(7)
+    })
+  })
+
+  it('canonicalizes padded mixed-case scene UUIDs and detects duplicates canonically', async () => {
+    await asAdmin(async (db) => {
+      const seed = await seedAssembly()
+      const canonicalId = '00000000-0000-4000-8000-00000000000a'
+      await db.query(
+        `UPDATE runs
+            SET storyboard = jsonb_set(
+              storyboard,
+              '{sections}',
+              $2::jsonb,
+              false
+            )
+          WHERE id = $1`,
+        [
+          seed.runId,
+          JSON.stringify([
+            { scene_id: `  ${canonicalId.toUpperCase()}  `, title: 'First' },
+            { scene_id: canonicalId, title: 'Duplicate' },
+          ]),
+        ],
+      )
+      const migration = readFileSync(
+        join(process.cwd(), 'supabase/migrations/20260722170048_agent_video_scene_reorder_cas.sql'),
+        'utf8',
+      )
+      const backfill = migration.match(/-- Stable scene identity[\s\S]*?(?=CREATE OR REPLACE FUNCTION)/)?.[0]
+      await db.query(backfill!)
+      const storyboard = await currentStoryboard(seed.runId)
+      const sceneIds = (storyboard.sections as Array<{ scene_id: string }>)
+        .map((scene) => scene.scene_id)
+      expect(sceneIds[0]).toBe(canonicalId)
+      expect(sceneIds[1]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+      expect(sceneIds[1]).not.toBe(canonicalId)
+      expect(new Set(sceneIds).size).toBe(2)
+    })
+  })
+
   it('does not scan or rewrite storyboard-shaped runs outside current agent-video outputs', async () => {
     await asAdmin(async (db) => {
       const actorId = await seedUser(db)
