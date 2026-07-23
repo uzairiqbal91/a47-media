@@ -5747,6 +5747,17 @@ export type Database = {
         }
         Returns: number
       }
+      edit_agent_video_scene: {
+        Args: {
+          p_assembly_id: string
+          p_expected_version: number
+          p_image_prompt: string
+          p_narration: string
+          p_scene_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       feed_nearest_centroid: {
         Args: {
           match_threshold: number

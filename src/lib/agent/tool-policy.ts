@@ -95,13 +95,22 @@ export async function loadEnabledTools(
   workspaceId: string,
   client: SupabaseClient,
 ): Promise<Set<AgentToolName>> {
-  const { data } = await client
+  const { data, error } = await client
     .from('client_workspaces')
     .select('agent_config')
     .eq('id', workspaceId)
     .single()
 
-  return resolveEnabledTools((data as { agent_config?: unknown } | null)?.agent_config)
+  if (error || !data || !Object.prototype.hasOwnProperty.call(data, 'agent_config')) {
+    throw new ToolPolicyReadError(
+      error ? 'database read failed' : 'workspace or agent_config is missing',
+    )
+  }
+  const config = (data as { agent_config: unknown }).agent_config
+  if (!agentConfigSchema.safeParse(config).success) {
+    throw new ToolPolicyReadError('workspace agent_config is malformed')
+  }
+  return resolveEnabledTools(config)
 }
 
 /**
@@ -126,5 +135,13 @@ export class ToolNotEnabledError extends Error {
       `Tool "${toolName}" is not enabled for this workspace. An operator must enable it in the workspace's agent config.`,
     )
     this.name = 'ToolNotEnabledError'
+  }
+}
+
+/** No tool — including complete_task — is available without an authoritative policy read. */
+export class ToolPolicyReadError extends Error {
+  constructor(reason: string) {
+    super(`Tool policy could not be loaded: ${reason}.`)
+    this.name = 'ToolPolicyReadError'
   }
 }

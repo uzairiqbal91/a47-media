@@ -7,6 +7,8 @@ import {
   getAgentToolRegistration,
 } from '@/lib/agent/tool-registry'
 import { AGENT_TOOL_DEFINITIONS } from '@/lib/agent/tool-definitions'
+import { AVATAR_CREDITS_PER_SECOND, MAX_SCRIPT_CHARS } from '@/lib/ai/ai-avatar-models'
+import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
 
 describe('production agent tool registry', () => {
   it('is the exact duplicate-free 17-tool inventory', () => {
@@ -57,11 +59,26 @@ describe('production agent tool registry', () => {
     expect(research).toBeDefined()
     expect(
       research?.renderSafeResult({
+        success: true,
+        data: {
+          article_id: 'article-1',
+          title: 'Safe title',
+          summary: 'Safe summary',
+          source_count: 0,
+          sources: [],
+          apiKey: 'must-not-survive',
+        },
+      }),
+    ).toEqual({
+      success: true,
+      data: {
         article_id: 'article-1',
         title: 'Safe title',
-        apiKey: 'must-not-survive',
-      }),
-    ).toEqual({ article_id: 'article-1', title: 'Safe title' })
+        summary: 'Safe summary',
+        source_count: 0,
+        sources: [],
+      },
+    })
   })
 
   it('classifies effect retries without granting blind post-contact reclaim', () => {
@@ -70,5 +87,77 @@ describe('production agent tool registry', () => {
         expect(['proven_pre_submit_only', 'observe_existing']).toContain(tool.retry)
       }
     }
+  })
+
+  it('declares the exact replay checkpoints Task 6 will implement', () => {
+    expect(getAgentToolRegistration('generate_full_pipeline')?.operationKeys).toEqual([
+      'prepare',
+      'generate-angles',
+      'select-angle',
+      'build-storyboard',
+      'generate-content',
+      'run-compliance',
+      'render-carousel',
+      'synthesize-audio',
+      'finalize',
+    ])
+  })
+
+  it('uses a distinct, meaningful output contract for every tool', () => {
+    const schemas = AGENT_TOOL_REGISTRY.map((tool) => z.toJSONSchema(tool.outputSchema))
+    expect(schemas.every((schema) => JSON.stringify(schema).includes('"success"'))).toBe(true)
+    expect(new Set(schemas.map((schema) => JSON.stringify(schema))).size).toBe(EXPECTED_AGENT_TOOLS.length)
+
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      expect(tool.outputSchema.safeParse({}).success).toBe(false)
+      expect(tool.outputSchema.safeParse({ success: false, error: 'safe refusal' }).success).toBe(true)
+      expect(tool.renderSafeResult({ apiKey: 'secret' } as never)).toEqual({
+        success: false,
+        error: 'Tool result did not match its registered output contract.',
+      })
+    }
+  })
+
+  it('validates representative success and invalid success results for all 17 tools', () => {
+    const successData: Record<string, unknown> = {
+      research_topic: { article_id: 'a', title: 't', summary: 's', source_count: 0, sources: [] },
+      search_articles: { articles: [], count: 0 },
+      generate_full_pipeline: { runId: 'r', format: 'text', reviewStatus: 'draft', confidenceScore: 1, article: 'a', gatedForApproval: false },
+      get_workspace_status: { stats: {}, recentContent: [] },
+      review_content: { contentOutputId: 'c', action: 'approve', newStatus: 'approved', reason: null },
+      list_content_feed: { items: [], count: 0 },
+      publish_content: { contentOutputId: 'c', platforms: ['x'], status: 'published' },
+      get_video_assembly: { id: 'c', assemblyId: 'c', version: 1, title: 't', format: 'video', videoUrl: null, totalDuration: 0, sceneCount: 0, reviewStatus: 'draft', videoStatus: 'storyboarding', videoStage: null, assemblyState: 'storyboarding', scenes: [], sceneDetails: [] },
+      reorder_video_scenes: { assemblyId: '00000000-0000-4000-8000-000000000001', previousVersion: 1, version: 2, orderedSceneIds: ['s'] },
+      render_video: { contentOutputId: 'c', status: 'rendering' },
+      generate_video: { route: 'single_scene', generationId: 'g' },
+      generate_avatar: { id: 'a', status: 'pending' },
+      get_avatar_status: { id: 'a', status: 'pending' },
+      list_avatars: { avatars: [], count: 0 },
+      delete_avatar: { id: 'a', deleted: true },
+      resolve_partial_video: { contentOutputId: 'c', action: 'retry_failed' },
+      complete_task: { summary: 'done' },
+    }
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      const envelope = {
+        success: true,
+        ...(tool.name === 'complete_task' ? { completed: true } : {}),
+        data: successData[tool.name],
+      }
+      expect(tool.outputSchema.safeParse(envelope).success, tool.name).toBe(true)
+      expect(tool.outputSchema.safeParse({ success: true, data: { wrong: true } }).success, tool.name).toBe(false)
+    }
+  })
+
+  it('derives media credit ceilings from enforced domain constants', () => {
+    const avatarCap = MAX_SCRIPT_CHARS * AVATAR_CREDITS_PER_SECOND
+    expect(getAgentToolRegistration('generate_avatar')?.maxCredits).toBe(avatarCap)
+    expect(getAgentToolRegistration('generate_video')?.maxCredits).toBe(
+      Math.max(avatarCap, MAX_SCENES * MAX_SCENE_SECONDS),
+    )
+    expect(getAgentToolRegistration('resolve_partial_video')?.maxCredits).toBe(
+      MAX_SCENES * MAX_SCENE_SECONDS,
+    )
+    expect(getAgentToolRegistration('render_video')?.maxCredits).toBe(0)
   })
 })

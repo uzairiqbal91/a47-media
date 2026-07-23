@@ -199,3 +199,109 @@ npm run test:integration
 git diff --check
 # exit 0
 ```
+
+## Reviewer follow-up — enforcement gaps closed
+
+The first review found that the registry boundary was correct for agent reorder calls but incomplete
+for the human assembly surface and too permissive in three registry-adjacent areas. The follow-up is
+a separate commit and keeps the exact public 17-name inventory.
+
+### Browser assembly CAS
+
+- `GET /assembly` now returns top-level `assemblyId` and `version`; every persisted scene is exposed
+  with its immutable `sceneId`. Invalid persisted storyboards with missing/duplicate IDs fail closed
+  instead of inventing a position-derived identity.
+- The server-rendered assembly page passes the current version and stable IDs into SmartAssembly.
+  SmartAssembly sends `{expectedVersion, orderedSceneIds}` for reorder and
+  `{expectedVersion, sceneId, narration, image_prompt}` for scene edits. It accepts the returned
+  version after each write and refetches/reconciles the authoritative assembly on HTTP 409.
+- The browser reorder route now calls the same `reorder_agent_video_scenes` RPC as the agent.
+- Added `edit_agent_video_scene`, a service-role-only `SECURITY DEFINER` RPC. It locks content output
+  then run, validates workspace/kind/review/video state/version/stable identity, changes only
+  `narration` and/or `image_prompt` within the existing limits, preserves render/billing fields, and
+  increments `assembly_version`.
+- Both RPCs accept only `draft`/`pending_review` + `video_status='storyboarding'` +
+  `content.kind='agent_video_storyboard'`. Approval and authoring now serialize on the same content
+  output row. The only remaining whole-storyboard writer is the post-approval render pipeline;
+  pre-review browser writes can no longer bypass CAS.
+- Backfill predicates now update only rows whose version or scene identities need repair; valid rows
+  are not rewritten.
+
+### Registry and policy enforcement
+
+- `loadEnabledTools` now throws on database error, missing workspace/config, or malformed config.
+  Default tools and even `complete_task` require a successful authoritative policy read.
+- All 17 tools now have distinct standard success/failure envelope schemas with tool-specific success
+  data. `executeAgentTool` validates handler results; an invalid success is replaced with a bounded,
+  opaque contract error. `renderSafeResult` redacts only after that same validation.
+- `generate_full_pipeline` advertises the exact Task 6 checkpoint keys:
+  `prepare`, `generate-angles`, `select-angle`, `build-storyboard`, `generate-content`,
+  `run-compliance`, `render-carousel`, `synthesize-audio`, `finalize`.
+- The legacy `format` alias is normalized before Zod validation, including
+  `format:'infographic' -> modality:'image'`.
+- Media ceilings are derived from enforced constants: avatar is
+  `MAX_SCRIPT_CHARS * AVATAR_CREDITS_PER_SECOND`; generate-video is the maximum of that and
+  `MAX_SCENES * MAX_SCENE_SECONDS`; partial retry is the scene cap; the legacy `render_video`
+  command has zero direct credit exposure.
+
+### Follow-up RED/GREEN evidence
+
+Initial browser/policy/registry RED:
+
+```text
+# Test Files  6 failed (6)
+# Tests       13 failed | 36 passed (49)
+```
+
+The failures were the old index request bodies, absent browser assembly version, fail-open policy
+reads, placeholder output schemas, old operation keys, hardcoded credit caps, and the legacy
+`format` alias failing before handler normalization.
+
+Real-PostgreSQL RED:
+
+```text
+# Test Files  1 failed (1)
+# Tests       5 failed | 24 passed (29)
+```
+
+The failures proved valid rows were unnecessarily rewritten, reorder accepted wrong status/kind,
+and the scene-edit RPC/grant did not exist.
+
+Follow-up focused GREEN:
+
+```text
+npm run test:run -- src/lib/agent __tests__/lib/agent \
+  src/app/api/w/[workspaceId]/video/[id]/reorder/route.test.ts \
+  src/app/api/w/[workspaceId]/video/[id]/scene/route.test.ts \
+  __tests__/components/video-assembly-cas-contract.test.ts
+
+# Test Files  37 passed (37)
+# Tests       488 passed (488)
+```
+
+Direct assembly GET contract also ran RED then GREEN with two tests, including fail-closed invalid
+identity handling.
+
+### Follow-up generated types
+
+The integration harness rebuilt the real scratch schema. Postgres Meta v0.96.6 regenerated the
+public `Database` type; the checked-in generated section matches that output byte-for-byte and
+includes `edit_agent_video_scene`. The temporary Postgres Meta container was removed.
+
+### Follow-up final verification
+
+```text
+npm run test:run
+# Test Files  265 passed | 7 skipped (272)
+# Tests       2435 passed | 186 todo (2621)
+
+npm run test:integration
+# Test Files  5 passed (5)
+# Tests       135 passed (135)
+```
+
+The real-PostgreSQL suite includes valid-row no-rewrite, service-role-only grants, wrong workspace,
+wrong kind, wrong video/review state, missing/duplicate/foreign IDs, authoring-field limits, render
+field preservation, and edit-vs-reorder same-version concurrency (exactly one writer commits).
+It also proves a valid-version row with only a legacy `id` is repaired to `scene_id` without changing
+its version, while an already-valid row is not rewritten.

@@ -55,8 +55,22 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
   const formatSpec = Array.isArray(run?.format_specs) ? run.format_specs[0] : run?.format_specs
   const storyboard = run?.storyboard as any
 
+  const storedSections = storyboard?.sections || storyboard?.graphic_structure?.sections || []
+  if (storedSections.length > 0) {
+    const storedSceneIds = storedSections.map((section: Record<string, unknown>) => section.scene_id)
+    if (
+      storedSceneIds.some((sceneId: unknown) => typeof sceneId !== 'string' || !sceneId)
+      || new Set(storedSceneIds).size !== storedSceneIds.length
+    ) {
+      return NextResponse.json(
+        { error: 'Storyboard contains a missing or duplicate stable scene ID' },
+        { status: 409 },
+      )
+    }
+  }
+
   // Extract scenes from storyboard
-  const scenes = extractScenes(storyboard, contentOutput.content as any)
+  const scenes = extractScenes(storyboard, contentOutput.content as any, contentOutput.id)
 
   // U11 — the shared per-scene render truth + explicit assemblyState (only meaningful for
   // sections-shaped storyboards; the legacy graphic_structure fallback serializes its coerced view).
@@ -72,6 +86,11 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
 
   return NextResponse.json({
     id: contentOutput.id,
+    assemblyId: contentOutput.id,
+    version:
+      Number.isInteger(storyboard?.assembly_version) && Number(storyboard?.assembly_version) >= 1
+        ? Number(storyboard.assembly_version)
+        : 1,
     title: news?.title ?? 'Untitled Video',
     format: (formatSpec as any)?.spec_name ?? 'video',
     videoUrl: contentOutput.video_url,
@@ -83,6 +102,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
 }
 
 interface Scene {
+  sceneId: string
   index: number
   title: string
   duration: number
@@ -91,9 +111,13 @@ interface Scene {
   clipUrl: string | null
   thumbnailUrl: string | null
   confidence: number | null
+  narration: string
+  imagePrompt: string
+  renderStatus: 'queued' | 'submitted' | 'completed' | 'failed' | null
+  narrationUrl: string | null
 }
 
-function extractScenes(storyboard: any, content: any): Scene[] {
+function extractScenes(storyboard: any, content: any, assemblyId: string): Scene[] {
   // Try to extract scenes from storyboard structure
   const sections = storyboard?.sections || storyboard?.graphic_structure?.sections || []
 
@@ -101,6 +125,7 @@ function extractScenes(storyboard: any, content: any): Scene[] {
     // Fallback: create a single scene from the content
     return [
       {
+        sceneId: `${assemblyId}:full-video`,
         index: 0,
         title: 'Full Video',
         duration: 60,
@@ -109,6 +134,10 @@ function extractScenes(storyboard: any, content: any): Scene[] {
         clipUrl: null,
         thumbnailUrl: null,
         confidence: null,
+        narration: content?.script || content?.caption || '',
+        imagePrompt: '',
+        renderStatus: null,
+        narrationUrl: null,
       },
     ]
   }
@@ -117,6 +146,7 @@ function extractScenes(storyboard: any, content: any): Scene[] {
   return sections.map((section: any, i: number) => {
     const duration = section.duration || section.estimated_duration || 12
     const scene: Scene = {
+      sceneId: section.scene_id,
       index: i,
       title: section.title || section.heading || `Scene ${i + 1}`,
       duration,
@@ -125,6 +155,10 @@ function extractScenes(storyboard: any, content: any): Scene[] {
       clipUrl: section.clip_url || null,
       thumbnailUrl: section.thumbnail_url || null,
       confidence: section.confidence || null,
+      narration: section.narration || section.script || section.caption || '',
+      imagePrompt: section.image_prompt || '',
+      renderStatus: section.render_status || null,
+      narrationUrl: section.narration_url || null,
     }
     currentTime += duration
     return scene

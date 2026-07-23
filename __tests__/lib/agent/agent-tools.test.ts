@@ -61,9 +61,10 @@ function makeServiceClient(
     voiceActive?: boolean
     avatarRow?: Record<string, unknown> | null
     agentConfig?: Record<string, unknown>
+    policyError?: { message: string } | null
   } = {},
 ) {
-  const { voiceActive = true, avatarRow = null, agentConfig = {} } = opts
+  const { voiceActive = true, avatarRow = null, agentConfig = {}, policyError = null } = opts
   const calls: { table: string }[] = []
 
   return {
@@ -78,7 +79,10 @@ function makeServiceClient(
       builder.limit = chain
       builder.single = () => {
         if (table === 'client_workspaces') {
-          return Promise.resolve({ data: { agent_config: agentConfig }, error: null })
+          return Promise.resolve({
+            data: policyError ? null : { agent_config: agentConfig },
+            error: policyError,
+          })
         }
         return Promise.resolve({ data: null, error: null })
       }
@@ -390,6 +394,25 @@ describe('buildAgentSystemPrompt — brand context enrichment (Stage 1)', () => 
 })
 
 describe('tool policy gate (U1)', () => {
+  it.each(['research_topic', 'complete_task'] as const)(
+    'fails closed before executing %s when the authoritative policy read fails',
+    async (toolName) => {
+      const client = makeServiceClient({ policyError: { message: 'offline' } })
+      const result = await executeAgentTool(
+        toolName,
+        toolName === 'research_topic' ? { topic: 'current news' } : { summary: 'done' },
+        WORKSPACE_ID,
+        USER_ID,
+        client,
+      )
+      expect(result).toEqual({
+        success: false,
+        error: expect.stringMatching(/tool policy/i),
+      })
+      expect(result.completed).toBeUndefined()
+    },
+  )
+
   it('refuses publish_content by default, even when the model calls it unprompted', async () => {
     // Filtering the definitions keeps the tool out of the model's context — but a model
     // can emit a call for a name it was never offered, so the executor is the real gate.
@@ -435,6 +458,50 @@ describe('tool policy gate (U1)', () => {
 
     // It will still fail against this stub client — but on the publish path, not on the gate.
     expect(result.error ?? '').not.toMatch(/not enabled/i)
+  })
+})
+
+describe('registered output boundary', () => {
+  it('replaces a malformed handler success with an opaque contract error', async () => {
+    const policyClient = makeServiceClient()
+    const malformedScopedClient = {
+      from(table: string) {
+        const builder: Record<string, unknown> = {}
+        const chain = () => builder
+        builder.select = chain
+        builder.eq = chain
+        builder.order = chain
+        builder.limit = async () => ({ data: [], error: null })
+        builder.single = async () => ({
+          data: table === 'workspace_content_stats'
+            ? { nested_secret: { token: 'must-not-render' } }
+            : null,
+          error: null,
+        })
+        return builder
+      },
+    }
+    vi.mocked(resolveWorkspaceActor).mockResolvedValueOnce({
+      ok: true,
+      workspaceId: WORKSPACE_ID,
+      actorUserId: USER_ID,
+      via: 'owner',
+      workspace: { id: WORKSPACE_ID, created_by: USER_ID },
+      client: malformedScopedClient,
+    } as never)
+
+    const result = await executeAgentTool(
+      'get_workspace_status',
+      {},
+      WORKSPACE_ID,
+      USER_ID,
+      policyClient,
+    )
+    expect(result).toEqual({
+      success: false,
+      error: 'Tool result did not match its registered output contract.',
+    })
+    expect(JSON.stringify(result)).not.toContain('must-not-render')
   })
 })
 

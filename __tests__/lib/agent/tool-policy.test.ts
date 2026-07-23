@@ -10,6 +10,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import {
+  loadEnabledTools,
   resolveEnabledTools,
   toolDefinitionsFor,
   GATED_TOOLS,
@@ -101,5 +102,41 @@ describe('toolDefinitionsFor', () => {
       resolveEnabledTools({ enabledTools: [...AGENT_TOOL_DEFINITIONS.map((d) => d.function.name)] }),
     )
     expect(defs.map((d) => d.function.name)).toContain('publish_content')
+  })
+})
+
+describe('loadEnabledTools — authoritative fail-closed read', () => {
+  function client(result: { data: unknown; error: unknown }) {
+    const query: Record<string, unknown> = {}
+    query.from = () => query
+    query.select = () => query
+    query.eq = () => query
+    query.single = async () => result
+    return query as never
+  }
+
+  it.each([
+    ['database error', { data: null, error: { message: 'offline' } }],
+    ['missing workspace', { data: null, error: null }],
+    ['missing agent_config', { data: {}, error: null }],
+    ['malformed agent_config', { data: { agent_config: 'garbage' }, error: null }],
+  ])('throws instead of offering defaults after a %s', async (_label, result) => {
+    await expect(loadEnabledTools('workspace-1', client(result))).rejects.toThrow(/tool policy/i)
+  })
+
+  it('loads defaults only from a valid authoritative config', async () => {
+    const enabled = await loadEnabledTools(
+      'workspace-1',
+      client({ data: { agent_config: { enabledTools: [] } }, error: null }),
+    )
+    expect(enabled.has('research_topic')).toBe(true)
+    expect(enabled.has('publish_content')).toBe(false)
+  })
+
+  it('cannot offer default definitions when the policy read fails', async () => {
+    const failing = client({ data: null, error: { message: 'offline' } })
+    await expect(
+      loadEnabledTools('workspace-1', failing).then(toolDefinitionsFor),
+    ).rejects.toThrow(/tool policy/i)
   })
 })

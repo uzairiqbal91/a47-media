@@ -16,7 +16,7 @@ import {
   type WorkspaceActorSession,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { assertToolEnabled } from './tool-policy'
-import { getAgentToolRegistration } from './tool-registry'
+import { getAgentToolRegistration, INVALID_TOOL_RESULT } from './tool-registry'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
@@ -96,8 +96,16 @@ export async function executeAgentTool(
     const registration = getAgentToolRegistration(toolName)
     if (!registration) return { success: false, error: `Unknown tool: ${toolName}` }
 
-    const argsForValidation = toolName === 'generate_full_pipeline' && args.modality === 'infographic'
-      ? { ...args, modality: 'image' }
+    const rawPipelineModality = toolName === 'generate_full_pipeline'
+      ? args.modality ?? args.format
+      : undefined
+    const argsForValidation = toolName === 'generate_full_pipeline' && rawPipelineModality != null
+      ? {
+          ...args,
+          modality: String(rawPipelineModality).toLowerCase() === 'infographic'
+            ? 'image'
+            : String(rawPipelineModality).toLowerCase(),
+        }
       : args
     const parsedArgs = registration.inputSchema.safeParse(argsForValidation)
     if (!parsedArgs.success) {
@@ -132,7 +140,8 @@ export async function executeAgentTool(
     // offered. Re-read per call so a tool disabled mid-turn is refused at the next call.
     await assertToolEnabled(toolName, workspaceId, serviceClient)
 
-    switch (toolName) {
+    const executeRegisteredHandler = async (): Promise<ToolExecutionResult> => {
+      switch (toolName) {
       case 'research_topic':
         return await executeResearchTopic(validatedArgs, userId, serviceClient)
 
@@ -186,7 +195,19 @@ export async function executeAgentTool(
 
       default:
         return { success: false, error: `Unknown tool: ${toolName}` }
+      }
     }
+
+    const result = await executeRegisteredHandler()
+    const validatedResult = registration.outputSchema.safeParse(result)
+    if (!validatedResult.success) {
+      console.error('[executeAgentTool] invalid registered output', {
+        toolName,
+        issues: validatedResult.error.issues.map((issue) => issue.path.join('.')).slice(0, 10),
+      })
+      return INVALID_TOOL_RESULT
+    }
+    return validatedResult.data as ToolExecutionResult
   } catch (error) {
     return {
       success: false,

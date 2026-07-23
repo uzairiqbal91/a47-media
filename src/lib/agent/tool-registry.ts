@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { AVATAR_CREDITS_PER_SECOND, MAX_SCRIPT_CHARS } from '@/lib/ai/ai-avatar-models'
+import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
 
 export const EXPECTED_AGENT_TOOLS = [
   'research_topic',
@@ -48,7 +50,141 @@ export interface AgentToolRegistration<I, O> {
 }
 
 const id = (description: string) => z.string().trim().min(1).max(500).describe(description)
-const outputObject = z.looseObject({})
+
+const failureOutputSchema = z.object({
+  success: z.literal(false),
+  error: z.string().min(1).max(8_000),
+})
+const sourceOutputSchema = z.looseObject({
+  url: z.string(),
+  title: z.string().optional(),
+  source_name: z.string().optional(),
+})
+const statusValue = z.union([z.string(), z.number(), z.boolean(), z.null()])
+const looseStatusObject = z.record(z.string(), statusValue)
+
+function outputSchema<D extends z.ZodTypeAny>(
+  data: D,
+  options?: { completed?: boolean },
+): z.ZodType<unknown> {
+  const success = z.object({
+    success: z.literal(true),
+    ...(options?.completed ? { completed: z.literal(true) } : {}),
+    data,
+  })
+  return z.union([success, failureOutputSchema])
+}
+
+const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
+  research_topic: outputSchema(z.object({
+    article_id: z.string(),
+    title: z.string(),
+    summary: z.string(),
+    source_count: z.number().int().nonnegative(),
+    sources: z.array(sourceOutputSchema),
+  })),
+  search_articles: outputSchema(z.object({
+    articles: z.array(z.looseObject({
+      id: z.string(),
+      title: z.string(),
+      summary: z.string().nullish(),
+      date: z.string().nullish(),
+    })),
+    count: z.number().int().nonnegative(),
+  })),
+  generate_full_pipeline: outputSchema(z.object({
+    runId: z.string(),
+    format: z.string(),
+    reviewStatus: z.string(),
+    confidenceScore: z.number(),
+    article: z.string(),
+    gatedForApproval: z.boolean(),
+  })),
+  get_workspace_status: outputSchema(z.object({
+    stats: looseStatusObject,
+    recentContent: z.array(z.looseObject({
+      id: z.string(),
+      title: z.string(),
+      format: z.string(),
+      status: z.string(),
+    })),
+  })),
+  review_content: outputSchema(z.object({
+    contentOutputId: z.string(),
+    action: z.enum(['approve', 'reject']),
+    newStatus: z.string(),
+    reason: z.string().nullable(),
+  })),
+  list_content_feed: outputSchema(z.object({
+    items: z.array(z.looseObject({
+      id: z.string(),
+      title: z.string(),
+      format: z.string(),
+      status: z.string(),
+    })),
+    count: z.number().int().nonnegative(),
+  })),
+  publish_content: outputSchema(z.object({
+    contentOutputId: z.string(),
+    platforms: z.array(z.string()),
+    status: z.string(),
+  })),
+  get_video_assembly: outputSchema(z.looseObject({
+    id: z.string(),
+    assemblyId: z.string(),
+    version: z.number().int().positive(),
+    title: z.string(),
+    format: z.string(),
+    videoUrl: z.string().nullable(),
+    totalDuration: z.number().nonnegative(),
+    sceneCount: z.number().int().nonnegative(),
+    reviewStatus: z.string().nullable(),
+    videoStatus: z.string().nullable(),
+    videoStage: z.string().nullable(),
+    assemblyState: z.string(),
+    scenes: z.array(z.looseObject({ index: z.number().int().nonnegative() })),
+    sceneDetails: z.array(z.looseObject({ index: z.number().int().nonnegative() })),
+  })),
+  reorder_video_scenes: outputSchema(z.object({
+    assemblyId: z.string(),
+    previousVersion: z.number().int().positive(),
+    version: z.number().int().positive(),
+    orderedSceneIds: z.array(z.string()),
+  })),
+  render_video: outputSchema(z.object({
+    contentOutputId: z.string(),
+    status: z.string(),
+  })),
+  generate_video: outputSchema(z.looseObject({
+    route: z.enum(['multi_scene', 'avatar', 'single_scene']),
+  })),
+  generate_avatar: outputSchema(z.object({
+    id: z.string(),
+    status: z.string(),
+  })),
+  get_avatar_status: outputSchema(z.looseObject({
+    id: z.string(),
+    status: z.string(),
+  })),
+  list_avatars: outputSchema(z.object({
+    avatars: z.array(z.looseObject({ id: z.string(), status: z.string() })),
+    count: z.number().int().nonnegative(),
+  })),
+  delete_avatar: outputSchema(z.union([
+    z.object({ id: z.string(), deleted: z.literal(true) }),
+    z.object({ id: z.string(), status: z.string() }),
+  ])),
+  resolve_partial_video: outputSchema(z.looseObject({
+    contentOutputId: z.string(),
+    action: z.enum(['retry_failed', 'accept_partial']),
+  })),
+  complete_task: outputSchema(z.object({ summary: z.string() }), { completed: true }),
+}
+
+export const INVALID_TOOL_RESULT = Object.freeze({
+  success: false as const,
+  error: 'Tool result did not match its registered output contract.',
+})
 
 const SENSITIVE_RESULT_KEYS = [
   'token', 'secret', 'credential', 'apikey', 'authorization', 'password', 'cookie',
@@ -74,7 +210,7 @@ function redactResult(value: unknown, depth = 0): unknown {
   return result
 }
 
-function renderSafeResult(output: unknown): unknown {
+function redactValidatedResult(output: unknown): unknown {
   const redacted = redactResult(output)
   const encoded = JSON.stringify(redacted ?? null)
   if (Buffer.byteLength(encoded, 'utf8') <= MAX_SAFE_RESULT_BYTES) return redacted
@@ -84,16 +220,19 @@ function renderSafeResult(output: unknown): unknown {
 type RegistrationInput = Omit<AgentToolRegistration<unknown, unknown>,
   'version' | 'outputSchema' | 'privateArgAllowedFields' | 'renderSafeResult'> & {
   version?: number
-  outputSchema?: z.ZodType<unknown>
   privateArgAllowedFields?: readonly string[]
 }
 
 function register(input: RegistrationInput): AgentToolRegistration<unknown, unknown> {
+  const registeredOutputSchema = TOOL_OUTPUT_SCHEMAS[input.name]
   return Object.freeze({
     version: 1,
-    outputSchema: outputObject,
+    outputSchema: registeredOutputSchema,
     privateArgAllowedFields: Object.freeze([] as string[]),
-    renderSafeResult,
+    renderSafeResult: (output: unknown) => {
+      const parsed = registeredOutputSchema.safeParse(output)
+      return parsed.success ? redactValidatedResult(parsed.data) : INVALID_TOOL_RESULT
+    },
     ...input,
   })
 }
@@ -148,7 +287,17 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
     }),
     executionClass: 'external_effect', approval: 'never', availability: 'default',
     maxCredits: 1, timeoutMs: 300_000, retry: 'observe_existing',
-    operationKeys: ['prepare_run', 'generate_content'],
+    operationKeys: [
+      'prepare',
+      'generate-angles',
+      'select-angle',
+      'build-storyboard',
+      'generate-content',
+      'run-compliance',
+      'render-carousel',
+      'synthesize-audio',
+      'finalize',
+    ],
   }),
   register({
     name: 'get_workspace_status',
@@ -219,7 +368,7 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
     description: 'Trigger a re-render of a video with the current scene order. Returns immediately — rendering happens in the background.',
     inputSchema: z.object({ content_output_id: id('The video content output ID to re-render') }),
     executionClass: 'async_effect', approval: 'never', availability: 'default',
-    maxCredits: 60, timeoutMs: 300_000, retry: 'observe_existing',
+    maxCredits: 0, timeoutMs: 300_000, retry: 'observe_existing',
     operationKeys: ['submit_render', 'observe_render'],
   }),
   register({
@@ -236,7 +385,10 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
       aspect_ratio: z.enum(['9:16', '16:9', '1:1']).optional().describe('Optional aspect-ratio override.'),
     }),
     executionClass: 'async_effect', approval: 'never', availability: 'default',
-    maxCredits: 60, timeoutMs: 300_000, retry: 'observe_existing',
+    maxCredits: Math.max(
+      MAX_SCRIPT_CHARS * AVATAR_CREDITS_PER_SECOND,
+      MAX_SCENES * MAX_SCENE_SECONDS,
+    ), timeoutMs: 300_000, retry: 'observe_existing',
     operationKeys: ['route', 'submit_generation', 'observe_generation'],
   }),
   register({
@@ -246,12 +398,14 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
       avatar_source: z.enum(['preset', 'generated']).describe('Avatar face source.'),
       preset_id: id('Required for a curated preset avatar').optional(),
       portrait_url: z.string().url().max(2_000).optional().describe('Required for an AI-generated portrait'),
-      script: z.string().min(1).max(900).describe('The spoken script (≤900 characters).'),
+      script: z.string().min(1).max(MAX_SCRIPT_CHARS)
+        .describe(`The spoken script (≤${MAX_SCRIPT_CHARS} characters).`),
       voice_slug: z.string().trim().min(1).max(200).describe('An active video voice slug.'),
       article_id: id('Optional backing research article ID for source citations').optional(),
     }),
     executionClass: 'async_effect', approval: 'never', availability: 'default',
-    maxCredits: 60, timeoutMs: 300_000, retry: 'observe_existing',
+    maxCredits: MAX_SCRIPT_CHARS * AVATAR_CREDITS_PER_SECOND,
+    timeoutMs: 300_000, retry: 'observe_existing',
     operationKeys: ['synthesize_voice', 'submit_avatar', 'observe_avatar'],
   }),
   register({
@@ -288,7 +442,8 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
       confirm: z.literal(true).describe('Must be true only after the human explicitly chose this action.'),
     }),
     executionClass: 'async_effect', approval: 'accept_partial', availability: 'default',
-    maxCredits: 60, timeoutMs: 300_000, retry: 'observe_existing',
+    maxCredits: MAX_SCENES * MAX_SCENE_SECONDS,
+    timeoutMs: 300_000, retry: 'observe_existing',
     operationKeys: ['retry_failed_scenes', 'accept_partial_stitch'],
   }),
   register({

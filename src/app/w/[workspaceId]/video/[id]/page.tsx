@@ -45,11 +45,22 @@ export default async function VideoAssemblyPage({
 
   // Extract scenes
   const sections = storyboard?.sections || storyboard?.graphic_structure?.sections || []
+  const sceneIds = sections.map((section: { scene_id?: unknown }) => section.scene_id)
+  if (
+    sections.length > 0
+    && (
+      sceneIds.some((sceneId: unknown) => typeof sceneId !== 'string' || !sceneId)
+      || new Set(sceneIds).size !== sceneIds.length
+    )
+  ) {
+    notFound()
+  }
   let currentTime = 0
   const scenes = sections.length > 0
     ? sections.map((section: any, i: number) => {
         const duration = section.duration || section.estimated_duration || 12
         const scene = {
+          sceneId: section.scene_id,
           index: i,
           title: section.title || section.heading || `Scene ${i + 1}`,
           duration,
@@ -67,6 +78,7 @@ export default async function VideoAssemblyPage({
         return scene
       })
     : [{
+        sceneId: `${id}:full-video`,
         index: 0,
         title: 'Full Video',
         duration: 60,
@@ -88,6 +100,11 @@ export default async function VideoAssemblyPage({
   return (
     <SmartAssembly
       contentOutputId={id}
+      initialVersion={
+        Number.isInteger(storyboard?.assembly_version) && Number(storyboard?.assembly_version) >= 1
+          ? Number(storyboard.assembly_version)
+          : 1
+      }
       workspaceId={workspaceId}
       title={contentTitle ?? news?.title ?? 'Untitled Video'}
       scenes={scenes}
