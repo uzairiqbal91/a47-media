@@ -11,7 +11,7 @@ describe('createOpenRouterWorkflowModel', () => {
       const headers = new Headers(init?.headers)
       expect(headers.get('authorization')).toBe('Bearer test-key')
       expect(headers.get('http-referer')).toBe('https://a47.test')
-      expect(headers.get('x-title')).toBe('Publisher Lens Workflow Spike')
+      expect(headers.get('x-title')).toBe('A47 WorkflowAgent Runtime')
 
       return Response.json({
         id: 'chatcmpl-1',

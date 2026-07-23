@@ -52,12 +52,34 @@ const RUN_ID = 'run-1'
 const PUBLISHER_ID = 'pub-1'
 
 function makeClient() {
+  const state = { table: '' }
   const builder: Record<string, unknown> = {}
   const chain = () => builder
+  builder.from = (table: string) => {
+    state.table = table
+    return builder
+  }
   builder.update = chain
   builder.eq = chain
   builder.select = chain
-  return { from: () => builder } as never
+  builder.order = chain
+  builder.limit = chain
+  builder.single = () => {
+    if (state.table === 'artifacts') {
+      return Promise.resolve({ data: { content: { angles: [{ angle: 'a' }] } }, error: null })
+    }
+    if (state.table === 'content_outputs') {
+      return Promise.resolve({ data: { id: 'content-output-1' }, error: null })
+    }
+    return Promise.resolve({ data: null, error: null })
+  }
+  builder.maybeSingle = () => {
+    if (state.table === 'compliance_pieces') {
+      return Promise.resolve({ data: { id: 'compliance-piece-1' }, error: null })
+    }
+    return Promise.resolve({ data: null, error: null })
+  }
+  return { from: builder.from } as never
 }
 
 const LENS_VERSION = { id: 'lv-1', version_number: 1, json_payload: null, lensName: 'House' }

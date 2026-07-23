@@ -4,6 +4,8 @@ Last updated: July 23, 2026
 
 The production agent runtime is WorkflowAgent on Vercel Workflow, backed by Supabase task, message, wait, approval, event, and effect-ledger tables. One human chat instruction creates one durable `agent_tasks` row and one Workflow run. The browser streams through the A47 task ID, not a vendor run ID, so work can continue after the initiating browser disconnects.
 
+WorkflowAgent is the only active agent runtime. The request-bound loop, developer spike workflow, spike API routes, and spike UI are removed; there is no feature flag or workspace selector that can reactivate a second chat runtime.
+
 ## Runtime Flow
 
 ```text

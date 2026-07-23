@@ -7,6 +7,8 @@ This runbook operates the production WorkflowAgent runtime. The Next.js applicat
 - Control plane: user chat, WorkflowAgent runs, durable task state, stream reconnect, waits, approvals, cancellation, and reconciliation.
 - Effect executor: private paid/destructive provider execution behind Vercel OIDC and typed effect commands.
 
+WorkflowAgent is the only chat runtime. Do not reintroduce the request-bound loop, developer spike routes, or a runtime feature flag during rollback; rollback must use deployment SHA control and explicit task reconciliation.
+
 ## Environment Matrix
 
 | Variable | Control Plane | Effect Executor | Notes |
@@ -85,6 +87,15 @@ Use a non-customer workspace and approved non-customer social account.
 6. Confirm per-platform post rows and external IDs are written.
 7. Request cancellation during a submitted effect and confirm UI shows `cancelling`, not `cancelled`, until settlement.
 8. Run `/api/cron/agent-reconcile` with the cron bearer and confirm a bounded result body.
+
+## Maintenance Cutover
+
+1. Deploy the committed cutover SHA to both the control-plane and executor projects.
+2. Close chat at the ingress/deployment layer before applying database cleanup.
+3. Wait up to five minutes for any pre-cutover request-bound turns to finish.
+4. Mark any remaining pre-cutover tasks failed or cancelled with a recoverable assistant message.
+5. Apply `supabase/migrations/20260722180000_agent_workflow_cutover_cleanup.sql`.
+6. Run the smoke tests above before reopening chat.
 
 ## Lookup Queries
 

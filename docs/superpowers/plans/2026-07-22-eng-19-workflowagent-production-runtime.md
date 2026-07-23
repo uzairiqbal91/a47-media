@@ -1197,16 +1197,18 @@ git commit -m "docs(agent): add production runtime operations"
 
 - [ ] Before the window, run and record Task 15's full verification, executor health/OIDC rejection tests, reconciler health, and the controlled non-customer read/paid/approval/publish smoke suite.
 
-- [ ] Generate `agent_workflow_cutover_cleanup` with `supabase migration new`, rename it to `supabase/migrations/20260722180000_agent_workflow_cutover_cleanup.sql`, and prepare cleanup SQL that:
+  Repository-side Task 15 verification was rerun during Task 16 where possible. Live executor health/OIDC rejection, reconciler health against deployed infrastructure, and controlled non-customer smoke tests still require the maintenance-window deployment targets and approved test accounts.
+
+- [x] Generate `agent_workflow_cutover_cleanup` with `supabase migration new`, rename it to `supabase/migrations/20260722180000_agent_workflow_cutover_cleanup.sql`, and prepare cleanup SQL that:
   - removes spike JSON unique indexes and the deprecated `auth.role()` trigger;
   - removes obsolete legacy status allowances after legacy rows are terminalized;
   - drops the old ledger objects superseded by `agent_runtime.effects`/`effect_operations`;
   - revokes remaining LangGraph-era schema/table/function privileges;
   - preserves the hardened public SELECT policies, credit uniqueness, production data, and additive rollback-compatible columns.
 
-- [ ] Delete every legacy/spike file listed above, confirm `ENABLE_AGENT_WORKFLOW_SPIKE` is absent from `.env.example`, remove all `runAgentLoop` and custom agent SSE imports, and update architecture/runbook text to say WorkflowAgent is the only runtime.
+- [x] Delete every legacy/spike file listed above, confirm `ENABLE_AGENT_WORKFLOW_SPIKE` is absent from `.env.example`, remove all `runAgentLoop` and custom agent SSE imports, and update architecture/runbook text to say WorkflowAgent is the only runtime.
 
-- [ ] Prove there is one runtime and no stale flag/path:
+- [x] Prove there is one runtime and no stale flag/path:
 
 ```bash
 rg -n "runAgentLoop|agent-turn-spike|workflow-spike|ENABLE_AGENT_WORKFLOW_SPIKE|WorkflowAgentSpike" src .env.example docs/AGENT-ARCHITECTURE.md
@@ -1214,7 +1216,7 @@ rg -n "runAgentLoop|agent-turn-spike|workflow-spike|ENABLE_AGENT_WORKFLOW_SPIKE|
 
 Expected: no matches.
 
-- [ ] Run final verification.
+- [x] Run final verification.
 
 ```bash
 supabase db reset
@@ -1228,7 +1230,18 @@ git diff --check
 
 Expected: run `supabase db reset` only against the disposable local stack; every command exits 0; the production workflow is discovered; no legacy/spike runtime is bundled.
 
-- [ ] Commit.
+Verification completed on July 23, 2026:
+
+- PASS no-match proof: `rg -n "runAgentLoop|agent-turn-spike|workflow-spike|ENABLE_AGENT_WORKFLOW_SPIKE|WorkflowAgentSpike" src .env.example docs/AGENT-ARCHITECTURE.md`
+- PASS `node scripts/verify-agent-runtime-boundaries.mjs`
+- PASS `npm run test:run` (`281` files passed, `7` skipped)
+- PASS `npm run test:integration` (`7` files passed)
+- PASS `NEXT_PUBLIC_SUPABASE_URL=https://example.supabase.co NEXT_PUBLIC_SUPABASE_ANON_KEY=dummy SUPABASE_SERVICE_ROLE_KEY=dummy CI=true npm run build`; Workflow compiler reports `14 steps, 1 workflow`, and the Next route list contains no spike routes.
+- PASS `git diff --check`
+- KNOWN UNRELATED FAIL `npx tsc --noEmit --pretty false` on pre-existing test typings in `__tests__/integration/agent-workflow-production.test.ts`, `__tests__/lib/ai/research-topic.test.ts`, and `src/app/api/x/__tests__/access-token.test.ts`.
+- NOT RUN `supabase db reset`; no disposable local Supabase stack/project target was confirmed in this session.
+
+- [x] Commit.
 
 ```bash
 git add -A

@@ -42,26 +42,3 @@ const createAgentTurnInputSchema = z.strictObject({
 export function parseCreateAgentTurnInput(value: unknown): CreateAgentTurnInput {
   return createAgentTurnInputSchema.parse(value)
 }
-
-/** @deprecated The request-bound spike still imports this shape until Task 10 replaces it. */
-export type DurableAgentTurnInput = Readonly<{
-  workspaceId: string
-  actorUserId: string
-  conversationId: string
-  taskId: string
-  instruction: string
-}>
-
-const durableAgentTurnInputSchema = z.strictObject({
-  workspaceId: z.string().uuid(),
-  actorUserId: z.string().uuid(),
-  conversationId: z.string().uuid(),
-  taskId: z.string().uuid(),
-  instruction: z.string().trim().min(1, 'Instruction is required')
-    .max(10_000, 'Instruction is too long (max 10,000 characters)'),
-})
-
-/** @deprecated Compatibility boundary for the request-bound spike only. */
-export function parseDurableAgentTurnInput(value: unknown): DurableAgentTurnInput {
-  return durableAgentTurnInputSchema.parse(value)
-}
