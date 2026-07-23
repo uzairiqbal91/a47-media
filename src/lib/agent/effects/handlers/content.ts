@@ -1,0 +1,537 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import {
+  CONTENT_PIPELINE_OPERATIONS,
+  createDefaultContentPipelineOperations,
+  prepareRun,
+  type ArtifactOperationOutput,
+  type GenerateAnglesOperationOutput,
+  type GenerateContentOperationOutput,
+  type PrepareRunInput,
+  type RunComplianceOperationOutput,
+  type SelectAngleOperationOutput,
+  type BuildStoryboardOperationOutput,
+} from '@/lib/automation/orchestrator'
+import { researchTopicToArticle } from '@/lib/ai/research-topic'
+import { scoreContent, determineReviewStatus } from '@/lib/agent/confidence-scorer'
+import { agentConfigSchema } from '@/lib/workspace/workspace-types'
+import type {
+  AgentEffectHandler,
+  AgentEffectHandlerContext,
+  AgentEffectHandlerOutcome,
+} from '../executor'
+
+export { CONTENT_PIPELINE_OPERATIONS }
+
+type PipelineCheckpoint =
+  | { runId: string }
+  | GenerateAnglesOperationOutput
+  | SelectAngleOperationOutput
+  | { runId: string; storyboardId: string; storyboardData?: Record<string, unknown> }
+  | {
+      runId: string
+      contentOutputId: string
+      format?: string
+      isCarousel?: boolean
+      isAudio?: boolean
+      contentData?: Record<string, unknown>
+    }
+  | {
+      runId: string
+      contentOutputId: string
+      compliancePieceId: string | null
+      gatedForApproval?: boolean
+    }
+  | ArtifactOperationOutput
+  | { sourceIds: string[] }
+
+export interface ContentEffectCapabilities {
+  prepare: (
+    input: PrepareRunInput & { client: SupabaseClient; context: AgentEffectHandlerContext },
+  ) => Promise<{ runId: string }>
+  generateAngles: (
+    input: { runId: string; client: SupabaseClient; context: AgentEffectHandlerContext },
+  ) => Promise<GenerateAnglesOperationOutput>
+  selectAngle: (
+    input: { runId: string; client: SupabaseClient; context: AgentEffectHandlerContext },
+  ) => Promise<SelectAngleOperationOutput>
+  buildStoryboard: (
+    input: { runId: string; client: SupabaseClient; context: AgentEffectHandlerContext },
+  ) => Promise<{ runId: string; storyboardId: string; storyboardData?: Record<string, unknown> }>
+  generateContent: (
+    input: { runId: string; client: SupabaseClient; context: AgentEffectHandlerContext },
+  ) => Promise<{
+    runId: string
+    contentOutputId: string
+    format?: string
+    isCarousel?: boolean
+    isAudio?: boolean
+    contentData?: Record<string, unknown>
+  }>
+  runCompliance: (
+    input: {
+      runId: string
+      publisherId: string
+      client: SupabaseClient
+      contentOutputId: string
+      context: AgentEffectHandlerContext
+    },
+  ) => Promise<{
+    runId: string
+    contentOutputId: string
+    compliancePieceId: string | null
+    gatedForApproval?: boolean
+  }>
+  renderCarousel: (
+    input: {
+      runId: string
+      publisherId: string
+      client: SupabaseClient
+      contentOutputId: string
+      isCarousel?: boolean
+      context: AgentEffectHandlerContext
+    },
+  ) => Promise<ArtifactOperationOutput>
+  synthesizeAudio: (
+    input: {
+      runId: string
+      publisherId: string
+      client: SupabaseClient
+      contentOutputId: string
+      isAudio?: boolean
+      context: AgentEffectHandlerContext
+    },
+  ) => Promise<ArtifactOperationOutput>
+  finalize: (
+    input: {
+      runId: string
+      contentOutputId: string
+      client: SupabaseClient
+      context: AgentEffectHandlerContext
+    },
+  ) => Promise<{ checkpoint: { runId: string; contentOutputId: string }; result: unknown }>
+  research: (
+    input: { topic: string; client: SupabaseClient; context: AgentEffectHandlerContext },
+  ) => Promise<{ sourceIds: string[] }>
+  persistArticle: (
+    input: {
+      topic: string
+      sourceIds: string[]
+      client: SupabaseClient
+      context: AgentEffectHandlerContext
+    },
+  ) => Promise<{ checkpoint: { articleId: string }; result: unknown }>
+  review: (
+    input: {
+      contentOutputId: string
+      action: 'approve' | 'reject'
+      reason?: string
+      client: SupabaseClient
+      context: AgentEffectHandlerContext
+    },
+  ) => Promise<{ checkpoint: { contentOutputId: string; newStatus: string }; result: unknown }>
+}
+
+const PAID_PIPELINE_OPERATIONS = new Set<string>([
+  'generate-angles',
+  'select-angle',
+  'build-storyboard',
+  'generate-content',
+])
+
+function serviceClientFromContext(context: AgentEffectHandlerContext): SupabaseClient {
+  const maybeClient = (context as { client?: SupabaseClient }).client
+  return maybeClient ?? ({} as SupabaseClient)
+}
+
+function stringArg(args: Record<string, unknown>, key: string): string {
+  const value = args[key]
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function requirePrior(
+  prior: Record<string, unknown>,
+  key: string,
+): string {
+  const value = prior[key]
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`Prior checkpoint is missing ${key}.`)
+  }
+  return value
+}
+
+async function runCheckpointed(
+  context: AgentEffectHandlerContext,
+  input: {
+    submitted?: boolean
+    run: () => Promise<PipelineCheckpoint>
+  },
+): Promise<AgentEffectHandlerOutcome> {
+  try {
+    if (input.submitted) await context.effects.beginSubmission()
+    const checkpoint = await input.run()
+    await context.effects.markSucceeded(checkpoint)
+    return { state: 'succeeded', result: checkpoint }
+  } catch (error) {
+    await context.effects.markFailed(error)
+    throw error
+  }
+}
+
+function normalizeModality(args: Record<string, unknown>): string {
+  const raw = stringArg(args, 'modality') || stringArg(args, 'format')
+  return raw.toLowerCase() === 'infographic' ? 'image' : raw.toLowerCase()
+}
+
+function prepareInputFromArgs(
+  context: AgentEffectHandlerContext,
+  client: SupabaseClient,
+): PrepareRunInput & { client: SupabaseClient; context: AgentEffectHandlerContext } {
+  const args = context.command.args
+  return {
+    publisherId: context.actorUserId,
+    lensId: stringArg(args, 'lens_id'),
+    formatSpecId: stringArg(args, 'format_spec_id'),
+    articleNewsId: stringArg(args, 'article_id'),
+    clientWorkspaceId: context.workspaceId,
+    conversationId: context.task.conversationId ?? undefined,
+    client,
+    context,
+  }
+}
+
+export function createContentEffectHandlers(
+  capabilities: ContentEffectCapabilities,
+): Partial<Record<'generate_full_pipeline' | 'research_topic' | 'review_content', AgentEffectHandler>> {
+  return {
+    async generate_full_pipeline(context) {
+      const client = serviceClientFromContext(context)
+      switch (context.operationKey) {
+      case 'prepare':
+        return await runCheckpointed(context, {
+          run: async () => await capabilities.prepare(prepareInputFromArgs(context, client)),
+        })
+      case 'generate-angles': {
+        const prepare = await context.effects.getPriorCheckpoint('prepare')
+        return await runCheckpointed(context, {
+          submitted: true,
+          run: async () => await capabilities.generateAngles({
+            runId: requirePrior(prepare, 'runId'),
+            client,
+            context,
+          }),
+        })
+      }
+      case 'select-angle': {
+        const prepare = await context.effects.getPriorCheckpoint('prepare')
+        return await runCheckpointed(context, {
+          submitted: true,
+          run: async () => await capabilities.selectAngle({
+            runId: requirePrior(prepare, 'runId'),
+            client,
+            context,
+          }),
+        })
+      }
+      case 'build-storyboard': {
+        const prepare = await context.effects.getPriorCheckpoint('prepare')
+        return await runCheckpointed(context, {
+          submitted: true,
+          run: async () => await capabilities.buildStoryboard({
+            runId: requirePrior(prepare, 'runId'),
+            client,
+            context,
+          }),
+        })
+      }
+      case 'generate-content': {
+        const prepare = await context.effects.getPriorCheckpoint('prepare')
+        return await runCheckpointed(context, {
+          submitted: true,
+          run: async () => await capabilities.generateContent({
+            runId: requirePrior(prepare, 'runId'),
+            client,
+            context,
+          }),
+        })
+      }
+      case 'run-compliance': {
+        const generated = await context.effects.getPriorCheckpoint('generate-content')
+        return await runCheckpointed(context, {
+          run: async () => await capabilities.runCompliance({
+            runId: requirePrior(generated, 'runId'),
+            publisherId: context.actorUserId,
+            client,
+            contentOutputId: requirePrior(generated, 'contentOutputId'),
+            context,
+          }),
+        })
+      }
+      case 'render-carousel': {
+        const generated = await context.effects.getPriorCheckpoint('generate-content')
+        return await runCheckpointed(context, {
+          run: async () => await capabilities.renderCarousel({
+            runId: requirePrior(generated, 'runId'),
+            publisherId: context.actorUserId,
+            client,
+            contentOutputId: requirePrior(generated, 'contentOutputId'),
+            context,
+          }),
+        })
+      }
+      case 'synthesize-audio': {
+        const generated = await context.effects.getPriorCheckpoint('generate-content')
+        return await runCheckpointed(context, {
+          run: async () => await capabilities.synthesizeAudio({
+            runId: requirePrior(generated, 'runId'),
+            publisherId: context.actorUserId,
+            client,
+            contentOutputId: requirePrior(generated, 'contentOutputId'),
+            context,
+          }),
+        })
+      }
+      case 'finalize': {
+        const generated = await context.effects.getPriorCheckpoint('generate-content')
+        const final = await capabilities.finalize({
+          runId: requirePrior(generated, 'runId'),
+          contentOutputId: requirePrior(generated, 'contentOutputId'),
+          client,
+          context,
+        })
+        await context.effects.markSucceeded(final.checkpoint)
+        await context.effects.finalize(final.result)
+        return { state: 'succeeded', result: final.result }
+      }
+      default:
+        throw new Error(`Unsupported content pipeline operation: ${context.operationKey}`)
+      }
+    },
+
+    async research_topic(context) {
+      const client = serviceClientFromContext(context)
+      const topic = stringArg(context.command.args, 'topic')
+      if (context.operationKey === 'research') {
+        return await runCheckpointed(context, {
+          submitted: true,
+          run: async () => await capabilities.research({ topic, client, context }),
+        })
+      }
+      if (context.operationKey === 'persist_article') {
+        const research = await context.effects.getPriorCheckpoint('research')
+        const persisted = await capabilities.persistArticle({
+          topic,
+          sourceIds: Array.isArray(research.sourceIds) ? research.sourceIds.map(String) : [],
+          client,
+          context,
+        })
+        await context.effects.markSucceeded(persisted.checkpoint)
+        await context.effects.finalize(persisted.result)
+        return { state: 'succeeded', result: persisted.result }
+      }
+      throw new Error(`Unsupported research operation: ${context.operationKey}`)
+    },
+
+    async review_content(context) {
+      const client = serviceClientFromContext(context)
+      const action = stringArg(context.command.args, 'action')
+      const reviewed = await capabilities.review({
+        contentOutputId: stringArg(context.command.args, 'content_output_id'),
+        action: action === 'reject' ? 'reject' : 'approve',
+        reason: stringArg(context.command.args, 'reason') || undefined,
+        client,
+        context,
+      })
+      await context.effects.markSucceeded(reviewed.checkpoint)
+      await context.effects.finalize(reviewed.result)
+      return { state: 'succeeded', result: reviewed.result }
+    },
+  }
+}
+
+export function createDefaultContentEffectCapabilities(): ContentEffectCapabilities {
+  const operations = createDefaultContentPipelineOperations()
+  return {
+    async prepare(input) {
+      const result = await prepareRun(input, input.client)
+      if (result.skipped) throw new Error(result.reason)
+      return { runId: result.runId }
+    },
+    async generateAngles(input) {
+      return await operations.generateAngles(input)
+    },
+    async selectAngle(input) {
+      return await operations.selectAngle({
+        ...input,
+        lensMarkdown: '',
+      })
+    },
+    async buildStoryboard(input) {
+      return await operations.buildStoryboard({
+        ...input,
+        lensMarkdown: '',
+      })
+    },
+    async generateContent(input) {
+      return await operations.generateContent(input)
+    },
+    async runCompliance(input) {
+      return await operations.runCompliance(input)
+    },
+    async renderCarousel(input) {
+      return await operations.renderCarousel({
+        ...input,
+        isCarousel: input.isCarousel ?? normalizeModality(input.context.command.args) === 'carousel',
+      })
+    },
+    async synthesizeAudio(input) {
+      return await operations.synthesizeAudio({
+        ...input,
+        isAudio: input.isAudio ?? normalizeModality(input.context.command.args) === 'audio',
+      })
+    },
+    async finalize(input) {
+      const { data: output } = await input.client
+        .from('content_outputs')
+        .select('content, review_status, confidence_score, runs(news(title), format_specs(spec_name), client_workspaces(agent_config))')
+        .eq('id', input.contentOutputId)
+        .eq('is_current', true)
+        .single()
+      const outputRecord = output as Record<string, unknown> | null
+      const content = (
+        outputRecord?.content && typeof outputRecord.content === 'object'
+          ? outputRecord.content
+          : {}
+      ) as Record<string, unknown>
+      const run = Array.isArray(outputRecord?.runs)
+        ? outputRecord?.runs[0]
+        : outputRecord?.runs
+      const runRecord = run && typeof run === 'object' ? run as Record<string, unknown> : {}
+      const formatSpec = Array.isArray(runRecord.format_specs)
+        ? runRecord.format_specs[0]
+        : runRecord.format_specs
+      const formatName = (
+        formatSpec && typeof formatSpec === 'object'
+          ? (formatSpec as Record<string, unknown>).spec_name
+          : undefined
+      )
+      const scoring = scoreContent({
+        content,
+        formatSpecName: typeof formatName === 'string' ? formatName : undefined,
+      })
+      const workspace = Array.isArray(runRecord.client_workspaces)
+        ? runRecord.client_workspaces[0]
+        : runRecord.client_workspaces
+      const configResult = agentConfigSchema.safeParse(
+        workspace && typeof workspace === 'object'
+          ? (workspace as Record<string, unknown>).agent_config
+          : undefined,
+      )
+      const config = configResult.success
+        ? configResult.data
+        : { autoApproveEnabled: false, autoApproveThreshold: 90 }
+      const reviewStatus = determineReviewStatus(
+        scoring.score,
+        config.autoApproveEnabled,
+        config.autoApproveThreshold,
+      )
+      await input.client
+        .from('content_outputs')
+        .update({
+          review_status: reviewStatus,
+          confidence_score: scoring.score,
+        })
+        .eq('id', input.contentOutputId)
+      const news = Array.isArray(runRecord.news) ? runRecord.news[0] : runRecord.news
+      const title = news && typeof news === 'object'
+        ? (news as Record<string, unknown>).title
+        : undefined
+      return {
+        checkpoint: {
+          runId: input.runId,
+          contentOutputId: input.contentOutputId,
+        },
+        result: {
+          success: true,
+          data: {
+            runId: input.runId,
+            format: typeof formatName === 'string' ? formatName : 'Content',
+            reviewStatus,
+            confidenceScore: scoring.score,
+            article: typeof title === 'string' ? title : 'Article',
+            gatedForApproval: false,
+          },
+        },
+      }
+    },
+    async research(input) {
+      const result = await researchTopicToArticle({
+        topic: input.topic,
+        userId: input.context.actorUserId,
+        serviceClient: input.client,
+      })
+      if (!result.ok) throw new Error('Live research could not be completed.')
+      return {
+        sourceIds: result.article.sources.map((source) => source.url),
+      }
+    },
+    async persistArticle(input) {
+      const result = await researchTopicToArticle({
+        topic: input.topic,
+        userId: input.context.actorUserId,
+        serviceClient: input.client,
+      })
+      if (!result.ok) throw new Error('Live research could not be completed.')
+      return {
+        checkpoint: { articleId: result.article.news_id },
+        result: {
+          success: true,
+          data: {
+            article_id: result.article.news_id,
+            title: result.article.title,
+            summary: result.article.summary,
+            source_count: result.article.sources.length,
+            sources: result.article.sources,
+          },
+        },
+      }
+    },
+    async review(input) {
+      const nextStatus = input.action === 'approve' ? 'approved' : 'rejected'
+      await input.client
+        .from('content_outputs')
+        .update({
+          review_status: nextStatus,
+          reviewed_by: input.context.actorUserId,
+          reviewed_at: new Date().toISOString(),
+          ...(input.action === 'reject' && input.reason
+            ? { rejection_reason: input.reason }
+            : {}),
+        })
+        .eq('id', input.contentOutputId)
+      return {
+        checkpoint: {
+          contentOutputId: input.contentOutputId,
+          newStatus: nextStatus,
+        },
+        result: {
+          success: true,
+          data: {
+            contentOutputId: input.contentOutputId,
+            action: input.action,
+            newStatus: nextStatus,
+            reason: input.reason ?? null,
+          },
+        },
+      }
+    },
+  }
+}
+
+export const CONTENT_EFFECT_HANDLERS = createContentEffectHandlers(
+  createDefaultContentEffectCapabilities(),
+)
+
+export function isPaidContentPipelineOperation(operationKey: string): boolean {
+  return PAID_PIPELINE_OPERATIONS.has(operationKey)
+}

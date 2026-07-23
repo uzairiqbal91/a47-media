@@ -71,6 +71,221 @@ export interface RouteByFormatResult {
   gatedForApproval: boolean
 }
 
+export const CONTENT_PIPELINE_OPERATIONS = [
+  'prepare',
+  'generate-angles',
+  'select-angle',
+  'build-storyboard',
+  'generate-content',
+  'run-compliance',
+  'render-carousel',
+  'synthesize-audio',
+  'finalize',
+] as const
+
+export type ContentPipelineOperation = (typeof CONTENT_PIPELINE_OPERATIONS)[number]
+
+export interface AgentPipelineState {
+  runId: string
+  selectedAngleId?: string
+  storyboardId?: string
+  contentOutputId?: string
+}
+
+export interface GenerateAnglesOperationInput {
+  runId: string
+  client: SupabaseClient
+}
+
+export interface GenerateAnglesOperationOutput {
+  runId: string
+  angleIds: string[]
+}
+
+export interface SelectAngleOperationInput extends GenerateAnglesOperationInput {
+  lensMarkdown: string
+  anglesData?: Record<string, unknown>
+}
+
+export interface SelectAngleOperationOutput {
+  runId: string
+  selectedAngleId: string
+}
+
+export interface BuildStoryboardOperationInput extends GenerateAnglesOperationInput {
+  lensMarkdown: string
+}
+
+export interface BuildStoryboardOperationOutput {
+  runId: string
+  storyboardId: string
+  storyboardData: Record<string, unknown>
+}
+
+export interface GenerateContentOperationOutput {
+  runId: string
+  contentOutputId: string
+  format: string
+  isCarousel: boolean
+  isAudio: boolean
+  contentData: Record<string, unknown>
+}
+
+export interface PostContentOperationInput {
+  runId: string
+  publisherId: string
+  client: SupabaseClient
+  contentOutputId: string
+}
+
+export interface RunComplianceOperationOutput {
+  runId: string
+  contentOutputId: string
+  compliancePieceId: string | null
+  gatedForApproval: boolean
+}
+
+export interface RenderCarouselOperationInput extends PostContentOperationInput {
+  isCarousel: boolean
+}
+
+export type ArtifactOperationOutput =
+  | { runId: string; contentOutputId: string; artifactId: string }
+  | { runId: string; contentOutputId: string; skipped: true }
+
+export interface SynthesizeAudioOperationInput extends PostContentOperationInput {
+  isAudio: boolean
+}
+
+export interface ContentPipelineOperationFunctions {
+  generateAngles: (input: GenerateAnglesOperationInput) => Promise<GenerateAnglesOperationOutput>
+  selectAngle: (input: SelectAngleOperationInput) => Promise<SelectAngleOperationOutput>
+  buildStoryboard: (input: BuildStoryboardOperationInput) => Promise<BuildStoryboardOperationOutput>
+  generateContent: (input: GenerateAnglesOperationInput) => Promise<GenerateContentOperationOutput>
+  runCompliance: (input: PostContentOperationInput) => Promise<RunComplianceOperationOutput>
+  renderCarousel: (input: RenderCarouselOperationInput) => Promise<ArtifactOperationOutput>
+  synthesizeAudio: (input: SynthesizeAudioOperationInput) => Promise<ArtifactOperationOutput>
+}
+
+function angleIdsFromAngles(data: unknown): string[] {
+  const object = data && typeof data === 'object' ? data as Record<string, unknown> : {}
+  const menu = Array.isArray(object.angle_menu)
+    ? object.angle_menu
+    : Array.isArray(data)
+      ? data
+      : []
+  return menu.length > 0
+    ? menu.map((_, index) => `angle-${index}`)
+    : ['angle-0']
+}
+
+async function loadCurrentContentOutputId(
+  runId: string,
+  client: SupabaseClient,
+): Promise<string> {
+  const { data, error } = await client
+    .from('content_outputs')
+    .select('id')
+    .eq('run_id', runId)
+    .eq('is_current', true)
+    .single()
+  if (error || !data?.id) {
+    throw new Error(`Current content output not found for run ${runId}`)
+  }
+  return data.id
+}
+
+export function createDefaultContentPipelineOperations(): ContentPipelineOperationFunctions {
+  return {
+    async generateAngles({ runId, client }) {
+      const anglesResult = await generateAnglesForRun(runId, client)
+      return {
+        runId,
+        angleIds: angleIdsFromAngles(anglesResult.data),
+      }
+    },
+    async selectAngle({ runId, client, lensMarkdown, anglesData }) {
+      let angles = anglesData
+      if (!angles) {
+        const { data: artifact, error } = await client
+          .from('artifacts')
+          .select('content')
+          .eq('run_id', runId)
+          .eq('artifact_type', 'angles')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .single()
+        if (error || !artifact) throw new Error('Angles not found. Generate angles first.')
+        angles = artifact.content as Record<string, unknown>
+      }
+      const selectedIndex = await selectBestAngle(angles, lensMarkdown)
+      await client.from('runs').update({ selected_angle_index: selectedIndex }).eq('id', runId)
+      return {
+        runId,
+        selectedAngleId: `angle-${selectedIndex}`,
+      }
+    },
+    async buildStoryboard({ runId, client }) {
+      const storyboardResult = await generateStoryboardForRun(runId, client)
+      return {
+        runId,
+        storyboardId: `storyboard-v${storyboardResult.version}`,
+        storyboardData: storyboardResult.data,
+      }
+    },
+    async generateContent({ runId, client }) {
+      const contentResult = await generateContentForRun(runId, client)
+      const contentOutputId = await loadCurrentContentOutputId(runId, client)
+      return {
+        runId,
+        contentOutputId,
+        format: contentResult.format,
+        isCarousel: contentResult.isCarousel,
+        isAudio: contentResult.isAudio,
+        contentData: contentResult.data,
+      }
+    },
+    async runCompliance({ runId, publisherId, client, contentOutputId }) {
+      const intake = await bindRunIntoComplianceGate(client, runId, publisherId)
+      let compliancePieceId: string | null = null
+      if (intake.created || intake.reason === 'already_bound') {
+        const { data: piece } = await client
+          .from('compliance_pieces')
+          .select('id')
+          .eq('content_output_id', contentOutputId)
+          .maybeSingle()
+        compliancePieceId = piece?.id ?? null
+      }
+      if (intake.created) {
+        console.log(`[Orchestrator] bound run ${runId} into the compliance gate (draft)`)
+      }
+      return {
+        runId,
+        contentOutputId,
+        compliancePieceId,
+        gatedForApproval: intake.created,
+      }
+    },
+    async renderCarousel({ runId, client, contentOutputId, isCarousel }) {
+      if (!isCarousel) return { runId, contentOutputId, skipped: true }
+      const render = await renderNativeGraphicForRun(runId, client)
+      if (render.ok) {
+        console.log(`[Orchestrator] rendered ${render.rendered}/${render.total} native carousel slides for run ${runId}`)
+        return { runId, contentOutputId, artifactId: contentOutputId }
+      }
+      if (!render.skipped) {
+        console.error(`[Orchestrator] native carousel render failed for run ${runId}: ${render.error}`)
+      }
+      return { runId, contentOutputId, skipped: true }
+    },
+    async synthesizeAudio({ runId, publisherId, client, contentOutputId, isAudio }) {
+      if (!isAudio) return { runId, contentOutputId, skipped: true }
+      await synthesizeAudioForRun(runId, publisherId, client)
+      return { runId, contentOutputId, artifactId: contentOutputId }
+    },
+  }
+}
+
 // ─── prepareRun() ───
 
 /**
@@ -256,86 +471,100 @@ export async function routeByFormat(
   publisherId: string,
   client: SupabaseClient
 ): Promise<RouteByFormatResult> {
-  // Step 1: Generate angles
-  const anglesResult = await generateAnglesForRun(runId, client)
+  void lensVersion
+  return await runContentPipelineOperations({
+    runId,
+    lensMarkdown,
+    publisherId,
+    client,
+    operations: createDefaultContentPipelineOperations(),
+  })
+}
 
-  // Step 2: AI selects best angle
-  const selectedIndex = await selectBestAngle(anglesResult.data, lensMarkdown)
-  await client.from('runs').update({ selected_angle_index: selectedIndex }).eq('id', runId)
+export async function runContentPipelineOperations(input: {
+  runId: string
+  lensMarkdown: string
+  publisherId: string
+  client: SupabaseClient
+  operations?: ContentPipelineOperationFunctions
+}): Promise<RouteByFormatResult> {
+  const operations = input.operations ?? createDefaultContentPipelineOperations()
+  const angles = await operations.generateAngles({
+    runId: input.runId,
+    client: input.client,
+  })
+  await operations.selectAngle({
+    runId: input.runId,
+    client: input.client,
+    lensMarkdown: input.lensMarkdown,
+  })
+  const storyboard = await operations.buildStoryboard({
+    runId: input.runId,
+    client: input.client,
+    lensMarkdown: input.lensMarkdown,
+  })
+  const content = await operations.generateContent({
+    runId: input.runId,
+    client: input.client,
+  })
 
-  // Step 3: Generate storyboard
-  const storyboardResult = await generateStoryboardForRun(runId, client)
-
-  // Step 4: Generate content (sets status to 'completed' internally)
-  const contentResult = await generateContentForRun(runId, client)
-
-  // Step 4b: Enter the compliance gate. Both callers of routeByFormat — the automation
-  // cron and the agent's generate_full_pipeline — go through here, so this is the one
-  // intake for both. (The 6-step wizard calls the generators directly and runs its own
-  // intake via intakeAfterGeneration; all three share bindRunIntoComplianceGate.)
-  //
-  // Without this, a regulated workspace's automation content resolves a jurisdiction,
-  // finds no compliance piece, and dies on the publish guard's fail-closed
-  // `no_compliance_piece` — landing U1 alone would take a working publish path and
-  // break it. Strict no-op for non-regulated runs.
-  //
-  // Best-effort, like the other two intake sites: the publish guard is fail-closed, so
-  // an unbound piece is merely unpublishable, and failing an already-successful
-  // generation over an intake blip is the worse outcome.
-  let gatedForApproval = false
+  let compliance: RunComplianceOperationOutput = {
+    runId: input.runId,
+    contentOutputId: content.contentOutputId,
+    compliancePieceId: null,
+    gatedForApproval: false,
+  }
   try {
-    const intake = await bindRunIntoComplianceGate(client, runId, publisherId)
-    gatedForApproval = intake.created
-    if (intake.created) {
-      console.log(`[Orchestrator] bound run ${runId} into the compliance gate (draft)`)
-    }
+    compliance = await operations.runCompliance({
+      runId: input.runId,
+      publisherId: input.publisherId,
+      client: input.client,
+      contentOutputId: content.contentOutputId,
+    })
   } catch (intakeError) {
     console.error(
-      `[Orchestrator] compliance intake failed for run ${runId}:`,
-      intakeError instanceof Error ? intakeError.message : intakeError
+      `[Orchestrator] compliance intake failed for run ${input.runId}:`,
+      intakeError instanceof Error ? intakeError.message : intakeError,
     )
   }
 
-  // Step 5: Render carousel imagery NATIVELY from the client's brand references (Seedream + a
-  // brand-derived text layer) — no Figma templates, no n8n. Runs inline because neither the cron nor
-  // the agent has a browser to poll on their behalf. Non-fatal: the copy + storyboard are already
-  // saved and the run is 'completed', so a render failure leaves publishable text with no imagery
-  // (re-render from the editor) rather than failing an otherwise-successful generation. Runs AFTER
-  // compliance intake, but onContentEdited() on a fresh draft is a no-op, so the order is safe.
-  if (contentResult.isCarousel) {
-    try {
-      const render = await renderNativeGraphicForRun(runId, client)
-      if (render.ok) {
-        console.log(`[Orchestrator] rendered ${render.rendered}/${render.total} native carousel slides for run ${runId}`)
-      } else if (!render.skipped) {
-        console.error(`[Orchestrator] native carousel render failed for run ${runId}: ${render.error}`)
-      }
-    } catch (renderError) {
-      console.error(
-        `[Orchestrator] native carousel render threw for run ${runId} (non-fatal):`,
-        renderError instanceof Error ? renderError.message : renderError
-      )
-    }
+  try {
+    await operations.renderCarousel({
+      runId: input.runId,
+      publisherId: input.publisherId,
+      client: input.client,
+      contentOutputId: content.contentOutputId,
+      isCarousel: content.isCarousel,
+    })
+  } catch (renderError) {
+    console.error(
+      `[Orchestrator] native carousel render threw for run ${input.runId} (non-fatal):`,
+      renderError instanceof Error ? renderError.message : renderError,
+    )
   }
 
-  // Step 6: TTS for audio formats (non-fatal)
-  if (contentResult.isAudio) {
-    try {
-      await synthesizeAudioForRun(runId, publisherId, client)
-    } catch (ttsError) {
-      console.error(
-        `[Orchestrator] TTS synthesis failed (non-fatal):`,
-        ttsError instanceof Error ? ttsError.message : ttsError
-      )
-    }
+  try {
+    await operations.synthesizeAudio({
+      runId: input.runId,
+      publisherId: input.publisherId,
+      client: input.client,
+      contentOutputId: content.contentOutputId,
+      isAudio: content.isAudio,
+    })
+  } catch (ttsError) {
+    console.error(
+      `[Orchestrator] TTS synthesis failed (non-fatal):`,
+      ttsError instanceof Error ? ttsError.message : ttsError,
+    )
   }
 
+  void angles
   return {
-    format: contentResult.format,
-    isCarousel: contentResult.isCarousel,
-    isAudio: contentResult.isAudio,
-    contentData: contentResult.data,
-    storyboardData: storyboardResult.data,
-    gatedForApproval,
+    format: content.format,
+    isCarousel: content.isCarousel,
+    isAudio: content.isAudio,
+    contentData: content.contentData,
+    storyboardData: storyboard.storyboardData,
+    gatedForApproval: compliance.gatedForApproval,
   }
 }

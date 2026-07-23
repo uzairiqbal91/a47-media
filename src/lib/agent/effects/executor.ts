@@ -435,7 +435,6 @@ function createHandlerEffects(input: {
       const safeResult = input.projectCheckpoint(checkpoint)
       if (
         !['claimed', 'submitted', 'indeterminate', 'cancel_requested'].includes(operationState)
-        || (operationState === 'claimed' && submissionStarted)
       ) {
         throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
       }
