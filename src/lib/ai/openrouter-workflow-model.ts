@@ -35,7 +35,7 @@ function normalizeOpenRouterFetch(baseFetch: WorkflowFetch): WorkflowFetch {
   }
 }
 
-/** Central OpenRouter LanguageModel adapter used only by the durable-runtime spike. */
+/** Central OpenRouter LanguageModel adapter used by the durable WorkflowAgent runtime. */
 export function createOpenRouterWorkflowModel(
   modelId: string,
   options: OpenRouterWorkflowModelOptions = {},
@@ -49,7 +49,7 @@ export function createOpenRouterWorkflowModel(
         ?? process.env.NEXT_PUBLIC_SITE_URL
         ?? process.env.NEXT_PUBLIC_APP_URL
         ?? 'http://localhost:3000',
-      'X-Title': 'Publisher Lens Workflow Spike',
+      'X-Title': 'A47 WorkflowAgent Runtime',
     },
     fetch: normalizeOpenRouterFetch(options.fetch ?? globalThis.fetch),
     includeUsage: true,

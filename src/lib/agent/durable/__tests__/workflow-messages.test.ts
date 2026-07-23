@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { assistantTextFromModelMessages, historyToModelMessages } from '../workflow-messages'
+import {
+  assistantTextFromModelMessages,
+  historyToModelMessages,
+  workflowAssistantEventKey,
+  workflowStepEventKey,
+  workflowToolResultEventKey,
+} from '../workflow-messages'
 
 describe('historyToModelMessages', () => {
   it('keeps user and agent text in chronological model history', () => {
@@ -11,6 +17,26 @@ describe('historyToModelMessages', () => {
       { role: 'user', content: 'one' },
       { role: 'assistant', content: 'two' },
     ])
+  })
+})
+
+describe('workflowAssistantEventKey', () => {
+  it('derives stable replay-safe assistant message keys by task and output index', () => {
+    expect(workflowAssistantEventKey(
+      '11111111-1111-4111-8111-111111111111',
+      2,
+    )).toBe('11111111-1111-4111-8111-111111111111:assistant:2')
+  })
+
+  it('derives stable step and tool result keys by task, step, and tool call id', () => {
+    const taskId = '11111111-1111-4111-8111-111111111111'
+
+    expect(workflowStepEventKey(taskId, 3)).toBe(
+      '11111111-1111-4111-8111-111111111111:step:3:end',
+    )
+    expect(workflowToolResultEventKey(taskId, 3, 'call-abc')).toBe(
+      '11111111-1111-4111-8111-111111111111:step:3:end:tool:call-abc',
+    )
   })
 })
 
