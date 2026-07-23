@@ -25,7 +25,7 @@ import {
   buildHeroImagePrompt,
 } from '@/lib/ai'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
-import { renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL, watermarkConfigFor } from '@/lib/content/hero-image'
+import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL, watermarkConfigFor } from '@/lib/content/hero-image'
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
 import { normalizeSources, appendFootnoteToTextContent } from '@/lib/content/sources'
 import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
@@ -960,12 +960,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
 
       let sourceHero: { bytes: Uint8Array; mimeType: 'image/png' } | null = null
       if (news?.image_scrape_url) {
-        // Watermark the source photo with the client's branded credit bar (masthead name + per-client
-        // colour/opacity overrides). AI fallback heroes are never watermarked.
-        const brand = await loadBrandIdentity(run.client_workspace_id ?? null, client)
-        const overrides = await loadWatermarkOverrides(run.client_workspace_id ?? null, client)
-        const watermark = watermarkConfigFor(brand.name, overrides)
-        sourceHero = await renderSourceHeroBytes(news.image_scrape_url, watermark)
+        sourceHero = await renderSourceHeroBytes(news.image_scrape_url)
       }
 
       if (sourceHero) {
@@ -978,6 +973,13 @@ Transform this storyboard into publish-ready content that matches the creator's 
         imageBytes = generated.bytes
         mimeType = generated.mimeType
       }
+
+      // Paint the client's branded credit bar on EVERY hero — source photo AND AI illustration —
+      // using the masthead name + per-client colour/opacity overrides. No-op when disabled.
+      const brand = await loadBrandIdentity(run.client_workspace_id ?? null, client)
+      const overrides = await loadWatermarkOverrides(run.client_workspace_id ?? null, client)
+      const watermark = watermarkConfigFor(brand.name, overrides)
+      imageBytes = await applyHeroWatermark(imageBytes, watermark)
 
       const storagePath = `${runId}/hero-v1.png`
 

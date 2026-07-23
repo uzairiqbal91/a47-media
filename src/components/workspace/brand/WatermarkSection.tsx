@@ -153,7 +153,7 @@ export function WatermarkSection({ workspaceId }: { workspaceId: string }) {
     <section className="space-y-4" aria-label="Source-image watermark">
       <div className="flex items-center gap-2">
         <Stamp className="h-4 w-4 text-muted-foreground" />
-        <h3 className="font-display text-base font-semibold text-foreground">Source-image watermark</h3>
+        <h3 className="font-display text-base font-semibold text-foreground">Story-image watermark</h3>
       </div>
 
       {/* Enable toggle */}
@@ -165,11 +165,11 @@ export function WatermarkSection({ workspaceId }: { workspaceId: string }) {
         />
         <div className="space-y-0.5">
           <Label htmlFor="wm-enabled" className="cursor-pointer">
-            Show watermark on source images
+            Show watermark on story images
           </Label>
           <p className="font-sans text-sm text-muted-foreground">
-            Adds a branded bar with your name/URL to the bottom of a story&apos;s hero when it uses a
-            real photo from the source. AI-generated images are unaffected.
+            Adds a branded bar with your name/URL to the bottom of every story hero — both real source
+            photos and AI-generated images.
           </p>
         </div>
       </div>

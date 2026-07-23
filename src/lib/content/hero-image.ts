@@ -104,11 +104,18 @@ function hexToRgb(hex: string, fallback: { r: number; g: number; b: number }) {
  * Paint the branded watermark bar onto a finished 2880×2160 hero — a solid bar across the bottom
  * (colour + opacity) with the masthead text centred inside it. Mirrors NewsroomOS's source-image
  * watermark. The bar is an SVG rect composited via sharp; the text rides A47's satori/embedded-Noto
- * path so non-Latin mastheads render without tofu. Best-effort: returns the un-watermarked buffer if
+ * path so non-Latin mastheads render without tofu. Best-effort: returns the un-watermarked bytes if
  * anything fails (never blocks the hero).
+ *
+ * Applied centrally to EVERY hero — both real source photos and AI-generated illustrations — so the
+ * client's credit bar is present on every story image, not only the rare stories with a usable
+ * source photo. Disabled (`enabled: false`) → returns the bytes unchanged.
  */
-async function watermarkBrand(hero: Buffer, watermark: WatermarkConfig): Promise<Buffer> {
-  if (!watermark.enabled) return hero
+export async function applyHeroWatermark(
+  hero: Buffer | Uint8Array,
+  watermark: WatermarkConfig,
+): Promise<Uint8Array> {
+  if (!watermark.enabled) return hero instanceof Uint8Array ? hero : new Uint8Array(hero)
   try {
     const barHeight = Math.max(40, Math.round(HERO_HEIGHT * 0.075))
     const barY = HERO_HEIGHT - barHeight
@@ -158,7 +165,8 @@ async function watermarkBrand(hero: Buffer, watermark: WatermarkConfig): Promise
 /**
  * Render a hero FROM A SOURCE ARTICLE'S PHOTO (the `image_scrape_url` captured during research) —
  * the preferred hero when a real source photo exists, with `renderHeroImageBytes` (Seedream) as the
- * fallback. When `watermark.enabled`, paints the client's branded credit bar along the bottom.
+ * fallback. The caller applies the client watermark centrally (via `applyHeroWatermark`) so both this
+ * and the AI hero carry the branded bar — this function only crops.
  *
  * Best-effort by contract: returns null (never throws) on any problem — download/SSRF failure, a
  * non-image or too-small asset (logo/pixel), or a decode error — so the caller falls back to AI
@@ -166,13 +174,37 @@ async function watermarkBrand(hero: Buffer, watermark: WatermarkConfig): Promise
  */
 export async function renderSourceHeroBytes(
   imageUrl: string,
-  watermark: WatermarkConfig,
 ): Promise<{ bytes: Uint8Array; mimeType: 'image/png' } | null> {
+  try {
+    const raw = await fetchUsableSourcePhoto(imageUrl)
+    if (!raw) return null
+    const cropped = await sharp(raw)
+      .resize(HERO_WIDTH, HERO_HEIGHT, { fit: 'cover', position: 'attention' })
+      .png()
+      .toBuffer()
+    return { bytes: new Uint8Array(cropped), mimeType: 'image/png' }
+  } catch (err) {
+    console.warn('[Hero Image] Source photo render failed, will fall back to AI:', err)
+    return null
+  }
+}
+
+/**
+ * Download a candidate source-image URL and decide whether it's a REAL article photo we'd accept as
+ * a hero, applying the same guards as the render: SSRF-safe download (5 MB cap), not SVG, at least
+ * MIN_SOURCE_WIDTH×MIN_SOURCE_HEIGHT, and photo-grade byte density (rejects flat logos / tiny
+ * `social-share` icons like the 150×150 World Bank share graphic). Returns the decoded buffer on
+ * success, null otherwise. Never throws.
+ *
+ * The source cascade (`resolveSourceImageUrl`) calls this on each source so it keeps walking to the
+ * NEXT source when a candidate isn't a usable photo — instead of committing the story to the first
+ * og:image it finds, which is often a share icon several sources before the one with a real picture.
+ */
+export async function fetchUsableSourcePhoto(imageUrl: string): Promise<Buffer | null> {
   try {
     const downloaded = await downloadImageAsBase64(imageUrl)
     if (!downloaded) return null
-    // Vector art is almost always a logo, and sharp can't reliably raster arbitrary SVG here —
-    // skip it and let the cascade/AI fallback win.
+    // Vector art is almost always a logo, and sharp can't reliably raster arbitrary SVG here.
     if (downloaded.mime.includes('svg')) return null
 
     const raw = Buffer.from(downloaded.base64, 'base64')
@@ -181,19 +213,18 @@ export async function renderSourceHeroBytes(
     if (meta.width < MIN_SOURCE_WIDTH || meta.height < MIN_SOURCE_HEIGHT) return null
 
     // Reject a dimensionally-large-but-flat graphic (a masthead logo/placeholder the URL denylist
-    // missed): too few encoded bytes per pixel to be a real photo → fall back to AI.
+    // missed): too few encoded bytes per pixel to be a real photo.
     if (raw.length / (meta.width * meta.height) < MIN_PHOTO_BYTES_PER_PIXEL) return null
 
-    const cropped = await sharp(raw)
-      .resize(HERO_WIDTH, HERO_HEIGHT, { fit: 'cover', position: 'attention' })
-      .png()
-      .toBuffer()
-    const watermarked = await watermarkBrand(cropped, watermark)
-    return { bytes: new Uint8Array(watermarked), mimeType: 'image/png' }
-  } catch (err) {
-    console.warn('[Hero Image] Source photo render failed, will fall back to AI:', err)
+    return raw
+  } catch {
     return null
   }
+}
+
+/** True when the candidate URL downloads to a real, hero-usable article photo (see fetchUsableSourcePhoto). */
+export async function isUsableSourcePhoto(imageUrl: string): Promise<boolean> {
+  return (await fetchUsableSourcePhoto(imageUrl)) !== null
 }
 
 /**

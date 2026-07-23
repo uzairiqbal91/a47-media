@@ -2,12 +2,17 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // Mock the SSRF-safe fetcher so the cascade logic is tested without network.
 vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: vi.fn() }))
+// Mock the download-time photo validator (hero-image pulls in sharp/satori) so the cascade's
+// "is this og:image a real photo?" gate can be steered per-URL without touching the network.
+vi.mock('@/lib/content/hero-image', () => ({ isUsableSourcePhoto: vi.fn() }))
 
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { isUsableSourcePhoto } from '@/lib/content/hero-image'
 import { parseOgImage, extractSourceImageUrl, resolveSourceImageUrl, looksLikeLogoUrl } from './source-image'
 import type { Source } from './sources'
 
 const mockedFetch = vi.mocked(safeFetch)
+const mockedUsable = vi.mocked(isUsableSourcePhoto)
 
 /** A fake HTML Response whose body streams `html`, with the given status/content-type. */
 function htmlResponse(html: string, opts: { status?: number; contentType?: string; url?: string } = {}) {
@@ -29,7 +34,13 @@ function htmlResponse(html: string, opts: { status?: number; contentType?: strin
 
 const src = (url: string): Source => ({ url })
 
-beforeEach(() => mockedFetch.mockReset())
+beforeEach(() => {
+  mockedFetch.mockReset()
+  // Default: any og:image that survives the URL denylist downloads to a real photo. Tests that
+  // exercise the "share icon / logo bytes → keep walking" path override this per-URL.
+  mockedUsable.mockReset()
+  mockedUsable.mockResolvedValue(true)
+})
 
 describe('parseOgImage', () => {
   it('extracts og:image (property before content)', () => {
@@ -133,6 +144,34 @@ describe('resolveSourceImageUrl cascade', () => {
     ])
     expect(result).toBe('https://cdn/win.jpg')
     expect(mockedFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('skips a source whose og:image is not a real photo and walks to the next that is', async () => {
+    // Source 1 carries an og:image, but its bytes are a tiny share icon (the World Bank 150×150
+    // social-share case) — isUsableSourcePhoto rejects it, so the cascade must keep going.
+    // Source 2 carries a genuine photo that passes.
+    mockedFetch
+      .mockResolvedValueOnce(
+        htmlResponse(`<meta property="og:image" content="https://cdn/icon.png">`),
+      )
+      .mockResolvedValueOnce(
+        htmlResponse(`<meta property="og:image" content="https://cdn/real.jpg">`),
+      )
+    mockedUsable.mockImplementation(async (url: string) => url === 'https://cdn/real.jpg')
+
+    const result = await resolveSourceImageUrl([src('https://one.com'), src('https://two.com')])
+    expect(result).toBe('https://cdn/real.jpg')
+    expect(mockedFetch).toHaveBeenCalledTimes(2)
+    expect(mockedUsable).toHaveBeenCalledWith('https://cdn/icon.png')
+    expect(mockedUsable).toHaveBeenCalledWith('https://cdn/real.jpg')
+  })
+
+  it('returns null when every og:image fails the photo-bytes check', async () => {
+    mockedFetch.mockResolvedValue(
+      htmlResponse(`<meta property="og:image" content="https://cdn/icon.png">`),
+    )
+    mockedUsable.mockResolvedValue(false)
+    expect(await resolveSourceImageUrl([src('https://a.com'), src('https://b.com')])).toBeNull()
   })
 
   it('returns null when no source yields a photo', async () => {

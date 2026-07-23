@@ -18,6 +18,7 @@
  */
 
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { isUsableSourcePhoto } from '@/lib/content/hero-image'
 import type { Source } from '@/lib/content/sources'
 
 /** A real browser UA — some publishers (e.g. news blogs on WAFs) 403 an unknown agent. */
@@ -133,15 +134,24 @@ export async function extractSourceImageUrl(pageUrl: string): Promise<string | n
 }
 
 /**
- * Walk the cited sources IN ORDER and return the first article's share photo URL, or null when none
- * yields one. This is the "try source 1, then 2, then 3…" cascade — the caller stores the winner as
- * the story's source image (later downloaded, watermarked and used as the hero). Never throws.
+ * Walk the cited sources IN ORDER and return the first source whose share photo is a REAL, hero-usable
+ * article picture — or null when NONE of them is (→ the caller uses the AI hero). This is the "try
+ * source 1, then 2, then 3… all of them" cascade.
+ *
+ * A source is only accepted when BOTH gates pass: its `og:image` isn't a known logo URL (cheap), AND
+ * the image actually downloads to a real photo (`isUsableSourcePhoto`: min dimensions + photo byte
+ * density). The download gate is what stops a tiny `social-share` icon on an early source (e.g. the
+ * World Bank's 150×150 share graphic at position 1) from winning over a genuine photo further down
+ * the list (e.g. a Reuters article at position 5). Never throws.
  */
 export async function resolveSourceImageUrl(sources: Source[]): Promise<string | null> {
   for (const source of sources) {
     if (!source?.url) continue
     const imageUrl = await extractSourceImageUrl(source.url)
-    if (imageUrl) return imageUrl
+    if (!imageUrl) continue
+    // Validate the actual bytes — a share icon / flat graphic fails here, so we keep walking to the
+    // next source instead of committing the story to it.
+    if (await isUsableSourcePhoto(imageUrl)) return imageUrl
   }
   return null
 }
