@@ -1,10 +1,17 @@
 'use client'
 
 import { useState, useRef, useEffect, useCallback } from 'react'
+import type { UIMessage, UIMessageChunk } from 'ai'
 import { useWorkspace } from './WorkspaceProvider'
 import { ChatMessage, type ChatMessageData } from './ChatMessage'
 import { Bot, Send, Square, ChevronDown, Plus, MessageSquare, Loader2 } from 'lucide-react'
-import type { AgentSSEEvent } from '@/lib/agent/agent-loop'
+import {
+  createA47WorkflowChatTransport,
+  type ActiveAgentTaskSnapshot,
+} from '@/lib/agent/client/a47-workflow-chat-transport'
+import { AgentTaskStatus } from './AgentTaskStatus'
+import { AgentApprovalCard } from './AgentApprovalCard'
+import { AgentTaskInputCard } from './AgentTaskInputCard'
 
 interface ConversationSummary {
   id: string
@@ -99,6 +106,35 @@ function formatRelativeTime(dateStr: string): string {
 /** Tools whose completion produces a new feed item worth showing a "generating…" placeholder for. */
 const CONTENT_PRODUCING_TOOLS = new Set(['generate_full_pipeline', 'generate_avatar', 'render_video', 'generate_video'])
 
+function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null {
+  const task = (value as { task?: Record<string, unknown> | null })?.task
+  if (!task) return null
+  return {
+    taskId: String(task.id),
+    status: task.status as ActiveAgentTaskSnapshot['status'],
+    currentStage: typeof task.currentStage === 'string' ? task.currentStage : null,
+    statusReason: (task.waitReason ?? null) as ActiveAgentTaskSnapshot['statusReason'],
+    waitSequence: Number(task.waitSequence ?? 0),
+    streamTailIndex: Number.isInteger(task.streamTailIndex) ? Number(task.streamTailIndex) : null,
+    inputWaitSequence: Number.isInteger(task.inputWaitSequence) ? Number(task.inputWaitSequence) : null,
+    approvals: Array.isArray(task.pendingApprovals)
+      ? task.pendingApprovals.map((approval) => {
+          const row = approval as Record<string, unknown>
+          return {
+            id: String(row.id),
+            toolCallId: typeof row.toolCallId === 'string' ? row.toolCallId : null,
+            actionType: String(row.actionType),
+            safeSummary: String(row.safeSummary),
+            quotedMaxCredits: Number.isFinite(row.quotedMaxCredits as number)
+              ? Number(row.quotedMaxCredits)
+              : undefined,
+            expiresAt: typeof row.expiresAt === 'string' ? row.expiresAt : undefined,
+          }
+        })
+      : [],
+  }
+}
+
 export function ChatPanel() {
   const { workspace, viewerName, bumpFeedRefresh, setPendingGeneration, setActiveConversationId } = useWorkspace()
   const [messages, setMessages] = useState<ChatMessageData[]>([])
@@ -112,15 +148,16 @@ export function ChatPanel() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([])
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [loadingHistory, setLoadingHistory] = useState(true)
+  const [activeTask, setActiveTask] = useState<ActiveAgentTaskSnapshot | null>(null)
   const abortRef = useRef<AbortController | null>(null)
-  // toolCallIds of in-flight content-producing tools, so we can post a clear completion note on success.
-  const contentToolIdsRef = useRef<Set<string>>(new Set())
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
+  const conversationIdRef = useRef<string | null>(conversationId)
 
   // Share the open conversation with the workspace so the Chat+Feed panel scopes to this session.
   useEffect(() => {
+    conversationIdRef.current = conversationId
     setActiveConversationId(conversationId)
   }, [conversationId, setActiveConversationId])
 
@@ -128,7 +165,9 @@ export function ChatPanel() {
   const prevMessageCountRef = useRef(0)
   useEffect(() => {
     if (messages.length > prevMessageCountRef.current) {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+      if (typeof messagesEndRef.current?.scrollIntoView === 'function') {
+        messagesEndRef.current.scrollIntoView({ behavior: 'smooth' })
+      }
     }
     prevMessageCountRef.current = messages.length
   }, [messages])
@@ -137,6 +176,140 @@ export function ChatPanel() {
   useEffect(() => {
     return () => { abortRef.current?.abort() }
   }, [])
+
+  const createTransport = useCallback((conversation: string | null = conversationId) => (
+    createA47WorkflowChatTransport({
+      workspaceId: workspace.id,
+      conversationId: conversation,
+      onTaskId: (taskId) => {
+        setActiveTask((current) => current
+          ? { ...current, taskId }
+          : {
+              taskId,
+              status: 'dispatching',
+              currentStage: 'dispatching',
+              statusReason: null,
+              waitSequence: 0,
+              streamTailIndex: null,
+              approvals: [],
+            })
+      },
+      onConversationId: (nextConversationId) => {
+        setConversationId(nextConversationId)
+        setActiveConversationId(nextConversationId)
+      },
+      onStreamTailIndex: (streamTailIndex) => {
+        setActiveTask((current) => current ? { ...current, streamTailIndex } : current)
+      },
+      onChatEnd: () => setActiveTask(null),
+    })
+  ), [conversationId, setActiveConversationId, workspace.id])
+
+  const consumeWorkflowStream = useCallback(async (
+    stream: ReadableStream<UIMessageChunk> | null,
+    options: { conversationId: string | null; clearOnFinish?: boolean },
+  ) => {
+    if (!stream) return
+    const reader = stream.getReader()
+    let currentTextId: string | null = null
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const chunk = value as UIMessageChunk
+        switch (chunk.type) {
+          case 'text-start':
+            currentTextId = `agent-${chunk.id}`
+            setMessages((prev) => stripTrailingStatus(prev))
+            break
+          case 'text-delta': {
+            const messageId = `agent-${chunk.id || currentTextId || crypto.randomUUID()}`
+            setMessages((prevRaw) => {
+              const prev = stripTrailingStatus(prevRaw)
+              const idx = prev.findIndex((message) => message.id === messageId)
+              if (idx >= 0) {
+                const updated = [...prev]
+                updated[idx] = { ...updated[idx], content: `${updated[idx].content}${chunk.delta}` }
+                return updated
+              }
+              return [
+                ...prev,
+                { id: messageId, role: 'agent', messageType: 'text', content: chunk.delta },
+              ]
+            })
+            break
+          }
+          case 'tool-input-available':
+          case 'tool-input-start':
+            if (CONTENT_PRODUCING_TOOLS.has(chunk.toolName)) setPendingGeneration(true)
+            setMessages((prev) => [
+              ...stripTrailingStatus(prev),
+              {
+                id: `tool-${chunk.toolCallId}`,
+                role: 'agent',
+                messageType: 'tool_call',
+                content: `Calling ${chunk.toolName}`,
+                metadata: { toolName: chunk.toolName, toolCallId: chunk.toolCallId },
+              },
+            ])
+            break
+          case 'tool-output-available':
+          case 'tool-output-error': {
+            const failed = chunk.type === 'tool-output-error'
+            setMessages((prev) => prev.map((message) => message.id === `tool-${chunk.toolCallId}`
+              ? {
+                  ...message,
+                  content: `${message.metadata?.toolName ?? 'Tool'}: ${failed ? 'Failed' : 'Done'}`,
+                  metadata: {
+                    ...message.metadata,
+                    done: true,
+                    success: !failed,
+                    result: chunk.type === 'tool-output-available' ? chunk.output : undefined,
+                    errorText: chunk.type === 'tool-output-error' ? chunk.errorText : undefined,
+                  },
+                }
+              : message))
+            setPendingGeneration(false)
+            break
+          }
+          case 'error':
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `err-${crypto.randomUUID()}`,
+                role: 'system',
+                messageType: 'error',
+                content: chunk.errorText,
+              },
+            ])
+            break
+          case 'finish':
+            if (options.clearOnFinish) setActiveTask(null)
+            setStreaming(false)
+            setPendingGeneration(false)
+            bumpFeedRefresh()
+            if (options.conversationId) {
+              fetch(`/api/agent/${workspace.id}/conversations/${options.conversationId}/messages`)
+                .then((response) => (response.ok ? response.json() : null))
+                .then((data) => {
+                  if (data?.messages) {
+                    setMessages((prev) => reconcileMessages(prev, data.messages.map(mapDbMessage)))
+                  }
+                })
+                .catch(() => undefined)
+            }
+            break
+          case 'abort':
+            setStreaming(false)
+            break
+          default:
+            break
+        }
+      }
+    } finally {
+      reader.releaseLock()
+    }
+  }, [bumpFeedRefresh, setPendingGeneration, workspace.id])
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -203,6 +376,56 @@ export function ChatPanel() {
     } catch { /* best effort */ }
   }, [workspace.id])
 
+  const loadActiveTask = useCallback(async (nextConversationId: string) => {
+    try {
+      const response = await fetch(
+        `/api/agent/${workspace.id}/conversations/${nextConversationId}/active-task`,
+      )
+      if (!response.ok) return
+      const snapshot = snapshotFromActiveTask(await response.json())
+      if (conversationIdRef.current !== nextConversationId) return
+      setActiveTask(snapshot)
+      if (!snapshot) return
+
+      setStreaming(true)
+      const controller = new AbortController()
+      abortRef.current = controller
+      const stream = await createTransport(nextConversationId).reconnectToStream({
+        chatId: snapshot.taskId,
+        startIndex: snapshot.streamTailIndex ?? -50,
+        abortSignal: controller.signal,
+      } as never)
+      void consumeWorkflowStream(stream as ReadableStream<UIMessageChunk> | null, {
+        conversationId: nextConversationId,
+        clearOnFinish: true,
+      }).catch((error) => {
+        if ((error as Error).name !== 'AbortError') {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `err-${crypto.randomUUID()}`,
+              role: 'system',
+              messageType: 'error',
+              content: 'Connection to agent lost. Please try again.',
+            },
+          ])
+        }
+      }).finally(() => {
+        setStreaming(false)
+        abortRef.current = null
+      })
+    } catch {
+      // Active-task recovery is best effort; persisted messages remain visible.
+    }
+  }, [consumeWorkflowStream, createTransport, workspace.id])
+
+  const recoveredConversationRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (loadingHistory || !conversationId || recoveredConversationRef.current === conversationId) return
+    recoveredConversationRef.current = conversationId
+    void loadActiveTask(conversationId)
+  }, [conversationId, loadActiveTask, loadingHistory])
+
   // Switch to a different conversation
   const switchConversation = useCallback(async (conv: ConversationSummary) => {
     setDropdownOpen(false)
@@ -219,16 +442,19 @@ export function ChatPanel() {
       const data = await res.json()
 
       setMessages((data.messages || []).map(mapDbMessage))
+      void loadActiveTask(conv.id)
     } catch (err) {
       console.error('Error loading conversation:', err)
     }
-  }, [workspace.id])
+  }, [loadActiveTask, workspace.id])
 
   // Start a new chat
   const handleNewChat = useCallback(() => {
+    conversationIdRef.current = null
     setConversationId(null)
     setConversationTitle(null)
     setCanReply(true) // a fresh chat is always yours to type in
+    setActiveTask(null)
     setMessages([])
     setDropdownOpen(false)
     inputRef.current?.focus()
@@ -240,9 +466,8 @@ export function ChatPanel() {
 
     setInput('')
     setStreaming(true)
+    setActiveTask(null)
 
-    // Add user message to local state. The optimistic bubble carries the viewer's own name; the
-    // `done` reconcile later replaces it with the authoritative persisted senderName.
     const userMsg: ChatMessageData = {
       id: `user-${crypto.randomUUID()}`,
       role: 'user',
@@ -252,234 +477,51 @@ export function ChatPanel() {
     }
     setMessages((prev) => [...prev, userMsg])
 
-    // Start SSE stream
     const controller = new AbortController()
     abortRef.current = controller
+    const clientRequestId = crypto.randomUUID()
+    const chatId = conversationId ?? `new-${clientRequestId}`
+    let streamConversationId = conversationId
+    const uiMessage: UIMessage = {
+      id: userMsg.id,
+      role: 'user',
+      parts: [{ type: 'text', text }],
+    }
 
     try {
-      const res = await fetch(`/api/agent/${workspace.id}/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: text,
-          conversation_id: conversationId,
-        }),
-        signal: controller.signal,
+      const stream = await createA47WorkflowChatTransport({
+        workspaceId: workspace.id,
+        conversationId,
+        clientRequestId: () => clientRequestId,
+        onTaskId: (taskId) => setActiveTask((current) => current
+          ? { ...current, taskId }
+          : {
+              taskId,
+              status: 'dispatching',
+              currentStage: 'dispatching',
+              statusReason: null,
+              waitSequence: 0,
+              streamTailIndex: null,
+              approvals: [],
+            }),
+        onConversationId: (nextConversationId) => {
+          streamConversationId = nextConversationId
+          setConversationId(nextConversationId)
+          setActiveConversationId(nextConversationId)
+        },
+        onChatEnd: () => setActiveTask(null),
+      }).sendMessages({
+        chatId,
+        messages: [uiMessage],
+        trigger: 'submit-message',
+        messageId: undefined,
+        abortSignal: controller.signal,
       })
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: 'Request failed' }))
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `err-${crypto.randomUUID()}`,
-            role: 'system',
-            messageType: 'error',
-            content: err.error || 'Failed to connect to agent',
-          },
-        ])
-        setStreaming(false)
-        return
-      }
-
-      const reader = res.body?.getReader()
-      if (!reader) {
-        setStreaming(false)
-        return
-      }
-
-      const decoder = new TextDecoder()
-      let buffer = ''
-      let currentAgentText = ''
-      let currentAgentMsgId = `agent-${crypto.randomUUID()}`
-      let textDeltaPending = false
-      // The conversation this turn belongs to — may be MINTED by the first status event for a new
-      // chat, so we track it locally (state is async) to reconcile against the DB on `done`.
-      let streamConversationId: string | null = conversationId
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || '' // Keep incomplete line in buffer
-
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue
-          const jsonStr = line.slice(6).trim()
-          if (!jsonStr) continue
-
-          let event: AgentSSEEvent
-          try {
-            event = JSON.parse(jsonStr)
-          } catch {
-            continue
-          }
-
-          switch (event.type) {
-            case 'text_delta':
-              currentAgentText += event.content
-              // RAF-batch text delta updates to avoid per-chunk re-renders
-              if (!textDeltaPending) {
-                textDeltaPending = true
-                requestAnimationFrame(() => {
-                  textDeltaPending = false
-                  const textSnapshot = currentAgentText
-                  const msgId = currentAgentMsgId
-                  setMessages((prevRaw) => {
-                    // U8: clear the trailing "Thinking…" status the moment tokens start streaming.
-                    const prev = stripTrailingStatus(prevRaw)
-                    const idx = prev.findIndex((m) => m.id === msgId)
-                    if (idx >= 0) {
-                      const updated = [...prev]
-                      updated[idx] = { ...updated[idx], content: textSnapshot }
-                      return updated
-                    }
-                    return [
-                      ...prev,
-                      {
-                        id: msgId,
-                        role: 'agent' as const,
-                        messageType: 'text' as const,
-                        content: textSnapshot,
-                      },
-                    ]
-                  })
-                })
-              }
-              break
-
-            case 'status': {
-              // Try to extract conversationId from initial status
-              try {
-                const meta = JSON.parse(event.message)
-                if (meta.conversationId) {
-                  streamConversationId = meta.conversationId
-                  setConversationId(meta.conversationId)
-                  break
-                }
-              } catch {
-                // Not JSON — show as status message
-              }
-
-              setMessages((prev) => [
-                ...prev,
-                {
-                  id: `status-${crypto.randomUUID()}`,
-                  role: 'system',
-                  messageType: 'status',
-                  content: event.message,
-                },
-              ])
-              break
-            }
-
-            case 'tool_call_start':
-              // A tool call ends the current assistant turn — start a FRESH bubble for whatever
-              // text comes after it, so a multi-step reply (e.g. "let me research…" → tool → the
-              // answer) renders as distinct messages instead of concatenating into one bubble.
-              currentAgentText = ''
-              currentAgentMsgId = `agent-${crypto.randomUUID()}`
-              // Show a "generating…" placeholder in the feed the moment a content-producing tool starts.
-              if (CONTENT_PRODUCING_TOOLS.has(event.toolName)) {
-                setPendingGeneration(true)
-                contentToolIdsRef.current.add(event.toolCallId)
-              }
-              // U8: a tool call is real output starting — clear the trailing "Thinking…" status too.
-              setMessages((prev) => [
-                ...stripTrailingStatus(prev),
-                {
-                  id: `tool-${event.toolCallId}`,
-                  role: 'agent',
-                  messageType: 'tool_call',
-                  content: `Calling ${event.toolName}`,
-                  metadata: { toolName: event.toolName, toolCallId: event.toolCallId },
-                },
-              ])
-              break
-
-            case 'tool_call_result': {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === `tool-${event.toolCallId}`
-                    ? {
-                        ...m,
-                        content: `${m.metadata?.toolName}: ${event.success ? 'Done' : 'Failed'}`,
-                        metadata: { ...m.metadata, result: event.result, success: event.success, done: true },
-                      }
-                    : m
-                )
-              )
-              // A content-producing tool just finished — post a clear, unmistakable completion note so
-              // the operator knows generation is DONE (not still running) and where to look.
-              if (contentToolIdsRef.current.has(event.toolCallId)) {
-                contentToolIdsRef.current.delete(event.toolCallId)
-                setPendingGeneration(false)
-                setMessages((prev) => [
-                  ...prev,
-                  {
-                    id: `done-${event.toolCallId}`,
-                    role: 'agent',
-                    messageType: 'text',
-                    content: event.success
-                      ? '✅ Content ready — it’s in the feed on the right. Click it to review.'
-                      : '⚠️ That content didn’t generate. You can ask me to try again.',
-                  },
-                ])
-              }
-              break
-            }
-
-            case 'error':
-              setMessages((prev) => [
-                ...prev,
-                {
-                  id: `err-${crypto.randomUUID()}`,
-                  role: 'system',
-                  messageType: 'error',
-                  content: event.message,
-                },
-              ])
-              break
-
-            case 'conversation_title':
-              setConversationTitle(event.title)
-              break
-
-            case 'done':
-              // Reset for next message
-              currentAgentText = ''
-              currentAgentMsgId = `agent-${crypto.randomUUID()}`
-              // Refresh conversation list (new conversation may have been created)
-              refreshConversations()
-              // The turn is done — refetch the feed so any content the agent produced appears
-              // without a page refresh, and clear the "generating…" placeholder.
-              setPendingGeneration(false)
-              bumpFeedRefresh()
-              // Reconcile against the persisted messages. The agent loop writes every message
-              // (user/agent/tool_call) to the DB before `done`; re-reading them replaces the
-              // transient streamed bubbles with the authoritative set — so even if a mid-stream
-              // event was buffered or dropped, the reply is guaranteed to appear WITHOUT a manual
-              // page refresh (this is the structural fix for "only shows up after refresh").
-              if (streamConversationId) {
-                const convId = streamConversationId
-                fetch(`/api/agent/${workspace.id}/conversations/${convId}/messages`)
-                  .then((r) => (r.ok ? r.json() : null))
-                  .then((data) => {
-                    // U7: merge by DB id (preserve the client-only "Content ready" note, drop
-                    // transients) instead of a wholesale swap — kills the flicker and the lost note.
-                    if (data?.messages) {
-                      const dbMsgs = data.messages.map(mapDbMessage)
-                      setMessages((prev) => reconcileMessages(prev, dbMsgs))
-                    }
-                  })
-                  .catch(() => { /* keep the streamed messages on a failed reconcile */ })
-              }
-              break
-          }
-        }
-      }
+      await consumeWorkflowStream(stream, {
+        conversationId: streamConversationId,
+        clearOnFinish: true,
+      })
+      refreshConversations()
     } catch (error) {
       if ((error as Error).name !== 'AbortError') {
         setMessages((prev) => [
@@ -494,15 +536,24 @@ export function ChatPanel() {
       }
     } finally {
       setStreaming(false)
-      setPendingGeneration(false) // never leave a stuck "generating…" placeholder on error/abort
-      contentToolIdsRef.current.clear()
+      setPendingGeneration(false)
       abortRef.current = null
     }
-  }, [input, streaming, canReply, viewerName, workspace.id, conversationId, refreshConversations, setPendingGeneration, bumpFeedRefresh])
+  }, [canReply, consumeWorkflowStream, conversationId, input, refreshConversations, setActiveConversationId, setPendingGeneration, streaming, viewerName, workspace.id])
 
-  const handleStop = useCallback(() => {
+  const handleStop = useCallback(async () => {
+    const taskId = activeTask?.taskId
+    if (taskId) {
+      setActiveTask((current) => current ? { ...current, status: 'cancelling', currentStage: 'cancelling' } : current)
+      await fetch(`/api/agent/${workspace.id}/tasks/${taskId}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }).catch(() => undefined)
+    }
     abortRef.current?.abort()
-  }, [])
+    setStreaming(false)
+  }, [activeTask?.taskId, workspace.id])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -604,6 +655,31 @@ export function ChatPanel() {
 
       {/* Input */}
       <div className="border-t border-black/10 flex-shrink-0">
+        <AgentTaskStatus task={activeTask} />
+        {activeTask?.approvals.map((approval) => (
+          <AgentApprovalCard
+            key={approval.id}
+            workspaceId={workspace.id}
+            approval={approval}
+            onSubmitted={() => {
+              setActiveTask((current) => current
+                ? { ...current, approvals: current.approvals.filter((item) => item.id !== approval.id) }
+                : current)
+            }}
+          />
+        ))}
+        {activeTask?.statusReason === 'user_input' && activeTask.inputWaitSequence ? (
+          <AgentTaskInputCard
+            workspaceId={workspace.id}
+            taskId={activeTask.taskId}
+            waitSequence={activeTask.inputWaitSequence}
+            onSubmitted={() => {
+              setActiveTask((current) => current
+                ? { ...current, status: 'dispatching', currentStage: 'resuming', statusReason: null }
+                : current)
+            }}
+          />
+        ) : null}
         {!canReply && (
           <div className="px-4 pt-2.5 text-[11px] text-muted-foreground leading-snug">
             Read-only — this conversation was started by someone else. Start a new chat to reply.
@@ -622,7 +698,7 @@ export function ChatPanel() {
             rows={1}
             disabled={streaming || !canReply}
           />
-          {streaming ? (
+          {streaming || activeTask ? (
             <button
               onClick={handleStop}
               className="w-9 h-9 rounded-full bg-muted-foreground text-white flex items-center justify-center hover:bg-foreground transition-colors flex-shrink-0"
@@ -634,6 +710,7 @@ export function ChatPanel() {
             <button
               onClick={handleSend}
               disabled={!input.trim() || !canReply}
+              title="Send"
               className="w-9 h-9 rounded-full bg-primary text-white flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors flex-shrink-0"
             >
               <Send className="h-4 w-4" />

@@ -1,0 +1,192 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  sendMessages: vi.fn(),
+  reconnectToStream: vi.fn(),
+  createTransport: vi.fn(),
+  bumpFeedRefresh: vi.fn(),
+  setPendingGeneration: vi.fn(),
+  setActiveConversationId: vi.fn(),
+}))
+
+vi.mock('@/components/workspace/WorkspaceProvider', () => ({
+  useWorkspace: () => ({
+    workspace: { id: 'workspace-1', name: 'Acme' },
+    viewerName: 'Ada',
+    bumpFeedRefresh: mocks.bumpFeedRefresh,
+    setPendingGeneration: mocks.setPendingGeneration,
+    setActiveConversationId: mocks.setActiveConversationId,
+  }),
+}))
+vi.mock('@/lib/agent/client/a47-workflow-chat-transport', () => ({
+  createA47WorkflowChatTransport: mocks.createTransport,
+}))
+
+import { ChatPanel } from '@/components/workspace/ChatPanel'
+
+let activeTaskPayload: unknown
+
+function chunkStream(chunks: unknown[]): ReadableStream<unknown> {
+  return new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk)
+      controller.close()
+    },
+  })
+}
+
+function jsonResponse(body: unknown, init?: ResponseInit): Response {
+  return new Response(JSON.stringify(body), {
+    headers: { 'Content-Type': 'application/json' },
+    ...init,
+  })
+}
+
+describe('ChatPanel durable workflow integration', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    activeTaskPayload = {
+      task: {
+        id: 'task-1',
+        status: 'waiting',
+        waitReason: 'approval',
+        currentStage: 'publish_content',
+        waitSequence: 4,
+        streamTailIndex: 12,
+        pendingApprovals: [{
+          id: 'approval-1',
+          actionType: 'publish_content',
+          safeSummary: 'Publish approved draft',
+          quotedMaxCredits: 0,
+          expiresAt: '2026-07-24T00:00:00.000Z',
+        }],
+      },
+    }
+    mocks.createTransport.mockReturnValue({
+      sendMessages: mocks.sendMessages,
+      reconnectToStream: mocks.reconnectToStream,
+    })
+    mocks.sendMessages.mockResolvedValue(chunkStream([
+      { type: 'text-start', id: 'text-1' },
+      { type: 'text-delta', id: 'text-1', delta: 'Durable hello' },
+      { type: 'finish', finishReason: 'stop' },
+    ]))
+    mocks.reconnectToStream.mockResolvedValue(chunkStream([
+      { type: 'text-start', id: 'text-resume' },
+      { type: 'text-delta', id: 'text-resume', delta: 'Resumed text' },
+    ]))
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/conversations?limit=20')) {
+        return jsonResponse({ conversations: [{
+          id: 'conversation-1',
+          title: 'Morning brief',
+          created_at: '2026-07-23T00:00:00.000Z',
+          canReply: true,
+        }] })
+      }
+      if (url.endsWith('/conversations/conversation-1/messages')) {
+        return jsonResponse({ messages: [{
+          id: 'db-user-1',
+          role: 'user',
+          message_type: 'text',
+          content: 'Existing',
+          metadata: null,
+          senderName: 'Ada',
+        }] })
+      }
+      if (url.endsWith('/conversations/conversation-1/active-task')) {
+        return jsonResponse(activeTaskPayload)
+      }
+      if (url.endsWith('/approvals/approval-1/decision')) {
+        expect(JSON.parse(String(init?.body))).toEqual({ decision: 'approved' })
+        return jsonResponse({ success: true })
+      }
+      if (url.endsWith('/tasks/task-1/input')) {
+        const body = JSON.parse(String(init?.body))
+        expect(body).toEqual({
+          clientRequestId: expect.any(String),
+          waitSequence: 5,
+          message: 'Here is the missing context',
+        })
+        expect(body.hookToken).toBeUndefined()
+        return jsonResponse({ success: true })
+      }
+      if (url.endsWith('/tasks/task-1/cancel')) {
+        return jsonResponse({ taskId: 'task-1', status: 'cancelling' }, { status: 202 })
+      }
+      return jsonResponse({ error: `Unhandled ${url}` }, { status: 404 })
+    }) as never
+  })
+
+  it('discovers an active task on load and reconnects through the durable transport', async () => {
+    render(<ChatPanel />)
+
+    expect(await screen.findByText(/Publish approved draft/)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getAllByText(/publish_content/).length).toBeGreaterThan(0))
+    await waitFor(() => expect(mocks.reconnectToStream).toHaveBeenCalledWith(expect.objectContaining({
+      chatId: 'task-1',
+      startIndex: 12,
+    })))
+    expect(await screen.findByText(/Resumed text/)).toBeInTheDocument()
+  })
+
+  it('sends new turns through WorkflowChatTransport instead of posting custom SSE by hand', async () => {
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Draft a post' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalledWith(expect.objectContaining({
+      chatId: expect.stringMatching(/^new-/),
+      trigger: 'submit-message',
+    })))
+    expect(await screen.findByText(/Durable hello/)).toBeInTheDocument()
+    expect(vi.mocked(fetch)).not.toHaveBeenCalledWith(
+      '/api/agent/workspace-1/chat',
+      expect.anything(),
+    )
+  })
+
+  it('submits approvals without hook tokens and Stop calls the cancellation API', async () => {
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByRole('button', { name: /approve/i }))
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      '/api/agent/workspace-1/approvals/approval-1/decision',
+      expect.objectContaining({ method: 'POST' }),
+    ))
+
+    fireEvent.click(screen.getByTitle('Stop'))
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      '/api/agent/workspace-1/tasks/task-1/cancel',
+      expect.objectContaining({ method: 'POST' }),
+    ))
+  })
+
+  it('continues user-input waits with a client request id and wait sequence only', async () => {
+    activeTaskPayload = {
+      task: {
+        id: 'task-1',
+        status: 'waiting',
+        waitReason: 'user_input',
+        currentStage: 'clarify',
+        waitSequence: 5,
+        inputWaitSequence: 5,
+        streamTailIndex: 18,
+        pendingApprovals: [],
+      },
+    }
+    render(<ChatPanel />)
+
+    const input = await screen.findByPlaceholderText(/Reply to continue this task/)
+    fireEvent.change(input, { target: { value: 'Here is the missing context' } })
+    fireEvent.click(screen.getByTitle('Send input'))
+
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      '/api/agent/workspace-1/tasks/task-1/input',
+      expect.objectContaining({ method: 'POST' }),
+    ))
+  })
+})

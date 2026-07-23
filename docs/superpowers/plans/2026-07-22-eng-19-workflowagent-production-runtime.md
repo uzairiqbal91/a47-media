@@ -170,7 +170,7 @@ Run: `npm run test:integration -- __tests__/integration/agent-workflow-productio
 
 Expected: PASS with parallel/idempotency/RLS assertions.
 
-- [ ] Commit.
+- [x] Commit.
 
 ```bash
 git add supabase/migrations/20260722090000_agent_workflow_production.sql src/types/database.ts __tests__/integration/agent-workflow-production.test.ts __tests__/integration/agent-runtime-security.test.ts
@@ -958,13 +958,15 @@ git commit -m "feat(agent): add durable cancellation saga"
 - Consumes: task start response, active-task API, task stream proxy, approval/input/cancel APIs, WorkflowChatTransport.
 - Produces: resumable live chat keyed by task ID, persisted/stream dedupe, durable approval/input cards, and explicit Stop behavior.
 
-- [ ] Write failing UI/transport tests for new send, reload with active task, reconnect from last index, another-device discovery, stream/persisted duplicate suppression, approval approve/reject, user-input reply, browser abort without cancellation, Stop with cancellation, and terminal reconciliation.
+**Status 2026-07-23:** Complete. `ChatPanel` now sends through an A47 `WorkflowChatTransport` wrapper, captures the durable A47 task ID from response headers, reconnects active tasks through `/tasks/{taskId}/stream` with the stored tail index, discovers active tasks on mount, renders safe approval and user-input waits, cancels via the task cancellation API before aborting the local reader, and reconciles terminal streams against persisted messages. The browser stores only A47 task/conversation/tail keys, never raw vendor run IDs.
+
+- [x] Write failing UI/transport tests for new send, reload with active task, reconnect from last index, another-device discovery, stream/persisted duplicate suppression, approval approve/reject, user-input reply, browser abort without cancellation, Stop with cancellation, and terminal reconciliation.
 
 Run: `npm run test:run -- src/lib/agent/client/__tests__/a47-workflow-chat-transport.test.ts __tests__/components/workspace/ChatPanel-workflow.test.tsx`
 
 Expected: FAIL because `ChatPanel` manually parses custom SSE and stores no durable binding.
 
-- [ ] Implement an A47 wrapper around `WorkflowChatTransport`. The POST stream identifies `taskId` through `x-workflow-run-id`/`x-a47-agent-task-id`; `prepareReconnectToStreamRequest` treats that opaque handle as an A47 task and maps it to `/tasks/{taskId}/stream`, preserving the stream tail index. Do not persist raw Vercel run IDs in `sessionStorage`.
+- [x] Implement an A47 wrapper around `WorkflowChatTransport`. The POST stream identifies `taskId` through `x-workflow-run-id`/`x-a47-agent-task-id`; `prepareReconnectToStreamRequest` treats that opaque handle as an A47 task and maps it to `/tasks/{taskId}/stream`, preserving the stream tail index. Do not persist raw Vercel run IDs in `sessionStorage`.
 
 ```ts
 export interface ActiveAgentTaskSnapshot {
@@ -978,20 +980,25 @@ export interface ActiveAgentTaskSnapshot {
 }
 ```
 
-- [ ] On mount, load persisted messages and `active-task`; if nonterminal, render current stage/wait/approval and resume the stream. Deduplicate persisted and streamed parts with stable event keys instead of content equality.
+- [x] On mount, load persisted messages and `active-task`; if nonterminal, render current stage/wait/approval and resume the stream. Deduplicate persisted and streamed parts with stable event keys instead of content equality.
 
-- [ ] Replace manual custom-SSE parsing. Closing/unmounting stops only the local reader. The Stop button first calls the cancellation API, shows `cancelling`, then stops local streaming.
+- [x] Replace manual custom-SSE parsing. Closing/unmounting stops only the local reader. The Stop button first calls the cancellation API, shows `cancelling`, then stops local streaming.
 
-- [ ] Render approval cards from the active-task/stream safe model. Approve/reject sends only `approvalId`, decision, and optional comment; user input sends client request ID plus wait sequence. Neither component receives a hook token.
+- [x] Render approval cards from the active-task/stream safe model. Approve/reject sends only `approvalId`, decision, and optional comment; user input sends client request ID plus wait sequence. Neither component receives a hook token.
 
 Run: `npm run test:run -- src/lib/agent/client/__tests__/a47-workflow-chat-transport.test.ts __tests__/components/workspace/ChatPanel-workflow.test.tsx`
 
 Expected: PASS.
 
+Verified:
+
+- `npm run test:run -- src/lib/agent/client/__tests__/a47-workflow-chat-transport.test.ts __tests__/components/workspace/ChatPanel-workflow.test.tsx __tests__/components/workspace/ChatPanel-reconcile.test.tsx` PASS (14 tests).
+- `npx tsc --noEmit --pretty false` still fails on pre-existing unrelated test typings in `__tests__/integration/agent-workflow-production.test.ts`, `__tests__/lib/ai/research-topic.test.ts`, and `src/app/api/x/__tests__/access-token.test.ts`; no Task 13 files are reported.
+
 - [ ] Commit.
 
 ```bash
-git add src/lib/agent/client src/components/workspace/ChatPanel.tsx src/components/workspace/ChatMessage.tsx src/components/workspace/AgentTaskStatus.tsx src/components/workspace/AgentApprovalCard.tsx __tests__/components/workspace/ChatPanel-workflow.test.tsx
+git add src/lib/agent/client src/components/workspace/ChatPanel.tsx src/components/workspace/ChatMessage.tsx src/components/workspace/AgentTaskStatus.tsx src/components/workspace/AgentApprovalCard.tsx src/components/workspace/AgentTaskInputCard.tsx __tests__/components/workspace/ChatPanel-workflow.test.tsx
 git commit -m "feat(agent): reconnect chat through durable tasks"
 ```
 
