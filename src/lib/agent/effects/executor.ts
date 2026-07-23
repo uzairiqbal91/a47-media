@@ -16,6 +16,7 @@ import type {
 import { EffectAlreadyClaimedError } from '@/lib/agent/durable/effect-ledger'
 import { PostgresEffectLedger } from '@/lib/agent/durable/postgres-effect-ledger'
 import { projectSafeEffectResult } from '@/lib/agent/durable/safe-effect-result'
+import { assertTaskNotCancelling } from '@/lib/agent/durable/cancellation'
 import {
   getAgentToolRegistration,
   type AgentToolName,
@@ -539,7 +540,12 @@ export async function executeAgentEffectCommand(
   if (!task || task.id !== command.taskId || task.runtime !== 'workflow-agent-v1') {
     throw new AgentEffectExecutorError('TASK_NOT_FOUND', 404)
   }
-  if (task.status !== 'running' || task.cancelRequestedAt !== null) {
+  try {
+    assertTaskNotCancelling(task)
+  } catch {
+    throw new AgentEffectExecutorError('TASK_NOT_EXECUTABLE', 409)
+  }
+  if (task.status !== 'running') {
     throw new AgentEffectExecutorError('TASK_NOT_EXECUTABLE', 409)
   }
 
@@ -733,6 +739,26 @@ export async function executeAgentEffectCommand(
         safeOutputSchema: registration.safeOutputSchema,
       }),
     }
+  }
+
+  let latestTask: AgentEffectTask | null
+  try {
+    latestTask = dependencies.loadTask
+      ? await dependencies.loadTask(command.taskId)
+      : await loadTaskFromDatabase(client, command.taskId)
+  } catch {
+    throw new AgentEffectExecutorError('DATABASE_UNAVAILABLE', 503)
+  }
+  if (!latestTask || latestTask.id !== task.id) {
+    throw new AgentEffectExecutorError('TASK_NOT_FOUND', 404)
+  }
+  try {
+    assertTaskNotCancelling(latestTask)
+  } catch {
+    throw new AgentEffectExecutorError('TASK_NOT_EXECUTABLE', 409)
+  }
+  if (latestTask.status !== 'running') {
+    throw new AgentEffectExecutorError('TASK_NOT_EXECUTABLE', 409)
   }
 
   let outcome: AgentEffectHandlerOutcome

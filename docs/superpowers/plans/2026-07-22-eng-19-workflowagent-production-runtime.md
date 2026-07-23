@@ -909,13 +909,13 @@ git commit -m "feat(agent): dispatch and resume task-addressed workflows"
 - Consumes: task cancellation RPC, Workflow `getRun().cancel()`, ledger/provider cancellation handlers, billing settlement.
 - Produces: visible `cancelling` state that becomes `cancelled` only after all external outcomes are known.
 
-- [ ] Write failing tests for cancel while queued/running/waiting, duplicate Stop, provider-cancellable submission, non-cancellable submission, late success callback, failed Workflow cancellation delivery, forged requester, and unresolved effect escalation.
+- [x] Write failing tests for cancel while queued/running/waiting, duplicate Stop, provider-cancellable submission, non-cancellable submission, late success callback, failed Workflow cancellation delivery, forged requester, and unresolved effect escalation.
 
 Run: `npm run test:run -- src/lib/agent/durable/__tests__/cancellation.test.ts 'src/app/api/agent/[workspaceId]/tasks/[taskId]/cancel/route.test.ts'`
 
 Expected: FAIL because Stop currently only aborts the browser request.
 
-- [ ] Implement the route as a server-authorized compare-and-set to `cancelling`, recording requester/reason, then best-effort Workflow cancellation. An explicit Stop authorizes cancellation of the current task; model-requested deletion/cancellation of another asset still uses Task 9 approval.
+- [x] Implement the route as a server-authorized compare-and-set to `cancelling`, recording requester/reason, then best-effort Workflow cancellation. An explicit Stop authorizes cancellation of the current task; model-requested deletion/cancellation of another asset still uses Task 9 approval.
 
 ```ts
 export type CancellationSettlement =
@@ -924,15 +924,15 @@ export type CancellationSettlement =
   | { status: "needs_reconciliation"; effectIds: string[]; errorId: string };
 ```
 
-- [ ] Before every executor claim and immediately before provider submission, reject a cancelling task. For submitted effects, call provider cancellation only when supported, retain `cancel_requested`, and allow canonical callbacks/pollers to settle the actual outcome.
+- [x] Before every executor claim and immediately before provider submission, reject a cancelling task. For submitted effects, call provider cancellation only when supported, retain `cancel_requested`, and allow canonical callbacks/pollers to settle the actual outcome.
 
-- [ ] Implement `settleTaskCancellation(taskId)` to mark `cancelled` only when every effect is terminal and none is `indeterminate`. Move ambiguous tasks to `needs_reconciliation`; do not issue refunds until cancellation/failure is proven.
+- [x] Implement `settleTaskCancellation(taskId)` to mark `cancelled` only when every effect is terminal and none is `indeterminate`. Move ambiguous tasks to `needs_reconciliation`; do not issue refunds until cancellation/failure is proven.
 
 Run: `npm run test:run -- src/lib/agent/durable/__tests__/cancellation.test.ts 'src/app/api/agent/[workspaceId]/tasks/[taskId]/cancel/route.test.ts'`
 
-Expected: PASS.
+Expected: PASS. Verified 2026-07-23 with `npm run test:run -- src/lib/agent/durable/__tests__/cancellation.test.ts 'src/app/api/agent/[workspaceId]/tasks/[taskId]/cancel/route.test.ts'`.
 
-- [ ] Commit.
+- [x] Commit.
 
 ```bash
 git add src/lib/agent/durable/cancellation.ts src/lib/agent/durable/__tests__/cancellation.test.ts 'src/app/api/agent/[workspaceId]/tasks/[taskId]/cancel' src/lib/agent/effects/executor.ts
