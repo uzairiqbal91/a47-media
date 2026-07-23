@@ -10,9 +10,7 @@ import {
   executeAgentEffectCommand,
 } from '@/lib/agent/effects/executor'
 import { resolveAgentEffectApprovalAction } from '@/lib/agent/effects/approval-actions'
-import { CONTENT_EFFECT_HANDLERS } from '@/lib/agent/effects/handlers/content'
-import { MEDIA_EFFECT_HANDLERS } from '@/lib/agent/effects/handlers/media'
-import { SOCIAL_EFFECT_HANDLERS } from '@/lib/agent/effects/handlers/social'
+import { DEFAULT_AGENT_EFFECT_HANDLERS } from '@/lib/agent/effects/handlers/default'
 import {
   AgentEffectOidcError,
   verifyAgentEffectRequest,
@@ -117,11 +115,7 @@ export async function handleAgentEffectRequest(
     const result = dependencies.execute
       ? await dependencies.execute(parsed.data)
       : await executeAgentEffectCommand(parsed.data, {
-          handlers: {
-            ...CONTENT_EFFECT_HANDLERS,
-            ...MEDIA_EFFECT_HANDLERS,
-            ...SOCIAL_EFFECT_HANDLERS,
-          },
+          handlers: DEFAULT_AGENT_EFFECT_HANDLERS,
           resolveCurrentApprovalAction: resolveAgentEffectApprovalAction,
         })
     return jsonResponse(result, 200)

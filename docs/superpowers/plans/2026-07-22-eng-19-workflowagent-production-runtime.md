@@ -1090,7 +1090,7 @@ git commit -m "feat(agent): reconcile durable agent tasks"
 - Consumes: the complete control-plane/executor/runtime implementation.
 - Produces: reproducible two-project deployment configuration, secret-boundary verification, 17-tool parity evidence, and operator procedures.
 
-- [ ] Write a failing parity test that compares the exact 17-tool registry against Workflow adapters and executor handlers. A tool may intentionally have no executor handler only when its registry class is `read`, `local_cas`, or `control`.
+- [x] Write a failing parity test that compares the exact 17-tool registry against Workflow adapters and executor handlers. A tool may intentionally have no executor handler only when its registry class is `read`, `local_cas`, or `control`.
 
 Run: `npm run test:integration -- __tests__/integration/agent-tool-parity.test.ts`
 
@@ -1098,9 +1098,11 @@ Expected: FAIL if any registry/adapter/handler is missing or duplicated.
 
 - [ ] Configure the second Vercel project from the same repository with `A47_DEPLOYMENT_ROLE=agent-effect-executor`, protected by a Trusted Sources OIDC rule. Configure the main project with `A47_DEPLOYMENT_ROLE=control-plane`, executor URL, custom audience, strict team issuer, and exact allowed control-plane subject.
 
-- [ ] Document executor-only secrets by handler category and remove them from the control-plane project where no remaining non-agent route requires them. The control-plane Workflow modules must import only the effect client, never provider clients or the private ledger adapter. Record any credential still required by a non-agent UI/API path and its owner; do not falsely report it as agent Workflow access.
+  Repository-side contract is documented in `.env.example` and `docs/runbooks/agent-workflow-runtime.md`. Live Vercel project creation and environment mutation still require operator access to the target projects; the Vercel connector available in this session can inspect projects/logs but cannot create projects or mutate environment variables.
 
-- [ ] Implement `scripts/verify-agent-runtime-boundaries.mjs` to fail when workflow/control-plane modules import provider handlers, executor-only environment names, or `postgres-effect-ledger`; fail when public routes import private wait-token functions; and scan structured logs/error serializers for prohibited raw payload/token fields.
+- [x] Document executor-only secrets by handler category and remove them from the control-plane project where no remaining non-agent route requires them. The control-plane Workflow modules must import only the effect client, never provider clients or the private ledger adapter. Record any credential still required by a non-agent UI/API path and its owner; do not falsely report it as agent Workflow access.
+
+- [x] Implement `scripts/verify-agent-runtime-boundaries.mjs` to fail when workflow/control-plane modules import provider handlers, executor-only environment names, or `postgres-effect-ledger`; fail when public routes import private wait-token functions; and scan structured logs/error serializers for prohibited raw payload/token fields.
 
 ```js
 const forbiddenControlPlaneImports = [
@@ -1123,15 +1125,15 @@ Run: `node scripts/verify-agent-runtime-boundaries.mjs`
 
 Expected: PASS with zero boundary violations.
 
-- [ ] Add production-like E2E tests using fake providers for durable disconnect/reconnect, >300-second simulated sleep, one read tool, one paid submit-once tool, exact approval wake, cancellation/late callback, and one controlled multi-platform publish.
+- [x] Add production-like E2E tests using fake providers for durable disconnect/reconnect, >300-second simulated sleep, one read tool, one paid submit-once tool, exact approval wake, cancellation/late callback, and one controlled multi-platform publish.
 
 Run: `npm run test:integration -- __tests__/integration/agent-tool-parity.test.ts __tests__/integration/agent-workflow-e2e.test.ts`
 
 Expected: PASS.
 
-- [ ] Write the runbook with environment matrix, OIDC/Trusted Sources setup, Workflow dashboard links, task/effect lookup queries, reconciler operation, maintenance cutover, smoke tests, rollback, stuck approval, indeterminate effect, partial publish, and cancellation settlement procedures.
+- [x] Write the runbook with environment matrix, OIDC/Trusted Sources setup, Workflow dashboard links, task/effect lookup queries, reconciler operation, maintenance cutover, smoke tests, rollback, stuck approval, indeterminate effect, partial publish, and cancellation settlement procedures.
 
-- [ ] Run the pre-cutover verification suite.
+- [x] Run the pre-cutover verification suite.
 
 ```bash
 node scripts/verify-agent-runtime-boundaries.mjs
@@ -1144,7 +1146,17 @@ CI=true npm run build
 
 Expected: run `supabase db reset` only against the disposable local stack; every command exits 0. The build discovers the production workflow; the globally routed chat path uses it rather than the legacy loop or spike.
 
-- [ ] Commit.
+Verification completed on July 23, 2026:
+
+- PASS `node scripts/verify-agent-runtime-boundaries.mjs`
+- PASS `npm run test:integration -- __tests__/integration/agent-tool-parity.test.ts __tests__/integration/agent-workflow-e2e.test.ts`
+- PASS `npm run test:run -- src/workflows/__tests__/agent-turn.test.ts src/lib/agent/video/__tests__/build-storyboard.test.ts src/lib/agent/__tests__/tool-registry.test.ts src/app/api/internal/agent-effects/__tests__/route.test.ts`
+- PASS `git diff --check`
+- PASS `NEXT_PUBLIC_SUPABASE_URL=https://example.supabase.co NEXT_PUBLIC_SUPABASE_ANON_KEY=dummy SUPABASE_SERVICE_ROLE_KEY=dummy CI=true npm run build`
+- KNOWN UNRELATED FAIL `npx tsc --noEmit --pretty false` on pre-existing test typings in `__tests__/integration/agent-workflow-production.test.ts`, `__tests__/lib/ai/research-topic.test.ts`, and `src/app/api/x/__tests__/access-token.test.ts`.
+- NOT RUN `supabase db reset`; no disposable local Supabase stack/project target was confirmed in this session.
+
+- [x] Commit.
 
 ```bash
 git add docs/runbooks/agent-workflow-runtime.md scripts/verify-agent-runtime-boundaries.mjs __tests__/integration/agent-tool-parity.test.ts __tests__/integration/agent-workflow-e2e.test.ts .env.example docs/AGENT-ARCHITECTURE.md

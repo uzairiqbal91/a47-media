@@ -31,7 +31,6 @@ import {
 } from '@/lib/agent/durable/task-event-store'
 import type { AgentApprovalWakeResult } from './agent-turn-hooks'
 import { createApprovalWaitHook } from './agent-turn-hooks'
-import { deriveWaitToken } from '@/lib/agent/durable/wait-tokens'
 import {
   assistantTextFromModelMessages,
   historyToModelMessages,
@@ -42,7 +41,6 @@ import {
 } from '@/lib/agent/durable/workflow-messages'
 import { callOpenRouter } from '@/lib/ai'
 import { createOpenRouterWorkflowModel } from '@/lib/ai/openrouter-workflow-model'
-import { buildAgentSystemPrompt } from '@/lib/agent/workspace-context'
 import { createServiceClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
@@ -50,7 +48,10 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import {
   createWorkflowToolAdapters,
+  type ExecuteLocalWorkflowTool,
+  type PrepareWorkflowApproval,
   type RequestWorkflowApproval,
+  type SendWorkflowEffectCommand,
   type WaitForSubmittedWorkflowEffect,
 } from './agent-tool-adapters'
 
@@ -130,6 +131,9 @@ export interface ProductionAgentRuntime {
   }) => Promise<AgentApprovalWakeResult>
   acquireComputeSlot: (taskId: string, claimOwner: string, leaseSeconds?: number) => Promise<boolean>
   releaseComputeSlot: (taskId: string, claimOwner: string) => Promise<boolean>
+  executeLocalTool: ExecuteLocalWorkflowTool
+  sendEffectCommand: SendWorkflowEffectCommand
+  prepareApproval: PrepareWorkflowApproval
   runAgentStream: (
     input: LoadedProductionAgentTurn & {
       writable?: WritableStream<ModelCallStreamPart>
@@ -201,6 +205,8 @@ async function buildSystemPromptFromDatabase(
   workspaceId: string,
   actorUserId: string,
 ): Promise<string> {
+  'use step'
+  const { buildAgentSystemPrompt } = await import('@/lib/agent/workspace-context')
   const service = await createServiceClient()
   return await buildAgentSystemPrompt(workspaceId, actorUserId, service)
 }
@@ -253,7 +259,6 @@ async function runWorkflowAgentStream(
     requestApproval?: RequestWorkflowApproval
   },
 ): Promise<{ messages: ModelMessage[]; inputMessageCount: number }> {
-  const service = await createServiceClient()
   const agent = new WorkflowAgent({
     id: 'a47-agent-turn',
     model: createOpenRouterWorkflowModel(AGENT_MODEL),
@@ -265,7 +270,9 @@ async function runWorkflowAgentStream(
         actorUserId: loaded.task.actorUserId,
         conversationId: loaded.task.conversationId,
       },
-      serviceClient: service,
+      executeLocalTool: executeLocalWorkflowToolFromStep,
+      sendEffectCommand: sendWorkflowEffectCommandFromStep,
+      prepareApproval: async (approval) => await prepareWorkflowApprovalFromStep(loaded, approval),
       waitForSubmittedEffect: loaded.waitForSubmittedEffect,
       requestApproval: loaded.requestApproval,
     }) as any,
@@ -299,12 +306,82 @@ async function waitForApprovalDecisionFromHook(input: {
   taskId: string
   waitSequence: number
 }): Promise<AgentApprovalWakeResult> {
+  'use step'
+  const { deriveWaitToken } = await import('@/lib/agent/durable/wait-tokens')
   const token = deriveWaitToken({
     taskId: input.taskId,
     waitType: 'approval',
     waitSequence: input.waitSequence,
   })
   return await createApprovalWaitHook(token)
+}
+
+async function executeLocalWorkflowToolFromStep(
+  input: Parameters<ExecuteLocalWorkflowTool>[0],
+): ReturnType<ExecuteLocalWorkflowTool> {
+  'use step'
+  const { executeAgentTool } = await import('@/lib/agent/agent-tools')
+  const service = await createServiceClient()
+  return await executeAgentTool(
+    input.toolName,
+    input.args,
+    input.workspaceId,
+    input.actorUserId,
+    service,
+    input.conversationId,
+    { agentTaskId: input.taskId },
+  )
+}
+
+async function sendWorkflowEffectCommandFromStep(
+  command: Parameters<SendWorkflowEffectCommand>[0],
+): ReturnType<SendWorkflowEffectCommand> {
+  'use step'
+  const { sendAgentEffectCommand } = await import('@/lib/agent/effects/client')
+  return await sendAgentEffectCommand(command)
+}
+
+function approvalSafeSummary(toolName: string, actionType: string): string {
+  return `${toolName}: ${actionType}`.slice(0, 500)
+}
+
+async function prepareWorkflowApprovalFromStep(
+  loaded: LoadedProductionAgentTurn,
+  input: Parameters<PrepareWorkflowApproval>[0],
+): ReturnType<PrepareWorkflowApproval> {
+  'use step'
+  const {
+    approvalActionHash,
+    resolveAgentEffectApprovalAction,
+  } = await import('@/lib/agent/effects/approval-actions')
+  const { getAgentToolRegistration } = await import('@/lib/agent/tool-registry')
+  const service = await createServiceClient()
+  const action = await resolveAgentEffectApprovalAction({
+    toolName: input.toolName,
+    operationKey: input.operationKey,
+    args: input.args,
+    task: {
+      id: loaded.task.id,
+      workspaceId: loaded.task.workspaceId,
+      actorUserId: loaded.task.actorUserId,
+      conversationId: loaded.task.conversationId,
+      runtime: AGENT_RUNTIME,
+      status: 'running',
+      cancelRequestedAt: null,
+    },
+    client: service,
+  })
+  const registration = getAgentToolRegistration(input.toolName)
+  if (!registration) throw new Error(`Unknown tool ${input.toolName}`)
+  return {
+    actionType: action.actionType,
+    safeSummary: approvalSafeSummary(input.toolName, action.actionType),
+    actionHash: approvalActionHash(action, registration.version),
+    resourceVersions: action.resourceVersions,
+    platform: action.platform,
+    accountId: action.accountId,
+    quotedMaxCredits: action.maxCredits,
+  }
 }
 
 async function persistAssistantText(input: {
@@ -404,6 +481,11 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
     waitForApprovalDecision: waitForApprovalDecisionFromHook,
     acquireComputeSlot,
     releaseComputeSlot,
+    executeLocalTool: executeLocalWorkflowToolFromStep,
+    sendEffectCommand: sendWorkflowEffectCommandFromStep,
+    prepareApproval: async (input) => {
+      throw new Error(`prepareApproval requires loaded task context for ${input.toolName}`)
+    },
     runAgentStream: runWorkflowAgentStream,
     now: () => new Date(),
   }

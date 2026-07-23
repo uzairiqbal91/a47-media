@@ -1,0 +1,181 @@
+# Agent Workflow Runtime Runbook
+
+Last updated: July 23, 2026
+
+This runbook operates the production WorkflowAgent runtime. The Next.js application is deployed twice from the same repository:
+
+- Control plane: user chat, WorkflowAgent runs, durable task state, stream reconnect, waits, approvals, cancellation, and reconciliation.
+- Effect executor: private paid/destructive provider execution behind Vercel OIDC and typed effect commands.
+
+## Environment Matrix
+
+| Variable | Control Plane | Effect Executor | Notes |
+| --- | --- | --- | --- |
+| `A47_DEPLOYMENT_ROLE` | `control-plane` | `agent-effect-executor` | Fail closed on the wrong project role. |
+| `OPENROUTER_API_KEY` | yes | no | Workflow model calls only. |
+| `AGENT_WAIT_TOKEN_SECRET` | yes | no | Private hook token derivation; never browser-visible. |
+| `AGENT_EFFECT_EXECUTOR_URL` | yes | no | Internal executor endpoint base URL. |
+| `AGENT_EFFECT_EXECUTOR_ALLOWED_HOSTS` | yes | no | Optional comma-separated executor host allowlist; `*.vercel.app` is accepted by default. |
+| `AGENT_EFFECT_EXECUTOR_AUDIENCE` | yes | yes | Exact custom audience, for example `a47-agent-effect-executor`. |
+| `AGENT_EFFECT_OIDC_TEAM_SLUG` | no | yes | Vercel team slug used to build the strict issuer. |
+| `AGENT_EFFECT_CONTROL_PLANE_PROJECT_SLUG` | no | yes | Exact control-plane project slug used in the required subject. |
+| `AGENT_EFFECT_CONTROL_PLANE_PROJECT_ID` | no | yes | Exact Vercel project ID required in token claims. |
+| `AGENT_EFFECT_CONTROL_PLANE_ENVIRONMENT` | no | yes | Exact environment claim, for example `production`. |
+| `SUPABASE_SERVICE_ROLE_KEY` | yes | yes | Required until the executor has a narrower Postgres role. |
+| Provider keys | no | yes | DashScope, HeyGen, ElevenLabs, Postforme, TOS/storage. |
+| `CRON_SECRET` | yes | no | Control-plane crons only. |
+
+Executor-only provider keys must not be configured on the control-plane project unless a non-agent route still owns that provider path. Current known non-agent owners:
+
+- AI Videos and Story Studio: DashScope/video storage may still be required by dashboard routes and drain crons until those surfaces are split.
+- AI Avatars: HeyGen and ElevenLabs may still be required by dashboard avatar routes until isolated.
+- Social posting: Postforme may still be required by non-agent publishing and webhook routes.
+
+Do not report a key as removed from WorkflowAgent access merely because it is still present for one of those non-agent owners. Record the owner and removal ticket.
+
+## Vercel Setup
+
+1. Create a second Vercel project from the same repository.
+2. Set `A47_DEPLOYMENT_ROLE=agent-effect-executor` on the executor project.
+3. Add executor-only provider credentials to the executor project only.
+4. Enable Trusted Sources/OIDC for the executor project.
+5. Configure the executor to accept only:
+   - issuer: `https://oidc.vercel.com/${AGENT_EFFECT_OIDC_TEAM_SLUG}`,
+   - audience: `AGENT_EFFECT_EXECUTOR_AUDIENCE`,
+   - subject: `owner:${AGENT_EFFECT_OIDC_TEAM_SLUG}:project:${AGENT_EFFECT_CONTROL_PLANE_PROJECT_SLUG}:environment:${AGENT_EFFECT_CONTROL_PLANE_ENVIRONMENT}`,
+   - claim checks: `project_id === AGENT_EFFECT_CONTROL_PLANE_PROJECT_ID` and `environment === AGENT_EFFECT_CONTROL_PLANE_ENVIRONMENT`.
+6. Set `A47_DEPLOYMENT_ROLE=control-plane` on the main project.
+7. Set `AGENT_EFFECT_EXECUTOR_URL` on the control plane to the executor deployment URL.
+8. Set the same `AGENT_EFFECT_EXECUTOR_AUDIENCE` on both projects.
+
+The executor health endpoint is `/api/internal/agent-effects/health`. The command endpoint is `/api/internal/agent-effects` and must reject unsigned, wrong-audience, wrong-issuer, and wrong-subject requests.
+
+## Verification
+
+Pre-cutover:
+
+```bash
+node scripts/verify-agent-runtime-boundaries.mjs
+supabase db reset
+npm run test:run
+npm run test:integration
+npx tsc --noEmit
+CI=true npm run build
+```
+
+Run `supabase db reset` only against a disposable local stack. If it is pointed at shared or production data, stop.
+
+Expected known local caveat on this branch: `npx tsc --noEmit --pretty false` currently fails on unrelated test typings in:
+
+- `__tests__/integration/agent-workflow-production.test.ts`
+- `__tests__/lib/ai/research-topic.test.ts`
+- `src/app/api/x/__tests__/access-token.test.ts`
+
+Do not ignore new errors in WorkflowAgent, executor, runtime boundary, or Mission Control files.
+
+## Smoke Tests
+
+Use a non-customer workspace and approved non-customer social account.
+
+1. Send a chat message that uses one read tool.
+2. Start one paid effect and close the browser before completion.
+3. Reopen the workspace from another browser profile and confirm reconnect by task ID.
+4. Trigger an approval-gated `publish_content` call.
+5. Approve from a different human account.
+6. Confirm per-platform post rows and external IDs are written.
+7. Request cancellation during a submitted effect and confirm UI shows `cancelling`, not `cancelled`, until settlement.
+8. Run `/api/cron/agent-reconcile` with the cron bearer and confirm a bounded result body.
+
+## Lookup Queries
+
+Task:
+
+```sql
+select id, workspace_id, conversation_id, triggered_by, status, status_reason,
+       current_stage, external_run_id, wait_sequence, reconciliation_reason,
+       error_id, updated_at
+from agent_tasks
+where id = '<task-id>';
+```
+
+Events:
+
+```sql
+select event_key, event_type, stream_index, created_at, payload
+from agent_task_events
+where task_id = '<task-id>'
+order by stream_index asc;
+```
+
+Effects:
+
+```sql
+select id, tool_name, operation_plan, state, provider_external_id,
+       error_id, determinism_error_id, submitted_at, completed_at
+from agent_runtime.effects
+where task_id = '<task-id>';
+```
+
+Approvals:
+
+```sql
+select id, action_type, status, requested_by, decided_by, expires_at,
+       action_hash, quoted_max_credits
+from agent_approval_requests
+where task_id = '<task-id>';
+```
+
+## Reconciler
+
+The authenticated cron `/api/cron/agent-reconcile` runs every minute. It only performs these actions:
+
+- idempotent task dispatch,
+- binding repair and duplicate candidate cancellation,
+- terminal Workflow state mirroring,
+- private approval/input hook resume retry,
+- stale pre-submit claim reclaim,
+- submitted-effect observation,
+- cancellation settlement,
+- stale capacity release,
+- Mission Control escalation.
+
+It must never resubmit an external provider request. Submitted effects are observed through canonical provider IDs and stored checkpoints.
+
+## Incident Procedures
+
+### Stuck Approval
+
+1. Open Mission Control and follow the task link.
+2. Verify `agent_approval_requests.status='pending'` and `agent_tasks.status_reason='approval'`.
+3. If the decision row exists but hook resume failed, run the reconciler. Do not expose or copy hook tokens.
+4. If the approval expired, ask the operator to rerun the action from chat.
+
+### Indeterminate Effect
+
+1. Query `agent_runtime.effects` by `error_id`.
+2. Check provider-side idempotency key or external ID.
+3. If provider did not receive the request and the ledger is pre-submit, reclaim through reconciler.
+4. If provider outcome is unknown after submit, do not retry submission. Escalate and resolve from provider evidence.
+
+### Partial Publish
+
+1. Inspect `content_output_posts` for platform-specific success/failure.
+2. Do not rerun the full publish command blindly.
+3. Retry only the failed platform operation after confirming the existing per-platform external IDs.
+
+### Cancellation Settlement
+
+1. Confirm task status is `cancelling`.
+2. Query effects. Pending/submitted/cancel-requested effects keep the task in `cancelling`.
+3. Run reconciler to settle only when every effect is terminal and no effect is indeterminate.
+4. Refund only after cancellation/failure is proven by effect state.
+
+## Rollback
+
+1. Keep chat closed at ingress if the failure affects task creation or side effects.
+2. Revert the control-plane deployment to the last known good SHA.
+3. Revert the executor deployment separately if OIDC or handler execution is broken.
+4. Run the reconciler once after rollback to settle any started Workflow tasks.
+5. Do not adopt legacy request-bound turns into WorkflowAgent; mark them failed/cancelled with a recoverable assistant message.
+
+Record the rollback SHA, affected task IDs, workflow run IDs, effect IDs, and any provider external IDs in the incident note.

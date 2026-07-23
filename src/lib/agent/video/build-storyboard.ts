@@ -24,6 +24,18 @@ import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { styleDirective } from '@/lib/ai/story-studio/prompts'
 import { negativesList } from '@/lib/ai/seedance-prompt-kit'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
+export {
+  MAX_SCENES,
+  MAX_SCENE_SECONDS,
+  MIN_SCENES,
+  MIN_SCENE_SECONDS,
+} from './constants'
+import {
+  MAX_SCENES,
+  MAX_SCENE_SECONDS,
+  MIN_SCENES,
+  MIN_SCENE_SECONDS,
+} from './constants'
 
 /** Render lifecycle of one scene, denormalized onto the section by U6. */
 export type SceneRenderStatus = 'queued' | 'submitted' | 'completed' | 'failed'
@@ -89,10 +101,6 @@ export class StoryboardError extends Error {
 }
 
 /** Scene-count + per-scene-duration guardrails (renderability + cost). */
-export const MIN_SCENES = 2
-export const MAX_SCENES = 6
-export const MIN_SCENE_SECONDS = 4
-export const MAX_SCENE_SECONDS = 10
 const DEFAULT_SCENE_SECONDS = 6
 /** Storyboard-model retry budget — a 200-OK-but-malformed response re-rolls (Story Studio pattern). */
 export const STORYBOARD_ATTEMPTS = 2

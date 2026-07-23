@@ -5,7 +5,7 @@ import {
   MAX_SCRIPT_CHARS,
 } from '@/lib/ai/ai-avatar-models'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
-import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
+import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/constants'
 
 export const EXPECTED_AGENT_TOOLS = [
   'research_topic',

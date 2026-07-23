@@ -54,6 +54,24 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
     })),
     acquireComputeSlot: vi.fn(async () => true),
     releaseComputeSlot: vi.fn(async () => true),
+    executeLocalTool: vi.fn(async () => ({ success: true, data: {} })),
+    sendEffectCommand: vi.fn(async () => ({
+      version: 1 as const,
+      ok: true as const,
+      state: 'succeeded' as const,
+      effectId: 'effect-1',
+      replayed: false,
+      result: { success: true, data: {} },
+    })),
+    prepareApproval: vi.fn(async () => ({
+      actionType: 'publish_content',
+      safeSummary: 'publish_content',
+      actionHash: 'sha256:approved',
+      resourceVersions: {},
+      platform: null,
+      accountId: null,
+      quotedMaxCredits: 0,
+    })),
     runAgentStream: vi.fn(async (input) => {
       await input.onStepEnd?.(
         step({
@@ -451,6 +469,18 @@ describe('workflow tool adapters', () => {
       events.push('approval')
       return { outcome: 'approved' as const }
     })
+    const prepareApproval = vi.fn(async () => {
+      events.push('prepare-approval')
+      return {
+        actionType: 'publish_content',
+        safeSummary: 'publish_content',
+        actionHash: 'sha256:approved',
+        resourceVersions: {},
+        platform: null,
+        accountId: null,
+        quotedMaxCredits: 0,
+      }
+    })
     const sendEffectCommand = vi.fn(async () => {
       events.push('effect')
       return {
@@ -467,6 +497,7 @@ describe('workflow tool adapters', () => {
       serviceClient: approvalClient() as never,
       executeLocalTool: vi.fn(),
       sendEffectCommand,
+      prepareApproval,
       requestApproval,
     })
 
@@ -475,7 +506,11 @@ describe('workflow tool adapters', () => {
       { toolCallId: 'model-call-123' },
     )
 
-    expect(events).toEqual(['approval', 'effect', 'effect', 'effect', 'effect', 'effect', 'effect'])
+    expect(events).toEqual(['prepare-approval', 'approval', 'effect', 'effect', 'effect', 'effect', 'effect', 'effect'])
+    expect(prepareApproval).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'publish_content',
+      operationKey: 'youtube',
+    }))
     expect(requestApproval).toHaveBeenCalledWith(expect.objectContaining({
       toolName: 'publish_content',
       toolCallId: 'model-call-123',
@@ -493,6 +528,15 @@ describe('workflow tool adapters', () => {
       serviceClient: approvalClient() as never,
       executeLocalTool: vi.fn(),
       sendEffectCommand,
+      prepareApproval: vi.fn(async () => ({
+        actionType: 'publish_content',
+        safeSummary: 'publish_content',
+        actionHash: 'sha256:approved',
+        resourceVersions: {},
+        platform: null,
+        accountId: null,
+        quotedMaxCredits: 0,
+      })),
       requestApproval: vi.fn(async () => ({ outcome: 'rejected' as const })),
     })
 
