@@ -8,6 +8,7 @@ import { Loader2, Mic, BookOpen, Eye } from 'lucide-react'
 import { BrandSources } from '@/components/workspace/BrandSources'
 import { WorkspaceBrandGuideline } from '@/components/workspace/WorkspaceBrandGuideline'
 import { VideoConfigSection } from '@/components/workspace/brand/VideoConfigSection'
+import { WatermarkSection } from '@/components/workspace/brand/WatermarkSection'
 import { WorkspaceClonedVoices } from '@/components/workspace/brand/WorkspaceClonedVoices'
 import { GuideRenderer } from '@/components/handbook/GuideRenderer'
 import type { EditorialGuidelineVersion } from '@/types/database'
@@ -196,6 +197,11 @@ export default function WorkspaceBrandPage() {
 
       {/* ─── Video — the agent's native-video defaults (presenter · voice · style · aspect · model) ─── */}
       <VideoConfigSection workspaceId={workspace.id} />
+
+      <Separator />
+
+      {/* ─── Source-image watermark — branded bar on real source photos used as the hero ─── */}
+      <WatermarkSection workspaceId={workspace.id} />
 
       <Separator />
 
