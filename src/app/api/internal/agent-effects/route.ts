@@ -11,6 +11,7 @@ import {
 } from '@/lib/agent/effects/executor'
 import { CONTENT_EFFECT_HANDLERS } from '@/lib/agent/effects/handlers/content'
 import { MEDIA_EFFECT_HANDLERS } from '@/lib/agent/effects/handlers/media'
+import { SOCIAL_EFFECT_HANDLERS } from '@/lib/agent/effects/handlers/social'
 import {
   AgentEffectOidcError,
   verifyAgentEffectRequest,
@@ -118,6 +119,7 @@ export async function handleAgentEffectRequest(
           handlers: {
             ...CONTENT_EFFECT_HANDLERS,
             ...MEDIA_EFFECT_HANDLERS,
+            ...SOCIAL_EFFECT_HANDLERS,
           },
         })
     return jsonResponse(result, 200)
