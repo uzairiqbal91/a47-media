@@ -1,0 +1,372 @@
+/**
+ * In-body article images — one image per ~200 words of a TEXT story, each tied to the paragraph it
+ * sits with, sourced from the cited source most relevant to that paragraph (AI fallback).
+ *
+ * Motivation (lead feedback, Jul 2026): a 1,000-word article carrying a single hero image reads
+ * thin — real long-form publishing threads photos through the body. The rule is a hard ratio: one
+ * image per 200 words. The hero counts as image #1 (the first ~200 words); every subsequent ~200-word
+ * chunk gets its own inline image placed just before it. So:
+ *   0–200 words   → hero only            (1 image)
+ *   200–400       → hero + 1 body image  (2)
+ *   1,000         → hero + 4             (5)
+ *   1,400         → hero + 6             (7)
+ *
+ * Relevance: the body has no per-paragraph source attribution, so we match each chunk to its most
+ * semantically similar cited source by embedding cosine similarity (`generateEmbeddings`). That
+ * source's `og:image` — validated by the same guards as the hero (SSRF-safe download, logo/icon
+ * rejection, min-dimensions, photo byte-density) — becomes the chunk's image. Each source photo is
+ * used at most once (a source has one `og:image`); a chunk whose best sources are exhausted or have
+ * no usable photo falls back to an AI illustration generated from the chunk's own text. Every image
+ * carries the client watermark, exactly like the hero.
+ *
+ * Images are embedded as markdown `![](url)` at chunk boundaries in the SAME body field the reader,
+ * editor, copy/export, and publish paths all resolve through (`resolveArticleBody`), so they
+ * propagate everywhere for free. Best-effort and non-blocking: any failure leaves the body untouched.
+ */
+
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { generateEmbeddings } from '@/lib/ai/embeddings'
+import { buildHeroImagePrompt } from '@/lib/ai/hero-image-prompts'
+import {
+  applyHeroWatermark,
+  cropSourceBufferToHero,
+  fetchUsableSourcePhoto,
+  renderHeroImageBytes,
+  SOURCE_HERO_MODEL,
+  type WatermarkConfig,
+} from '@/lib/content/hero-image'
+import { resolveArticleBody, replaceArticleBody } from '@/lib/content/article-body'
+import { extractSourceImageUrl } from '@/lib/content/source-image'
+import { hasSourcesBlock, hostnameOf, SOURCES_MARKER, type Source } from '@/lib/content/sources'
+import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
+
+/** The hard ratio: one image per this many words (hero counts as the first). */
+export const WORDS_PER_IMAGE = 200
+/** Cap total images per story regardless of length — a sanity bound on cost/latency. */
+const MAX_IMAGES_PER_STORY = 8
+/** How many render+upload jobs run at once (Seedream calls dominate latency). */
+const RENDER_CONCURRENCY = 3
+
+/** Count whitespace-delimited words. */
+export function countWords(text: string): number {
+  const t = text.trim()
+  return t ? t.split(/\s+/).length : 0
+}
+
+/**
+ * Target image count for a prose body of `wordCount` words: ceil(words / 200), at least 1, capped.
+ * This is the TOTAL including the hero.
+ */
+export function targetImageCount(wordCount: number): number {
+  return Math.min(MAX_IMAGES_PER_STORY, Math.max(1, Math.ceil(wordCount / WORDS_PER_IMAGE)))
+}
+
+/**
+ * Split the appended `Sources:` footnote off the end of a body so image insertion only touches the
+ * article prose (we never want an image dropped in front of the sources list).
+ */
+export function splitBodyAndFootnote(body: string): { prose: string; footnote: string } {
+  if (!hasSourcesBlock(body)) return { prose: body, footnote: '' }
+  // The footnote is `\n\n---\nSources:\n…`; split at the rule that precedes the marker when present,
+  // else at the marker itself, so the prose keeps its trailing content and the footnote stays whole.
+  const ruleIdx = body.indexOf(`---\n${SOURCES_MARKER}`)
+  const cut = ruleIdx >= 0 ? ruleIdx : body.indexOf(SOURCES_MARKER)
+  if (cut < 0) return { prose: body, footnote: '' }
+  return { prose: body.slice(0, cut).replace(/\s+$/, ''), footnote: body.slice(cut) }
+}
+
+/**
+ * Greedily pack the prose paragraphs into ~200-word chunks: accumulate whole paragraphs until the
+ * running chunk reaches WORDS_PER_IMAGE, then start the next. Returns the chunk strings in order
+ * (each a `\n\n`-joined run of paragraphs). Never splits mid-paragraph, so a single huge paragraph
+ * stays one chunk — the article simply gets fewer images than the raw ratio would suggest.
+ *
+ * The chunk COUNT is naturally ≈ ceil(words / 200); the first chunk is the hero's (image #1) and each
+ * later chunk gets one inline image.
+ */
+export function splitProseIntoChunks(prose: string): string[] {
+  const paragraphs = prose
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+  if (paragraphs.length === 0) return []
+
+  const chunks: string[] = []
+  let current: string[] = []
+  let currentWords = 0
+  for (const p of paragraphs) {
+    current.push(p)
+    currentWords += countWords(p)
+    if (currentWords >= WORDS_PER_IMAGE) {
+      chunks.push(current.join('\n\n'))
+      current = []
+      currentWords = 0
+    }
+  }
+  if (current.length) {
+    // A short trailing remainder folds into the previous chunk rather than spawning a thin image.
+    if (chunks.length && currentWords < WORDS_PER_IMAGE / 2) {
+      chunks[chunks.length - 1] += '\n\n' + current.join('\n\n')
+    } else {
+      chunks.push(current.join('\n\n'))
+    }
+  }
+  return chunks
+}
+
+/** Cosine similarity of two equal-length vectors; 0 when either is degenerate. */
+function cosine(a: number[], b: number[]): number {
+  let dot = 0
+  let na = 0
+  let nb = 0
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i]
+    na += a[i] * a[i]
+    nb += b[i] * b[i]
+  }
+  if (na === 0 || nb === 0) return 0
+  return dot / (Math.sqrt(na) * Math.sqrt(nb))
+}
+
+/**
+ * A stable key for de-duplicating image URLs. Lower-cases the host, drops the protocol, a trailing
+ * slash, and cache-busting query strings so the same og:image referenced two slightly different ways
+ * (http vs https, ?w=1200, trailing slash) still collides. Falls back to the trimmed raw string when
+ * the URL can't be parsed; returns null for empty/nullish input.
+ */
+function normalizeImageUrl(url: string | null | undefined): string | null {
+  if (!url) return null
+  const trimmed = url.trim()
+  if (!trimmed) return null
+  try {
+    const u = new URL(trimmed)
+    return `${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, '')}`
+  } catch {
+    return trimmed.toLowerCase()
+  }
+}
+
+/**
+ * For each chunk, rank the sources by relevance (embedding cosine similarity of the chunk text vs.
+ * `title — source_name`), most-relevant first. Returns one ranked list of source INDICES per chunk.
+ * On any embedding failure, falls back to citation order (`[0,1,2,…]`) for every chunk so the caller
+ * still gets a usable ranking.
+ */
+export async function rankSourcesForChunks(
+  chunkTexts: string[],
+  sources: Source[],
+): Promise<number[][]> {
+  const identity = () => chunkTexts.map(() => sources.map((_, i) => i))
+  if (chunkTexts.length === 0 || sources.length === 0) return identity()
+
+  const sourceTexts = sources.map((s) =>
+    [s.title, s.source_name].filter(Boolean).join(' — ') || s.url,
+  )
+  try {
+    const vectors = await generateEmbeddings([...chunkTexts, ...sourceTexts])
+    if (!vectors || vectors.length !== chunkTexts.length + sourceTexts.length) return identity()
+    const chunkVecs = vectors.slice(0, chunkTexts.length)
+    const sourceVecs = vectors.slice(chunkTexts.length)
+    return chunkVecs.map((cv) =>
+      sources
+        .map((_, i) => ({ i, score: cosine(cv, sourceVecs[i]) }))
+        .sort((a, b) => b.score - a.score)
+        .map((r) => r.i),
+    )
+  } catch (err) {
+    console.warn('[Body Images] Source ranking failed, using citation order:', err)
+    return identity()
+  }
+}
+
+/** Run `worker` over `items` with bounded concurrency, preserving input order in the result. */
+async function mapPool<T, R>(items: T[], limit: number, worker: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const i = next++
+      if (i >= items.length) break
+      results[i] = await worker(items[i], i)
+    }
+  })
+  await Promise.all(runners)
+  return results
+}
+
+/** A resolved plan for one body chunk's image: reuse a validated source buffer, or generate with AI. */
+type ChunkPlan =
+  | { kind: 'source'; buffer: Buffer }
+  | { kind: 'ai'; prompt: string }
+
+export interface GenerateBodyImagesParams {
+  /** The content_outputs.content JSONB value (bare string or wrapped object). */
+  content: unknown
+  sources: Source[]
+  watermark: WatermarkConfig
+  /**
+   * The image URL the hero already used (its source og:image), or null when the hero was AI-generated.
+   * Body images skip any source whose og:image resolves to this URL so no paragraph repeats the hero.
+   */
+  heroImageUrl?: string | null
+  /** Story title + creator lens, used to build AI-fallback prompts. */
+  title: string
+  lensMarkdown?: string
+  /** Storage key prefix (the run id) and the row to update. */
+  runId: string
+  rowId: string
+  client: SupabaseClient
+}
+
+export interface GenerateBodyImagesResult {
+  updated: boolean
+  bodyImageCount: number
+}
+
+/**
+ * Generate and embed the in-body images for a text content_output. Reads the body via
+ * `resolveArticleBody`, splits it into ~200-word chunks, matches each non-hero chunk to a relevant
+ * source (or AI), renders + watermarks + uploads each image, and writes the body back with markdown
+ * embeds at the chunk boundaries. Returns how many body images were added (0 when the story is short
+ * enough that the hero alone satisfies the ratio, or when there's no resolvable body). Never throws.
+ */
+export async function generateBodyImages(
+  params: GenerateBodyImagesParams,
+): Promise<GenerateBodyImagesResult> {
+  const { content, sources, watermark, heroImageUrl, title, lensMarkdown, runId, rowId, client } = params
+  try {
+    const resolved = resolveArticleBody(content)
+    if (!resolved) return { updated: false, bodyImageCount: 0 }
+
+    const { prose, footnote } = splitBodyAndFootnote(resolved.body)
+    const chunks = splitProseIntoChunks(prose)
+    // Chunk 0 is the hero's (image #1). Body images are one per remaining chunk. Nothing to do when
+    // the story fits in a single ~200-word chunk.
+    const bodyChunkCount = Math.min(chunks.length - 1, MAX_IMAGES_PER_STORY - 1)
+    if (bodyChunkCount <= 0) return { updated: false, bodyImageCount: 0 }
+
+    const bodyChunkIdx = Array.from({ length: bodyChunkCount }, (_, k) => k + 1)
+    const ranked = await rankSourcesForChunks(bodyChunkIdx.map((i) => chunks[i]), sources)
+
+    // ── Assign each body chunk a source photo (used at most once) or an AI prompt. Sequential so the
+    //    "each source's og:image at most once" rule holds; downloads validate usability here. ──
+    const ogCache = new Map<number, string | null>()
+    const bufCache = new Map<string, Buffer | null>()
+    const usedSources = new Set<number>()
+    // Dedup on the RESOLVED image URL, not the source index — two sources can share one og:image,
+    // and the hero already consumed one. Seed it with the hero's photo so no paragraph repeats the
+    // hero (the primary source's og:image is almost always what the hero used).
+    const usedImageUrls = new Set<string>()
+    const heroKey = normalizeImageUrl(heroImageUrl)
+    if (heroKey) usedImageUrls.add(heroKey)
+
+    async function ogFor(sourceIdx: number): Promise<string | null> {
+      if (!ogCache.has(sourceIdx)) {
+        const url = sources[sourceIdx]?.url
+        ogCache.set(sourceIdx, url ? await extractSourceImageUrl(url) : null)
+      }
+      return ogCache.get(sourceIdx) ?? null
+    }
+    async function usableBuffer(imageUrl: string): Promise<Buffer | null> {
+      if (!bufCache.has(imageUrl)) bufCache.set(imageUrl, await fetchUsableSourcePhoto(imageUrl))
+      return bufCache.get(imageUrl) ?? null
+    }
+
+    const plans: ChunkPlan[] = []
+    for (let k = 0; k < bodyChunkIdx.length; k++) {
+      const chunkText = chunks[bodyChunkIdx[k]]
+      let plan: ChunkPlan | null = null
+      for (const sourceIdx of ranked[k]) {
+        if (usedSources.has(sourceIdx)) continue
+        const og = await ogFor(sourceIdx)
+        if (!og) continue
+        // Skip an og:image already used by the hero or an earlier body chunk (dedup by image, not
+        // by source) so the same photo never appears twice in one story.
+        const ogKey = normalizeImageUrl(og)
+        if (ogKey && usedImageUrls.has(ogKey)) {
+          usedSources.add(sourceIdx) // this source can't contribute a fresh image; don't retry it
+          continue
+        }
+        const buffer = await usableBuffer(og)
+        if (!buffer) continue
+        usedSources.add(sourceIdx)
+        if (ogKey) usedImageUrls.add(ogKey)
+        plan = { kind: 'source', buffer }
+        break
+      }
+      plans.push(
+        plan ?? {
+          kind: 'ai',
+          prompt: buildHeroImagePrompt(title, chunkText, title, [], lensMarkdown),
+        },
+      )
+    }
+
+    // Diagnostic: how many chunks got a real source photo vs. AI, and WHY each source was/ wasn't
+    // usable. `no-og` almost always means the publisher blocked our fetch (Reuters 401, Dawn 403) or
+    // served a logo; `not-usable` means the photo failed the dimension/density guards. This is the
+    // line to read when a story comes out all-AI despite having sources.
+    const sourceCount = plans.filter((p) => p.kind === 'source').length
+    const sourceDiag = sources
+      .map((s, i) => {
+        if (!s?.url) return null
+        const og = ogCache.get(i)
+        const outcome =
+          og === undefined ? 'untried' : og === null ? 'no-og(blocked/logo/none)' : bufCache.get(og) ? 'usable' : 'not-usable'
+        return `${hostnameOf(s.url)}=${outcome}`
+      })
+      .filter(Boolean)
+      .join(', ')
+    console.log(
+      `[Body Images] run ${runId}: ${sourceCount}/${plans.length} from source photos, ${plans.length - sourceCount} AI. Sources → ${sourceDiag || '(none)'}`,
+    )
+
+    // ── Render + watermark + upload each planned image (bounded concurrency). ──
+    const uploaded = await mapPool(plans, RENDER_CONCURRENCY, async (plan, k) => {
+      try {
+        const bytes =
+          plan.kind === 'source'
+            ? await cropSourceBufferToHero(plan.buffer)
+            : (await renderHeroImageBytes(plan.prompt)).bytes
+        const watermarked = await applyHeroWatermark(bytes, watermark)
+        const storagePath = `${runId}/body-${bodyChunkIdx[k]}.png`
+        const { error } = await client.storage
+          .from('hero-images')
+          .upload(storagePath, watermarked, { contentType: 'image/png', upsert: true })
+        if (error) throw new Error(error.message)
+        const { data } = client.storage.from('hero-images').getPublicUrl(storagePath)
+        return { url: data.publicUrl, model: plan.kind === 'source' ? SOURCE_HERO_MODEL : SEEDREAM_MODEL }
+      } catch (err) {
+        console.warn(`[Body Images] chunk ${bodyChunkIdx[k]} render failed, skipping:`, err)
+        return null
+      }
+    })
+
+    // ── Rebuild the body: prepend each image's markdown to its chunk (chunk 0 keeps the hero). ──
+    const imageByChunk = new Map<number, string>()
+    uploaded.forEach((u, k) => {
+      if (u) imageByChunk.set(bodyChunkIdx[k], `![](${u.url})`)
+    })
+    if (imageByChunk.size === 0) return { updated: false, bodyImageCount: 0 }
+
+    const rebuiltProse = chunks
+      .map((chunk, i) => (imageByChunk.has(i) ? `${imageByChunk.get(i)}\n\n${chunk}` : chunk))
+      .join('\n\n')
+    const newBody = footnote ? `${rebuiltProse}\n${footnote.startsWith('\n') ? footnote.slice(1) : footnote}` : rebuiltProse
+    const newContent = replaceArticleBody(content, resolved, newBody)
+
+    const { error: updateError } = await client
+      .from('content_outputs')
+      .update({ content: newContent })
+      .eq('id', rowId)
+    if (updateError) {
+      console.warn('[Body Images] content update failed:', updateError.message)
+      return { updated: false, bodyImageCount: 0 }
+    }
+
+    return { updated: true, bodyImageCount: imageByChunk.size }
+  } catch (err) {
+    console.warn('[Body Images] generation failed, body left unchanged:', err)
+    return { updated: false, bodyImageCount: 0 }
+  }
+}

@@ -178,15 +178,24 @@ export async function renderSourceHeroBytes(
   try {
     const raw = await fetchUsableSourcePhoto(imageUrl)
     if (!raw) return null
-    const cropped = await sharp(raw)
-      .resize(HERO_WIDTH, HERO_HEIGHT, { fit: 'cover', position: 'attention' })
-      .png()
-      .toBuffer()
-    return { bytes: new Uint8Array(cropped), mimeType: 'image/png' }
+    return { bytes: await cropSourceBufferToHero(raw), mimeType: 'image/png' }
   } catch (err) {
     console.warn('[Hero Image] Source photo render failed, will fall back to AI:', err)
     return null
   }
+}
+
+/**
+ * Crop an already-downloaded source photo buffer to the hero canvas (2880×2160, attention-centred).
+ * Split out from `renderSourceHeroBytes` so the body-image path can reuse a buffer it has ALREADY
+ * validated via `fetchUsableSourcePhoto` — cropping it directly instead of re-downloading the URL.
+ */
+export async function cropSourceBufferToHero(raw: Buffer): Promise<Uint8Array> {
+  const cropped = await sharp(raw)
+    .resize(HERO_WIDTH, HERO_HEIGHT, { fit: 'cover', position: 'attention' })
+    .png()
+    .toBuffer()
+  return new Uint8Array(cropped)
 }
 
 /**

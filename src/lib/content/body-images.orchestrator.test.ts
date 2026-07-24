@@ -1,0 +1,283 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+/**
+ * Beta test of the full `generateBodyImages` orchestrator — the piece the pure-function unit tests
+ * don't touch. Only the IO boundaries are mocked (embeddings, source-photo download, AI render,
+ * watermark, storage/DB); the real splitting, ranking-consumption, source-once dedup, AI fallback,
+ * markdown assembly, and content write-back all run.
+ */
+
+vi.mock('@/lib/ai/embeddings', () => ({ generateEmbeddings: vi.fn() }))
+vi.mock('@/lib/content/source-image', () => ({ extractSourceImageUrl: vi.fn() }))
+vi.mock('@/lib/content/hero-image', () => ({
+  SOURCE_HERO_MODEL: 'source-photo',
+  fetchUsableSourcePhoto: vi.fn(),
+  cropSourceBufferToHero: vi.fn(async () => new Uint8Array([1, 2, 3])),
+  renderHeroImageBytes: vi.fn(async () => ({ bytes: new Uint8Array([9, 9, 9]), mimeType: 'image/png' as const })),
+  applyHeroWatermark: vi.fn(async (b: Uint8Array) => b),
+}))
+
+import { generateEmbeddings } from '@/lib/ai/embeddings'
+import { extractSourceImageUrl } from '@/lib/content/source-image'
+import { fetchUsableSourcePhoto, renderHeroImageBytes } from '@/lib/content/hero-image'
+import { generateBodyImages } from './body-images'
+import type { Source } from './sources'
+import type { WatermarkConfig } from './hero-image'
+
+const mockedEmbed = vi.mocked(generateEmbeddings)
+const mockedExtract = vi.mocked(extractSourceImageUrl)
+const mockedFetchUsable = vi.mocked(fetchUsableSourcePhoto)
+const mockedRenderAI = vi.mocked(renderHeroImageBytes)
+
+const WATERMARK: WatermarkConfig = {
+  enabled: true,
+  text: 'A47 Test',
+  barColor: '#FFFFFF',
+  barOpacity: 0.85,
+  textColor: '#626060',
+}
+
+/** A paragraph of exactly 100 words, tagged so we can locate it in the rebuilt body. */
+const para = (tag: string) => Array.from({ length: 100 }, (_, i) => `${tag}${i}`).join(' ')
+
+/** 5×100-word paragraphs → splits into 3 chunks (p0+p1, p2+p3, p4) → hero + 2 body images. */
+const FIVE_PARA = ['p0_', 'p1_', 'p2_', 'p3_', 'p4_'].map(para).join('\n\n')
+
+const SOURCES: Source[] = [
+  { url: 'https://a.com/article', title: 'Alpha story', source_name: 'Alpha' },
+  { url: 'https://b.com/article', title: 'Bravo story', source_name: 'Bravo' },
+]
+
+/** A fake Supabase client capturing the storage uploads and the content update. */
+function makeClient() {
+  const uploads: string[] = []
+  let updatedContent: unknown = undefined
+  const client = {
+    storage: {
+      from: () => ({
+        upload: vi.fn(async (path: string) => {
+          uploads.push(path)
+          return { error: null }
+        }),
+        getPublicUrl: (path: string) => ({ data: { publicUrl: `https://cdn/${path}` } }),
+      }),
+    },
+    from: () => ({
+      update: (obj: { content: unknown }) => ({
+        eq: vi.fn(async () => {
+          updatedContent = obj.content
+          return { error: null }
+        }),
+      }),
+    }),
+  }
+  return { client: client as never, uploads, getUpdated: () => updatedContent }
+}
+
+beforeEach(() => {
+  mockedEmbed.mockReset()
+  mockedExtract.mockReset()
+  mockedFetchUsable.mockReset()
+  mockedRenderAI.mockReset()
+  mockedRenderAI.mockResolvedValue({ bytes: new Uint8Array([9, 9, 9]), mimeType: 'image/png' })
+})
+
+describe('generateBodyImages orchestrator (beta)', () => {
+  it('threads two source photos into a 3-chunk article, one per non-hero paragraph', async () => {
+    // Ranking: body chunk[1] → source 0, body chunk[2] → source 1 (2 chunks + 2 sources = 4 vecs).
+    mockedEmbed.mockResolvedValue([
+      [1, 0], // chunk a (idx 1)
+      [0, 1], // chunk b (idx 2)
+      [1, 0], // source 0
+      [0, 1], // source 1
+    ])
+    mockedExtract.mockImplementation(async (url: string) =>
+      url.includes('a.com') ? 'https://a.com/og.jpg' : 'https://b.com/og.jpg',
+    )
+    mockedFetchUsable.mockResolvedValue(Buffer.from('photo')) // both sources have usable photos
+
+    const { client, uploads, getUpdated } = makeClient()
+    const result = await generateBodyImages({
+      content: { content: { body: FIVE_PARA } },
+      sources: SOURCES,
+      watermark: WATERMARK,
+      title: 'Markets move',
+      lensMarkdown: 'wry, sharp',
+      runId: 'RUN1',
+      rowId: 'row-1',
+      client,
+    })
+
+    expect(result).toEqual({ updated: true, bodyImageCount: 2 })
+    // Two images uploaded, keyed by their chunk index (1 and 2); hero (chunk 0) is untouched here.
+    expect(uploads).toEqual(['RUN1/body-1.png', 'RUN1/body-2.png'])
+
+    const body = getUpdated() as { content: { body: string } }
+    const md = body.content.body
+    // Both image URLs embedded…
+    expect(md).toContain('![](https://cdn/RUN1/body-1.png)')
+    expect(md).toContain('![](https://cdn/RUN1/body-2.png)')
+    // …each placed BEFORE the paragraph it introduces, and the first paragraph (hero's) has none.
+    expect(md.indexOf('p0_0')).toBeLessThan(md.indexOf('body-1.png'))
+    expect(md.indexOf('body-1.png')).toBeLessThan(md.indexOf('p2_0'))
+    expect(md.indexOf('body-2.png')).toBeLessThan(md.indexOf('p4_0'))
+    // No AI fallback needed — both were real source photos.
+    expect(mockedRenderAI).not.toHaveBeenCalled()
+  })
+
+  it('never reuses the hero photo for a body paragraph (dedup against the hero)', async () => {
+    // chunk a (idx 1) ranks source 0 first; chunk b (idx 2) ranks source 1 first.
+    mockedEmbed.mockResolvedValue([
+      [1, 0], // chunk a
+      [0, 1], // chunk b
+      [1, 0], // source 0
+      [0, 1], // source 1
+    ])
+    mockedExtract.mockImplementation(async (url: string) =>
+      url.includes('a.com') ? 'https://a.com/og.jpg' : 'https://b.com/og.jpg',
+    )
+    mockedFetchUsable.mockResolvedValue(Buffer.from('photo'))
+
+    const { client, uploads } = makeClient()
+    const result = await generateBodyImages({
+      content: { content: { body: FIVE_PARA } },
+      sources: SOURCES,
+      watermark: WATERMARK,
+      heroImageUrl: 'https://a.com/og.jpg', // the hero already used source 0's og:image
+      title: 'Markets move',
+      runId: 'RUNH',
+      rowId: 'row-h',
+      client,
+    })
+
+    expect(result.updated).toBe(true)
+    expect(result.bodyImageCount).toBe(2)
+    // The hero's photo (a.com) is skipped before we ever try to download it…
+    expect(mockedFetchUsable).not.toHaveBeenCalledWith('https://a.com/og.jpg')
+    // …chunk a falls to source 1 (b.com); chunk b has no fresh source left → one AI render.
+    expect(mockedRenderAI).toHaveBeenCalledTimes(1)
+    expect(uploads.sort()).toEqual(['RUNH/body-1.png', 'RUNH/body-2.png'])
+  })
+
+  it('tolerates a differently-formatted hero URL (protocol/slash/query normalization)', async () => {
+    mockedEmbed.mockResolvedValue([
+      [1, 0],
+      [0, 1],
+      [1, 0],
+      [0, 1],
+    ])
+    mockedExtract.mockImplementation(async (url: string) =>
+      url.includes('a.com') ? 'https://a.com/og.jpg' : 'https://b.com/og.jpg',
+    )
+    mockedFetchUsable.mockResolvedValue(Buffer.from('photo'))
+
+    const { client } = makeClient()
+    await generateBodyImages({
+      content: { content: { body: FIVE_PARA } },
+      sources: SOURCES,
+      watermark: WATERMARK,
+      // Same image, noisier URL: http, trailing slash, cache-buster query, upper-cased host.
+      heroImageUrl: 'http://A.com/og.jpg/?w=1200',
+      title: 'Markets move',
+      runId: 'RUNN',
+      rowId: 'row-n',
+      client,
+    })
+
+    // Normalized to the same key, so the hero photo is still skipped.
+    expect(mockedFetchUsable).not.toHaveBeenCalledWith('https://a.com/og.jpg')
+  })
+
+  it('uses each source photo at most once, falling back to AI for the second chunk', async () => {
+    // Both body chunks rank source 0 first; source 0 has a usable photo, source 1 does not.
+    mockedEmbed.mockResolvedValue([
+      [1, 0],
+      [1, 0],
+      [1, 0],
+      [0, 1],
+    ])
+    mockedExtract.mockImplementation(async (url: string) =>
+      url.includes('a.com') ? 'https://a.com/og.jpg' : 'https://b.com/og.jpg',
+    )
+    mockedFetchUsable.mockImplementation(async (url: string) =>
+      url.includes('a.com') ? Buffer.from('photo') : null,
+    )
+
+    const { client, uploads } = makeClient()
+    const result = await generateBodyImages({
+      content: { content: { body: FIVE_PARA } },
+      sources: SOURCES,
+      watermark: WATERMARK,
+      title: 'Markets move',
+      runId: 'RUN2',
+      rowId: 'row-2',
+      client,
+    })
+
+    expect(result.updated).toBe(true)
+    expect(result.bodyImageCount).toBe(2)
+    expect(uploads.sort()).toEqual(['RUN2/body-1.png', 'RUN2/body-2.png'])
+    // Source 0's photo used once; the second chunk fell back to a single AI render.
+    expect(mockedRenderAI).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves an appended Sources: footnote and never puts an image in front of it', async () => {
+    mockedEmbed.mockResolvedValue([
+      [1, 0],
+      [0, 1],
+      [1, 0],
+      [0, 1],
+    ])
+    mockedExtract.mockResolvedValue('https://a.com/og.jpg')
+    mockedFetchUsable.mockResolvedValue(Buffer.from('photo'))
+
+    const footnote = '\n\n---\nSources:\n1. Alpha — https://a.com/article'
+    const { client, getUpdated } = makeClient()
+    await generateBodyImages({
+      content: { content: { body: FIVE_PARA + footnote } },
+      sources: SOURCES,
+      watermark: WATERMARK,
+      title: 'T',
+      runId: 'RUN3',
+      rowId: 'row-3',
+      client,
+    })
+
+    const md = (getUpdated() as { content: { body: string } }).content.body
+    expect(md).toContain('Sources:')
+    // The footnote stays at the very end — after the last image and paragraph.
+    expect(md.indexOf('body-2.png')).toBeLessThan(md.indexOf('Sources:'))
+    expect(md.lastIndexOf('![]')).toBeLessThan(md.indexOf('Sources:'))
+  })
+
+  it('is a no-op for a short single-chunk article (hero alone satisfies the ratio)', async () => {
+    const { client, uploads } = makeClient()
+    const result = await generateBodyImages({
+      content: { content: { body: para('only_') } }, // 100 words → 1 chunk
+      sources: SOURCES,
+      watermark: WATERMARK,
+      title: 'T',
+      runId: 'RUN4',
+      rowId: 'row-4',
+      client,
+    })
+    expect(result).toEqual({ updated: false, bodyImageCount: 0 })
+    expect(uploads).toHaveLength(0)
+    expect(mockedEmbed).not.toHaveBeenCalled()
+  })
+
+  it('leaves the body unchanged when there is no resolvable article body', async () => {
+    const { client, uploads } = makeClient()
+    const result = await generateBodyImages({
+      content: 'CAROUSEL_FORMAT', // a format sentinel, not a text body
+      sources: SOURCES,
+      watermark: WATERMARK,
+      title: 'T',
+      runId: 'RUN5',
+      rowId: 'row-5',
+      client,
+    })
+    expect(result).toEqual({ updated: false, bodyImageCount: 0 })
+    expect(uploads).toHaveLength(0)
+  })
+})

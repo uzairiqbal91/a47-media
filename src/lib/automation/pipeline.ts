@@ -26,8 +26,10 @@ import {
 } from '@/lib/ai'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL, watermarkConfigFor } from '@/lib/content/hero-image'
+import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
-import { normalizeSources, appendFootnoteToTextContent } from '@/lib/content/sources'
+import { normalizeSources, appendFootnoteToTextContent, type Source } from '@/lib/content/sources'
+import { generateBodyImages } from '@/lib/content/body-images'
 import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
@@ -938,6 +940,9 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // it completes within the invocation's remaining budget on the happy path; a
   // failure or a mid-hero kill can no longer strand the run (flipped above).
   if (isTextFormat && insertedRow.id) {
+    // The image URL the hero consumed (its source og:image), shared with the in-body pass below so
+    // no paragraph repeats the hero. Stays null when the hero was AI-generated.
+    let heroImageUrlForBody: string | null = null
     try {
       const headline = contentData?.title || contentData?.headline || news?.title || 'Untitled'
       const themes: string[] = contentData?.tags || contentData?.key_themes || []
@@ -959,15 +964,29 @@ Transform this storyboard into publish-ready content that matches the creator's 
       let heroSourceUrl: string | null = null
 
       let sourceHero: { bytes: Uint8Array; mimeType: 'image/png' } | null = null
+      // The URL the source hero was actually rendered from — either the pre-captured share image or
+      // whichever cited source the cascade landed on. Threaded into body dedup so no paragraph reuses it.
+      let heroPhotoUrl: string | null = null
       if (news?.image_scrape_url) {
         sourceHero = await renderSourceHeroBytes(news.image_scrape_url)
+        if (sourceHero) heroPhotoUrl = news.image_scrape_url
+      }
+      // No pre-captured share image (or it wasn't a usable photo): walk the cited sources in order for
+      // a real og:image before falling back to an AI illustration (#hero-from-source cascade).
+      if (!sourceHero && news?.sources?.length) {
+        const cascadeUrl = await resolveSourceImageUrl(news.sources as Source[])
+        if (cascadeUrl) {
+          sourceHero = await renderSourceHeroBytes(cascadeUrl)
+          if (sourceHero) heroPhotoUrl = cascadeUrl
+        }
       }
 
       if (sourceHero) {
         imageBytes = sourceHero.bytes
         mimeType = sourceHero.mimeType
         heroModel = SOURCE_HERO_MODEL
-        heroSourceUrl = news.image_scrape_url
+        heroSourceUrl = heroPhotoUrl
+        heroImageUrlForBody = heroPhotoUrl
       } else {
         const generated = await renderHeroImageBytes(prompt)
         imageBytes = generated.bytes
@@ -1024,6 +1043,32 @@ Transform this storyboard into publish-ready content that matches the creator's 
         })
         .eq('id', insertedRow.id)
       // Don't throw — text content was saved successfully
+    }
+
+    // In-body images (#body-images): thread one image per ~200 words through the article, each placed
+    // with the paragraph it's most relevant to (matched to a cited source, AI fallback) and
+    // watermarked like the hero. The hero counts as image #1, so this adds ceil(words/200) − 1 more.
+    // Runs after the hero, best-effort — a failure leaves the saved body (with its hero) untouched.
+    try {
+      const brand = await loadBrandIdentity(run.client_workspace_id ?? null, client)
+      const overrides = await loadWatermarkOverrides(run.client_workspace_id ?? null, client)
+      const watermark = watermarkConfigFor(brand.name, overrides)
+      const bodyResult = await generateBodyImages({
+        content: contentData,
+        sources: (news?.sources as Source[]) ?? [],
+        watermark,
+        heroImageUrl: heroImageUrlForBody,
+        title: news?.title || contentData?.title || contentData?.headline || 'Untitled',
+        lensMarkdown,
+        runId,
+        rowId: insertedRow.id,
+        client,
+      })
+      if (bodyResult.updated) {
+        console.log(`[generateContentForRun] Added ${bodyResult.bodyImageCount} in-body image(s) for run ${runId}`)
+      }
+    } catch (bodyErr) {
+      console.warn(`[generateContentForRun] Body images failed for run ${runId}:`, bodyErr)
     }
   }
 
