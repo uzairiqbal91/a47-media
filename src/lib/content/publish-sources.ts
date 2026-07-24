@@ -43,15 +43,24 @@ import type { ContentClass } from './content-class'
  * refused, because after the column exists a NULL is client-mintable via PostgREST and reading it as
  * "legacy, publishes freely" would fail open.
  *
- * DEPLOY-GATE: MUST be set to the instant the class-POPULATING code (U5) goes live in prod — NOT
- * merely the migration's apply time. The column is added by the hand-run migration first, but nothing
- * writes `content_class` until U5 deploys; a row created in that window (column exists, no writer yet)
- * has a legitimately-NULL class and MUST be grandfathered, not refused. So set this to the U5 code
- * deploy timestamp (>= the migration apply time). Too early → legit pre-deploy rows wrongly refused;
- * too late → a genuine post-deploy client-minted NULL wrongly grandfathered. `2026-07-24T00:00:00Z`
- * is a placeholder file-date default; update it at deploy.
+ * DEPLOY-GATE: set the `CONTENT_CLASS_MIGRATION_TS` ENV VAR to the instant the class-POPULATING code
+ * (U5) goes live in prod — NOT merely the migration's apply time. The column is added by the hand-run
+ * migration first, but nothing writes `content_class` until U5 deploys; a row created in that window
+ * (column exists, no writer yet) has a legitimately-NULL class and MUST be grandfathered, not refused.
+ * So set the env to the U5 code-deploy timestamp (>= the migration apply time). Too early → legit
+ * pre-deploy rows wrongly refused; too late → a genuine post-deploy client-minted NULL wrongly
+ * grandfathered. Reading it from the env means the exact deploy instant is set at release without a
+ * code edit.
+ *
+ * Fallback when the env is unset = the actual PROD MIGRATION APPLY INSTANT
+ * (2026-07-24T10:32:31Z — the migration was hand-applied to prod at this time). This fails CLOSED:
+ * with no env set, a NULL-class row created after the migration is refused. The only cost is
+ * over-blocking a legit row created in the migration→deploy gap (recoverable by regeneration), which
+ * is the safe direction versus letting a client-minted NULL publish. Set the env at deploy to
+ * grandfather those gap rows precisely.
  */
-export const CONTENT_CLASS_MIGRATION_TS = '2026-07-24T00:00:00Z'
+export const CONTENT_CLASS_MIGRATION_TS =
+  process.env.CONTENT_CLASS_MIGRATION_TS ?? '2026-07-24T10:32:31Z'
 
 export interface SourcedOutput {
   sources?: unknown
