@@ -195,6 +195,11 @@ A database function that runs with its owner's authority rather than the caller'
 
 Locking one down here takes more than the obvious revoke. This project auto-grants execute to the anonymous and signed-in roles whenever a function is created, so those grants are attached *directly* rather than inherited from the public pseudo-role — revoking the public role therefore changes nothing. The function is only closed by revoking from the anonymous and signed-in roles **by name** and granting solely to the service role, and **re-creating the function silently re-opens it**.
 
+### SECURITY INVOKER function
+A database function that runs with the caller's own authority — the default mode, and the counterpart to a **SECURITY DEFINER function**. Because it executes as whoever calls it, row-level security still applies to every table it touches, so wrapping a read in one does **not** let it see rows the caller could not; calling it from a signed-in client is exactly as RLS-constrained as the equivalent direct query.
+
+This is why "route the check through the function" is not, by itself, a way to escape RLS. A read-only status helper written this way is safe to grant to signed-in callers — it takes no caller-supplied identity beyond the row it reads and performs no writes — and the reasons to prefer it over an inline query are robustness (a clean false for a missing row instead of an error) and one consistent call site, not privilege.
+
 ## Content generation
 
 ### Run
@@ -232,6 +237,7 @@ Auth session cookies are scoped to the exact host that set them, so the www and 
 ## Relationships
 
 - A **Schema baseline** must reproduce the auto-grant behaviour that governs every **SECURITY DEFINER function**, or tests written against it are theatre.
+- A **SECURITY INVOKER function** runs as the caller and stays RLS-constrained; a **SECURITY DEFINER function** runs as its owner and does not. A read-only staff-status gate relies on the former; the classic staff-gate *bypass* is the latter mistakenly granted to signed-in callers.
 - A **Prepared migration** is graduated onto the **Schema baseline** by date; until it is — and unless the whole file is applied by hand, not just its headline statements — production and a baseline rebuild can silently diverge.
 - A **Client workspace** is single-owner for writes but visible to and openable by all staff through **Cross-staff visibility**; a **Regulated workspace** is a **Client workspace** with a compliance jurisdiction configured.
 - A **Client workspace** surfaces in **Mission Control** only when its **Master Lens** is **Definitive**; otherwise it appears only in the broader Clients CRM.
