@@ -17,6 +17,7 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { assertToolEnabled } from './tool-policy'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { checkRateLimit } from '@/lib/api/rate-limit'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
 import { prepareRun, routeByFormat } from '@/lib/automation/orchestrator'
@@ -211,6 +212,16 @@ async function executeResearchTopic(
   const topic = String(args.topic || '').trim()
   if (topic.length < 3) {
     return { success: false, error: 'Provide a topic of at least 3 characters to research.' }
+  }
+
+  // Cap the research fan-out per user BEFORE any outbound fetch (U12/R24). Shares the wizard route's
+  // per-user key so the 8-fetch + 8-judge fan-out is bounded across BOTH entry points, not each alone.
+  const rl = checkRateLimit(`research:topic:${userId}`, 5, 60_000)
+  if (!rl.allowed) {
+    return {
+      success: false,
+      error: `Research is rate-limited right now — wait about ${rl.retryAfterSec}s before researching another topic.`,
+    }
   }
 
   const result = await researchTopicToArticle({ topic, userId, serviceClient })
