@@ -9,9 +9,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 vi.mock('@/lib/ai/embeddings', () => ({ generateEmbeddings: vi.fn() }))
 vi.mock('@/lib/content/source-image', () => ({ extractSourceImageUrl: vi.fn() }))
+vi.mock('@/lib/content/source-photo-validation', () => ({ fetchUsableSourcePhoto: vi.fn() }))
 vi.mock('@/lib/content/hero-image', () => ({
   SOURCE_HERO_MODEL: 'source-photo',
-  fetchUsableSourcePhoto: vi.fn(),
   cropSourceBufferToHero: vi.fn(async () => new Uint8Array([1, 2, 3])),
   renderHeroImageBytes: vi.fn(async () => ({ bytes: new Uint8Array([9, 9, 9]), mimeType: 'image/png' as const })),
   applyHeroWatermark: vi.fn(async (b: Uint8Array) => b),
@@ -19,10 +19,11 @@ vi.mock('@/lib/content/hero-image', () => ({
 
 import { generateEmbeddings } from '@/lib/ai/embeddings'
 import { extractSourceImageUrl } from '@/lib/content/source-image'
-import { fetchUsableSourcePhoto, renderHeroImageBytes } from '@/lib/content/hero-image'
+import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
+import { renderHeroImageBytes } from '@/lib/content/hero-image'
 import { generateBodyImages } from './body-images'
 import type { Source } from './sources'
-import type { WatermarkConfig } from './hero-image'
+import type { WatermarkConfig } from '@/lib/brand/watermark-defaults'
 
 const mockedEmbed = vi.mocked(generateEmbeddings)
 const mockedExtract = vi.mocked(extractSourceImageUrl)

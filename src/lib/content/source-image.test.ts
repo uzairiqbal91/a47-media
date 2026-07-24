@@ -2,12 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // Mock the SSRF-safe fetcher so the cascade logic is tested without network.
 vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: vi.fn() }))
-// Mock the download-time photo validator (hero-image pulls in sharp/satori) so the cascade's
-// "is this og:image a real photo?" gate can be steered per-URL without touching the network.
-vi.mock('@/lib/content/hero-image', () => ({ isUsableSourcePhoto: vi.fn() }))
+// Mock the download-time photo validator (it pulls in sharp) so the cascade's "is this og:image a
+// real photo?" gate can be steered per-URL without touching the network.
+vi.mock('@/lib/content/source-photo-validation', () => ({ isUsableSourcePhoto: vi.fn() }))
 
 import { safeFetch } from '@/lib/net/safe-fetch'
-import { isUsableSourcePhoto } from '@/lib/content/hero-image'
+import { isUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { parseOgImage, extractSourceImageUrl, resolveSourceImageUrl, looksLikeLogoUrl } from './source-image'
 import type { Source } from './sources'
 

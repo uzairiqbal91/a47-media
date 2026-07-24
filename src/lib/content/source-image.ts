@@ -18,7 +18,7 @@
  */
 
 import { safeFetch } from '@/lib/net/safe-fetch'
-import { isUsableSourcePhoto } from '@/lib/content/hero-image'
+import { isUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import type { Source } from '@/lib/content/sources'
 
 /** A real browser UA — some publishers (e.g. news blogs on WAFs) 403 an unknown agent. */
@@ -29,6 +29,16 @@ const BROWSER_UA =
 const MAX_HTML_BYTES = 512 * 1024
 /** Per-source page fetch budget. The cascade may try several, so keep each one short. */
 const PAGE_FETCH_TIMEOUT_MS = 12_000
+
+/**
+ * Overall wall-clock budget for the whole cascade. Each source can cost a page fetch + an image
+ * download (~24s worst case), so an unbounded walk over several slow/bot-blocked sources could add
+ * ~120s to the caller. This bound stops one pathological source set from dominating the caller's
+ * serverless deadline: once it's spent, the cascade stops walking and returns whatever it has
+ * (null → the caller uses the AI hero). The caller ALSO persists best-effort so a slow cascade can
+ * never lose the article regardless of this bound.
+ */
+const CASCADE_TOTAL_BUDGET_MS = 25_000
 
 /**
  * Filename tokens that mark a share image as a site-wide DEFAULT — a masthead logo / placeholder the
@@ -55,13 +65,18 @@ const LOGO_URL_TOKENS = [
 
 /** True when a share-image URL's path looks like a site-wide default/logo rather than a real photo. */
 export function looksLikeLogoUrl(url: string): boolean {
-  let path: string
+  let filename: string
   try {
-    path = new URL(url).pathname.toLowerCase()
+    // Match tokens against the FILENAME (last path segment), not the whole path — otherwise a
+    // directory like `/loan-default-crisis/real-photo.jpg` trips the `default` token even though the
+    // actual image (`real-photo.jpg`) is a genuine picture. The download-time density check is the
+    // backstop for logos this list still misses.
+    const segments = new URL(url).pathname.toLowerCase().split('/')
+    filename = segments[segments.length - 1] || ''
   } catch {
     return false
   }
-  return LOGO_URL_TOKENS.some((t) => path.includes(t))
+  return LOGO_URL_TOKENS.some((t) => filename.includes(t))
 }
 
 /**
@@ -145,8 +160,12 @@ export async function extractSourceImageUrl(pageUrl: string): Promise<string | n
  * the list (e.g. a Reuters article at position 5). Never throws.
  */
 export async function resolveSourceImageUrl(sources: Source[]): Promise<string | null> {
+  const deadline = Date.now() + CASCADE_TOTAL_BUDGET_MS
   for (const source of sources) {
     if (!source?.url) continue
+    // Stop walking once the overall budget is spent (→ caller uses the AI hero). Guards against a
+    // long list of slow/bot-blocked sources dominating the caller's serverless deadline.
+    if (Date.now() >= deadline) break
     const imageUrl = await extractSourceImageUrl(source.url)
     if (!imageUrl) continue
     // Validate the actual bytes — a share icon / flat graphic fails here, so we keep walking to the

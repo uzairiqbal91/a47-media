@@ -30,11 +30,11 @@ import { buildHeroImagePrompt } from '@/lib/ai/hero-image-prompts'
 import {
   applyHeroWatermark,
   cropSourceBufferToHero,
-  fetchUsableSourcePhoto,
   renderHeroImageBytes,
   SOURCE_HERO_MODEL,
-  type WatermarkConfig,
 } from '@/lib/content/hero-image'
+import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
+import type { WatermarkConfig } from '@/lib/brand/watermark-defaults'
 import { resolveArticleBody, replaceArticleBody } from '@/lib/content/article-body'
 import { extractSourceImageUrl } from '@/lib/content/source-image'
 import { hasSourcesBlock, hostnameOf, SOURCES_MARKER, type Source } from '@/lib/content/sources'
