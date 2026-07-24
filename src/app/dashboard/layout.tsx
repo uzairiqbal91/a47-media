@@ -24,9 +24,8 @@ export default async function DashboardLayout({
   }
 
   // Fetch header metrics + platform access flag + staff flag in parallel
-  const [creditsResult, lensesResult, publisherResult] = await Promise.all([
+  const [creditsResult, publisherResult] = await Promise.all([
     supabase.from('credits').select('balance').eq('publisher_id', user.id).single(),
-    supabase.from('lenses').select('id', { count: 'exact', head: true }).eq('publisher_id', user.id).is('archived_at', null),
     supabase.from('publishers').select('full_platform_access, is_staff').eq('id', user.id).single(),
   ])
 
@@ -67,7 +66,6 @@ export default async function DashboardLayout({
             {/* Header */}
             <DashboardHeader
               user={user}
-              lensCount={lensesResult.count ?? 0}
               isStaff={isStaff}
             />
 
