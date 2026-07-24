@@ -99,6 +99,9 @@ export function markdownToHtml(markdown: string): string {
   // published post and stops the browser from dropping text it mis-parses as a tag.
   const inlineFormat = (text: string) =>
     escapeHtml(text)
+      // Images before links: `![alt](url)` contains `[alt](url)`, so the link rule would otherwise
+      // eat it. Alt may be empty (the in-body pipeline emits `![](url)`), hence `[^\]]*`.
+      .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, '<img src="$2" alt="$1" style="max-width:100%;height:auto;" />')
       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
       .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
       .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
@@ -113,6 +116,18 @@ export function markdownToHtml(markdown: string): string {
       if (inList) { html.push('</ul>'); inList = false }
       const level = heading[1].length
       html.push(`<h${level}>${inlineFormat(heading[2])}</h${level}>`)
+      continue
+    }
+
+    // A line that is only an image (the in-body pipeline emits `![](url)` on its own line): render a
+    // full-width <figure> block rather than trapping the raw markdown inside a <p> (which showed the
+    // URL as literal text). Empty alt is allowed.
+    const image = line.trimStart().match(/^!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)$/)
+    if (image) {
+      if (inList) { html.push('</ul>'); inList = false }
+      html.push(
+        `<figure style="margin:1.5rem 0;"><img src="${escapeXml(image[2])}" alt="${escapeXml(image[1] || 'Story image')}" style="display:block;width:100%;height:auto;max-width:100%;" /></figure>`,
+      )
       continue
     }
 
@@ -507,6 +522,72 @@ async function uploadWordPressMediaWithXmlRpc(
 }
 
 // ---------------------------------------------------------------------------
+// In-body image rehosting
+// ---------------------------------------------------------------------------
+
+/** Download an off-site image so it can be re-uploaded into the WP media library. Returns null on
+ *  any failure (bad status, non-image, empty body) so rehosting degrades to leaving the original
+ *  URL in place. safeFetch re-runs the SSRF guard on every redirect hop. */
+async function fetchImageForRehost(url: string): Promise<WordPressFeaturedImage | null> {
+  try {
+    const res = await safeFetch(url, { method: 'GET', signal: AbortSignal.timeout(WORDPRESS_MEDIA_TIMEOUT_MS) })
+    if (!res.ok) return null
+    const contentType = (res.headers.get('content-type') || '').split(';')[0].trim() || 'image/png'
+    if (!contentType.startsWith('image/')) return null
+    const bytes = new Uint8Array(await res.arrayBuffer())
+    if (bytes.length === 0) return null
+    const tail = url.split('?')[0].split('/').filter(Boolean).pop() || 'body-image.png'
+    return { bytes, filename: sanitizeFilename(tail), contentType, altText: 'Story image' }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Rehost every off-site in-body `<img>` into the WordPress media library so the published post is
+ * self-contained rather than hotlinking our CDN. Each distinct external image URL is downloaded,
+ * uploaded via `upload`, and its every occurrence in the HTML rewritten to the returned WP URL. An
+ * image that can't be fetched or uploaded keeps its original URL — non-fatal, matching the
+ * featured-image policy (a publish never fails because an in-body image couldn't be rehosted).
+ */
+export async function rehostInBodyImages(
+  html: string,
+  domain: string,
+  upload: (image: WordPressFeaturedImage) => Promise<string | null>,
+): Promise<string> {
+  const urls = new Set<string>()
+  const re = /<img\b[^>]*?\ssrc="([^"]+)"/gi
+  let m: RegExpExecArray | null
+  while ((m = re.exec(html))) {
+    const raw = m[1].replace(/&amp;/g, '&')
+    // Only off-site http(s) images — skip anything already on the WP host (e.g. an inlined featured image).
+    if (/^https?:\/\//i.test(raw) && !raw.includes(domain)) urls.add(raw)
+  }
+  if (urls.size === 0) return html
+
+  let out = html
+  for (const url of urls) {
+    const image = await fetchImageForRehost(url)
+    if (!image) continue
+    let hostedUrl: string | null = null
+    try {
+      hostedUrl = await upload(image)
+    } catch (error) {
+      console.warn('[wordpress] in-body image upload failed; leaving original URL.', {
+        domain,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+    if (!hostedUrl) continue
+    // Rewrite both the raw and the HTML-escaped (&amp;) forms actually present in the content.
+    out = out.split(url).join(hostedUrl)
+    const escaped = url.replace(/&/g, '&amp;')
+    if (escaped !== url) out = out.split(escaped).join(hostedUrl)
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
 // Publish
 // ---------------------------------------------------------------------------
 
@@ -612,6 +693,14 @@ async function publishWithRest(
     }
   }
 
+  // Rehost the in-body article images (the ceil(words/200) images) from our CDN into the WP media
+  // library so the post is self-contained. Runs after the slug-recovery early-return, so a retry
+  // that recovers an existing post never re-uploads them.
+  content = await rehostInBodyImages(content, domain, async (img) => {
+    const up = await uploadWordPressMedia(domain, auth, img)
+    return up.url
+  })
+
   const categoryIds: number[] = []
   if (input.category && input.category.trim() && input.category !== 'Uncategorized') {
     const id = await resolveTermId(domain, auth, 'categories', input.category.trim())
@@ -703,6 +792,14 @@ async function publishWithXmlRpc(
       console.warn('[wordpress] XML-RPC featured image upload failed; publishing without it.', { domain, error: mediaUploadError })
     }
   }
+
+  // Rehost in-body article images into the WP media library over XML-RPC too (REST media writes may
+  // be blocked for the same reason we're on this path). Non-fatal per image.
+  content = await rehostInBodyImages(content, domain, async (img) => {
+    const up = await uploadWordPressMediaWithXmlRpc(domain, input.username, input.appPassword, img)
+    return up.url
+  })
+
   const thumbnailXml =
     featuredMediaId && !input.inlineFeaturedImage
       ? `<member><name>post_thumbnail</name><value><int>${escapeXml(featuredMediaId)}</int></value></member>`
