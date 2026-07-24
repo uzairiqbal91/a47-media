@@ -227,6 +227,29 @@ The feed entry and its anchor run must mirror the generation's real state across
 ### Research provenance
 The record of the external sources an agent consulted to produce a piece, surfaced on the published output — a footnote or byline for text and graphics, a caption for video and audio — and enforced by a hard publish gate: a piece whose claims rest on research cannot publish without its sources attached. Provenance travels with the content across every format (a video carries it via the optional article link), so the source trail is a property of the piece, not of the surface that happens to render it. It is distinct from the compliance gate: provenance answers *where a claim came from*, the compliance gate answers *whether the piece may ship* — a regulated piece must clear both.
 
+### Internal publish
+The client-workspace publish action that runs the entire publish gate chain and flips a piece's Review status to published without posting to any external account — a deliberate dry run of everything except the outward call. Real external posting lives on a separate self-serve path and is switched on per client as a conscious decision, never a default; an audit that reads the internal publish as proof no real publishing exists is misreading a gate as an absence.
+
+## Operator console & reviewer
+
+### AI reviewer
+The pre-publish quality judge that scores every outbound piece across four lenses — brand-voice adherence against the workspace's Editorial guideline, AI-slop detection, platform fit, and hook quality — and routes the piece on its verdict: ship, bounded auto-rewrite, or the operator queue. Factual accuracy is not its job; the existing fail-closed gates (source verification, claim check, compliance) stay authoritative and the reviewer surfaces their verdicts rather than re-judging them.
+
+### Router mode
+The earned per-client state where an AI reviewer pass auto-ships a non-sensitive piece with no human touch. Every client starts in review-assist (the reviewer annotates, a human still approves everything) and graduates to router mode only on measured reviewer precision; sampled human spot-checks continue after graduation, and a kill switch reverts a client to review-assist instantly.
+
+### Proposed rule
+The unit of the learning loop: a per-workspace candidate rule distilled from operator edit diffs, rejection reasons, client feedback, or post performance, which takes effect only when the operator approves it into the client's Editorial guideline. Learning is visible and auditable by construction — no silent memory, no cross-workspace leakage.
+
+### Sensitive item
+A piece that requires client sign-off before publishing, decided by per-workspace sensitivity rules (topics, advertiser mentions, categories) or an operator's manual flag. Sensitivity is the only thing that puts a client in the approval path — everything else ships on A47's own review, which is what keeps the client from becoming the throughput bottleneck.
+
+### Client link
+A shareable no-login magic-link page — the client's only touchpoint with the platform. Two kinds exist: a review page where the client approves, rejects, or comments on a Sensitive item, and a report page exposing the advertiser-facing report pack. There is deliberately no client login or portal.
+
+### Coverage plan
+A per-client production contract — cadence, format mix, platform mix, and sensitivity rules — that the workspace agent executes continuously in the autopilot posture, while the operator tunes the plan and clears exceptions instead of producing pieces by hand.
+
 ## Platform & hosts
 
 ### Canonical host

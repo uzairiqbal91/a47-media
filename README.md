@@ -1,6 +1,6 @@
 # A47 Media Workbench
 
-*Last Updated: July 21, 2026*
+*Last Updated: July 24, 2026*
 
 The **agentic newsroom for digital publishers**. A47 runs a publisher's content operation on a team of AI agents — source to verified, on-brand, multi-format story (video, audio, text, graphic) in the masthead's voice via the "House Lens" brand-voice system, with no editors in the loop. Alongside the agentic newsroom sit a set of **self-serve AI studio tools** (video, images, avatars, story, reels) any signed-in user can drive directly.
 
@@ -45,7 +45,7 @@ A47 is **two products sharing one editorial design system** (see [PRODUCT.md](PR
   **Staff tier (`is_staff = true`, adds)** — the agentic newsroom:
   | Surface | Route | What it is |
   |---|---|---|
-  | Mission Control | `/mission-control` | Staff cockpit: roster of client workspaces (gated to Master-Lens **Definitive**), ops/exception queues, and the Add-Client onboarding flow (`/mission-control/onboard/[workspaceId]`) |
+  | Mission Control | `/mission-control` | Staff cockpit: roster of client workspaces (gated to Master-Lens **Definitive**), ops/exception queues, the Add-Client onboarding flow (`/mission-control/onboard/[workspaceId]`), and the archived-clients list (`/mission-control/archived`) |
   | Client workspace | `/w/[workspaceId]` | Per-client agentic surface — Chat + content Feed, plus tabs: Library, Brand Setup, Automations, Agent Config |
   | Client detail (lens/compliance) | `/dashboard/clients/[workspaceId]/…` | Master/Sample/QA Lens versioning, editorial-guideline approvals, and the compliance gate for regulated workspaces |
   | Template Handbook | `/dashboard/handbook` | Usage Guide + Onboarding Handbook fetched from the plugin repo; hosts licensed `.aep` templates |
@@ -138,7 +138,7 @@ README.md    # this file
 | `credits` / `checkout` | Credit balance + transactions; Stripe checkout |
 | `video-generation` / `video-voices` / `presenters` / `voices` | HeyGen integration + voice/presenter catalog |
 | `carousel` / `generate-image` | Carousel slide rendering; direct image generation |
-| `social` / `linkedin` / `x` | Social connect/callback/disconnect/post + OAuth |
+| `social` / `linkedin` / `x` | Social connect/callback/disconnect/post + OAuth; per-client WordPress publish (`social/wordpress`) |
 | `search` / `articles` / `saved-articles` | News + topic search, article extraction |
 | `cron` | Scheduled jobs — feed ingest/embed/cluster, queue drains, polling, cleanup, audit anchoring |
 | `webhook` | Inbound — apify, byteplus-video, n8n callbacks, n8n-images, stripe |
@@ -155,6 +155,8 @@ README.md    # this file
 - **Automations** — agent-driven, workspace-scoped scheduled content generation with article/angle selection, client-scoped management, failure notifications.
 - **Compliance gate** — regulated workspaces route content through mandatory disclaimer injection, advisory rule-check, forced independent human approval, a pinned approved artifact re-checked at publish, and a hash-chained audit log.
 - **Research-source provenance** — agent content cites its research sources at publish (footnote/caption) behind a hard publish gate.
+- **Source verification + claim check** (ENG-90, Jul 2026) — verify-before-writer research, a server-managed `content_class` publish gate that refuses unverified factual pieces, and a publish-time claim check judging the shipping body (fail-closed; `CLAIM_CHECK_ENABLED` kill switch).
+- **Source-photo heroes** — article hero images use real source photos with a per-client watermark (no AI-generated heroes).
 
 **Self-serve AI studio** (every user):
 - **AI Videos** — multi-provider T2V/I2V/R2V (Seedance 2.0, Wan 2.7, HappyHorse 1.0, Gemini Omni Flash) with credit billing and webhook + polling reconciliation.
@@ -167,7 +169,7 @@ README.md    # this file
 - **Credit system** — atomic upfront deduction (Postgres RPC), idempotent refunds, cap-and-reconcile billing, Realtime balance sync.
 - **Video worker pipeline** — VPS worker (TTS, HeyGen Engine IV with OmniHuman fallback, FFmpeg, Remotion overlays, B-roll acquisition) + a separate stitch worker for multi-scene assembly.
 - **Carousel** — dynamic template selection, live Konva text rendering, per-slide re-render via VPS ComfyUI.
-- **In-app publishing** — post outputs to YouTube/TikTok/Facebook/X/Instagram and LinkedIn via Post for Me, with poll-based status reconciliation.
+- **In-app publishing** — post outputs to YouTube/TikTok/Facebook/X/Instagram and LinkedIn via Post for Me, plus a per-client WordPress connector (workspace-scoped, SSRF-guarded), with poll-based status reconciliation. Note: the client-workspace content-feed publish is a deliberate internal dry run — real outward posting is switched on per client (see `docs/solutions/conventions/content-feed-publish-dry-run-vs-shipped-social-posting.md`).
 - **Personalized news feed** — Postgres FTS + pgvector clustering + interest classification (Claude Haiku via OpenRouter).
 - **Internal templates / plugin manifest** — GitHub-driven manifest fetched at build; video command builder with dynamic pipeline flags; downloadable AE templates.
 
@@ -285,7 +287,7 @@ This project uses [Every's Compound Engineering](https://every.to/guides/compoun
 3. **[PRODUCT.md](PRODUCT.md)** — product/brand/voice brief.
 4. **[DESIGN.md](DESIGN.md)** — master design system (single source of truth for UI).
 5. **[docs/solutions/](docs/solutions/)** — searchable problem writeups by category.
-6. **[docs/plans/](docs/plans/)** — dated implementation plans.
+6. **[docs/plans/](docs/plans/)** — dated implementation plans. Current direction: the [operator-platform backlog](docs/plans/2026-07-24-001-feat-operator-platform-backlog-plan.md) (Linear ENG-35 + ENG-136–141: publish/scheduling spine → AI reviewer trust ladder → operator console → client links + analytics → autopilot).
 
 **Historical reference** (`docs/archive/`) — may be outdated; the codebase + CLAUDE.md are the current source of truth.
 

@@ -1,12 +1,12 @@
 # A47 Media
 
-*Last Updated: July 22, 2026*
+*Last Updated: July 24, 2026*
 
 The **agentic newsroom for digital publishers**: six AI agents run a publisher's content operation — source to verified, on-brand, multi-format story at $0.20 each, in the masthead's voice via the "House Lens" system, no editors in the loop.
 
 **Stack**: Next.js 16 + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-> **Reference docs**: [Design](DESIGN.md) | [Architecture](docs/ARCHITECTURE.md) | [Workspace Model](docs/WORKSPACE-MODEL.md) | [Agent](docs/AGENT-ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel](docs/CAROUSEL.md) | [AI Videos](docs/AI-VIDEOS.md) | [Story Studio](docs/STORY-STUDIO.md) | [UGC Reels](docs/UGC-REELS.md) | [Social Posting](docs/SOCIAL-POSTING.md) | [History](docs/HISTORY.md)
+> **Reference docs**: [Design](DESIGN.md) | [Architecture](docs/ARCHITECTURE.md) | [Workspace Model](docs/WORKSPACE-MODEL.md) | [Agent](docs/AGENT-ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel](docs/CAROUSEL.md) | [AI Videos](docs/AI-VIDEOS.md) | [Story Studio](docs/STORY-STUDIO.md) | [UGC Reels](docs/UGC-REELS.md) | [Social Posting](docs/SOCIAL-POSTING.md) | [History](docs/HISTORY.md) | [Operator Backlog](docs/plans/2026-07-24-001-feat-operator-platform-backlog-plan.md)
 
 > **Solutions**: [`docs/solutions/`](docs/solutions/) — past problem writeups by category, with YAML frontmatter (`module`, `tags`, `problem_type`); grep before debugging. **Vocabulary**: [`CONCEPTS.md`](CONCEPTS.md). **Posture**: [karpathy-guidelines](https://github.com/forrestchang/andrej-karpathy-skills).
 
@@ -17,7 +17,7 @@ npm run dev      # Dev server on :3000 — uses --webpack + 8GB heap (Turbopack 
 npm run build    # `prebuild` fetches manifest from GitHub first
 ```
 
-**Key URLs**: `/dashboard` (+`/create`, `/templates`, `/ai-videos`, `/ai-images`), `/mission-control`, `/w/[workspaceId]`, `/(marketing)`
+**Key URLs**: `/dashboard` (+`/ai-videos`, `/ai-images`, `/ai-avatars`, `/story-studio`, `/reels`), `/mission-control` (+`/archived`, `/onboard/[workspaceId]`), `/w/[workspaceId]`, `/(marketing)`
 
 > **Brand RAG is GONE** (Jul 2026) — leaked across clients; `/dashboard/brand-rag` is a redirect only. Relocated, do NOT re-delete: `generateEmbeddings` → `src/lib/ai/embeddings.ts` (pgvector stays), SSRF guard → `src/lib/net/safe-fetch.ts`. Full story: [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -30,6 +30,7 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - **publishers**: `.eq('id', user.id)` (`publisher_id` column is always NULL). **brand_kits**: also filter `.eq('publisher_id', user.id)` + handle PGRST116.
 - **Articles privacy filter**: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')`. **Lenses**: always `.is('archived_at', null)`.
 - **Social posting status**: source of truth = `content_output_posts` (not the dropped `content_outputs.{youtube,tiktok,facebook}_*`).
+- **Publishing is NOT unbuilt**: content-feed publish is a deliberate INTERNAL dry run; the real 6-platform poster is `/api/social/post` (self-serve library) and per-client WordPress publishing is live (`safeFetch` SSRF, atomic `try_claim_post_upload` CAS, per-output-unique slugs). Audit `src/lib/social/*` before scoping publishing work — [map](docs/solutions/conventions/content-feed-publish-dry-run-vs-shipped-social-posting.md).
 - **LinkedIn OAuth**: no PKCE with `client_secret` — confidential-client only.
 - **Workspace authorization — ONE predicate**: `created_by = actor OR is_staff(actor)` via `resolveWorkspaceActor()` — all workspace surfaces + new RLS policies gate on it; `createWorkspaceScopedClient` is DELETED.
 - **Tool executors**: re-verify `resolveWorkspaceActor` per side-effecting call; act as `agent_tasks.triggered_by`, never the creator/service identity.
@@ -43,6 +44,7 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 
 ### TypeScript
 - `Array.from(new Set())`, not `[...new Set()]`. `design-ref/` is excluded (Figma reference only).
+- **`sharp` stays 0.34.5** — 0.35.0's exports map breaks the `next build` type-check repo-wide. Article heroes are real source photos + per-client watermark by design (PR #433).
 
 ### AI Integration
 - **All AI via OpenRouter**: `callOpenRouter()` from `@/lib/ai` — no direct provider SDKs.
@@ -119,5 +121,6 @@ All visual decisions follow [DESIGN.md](DESIGN.md); voice/strategy in [PRODUCT.m
 
 ## Active Issues
 
+- **ENG-122 (P1)**: Master Lens "Mark Definitive" 500s on resubmit — `promote_master_to_definitive` reads nonexistent `lens_versions.updated_at`; one-line `CREATE OR REPLACE` fix. Operator workaround: refresh after the first submit (the promotion already persisted).
 - **DashScope webhook gap (P2)**: Wan completion relies on 60s polling — may rate-limit at 500+ jobs; prefer Seedance at scale.
 - **API timeout (P2)**: `src/app/api/runs/[id]/storyboard/route.ts` lacks a `maxDuration` export — Vercel may kill long AI calls.
