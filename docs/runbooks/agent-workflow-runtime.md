@@ -1,33 +1,34 @@
 # Agent Workflow Runtime Runbook
 
-Last updated: July 23, 2026
+Last updated: July 24, 2026
 
-This runbook operates the production WorkflowAgent runtime. The Next.js application is deployed twice from the same repository:
+This runbook operates the production WorkflowAgent runtime. The default topology is one Next.js deployment:
 
-- Control plane: user chat, WorkflowAgent runs, durable task state, stream reconnect, waits, approvals, cancellation, and reconciliation.
-- Effect executor: private paid/destructive provider execution behind Vercel OIDC and typed effect commands.
+- Main application: user chat, WorkflowAgent runs, durable task state, stream reconnect, waits, approvals, cancellation, reconciliation, and in-process effect execution.
+
+An optional hardened topology deploys the same repository a second time as a private effect executor. The control plane then sends typed effect commands across Vercel OIDC instead of executing them in-process.
 
 WorkflowAgent is the only chat runtime. Do not reintroduce the request-bound loop, developer spike routes, or a runtime feature flag during rollback; rollback must use deployment SHA control and explicit task reconciliation.
 
 ## Environment Matrix
 
-| Variable | Control Plane | Effect Executor | Notes |
-| --- | --- | --- | --- |
-| `A47_DEPLOYMENT_ROLE` | `control-plane` | `agent-effect-executor` | Fail closed on the wrong project role. |
-| `OPENROUTER_API_KEY` | yes | no | Workflow model calls only. |
-| `AGENT_WAIT_TOKEN_SECRET` | yes | no | Private hook token derivation; never browser-visible. |
-| `AGENT_EFFECT_EXECUTOR_URL` | yes | no | Internal executor endpoint base URL. |
-| `AGENT_EFFECT_EXECUTOR_ALLOWED_HOSTS` | yes | no | Optional comma-separated executor host allowlist; `*.vercel.app` is accepted by default. |
-| `AGENT_EFFECT_EXECUTOR_AUDIENCE` | yes | yes | Exact custom audience, for example `a47-agent-effect-executor`. |
-| `AGENT_EFFECT_OIDC_TEAM_SLUG` | no | yes | Vercel team slug used to build the strict issuer. |
-| `AGENT_EFFECT_CONTROL_PLANE_PROJECT_SLUG` | no | yes | Exact control-plane project slug used in the required subject. |
-| `AGENT_EFFECT_CONTROL_PLANE_PROJECT_ID` | no | yes | Exact Vercel project ID required in token claims. |
-| `AGENT_EFFECT_CONTROL_PLANE_ENVIRONMENT` | no | yes | Exact environment claim, for example `production`. |
-| `SUPABASE_SERVICE_ROLE_KEY` | yes | yes | Required until the executor has a narrower Postgres role. |
-| Provider keys | no | yes | DashScope, HeyGen, ElevenLabs, Postforme, TOS/storage. |
-| `CRON_SECRET` | yes | no | Control-plane crons only. |
+| Variable | Embedded Main App | Isolated Control Plane | Isolated Executor | Notes |
+| --- | --- | --- | --- | --- |
+| `A47_DEPLOYMENT_ROLE` | `control-plane` (optional locally) | `control-plane` | `agent-effect-executor` | Fail closed on an explicitly wrong role. |
+| `OPENROUTER_API_KEY` | yes | yes | no | Workflow model calls only. |
+| `AGENT_WAIT_TOKEN_SECRET` | yes | yes | no | Private hook token derivation; never browser-visible. |
+| `AGENT_EFFECT_EXECUTOR_URL` | no | yes | no | Its absence selects embedded execution. |
+| `AGENT_EFFECT_EXECUTOR_ALLOWED_HOSTS` | no | optional | no | Comma-separated executor host allowlist; `*.vercel.app` is accepted by default. |
+| `AGENT_EFFECT_EXECUTOR_AUDIENCE` | no | yes | yes | Exact custom audience, for example `a47-agent-effect-executor`. |
+| `AGENT_EFFECT_OIDC_TEAM_SLUG` | no | no | yes | Vercel team slug used to build the strict issuer. |
+| `AGENT_EFFECT_CONTROL_PLANE_PROJECT_SLUG` | no | no | yes | Exact control-plane project slug used in the required subject. |
+| `AGENT_EFFECT_CONTROL_PLANE_PROJECT_ID` | no | no | yes | Exact Vercel project ID required in token claims. |
+| `AGENT_EFFECT_CONTROL_PLANE_ENVIRONMENT` | no | no | yes | Exact environment claim, for example `production`. |
+| `SUPABASE_SERVICE_ROLE_KEY` | yes | yes | yes | Required until the executor has a narrower Postgres role. |
+| Provider keys | yes | only for non-agent owners | yes | DashScope, HeyGen, ElevenLabs, Postforme, TOS/storage. |
+| `CRON_SECRET` | yes | yes | no | Control-plane crons only. |
 
-Executor-only provider keys must not be configured on the control-plane project unless a non-agent route still owns that provider path. Current known non-agent owners:
+In isolated mode, executor provider keys must not be configured on the control-plane project unless a non-agent route still owns that provider path. Current known non-agent owners:
 
 - AI Videos and Story Studio: DashScope/video storage may still be required by dashboard routes and drain crons until those surfaces are split.
 - AI Avatars: HeyGen and ElevenLabs may still be required by dashboard avatar routes until isolated.
@@ -35,7 +36,16 @@ Executor-only provider keys must not be configured on the control-plane project 
 
 Do not report a key as removed from WorkflowAgent access merely because it is still present for one of those non-agent owners. Record the owner and removal ticket.
 
-## Vercel Setup
+## Embedded Setup
+
+1. Set `A47_DEPLOYMENT_ROLE=control-plane` in production. It may be omitted on localhost.
+2. Leave `AGENT_EFFECT_EXECUTOR_URL` unset or blank.
+3. Configure the provider credentials used by enabled effect tools on the main application.
+4. Restart the development server after changing environment variables.
+
+The embedded path still calls `executeAgentEffectCommand()` and therefore retains task validation, per-call actor authorization, workspace tool policy, approval checks, spend limits, cancellation fencing, and the durable effect ledger.
+
+## Optional Isolated Executor Setup
 
 1. Create a second Vercel project from the same repository.
 2. Set `A47_DEPLOYMENT_ROLE=agent-effect-executor` on the executor project.
@@ -90,7 +100,7 @@ Use a non-customer workspace and approved non-customer social account.
 
 ## Maintenance Cutover
 
-1. Deploy the committed cutover SHA to both the control-plane and executor projects.
+1. Deploy the committed cutover SHA to the main project and, when isolated mode is enabled, the executor project.
 2. Close chat at the ingress/deployment layer before applying database cleanup.
 3. Wait up to five minutes for any pre-cutover request-bound turns to finish.
 4. Mark any remaining pre-cutover tasks failed or cancelled with a recoverable assistant message.

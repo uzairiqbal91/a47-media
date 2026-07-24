@@ -1,6 +1,6 @@
 # Agent Architecture
 
-Last updated: July 23, 2026
+Last updated: July 24, 2026
 
 The production agent runtime is WorkflowAgent on Vercel Workflow, backed by Supabase task, message, wait, approval, event, and effect-ledger tables. One human chat instruction creates one durable `agent_tasks` row and one Workflow run. The browser streams through the A47 task ID, not a vendor run ID, so work can continue after the initiating browser disconnects.
 
@@ -69,8 +69,8 @@ Workflow adapters are built by `src/workflows/agent-tool-adapters.ts` from the r
 | `read` | Control plane | `search_articles`, `get_workspace_status`, `list_content_feed` |
 | `local_cas` | Control plane | `review_content`, `reorder_video_scenes` |
 | `control` | Workflow/control plane | `complete_task` |
-| `external_effect` | Isolated executor | `research_topic`, `publish_content`, `delete_avatar` |
-| `async_effect` | Isolated executor + observation | `render_video`, `generate_video`, `generate_avatar`, `resolve_partial_video` |
+| `external_effect` | Embedded executor or optional isolated executor | `research_topic`, `publish_content`, `delete_avatar` |
+| `async_effect` | Embedded/isolated executor + observation | `render_video`, `generate_video`, `generate_avatar`, `resolve_partial_video` |
 
 Local tools may intentionally have no executor handler. Effect tools must have one default executor handler.
 
@@ -96,7 +96,7 @@ Approval decisions go through `/api/agent/[workspaceId]/approvals/[approvalId]/d
 
 ## Effect Executor
 
-The control plane sends typed commands to `/api/internal/agent-effects` on a separate Vercel project. The executor verifies Vercel OIDC, then calls `executeAgentEffectCommand()`.
+The effect executor is an execution layer, not necessarily a second deployment. By default, the control plane calls `executeDefaultAgentEffectCommand()` in-process. When `AGENT_EFFECT_EXECUTOR_URL` is configured, the control plane instead sends the same typed command to `/api/internal/agent-effects` on an isolated deployment, where the route verifies Vercel OIDC before calling the shared default executor.
 
 Executor command safety:
 
@@ -108,7 +108,7 @@ Executor command safety:
 - deterministic ledger identity prevents duplicate paid submissions,
 - submitted effects are observed instead of resubmitted.
 
-The executor is the only WorkflowAgent surface that imports provider handlers and `PostgresEffectLedger`. The control-plane boundary is checked by `scripts/verify-agent-runtime-boundaries.mjs`.
+`src/lib/agent/effects/default-executor.ts` is the single audited composition root for provider handlers in both modes. `executeAgentEffectCommand()` owns the `PostgresEffectLedger` and all authorization and policy checks. Workflow and public agent routes cannot import provider handlers or the ledger directly; `scripts/verify-agent-runtime-boundaries.mjs` enforces that boundary.
 
 ## Cancellation
 
@@ -188,6 +188,7 @@ Important invariants:
 | Tool registry | `src/lib/agent/tool-registry.ts` |
 | Effect client | `src/lib/agent/effects/client.ts` |
 | Effect executor | `src/lib/agent/effects/executor.ts` |
+| Default executor composition | `src/lib/agent/effects/default-executor.ts` |
 | Default executor handlers | `src/lib/agent/effects/handlers/default.ts` |
 | Task store | `src/lib/agent/durable/task-store.ts` |
 | Wait resume helpers | `src/lib/agent/durable/waits.ts` |

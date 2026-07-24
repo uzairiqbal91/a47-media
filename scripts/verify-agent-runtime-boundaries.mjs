@@ -18,6 +18,12 @@ const prohibitedLoggedFields = [
   'privateArgs',
   'providerRequestBody',
 ]
+const embeddedExecutorGateway = 'src/lib/agent/effects/default-executor.ts'
+const requiredEmbeddedGatewayImports = [
+  './approval-actions',
+  './executor',
+  './handlers/default',
+]
 
 const sourceExtensions = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
 const ignoreDirs = new Set([
@@ -95,6 +101,14 @@ for (const file of walk(join(root, 'src'))) {
         if (spec.includes(forbidden)) {
           violations.push(`${rel}: control-plane import crosses executor boundary: ${spec}`)
         }
+      }
+    }
+  }
+
+  if (rel === embeddedExecutorGateway) {
+    for (const required of requiredEmbeddedGatewayImports) {
+      if (!specs.includes(required)) {
+        violations.push(`${rel}: embedded executor gateway is missing: ${required}`)
       }
     }
   }
