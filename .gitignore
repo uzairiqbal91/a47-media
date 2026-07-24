@@ -91,3 +91,4 @@ output/
 scripts/gen-cat-dog.mjs
 cat-dog-seedream.png
 .probe-seedream/
+/.swc
