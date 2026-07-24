@@ -769,6 +769,9 @@ export interface HeroImageMetadata {
   image_url?: string
   storage_path?: string
   prompt_used?: string
+  /** Set when the hero is the article's real photo (model `source-photo`): the source page URL the
+   *  `image_scrape_url` came from. Absent for AI-generated heroes (which carry `prompt_used`). */
+  source_url?: string
   model?: string
   mime_type?: string
   generated_at?: string

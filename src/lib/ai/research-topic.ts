@@ -7,6 +7,7 @@ import {
   TOPIC_RESEARCH_SYSTEM_PROMPT,
   TOPIC_SYNTHESIS_PROMPT,
 } from '@/lib/ai'
+import { resolveSourceImageUrl } from '@/lib/content/source-image'
 
 /**
  * Research a topic with LIVE web search and persist a synthesized source article.
@@ -221,6 +222,10 @@ Synthesize the above into a structured reference article about "${topic}".
     }))
 
   // ── Step 3: persist as a `news` source article ──
+  // Persist FIRST, then backfill the source hero photo below. The source-image cascade can take real
+  // wall-clock (bounded, but still seconds), and this runs inside a request with a serverless ceiling
+  // (e.g. POST /api/search/topic, maxDuration=120). Saving the just-synthesized article before the
+  // cascade guarantees a slow/hostile source set can never strand the paid LLM work unsaved.
   const newsId = crypto.randomUUID()
   const safeId = Math.floor(Date.now() / 1000) + Math.floor(Math.random() * 1000)
 
@@ -243,6 +248,22 @@ Synthesize the above into a structured reference article about "${topic}".
 
   if (insertError) {
     return { ok: false, error: 'Failed to save the researched article', status: 500 }
+  }
+
+  // Source hero photo (#hero-from-source): the article is now safely saved, so backfill best-effort.
+  // Walk the cited sources for the first real share photo (og:image) and set `image_scrape_url` — the
+  // hero-image step prefers this real photo (watermarked) over an AI illustration and falls back to AI
+  // when it's null. A failure/timeout here never affects the saved article.
+  try {
+    const imageScrapeUrl = await resolveSourceImageUrl(sources)
+    if (imageScrapeUrl) {
+      await params.serviceClient
+        .from('news')
+        .update({ image_scrape_url: imageScrapeUrl })
+        .eq('id', safeId)
+    }
+  } catch (err) {
+    console.warn('[research-topic] source-image backfill failed (non-fatal):', err)
   }
 
   return {

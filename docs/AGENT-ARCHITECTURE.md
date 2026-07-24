@@ -124,7 +124,7 @@ Broadcast trigger on INSERT for Realtime notifications.
 | `triggered_by` | uuid FK → auth.users |
 | `trigger_type` | text (chat, automation, cron) |
 | `conversation_id` | uuid FK → agent_conversations |
-| `status` | text (pending, processing, executing, paused, completed, failed, cancelled) |
+| `status` | text — this codebase writes `pending, processing, executing, paused, completed, failed, cancelled` |
 | `task_type` | text |
 | `input` | jsonb |
 | `output` | jsonb |
@@ -132,6 +132,13 @@ Broadcast trigger on INSERT for Realtime notifications.
 | `steps` | jsonb array |
 
 Partial indexes on `(workspace_id, status)` and `(status, created_at)` for drain queries.
+
+> **`agent_tasks_status_check` is a superset, not this list.** The live DB constraint additionally
+> tolerates the durable-runtime lifecycle present in prod rows (`queued, dispatching, cancelling,
+> in_flight, done, incomplete, running, waiting, needs_reconciliation`). The constraint is deliberately
+> a UNION of both vocabularies so neither this codebase nor the (separately-owned) durable runtime
+> 23514s — see `supabase/migrations/20260723_fix_agent_tasks_status_check.sql`. Application code in this
+> repo still only reads/writes the seven values above.
 
 ## File Locations
 
