@@ -28,7 +28,7 @@ export interface ActiveAgentTaskSnapshot {
 export interface A47WorkflowChatTransportOptions {
   workspaceId: string
   conversationId?: string | null
-  initialStreamTailIndex?: number | null
+  initialStartIndex?: number
   clientRequestId?: () => string
   fetch?: typeof fetch
   onTaskId?: (taskId: string) => void
@@ -133,13 +133,13 @@ export function createA47WorkflowChatTransport(
   }
 
   const storedTail = Number(sessionStorage.getItem(keys.streamTailIndex))
-  const initialTail = options.initialStreamTailIndex === undefined
+  const initialStartIndex = options.initialStartIndex === undefined
     ? storedTail
-    : options.initialStreamTailIndex ?? -50
+    : options.initialStartIndex
   return new WorkflowChatTransport<UIMessage>({
     api: `/api/agent/${options.workspaceId}/chat`,
     fetch: captureHeaders,
-    initialStartIndex: Number.isInteger(initialTail) ? initialTail : -50,
+    initialStartIndex: Number.isInteger(initialStartIndex) ? initialStartIndex : -50,
     onChatEnd: () => {
       options.onChatEnd?.()
     },

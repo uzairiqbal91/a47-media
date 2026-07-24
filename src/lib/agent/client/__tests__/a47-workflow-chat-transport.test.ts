@@ -130,7 +130,7 @@ describe('A47 WorkflowChatTransport wrapper', () => {
     expect(sessionStorage.getItem(keys.streamTailIndex)).toBe('77')
   })
 
-  it('prefers the active task tail index over another conversation stored in the workspace', async () => {
+  it('ignores another conversation stored in the workspace when given an explicit start index', async () => {
     const keys = a47AgentTaskStorageKeys(workspaceId)
     sessionStorage.setItem(keys.taskId, taskId)
     sessionStorage.setItem(keys.streamTailIndex, '42')
@@ -140,7 +140,7 @@ describe('A47 WorkflowChatTransport wrapper', () => {
     ))
     const transport = createA47WorkflowChatTransport({
       workspaceId,
-      initialStreamTailIndex: 7,
+      initialStartIndex: -50,
       fetch: fetchImpl,
     })
 
@@ -150,7 +150,7 @@ describe('A47 WorkflowChatTransport wrapper', () => {
     }))
 
     expect(String(fetchImpl.mock.calls[0][0])).toBe(
-      `/api/agent/${workspaceId}/tasks/${taskId}/stream?startIndex=7`,
+      `/api/agent/${workspaceId}/tasks/${taskId}/stream?startIndex=-50`,
     )
   })
 

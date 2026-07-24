@@ -1,6 +1,6 @@
 # Concurrent Agent Chat Threads
 
-**Date:** July 24, 2026  
+**Date:** July 24, 2026
 **Status:** Approved
 
 ## Goal

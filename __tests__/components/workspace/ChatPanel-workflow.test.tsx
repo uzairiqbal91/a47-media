@@ -27,6 +27,7 @@ import { ChatPanel } from '@/components/workspace/ChatPanel'
 
 let activeTaskPayload: unknown
 let cancelStatus: 'cancelling' | 'failed'
+let pendingCancelResponse: Promise<Response> | null
 
 function chunkStream(chunks: unknown[]): ReadableStream<unknown> {
   return new ReadableStream({
@@ -48,6 +49,7 @@ describe('ChatPanel durable workflow integration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     cancelStatus = 'cancelling'
+    pendingCancelResponse = null
     activeTaskPayload = {
       task: {
         id: 'task-1',
@@ -55,7 +57,6 @@ describe('ChatPanel durable workflow integration', () => {
         waitReason: 'approval',
         currentStage: 'publish_content',
         waitSequence: 4,
-        streamTailIndex: 12,
         pendingApprovals: [{
           id: 'approval-1',
           actionType: 'publish_content',
@@ -116,6 +117,7 @@ describe('ChatPanel durable workflow integration', () => {
         return jsonResponse({ success: true })
       }
       if (url.endsWith('/tasks/task-1/cancel')) {
+        if (pendingCancelResponse) return pendingCancelResponse
         return jsonResponse({
           taskId: 'task-1',
           status: cancelStatus,
@@ -133,11 +135,11 @@ describe('ChatPanel durable workflow integration', () => {
     await waitFor(() => expect(screen.getAllByText(/publish_content/).length).toBeGreaterThan(0))
     await waitFor(() => expect(mocks.reconnectToStream).toHaveBeenCalledWith(expect.objectContaining({
       chatId: 'task-1',
-      startIndex: 12,
+      startIndex: -50,
     })))
     expect(mocks.createTransport).toHaveBeenCalledWith(expect.objectContaining({
       conversationId: 'conversation-1',
-      initialStreamTailIndex: 12,
+      initialStartIndex: -50,
     }))
     expect(await screen.findByText(/Resumed text/)).toBeInTheDocument()
   })
@@ -279,7 +281,6 @@ describe('ChatPanel durable workflow integration', () => {
         currentStage: 'clarify',
         waitSequence: 5,
         inputWaitSequence: 5,
-        streamTailIndex: 18,
         pendingApprovals: [],
       },
     }
@@ -308,5 +309,42 @@ describe('ChatPanel durable workflow integration', () => {
 
     await waitFor(() => expect(screen.queryByTitle('Stop')).not.toBeInTheDocument())
     expect(screen.getByTitle('Send')).toBeInTheDocument()
+  })
+
+  it('does not let an old Stop response clear a newly opened task', async () => {
+    let resolveCancel!: (response: Response) => void
+    pendingCancelResponse = new Promise<Response>((resolve) => {
+      resolveCancel = resolve
+    })
+    mocks.sendMessages.mockImplementation(async () => {
+      const options = mocks.createTransport.mock.calls.at(-1)?.[0] as {
+        onTaskId?: (taskId: string) => void
+      }
+      options.onTaskId?.('task-2')
+      return chunkStream([
+        { type: 'text-start', id: 'second-task' },
+        { type: 'text-delta', id: 'second-task', delta: 'Second task is running' },
+      ])
+    })
+
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('Stop'))
+    fireEvent.click(screen.getByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Start the second task' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    expect(await screen.findByText('Second task is running')).toBeInTheDocument()
+    expect(screen.getByTitle('Stop')).toBeInTheDocument()
+
+    await act(async () => {
+      resolveCancel(jsonResponse({
+        taskId: 'task-1',
+        status: 'failed',
+        workflowCancelDelivered: true,
+      }, { status: 202 }))
+      await Promise.resolve()
+    })
+    expect(screen.getByTitle('Stop')).toBeInTheDocument()
   })
 })

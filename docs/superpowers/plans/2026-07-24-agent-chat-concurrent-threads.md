@@ -233,10 +233,12 @@ Expected: all tests PASS with no unhandled stream errors.
 - [ ] **Step 2: Run TypeScript checking**
 
 ```bash
-npm run typecheck
+npx tsc --noEmit
 ```
 
-Expected: exit code 0.
+Expected: no errors in the files changed by this plan. The repository currently
+has unrelated baseline errors in generated `.next/types`, integration tests,
+research-topic tests, and X access-token tests.
 
 - [ ] **Step 3: Inspect the final diff**
 

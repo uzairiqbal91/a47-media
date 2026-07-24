@@ -194,12 +194,12 @@ export function ChatPanel() {
   const createTransport = useCallback((
     conversation: string | null = conversationId,
     scope = streamScopeRef.current,
-    initialStreamTailIndex?: number | null,
+    initialStartIndex?: number,
   ) => (
     createA47WorkflowChatTransport({
       workspaceId: workspace.id,
       conversationId: conversation,
-      initialStreamTailIndex,
+      initialStartIndex,
       onTaskId: (taskId) => {
         if (streamScopeRef.current !== scope) return
         setActiveTask((current) => current
@@ -425,10 +425,10 @@ export function ChatPanel() {
       const stream = await createTransport(
         nextConversationId,
         scope,
-        snapshot.streamTailIndex,
+        -50,
       ).reconnectToStream({
         chatId: snapshot.taskId,
-        startIndex: snapshot.streamTailIndex ?? -50,
+        startIndex: -50,
         abortSignal: controller.signal,
       } as never)
       void consumeWorkflowStream(stream as ReadableStream<UIMessageChunk> | null, {
@@ -544,7 +544,7 @@ export function ChatPanel() {
       const stream = await createA47WorkflowChatTransport({
         workspaceId: workspace.id,
         conversationId,
-        initialStreamTailIndex: null,
+        initialStartIndex: -50,
         clientRequestId: () => clientRequestId,
         onTaskId: (taskId) => {
           if (streamScopeRef.current !== scope) return
@@ -611,10 +611,13 @@ export function ChatPanel() {
 
   const handleStop = useCallback(async () => {
     const taskId = activeTask?.taskId
-    streamScopeRef.current += 1
+    const stopScope = ++streamScopeRef.current
+    abortRef.current?.abort()
+    abortRef.current = null
+    setStreaming(false)
+    setPendingGeneration(false)
     if (taskId) {
       setActiveTask((current) => current ? { ...current, status: 'cancelling', currentStage: 'cancelling' } : current)
-      abortRef.current?.abort()
       const response = await fetch(`/api/agent/${workspace.id}/tasks/${taskId}/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -624,14 +627,15 @@ export function ChatPanel() {
         const result = await response.json().catch(() => null) as {
           status?: string
         } | null
-        if (result?.status === 'cancelled' || result?.status === 'failed') {
+        if (
+          streamScopeRef.current === stopScope
+          && (result?.status === 'cancelled' || result?.status === 'failed')
+        ) {
           setActiveTask(null)
         }
       }
     }
-    if (!taskId) abortRef.current?.abort()
-    setStreaming(false)
-  }, [activeTask?.taskId, workspace.id])
+  }, [activeTask?.taskId, setPendingGeneration, workspace.id])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
