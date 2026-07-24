@@ -9,8 +9,8 @@ import { createClient } from '@/lib/supabase/server'
  *
  * The auth/staff guards are PRESERVED here rather than deferred to the destination: a signed-out
  * visitor goes straight to login, and a non-staff visitor to /dashboard — never onto the
- * staff-only archived surface. The staff check uses the `is_staff` RPC (RLS-safe), not a direct
- * `publishers` table read.
+ * staff-only archived surface. The staff check uses the `is_staff` RPC (the pattern proven across
+ * Mission Control), not a direct `publishers` table read; it fails closed on any RPC error.
  */
 export default async function ArchivedClientsRedirectPage() {
   const supabase = await createClient()
@@ -19,7 +19,12 @@ export default async function ArchivedClientsRedirectPage() {
   } = await supabase.auth.getUser()
   if (!user) redirect('/auth/login')
 
-  const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
+  const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', {
+    uid: user.id,
+  })
+  if (staffError) {
+    console.error('[dashboard/clients/archived] is_staff RPC failed:', staffError)
+  }
   if (isStaff !== true) redirect('/dashboard')
 
   redirect('/mission-control/archived')

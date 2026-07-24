@@ -13,9 +13,11 @@ import { ArchivedClientsTable } from '@/components/clients/ArchivedClientsTable'
  * retired `/dashboard/clients/*` tree (O6).
  *
  * The staff gate uses the `is_staff` RPC (same as `/mission-control/page.tsx`), NOT a direct
- * `publishers` table read. A user-scoped `select('is_staff')` is subject to RLS and `.single()`
- * semantics, so it is easy to bounce a real staff member off their own archived list — this
- * surface must not do that. The RPC is the pattern proven to work across Mission Control.
+ * `publishers` table read — for parity with the pattern proven across Mission Control. The RPC
+ * body is `COALESCE(is_staff, false)`, so a missing publishers row resolves to `false` cleanly
+ * rather than a `.select('is_staff').single()` PGRST116 throw, and any RPC error leaves `isStaff`
+ * null → the gate fails closed (redirect to /dashboard). A transient RPC failure is logged so a
+ * staff member silently bounced off their own list leaves a signal.
  */
 export default async function MissionControlArchivedPage() {
   const supabase = await createClient()
@@ -26,7 +28,12 @@ export default async function MissionControlArchivedPage() {
     redirect('/auth/login')
   }
 
-  const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
+  const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', {
+    uid: user.id,
+  })
+  if (staffError) {
+    console.error('[mission-control/archived] is_staff RPC failed:', staffError)
+  }
   if (isStaff !== true) {
     redirect('/dashboard')
   }

@@ -13,7 +13,7 @@ import type { ArchivedClientListItem } from '@/lib/clients/archive-workspace'
  *
  * Each row has an Unarchive button that POSTs to /api/clients/[id]/unarchive
  * and then refreshes the Server Component so the restored client disappears
- * from this list (it'll reappear in the main /dashboard/clients table).
+ * from this list (it'll reappear in the Mission Control client roster).
  */
 export function ArchivedClientsTable({
   clients,

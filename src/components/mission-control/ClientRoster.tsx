@@ -29,10 +29,12 @@ import { AddClientDialog } from '@/components/clients/AddClientDialog'
  *
  * O6 retired `/dashboard/clients` to a redirect, which silently orphaned the two controls
  * `ClientsIndexTable` owned: the per-row Archive button and the "View archived" link. The API
- * routes and `/dashboard/clients/archived` all still worked — nothing called or linked to them, so
- * archiving became impossible from the UI and the unarchive page was reachable only by typing its
- * URL. Retiring a page moves its ACTIONS, not just its list; when this roster gains a row action,
- * check the retired index for a sibling that never made the trip.
+ * routes and the archived list (then at `/dashboard/clients/archived`) all still worked — nothing
+ * called or linked to them, so archiving became impossible from the UI and the unarchive page was
+ * reachable only by typing its URL. Both controls now live here: the "View archived" button below
+ * points at `/mission-control/archived` (the archived list's clean home after ENG-125). Retiring a
+ * page moves its ACTIONS, not just its list; when this roster gains a row action, check the retired
+ * index for a sibling that never made the trip.
  *
  * ─── Why the card is a <div> with a stretched link, not a <Link> ───
  *
