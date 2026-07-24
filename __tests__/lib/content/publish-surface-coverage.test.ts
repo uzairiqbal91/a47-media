@@ -24,7 +24,15 @@ import * as path from 'node:path'
 
 // ── Mocks. The gate itself (applyCaptionSources / sourcesGateReason) is intentionally REAL. ──
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceClient: vi.fn() }))
-vi.mock('@/lib/social/verify-ownership', () => ({ verifyContentOutputOwnership: vi.fn() }))
+// `blockedByApprovalGate` is stubbed open here on purpose: these suites exercise the
+// SOURCE / compliance gates, and the editorial approval gate is a separate concern
+// with its own dedicated coverage in src/lib/social/__tests__/approval-gate.test.ts.
+// It must still be listed — a whole-module factory mock drops every export it omits,
+// which would make the routes call `undefined(...)` and 500 before their real gate runs.
+vi.mock('@/lib/social/verify-ownership', () => ({
+  verifyContentOutputOwnership: vi.fn(),
+  blockedByApprovalGate: vi.fn(async () => null),
+}))
 vi.mock('@/lib/compliance/publish-guard', async (io) => ({
   ...(await io<typeof import('@/lib/compliance/publish-guard')>()),
   assertPublishAllowed: vi.fn(),

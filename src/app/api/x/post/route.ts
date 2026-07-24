@@ -2,7 +2,8 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { OAUTH_TOKENS_BUCKET, downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
-import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
+import { blockedByApprovalGate, verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
+import { isRegulatedWorkspace } from "@/lib/compliance/regulated"
 import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/publish-guard"
 import { beginPublishing } from "@/lib/compliance/publish-state"
 import { applyCaptionSources } from "@/lib/content/publish-sources"
@@ -175,6 +176,16 @@ export async function POST(req: NextRequest) {
     }
 
     const uniqueImageUrls = Array.from(new Set(imageUrls)).slice(0, 4)
+
+    // Editorial approval gate (shared with /api/social/post). This legacy route
+    // reaches the SAME content_output, so without it an operator blocked on the
+    // unified route could publish an unapproved client piece here instead.
+    // Placed immediately before the claim so it never shadows the source-provenance
+    // (422) or compliance refusals above -- it is the last check before we ship.
+    const approvalBlock = await blockedByApprovalGate(serviceClient, owned, (wsId) =>
+      isRegulatedWorkspace(serviceClient, wsId),
+    )
+    if (approvalBlock) return NextResponse.json({ error: approvalBlock }, { status: 400 })
 
     // Atomically claim the uploading slot.
     const claimed = await tryClaimPostUpload(serviceClient, {

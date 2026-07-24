@@ -11,6 +11,38 @@ export type { ContentOutputDetails }
  * posting logic. Returns null instead of throwing on "not owned" to allow
  * callers to respond with a 404 and avoid id enumeration.
  */
+/**
+ * Editorial approval gate for any route that publishes a content_output to a
+ * real social account.
+ *
+ * Client-workspace content must be `approved` or `published` before it can ship
+ * — `/api/content-feed/[id]/publish` has always enforced this, and every live
+ * posting surface has to agree or the check is not a boundary at all: the run's
+ * publisher is normally the workspace owner, so an operator blocked on one route
+ * could simply use another.
+ *
+ * Keys on the SERVER-owned `client_workspace_id` of the output, never on a
+ * request field a caller could omit. Self-serve content (NULL workspace) has no
+ * review workflow and is exempt.
+ *
+ * Regulated workspaces are exempt from THIS check only: their approval is
+ * recorded through the compliance gate, which never writes `review_status`.
+ * `assertPublishAllowed` is their real chokepoint, and callers must run it.
+ *
+ * Returns null when publishing is allowed, or a reason string to refuse with.
+ */
+export async function blockedByApprovalGate(
+  supabase: SupabaseClient,
+  output: Pick<ContentOutputDetails, 'client_workspace_id' | 'review_status'>,
+  isRegulated: (workspaceId: string) => Promise<boolean>,
+): Promise<string | null> {
+  const workspaceId = output.client_workspace_id
+  if (!workspaceId) return null
+  if (output.review_status === 'approved' || output.review_status === 'published') return null
+  if (await isRegulated(workspaceId)) return null
+  return 'This piece must be approved in the client workspace before it can be published.'
+}
+
 export async function verifyContentOutputOwnership(
   supabase: SupabaseClient,
   contentOutputId: string,

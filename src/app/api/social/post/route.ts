@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
+  blockedByApprovalGate,
   verifyContentOutputOwnership,
   verifyContentOutputWorkspace,
 } from '@/lib/social/verify-ownership'
@@ -89,40 +90,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
     }
 
-    // Editorial approval gate — client-workspace content ONLY.
-    // `/api/content-feed/[id]/publish` already refuses anything that is not
-    // 'approved' or 'published', and this route is now a live posting surface
-    // for the very same client content (the workspace PublishDialog calls it),
-    // so without this a staff operator could post a client's draft or an
-    // explicitly REJECTED piece to that client's real social accounts.
-    //
-    // This keys on `output.client_workspace_id` — SERVER state — not on the
-    // request's `workspaceId`. Gating on the request field would let a caller
-    // skip the check simply by omitting it: the request would then fall to
-    // verifyContentOutputOwnership, which succeeds for the run's publisher, and
-    // a workspace owner is normally exactly that publisher.
-    //
-    // Self-serve library content is exempt: it has no review workflow and its
-    // rows carry client_workspace_id NULL with review_status 'draft'.
-    if (
+    // Whether the approval gate below will wave this piece through only because
+    // its workspace is regulated (compliance owns its approval instead).
+    const exemptedAsRegulated = Boolean(
       output.client_workspace_id &&
-      output.review_status !== 'approved' &&
-      output.review_status !== 'published'
-    ) {
-      // A REGULATED workspace is exempt from this particular check, and only
-      // this one. Its approval is recorded through the compliance gate, which
-      // never writes review_status — /api/content-feed/[id]/review explicitly
-      // refuses to set it for a regulated workspace. Blocking here would make
-      // regulated publishing unreachable BEFORE assertPublishAllowed below, the
-      // chokepoint that actually authorizes it (independent approval, unchanged
-      // artifact, fresh ruleset). Checked lazily, so the common path pays nothing.
-      if (!(await isRegulatedWorkspace(serviceClient, output.client_workspace_id))) {
-        return NextResponse.json(
-          { error: 'This piece must be approved before it can be published.' },
-          { status: 400 },
-        )
-      }
-    }
+        output.review_status !== 'approved' &&
+        output.review_status !== 'published',
+    )
 
     // Enforce the same format-aware matrix server-side. Hiding a button in the
     // UI is not an authorization/content-validity boundary; a crafted request
@@ -178,6 +152,24 @@ export async function POST(req: NextRequest) {
       throw e
     }
 
+    // Fail closed on a disagreement between the two gates. The approval gate
+    // reads content_outputs.client_workspace_id; assertPublishAllowed derives its
+    // workspace from runs.client_workspace_id. Nothing in the schema enforces
+    // that those match (convention only). If they ever diverge, an unapproved
+    // piece could be waved through here as "regulated" and then treated as
+    // non-regulated by the compliance guard — passing both gates while approved
+    // by neither. Refuse instead.
+    if (exemptedAsRegulated && !clearance.regulated) {
+      console.error('[social-post] Approval gate exempted a piece the compliance guard does not treat as regulated', {
+        contentOutputId,
+        workspaceId: output.client_workspace_id,
+      })
+      return NextResponse.json(
+        { error: 'This piece must be approved in the client workspace before it can be published.' },
+        { status: 400 },
+      )
+    }
+
     // Look up Post for Me account ID for this platform
     let connectionQuery = serviceClient
       .from('social_connections')
@@ -200,6 +192,28 @@ export async function POST(req: NextRequest) {
 
     // Atomically claim the "uploading" slot. Returns false if another
     // concurrent request is already in flight for this (output, platform).
+    // Editorial approval gate — client-workspace content ONLY, and the last
+    // check before we ship. `/api/content-feed/[id]/publish` already refuses
+    // anything not 'approved' or 'published', and this route is now a live
+    // posting surface for the very same client content (the workspace
+    // PublishDialog calls it), so without this a staff operator could post a
+    // client's draft or an explicitly REJECTED piece to their real accounts.
+    //
+    // Keys on `output.client_workspace_id` — SERVER state — not the request's
+    // `workspaceId`. Gating on the request field would let a caller skip the
+    // check by omitting it: the request then falls to
+    // verifyContentOutputOwnership, which succeeds for the run's publisher, and
+    // a workspace owner is normally exactly that publisher.
+    //
+    // Placed after the source and compliance refusals so it never shadows them.
+    // Self-serve content (NULL workspace) has no review workflow and is exempt.
+    const approvalBlock = await blockedByApprovalGate(serviceClient, output, (wsId) =>
+      isRegulatedWorkspace(serviceClient, wsId),
+    )
+    if (approvalBlock) {
+      return NextResponse.json({ error: approvalBlock }, { status: 400 })
+    }
+
     const claimed = await tryClaimPostUpload(serviceClient, {
       publisherId: user.id,
       contentOutputId,
@@ -220,11 +234,21 @@ export async function POST(req: NextRequest) {
     // prior attempt's Post for Me id and settle this row from the wrong
     // submission — and the webhook's completed-guard would then swallow the
     // correct result. A stale `url` would likewise outlive a failed re-post.
-    await serviceClient
+    // `.eq('status','uploading')` scopes this to the row THIS request just
+    // claimed. Without it, a webhook redelivery that settles the row to
+    // 'completed' in the window between the claim and this write would have its
+    // permalink nulled out.
+    const { error: clearError } = await serviceClient
       .from('content_output_posts')
       .update({ external_id: null, url: null })
       .eq('content_output_id', contentOutputId)
       .eq('platform', platform)
+      .eq('status', 'uploading')
+    if (clearError) {
+      // Not fatal, but the reconciler could now settle this row from the prior
+      // attempt's post id, so make it visible rather than silently degrading.
+      console.error('[social-post] Failed to clear prior attempt identifiers:', clearError)
+    }
 
     // Fire-and-forget: submit to Post for Me in background
     const userId = user.id

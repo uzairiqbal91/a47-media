@@ -245,10 +245,28 @@ async function handlePostUpdate(
     // external_id is the contentOutputId we passed when creating the post
     const { data: row } = await serviceClient
       .from('content_output_posts')
-      .select('content_output_id, publisher_id, status')
+      .select('content_output_id, publisher_id, status, external_id')
       .eq('content_output_id', externalId)
       .eq('platform', platform)
       .single()
+
+    // Cross-attempt guard. This path correlates on OUR contentOutputId, which is
+    // stable across retries, so a late or redelivered result for a PREVIOUS
+    // attempt would otherwise settle the row that is currently in flight for a
+    // NEW one — writing the old post's id and permalink over the live attempt.
+    // The row's external_id is the id of the attempt it belongs to; a mismatch
+    // means this event is about a submission we have already replaced.
+    // A null external_id means the current attempt has not been assigned one
+    // yet, so we cannot rule the event out and fall through as before.
+    if (row && postId && row.external_id && row.external_id !== postId) {
+      console.warn('[social-webhook] Ignoring result for a superseded attempt', {
+        contentOutputId: row.content_output_id,
+        platform,
+        eventPostId: postId,
+        currentPostId: row.external_id,
+      })
+      return
+    }
 
     if (row) {
       contentOutputId = row.content_output_id
