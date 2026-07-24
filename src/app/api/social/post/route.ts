@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { verifyContentOutputOwnership } from '@/lib/social/verify-ownership'
+import {
+  verifyContentOutputOwnership,
+  verifyContentOutputWorkspace,
+} from '@/lib/social/verify-ownership'
 import type { ContentOutputDetails } from '@/types/content-output'
 import {
   tryClaimPostUpload,
@@ -12,7 +15,12 @@ import { createPost, isTokenExpiredError, type PlatformConfigurations } from '@/
 import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { applyCaptionSources } from '@/lib/content/publish-sources'
-import { beginPublishing, rollupFromPosts } from '@/lib/compliance/publish-state'
+import { beginPublishing } from '@/lib/compliance/publish-state'
+import {
+  resolveWorkspaceActor,
+  workspaceActorErrorResponse,
+} from '@/lib/workspace/resolve-workspace-actor'
+import { getPostablePlatforms } from '@/lib/social/posting-registry'
 
 export const maxDuration = 120
 
@@ -43,11 +51,12 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json()
-    const { contentOutputId, platform, postType, payload } = body as {
+    const { contentOutputId, platform, postType, payload, workspaceId } = body as {
       contentOutputId: string
       platform: SocialPlatform
       postType?: string
       payload?: Record<string, unknown>
+      workspaceId?: string
     }
 
     if (!contentOutputId || !platform || !VALID_PLATFORMS.has(platform)) {
@@ -56,10 +65,48 @@ export async function POST(req: NextRequest) {
 
     const serviceClient = await createServiceClient()
 
-    // IDOR protection: verify the content output belongs to this user
-    const output = await verifyContentOutputOwnership(serviceClient, contentOutputId, user.id)
+    if (workspaceId) {
+      const actor = await resolveWorkspaceActor(
+        workspaceId,
+        user.id,
+        serviceClient,
+        { requireOnboarded: true },
+      )
+      if (!actor.ok) return workspaceActorErrorResponse(actor)
+    }
+
+    // IDOR protection: workspace publishes bind the output to the exact client;
+    // legacy/self-serve publishes retain their run-owner check.
+    const output = workspaceId
+      ? await verifyContentOutputWorkspace(serviceClient, contentOutputId, workspaceId)
+      : await verifyContentOutputOwnership(serviceClient, contentOutputId, user.id)
     if (!output) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    }
+
+    // Enforce the same format-aware matrix server-side. Hiding a button in the
+    // UI is not an authorization/content-validity boundary; a crafted request
+    // must not send a text-only output to YouTube or Instagram.
+    const { data: runFormat } = await serviceClient
+      .from('runs')
+      .select('format_specs!runs_format_spec_id_fkey(spec_name, format)')
+      .eq('id', output.run_id)
+      .single()
+    const rawFormatSpec = runFormat?.format_specs
+    const formatSpec = (Array.isArray(rawFormatSpec) ? rawFormatSpec[0] : rawFormatSpec) as
+      | { spec_name?: string; format?: string }
+      | null
+      | undefined
+    const eligible = getPostablePlatforms(
+      formatSpec?.format ?? '',
+      formatSpec?.spec_name ?? '',
+      output,
+    ).find((entry) => entry.platform === platform)
+    if (!eligible || (postType && postType !== eligible.postType)) {
+      return NextResponse.json(
+        { error: `${PLATFORM_NAMES[platform]} is not available for this output format.` },
+        { status: 422 },
+      )
     }
 
     // Compliance chokepoint (U6/KTD7): a regulated piece cannot publish without a valid
@@ -91,54 +138,22 @@ export async function POST(req: NextRequest) {
       throw e
     }
 
-    // LinkedIn: fall back to direct integration (Post for Me's LinkedIn OAuth is broken)
-    if (platform === 'linkedin') {
-      const linkedinEndpoint = postType === 'single_image_li'
-        ? '/api/linkedin/post-image'
-        : postType === 'multi_image_li'
-          ? '/api/linkedin/post-multi-image'
-          : '/api/linkedin/post-text'
-      const res = await fetch(new URL(linkedinEndpoint, req.url), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', cookie: req.headers.get('cookie') || '' },
-        body: JSON.stringify({ content_output_id: contentOutputId, text: captionToPublish }),
-      })
-      const data = await res.json()
-      // LinkedIn/X settle content_output_posts synchronously → roll up the piece now.
-      if (clearance.regulated) await rollupFromPosts(serviceClient, contentOutputId, user.id)
-      return NextResponse.json(data, { status: res.status })
-    }
-
-    // X (Twitter): fall back to direct Twitter API for thread support.
-    // Post for Me posts the entire caption as a single tweet; the direct route
-    // splits text into 280-char segments and posts them as a reply chain.
-    if (platform === 'x') {
-      const res = await fetch(new URL('/api/x/post', req.url), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', cookie: req.headers.get('cookie') || '' },
-        body: JSON.stringify({
-          content_output_id: contentOutputId,
-          tweet_text: captionToPublish,
-        }),
-      })
-      const data = await res.json()
-      // LinkedIn/X settle content_output_posts synchronously → roll up the piece now.
-      if (clearance.regulated) await rollupFromPosts(serviceClient, contentOutputId, user.id)
-      return NextResponse.json(data, { status: res.status })
-    }
-
     // Look up Post for Me account ID for this platform
-    const { data: connection } = await serviceClient
+    let connectionQuery = serviceClient
       .from('social_connections')
       .select('postforme_account_id')
-      .eq('publisher_id', user.id)
       .eq('platform', platform)
       .eq('connected', true)
-      .single()
+    connectionQuery = workspaceId
+      ? connectionQuery.eq('client_workspace_id', workspaceId)
+      : connectionQuery.eq('publisher_id', user.id).is('client_workspace_id', null)
+    const { data: connection } = await connectionQuery.maybeSingle()
 
     if (!connection?.postforme_account_id) {
       return NextResponse.json(
-        { error: `${PLATFORM_NAMES[platform] || platform} is not connected. Please connect it in Settings.` },
+        {
+          error: `${PLATFORM_NAMES[platform] || platform} is not connected. Please connect it in the client's Connectors tab.`,
+        },
         { status: 400 }
       )
     }
@@ -149,7 +164,7 @@ export async function POST(req: NextRequest) {
       publisherId: user.id,
       contentOutputId,
       platform,
-      postType,
+      postType: eligible.postType,
       payload: payload ?? undefined,
     })
     if (!claimed) {
@@ -198,11 +213,14 @@ export async function POST(req: NextRequest) {
       } catch (error) {
         // Check for auth errors → auto-disconnect
         if (isTokenExpiredError(error)) {
-          await serviceClient
+          let disconnectQuery = serviceClient
             .from('social_connections')
             .update({ connected: false, connected_at: null })
-            .eq('publisher_id', userId)
             .eq('platform', platform)
+          disconnectQuery = workspaceId
+            ? disconnectQuery.eq('client_workspace_id', workspaceId)
+            : disconnectQuery.eq('publisher_id', userId).is('client_workspace_id', null)
+          await disconnectQuery
         }
 
         const platformName = PLATFORM_NAMES[platform] || platform
@@ -214,6 +232,7 @@ export async function POST(req: NextRequest) {
           notificationTitle: `${platformName} post failed`,
           notificationMessage: `Failed to post to ${platformName}.`,
           logPrefix: 'social-post',
+          workspaceId,
         })
       }
     })

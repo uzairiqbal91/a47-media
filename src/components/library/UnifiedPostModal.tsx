@@ -20,6 +20,8 @@ interface UnifiedPostModalProps {
   defaultText?: string
   articleTitle?: string
   onPosted?: () => void
+  /** Workspace-scoped connector binding used by the Mission Control publish flow. */
+  workspaceId?: string
 }
 
 type ModalState = 'idle' | 'posting' | 'success' | 'error'
@@ -28,7 +30,8 @@ type ModalState = 'idle' | 'posting' | 'success' | 'error'
 const PLATFORM_LIMITS: Partial<Record<SocialPlatform, { caption?: number; title?: number }>> = {
   linkedin: { caption: 3000 },
   youtube: { title: 100 },
-  x: { caption: 4000 }, // Allows multi-tweet threads; backend splits into 280-char segments
+  // Post for Me creates a single X post; keep the portable non-Premium limit.
+  x: { caption: 280 },
 }
 
 const PLATFORM_NAMES: Record<SocialPlatform, string> = {
@@ -60,6 +63,7 @@ export function UnifiedPostModal({
   defaultText,
   articleTitle,
   onPosted,
+  workspaceId,
 }: UnifiedPostModalProps) {
   const [caption, setCaption] = useState('')
   const [title, setTitle] = useState('')
@@ -156,6 +160,7 @@ export function UnifiedPostModal({
           platform,
           postType,
           payload,
+          workspaceId,
         }),
       })
 

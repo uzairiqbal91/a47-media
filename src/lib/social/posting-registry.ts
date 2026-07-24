@@ -124,6 +124,12 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
         label: 'Publish as Instagram carousel',
         validator: hasCarouselImages,
       },
+      {
+        platform: 'linkedin',
+        postType: 'multi_image_li',
+        label: 'Post images to LinkedIn',
+        validator: hasCarouselImages,
+      },
     ]
   }
 
@@ -146,16 +152,28 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
         label: 'Publish image to Instagram',
         validator: hasSingleImage,
       },
+      {
+        platform: 'linkedin',
+        postType: 'single_image_li',
+        label: 'Post image to LinkedIn',
+        validator: hasSingleImage,
+      },
+      {
+        platform: 'x',
+        postType: 'image_tweet',
+        label: 'Post image to X',
+        validator: hasSingleImage,
+      },
     ]
   }
 
-  // Tweet threads only: X (fallback 'text' covers e.g. Tweet Thread 3, Tweet Thread 5)
+  // Text fallback: Post for Me publishes one X post (it does not create reply threads).
   const tweetThreadKey = 'text' as const
   POSTING_REGISTRY[tweetThreadKey] = [
     {
       platform: 'x',
-      postType: 'text_thread',
-      label: 'Post thread to X',
+      postType: 'text',
+      label: 'Post to X',
       validator: hasAnyText,
     },
   ]
@@ -250,4 +268,3 @@ export function getPostablePlatforms(
 
   return Array.from(byPlatform.values()).map(({ score: _score, ...rest }) => rest)
 }
-

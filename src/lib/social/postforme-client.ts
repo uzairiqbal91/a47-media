@@ -154,9 +154,17 @@ export interface PaginatedResponse<T> {
   }
 }
 
-/** List all connected social accounts. */
-export async function listAccounts(): Promise<SocialAccount[]> {
-  const result = await request<PaginatedResponse<SocialAccount>>('GET', '/social-accounts')
+/** List connected social accounts, optionally scoped to one tenant/platform. */
+export async function listAccounts(filters?: {
+  externalId?: string
+  platform?: string
+}): Promise<SocialAccount[]> {
+  const params = new URLSearchParams()
+  if (filters?.externalId) params.set('external_id', filters.externalId)
+  if (filters?.platform) params.append('platform', filters.platform)
+  params.set('limit', '100')
+  const query = params.size > 0 ? `?${params.toString()}` : ''
+  const result = await request<PaginatedResponse<SocialAccount>>('GET', `/social-accounts${query}`)
   return result.data
 }
 
