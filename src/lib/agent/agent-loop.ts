@@ -10,7 +10,12 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { executeAgentTool, type AgentToolName } from './agent-tools'
+import {
+  executeAgentTool,
+  createTurnResearchState,
+  type AgentToolName,
+  type TurnResearchState,
+} from './agent-tools'
 import { loadEnabledTools, toolDefinitionsFor } from './tool-policy'
 import { buildAgentSystemPrompt } from './workspace-context'
 import { attachmentManifestFor, type ChatAttachmentRef } from './chat-attachments'
@@ -568,6 +573,13 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
       ...(attachments?.length ? { metadata: { attachments } } : {}),
     })
 
+    // Server-side research outcome for THIS turn (U10 / R21). One mutable holder owned by the loop and
+    // passed by reference into every tool call below: `research_topic` records the verified outcome on
+    // it, and a later `generate_video`/`generate_avatar` in the same turn reads it to decide WHETHER the
+    // piece expects sources. This is what stops the class decision from being steerable by a
+    // model-supplied `article_id` — the outcome is recorded from the tool's result, never from args.
+    const turnResearch: TurnResearchState = createTurnResearchState()
+
     // Agent loop
     let iterations = 0
     let taskCompleted = false
@@ -766,7 +778,9 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
             conversationId,
             // Audit context: the task id links a provenance-stamping tool call (resolve_partial_video)
             // back to the human instruction that triggered this turn (agent_tasks.triggered_by).
-            { agentTaskId: taskId }
+            // `research` is the per-turn outcome holder (U10) — research_topic writes it, media tools
+            // read it — so it must be the SAME instance across every call in this turn.
+            { agentTaskId: taskId, research: turnResearch }
           )
 
           writer.write({

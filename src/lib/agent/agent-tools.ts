@@ -65,10 +65,48 @@ import type { AgentVideoMeta } from './video/stitch'
 import type { StoryboardSection } from './video/build-storyboard'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
 
+/**
+ * The research outcome a turn establishes SERVER-SIDE (U10 / R21). It is recorded the moment
+ * `research_topic` returns — from that tool's own verified result, never from a later tool argument:
+ *  - `factual`     — research ran and at least one source survived verification (sources expected).
+ *  - `unverified`  — research ran and nothing survived (sources expected, but none exist).
+ * A backend/judge outage (or any other research failure) records NOTHING — no content should ship on
+ * an outage, and a null outcome must not be mistaken for a "no sources" verdict.
+ */
+export type ResearchOutcome = 'factual' | 'unverified'
+
+/**
+ * Mutable per-turn research state — the carrier for U10's server-side outcome. `runAgentLoop` owns ONE
+ * instance per turn and passes it by reference into every {@link executeAgentTool} call, so
+ * `research_topic` (which runs early in a turn) can WRITE the outcome and a later media-generation tool
+ * can READ it. This is why the whether-sources-are-expected decision cannot be steered by a
+ * model-supplied `article_id`: the outcome is recorded from `research_topic`'s result, and the media
+ * executors read it from here — the tool arguments never touch it (R21 / AE11).
+ *
+ * Same-turn scope is a deliberate boundary: it only carries an outcome recorded in THIS
+ * `runAgentLoop` invocation. Cross-message generation in a later turn (research ran in an earlier turn)
+ * finds `outcome: null` and falls back to today's `article_id`-derived behavior. The attack this closes
+ * — a page persuading the model to omit `article_id` in the SAME turn research ran — is same-turn.
+ */
+export interface TurnResearchState {
+  outcome: ResearchOutcome | null
+}
+
+/** A fresh per-turn research state (starts with no recorded outcome). Called once per turn by the loop. */
+export function createTurnResearchState(): TurnResearchState {
+  return { outcome: null }
+}
+
 /** Caller-supplied execution context beyond the identity triple — audit linkage for agent actions. */
 export interface AgentToolContext {
   /** The `agent_tasks.id` driving this turn — the auditable link back to the human chat instruction. */
   agentTaskId?: string | null
+  /**
+   * Mutable per-turn research state (U10 / R21). `research_topic` records the outcome here; the media
+   * executors read it to decide WHETHER a piece expects sources. Absent for non-loop callers (their
+   * media writes fall back to the `article_id` signal, exactly as before this unit).
+   */
+  research?: TurnResearchState
 }
 
 // `isRegulatedWorkspace` moved to `@/lib/compliance/regulated` (imported above) so the human review
@@ -126,7 +164,7 @@ export async function executeAgentTool(
 
     switch (toolName) {
       case 'research_topic':
-        return await executeResearchTopic(args, userId, serviceClient)
+        return await executeResearchTopic(args, userId, serviceClient, context)
 
       case 'search_articles':
         return await executeSearchArticles(args, userId, serviceClient)
@@ -156,10 +194,10 @@ export async function executeAgentTool(
         return await executeRenderVideo(args, scoped, serviceClient)
 
       case 'generate_video':
-        return await executeGenerateVideo(args, userId, serviceClient, scoped, conversationId)
+        return await executeGenerateVideo(args, userId, serviceClient, scoped, conversationId, context)
 
       case 'generate_avatar':
-        return await executeGenerateAvatar(args, userId, serviceClient, workspaceId, conversationId)
+        return await executeGenerateAvatar(args, userId, serviceClient, workspaceId, conversationId, context)
 
       case 'get_avatar_status':
         return await executeGetAvatarStatus(args, userId, serviceClient, workspaceId)
@@ -207,7 +245,11 @@ export async function executeAgentTool(
 async function executeResearchTopic(
   args: Record<string, unknown>,
   userId: string,
-  serviceClient: SupabaseClient
+  serviceClient: SupabaseClient,
+  /** Per-turn research state (U10 / R21). The outcome is recorded here from THIS call's verified
+   *  result — the media executors read it to decide whether sources are expected. Absent for
+   *  non-loop callers. */
+  context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
   const topic = String(args.topic || '').trim()
   if (topic.length < 3) {
@@ -226,12 +268,25 @@ async function executeResearchTopic(
 
   const result = await researchTopicToArticle({ topic, userId, serviceClient })
   if (!result.ok) {
+    // Record the SERVER-SIDE outcome for the turn (U10 / R21) from THIS verified result — never from a
+    // tool argument. A real no_survivors verdict means the piece expected sources but none survived, so
+    // a later media write this turn must NOT classify as creative regardless of the args the model
+    // supplies (AE11). A backend_unavailable outage — and every other failure (synthesis/persist) —
+    // records NOTHING: no content should ship on an outage, and a null outcome must not read as a "no
+    // sources" verdict.
+    if (result.reason === 'no_survivors' && context?.research) {
+      context.research.outcome = 'unverified'
+    }
     // Carry the machine-readable failure reason (e.g. 'no_survivors' vs 'backend_unavailable')
     // alongside the prose. The model must branch on a STABLE token, not English text: a real
     // no_survivors verdict permits an opinion reframe, but a transient backend_unavailable outage
     // forbids it (retry, don't reframe). `error` stays for back-compat.
     return { success: false, error: result.error, data: { failure_reason: result.reason } }
   }
+
+  // Research ran and at least one source survived verification → this turn expects sources (factual).
+  // Recorded from the tool's own result so a later media write cannot be steered creative (R21 / AE11).
+  if (context?.research) context.research.outcome = 'factual'
 
   return {
     success: true,
@@ -1278,23 +1333,44 @@ function executeReframeAsOpinion(args: Record<string, unknown>): ToolExecutionRe
  * Research provenance for agent MEDIA (#provenance): resolve a backing article's cited sources so a
  * video/avatar generated FROM research carries them onto its content_outputs row (then gated at
  * publish, like text/carousel/audio/image). Mirrors generate_full_pipeline's resolution — news PK is
- * `news_id`, with the editorial / own-publisher privacy filter. No article_id → no sources →
- * research_derived false → the media publishes freely (same as a source-less pipeline piece).
+ * `news_id`, with the editorial / own-publisher privacy filter.
+ *
+ * Two independent decisions (U10 / R21):
+ *  - WHICH sources attach: selected by `article_id` (a model-supplied arg). Unchanged — no article_id
+ *    → no sources attached.
+ *  - WHETHER sources are EXPECTED (`researchDerived`): decided by SERVER-SIDE turn state, NOT by
+ *    `article_id`. If `research_topic` ran this turn (`turnResearch.outcome` set), the piece expects
+ *    sources regardless of the arguments — so a page cannot talk the model into omitting `article_id`
+ *    to force a source-less "creative" classification (AE11). A factual turn with no article_id lands
+ *    `researchDerived=true` + empty sources, which the publish gate blocks (AE6), never treats as
+ *    creative.
+ *
+ * Fallback (same-turn boundary): when no outcome was recorded this turn (`turnResearch` null/absent, or
+ * `outcome` null — no research ran, cross-message generation, or an outage), WHETHER falls back to
+ * today's `article_id` signal (`sources.length > 0`). Exported for direct unit testing of the WHETHER
+ * derivation.
  */
-async function resolveArticleSources(
+export async function resolveArticleSources(
   serviceClient: SupabaseClient,
   articleId: string,
-  userId: string
+  userId: string,
+  turnResearch?: TurnResearchState | null
 ): Promise<{ sources: Source[]; researchDerived: boolean }> {
-  if (!articleId) return { sources: [], researchDerived: false }
-  const { data: article } = await serviceClient
-    .from('news')
-    .select('sources')
-    .eq('news_id', articleId)
-    .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
-    .maybeSingle()
-  const sources = normalizeSources(article?.sources)
-  return { sources, researchDerived: sources.length > 0 }
+  // WHICH: article_id selects the sources to attach (unchanged behavior).
+  let sources: Source[] = []
+  if (articleId) {
+    const { data: article } = await serviceClient
+      .from('news')
+      .select('sources')
+      .eq('news_id', articleId)
+      .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
+      .maybeSingle()
+    sources = normalizeSources(article?.sources)
+  }
+  // WHETHER: server-side turn state wins. Research ran this turn → sources expected, whatever the args
+  // said. No recorded outcome → legacy article_id behavior. The tool arguments never write this.
+  const researchDerived = turnResearch?.outcome != null ? true : sources.length > 0
+  return { sources, researchDerived }
 }
 
 async function executeGenerateVideo(
@@ -1302,15 +1378,23 @@ async function executeGenerateVideo(
   userId: string,
   serviceClient: SupabaseClient,
   scoped: WorkspaceActorSession,
-  conversationId?: string | null
+  conversationId?: string | null,
+  context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
   const workspaceId = scoped.workspaceId
   const prompt = args.prompt != null ? String(args.prompt).trim() : ''
   if (!prompt) return { success: false, error: 'prompt is required' }
 
-  // #provenance: when the agent passes the research article_id, the produced video cites its sources.
+  // #provenance: when the agent passes the research article_id, the produced video cites its sources
+  // (WHICH). WHETHER the piece expects sources is decided by server-side turn state (U10 / R21), so an
+  // omitted article_id in a research turn can't force a source-less "creative" video.
   const articleId = args.article_id != null ? String(args.article_id).trim() : ''
-  const { sources: provSources, researchDerived } = await resolveArticleSources(serviceClient, articleId, userId)
+  const { sources: provSources, researchDerived } = await resolveArticleSources(
+    serviceClient,
+    articleId,
+    userId,
+    context?.research
+  )
 
   const script = args.script != null ? String(args.script) : null
   const requestedSeconds =
@@ -1410,7 +1494,7 @@ async function executeGenerateVideo(
     const avatarArgs = isUrl
       ? { avatar_source: 'generated', portrait_url: presenterId, script: script ?? '', voice_slug: video.voiceSlug ?? '', article_id: articleId }
       : { avatar_source: 'preset', preset_id: presenterId, script: script ?? '', voice_slug: video.voiceSlug ?? '', article_id: articleId }
-    const res = await executeGenerateAvatar(avatarArgs, userId, serviceClient, workspaceId, conversationId)
+    const res = await executeGenerateAvatar(avatarArgs, userId, serviceClient, workspaceId, conversationId, context)
     if (!res.success) return res
     return { success: true, data: { route: 'avatar', ...(res.data as Record<string, unknown>) } }
   }
@@ -1451,7 +1535,8 @@ async function executeGenerateAvatar(
   userId: string,
   serviceClient: SupabaseClient,
   workspaceId: string,
-  conversationId?: string | null
+  conversationId?: string | null,
+  context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
   // Restrict to preset/generated. `upload` is consent-gated (real faces) and human-only
   // per CLAUDE.md — the agent must never be able to reach the upload path, so reject any
@@ -1515,11 +1600,14 @@ async function executeGenerateAvatar(
       // consent intentionally omitted — upload is unreachable from this surface.
     })
 
-    // #provenance: an avatar scripted from research (article_id passed) cites its sources at publish.
+    // #provenance: an avatar scripted from research (article_id passed) cites its sources at publish
+    // (WHICH). WHETHER sources are expected comes from server-side turn state (U10 / R21) — an omitted
+    // article_id in a research turn can't force a source-less "creative" avatar (AE11).
     const { sources: provSources, researchDerived } = await resolveArticleSources(
       serviceClient,
       args.article_id != null ? String(args.article_id).trim() : '',
-      userId
+      userId,
+      context?.research
     )
 
     // Bridge the publisher-scoped generation into the workspace feed (stamp workspace id + create a
