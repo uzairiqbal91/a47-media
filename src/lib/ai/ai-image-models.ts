@@ -91,6 +91,9 @@ export const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3
 export const MAX_PROMPT_LENGTH = 1000
 export const MAX_NEGATIVE_PROMPT_LENGTH = 500
 export const MAX_BATCH_SIZE = 4
+/** Credits charged per generated image, model-independent. Single source of truth for the
+ *  route's deduction and for help content, which must never hand-copy a price. */
+export const IMAGE_CREDITS_PER_IMAGE = 1
 export const MAX_REFERENCE_IMAGE_SIZE = 10 * 1024 * 1024 // 10MB
 export const MAX_REFERENCE_IMAGES = 14
 /** Pro hard-errors above 10 refs (BytePlus contract). */

@@ -12,6 +12,7 @@ import {
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
   MAX_BATCH_SIZE,
+  IMAGE_CREDITS_PER_IMAGE,
   MAX_REFERENCE_IMAGE_SIZE,
   STORAGE_BUCKET,
   VALID_MODELS,
@@ -159,7 +160,7 @@ export async function POST(request: NextRequest) {
 
     // Deduct credits before generation (1 credit per image, atomic)
     const serviceClient = await createServiceClient()
-    const creditCost = batchCount  // 1 credit per image
+    const creditCost = batchCount * IMAGE_CREDITS_PER_IMAGE
 
     const { error: deductError } = await serviceClient.rpc('deduct_credits', {
       p_publisher_id: user.id,
