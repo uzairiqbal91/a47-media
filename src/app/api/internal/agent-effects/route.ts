@@ -7,10 +7,8 @@ import {
 } from '@/lib/agent/effects/command-contracts'
 import {
   AgentEffectExecutorError,
-  executeAgentEffectCommand,
 } from '@/lib/agent/effects/executor'
-import { resolveAgentEffectApprovalAction } from '@/lib/agent/effects/approval-actions'
-import { DEFAULT_AGENT_EFFECT_HANDLERS } from '@/lib/agent/effects/handlers/default'
+import { executeDefaultAgentEffectCommand } from '@/lib/agent/effects/default-executor'
 import {
   AgentEffectOidcError,
   verifyAgentEffectRequest,
@@ -21,7 +19,7 @@ export const runtime = 'nodejs'
 
 type RouteDependencies = {
   verifyRequest?: (request: Request) => Promise<VerifiedAgentEffectIdentity>
-  execute?: typeof executeAgentEffectCommand
+  execute?: typeof executeDefaultAgentEffectCommand
 }
 
 function jsonResponse(
@@ -112,12 +110,9 @@ export async function handleAgentEffectRequest(
   }
 
   try {
-    const result = dependencies.execute
-      ? await dependencies.execute(parsed.data)
-      : await executeAgentEffectCommand(parsed.data, {
-          handlers: DEFAULT_AGENT_EFFECT_HANDLERS,
-          resolveCurrentApprovalAction: resolveAgentEffectApprovalAction,
-        })
+    const result = await (
+      dependencies.execute ?? executeDefaultAgentEffectCommand
+    )(parsed.data)
     return jsonResponse(result, 200)
   } catch (error) {
     if (error instanceof AgentEffectExecutorError) {

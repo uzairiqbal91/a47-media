@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 
+const defaultExecutorMocks = vi.hoisted(() => ({
+  executeDefaultAgentEffectCommand: vi.fn(),
+}))
+
+vi.mock('@/lib/agent/effects/default-executor', () => defaultExecutorMocks)
+
 import {
   executeAgentEffectCommand,
   type AgentEffectHandlerContext,
@@ -1578,6 +1584,24 @@ function request(body: unknown, headers: Record<string, string> = {}) {
 }
 
 describe('internal agent effect command route', () => {
+  it('uses the shared default executor after authenticating and parsing', async () => {
+    defaultExecutorMocks.executeDefaultAgentEffectCommand.mockResolvedValueOnce({
+      version: 1,
+      ok: true,
+      state: 'submitted',
+      effectId: EFFECT_ID,
+      replayed: false,
+    })
+
+    const response = await handleAgentEffectRequest(request(researchCommand), {
+      verifyRequest: vi.fn(async () => ({ subject: 'allowed' }) as never),
+    })
+
+    expect(response.status).toBe(200)
+    expect(defaultExecutorMocks.executeDefaultAgentEffectCommand)
+      .toHaveBeenCalledWith(researchCommand)
+  })
+
   it('authenticates before parsing or executing', async () => {
     const execute = vi.fn()
     const response = await handleAgentEffectRequest(request(researchCommand), {
