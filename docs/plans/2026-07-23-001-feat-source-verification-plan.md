@@ -657,7 +657,14 @@ Listed in document order; the Phase column carries the grouping, and Sequencing 
 Quality gates beyond the commands:
 
 - The U2 verifier rejects all five placenta URLs against the placenta topic, and accepts the legitimate control set. This is the headline proof.
-- The judge-model measurement is recorded in this plan before Phase 1 merges.
+- The judge-model measurement is recorded in this plan before Phase 1 merges. **Recorded 2026-07-24** (real judge, both models, corpus = the 5 real day-feed URLs each judged against the placenta topic and against its own real topic):
+
+  | Model | False accepts (placenta topic → `supports`) | False rejects (own topic → not `supports`) | Fetch failures |
+  |---|---|---|---|
+  | Haiku 4.5 (`anthropic/claude-haiku-4.5`) | **0 / 5** | 1 / 5 | 0 / 5 |
+  | Sonnet 4.5 (`anthropic/claude-sonnet-4.5`) | **0 / 5** | 1 / 5 | 0 / 5 |
+
+  **Zero false accepts on both** — every day-feed URL is correctly rejected against the placenta topic; the production bug is dead. The one false reject is identical on both models and is a fetch artifact, not a judge miss: `nature.com` served the fetcher a JS interstitial ("A required part of this site couldn't load"), so the body carried no article content and was correctly rejected — the accepted "bot-hostile publisher → unverifiable → fail-closed" recall cost, not a defect. **Decision: Haiku is the default** — identical accuracy to Sonnet on this corpus at lower cost and latency (KTD10 settled). A JS-rendering fetch is the eventual lever if recall on bot-hostile sites becomes a problem; out of Phase 1 scope.
 - A live agent run on the placenta topic produces no article presented as reported fact.
 - A headless run against an unverifiable topic surfaces in the exception lane and creates no content output.
 - The U4 migration is applied to prod and probed both ways before U5 deploys.
