@@ -5,6 +5,7 @@ import { downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/publish-guard"
 import { beginPublishing } from "@/lib/compliance/publish-state"
+import { applyCaptionSources } from "@/lib/content/publish-sources"
 import { downloadImageBuffer } from "@/lib/social/image-utils"
 import {
   getErrorMessage,
@@ -195,9 +196,25 @@ export async function POST(req: NextRequest) {
     const owned = await verifyContentOutputOwnership(serviceClient, String(content_output_id), user.id)
     if (!owned) return NextResponse.json({ error: "Content output not found" }, { status: 404 })
 
+    // Research-source provenance gate (#provenance / AE9): client-supplied caption, so the sources
+    // (a compact block sized to LinkedIn's limit for an image output) are appended here. Runs BEFORE
+    // the compliance chokepoint (matching the /api/social/post reference) so a derived piece with no
+    // attachable sources 422s here and never transitions the compliance piece to 'publishing' — and so
+    // the compliance caption pre-screen below sees the exact sourced caption that will ship. No
+    // hasSourcesBlock short-circuit — applyCaptionSources checks sources.length first.
+    const sourced = applyCaptionSources(owned, typeof text === "string" ? text : "", "linkedin")
+    if (sourced.blocked) {
+      return NextResponse.json(
+        { error: `Cannot publish: ${sourced.reason}.`, code: "sources_required" },
+        { status: 422 }
+      )
+    }
+    const captionToPublish = sourced.caption
+
     // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
+    // Pre-screens the sourced caption that will actually ship.
     try {
-      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, typeof text === 'string' ? text : '')
+      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, captionToPublish)
       if (clearance.regulated) await beginPublishing(serviceClient, String(content_output_id), user.id)
     } catch (e) {
       const mapped = publishBlockedToHttp(e)
@@ -230,7 +247,7 @@ export async function POST(req: NextRequest) {
       platform: "linkedin",
       postType: "single_image_li",
       payload: {
-        text: typeof text === "string" ? text : "",
+        text: captionToPublish,
         visibility: visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC",
         kind: "single_image",
       },
@@ -246,7 +263,7 @@ export async function POST(req: NextRequest) {
       postSingleImageToLinkedIn(
         user.id,
         String(content_output_id),
-        typeof text === "string" ? text : "",
+        captionToPublish,
         visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC",
         chosenImage
       )

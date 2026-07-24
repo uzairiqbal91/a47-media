@@ -41,6 +41,14 @@ describe('isPrivateIpAddress', () => {
     }
   })
 
+  it('flags NAT64 well-known + local-use prefixes (embed a translatable IPv4)', () => {
+    // 64:ff9b::/96 (RFC 6052) and 64:ff9b:1::/48 (RFC 8215): the low bits embed an IPv4 a NAT64
+    // gateway would reach (e.g. ::7f00:1 → 127.0.0.1), while presenting as a "public" IPv6.
+    for (const ip of ['64:ff9b::7f00:1', '64:ff9b::a9fe:a9fe', '64:ff9b:1::a0a:a0a']) {
+      expect(isPrivateIpAddress(ip)).toBe(true)
+    }
+  })
+
   it('allows public IPv6 and fails closed on malformed input', () => {
     expect(isPrivateIpAddress('2606:4700:4700::1111')).toBe(false)
     expect(isPrivateIpAddress('not-an-ip')).toBe(true) // fail closed
@@ -111,6 +119,55 @@ describe('safeFetch (redirect re-validation)', () => {
 
     await safeFetch('https://good.example/', { headers: { 'X-Test': '1' } })
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: 'manual', headers: { 'X-Test': '1' } })
+    vi.unstubAllGlobals()
+  })
+
+  it('with connectTimeIpCheck, blocks a redirect to a non-80/443 port on an INTERMEDIATE hop', async () => {
+    // The candidate resolves public and 302s to a public host on :6379 (Redis). The port check must
+    // fire on the intermediate hop, BEFORE any connect to that port.
+    resolvesTo({ 'good.example': PUBLIC_IP, 'redis.example': PUBLIC_IP })
+    const fetchMock = vi.fn(async (u: string, _init?: RequestInit) => {
+      if (u.startsWith('https://good.example')) {
+        return new Response(null, { status: 302, headers: { location: 'http://redis.example:6379/' } })
+      }
+      return new Response('SHOULD-NOT-REACH', { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(
+      safeFetch('https://good.example/', {}, { connectTimeIpCheck: true }),
+    ).rejects.toThrow(/Blocked|port/i)
+    // The :6379 hop was never fetched.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe('https://good.example/')
+    vi.unstubAllGlobals()
+  })
+
+  it('the same non-standard port is ALLOWED for a normal caller (no connectTimeIpCheck) — opt-in only', async () => {
+    // Pre-existing callers that fetch non-standard ports must be unaffected: the port restriction is
+    // gated on the hostile-URL opt-in, not applied globally.
+    resolvesTo({ 'cdn.example': PUBLIC_IP })
+    const fetchMock = vi.fn(async (_u: string, _init?: RequestInit) => new Response('ok', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const res = await safeFetch('https://cdn.example:8443/asset', {})
+    expect(res.status).toBe(200)
+    vi.unstubAllGlobals()
+  })
+
+  it('engages the connect-time dispatcher only when connectTimeIpCheck is set', async () => {
+    // The DNS-rebinding defense (the load-bearing extra layer) rides on a custom undici dispatcher.
+    // Assert it is actually passed to fetch when opted in, and absent otherwise.
+    resolvesTo({ 'good.example': PUBLIC_IP })
+    const fetchMock = vi.fn(async (_u: string, _init?: RequestInit) => new Response('ok', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await safeFetch('https://good.example/', {}, { connectTimeIpCheck: true })
+    expect((fetchMock.mock.calls[0][1] as Record<string, unknown>).dispatcher).toBeTruthy()
+
+    fetchMock.mockClear()
+    await safeFetch('https://good.example/', {})
+    expect((fetchMock.mock.calls[0][1] as Record<string, unknown>).dispatcher).toBeUndefined()
     vi.unstubAllGlobals()
   })
 })

@@ -36,11 +36,14 @@ export const MAX_CONCURRENT_TASKS = 3
  * human is present to catch a bad action. `publish_content` is the load-bearing one: even for a
  * non-regulated workspace that legitimately enabled publishing for interactive chat, a scheduled
  * automation must never post to the client's real social account autonomously (plan AE4 — "nothing is
- * posted to any social account"). The headless prompt also asks the agent not to publish, but that is
- * a hint; this is the boundary — enforced both by omitting the tool from the model's context AND by
- * refusing it at execution (a model can call a name it was never offered).
+ * posted to any social account"). `reframe_as_opinion` (U6) is the other: reframing an unverifiable
+ * piece as opinion needs the operator's explicit consent, and an unattended run has no human to give
+ * it — so it must fail with a reason rather than silently convert unverifiable fact into opinion (plan
+ * R11/R17). The headless prompt also steers the agent away from both, but that is a hint; this is the
+ * boundary — enforced both by omitting the tool from the model's context AND by refusing it at
+ * execution (a model can call a name it was never offered).
  */
-const HEADLESS_FORBIDDEN_TOOLS: readonly string[] = ['publish_content']
+export const HEADLESS_FORBIDDEN_TOOLS: readonly string[] = ['publish_content', 'reframe_as_opinion']
 
 /** Caps for one headless turn. Wall-clock is sized well under the 300s function budget so the cron's
  *  sequential loop over multiple due automations makes progress. */
@@ -62,6 +65,13 @@ export type AgentTurnOutcome =
       status: 'completed' | 'incomplete' | 'paused' | 'cancelled'
       /** True only when the turn completed and produced a draft. */
       draftProduced: boolean
+      /**
+       * Operator-readable reason a non-success turn ended the way it did, read from `agent_tasks.error`
+       * (e.g. the U6 no-survivors failure, or the iteration/paused reconcile reasons). Carried so the
+       * owner notification (notify.ts) and the Mission Control exception lane surface WHY, not just that
+       * a run failed. Absent on a produced-draft success.
+       */
+      failureReason?: string
       taskId: string
       conversationId: string
     }
@@ -101,8 +111,9 @@ function buildHeadlessMessage(instruction: string): string {
     `${instruction}\n\n` +
     `[Automated run — no human is watching. Produce exactly ONE on-brand draft for later review, ` +
     `then call complete_task. Do NOT ask clarifying questions; make your best attempt with the ` +
-    `workspace's own brand identity. Prefer async submit-then-render video formats over synchronous ` +
-    `renders. Never publish.]`
+    `workspace's own brand identity. If you cannot verify any sources for the topic, do NOT reframe ` +
+    `the piece as opinion and do NOT ask — there is no one to consent; stop, and this run is recorded ` +
+    `as failed. Prefer async submit-then-render video formats over synchronous renders. Never publish.]`
   )
 }
 
@@ -213,47 +224,66 @@ export async function runWorkspaceAgentTurn(
   // the agent asked a question no human will answer. Neither is a real success for an unattended run.
   const { data: finalTask } = await serviceClient
     .from('agent_tasks')
-    .select('status, output')
+    .select('status, output, error')
     .eq('id', taskId)
     .single()
 
   const rawStatus = (finalTask?.status as string | undefined) ?? 'failed'
   const completed = Boolean((finalTask?.output as { completed?: boolean } | null)?.completed)
+  // Whatever error the loop itself recorded on the task — written only when the loop CAUGHT a thrown
+  // exception. NOTE: a U6 no-survivors research result is a tool-result failure, NOT a throw, so the
+  // loop does not record its specific reason here today; that reason reaching `agent_tasks.error` is
+  // a documented follow-up (agent-loop semantics). Carried through when present so notify + the
+  // exception lane show the real reason instead of a generic one.
+  const recordedFailureReason = (finalTask?.error as string | null | undefined) ?? undefined
 
   // Iteration-exhausted: loop self-marked 'completed' but output.completed=false → not a real success.
   if (rawStatus === 'completed' && !completed) {
+    const reason = 'Automation run ended without a draft (iteration limit reached).'
     await serviceClient
       .from('agent_tasks')
-      .update({
-        status: 'failed',
-        error: 'Automation run ended without a draft (iteration limit reached).',
-      })
+      .update({ status: 'failed', error: reason })
       .eq('id', taskId)
-    return { ok: true, status: 'incomplete', draftProduced: false, taskId, conversationId }
+    return { ok: true, status: 'incomplete', draftProduced: false, failureReason: reason, taskId, conversationId }
   }
 
   // Paused-for-input: no human to resume a headless run → rewrite to an honest non-success status so
   // the row is not left stranded as 'paused'.
   if (rawStatus === 'paused') {
+    const reason = 'Automation run paused for input, but no human is present to answer.'
     await serviceClient
       .from('agent_tasks')
-      .update({
-        status: 'failed',
-        error: 'Automation run paused for input, but no human is present to answer.',
-      })
+      .update({ status: 'failed', error: reason })
       .eq('id', taskId)
-    return { ok: true, status: 'paused', draftProduced: false, taskId, conversationId }
+    return { ok: true, status: 'paused', draftProduced: false, failureReason: reason, taskId, conversationId }
   }
 
   // Wall-clock abort: the loop wrote 'cancelled' — an honest non-success we leave as-is.
   if (rawStatus === 'cancelled') {
-    return { ok: true, status: 'cancelled', draftProduced: false, taskId, conversationId }
+    return { ok: true, status: 'cancelled', draftProduced: false, failureReason: recordedFailureReason, taskId, conversationId }
   }
 
   if (rawStatus === 'completed' && completed) {
     return { ok: true, status: 'completed', draftProduced: true, taskId, conversationId }
   }
 
-  // Any other terminal state (e.g. 'failed') — non-success, no draft.
-  return { ok: true, status: 'incomplete', draftProduced: false, taskId, conversationId }
+  // Defensive: the loop should always have written a terminal status, but if a DOUBLE DB-write
+  // failure (the finalize UPDATE threw AND the catch-block 'failed' UPDATE threw) left the row in a
+  // NON-terminal active state, it would strand — permanently consuming a workspace concurrency slot
+  // (the guard counts pending/processing/executing) and never surfacing on the failed-task exception
+  // lane (which filters status='failed'), i.e. silent on the exact unattended path with no human
+  // watching. Rewrite it to a terminal 'failed' so the slot frees and the operator sees it. (KTD3 is
+  // precisely "do not trust the loop's status"; this closes the residual it didn't cover.)
+  if (rawStatus === 'pending' || rawStatus === 'processing' || rawStatus === 'executing') {
+    const reason = recordedFailureReason ?? 'Automation run ended in a non-terminal state.'
+    await serviceClient
+      .from('agent_tasks')
+      .update({ status: 'failed', error: reason })
+      .eq('id', taskId)
+    return { ok: true, status: 'incomplete', draftProduced: false, failureReason: reason, taskId, conversationId }
+  }
+
+  // Any other terminal state (e.g. 'failed' — including the U6 no-survivors failure, when the loop
+  // caught a thrown error) — non-success, no draft. Carry the task's own error as the reason.
+  return { ok: true, status: 'incomplete', draftProduced: false, failureReason: recordedFailureReason, taskId, conversationId }
 }

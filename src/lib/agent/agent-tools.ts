@@ -17,6 +17,7 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { assertToolEnabled } from './tool-policy'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { checkRateLimit } from '@/lib/api/rate-limit'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
 import { prepareRun, routeByFormat } from '@/lib/automation/orchestrator'
@@ -172,6 +173,9 @@ export async function executeAgentTool(
       case 'resolve_partial_video':
         return await executeResolvePartialVideo(args, userId, scoped, serviceClient, context)
 
+      case 'reframe_as_opinion':
+        return executeReframeAsOpinion(args)
+
       case 'read_image_url':
         return await executeReadImageUrl(args, scoped, serviceClient)
 
@@ -210,9 +214,23 @@ async function executeResearchTopic(
     return { success: false, error: 'Provide a topic of at least 3 characters to research.' }
   }
 
+  // Cap the research fan-out per user BEFORE any outbound fetch (U12/R24). Shares the wizard route's
+  // per-user key so the 8-fetch + 8-judge fan-out is bounded across BOTH entry points, not each alone.
+  const rl = checkRateLimit(`research:topic:${userId}`, 5, 60_000)
+  if (!rl.allowed) {
+    return {
+      success: false,
+      error: `Research is rate-limited right now — wait about ${rl.retryAfterSec}s before researching another topic.`,
+    }
+  }
+
   const result = await researchTopicToArticle({ topic, userId, serviceClient })
   if (!result.ok) {
-    return { success: false, error: result.error }
+    // Carry the machine-readable failure reason (e.g. 'no_survivors' vs 'backend_unavailable')
+    // alongside the prose. The model must branch on a STABLE token, not English text: a real
+    // no_survivors verdict permits an opinion reframe, but a transient backend_unavailable outage
+    // forbids it (retry, don't reframe). `error` stays for back-compat.
+    return { success: false, error: result.error, data: { failure_reason: result.reason } }
   }
 
   return {
@@ -1188,6 +1206,63 @@ async function executeResolvePartialVideo(
       submitted: render.submitted ?? 0,
       remaining: render.remaining ?? 0,
       message: 'Retry started — only the failed scenes re-render, in the background. Check get_video_assembly later.',
+    },
+  }
+}
+
+/**
+ * reframe_as_opinion — the ATTENDED reframe offer (U6 / R10, R12). When research could not verify any
+ * sources for a topic (research_topic's no-survivors result), the piece must not ship as reported fact.
+ * The agent tells the operator plainly and offers to reframe it as clearly-labelled OPINION carrying no
+ * sources. Reframing is a binding editorial choice, so this is confirm-gated exactly like
+ * resolve_partial_video: without an explicit operator choice the executor refuses and tells the model to
+ * ask first. It is HARD-STRIPPED from unattended runs (HEADLESS_FORBIDDEN_TOOLS) — a cron run has no
+ * human to consent, so it must fail the task rather than silently convert unverifiable fact into opinion.
+ *
+ * On confirm, this records the operator's consent and hands the piece back to the agent's NORMAL
+ * generation path with NO article link — the same way a source-less piece is produced today
+ * (`resolveArticleSources('')` → research_derived=false → no sources, see the resolver below). It stands
+ * up NO second generation mechanism. The enforced contract it returns — `research_derived: false`, empty
+ * `sources` — is the load-bearing guarantee (R12): a reframed opinion piece carries no source list.
+ *
+ * NOTE (wiring limitation, surfaced deliberately): the only EXISTING source-less generation path is the
+ * media path (`generate_video` / `generate_avatar`, whose `article_id` is optional). `generate_full_pipeline`
+ * REQUIRES an article (prepareRun throws without one), so a source-less *text* opinion piece has no
+ * existing tool to produce it, and minting a synthetic article to feed it would be inventing a new
+ * mechanism this unit must not. The reframe tool therefore records consent and enforces the no-sources
+ * contract, and the model produces the piece through the source-less media path; it does not itself run
+ * generation (which would also mean mocking the very throw that would fire in production — the anti-pattern
+ * this plan's approval-void learning warns against).
+ */
+function executeReframeAsOpinion(args: Record<string, unknown>): ToolExecutionResult {
+  if (args.confirm !== true) {
+    return {
+      success: false,
+      error:
+        "Not executed. Reframing this piece as opinion is the operator's choice, not yours. " +
+        'Tell the operator plainly that you could not verify any sources for this topic, and ask whether ' +
+        'to reframe the piece as clearly-labelled opinion/analysis that will carry NO sources. Only if ' +
+        'they choose to reframe, call again with confirm=true. Never reframe when research was merely ' +
+        'unavailable (an outage) — report unavailability and stop instead.',
+    }
+  }
+
+  // Consent recorded. The piece is now OPINION and must publish source-less (R12). Produce it through the
+  // existing source-less generation path (no article link → research_derived=false → no sources); do NOT
+  // stand up a second generation mechanism. The enforced contract below is the guarantee.
+  return {
+    success: true,
+    data: {
+      reframed: true,
+      research_derived: false,
+      sources: [],
+      instruction:
+        'Reframe confirmed — this piece is OPINION and must carry NO sources. Produce it through a ' +
+        'source-less MEDIA format (generate_video or generate_avatar) with NO article_id, so it lands ' +
+        'research_derived=false with an empty source list; label it clearly as opinion/analysis rather ' +
+        'than reported fact. Do NOT call generate_full_pipeline for this — that tool REQUIRES an article ' +
+        'and will throw without one; a source-less TEXT opinion reframe is not yet supported, so offer ' +
+        'the operator a video/avatar opinion piece instead.',
     },
   }
 }

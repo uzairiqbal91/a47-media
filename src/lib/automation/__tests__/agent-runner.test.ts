@@ -145,6 +145,23 @@ describe('runWorkspaceAgentTurn', () => {
     expect(out).toMatchObject({ ok: true, status: 'paused', draftProduced: false })
     expect(updates.some((u) => u.status === 'failed')).toBe(true)
   })
+
+  it('a NON-terminal residual status (double DB-write failure) is rewritten to failed, not stranded', async () => {
+    // If the loop's finalize UPDATE and its catch-block 'failed' UPDATE both threw, the row is left
+    // in an active state ('processing'). Reconcile must rewrite it to 'failed' so it does not
+    // permanently consume a concurrency slot and become invisible to the failed-task exception lane.
+    actorOk()
+    const { client, updates } = makeClient([
+      { count: 0 },
+      { data: { id: 'conv1' }, error: null },
+      { data: { id: 'task1' }, error: null },
+      { data: { status: 'processing', output: {} } },
+      { error: null },
+    ])
+    const out = await runWorkspaceAgentTurn({ workspaceId: WS, ownerUserId: OWNER, instruction: 'go', serviceClient: client })
+    expect(out).toMatchObject({ ok: true, status: 'incomplete', draftProduced: false })
+    expect(updates.some((u) => u.status === 'failed')).toBe(true)
+  })
 })
 
 describe('paidToolExceedsDeadline (dynamic paid-tool budget)', () => {

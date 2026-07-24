@@ -325,6 +325,28 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function' as const,
     function: {
+      name: 'reframe_as_opinion',
+      description:
+        'Reframe the current piece as clearly-labelled OPINION / analysis that carries NO sources. ' +
+        'Use ONLY when research genuinely could not verify any sources for the topic (research_topic returned a no-survivors result) AND the operator has EXPLICITLY chosen, in this conversation, to proceed as opinion instead of reported fact. Set confirm=true to attest to that choice. ' +
+        'NEVER call it on your own initiative — if the operator has not chosen, tell them plainly you could not verify sources and ask whether to reframe as opinion first. ' +
+        'NEVER call it when research was merely UNAVAILABLE (an outage / backend_unavailable) — an outage is not a no-survivors verdict, so report unavailability and stop instead. ' +
+        'Confirming records the operator\'s consent and produces the piece through the normal source-less generation path (no article link), so it publishes as research_derived=false with an empty source list.',
+      parameters: {
+        type: 'object',
+        properties: {
+          confirm: {
+            type: 'boolean',
+            description: 'Must be true, and only after the operator explicitly chose to reframe this piece as opinion in this chat.',
+          },
+        },
+        required: ['confirm'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
       name: 'read_image_url',
       description:
         'Read an image at a URL as context: fetches it (defeating hotlink protection), re-hosts it into this workspace’s own storage, and describes it with a vision model. Use when the operator pastes an image link — "make it like this", "what does this look like", "use this style". Costs 1 credit per call. Returns the description PLUS the own-storage path/URL, which you can then pass as reference_images to generate_full_pipeline to condition visuals on it.',
@@ -393,6 +415,7 @@ export type AgentToolName =
   | 'list_avatars'
   | 'delete_avatar'
   | 'resolve_partial_video'
+  | 'reframe_as_opinion'
   | 'read_image_url'
   | 'watch_video'
   | 'complete_task'
@@ -419,6 +442,7 @@ export const TOOL_LABELS: Record<AgentToolName, string> = {
   list_avatars: 'Listing avatars',
   delete_avatar: 'Deleting the avatar',
   resolve_partial_video: 'Resolving the partial video',
+  reframe_as_opinion: 'Reframing as opinion',
   read_image_url: 'Reading the image',
   watch_video: 'Watching the video',
   complete_task: 'Wrapping up',

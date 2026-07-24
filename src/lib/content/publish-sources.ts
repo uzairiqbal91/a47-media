@@ -15,7 +15,7 @@ import {
   normalizeSources,
   formatSourceFootnote,
   formatSourceCaption,
-  hasSourcesBlock,
+  hasStructuredSourcesBlock,
   platformCaptionLimit,
 } from './sources'
 
@@ -70,13 +70,14 @@ export function applyCaptionSources(
     return { caption: baseCaption, blocked: true, reason: 'this piece is research-derived but has no attachable sources' }
   }
 
-  // Already carries a rendered block (idempotent re-publish, or a body that baked the footnote in) →
-  // ship as-is (never double-append).
-  if (hasSourcesBlock(baseCaption)) return { caption: baseCaption, blocked: false }
-
   if (isNonTextOutput(output)) {
     const maxChars = platformCaptionLimit(platform) - baseCaption.length
     const block = formatSourceCaption(sources, { maxChars })
+    // Idempotent re-publish: OUR exact rendered block is already present → ship as-is (never
+    // double-append). Deduping on the EXACT emitted block — NOT a bare "Sources:" substring — means
+    // a fabricated "Sources:" line in the client caption can no longer suppress the real verified
+    // block (the bypass that let a research-derived piece ship uncited).
+    if (block && baseCaption.includes(block)) return { caption: baseCaption, blocked: false }
     if (!block) {
       return {
         caption: baseCaption,
@@ -87,7 +88,11 @@ export function applyCaptionSources(
     return { caption: baseCaption + block, blocked: false }
   }
 
-  // Text: full footnote (generous platforms; X's thread splitter carries a long tail).
+  // Text: full footnote (generous platforms; X's thread splitter carries a long tail). Dedupe on
+  // OUR structural `---\nSources:` marker (what the footnote / appendFootnoteToTextContent emit), NOT
+  // a bare "Sources:" substring — a fabricated bare "Sources:" line must not suppress the real
+  // verified footnote. Matches the WordPress route's structural dedupe.
+  if (hasStructuredSourcesBlock(baseCaption)) return { caption: baseCaption, blocked: false }
   return { caption: baseCaption + formatSourceFootnote(sources), blocked: false }
 }
 
