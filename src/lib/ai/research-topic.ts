@@ -41,7 +41,23 @@ export interface WebSource {
    *  absent for Tavily `general` (which never returns it) — the chip then renders no suffix. */
   published_date?: string
   key_facts?: string[]
+  /** Tavily's per-result relevance score (0–1). Carried through so the source verifier (U2) can
+   *  prefilter cheaply before the LLM judge. Absent for Grok sources and any backend that omits it —
+   *  a missing score never means "irrelevant", so it is never treated as a drop signal. */
+  score?: number
 }
+
+/**
+ * The relevance floor applied ONLY on the `research_topic` path (`topic:'news'`). When a topic has no
+ * genuine match, Tavily's `news` corpus still hands back the day's recent news; those filler results
+ * carry a low `score`, so dropping everything below this floor removes them without an LLM call.
+ * Deliberately conservative — a real match on `advanced` depth scores well above this, and if
+ * measurement (U1/U2) shows the score isn't discriminating this floor is dropped and the judge carries
+ * the load (a cost change, not a correctness change; see the plan's Assumptions). Brand deep-research
+ * (`searchWeb`, `topic:'general'`) never applies it — its scores are calibrated differently and a
+ * news-tuned floor would silently cut recall. Results with NO score are always kept.
+ */
+export const RESEARCH_SCORE_FLOOR = 0.3
 
 export interface ResearchedArticle {
   news_id: string
@@ -66,6 +82,17 @@ function sourceNameFromUrl(url: string): string {
   }
 }
 
+/** Per-caller knobs for `tavilySearch`. Both default OFF so the shared `searchWeb` (brand
+ *  deep-research) behaviour is unchanged; only the `research_topic` path opts in. */
+interface TavilySearchOptions {
+  /** Ask Tavily for the parsed page body (`raw_content`) so it is available for Tavily-sourced
+   *  candidates. Inflates the response payload, so only the news path (≤1 query) sets it — not the
+   *  brand sweep, which fans out across many queries within a budget this does not model. */
+  includeRawContent?: boolean
+  /** Drop results whose relevance `score` is below this floor. Results with NO score are kept. */
+  scoreFloor?: number
+}
+
 /**
  * Tavily search — the PRIMARY backend when `TAVILY_API_KEY` is set. Returns null when the key is
  * absent OR the call fails, so the caller falls back to Grok. Never throws.
@@ -76,10 +103,14 @@ function sourceNameFromUrl(url: string): string {
  * the freshness chip. Brand deep-research (`searchWeb`) keeps `'general'`: it gathers competitor /
  * audience / positioning pages, where news-only would be wrong. So the recall shift is confined to
  * the research tool, not the whole feature.
+ *
+ * `options` is likewise per-caller: the score floor and `include_raw_content` are opt-in so the
+ * shared brand-research recall is untouched (it passes no options). Never mutate the default here.
  */
-async function tavilySearch(
+export async function tavilySearch(
   query: string,
   topic: 'general' | 'news' = 'general',
+  options: TavilySearchOptions = {},
 ): Promise<WebSource[] | null> {
   const key = process.env.TAVILY_API_KEY
   if (!key) return null
@@ -92,21 +123,37 @@ async function tavilySearch(
         search_depth: 'advanced',
         max_results: 8,
         topic,
+        // Opt-in per caller — omit the key entirely when off so the brand-research request is byte-for-byte unchanged.
+        ...(options.includeRawContent ? { include_raw_content: true } : {}),
       }),
     })
     if (!resp.ok) return null
     const data = (await resp.json()) as {
-      results?: Array<{ title?: string; url?: string; content?: string; published_date?: string }>
+      results?: Array<{
+        title?: string
+        url?: string
+        content?: string
+        raw_content?: string
+        published_date?: string
+        score?: number
+      }>
     }
+    const floor = options.scoreFloor
     const sources: WebSource[] = (data.results ?? [])
       .filter((r) => r.url && r.title)
+      // Score floor is opt-in AND absence-tolerant: only drop a result that HAS a numeric score below
+      // the floor. A missing score is never a drop signal (don't cut everything when Tavily omits it).
+      .filter((r) => floor === undefined || typeof r.score !== 'number' || r.score >= floor)
       .map((r) => ({
         title: r.title as string,
+        // Prefer the fuller parsed page body when we asked for it; fall back to the snippet.
+        summary: r.raw_content ?? r.content ?? '',
         url: r.url as string,
-        summary: r.content ?? '',
         source_name: sourceNameFromUrl(r.url as string),
         // Only present on `news` results — omit (not empty-string) so the chip renders no suffix.
         ...(r.published_date ? { published_date: r.published_date } : {}),
+        // Carry Tavily's relevance signal through for the verifier; omit when absent.
+        ...(typeof r.score === 'number' ? { score: r.score } : {}),
         key_facts: [],
       }))
     return sources.length > 0 ? sources : null
@@ -115,7 +162,26 @@ async function tavilySearch(
   }
 }
 
-/** Grok `:online` web research fallback — parses the model's JSON source list. Null if unparseable. */
+/** True only for a syntactically valid http(s) URL — the model sometimes emits bare titles,
+ *  relative paths, or `example.com` placeholders that would poison a citation. */
+function isHttpUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  try {
+    const { protocol } = new URL(value)
+    return protocol === 'http:' || protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Grok `:online` web research fallback — parses the model's JSON source list. Null if unparseable.
+ *
+ * The model's output is untrusted: re-validate each entry field-by-field (the house pattern) rather
+ * than casting the parsed blob. Drop any entry lacking a title or a valid http(s) URL; keep the rest.
+ * Returns null when nothing parses OR nothing survives validation, preserving the "fall through to []"
+ * contract its callers rely on.
+ */
 async function grokSearch(topic: string): Promise<WebSource[] | null> {
   const raw = await callOpenRouter(
     TOPIC_RESEARCH_SYSTEM_PROMPT,
@@ -124,7 +190,23 @@ async function grokSearch(topic: string): Promise<WebSource[] | null> {
   )
   const parsed = parseAIResponse(raw)
   if (!parsed || !Array.isArray(parsed) || parsed.length === 0) return null
-  return parsed as WebSource[]
+
+  const valid: WebSource[] = []
+  for (const entry of parsed as unknown[]) {
+    if (!entry || typeof entry !== 'object') continue
+    const r = entry as Record<string, unknown>
+    if (typeof r.title !== 'string' || !r.title.trim()) continue
+    if (!isHttpUrl(r.url)) continue
+    const source: WebSource = { title: r.title.trim(), url: r.url }
+    if (typeof r.summary === 'string') source.summary = r.summary
+    if (typeof r.source_name === 'string') source.source_name = r.source_name
+    if (typeof r.published_date === 'string') source.published_date = r.published_date
+    if (Array.isArray(r.key_facts)) {
+      source.key_facts = r.key_facts.filter((f): f is string => typeof f === 'string')
+    }
+    valid.push(source)
+  }
+  return valid.length > 0 ? valid : null
 }
 
 /**
@@ -164,7 +246,13 @@ export async function researchTopicToArticle(params: {
   }
 
   // ── Step 1: live web research — Tavily primary (news topic → dated results), Grok :online fallback ──
-  const webSources = (await tavilySearch(topic, 'news')) ?? (await grokSearch(topic))
+  // Research-only knobs: prefilter by relevance score and pull raw page bodies. Both are scoped to
+  // THIS caller — `searchWeb` (brand deep-research) passes no options, so its recall is unchanged.
+  const webSources =
+    (await tavilySearch(topic, 'news', {
+      includeRawContent: true,
+      scoreFloor: RESEARCH_SCORE_FLOOR,
+    })) ?? (await grokSearch(topic))
   if (!webSources || webSources.length === 0) {
     return {
       ok: false,

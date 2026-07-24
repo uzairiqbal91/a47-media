@@ -14,7 +14,12 @@ vi.mock('@/lib/ai', async (importOriginal) => {
   return { ...actual, callOpenRouter: vi.fn() }
 })
 
-import { researchTopicToArticle } from '@/lib/ai/research-topic'
+import {
+  researchTopicToArticle,
+  tavilySearch,
+  searchWeb,
+  RESEARCH_SCORE_FLOOR,
+} from '@/lib/ai/research-topic'
 import { callOpenRouter } from '@/lib/ai'
 import { freshnessLabel } from '@/components/workspace/ChatMessage'
 
@@ -221,5 +226,135 @@ describe('citation freshness dates (#360.1 / U6)', () => {
     expect(freshnessLabel(twoHoursAgo)).toMatch(/ago|just now/)
     expect(freshnessLabel(undefined)).toBeNull()
     expect(freshnessLabel('not-a-date')).toBeNull()
+  })
+})
+
+/** Read the JSON body of the Nth fetch call (Tavily request-shape assertions). */
+function tavilyBody(fetchMock: ReturnType<typeof vi.fn>, n = 0): Record<string, unknown> {
+  return JSON.parse((fetchMock.mock.calls[n][1] as { body: string }).body)
+}
+
+describe('tavilySearch — relevance score (U1: capture Tavily\'s signal)', () => {
+  beforeEach(() => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+  })
+
+  it('preserves Tavily per-result score on the WebSource entries', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        results: [
+          { title: 'A', url: 'https://a.example/1', content: 'b', score: 0.91 },
+          { title: 'B', url: 'https://b.example/2', content: 'b', score: 0.42 },
+        ],
+      }),
+    })))
+    const sources = await tavilySearch('malaysia budget', 'news')
+    expect(sources).not.toBeNull()
+    expect(sources!.map((s) => s.score)).toEqual([0.91, 0.42])
+    vi.unstubAllGlobals()
+  })
+
+  it('drops results below the floor on the research (news) path', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        results: [
+          { title: 'keep', url: 'https://a.example/1', content: 'b', score: 0.72 },
+          { title: 'drop', url: 'https://b.example/2', content: 'b', score: 0.10 },
+          { title: 'edge', url: 'https://c.example/3', content: 'b', score: RESEARCH_SCORE_FLOOR },
+        ],
+      }),
+    })))
+    const sources = await tavilySearch('x', 'news', { scoreFloor: RESEARCH_SCORE_FLOOR })
+    // 'drop' (0.10) is below the floor; 'edge' (== floor) is kept.
+    expect(sources!.map((s) => s.title)).toEqual(['keep', 'edge'])
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps everything when NO result carries a score (absence is not a drop signal)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        results: [
+          { title: 'A', url: 'https://a.example/1', content: 'b' },
+          { title: 'B', url: 'https://b.example/2', content: 'b' },
+        ],
+      }),
+    })))
+    const sources = await tavilySearch('x', 'news', { scoreFloor: RESEARCH_SCORE_FLOOR })
+    expect(sources!.map((s) => s.title)).toEqual(['A', 'B'])
+    vi.unstubAllGlobals()
+  })
+
+  it('news path requests include_raw_content and prefers the fuller raw_content body', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        results: [
+          { title: 'A', url: 'https://a.example/1', content: 'snippet', raw_content: 'FULL PARSED PAGE', score: 0.9 },
+        ],
+      }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const sources = await tavilySearch('x', 'news', {
+      includeRawContent: true,
+      scoreFloor: RESEARCH_SCORE_FLOOR,
+    })
+    expect(tavilyBody(fetchMock).include_raw_content).toBe(true)
+    expect(sources![0].summary).toBe('FULL PARSED PAGE')
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('searchWeb — brand-research path is UNAFFECTED by U1 (topic:general, no floor, no raw)', () => {
+  it('sends no raw content, applies no floor, and keeps a low-score result', async () => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        // A low score that the research floor WOULD cut — must survive here.
+        results: [{ title: 'low-but-relevant', url: 'https://a.example/1', content: 'snippet', score: 0.05 }],
+      }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const sources = await searchWeb('competitor positioning teardown')
+    const body = tavilyBody(fetchMock)
+    expect(body).not.toHaveProperty('include_raw_content')
+    expect(body.topic).toBe('general')
+    expect(sources.map((s) => s.title)).toEqual(['low-but-relevant'])
+    expect(sources[0].summary).toBe('snippet') // fell back to the snippet, no raw body
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('grokSearch fallback — per-field validation (via searchWeb, no Tavily key)', () => {
+  it('drops entries with a non-http URL or missing title, keeps the valid ones', async () => {
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(
+      JSON.stringify([
+        { title: 'Good', url: 'https://good.example/a' },
+        { title: 'Bad scheme', url: 'ftp://bad.example/a' },
+        { title: 'Bare host', url: 'not-a-url' },
+        { url: 'https://notitle.example/b' },
+        { title: 'Also good', url: 'http://ok.example/c' },
+      ]),
+    )
+    const sources = await searchWeb('some topic')
+    expect(sources.map((s) => s.url)).toEqual(['https://good.example/a', 'http://ok.example/c'])
+  })
+
+  it('returns [] when the model returns a JSON object rather than an array (grokSearch → null)', async () => {
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(
+      JSON.stringify({ title: 'X', url: 'https://x.example/a' }),
+    )
+    expect(await searchWeb('some topic')).toEqual([])
+  })
+
+  it('returns [] rather than throwing when both backends fail (never-throws contract)', async () => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, json: async () => ({}) })))
+    vi.mocked(callOpenRouter).mockRejectedValueOnce(new Error('provider exploded'))
+    await expect(searchWeb('some topic')).resolves.toEqual([])
+    vi.unstubAllGlobals()
   })
 })
