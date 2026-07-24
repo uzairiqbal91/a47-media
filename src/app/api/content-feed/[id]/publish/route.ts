@@ -3,6 +3,8 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, requireOnboarded } from '@/lib/workspace/resolve-workspace-actor'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
+import { checkClaims } from '@/lib/content/claim-check'
+import { resolveArticleBody } from '@/lib/content/article-body'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -50,7 +52,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     // column missing from a gate-read select arrives as undefined → reads as NULL → and for created_at
     // a missing value fails CLOSED, while a missing class would grandfather the row (KTD6). Select the
     // full fixed list so the gate never fails open.
-    .select('id, review_status, client_workspace_id, content_class, created_at, sources, research_derived')
+    .select('id, review_status, client_workspace_id, content_class, created_at, sources, research_derived, content')
     .eq('id', id)
     .single()
 
@@ -65,6 +67,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     created_at: string | null
     sources: unknown
     research_derived: boolean | null
+    content: unknown
   }
 
   // ─── Authorize on the workspace — the real (and only) boundary ───
@@ -105,6 +108,27 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       { error: `Cannot publish: ${sourceGate}.`, code: 'sources_required' },
       { status: 422 },
     )
+  }
+
+  // ─── The publish-time claim check (U8 / AE7) — a SIBLING of the source gate ───
+  // This is the primary human publish surface: it flips review_status='published' on the ARTICLE BODY.
+  // A factual body that over-claims or misattributes a claim to the wrong outlet must be refused here
+  // too, not only in the agent's executePublishContent. Resolve the shipping body; a non-text output
+  // (resolveArticleBody → null) has no claims to check, so skip. checkClaims no-ops for non-`factual`
+  // classes, the kill switch, and empty verified excerpts. Uses ONLY persisted excerpts — no re-fetch.
+  const resolvedBody = resolveArticleBody(co.content)
+  if (resolvedBody) {
+    const claim = await checkClaims({
+      body: resolvedBody.body,
+      sources: co.sources,
+      contentClass: co.content_class,
+    })
+    if (!claim.ok) {
+      return NextResponse.json(
+        { error: claim.reason ?? 'the piece failed the publish-time claim check', code: 'claim_check_failed' },
+        { status: 422 },
+      )
+    }
   }
 
   // ─── The compliance chokepoint — enforced even for a dry run ───

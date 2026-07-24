@@ -1858,4 +1858,35 @@ describe('content_outputs content_class — server-managed (U4)', () => {
       db.query(`UPDATE content_outputs SET status = 'reviewed' WHERE id = $1`, [outputId]))
     expect(res.rowCount).toBe(1)
   })
+
+  it('OVERWRITES a client-forged backdated created_at on INSERT — the grandfather cannot be forged', async () => {
+    // The U7 grandfather trusts created_at to tell a genuine legacy row from a client-minted one.
+    // created_at is otherwise plain + client-writable, so a client could INSERT a NULL-class row with
+    // a backdated created_at and be grandfathered past the whole gate. The guard forces now() on every
+    // non-service INSERT, so the forged timestamp never lands.
+    const { runId } = await seedOwnedOutput()
+    const owner = await asAdmin(async (db) => {
+      const { rows } = await db.query<{ publisher_id: string }>(
+        `SELECT publisher_id FROM runs WHERE id = $1`, [runId])
+      return rows[0].publisher_id
+    })
+    const res = await asRole('authenticated', owner, (db) =>
+      db.query<{ created_at: string }>(
+        `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, created_at)
+           VALUES ($1, '"forged"'::jsonb, 9, false, 'final', '2000-01-01T00:00:00Z') RETURNING created_at`,
+        [runId],
+      ))
+    // The insert SUCCEEDS (created_at isn't rejected, just overwritten) but the stored timestamp is the
+    // server clock — years after 2000, so classifyDisposition will treat this NULL-class row as
+    // post-migration and REFUSE it, not grandfather it.
+    expect(new Date(res.rows[0].created_at).getUTCFullYear()).toBeGreaterThan(2020)
+  })
+
+  it('blocks a client UPDATE that moves created_at — no re-grandfathering an existing row (42501)', async () => {
+    const { owner, outputId } = await seedOwnedOutput()
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET created_at = '2000-01-01T00:00:00Z' WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
 })

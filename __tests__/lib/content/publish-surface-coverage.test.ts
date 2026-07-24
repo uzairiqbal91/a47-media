@@ -52,6 +52,10 @@ vi.mock('@/lib/social/postforme-client', () => ({
 }))
 vi.mock('@/lib/social/prepare-media', () => ({ prepareMediaForPostForMe: vi.fn() }))
 vi.mock('@/lib/compliance/publish-state', () => ({ beginPublishing: vi.fn(), rollupFromPosts: vi.fn() }))
+// The publish-time claim check (U8) is a NEW judge on the body-publish path. Mock it so the branch is
+// deterministic (no real judge/network); it defaults to ok so the existing source-gate tests are
+// unaffected, and individual claim-check tests override it. resolveArticleBody stays REAL.
+vi.mock('@/lib/content/claim-check', () => ({ checkClaims: vi.fn(async () => ({ ok: true })) }))
 
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { verifyContentOutputOwnership } from '@/lib/social/verify-ownership'
@@ -60,6 +64,7 @@ import { tryClaimPostUpload } from '@/lib/social/post-helpers'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connection-store'
 import { publishToWordPress } from '@/lib/social/wordpress/wordpress-client'
+import { checkClaims } from '@/lib/content/claim-check'
 
 import { POST as xPost } from '@/app/api/x/post/route'
 import { POST as liText } from '@/app/api/linkedin/post-text/route'
@@ -352,6 +357,37 @@ describe('WordPress publish route — source gate', () => {
     expect(arg.contentMarkdown).toBe('Article body.')
     expect(arg.contentMarkdown).not.toContain('Sources:')
   })
+
+  it('refuses a piece whose BODY fails the claim check (422, before the claim & publish) — AE7', async () => {
+    // The source-existence gate passes (research_derived + real sources), but the shipping body
+    // over-claims / misattributes an outlet → checkClaims returns !ok. The route must refuse with a
+    // 422 BEFORE the CAS claim (rpc) and the WordPress publish, mirroring the agent's own claim gate.
+    // `content` is a wrapper string so resolveArticleBody resolves a non-null body (a { text } shape
+    // resolves to null and would skip the check — this proves the check actually runs on a real body).
+    vi.mocked(checkClaims).mockResolvedValueOnce({ ok: false, reason: 'misattributed to the wrong outlet' })
+    const output = { id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: SOURCES, content: 'The mayor credited CBS News for the scoop.' }
+    const svc = wpService(output, true)
+    vi.mocked(createServiceClient).mockResolvedValue(svc)
+
+    const res = await wpPublish(wpReq('co'))
+
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({ code: 'claim_check_failed' })
+    expect((svc as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc).not.toHaveBeenCalled()
+    expect(publishToWordPress).not.toHaveBeenCalled()
+  })
+
+  it('skips the claim check for a non-text output (no resolvable body → checkClaims not called)', async () => {
+    // A carousel/image row carries a format sentinel, not an article body → resolveArticleBody null →
+    // there is nothing to claim-check, so checkClaims must NOT be called and publishing proceeds.
+    const output = { id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: SOURCES, content: 'CAROUSEL_FORMAT' }
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
+
+    const res = await wpPublish(wpReq('co'))
+
+    expect(checkClaims).not.toHaveBeenCalled()
+    expect(res.status).toBe(200)
+  })
 })
 
 // ── social/post (Post-for-Me aggregator: IG/TikTok/FB/YouTube) — BEHAVIORAL gate coverage ──
@@ -473,6 +509,24 @@ describe('content-feed/[id]/publish — source gate (internal publish)', () => {
     expect(res.status).toBe(200)
     expect(updateEq).toHaveBeenCalledTimes(1)
   })
+
+  it('refuses a factual BODY that fails the claim check BEFORE the review_status write (422) — AE7', async () => {
+    // Source gate passes (factual + real sources); the shipping body over-claims → checkClaims !ok.
+    // The review_status='published' write must NOT happen. `content` is a wrapper string so
+    // resolveArticleBody resolves a real body (a bare-null content would skip the check).
+    vi.mocked(checkClaims).mockResolvedValueOnce({ ok: false, reason: 'unsupported claim' })
+    const { svc, updateEq } = cfService({
+      id: 'co', review_status: 'approved', client_workspace_id: 'ws',
+      content_class: 'factual', research_derived: true, sources: SOURCES, content: 'The report credited CBS News.',
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(svc)
+
+    const res = await contentFeedPublish(cfReq(), params)
+
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({ code: 'claim_check_failed' })
+    expect(updateEq).not.toHaveBeenCalled()
+  })
 })
 
 // ── Structural discovery: no platform-submitting route may skip the gate ──
@@ -531,5 +585,28 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
   it('every platform-submitting route references the source gate', () => {
     const offenders = platformRoutes.filter((f) => !GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
     expect(offenders.map((f) => path.relative(API_ROOT, f))).toEqual([])
+  })
+})
+
+// ── Structural discovery: every BODY-publish surface must run the publish-time claim check (U8) ──
+// Distinct from the source gate above (which every platform-submitting route needs): the claim check
+// (checkClaims — AE7 wrong-outlet / over-claim) applies to surfaces that ship the ARTICLE BODY. The
+// caption-only routes (social/post, x, linkedin) ship a short caption, not the body, and are correctly
+// OUT of scope. This asserts the three body-publish surfaces each reference checkClaims, so a body
+// surface that skips it fails here instead of shipping an unchecked body.
+describe('body-publish coverage — every article-body surface runs the claim check (U8 / AE7)', () => {
+  const REPO_ROOT = process.cwd()
+  const BODY_PUBLISH_SURFACES = [
+    'src/app/api/social/wordpress/publish/route.ts',
+    'src/app/api/content-feed/[id]/publish/route.ts',
+    'src/lib/agent/agent-tools.ts', // executePublishContent
+  ]
+  const CLAIM_CHECK_MARKER = /@\/lib\/content\/claim-check|\bcheckClaims\s*\(/
+
+  it('the three body-publish surfaces each reference checkClaims', () => {
+    const offenders = BODY_PUBLISH_SURFACES.filter(
+      (rel) => !CLAIM_CHECK_MARKER.test(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')),
+    )
+    expect(offenders).toEqual([])
   })
 })

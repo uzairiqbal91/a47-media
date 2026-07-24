@@ -4,6 +4,11 @@
 --
 -- Plan: docs/plans/2026-07-23-001-feat-source-verification-plan.md (### U4.)
 --
+-- PREREQUISITE: 20260721_add_content_output_sources.sql MUST run first. The CREATE OR REPLACE
+-- function body below references NEW.sources / NEW.research_derived (the sources arm), which only
+-- exist once 20260721 has added those columns; hand-applying this file alone to a DB missing the
+-- sibling migration fails at apply time (undefined column) rather than silently at runtime.
+--
 -- APPLY TO PROD BY HAND (Ken, Supabase SQL Editor) BEFORE the U5 code deploy that writes this
 -- column. This file is the record + hand-apply source; it also auto-applies in the integration
 -- harness + CI fresh-replay. Idempotent (ADD COLUMN IF NOT EXISTS + CREATE OR REPLACE + DROP TRIGGER
@@ -68,11 +73,20 @@ BEGIN
          OR NEW.content_class IS NOT NULL THEN
         RAISE EXCEPTION 'sources/research_derived/content_class are server-managed' USING ERRCODE = '42501';
       END IF;
+      -- created_at is the U7 grandfather boundary: a NULL content_class on a row created BEFORE the
+      -- migration publishes under the legacy path. created_at is otherwise a plain, client-writable
+      -- column (DEFAULT now(), GRANT ALL to authenticated), so a client could INSERT a NULL-class row
+      -- with a BACKDATED created_at and be grandfathered past the whole gate. Force the trusted server
+      -- clock on every non-service INSERT so the grandfather can never be forged. (Overwrite, not
+      -- reject — a legit client insert must still succeed; it just can't choose its own timestamp.)
+      NEW.created_at := now();
     ELSE
       IF NEW.sources IS DISTINCT FROM OLD.sources
          OR NEW.research_derived IS DISTINCT FROM OLD.research_derived
-         OR NEW.content_class IS DISTINCT FROM OLD.content_class THEN
-        RAISE EXCEPTION 'sources/research_derived/content_class are server-managed' USING ERRCODE = '42501';
+         OR NEW.content_class IS DISTINCT FROM OLD.content_class
+         -- ...and created_at may not be moved after the fact (re-grandfathering an existing row).
+         OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+        RAISE EXCEPTION 'sources/research_derived/content_class/created_at are server-managed' USING ERRCODE = '42501';
       END IF;
     END IF;
   END IF;

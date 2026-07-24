@@ -277,7 +277,11 @@ async function executeResearchTopic(
     // supplies (AE11). A backend_unavailable outage — and every other failure (synthesis/persist) —
     // records NOTHING: no content should ship on an outage, and a null outcome must not read as a "no
     // sources" verdict.
-    if (result.reason === 'no_survivors' && context?.research) {
+    // 'factual' is STICKY: an EARLIER verified research this turn already made factual content
+    // available, so a LATER unrelated no_survivors must not overwrite it to 'unverified' and wrongly
+    // block a media write that reuses the earlier article's `article_id` (it would classify
+    // factual_unverified and be gated). Only set 'unverified' when the turn is not already 'factual'.
+    if (result.reason === 'no_survivors' && context?.research && context.research.outcome !== 'factual') {
       context.research.outcome = 'unverified'
     }
     // Carry the machine-readable failure reason (e.g. 'no_survivors' vs 'backend_unavailable')

@@ -132,6 +132,32 @@ describe('U10 — research_topic records the outcome from server state', () => {
     const turn = createTurnResearchState()
     expect(turn.outcome).toBeNull()
   })
+
+  it("'factual' is STICKY: a LATER no_survivors does NOT overwrite an earlier verified outcome", async () => {
+    // Two research calls in one turn: topic A verifies (factual), topic B finds no survivors. The turn
+    // holder is a single scalar; a naive no_survivors write would clobber it to 'unverified' and then
+    // wrongly gate a media write that reuses topic A's article_id (→ factual_unverified, blocked). The
+    // earlier verified article's media write must NOT be blocked by a later unrelated failed research.
+    const turn = createTurnResearchState()
+
+    researchTopicMock.mockResolvedValueOnce({
+      ok: true,
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE] },
+    })
+    await runResearch(turn, { topic: 'verified topic A' })
+    expect(turn.outcome).toBe('factual')
+
+    researchTopicMock.mockResolvedValueOnce({
+      ok: false,
+      reason: 'no_survivors',
+      error: 'Could not verify any sources for this topic.',
+      status: 422,
+    })
+    await runResearch(turn, { topic: 'unrelated topic B' })
+
+    // Stays 'factual' — factual content IS available this turn from topic A.
+    expect(turn.outcome).toBe('factual')
+  })
 })
 
 describe('U10 — media writes derive WHETHER from turn state, not from article_id', () => {
