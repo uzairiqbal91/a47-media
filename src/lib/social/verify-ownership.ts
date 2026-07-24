@@ -32,6 +32,7 @@ export async function verifyContentOutputOwnership(
         audio_file,
         sources,
         research_derived,
+        content_class,
         runs!inner(publisher_id)
       `
     )

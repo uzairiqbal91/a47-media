@@ -32,6 +32,7 @@ import {
 } from '@/lib/content/format-intent'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { normalizeSources, type Source } from '@/lib/content/sources'
+import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
 import { scoreContent, determineReviewStatus } from './confidence-scorer'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
@@ -836,7 +837,7 @@ async function executePublishContent(
   // Verify content belongs to workspace and is approved
   const { data: contentOutput } = await scoped.client
     .from('content_outputs')
-    .select('id, review_status, client_workspace_id, sources, research_derived')
+    .select('id, review_status, client_workspace_id, sources, research_derived, content_class')
     .eq('id', contentOutputId)
     .eq('client_workspace_id', scoped.workspaceId)
     .single()
@@ -1355,7 +1356,7 @@ export async function resolveArticleSources(
   articleId: string,
   userId: string,
   turnResearch?: TurnResearchState | null
-): Promise<{ sources: Source[]; researchDerived: boolean }> {
+): Promise<{ sources: Source[]; researchDerived: boolean; contentClass: ContentClass }> {
   // WHICH: article_id selects the sources to attach (unchanged behavior).
   let sources: Source[] = []
   if (articleId) {
@@ -1370,7 +1371,12 @@ export async function resolveArticleSources(
   // WHETHER: server-side turn state wins. Research ran this turn → sources expected, whatever the args
   // said. No recorded outcome → legacy article_id behavior. The tool arguments never write this.
   const researchDerived = turnResearch?.outcome != null ? true : sources.length > 0
-  return { sources, researchDerived }
+  // CLASS (U5 / R21): the internal gate signal, derived from the SAME server-side turn outcome — never
+  // from source-array length. 'factual' → factual, 'unverified' → factual_unverified (the block state
+  // for a research turn with no survivors, AE6), no outcome → mirror research_derived (creative only
+  // when genuinely source-less; an article-backed cross-message write stays factual, never creative).
+  const contentClass = deriveMediaContentClass(turnResearch?.outcome ?? null, researchDerived)
+  return { sources, researchDerived, contentClass }
 }
 
 async function executeGenerateVideo(
@@ -1389,7 +1395,7 @@ async function executeGenerateVideo(
   // (WHICH). WHETHER the piece expects sources is decided by server-side turn state (U10 / R21), so an
   // omitted article_id in a research turn can't force a source-less "creative" video.
   const articleId = args.article_id != null ? String(args.article_id).trim() : ''
-  const { sources: provSources, researchDerived } = await resolveArticleSources(
+  const { sources: provSources, researchDerived, contentClass } = await resolveArticleSources(
     serviceClient,
     articleId,
     userId,
@@ -1454,6 +1460,7 @@ async function executeGenerateVideo(
       conversationId,
       sources: provSources,
       researchDerived,
+      contentClass,
     })
     if (!persisted.ok) {
       return { success: false, error: `Storyboard could not be saved: ${persisted.reason ?? 'unknown'}` }
@@ -1511,6 +1518,7 @@ async function executeGenerateVideo(
     conversationId,
     sources: provSources,
     researchDerived,
+    contentClass,
   })
   if (scene.status !== 202) {
     return { success: false, error: typeof scene.body.error === 'string' ? scene.body.error : 'Scene submission failed' }
@@ -1603,7 +1611,7 @@ async function executeGenerateAvatar(
     // #provenance: an avatar scripted from research (article_id passed) cites its sources at publish
     // (WHICH). WHETHER sources are expected comes from server-side turn state (U10 / R21) — an omitted
     // article_id in a research turn can't force a source-less "creative" avatar (AE11).
-    const { sources: provSources, researchDerived } = await resolveArticleSources(
+    const { sources: provSources, researchDerived, contentClass } = await resolveArticleSources(
       serviceClient,
       args.article_id != null ? String(args.article_id).trim() : '',
       userId,
@@ -1624,6 +1632,7 @@ async function executeGenerateAvatar(
         title: 'Avatar video',
         sources: provSources,
         researchDerived,
+        contentClass,
       })
       if (!link.linked) {
         console.warn('[executeGenerateAvatar] feed link skipped:', link.reason)

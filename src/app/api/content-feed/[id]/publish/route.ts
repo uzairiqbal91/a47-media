@@ -45,7 +45,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
   const { data: contentOutput } = await service
     .from('content_outputs')
-    .select('id, review_status, client_workspace_id')
+    // content_class is selected for the Phase-2 publish gate (U5/U7): a column missing from a gate-read
+    // select arrives as undefined → reads as NULL → grandfathers the row, a silent fail-open (KTD6).
+    .select('id, review_status, client_workspace_id, content_class')
     .eq('id', id)
     .single()
 
@@ -56,6 +58,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     id: string
     review_status: string | null
     client_workspace_id: string | null
+    content_class: string | null
   }
 
   // ─── Authorize on the workspace — the real (and only) boundary ───
