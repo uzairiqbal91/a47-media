@@ -1,64 +1,26 @@
-import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { ArrowLeft } from 'lucide-react'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { listArchivedWorkspaces } from '@/lib/clients/archive-workspace'
-import { ArchivedClientsTable } from '@/components/clients/ArchivedClientsTable'
+import { createClient } from '@/lib/supabase/server'
 
 /**
- * `/dashboard/clients/archived` — staff-only list of soft-deleted client
- * workspaces, with an unarchive action that restores them to the roster.
+ * `/dashboard/clients/archived` — RELOCATED. The archived-clients list now lives inside Mission
+ * Control at `/mission-control/archived` (it inherits the MC chrome and is reached from the
+ * roster's "View archived" button). This is a redirect for bookmarked URLs, mirroring the O6
+ * retirement of its sibling `/dashboard/clients` pages.
  *
- * Same defence-in-depth gates as `/dashboard/clients`: auth → staff.
- *
- * This page OUTLIVED the O6 retirement of `/dashboard/clients` (its sibling index is now a
- * redirect). It is reached from Mission Control's "View archived" button, and unarchiving
- * restores a client to that roster — so the back-link points at Mission Control, not at the
- * retired index that would only bounce there anyway.
+ * The auth/staff guards are PRESERVED here rather than deferred to the destination: a signed-out
+ * visitor goes straight to login, and a non-staff visitor to /dashboard — never onto the
+ * staff-only archived surface. The staff check uses the `is_staff` RPC (RLS-safe), not a direct
+ * `publishers` table read.
  */
-export default async function ArchivedClientsPage() {
+export default async function ArchivedClientsRedirectPage() {
   const supabase = await createClient()
   const {
     data: { user },
   } = await supabase.auth.getUser()
-  if (!user) {
-    redirect('/auth/login')
-  }
+  if (!user) redirect('/auth/login')
 
-  const { data: publisher } = await supabase
-    .from('publishers')
-    .select('is_staff')
-    .eq('id', user.id)
-    .single()
-  if (publisher?.is_staff !== true) {
-    redirect('/dashboard')
-  }
+  const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
+  if (isStaff !== true) redirect('/dashboard')
 
-  const service = await createServiceClient()
-  const archived = await listArchivedWorkspaces(service)
-
-  return (
-    <div className="max-w-7xl mx-auto space-y-8">
-      <div className="space-y-3">
-        <Link
-          href="/mission-control"
-          className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Mission Control
-        </Link>
-        <div>
-          <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground">
-            Archived clients
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            These clients are hidden from the main list and their workspaces
-            are inaccessible. Unarchive to restore.
-          </p>
-        </div>
-      </div>
-
-      <ArchivedClientsTable clients={archived} />
-    </div>
-  )
+  redirect('/mission-control/archived')
 }

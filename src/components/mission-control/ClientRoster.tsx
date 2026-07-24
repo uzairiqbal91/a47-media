@@ -181,7 +181,7 @@ export function ClientRoster({ roster }: { roster: RosterClient[] }) {
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" asChild className="gap-2">
-            <Link href="/dashboard/clients/archived">
+            <Link href="/mission-control/archived">
               <Archive className="h-4 w-4" />
               View archived
             </Link>
