@@ -3,7 +3,19 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { useWorkspace } from './WorkspaceProvider'
 import { ChatMessage, type ChatMessageData } from './ChatMessage'
-import { Bot, Send, Square, ChevronDown, Plus, MessageSquare, Loader2, Paperclip, X } from 'lucide-react'
+import {
+  Bot,
+  Send,
+  Square,
+  ChevronDown,
+  Plus,
+  MessageSquare,
+  Loader2,
+  Paperclip,
+  X,
+  Archive,
+  ArchiveRestore,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import type { AgentSSEEvent } from '@/lib/agent/agent-loop'
 import { uploadChatAttachment } from '@/app/w/[workspaceId]/actions'
@@ -20,6 +32,11 @@ interface ConversationSummary {
   owner?: { id: string; name: string } | null
   /** Whether the current viewer may post here (R13). Absent (legacy list) → treated as replyable. */
   canReply?: boolean
+  /** When the chat was retired (ENG-119). Null/absent = active. */
+  archived_at?: string | null
+  /** Who retired it. Null on an archived row means their account was deleted (KTD4) — the chat is
+   *  still archived, it just has no name on it. Never read this to decide IS-archived. */
+  archivedBy?: { id: string; name: string } | null
 }
 
 interface DbMessage {
@@ -125,6 +142,93 @@ function revokeBlobPreview(a: PendingAttachment) {
   if (a.previewUrl.startsWith('blob:')) URL.revokeObjectURL(a.previewUrl)
 }
 
+/** A one-line message inside the chat switcher (loading / empty). */
+function SwitcherNote({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex items-center gap-2 px-3 py-3 text-[11px] text-muted-foreground">
+      {children}
+    </div>
+  )
+}
+
+/**
+ * One row in the chat switcher (ENG-119, U8).
+ *
+ * The row is a `button` that switches conversations, so the archive/restore control is a SIBLING
+ * element, never nested inside it — a button inside a button is invalid HTML and browsers resolve it
+ * unpredictably (the inner control's click can end up switching the chat instead of archiving it).
+ * It also stops propagation, so a future wrapper click handler cannot re-introduce that bug.
+ *
+ * `archived` is derived from `archived_at`, NEVER from `archivedBy` — an archived chat whose archiver
+ * was deleted carries a null archiver (KTD4) and must still read as archived.
+ */
+function ConversationRow({
+  conv,
+  isCurrent,
+  onSelect,
+  action,
+  onAction,
+  busy,
+}: {
+  conv: ConversationSummary
+  isCurrent: boolean
+  onSelect: (conv: ConversationSummary) => void
+  action: 'archive' | 'restore'
+  onAction: (conv: ConversationSummary) => void
+  busy: boolean
+}) {
+  const archived = Boolean(conv.archived_at)
+  const ActionIcon = action === 'archive' ? Archive : ArchiveRestore
+  const actionLabel = action === 'archive' ? 'Archive chat' : 'Restore chat'
+  return (
+    <div
+      className={`group flex items-start rounded-md transition-colors ${
+        isCurrent ? 'bg-primary/5' : 'hover:bg-muted/50'
+      }`}
+    >
+      <button
+        onClick={() => onSelect(conv)}
+        className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left text-foreground"
+      >
+        <MessageSquare className="h-3.5 w-3.5 mt-0.5 flex-shrink-0 text-muted-foreground" />
+        <div className="min-w-0 flex-1">
+          <p className="font-sans text-xs font-medium truncate">
+            {conv.title}
+            {/* R15 — the tag rides the row wherever it is listed, not just in the Archived tab. */}
+            {archived && (
+              <span className="ml-1.5 align-middle rounded border border-black/10 px-1 py-px text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+                Archived
+              </span>
+            )}
+          </p>
+          <p className="font-sans text-[10px] text-muted-foreground mt-0.5">
+            {archived && conv.archived_at
+              ? `Archived ${formatRelativeTime(conv.archived_at)}${
+                  conv.archivedBy ? ` by ${conv.archivedBy.name}` : ''
+                }`
+              : `${formatRelativeTime(conv.created_at)}${
+                  conv.owner ? ` · started by ${conv.owner.name}` : ''
+                }`}
+          </p>
+        </div>
+      </button>
+      <button
+        type="button"
+        title={actionLabel}
+        aria-label={actionLabel}
+        disabled={busy}
+        onClick={(e) => {
+          e.stopPropagation()
+          onAction(conv)
+        }}
+        className="mr-1.5 mt-1.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-black/5 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-50"
+      >
+        {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ActionIcon className="h-3.5 w-3.5" />}
+      </button>
+    </div>
+  )
+}
+
 export function ChatPanel() {
   const {
     workspace,
@@ -151,6 +255,23 @@ export function ChatPanel() {
   // fetch — switching into an existing conversation.
   const [loadingList, setLoadingList] = useState(true)
   const [loadingMessages, setLoadingMessages] = useState(false)
+  // ─── Chat switcher (ENG-119, KTD9) ───
+  // Session management lives in this one panel, not the chat header: the panel is w-[38%] (~450px of
+  // header at 1280), and adding tabs + a search field up there truncates the conversation title to
+  // about a dozen characters. The dropdown has the room.
+  const [switcherTab, setSwitcherTab] = useState<'active' | 'archived'>('active')
+  const [archivedConversations, setArchivedConversations] = useState<ConversationSummary[]>([])
+  const [loadingArchived, setLoadingArchived] = useState(false)
+  /**
+   * Whether the archived list has been fetched during THIS switcher session. A ref, not state, on
+   * purpose: as state it would have to sit in the lazy-load effect's dependency array alongside
+   * `loadingArchived`, and a FAILED fetch would then flip `loadingArchived` back to false, re-run
+   * the effect, and retry forever while the tab stayed open. A ref takes the guard out of the
+   * dependency graph entirely — one attempt per switcher session, and reopening retries.
+   */
+  const archivedFetchedRef = useRef(false)
+  /** Conversation id with an archive/restore request in flight — disables just that row's control. */
+  const [archivingId, setArchivingId] = useState<string | null>(null)
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   const [dragOver, setDragOver] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
@@ -277,6 +398,91 @@ export function ChatPanel() {
     setDropdownOpen(false)
     inputRef.current?.focus()
   }, [])
+
+  /** The Archived tab's list. Fetched lazily on first view, and re-fetched after either action. */
+  const refreshArchived = useCallback(async () => {
+    setLoadingArchived(true)
+    try {
+      const res = await fetch(`/api/agent/${workspace.id}/conversations?limit=50&archived=1`)
+      if (res.ok) {
+        const data: { conversations: ConversationSummary[] } = await res.json()
+        setArchivedConversations(data.conversations)
+      }
+    } catch { /* best effort — the tab shows its empty state */ } finally {
+      setLoadingArchived(false)
+    }
+  }, [workspace.id])
+
+  // Lazy first load of the Archived tab — most sessions never open it, and it is a second query
+  // against the same table. Re-armed whenever the switcher closes, so a transient failure is
+  // retried on the next open rather than leaving the tab permanently empty.
+  useEffect(() => {
+    if (!dropdownOpen) {
+      archivedFetchedRef.current = false
+      return
+    }
+    if (switcherTab !== 'archived' || archivedFetchedRef.current) return
+    archivedFetchedRef.current = true
+    refreshArchived()
+  }, [dropdownOpen, switcherTab, refreshArchived])
+
+  /**
+   * Retire a chat (ENG-119). Pessimistic: the server decides first, then the lists move — a failed
+   * request must leave BOTH lists exactly as they were rather than optimistically hiding a chat that
+   * is still active.
+   */
+  const handleArchive = useCallback(
+    async (conv: ConversationSummary) => {
+      setArchivingId(conv.id)
+      try {
+        const res = await fetch(
+          `/api/agent/${workspace.id}/conversations/${conv.id}/archive`,
+          { method: 'POST' },
+        )
+        if (!res.ok) throw new Error(String(res.status))
+
+        setConversations((prev) => prev.filter((c) => c.id !== conv.id))
+        // R18 → R1: archiving the chat you are IN resets the panel to a fresh empty chat, and because
+        // handleNewChat sets conversationId = null — which flows through activeConversationId to
+        // ContentFeed — it also drives U1's reset, clearing an open piece in the right-hand panel.
+        // That reuse is the whole reason the locked decision chose "reset to a fresh chat"; do not
+        // replace this with a bespoke reset that skips the context, or the right panel goes stale.
+        if (conversationId === conv.id) handleNewChat()
+        // Only if the operator has actually looked at the Archived tab — no point fetching a list
+        // nobody is looking at.
+        if (archivedFetchedRef.current) refreshArchived()
+        toast.success('Chat archived')
+      } catch {
+        toast.error('Could not archive that chat')
+      } finally {
+        setArchivingId(null)
+      }
+    },
+    [workspace.id, conversationId, handleNewChat, refreshArchived],
+  )
+
+  /** Put an archived chat back in the active list. */
+  const handleUnarchive = useCallback(
+    async (conv: ConversationSummary) => {
+      setArchivingId(conv.id)
+      try {
+        const res = await fetch(
+          `/api/agent/${workspace.id}/conversations/${conv.id}/unarchive`,
+          { method: 'POST' },
+        )
+        if (!res.ok) throw new Error(String(res.status))
+
+        setArchivedConversations((prev) => prev.filter((c) => c.id !== conv.id))
+        await refreshConversations()
+        toast.success('Chat restored')
+      } catch {
+        toast.error('Could not restore that chat')
+      } finally {
+        setArchivingId(null)
+      }
+    },
+    [workspace.id, refreshConversations],
+  )
 
   // U4: attach images (picker / paste / drop). Each file uploads immediately via the Server
   // Action (large files must not hit the 4.5MB API-route cap); the chip shows a local preview
@@ -713,45 +919,74 @@ export function ChatPanel() {
             </span>
           </button>
 
-          {/* Dropdown */}
+          {/* ─── Chat switcher (KTD9) ───
+              The single surface for session management: Active/Archived tabs over the conversation
+              list, with a per-row archive control. The chat HEADER is deliberately left alone — see
+              the switcher state block above for why. */}
           {dropdownOpen && (
-            <div className="absolute top-full left-0 right-0 mt-1 bg-card border rounded-lg shadow-lg z-50 max-h-[300px] overflow-y-auto">
-              {/* The switcher carries its own quiet loading state (ENG-118) — the message area no
-                  longer waits on this fetch, so a slow list must say so HERE rather than as a
-                  full-panel spinner over an empty chat. */}
-              {loadingList && conversations.length === 0 ? (
-                <div className="flex items-center gap-2 px-3 py-3 text-[11px] text-muted-foreground">
+            <div className="absolute top-full left-0 right-0 mt-1 bg-card border rounded-lg shadow-lg z-50 max-h-[340px] overflow-y-auto">
+              <div className="flex border-b border-black/10 text-[11px] font-medium">
+                {(['active', 'archived'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    onClick={() => setSwitcherTab(tab)}
+                    className={`flex-1 px-3 py-2 capitalize transition-colors ${
+                      switcherTab === tab
+                        ? 'text-primary border-b-2 border-primary -mb-px'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {tab}
+                  </button>
+                ))}
+              </div>
+
+              {switcherTab === 'active' ? (
+                /* The switcher carries its own quiet loading state (ENG-118) — the message area no
+                   longer waits on this fetch, so a slow list must say so HERE rather than as a
+                   full-panel spinner over an empty chat. */
+                loadingList && conversations.length === 0 ? (
+                  <SwitcherNote>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Loading chats…
+                  </SwitcherNote>
+                ) : conversations.length === 0 ? (
+                  <SwitcherNote>No previous chats yet.</SwitcherNote>
+                ) : (
+                  <div className="p-1.5">
+                    {conversations.map((conv) => (
+                      <ConversationRow
+                        key={conv.id}
+                        conv={conv}
+                        isCurrent={conv.id === conversationId}
+                        onSelect={switchConversation}
+                        action="archive"
+                        onAction={handleArchive}
+                        busy={archivingId === conv.id}
+                      />
+                    ))}
+                  </div>
+                )
+              ) : loadingArchived && archivedConversations.length === 0 ? (
+                <SwitcherNote>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Loading chats…
-                </div>
-              ) : conversations.length === 0 ? (
-                <div className="px-3 py-3 text-[11px] text-muted-foreground">
-                  No previous chats yet.
-                </div>
+                  Loading archived chats…
+                </SwitcherNote>
+              ) : archivedConversations.length === 0 ? (
+                <SwitcherNote>No archived chats.</SwitcherNote>
               ) : (
                 <div className="p-1.5">
-                    {conversations.map((conv) => (
-                      <button
-                        key={conv.id}
-                        onClick={() => switchConversation(conv)}
-                        className={`w-full flex items-start gap-2 px-3 py-2 text-left rounded-md transition-colors ${
-                          conv.id === conversationId
-                            ? 'bg-primary/5 text-foreground'
-                            : 'hover:bg-muted/50 text-foreground'
-                        }`}
-                      >
-                        <MessageSquare className="h-3.5 w-3.5 mt-0.5 flex-shrink-0 text-muted-foreground" />
-                        <div className="min-w-0 flex-1">
-                          <p className="font-sans text-xs font-medium truncate">
-                            {conv.title}
-                          </p>
-                          <p className="font-sans text-[10px] text-muted-foreground mt-0.5">
-                            {formatRelativeTime(conv.created_at)}
-                            {conv.owner ? ` · started by ${conv.owner.name}` : ''}
-                          </p>
-                        </div>
-                      </button>
-                    ))}
+                  {archivedConversations.map((conv) => (
+                    <ConversationRow
+                      key={conv.id}
+                      conv={conv}
+                      isCurrent={conv.id === conversationId}
+                      onSelect={switchConversation}
+                      action="restore"
+                      onAction={handleUnarchive}
+                      busy={archivingId === conv.id}
+                    />
+                  ))}
                 </div>
               )}
             </div>
