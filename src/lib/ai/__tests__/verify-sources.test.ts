@@ -231,15 +231,41 @@ describe('timeouts and fail-closed judging', () => {
     expect(res.outage).toBe(false)
   })
 
+  it('an SSRF rejection from safeFetch maps to reason "blocked"; a generic throw maps to "fetch_failed"', async () => {
+    // safeFetch throws a "…private address…"/"Blocked…" message for an SSRF rejection (pre-connect DNS
+    // OR connect-time lookup); anything else is a network failure. Both DROP the source (fail-closed);
+    // this asserts the distinct machine-readable cause so the R7 log / follow-up can tell them apart.
+    route({
+      'https://ssrf.example/1': { throwErr: new Error('Internal or private URLs are not allowed') },
+      'https://down.example/2': { throwErr: new Error('ECONNREFUSED') },
+    })
+
+    const res = await verifySources({
+      candidates: [cand('https://ssrf.example/1'), cand('https://down.example/2')],
+      topic: 't',
+      model: MODEL,
+    })
+
+    expect(res.verified).toHaveLength(0)
+    expect(res.rejected).toContainEqual({ url: 'https://ssrf.example/1', finalUrl: 'https://ssrf.example/1', reason: 'blocked', httpStatus: null })
+    expect(res.rejected).toContainEqual({ url: 'https://down.example/2', finalUrl: 'https://down.example/2', reason: 'fetch_failed', httpStatus: null })
+    // The judge is never reached for a fetch-layer rejection.
+    expect(judgeMock).not.toHaveBeenCalled()
+  })
+
   it('a judge THROW drops the source (fail closed), never admits it', async () => {
     route({ 'https://news.example/a': { response: makeResponse(html('some text')) } })
     judgeMock.mockRejectedValue(new Error('judge boom'))
 
     const res = await verifySources({ candidates: [cand('https://news.example/a')], topic: 't', model: MODEL })
 
+    // The safety property: the source is DROPPED, never admitted.
     expect(res.verified).toHaveLength(0)
     expect(res.rejected[0].reason).toBe('judge_failed')
-    expect(res.outage).toBe(false)
+    // And because the ONLY judged item fail-closed, this is (correctly) an outage — a lone
+    // fail-closed sentinel is unambiguously a judge that did not run, so the U3 caller RETRIES
+    // rather than reporting a permanent `no_survivors` (the >=1 floor, not >=2).
+    expect(res.outage).toBe(true)
   })
 
   it('a closed verdict for one source drops only that source', async () => {
@@ -284,6 +310,28 @@ describe('outage canary (unanimous fail-closed sentinel vs genuine unanimity)', 
     expect(res.verified).toHaveLength(0)
     expect(res.rejected).toHaveLength(3)
     expect(res.rejected.every((r) => r.reason === 'judge_failed')).toBe(true)
+  })
+
+  it('a SINGLE judged item that fail-closes (others rejected pre-judge) → outage, not no_survivors (>=1 floor)', async () => {
+    // The exact case the >=1 floor fixes: two candidates are rejected BEFORE the judge (non-HTML),
+    // and the ONLY candidate that reaches the judge fail-closes. A >=2 floor left judged.length===1
+    // and reported this as a permanent `no_survivors` (nudging the U3 caller to abandon / reframe a
+    // possibly-verifiable topic); a lone fail-closed sentinel is really a transient judge outage.
+    route({
+      'https://a.example/1': { response: makeResponse('%PDF-1.7', { contentType: 'application/pdf' }) },
+      'https://b.example/2': { response: makeResponse('{}', { contentType: 'application/json' }) },
+      'https://c.example/3': { response: makeResponse(html('reaches the judge')) },
+    })
+    judgeMock.mockResolvedValue(CLOSED)
+
+    const res = await verifySources({
+      candidates: [cand('https://a.example/1'), cand('https://b.example/2'), cand('https://c.example/3')],
+      topic: 't',
+      model: MODEL,
+    })
+
+    expect(res.verified).toHaveLength(0)
+    expect(res.outage).toBe(true)
   })
 
   it('identical GENUINE "supports" verdicts do NOT trip the canary — they verify', async () => {

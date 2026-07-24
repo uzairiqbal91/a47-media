@@ -95,6 +95,11 @@ export function isPrivateIpAddress(ip: string): boolean {
   if (addr.includes(':')) {
     if (addr === '::1' || addr === '::' || addr.startsWith('::ffff:')) return true
     if (addr.startsWith('fe80:') || addr.startsWith('fc') || addr.startsWith('fd')) return true
+    // NAT64 (RFC 6052 well-known `64:ff9b::/96` and RFC 8215 local-use `64:ff9b:1::/48`): the low 32
+    // bits embed an IPv4 address a NAT64 gateway translates to. On a host with NAT64, `64:ff9b::7f00:1`
+    // reaches 127.0.0.1 while presenting as a "public" IPv6 — so both the per-hop DNS check and the
+    // connect-time lookup would pass it. Block the whole prefix; we never legitimately fetch via NAT64.
+    if (addr.startsWith('64:ff9b:')) return true
     return false
   }
   // Anything that is neither a well-formed IPv4 nor an IPv6 literal is not a resolvable public
@@ -217,6 +222,18 @@ export async function safeFetch(
   let current = url
   for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop++) {
     await assertUrlSafeToFetch(current)
+    // Per-hop port allowlist for the hostile-URL posture. `assertUrlSafeToFetch` validates the host
+    // and its resolved IPs but NOT the port, so a candidate can 302 to `http://public-host:6379/`
+    // (Redis) etc. and we would issue a blind server-side connect to an arbitrary public TCP port on
+    // an INTERMEDIATE hop — before any final-URL port re-check the caller does. Gated on the same
+    // opt-in flag as the connect-time IP check so pre-existing callers that fetch non-standard ports
+    // are unaffected; only attacker-controlled-URL callers (the source verifier) restrict to 80/443.
+    if (options?.connectTimeIpCheck) {
+      const port = (() => { try { return new URL(current).port } catch { return '' } })()
+      if (port && port !== '80' && port !== '443') {
+        throw new Error('Blocked: disallowed port on a hostile-URL fetch (only 80/443 permitted)')
+      }
+    }
     const fetchInit: Record<string, unknown> = { ...init, redirect: 'manual' }
     if (dispatcher) fetchInit.dispatcher = dispatcher
     const res = await fetch(current, fetchInit as RequestInit)

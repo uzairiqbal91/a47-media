@@ -105,9 +105,36 @@ function sourceLabel(s: Source): string {
 /** The marker every rendered block starts with — used to detect/avoid double-appending. */
 export const SOURCES_MARKER = 'Sources:'
 
-/** True if a caption/body already carries a rendered sources block (avoid double-append). */
+/**
+ * STRUCTURAL marker that only OUR text-body footnote emits (`formatSourceFootnote` /
+ * `appendFootnoteToTextContent`): the `---` rule line immediately above `Sources:`. Unlike the bare
+ * `SOURCES_MARKER` substring, a caption/body a user or model authored with a fabricated "Sources:"
+ * line does NOT contain this, so deduping on it prevents a fabricated line from suppressing the real
+ * verified footnote. The WordPress route pioneered this; it is centralised here so every caller
+ * dedupes identically.
+ */
+export const STRUCTURAL_SOURCES_MARKER = `---\n${SOURCES_MARKER}`
+
+/**
+ * True if a caption/body already carries a rendered sources block (avoid double-append).
+ *
+ * DELIBERATELY a bare-substring test — retained for callers that only need a cheap "does this text
+ * mention sources at all" check. It is NOT safe as an idempotency guard against fabricated input:
+ * a client/model caption containing the literal "Sources:" trips it. Publish gating that must not
+ * let a fabricated line suppress the real verified sources uses {@link hasStructuredSourcesBlock}
+ * (or dedupes against the exact emitted block) instead.
+ */
 export function hasSourcesBlock(text: string | null | undefined): boolean {
   return !!text && text.includes(SOURCES_MARKER)
+}
+
+/**
+ * True if a body already carries OUR structural footnote (the `---\nSources:` rule). Safe as an
+ * idempotency guard against attacker/model-authored text: a fabricated bare "Sources:" line does
+ * NOT satisfy it, so the real verified footnote is still appended rather than silently dropped.
+ */
+export function hasStructuredSourcesBlock(text: string | null | undefined): boolean {
+  return !!text && text.includes(STRUCTURAL_SOURCES_MARKER)
 }
 
 /**

@@ -101,6 +101,17 @@ export type ResearchTopicResult =
 
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
 
+/** Bound the Tavily request itself — a bare `fetch` inherits no timeout, so a slow Tavily would add
+ *  unbounded latency under the 120s route budget. A timeout aborts to `null` → the Grok fallback. */
+const TAVILY_TIMEOUT_MS = 8_000
+
+/** Bound the Grok `:online` FALLBACK when it runs under the `researchTopicToArticle` route budget.
+ *  `callOpenRouter` defaults to a 180s timeout AND 3 retries (~540s worst case); left unbounded, a
+ *  Tavily outage that falls through to Grok would blow the 120s route and hard-kill it as a raw 504
+ *  instead of returning the graceful `backend_unavailable` (503). Brand deep-research (`searchWeb`)
+ *  keeps the generous defaults — it is not under this route budget. */
+const GROK_FALLBACK_TIMEOUT_MS = 30_000
+
 /** A readable source name from a URL host (e.g. `https://www.reuters.com/…` → "reuters.com"). */
 function sourceNameFromUrl(url: string): string {
   try {
@@ -154,6 +165,8 @@ export async function tavilySearch(
         // Opt-in per caller — omit the key entirely when off so the brand-research request is byte-for-byte unchanged.
         ...(options.includeRawContent ? { include_raw_content: true } : {}),
       }),
+      // A slow Tavily must not stall the whole route — abort to `null` (→ Grok fallback) on timeout.
+      signal: AbortSignal.timeout(TAVILY_TIMEOUT_MS),
     })
     if (!resp.ok) return null
     const data = (await resp.json()) as {
@@ -210,11 +223,17 @@ function isHttpUrl(value: unknown): value is string {
  * Returns null when nothing parses OR nothing survives validation, preserving the "fall through to []"
  * contract its callers rely on.
  */
-async function grokSearch(topic: string): Promise<WebSource[] | null> {
+async function grokSearch(
+  topic: string,
+  options: { timeout?: number; maxRetries?: number } = {},
+): Promise<WebSource[] | null> {
   const raw = await callOpenRouter(
     TOPIC_RESEARCH_SYSTEM_PROMPT,
     `Research this topic thoroughly: ${topic}`,
-    { model: GROK_SEARCH_MODEL, temperature: 0.3, maxTokens: 4096 },
+    // Bounded per-caller: the research route passes a short timeout + a single retry so a Tavily
+    // outage that falls through here fails FAST and graceful; brand deep-research passes nothing and
+    // keeps callOpenRouter's generous 180s/3-retry defaults.
+    { model: GROK_SEARCH_MODEL, temperature: 0.3, maxTokens: 4096, ...options },
   )
   const parsed = parseAIResponse(raw)
   if (!parsed || !Array.isArray(parsed) || parsed.length === 0) return null
@@ -295,7 +314,7 @@ export async function researchTopicToArticle(params: {
     (await tavilySearch(topic, 'news', {
       includeRawContent: true,
       scoreFloor: RESEARCH_SCORE_FLOOR,
-    })) ?? (await grokSearch(topic))
+    })) ?? (await grokSearch(topic, { timeout: GROK_FALLBACK_TIMEOUT_MS, maxRetries: 1 }))
   // Retrieval-empty is an OUTAGE, not a no-survivors verdict (KTD8): we never got to judge anything,
   // so "we couldn't verify sources" would be a lie — both backends simply failed to return.
   if (!webSources || webSources.length === 0) {

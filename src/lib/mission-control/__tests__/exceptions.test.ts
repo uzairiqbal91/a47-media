@@ -9,7 +9,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: vi.fn() }))
 
 import { createServiceClient } from '@/lib/supabase/server'
-import { listExceptions } from '@/lib/mission-control/exceptions'
+import { listExceptions, sortExceptions, type WorkspaceException } from '@/lib/mission-control/exceptions'
 
 const WS = 'ws-1'
 const STAFF = 'staff-1'
@@ -29,6 +29,9 @@ function makeService(opts: {
   tables: Record<string, TableData>
 }) {
   const queried: string[] = []
+  // Records every `.in(column, values)` call with the table it was on, so a test can assert the
+  // interactive-exclusion filter (`.in('trigger_type', ['automation','cron'])`) is actually applied.
+  const ins: Array<{ table: string; column: string; values: unknown }> = []
   const empty: TableData = { data: [], count: 0 }
   function builder(table: string) {
     queried.push(table)
@@ -36,7 +39,7 @@ function makeService(opts: {
     const b: Record<string, unknown> = {}
     const chain = () => b
     b.select = chain
-    b.in = chain
+    b.in = (column: string, values: unknown) => { ins.push({ table, column, values }); return b }
     b.eq = chain
     b.is = chain
     b.order = chain
@@ -50,7 +53,7 @@ function makeService(opts: {
       fn === 'is_staff' ? { data: opts.isStaff ?? true, error: null } : { data: null, error: null },
     from: (t: string) => builder(t),
   }
-  return { service, queried }
+  return { service, queried, ins }
 }
 
 beforeEach(() => vi.clearAllMocks())
@@ -142,5 +145,47 @@ describe('listExceptions — failed_task lane (U6 Half B)', () => {
     const out = await listExceptions('nobody')
     expect(out).toEqual({ exceptions: [], total: 0 })
     expect(queried).not.toContain('agent_tasks')
+  })
+
+  it('scopes the agent_tasks lane to UNATTENDED triggers (automation/cron) so interactive-chat failures never surface', async () => {
+    // The `.in('trigger_type', ['automation','cron'])` filter is what keeps a live, human-watched chat
+    // failure out of the exception queue. Removing it would flood the queue with interactive failures;
+    // assert the filter is applied on the agent_tasks lane.
+    const { service, ins } = makeService({
+      tables: { client_workspaces: { data: [{ id: WS, name: 'Acme' }], count: 1 } },
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    await listExceptions(STAFF)
+
+    const triggerFilter = ins.find((i) => i.table === 'agent_tasks' && i.column === 'trigger_type')
+    expect(triggerFilter).toBeDefined()
+    expect(triggerFilter!.values).toEqual(['automation', 'cron'])
+  })
+})
+
+describe('sortExceptions — urgency first, then oldest', () => {
+  const ex = (kind: WorkspaceException['kind'], createdAt: string, id: string): WorkspaceException => ({
+    id, kind, workspaceId: WS, workspaceName: 'Acme', title: 't', detail: 'd', href: '/x', createdAt,
+  })
+
+  it('orders by kind priority (approval > review > failed_run > failed_task), then oldest-first within a kind', async () => {
+    const unsorted = [
+      ex('failed_task', '2026-07-01T00:00:00Z', 'a'),
+      ex('content_review', '2026-07-05T00:00:00Z', 'b'),
+      ex('compliance_approval', '2026-07-10T00:00:00Z', 'c'),
+      ex('failed_run', '2026-07-02T00:00:00Z', 'd'),
+      ex('content_review', '2026-07-03T00:00:00Z', 'e'), // older review → must precede 'b'
+    ]
+
+    const sorted = sortExceptions(unsorted).map((e) => `${e.kind}:${e.id}`)
+
+    expect(sorted).toEqual([
+      'compliance_approval:c',
+      'content_review:e', // oldest review first
+      'content_review:b',
+      'failed_run:d',
+      'failed_task:a',
+    ])
   })
 })

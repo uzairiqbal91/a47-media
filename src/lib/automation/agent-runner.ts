@@ -230,8 +230,11 @@ export async function runWorkspaceAgentTurn(
 
   const rawStatus = (finalTask?.status as string | undefined) ?? 'failed'
   const completed = Boolean((finalTask?.output as { completed?: boolean } | null)?.completed)
-  // The reason the loop already recorded on the task (e.g. the U6 no-survivors failure the agent hit
-  // when it could not verify sources). Carried into the outcome so notify + the exception lane say WHY.
+  // Whatever error the loop itself recorded on the task — written only when the loop CAUGHT a thrown
+  // exception. NOTE: a U6 no-survivors research result is a tool-result failure, NOT a throw, so the
+  // loop does not record its specific reason here today; that reason reaching `agent_tasks.error` is
+  // a documented follow-up (agent-loop semantics). Carried through when present so notify + the
+  // exception lane show the real reason instead of a generic one.
   const recordedFailureReason = (finalTask?.error as string | null | undefined) ?? undefined
 
   // Iteration-exhausted: loop self-marked 'completed' but output.completed=false → not a real success.
@@ -264,7 +267,23 @@ export async function runWorkspaceAgentTurn(
     return { ok: true, status: 'completed', draftProduced: true, taskId, conversationId }
   }
 
-  // Any other terminal state (e.g. 'failed' — including the U6 no-survivors failure the loop wrote) —
-  // non-success, no draft. Carry the task's own error as the operator-readable reason.
+  // Defensive: the loop should always have written a terminal status, but if a DOUBLE DB-write
+  // failure (the finalize UPDATE threw AND the catch-block 'failed' UPDATE threw) left the row in a
+  // NON-terminal active state, it would strand — permanently consuming a workspace concurrency slot
+  // (the guard counts pending/processing/executing) and never surfacing on the failed-task exception
+  // lane (which filters status='failed'), i.e. silent on the exact unattended path with no human
+  // watching. Rewrite it to a terminal 'failed' so the slot frees and the operator sees it. (KTD3 is
+  // precisely "do not trust the loop's status"; this closes the residual it didn't cover.)
+  if (rawStatus === 'pending' || rawStatus === 'processing' || rawStatus === 'executing') {
+    const reason = recordedFailureReason ?? 'Automation run ended in a non-terminal state.'
+    await serviceClient
+      .from('agent_tasks')
+      .update({ status: 'failed', error: reason })
+      .eq('id', taskId)
+    return { ok: true, status: 'incomplete', draftProduced: false, failureReason: reason, taskId, conversationId }
+  }
+
+  // Any other terminal state (e.g. 'failed' — including the U6 no-survivors failure, when the loop
+  // caught a thrown error) — non-success, no draft. Carry the task's own error as the reason.
   return { ok: true, status: 'incomplete', draftProduced: false, failureReason: recordedFailureReason, taskId, conversationId }
 }

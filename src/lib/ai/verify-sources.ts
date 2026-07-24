@@ -468,9 +468,16 @@ export async function verifySources(args: VerifySourcesArgs): Promise<VerifySour
   // ran — that is the transient outage the U3 caller must retry, NOT reframe. Using identical
   // verdicts here would misread genuine unanimity as an outage, permanently blocking valid research
   // and making the no_survivors→reframe path unreachable. `isDegenerateBatch` stays exported for
-  // other callers; it is just not the signal for THIS decision. Needs ≥2 judged items.
+  // other callers; it is just not the signal for THIS decision.
+  //
+  // The floor is ONE judged item, not two: a `failed: true` sentinel is UNAMBIGUOUSLY a judgment
+  // that did not complete (unlike `isDegenerateBatch`, which needs ≥2 to distinguish genuine
+  // unanimity from a stuck model, there is no such ambiguity for the fail-closed flag). Requiring ≥2
+  // let a lone judged item that fail-closed (e.g. 7 of 8 candidates rejected pre-judge, the 8th hit
+  // a judge outage) fall through as a real `no_survivors` — nudging the U3 caller to abandon or
+  // reframe-to-opinion a topic that may well be verifiable, the exact split U3 exists to preserve.
   const judged = results.filter((r): r is ItemResult & { verdict: GroundedVerdict } => !!r.verdict).map((r) => r.verdict)
-  const outage = judged.length >= 2 && judged.every((v) => v.failed)
+  const outage = judged.length >= 1 && judged.every((v) => v.failed)
 
   const verified: VerifiedSource[] = []
   const rejected: RejectedSource[] = []

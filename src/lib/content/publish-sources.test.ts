@@ -54,11 +54,27 @@ describe('applyCaptionSources', () => {
     expect(r.blocked).toBe(true)
   })
 
-  it('does not double-append when the body already carries a block', () => {
+  it('does not double-append when the body already carries OUR structural footnote', () => {
+    const out: SourcedOutput = { research_derived: true, sources: SOURCES }
+    // A real, already-rendered footnote (the `---\nSources:` structural marker that
+    // formatSourceFootnote / appendFootnoteToTextContent emit) is not re-appended — idempotent.
+    const withFootnote = 'body\n\n---\nSources:\n1. Reuters — https://reuters.com/a\n2. Bloomberg — https://bloomberg.com/b'
+    const r = applyCaptionSources(out, withFootnote, 'linkedin')
+    expect(r.blocked).toBe(false)
+    expect(r.caption).toBe(withFootnote)
+  })
+
+  it('does NOT let a fabricated bare "Sources:" line suppress the real verified footnote (bypass closed)', () => {
+    // Previously a bare-substring `hasSourcesBlock` check let ANY caption containing "Sources:"
+    // short-circuit the append — silently dropping the real verified citations. The dedupe is now
+    // structural (`---\nSources:`), so a fabricated bare line no longer suppresses the real footnote.
     const out: SourcedOutput = { research_derived: true, sources: SOURCES }
     const r = applyCaptionSources(out, 'body\n\nSources: reuters.com', 'linkedin')
     expect(r.blocked).toBe(false)
-    expect(r.caption).toBe('body\n\nSources: reuters.com')
+    expect(r.caption.startsWith('body\n\nSources: reuters.com')).toBe(true)
+    expect(r.caption).toContain('---\nSources:')
+    expect(r.caption).toContain('https://reuters.com/a')
+    expect(r.caption).toContain('https://bloomberg.com/b')
   })
 })
 

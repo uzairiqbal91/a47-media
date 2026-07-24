@@ -43,6 +43,15 @@ vi.mock('@/lib/social/wordpress/wordpress-client', () => ({ publishToWordPress: 
 // sharp is a heavy native import at the top of the WordPress route; it is never invoked here
 // (no featured image), so a bare stub keeps the module importable.
 vi.mock('sharp', () => ({ default: vi.fn() }))
+// social/post (the Post-for-Me aggregator reaching IG/TikTok/FB/YouTube) deps. The gate
+// (applyCaptionSources) stays REAL; createPost is stubbed so we can assert it is NOT reached when
+// the gate blocks. isTokenExpiredError must be a real-ish fn (called on the failure path).
+vi.mock('@/lib/social/postforme-client', () => ({
+  createPost: vi.fn(),
+  isTokenExpiredError: vi.fn(() => false),
+}))
+vi.mock('@/lib/social/prepare-media', () => ({ prepareMediaForPostForMe: vi.fn() }))
+vi.mock('@/lib/compliance/publish-state', () => ({ beginPublishing: vi.fn(), rollupFromPosts: vi.fn() }))
 
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { verifyContentOutputOwnership } from '@/lib/social/verify-ownership'
@@ -57,6 +66,8 @@ import { POST as liText } from '@/app/api/linkedin/post-text/route'
 import { POST as liImage } from '@/app/api/linkedin/post-image/route'
 import { POST as liMulti } from '@/app/api/linkedin/post-multi-image/route'
 import { POST as wpPublish } from '@/app/api/social/wordpress/publish/route'
+import { POST as socialPost } from '@/app/api/social/post/route'
+import { createPost } from '@/lib/social/postforme-client'
 
 const SOURCES = [
   { url: 'https://reuters.com/a', source_name: 'Reuters' },
@@ -169,6 +180,28 @@ describe('client-text publish routes — source gate (X + LinkedIn)', () => {
       expect(shipped.startsWith('Body text.')).toBe(true)
       expect(shipped).toContain('Sources:')
       expect(shipped).toContain('reuters.com')
+    })
+
+    it(`${r.name} STILL appends the real verified sources when the client caption fabricates a bare "Sources:" line (structural dedupe, not substring)`, async () => {
+      // The bypass this guards: a research-derived piece WITH real verified sources, whose
+      // client-authored caption merely contains the literal "Sources:", must NOT satisfy the
+      // idempotency check and silently drop the real citations. `applyCaptionSources` dedupes on
+      // the structural `---\nSources:` marker (text) / the exact emitted block (caption), not a bare
+      // substring — so the verified reuters/bloomberg URLs still ship. (A bare-substring dedupe here
+      // let the piece publish with the fabricated line and none of the real sources.)
+      vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
+        id: 'co', research_derived: true, sources: SOURCES, ...r.media,
+      } as never)
+
+      await r.handler(r.build({ id: 'co', text: 'Big news today. Sources: link in bio' }))
+
+      expect(tryClaimPostUpload).toHaveBeenCalledTimes(1)
+      const shipped = String(claimPayload()[r.field] ?? '')
+      // The client's own text is preserved…
+      expect(shipped.startsWith('Big news today. Sources: link in bio')).toBe(true)
+      // …AND the REAL verified sources are appended, not suppressed by the fabricated line.
+      expect(shipped).toContain('reuters.com')
+      expect(shipped).toContain('bloomberg.com')
     })
 
     it(`${r.name} leaves a non-research piece untouched (no append, no block)`, async () => {
@@ -292,6 +325,58 @@ describe('WordPress publish route — source gate', () => {
   })
 })
 
+// ── social/post (Post-for-Me aggregator: IG/TikTok/FB/YouTube) — BEHAVIORAL gate coverage ──
+// The structural discovery below only greps that this route REFERENCES the gate; it cannot catch a
+// regression that keeps the `applyCaptionSources(...)` call but drops the `if (sourced.blocked)
+// return 422` (or ships `baseCaption` instead of `sourced.caption`). This is the ONLY route reaching
+// Instagram/TikTok/Facebook/YouTube, so these drive the REAL gate on a non-delegated platform so
+// that removing the enforcement fails a test instead of silently shipping uncited research.
+describe('social/post aggregator route — source gate (Instagram / non-delegated platform)', () => {
+  function socialReq(platform: string, contentOutputId: string, caption: string) {
+    return new NextRequest('http://localhost/api/social/post', {
+      method: 'POST',
+      body: JSON.stringify({ contentOutputId, platform, payload: { caption } }),
+    })
+  }
+
+  it('refuses a research-derived piece with no sources (422, before createPost + claim)', async () => {
+    vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
+      id: 'co', research_derived: true, sources: [], generated_image_urls: ['https://cdn.example/a.png'],
+    } as never)
+
+    const res = await socialPost(socialReq('instagram', 'co', 'A caption.'))
+
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({ code: 'sources_required' })
+    // The refusal is BEFORE any platform submission or claim.
+    expect(createPost).not.toHaveBeenCalled()
+    expect(tryClaimPostUpload).not.toHaveBeenCalled()
+  })
+
+  it('lets a properly-sourced research piece past the gate (not 422; stops later at the connection lookup)', async () => {
+    vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
+      id: 'co', research_derived: true, sources: SOURCES, generated_image_urls: ['https://cdn.example/a.png'],
+    } as never)
+    // No social_connections row → the route 400s at "not connected", AFTER the gate passed. That
+    // non-422 outcome proves a properly-sourced piece is not wrongly blocked by the gate.
+    const svc = {
+      from: () => {
+        const b: Record<string, unknown> = {}
+        b.select = () => b
+        b.eq = () => b
+        b.single = async () => ({ data: null, error: null })
+        return b
+      },
+    }
+    vi.mocked(createServiceClient).mockResolvedValue(svc as never)
+
+    const res = await socialPost(socialReq('instagram', 'co', 'A caption.'))
+
+    expect(res.status).not.toBe(422)
+    expect(createPost).not.toHaveBeenCalled() // stopped at the connection lookup; the gate had already passed
+  })
+})
+
 // ── Structural discovery: no platform-submitting route may skip the gate ──
 describe('publish-surface coverage — no platform-reaching route bypasses the source gate', () => {
   const API_ROOT = path.join(process.cwd(), 'src', 'app', 'api')
@@ -301,9 +386,16 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
   // so they are deliberately not matched.
   const PLATFORM_SUBMIT_MARKERS: Array<{ label: string; re: RegExp }> = [
     { label: 'X tweet create', re: /api\.(twitter|x)\.com\/2\/tweets/ },
-    { label: 'LinkedIn post create', re: /rest\/posts/ },
+    { label: 'LinkedIn post create', re: /rest\/posts|\/ugcPosts/ },
     { label: 'WordPress publish', re: /publishToWordPress\s*\(/ },
     { label: 'Post-for-Me create', re: /\bcreatePost\s*\(/ },
+    // Future DIRECT-integration submission endpoints. These match NO route today (verified), so they
+    // add no false positives — but the day a direct Instagram Graph / TikTok / Threads publish route
+    // is added, discovery matches it and the gate assertion below forces it to wire the source gate,
+    // instead of silently escaping the (formerly Post-for-Me-only) marker set.
+    { label: 'Instagram Graph publish', re: /\/media_publish\b/ },
+    { label: 'TikTok content publish', re: /open\.tiktokapis\.com\/v2\/post/ },
+    { label: 'Threads publish', re: /graph\.threads\.net\/[^"'`]*\/threads_publish/ },
   ]
   // The gate is present when the route pulls in the publish-sources helpers.
   const GATE_MARKER = /@\/lib\/content\/publish-sources|applyCaptionSources|sourcesGateReason/
