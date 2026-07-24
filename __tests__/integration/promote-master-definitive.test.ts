@@ -17,13 +17,21 @@
  * file. Every assertion below would pass against a `vi.fn()` chain regardless of whether the
  * database behaves this way, which is exactly the point.
  *
- * The grant assertions matter for a second reason: the fix is a `CREATE OR REPLACE`, and this
- * project's baseline carries `ALTER DEFAULT PRIVILEGES FOR ROLE postgres … GRANT ALL ON
- * FUNCTIONS TO anon, authenticated`. Migrations run *as* postgres, so replacing the function
- * silently re-attaches EXECUTE to `anon`/`authenticated` unless the migration carries the full
- * revoke footer — re-opening sec-new-01 (identity-param SECURITY DEFINER RPC callable by any
- * signed-in user, forging `changed_by`). `scripts/compliance/revoke-probe.sql` is not wired
- * into CI, so nothing else would catch it on this function by name.
+ * ─── Why the grant assertions are here too ───
+ *
+ * The fix is a `CREATE OR REPLACE` on a SECURITY DEFINER RPC that takes a caller-supplied
+ * `p_user_id`, and this project's baseline carries `ALTER DEFAULT PRIVILEGES FOR ROLE postgres
+ * … GRANT ALL ON FUNCTIONS TO anon, authenticated` with migrations running *as* postgres —
+ * the sec-new-01 footgun that once left this exact function callable by any signed-in user
+ * (issue #270).
+ *
+ * Measured on PG17: a `CREATE OR REPLACE` of an EXISTING function PRESERVES its ACL, so a
+ * replace alone does not re-open it. `DROP` + `CREATE` — what a signature change is — does.
+ * These assertions therefore are not "the thing that catches a missing footer on a replace";
+ * they catch the signature-change case, and they hold the function to its documented
+ * service-role-only contract however it comes to be redefined. The harness reproduces the
+ * footgun for real (`rls-smoke.test.ts` proves REVOKE FROM PUBLIC is insufficient here), so a
+ * false pass is not on the table.
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import type { PoolClient } from 'pg'
@@ -223,8 +231,9 @@ describe('promote_master_to_definitive — the sibling guards survived the verba
 
 describe('promote_master_to_definitive — the CREATE OR REPLACE did not re-open EXECUTE', () => {
   it('is un-executable as anon and authenticated, and executable as service_role', async () => {
-    // AE2. This is the assertion that catches a future `CREATE OR REPLACE` shipped without the
-    // revoke footer. See this file's header for why the footer is mandatory on this project.
+    // AE2. Holds the function to its service-role-only contract however it is redefined —
+    // in particular a signature change, which is a DROP + CREATE and does re-attach the
+    // default privileges. See this file's header for the measured behaviour.
     const grants = await asAdmin(async (db) => {
       const { rows } = await db.query<{ anon: boolean; auth: boolean; svc: boolean }>(
         `SELECT has_function_privilege('anon', '${FN_SIG}', 'EXECUTE') AS anon,

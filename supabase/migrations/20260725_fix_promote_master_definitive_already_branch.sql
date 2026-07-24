@@ -33,19 +33,32 @@
 -- audit row). `__tests__/integration/promote-master-definitive.test.ts` asserts each sibling
 -- guard against a real Postgres precisely so an accidental behavioural change here is caught.
 --
--- ─── The revoke footer is MANDATORY, not decorative ───
+-- ─── The revoke footer ───
 --
 -- The baseline carries `ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL
--- ON FUNCTIONS TO anon, authenticated, service_role`, and migrations run AS postgres. So this
--- CREATE OR REPLACE re-attaches EXECUTE to anon and authenticated at creation time — silently
--- re-opening sec-new-01, in which any signed-in user can call this SECURITY DEFINER RPC
--- directly via PostgREST, forging `changed_by` audit attribution and mutating Definitive state
--- across every workspace. This function is named by name in
--- docs/solutions/security-issues/supabase-default-privileges-revoke-public-insufficient.md as
--- having previously been exposed exactly this way (fixed 2026-06-23, issue #270).
--- `REVOKE ... FROM PUBLIC` alone does NOT do it — the grants are attached to the roles
--- directly, not inherited from PUBLIC. scripts/compliance/revoke-probe.sql is not wired into
--- CI, which is why the integration test asserts has_function_privilege by name.
+-- ON FUNCTIONS TO anon, authenticated, service_role`, and migrations run AS postgres. That is
+-- the sec-new-01 footgun: a SECURITY DEFINER RPC taking a caller-supplied `p_user_id` lands
+-- executable by any signed-in user via PostgREST, who can then forge `changed_by` audit
+-- attribution and mutate Definitive state across every workspace. This function is named by
+-- name in docs/solutions/security-issues/supabase-default-privileges-revoke-public-insufficient.md
+-- as having been exposed exactly that way (fixed 2026-06-23, issue #270). Note also that
+-- `REVOKE ... FROM PUBLIC` alone does NOT close it — the grants are attached to the roles
+-- directly, not inherited from PUBLIC.
+--
+-- Measured on PG17 (2026-07-25), because the precise trigger matters and is easy to get wrong:
+--
+--     CREATE FUNCTION            → anon=true   (default privileges attach)
+--     + full revoke footer       → anon=false
+--     CREATE OR REPLACE, no footer → anon=false (ACL of an EXISTING function is PRESERVED)
+--     DROP + CREATE, no footer   → anon=true   (a new object: privileges attach again)
+--
+-- So a pure replace like this one does not by itself re-open anything, and prod confirms it
+-- (proacl was `{postgres=X/postgres,service_role=X/postgres}` both before and after this
+-- migration applied). The footer stays anyway: it is idempotent, it is what makes this file
+-- safe to re-run against a database where the function does NOT already exist, and it covers
+-- the day someone changes the signature — which is a DROP + CREATE, where the grants really do
+-- come back. `scripts/compliance/revoke-probe.sql` runs in the migrations-fresh-replay CI job
+-- and would catch that case; the integration test asserts this function by name as well.
 -- ============================================
 
 CREATE OR REPLACE FUNCTION promote_master_to_definitive(
