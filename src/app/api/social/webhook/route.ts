@@ -285,6 +285,24 @@ async function handlePostUpdate(
       contentOutputId = row.content_output_id
       publisherId = row.publisher_id
       platform = row.platform
+
+      // Same idempotency guard as the external_id path above. Without it a
+      // redelivery (or a webhook arriving after the poll cron already settled
+      // the row) re-runs markPostCompleted — which writes `url: opts.url ?? null`
+      // unconditionally, so a result payload carrying no URL would erase the
+      // stored permalink — and re-notifies the publisher a second time.
+      if (row.status === 'completed' && platform) {
+        const webhookUrl = extractUrlFromWebhook(data, platform)
+        if (webhookUrl) {
+          await serviceClient
+            .from('content_output_posts')
+            .update({ url: webhookUrl })
+            .eq('content_output_id', contentOutputId)
+            .eq('platform', platform)
+          console.log(`[social-webhook] Backfilled URL for ${platform}:`, webhookUrl)
+        }
+        return
+      }
     }
   }
 

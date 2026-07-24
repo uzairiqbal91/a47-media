@@ -80,6 +80,7 @@ export async function verifyContentOutputWorkspace(
         sources,
         research_derived,
         content_class,
+        review_status,
         created_at
       `,
     )

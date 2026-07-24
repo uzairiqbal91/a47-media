@@ -5,15 +5,7 @@ import {
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { disconnectAccount } from '@/lib/social/postforme-client'
-
-const VALID_PLATFORMS = new Set([
-  'youtube',
-  'tiktok',
-  'facebook',
-  'instagram',
-  'linkedin',
-  'x',
-])
+import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
 
 async function getActor(workspaceId: string) {
   const supabase = await createClient()
@@ -63,7 +55,7 @@ export async function DELETE(
 
     const body = await req.json().catch(() => ({}))
     const platform = typeof body.platform === 'string' ? body.platform : ''
-    if (!VALID_PLATFORMS.has(platform)) {
+    if (!VALID_SOCIAL_PLATFORMS.has(platform)) {
       return NextResponse.json({ error: 'A valid platform is required' }, { status: 400 })
     }
 
@@ -76,7 +68,14 @@ export async function DELETE(
     if (readError) throw readError
 
     if (connection?.postforme_account_id) {
-      await disconnectAccount(connection.postforme_account_id)
+      try {
+        await disconnectAccount(connection.postforme_account_id)
+      } catch (error) {
+        // Log but don't fail — still mark as disconnected locally, matching
+        // /api/social/disconnect. A provider outage must not leave the client
+        // showing "Connected" with no way for the operator to clear it.
+        console.error('[workspace social connector DELETE] Post for Me disconnect error:', error)
+      }
     }
 
     if (connection?.id) {

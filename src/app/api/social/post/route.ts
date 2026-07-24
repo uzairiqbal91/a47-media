@@ -24,6 +24,10 @@ import { getPostablePlatforms } from '@/lib/social/posting-registry'
 
 export const maxDuration = 120
 
+// Typed twin of VALID_SOCIAL_PLATFORMS (src/lib/social/posting-registry.ts).
+// Kept local because this route needs the Set to narrow `platform` to
+// SocialPlatform; the shared constant is a ReadonlySet<string> and cannot.
+// Same six members — update both together.
 const VALID_PLATFORMS = new Set<SocialPlatform>(['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'])
 
 const PLATFORM_NAMES: Record<string, string> = {
@@ -82,6 +86,21 @@ export async function POST(req: NextRequest) {
       : await verifyContentOutputOwnership(serviceClient, contentOutputId, user.id)
     if (!output) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    }
+
+    // Editorial approval gate — workspace/Mission Control publishes ONLY.
+    // `/api/content-feed/[id]/publish` already refuses anything that is not
+    // 'approved' or 'published', and this route is now a live posting surface
+    // for the very same client content (the workspace PublishDialog calls it),
+    // so without this a staff operator could post a client's draft or an
+    // explicitly REJECTED piece to that client's real social accounts.
+    // Self-serve library publishes are unaffected: that content has no review
+    // workflow, and its rows carry review_status 'draft' by default.
+    if (workspaceId && output.review_status !== 'approved' && output.review_status !== 'published') {
+      return NextResponse.json(
+        { error: 'This piece must be approved before it can be published.' },
+        { status: 400 },
+      )
     }
 
     // Enforce the same format-aware matrix server-side. Hiding a button in the

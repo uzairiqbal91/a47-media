@@ -87,13 +87,17 @@ export function UnifiedPostModal({
     if (initializedRef.current) return
     initializedRef.current = true
 
-    setCaption(defaultText || '')
+    // Clamp to the platform limit. `maxLength` on the textarea only constrains
+    // TYPING — a programmatically seeded caption bypasses it, so an article body
+    // pre-filled for X (280) would be submitted in full and rejected downstream
+    // (Post for Me posts a single X post; it does not split threads).
+    setCaption(limits?.caption ? (defaultText || '').slice(0, limits.caption) : defaultText || '')
     setTitle(articleTitle || '')
     setPrivacy('public')
     setModalState('idle')
     setErrorMessage('')
     setPostUrl(null)
-  }, [open, defaultText, articleTitle])
+  }, [open, defaultText, articleTitle, limits?.caption])
 
   // Poll content_output_posts for status updates.
   // After seeing 'completed', keep polling briefly for the URL (webhook may backfill it).

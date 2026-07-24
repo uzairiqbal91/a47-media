@@ -36,4 +36,11 @@ export interface ContentOutputDetails {
    * closed. Every gate-read select MUST include `created_at` so the grandfather never fails open.
    */
   created_at?: string | null
+  /**
+   * Editorial review state (`draft` | `approved` | `rejected` | `published`).
+   * The workspace/Mission Control publish path gates on it so a staff operator
+   * cannot post a client's unapproved piece live — `/api/content-feed/[id]/publish`
+   * already enforces the same rule. Only selected on workspace-scoped reads.
+   */
+  review_status?: string | null
 }

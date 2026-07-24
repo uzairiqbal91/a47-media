@@ -29,16 +29,30 @@ export const maxDuration = 60
 
 /**
  * Only reconcile posts whose status transitions are driven by Post for Me.
- * LinkedIn and X use direct integrations — their status comes from our own
- * code paths, so they don't need (and shouldn't be touched by) this cron.
+ *
+ * As of ENG-89 that is ALL SIX destinations. LinkedIn and X used to be direct
+ * integrations that settled `content_output_posts` synchronously in-request, so
+ * this cron deliberately skipped them. They are now submitted to Post for Me
+ * like every other platform, and their only settlement path is the async
+ * webhook — so they need this fallback MORE than the original four, not less.
+ * Keep this list in sync with VALID_SOCIAL_PLATFORMS minus `wordpress`.
  */
-const PFM_PLATFORMS: SocialPlatform[] = ['youtube', 'tiktok', 'facebook', 'instagram']
+const PFM_PLATFORMS: SocialPlatform[] = [
+  'youtube',
+  'tiktok',
+  'facebook',
+  'instagram',
+  'linkedin',
+  'x',
+]
 
 const PLATFORM_NAMES: Record<string, string> = {
   youtube: 'YouTube',
   tiktok: 'TikTok',
   facebook: 'Facebook',
   instagram: 'Instagram',
+  linkedin: 'LinkedIn',
+  x: 'X',
 }
 
 const ALLOWED_URL_HOSTS: Record<string, string[]> = {
@@ -46,6 +60,8 @@ const ALLOWED_URL_HOSTS: Record<string, string[]> = {
   tiktok: ['tiktok.com'],
   facebook: ['facebook.com', 'fb.com', 'fb.watch'],
   instagram: ['instagram.com'],
+  linkedin: ['linkedin.com'],
+  x: ['x.com', 'twitter.com', 't.co'],
 }
 
 function isUrlAllowedForPlatform(url: string, platform: string): boolean {

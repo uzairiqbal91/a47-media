@@ -460,14 +460,47 @@ describe('social/post aggregator route — source gate (Instagram / non-delegate
     })
   }
 
+  // The route re-derives the format/platform matrix server-side BEFORE the source gate
+  // (ENG-89), reading runs.format_specs. Without a runs row that resolves to an
+  // Instagram-eligible format, every request 422s on format eligibility and never reaches
+  // the ENG-90 gate these tests exist to protect. Stub `runs` as a graphic::Infographic
+  // run (-> instagram/single_image) and `social_connections` as absent, so the route stops
+  // at "not connected" only AFTER both gates have run.
+  function socialService() {
+    return {
+      from: (table: string) => {
+        const b: Record<string, unknown> = {}
+        b.select = () => b
+        b.eq = () => b
+        b.is = () => b
+        const row =
+          table === 'runs'
+            ? { format_specs: { format: 'graphic', spec_name: 'Infographic' } }
+            : null
+        b.single = async () => ({ data: row, error: null })
+        b.maybeSingle = async () => ({ data: row, error: null })
+        return b
+      },
+    }
+  }
+
+  // A single generated image -> hasSingleImage -> instagram is an eligible destination.
+  const IMAGE_OUTPUT = {
+    id: 'co',
+    run_id: 'run-1',
+    content_class: 'factual',
+    research_derived: true,
+    generated_image_urls: ['https://cdn.example/a.png'],
+  }
+
   it('refuses a research-derived piece with no sources (422, before createPost + claim)', async () => {
-    vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-      id: 'co', content_class: 'factual', research_derived: true, sources: [], generated_image_urls: ['https://cdn.example/a.png'],
-    } as never)
+    vi.mocked(verifyContentOutputOwnership).mockResolvedValue({ ...IMAGE_OUTPUT, sources: [] } as never)
+    vi.mocked(createServiceClient).mockResolvedValue(socialService() as never)
 
     const res = await socialPost(socialReq('instagram', 'co', 'A caption.'))
 
     expect(res.status).toBe(422)
+    // Specifically the SOURCE refusal, not the format-eligibility 422 that now precedes it.
     await expect(res.json()).resolves.toMatchObject({ code: 'sources_required' })
     // The refusal is BEFORE any platform submission or claim.
     expect(createPost).not.toHaveBeenCalled()
@@ -475,21 +508,10 @@ describe('social/post aggregator route — source gate (Instagram / non-delegate
   })
 
   it('lets a properly-sourced research piece past the gate (not 422; stops later at the connection lookup)', async () => {
-    vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-      id: 'co', content_class: 'factual', research_derived: true, sources: SOURCES, generated_image_urls: ['https://cdn.example/a.png'],
-    } as never)
+    vi.mocked(verifyContentOutputOwnership).mockResolvedValue({ ...IMAGE_OUTPUT, sources: SOURCES } as never)
     // No social_connections row → the route 400s at "not connected", AFTER the gate passed. That
     // non-422 outcome proves a properly-sourced piece is not wrongly blocked by the gate.
-    const svc = {
-      from: () => {
-        const b: Record<string, unknown> = {}
-        b.select = () => b
-        b.eq = () => b
-        b.single = async () => ({ data: null, error: null })
-        return b
-      },
-    }
-    vi.mocked(createServiceClient).mockResolvedValue(svc as never)
+    vi.mocked(createServiceClient).mockResolvedValue(socialService() as never)
 
     const res = await socialPost(socialReq('instagram', 'co', 'A caption.'))
 

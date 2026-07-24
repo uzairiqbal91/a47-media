@@ -17,7 +17,7 @@ This doc is the **hub**: system-level map, data-model overview, integration inve
 | [AI-VIDEOS.md](AI-VIDEOS.md) | AI video studio: providers (Seedance/Wan/HappyHorse/HeyGen/Gemini Omni Flash), credits, CAS claims, SSRF allowlist |
 | [STORY-STUDIO.md](STORY-STUDIO.md) | Idea→beats→scenes→references→shots→episode; wizard + node-canvas; model auto-routing; CDN re-sync trap |
 | [UGC-REELS.md](UGC-REELS.md) | `ugc_ad`/`faceless`/`paper_explainer` reels; status-gated ready; ElevenLabs v3 measured timing; local ffmpeg handover |
-| [SOCIAL-POSTING.md](SOCIAL-POSTING.md) | Post for Me (5 platforms) + direct LinkedIn; `content_output_posts` source of truth |
+| [SOCIAL-POSTING.md](SOCIAL-POSTING.md) | Post for Me (all 6 platforms), workspace-scoped via `client_workspace_id`; `content_output_posts` source of truth |
 | [VIDEO-PIPELINE.md](VIDEO-PIPELINE.md) | VPS worker: FFmpeg pipeline, TTS, B-roll acquisition, Remotion overlays |
 | [CAROUSEL.md](CAROUSEL.md) | ⚠️ Largely retired (Jul 2026) — only the external n8n bridge routes survive |
 | [DESIGN.md](../DESIGN.md) | Single Editorial design system (cream/ink/rust, Fraunces + Inter) — prescriptive for all UI |
@@ -62,8 +62,7 @@ graph TB
     subgraph "External Systems"
         Worker["VPS video worker<br/>(FFmpeg/Remotion pipeline)"]
         n8n["n8n — legacy carousel images"]
-        PFM["Post for Me — 5 social platforms"]
-        LinkedIn["LinkedIn OAuth (direct)"]
+        PFM["Post for Me — all 6 social platforms"]
         Stripe["Stripe — checkout + webhooks"]
     end
 
@@ -92,7 +91,6 @@ graph TB
     API --> Worker
     API --> n8n
     API --> PFM
-    API --> LinkedIn
     API --> Stripe
 
     BytePlus -. "webhook /api/webhook/byteplus-video" .-> API
@@ -140,7 +138,7 @@ The dashboard was split into two audiences (plan `docs/plans/2026-07-21-002-*.md
 | Classic video pipeline | `/dashboard/video` | VPS worker (Express + FFmpeg + Remotion) | `videos`, `video_types`, `video_overlay_templates`, `presenters`, `video_voices` | VIDEO-PIPELINE.md |
 | Feed (articles → clusters → idea cards) | `/dashboard/articles`, workspace feed | crons: `feed-ingest`, `feed-embed`, `feed-cluster`, `feed-build`, `classify-articles` | `feed_articles`, `feed_cluster_centroids`, `feed_idea_cards` | this doc |
 | Graphics (Seedream-native) | workspace + studio | `render-native-graphic`, `infographic-image`, server-side text overlays | `content_outputs` | CAROUSEL.md (surviving path) |
-| Social publishing | workspace library publish modal | Post for Me + direct LinkedIn | `social_connections`, `content_output_posts` | SOCIAL-POSTING.md |
+| Social publishing | library publish modal + workspace publish dialog | Post for Me (6 platforms) | `social_connections` (workspace-scoped), `content_output_posts` | SOCIAL-POSTING.md |
 | Compliance review | workspace (regulated clients) | rulesets + approvals + HMAC audit chain + WORM export | `compliance_*` (9 tables) | this doc |
 | Brand identity | workspace Brand tab | brand-kit ingest + research + editorial guidelines | `brand_kits`, `brand_kit_assets`, `brand_kit_ingest_runs`, `brand_research_runs`, `brand_documents`, `brand_memory`, `editorial_guidelines(+_versions)` | WORKSPACE-MODEL.md |
 
@@ -561,7 +559,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 | Agent research | Tavily | `research_topic` tool |
 | Payments | Stripe | Checkout + webhooks |
 | Email | Resend | Transactional (investor inquiries, notifications) |
-| Social posting | Post for Me + direct LinkedIn | 5 platforms + LinkedIn fallback |
+| Social posting | Post for Me | 6 platforms (YouTube/TikTok/Facebook/Instagram/LinkedIn/X) |
 | Legacy automation | n8n | Carousel image generation only |
 | Video rendering | VPS worker (Express + FFmpeg + Remotion) | Classic pipeline |
 
@@ -616,7 +614,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 │   ├── feed/                      # build, rank, localize, sources
 │   ├── compliance/                # gate, audit-chain, audit-store, publish-guard, disclaimers
 │   ├── credits/                   # constants + credit helpers
-│   ├── social/                    # Post for Me + LinkedIn clients
+│   ├── social/                    # Post for Me client + shared posting helpers
 │   ├── clients/  mission-control/  content/  search/  podcast/  audio/  ingest/  email/
 │   ├── net/                       # safe-fetch (SSRF guard — relocated from RAG)
 │   ├── storage/                   # video upload, TOS client, completion handler
@@ -650,7 +648,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 | HeyGen | Avatar IV | I2V presenter video |
 | ElevenLabs | multilingual v2 / v3 with-timestamps | TTS + cloned voices |
 | Tavily | API | Agent research |
-| Post for Me | `postforme.dev` | YouTube/TikTok/Facebook/Instagram/X posting |
+| Post for Me | `postforme.dev` | YouTube/TikTok/Facebook/Instagram/LinkedIn/X posting |
 | Stripe | API + webhook | Billing |
 | VPS video worker | `VIDEO_WORKER_URL` | Classic video pipeline |
 | VPS stitch worker | `VIDEO_STITCH_WORKER_URL` | Agent-native video stitch |
@@ -965,7 +963,7 @@ Media generation (video/image/TTS) is provider-metered and credit-gated — see 
 - [AI-VIDEOS.md](./AI-VIDEOS.md) — AI video providers, credits, CAS claims
 - [STORY-STUDIO.md](./STORY-STUDIO.md) — Story Studio pipeline
 - [UGC-REELS.md](./UGC-REELS.md) — reels + paper-explainer
-- [SOCIAL-POSTING.md](./SOCIAL-POSTING.md) — Post for Me + LinkedIn
+- [SOCIAL-POSTING.md](./SOCIAL-POSTING.md) — Post for Me (6 platforms), workspace-scoped
 - [VIDEO-PIPELINE.md](./VIDEO-PIPELINE.md) — VPS worker
 - [CAROUSEL.md](./CAROUSEL.md) — carousel (largely retired; n8n bridge survives)
 - [HISTORY.md](./HISTORY.md) — version history and session summaries

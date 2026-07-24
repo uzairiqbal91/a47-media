@@ -22,6 +22,25 @@ export interface DeleteOutcome {
 
 const POSTFORME_PLATFORMS = new Set(['youtube', 'tiktok', 'facebook', 'instagram']);
 
+/**
+ * The takedown outcome for a post Post for Me owns: it exposes no per-post
+ * delete API, so a human has to remove it on the platform.
+ *
+ * Since ENG-89 this also covers LinkedIn and X. Those two keep their direct
+ * delete paths below for posts published BEFORE the cutover (which still have a
+ * stored OAuth token), but a post published through Post for Me has no token,
+ * so the direct path cannot possibly succeed. Reporting that as "reconnect
+ * required" would be actively wrong — reconnecting now goes through Post for Me
+ * and never stores a token, so the operator would retry forever instead of
+ * doing the manual takedown a compliance retract actually requires.
+ */
+function manualTakedown(platform: string): DeleteOutcome {
+  return {
+    deleted: false,
+    error: `automated delete unsupported for ${platform} (post is managed by Post for Me, which exposes no delete API) — manual takedown required`,
+  };
+}
+
 export async function deletePlatformPost(
   client: DbClient,
   platform: string,
@@ -45,7 +64,9 @@ export async function deletePlatformPost(
 async function deleteLinkedIn(client: DbClient, ownerUserId: string, urn: string): Promise<DeleteOutcome> {
   const token = (await downloadTokenData(client, ownerUserId, 'linkedin')) as Record<string, unknown>;
   const access_token = token?.access_token as string | undefined;
-  if (!access_token) return { deleted: false, error: 'LinkedIn token missing — reconnect required for delete' };
+  // No stored token => published through Post for Me (ENG-89), not the retired
+  // direct integration. Not a reconnect problem; it needs a manual takedown.
+  if (!access_token) return manualTakedown('linkedin');
 
   const res = await fetch(`https://api.linkedin.com/rest/posts/${encodeURIComponent(urn)}`, {
     method: 'DELETE',
@@ -67,7 +88,8 @@ async function deleteX(
   payload?: Record<string, unknown> | null,
 ): Promise<DeleteOutcome> {
   const token = (await downloadTokenData(client, ownerUserId, 'x')) as Record<string, unknown>;
-  if (!token?.access_token) return { deleted: false, error: 'X token missing — reconnect required for delete' };
+  // See deleteLinkedIn: a Post for Me-published tweet has no stored token.
+  if (!token?.access_token) return manualTakedown('x');
   const access_token = await refreshXTokenIfNeeded(client, ownerUserId, token);
 
   // A thread stores every tweet id in payload.tweet_ids — delete them all, not just the head, or

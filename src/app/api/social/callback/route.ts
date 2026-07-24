@@ -55,7 +55,14 @@ export async function GET(req: NextRequest) {
     let externalId = user.id
     if (workspaceContext) {
       const actor = await resolveWorkspaceActor(workspaceContext.workspaceId, user.id)
-      if (!actor.ok) return workspaceActorErrorResponse(actor)
+      if (!actor.ok) {
+        // Clear the context before bailing out. Leaving it set means the very
+        // next connect this user starts is still read as workspace-scoped and
+        // gets bound to a workspace they are not authorized for.
+        const denied = workspaceActorErrorResponse(actor)
+        clearWorkspaceConnectContext(denied)
+        return denied
+      }
       workspaceOwnerId = actor.workspace.created_by
       externalId = `workspace:${workspaceContext.workspaceId}`
     }

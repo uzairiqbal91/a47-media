@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
+import { extractBestText } from '@/lib/social/post-capabilities'
 import type { ContentOutputDetails } from '@/types/content-output'
 
 export const maxDuration = 30
@@ -89,7 +90,10 @@ export async function GET(
     outputDetails,
   )
 
-  const [{ data: connections }, { data: posts }] = row.client_workspace_id
+  // A failed query here is indistinguishable from "nothing connected / nothing
+  // posted" once it collapses to [], which would silently render the publish
+  // dialog as if the client had no social accounts. Log so it is diagnosable.
+  const [{ data: connections, error: connectionsError }, { data: posts, error: postsError }] = row.client_workspace_id
     ? await Promise.all([
         service
           .from('social_connections')
@@ -101,7 +105,14 @@ export async function GET(
           .select('platform, status, url, error_message')
           .eq('content_output_id', row.id),
       ])
-    : [{ data: [] }, { data: [] }]
+    : [{ data: [], error: null }, { data: [], error: null }]
+
+  if (connectionsError) {
+    console.error('[content-feed detail] social_connections query failed:', connectionsError)
+  }
+  if (postsError) {
+    console.error('[content-feed detail] content_output_posts query failed:', postsError)
+  }
 
   return NextResponse.json({
     id: row.id,
@@ -123,5 +134,10 @@ export async function GET(
     publishOptions,
     socialConnections: connections ?? [],
     socialPosts: posts ?? [],
+    // Canonical default caption for the publish composer. Computed here with
+    // the same helper the Library composer uses, so blog / newsletter / thread
+    // shapes (which need their sections assembled, not a single key lookup)
+    // pre-fill identically on both surfaces.
+    defaultText: outputDetails.carousel_copy?.caption ?? extractBestText(outputDetails),
   })
 }

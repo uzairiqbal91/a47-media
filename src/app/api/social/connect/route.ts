@@ -1,22 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { getAuthUrl } from '@/lib/social/postforme-client'
-import {
-  resolveWorkspaceActor,
-  workspaceActorErrorResponse,
-} from '@/lib/workspace/resolve-workspace-actor'
-import { setWorkspaceConnectContext } from '@/lib/social/workspace-connect-context'
-
-const VALID_PLATFORMS = new Set(['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'])
+import { clearWorkspaceConnectContext } from '@/lib/social/workspace-connect-context'
+import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
 
 /**
  * POST /api/social/connect
  *
- * Generate a Post for Me OAuth URL for connecting a social account.
- * The user is redirected to the platform's OAuth page (via Post for Me's
- * Quickstart app). After auth, Post for Me redirects to our project-level
- * redirect URL (set in the Post for Me dashboard), which should point to
- * /api/social/callback.
+ * Generate a Post for Me OAuth URL for connecting a **personal / self-serve**
+ * social account. The user is redirected to the platform's OAuth page (via Post
+ * for Me's Quickstart app). After auth, Post for Me redirects to our
+ * project-level redirect URL (set in the Post for Me dashboard), which should
+ * point to /api/social/callback.
+ *
+ * This route is personal-scope ONLY. Per-client (workspace) connections go
+ * through POST /api/w/[workspaceId]/connectors/social/connect, where the
+ * workspace id comes from the URL and is authorized server-side. Keeping the
+ * tenant boundary structural — rather than trusting a `workspaceId` in this
+ * body — is the whole point of that split.
  */
 export async function POST(req: NextRequest) {
   try {
@@ -27,27 +28,20 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json()
-    const { platform, workspaceId } = body as { platform?: string; workspaceId?: string }
+    const { platform } = body as { platform?: string }
 
-    if (!platform || !VALID_PLATFORMS.has(platform)) {
+    if (!platform || !VALID_SOCIAL_PLATFORMS.has(platform)) {
       return NextResponse.json(
-        { error: `Invalid platform. Must be one of: ${Array.from(VALID_PLATFORMS).join(', ')}` },
+        { error: `Invalid platform. Must be one of: ${Array.from(VALID_SOCIAL_PLATFORMS).join(', ')}` },
         { status: 400 }
       )
-    }
-
-    let externalId = user.id
-    if (workspaceId) {
-      const actor = await resolveWorkspaceActor(workspaceId, user.id)
-      if (!actor.ok) return workspaceActorErrorResponse(actor)
-      externalId = `workspace:${workspaceId}`
     }
 
     // Build auth URL params for Post for Me
     const params: Parameters<typeof getAuthUrl>[0] = {
       platform,
       // Pass user ID as external_id so the callback can map the connection
-      external_id: externalId,
+      external_id: user.id,
     }
 
     // Instagram requires connection_type inside platform_data
@@ -63,9 +57,11 @@ export async function POST(req: NextRequest) {
     const result = await getAuthUrl(params)
 
     const response = NextResponse.json({ auth_url: result.url, platform: result.platform })
-    if (workspaceId) {
-      setWorkspaceConnectContext(response, { workspaceId, platform })
-    }
+    // Actively clear any workspace-connect cookie left behind by an abandoned
+    // per-client OAuth attempt. Without this, starting a workspace connect and
+    // then completing a PERSONAL one inside the cookie's 10-minute window would
+    // bind the personal account to that stale workspace instead.
+    clearWorkspaceConnectContext(response)
     return response
   } catch (error) {
     console.error('Social connect error:', error)

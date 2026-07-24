@@ -5,6 +5,26 @@ export type { ContentOutputDetails }
 
 export type SocialPlatform = 'youtube' | 'tiktok' | 'facebook' | 'x' | 'instagram' | 'linkedin' | 'wordpress'
 
+/**
+ * The six OAuth social destinations served by Post for Me.
+ *
+ * Single source of truth for request validation on every connect / disconnect /
+ * post route. `wordpress` is deliberately excluded: it is a per-client
+ * application-password connector, not a Post for Me OAuth platform.
+ *
+ * Keep `PFM_PLATFORMS` in src/app/api/cron/poll-postforme-posts/route.ts in
+ * sync with this set — a platform present here but missing there loses its
+ * poll-based recovery when a webhook delivery is dropped.
+ */
+export const VALID_SOCIAL_PLATFORMS: ReadonlySet<string> = new Set([
+  'youtube',
+  'tiktok',
+  'facebook',
+  'instagram',
+  'linkedin',
+  'x',
+])
+
 export type PostType =
   | 'video'
   | 'reel'

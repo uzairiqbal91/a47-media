@@ -27,6 +27,8 @@ interface PublishDetail {
   title: string
   content: unknown
   carouselCopy: { caption?: string } | null
+  /** Server-computed default caption (see /api/content-feed/[id]/detail). */
+  defaultText: string
   publishOptions: PublishOption[]
   socialConnections: Array<{
     platform: string
@@ -47,22 +49,6 @@ interface PublishDialogProps {
   contentOutputId: string
   workspaceId: string
   onPublished: () => void
-}
-
-function extractDefaultText(detail: PublishDetail | null): string {
-  if (!detail) return ''
-  if (detail.carouselCopy?.caption) return detail.carouselCopy.caption
-  const outer = detail.content
-  if (!outer || typeof outer !== 'object') return typeof outer === 'string' ? outer : ''
-  const record = outer as Record<string, unknown>
-  const inner =
-    record.content && typeof record.content === 'object'
-      ? (record.content as Record<string, unknown>)
-      : record
-  for (const key of ['full_text', 'body', 'text', 'linkedin_post', 'blog_post']) {
-    if (typeof inner[key] === 'string') return inner[key] as string
-  }
-  return ''
 }
 
 export function PublishDialog({
@@ -112,7 +98,10 @@ export function PublishDialog({
   const socialOptions = (detail?.publishOptions ?? []).filter(
     (option) => option.platform !== 'wordpress',
   )
-  const defaultText = extractDefaultText(detail)
+  // Server-computed via the canonical extractBestText helper, so blog,
+  // newsletter and thread shapes pre-fill here exactly as they do in the
+  // Library composer instead of silently coming back empty.
+  const defaultText = detail?.defaultText ?? ''
 
   const handleWordPressPublish = async () => {
     setWpPublishing(true)

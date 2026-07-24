@@ -6,15 +6,7 @@ import {
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { setWorkspaceConnectContext } from '@/lib/social/workspace-connect-context'
-
-const VALID_PLATFORMS = new Set([
-  'youtube',
-  'tiktok',
-  'facebook',
-  'instagram',
-  'linkedin',
-  'x',
-])
+import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
 
 /**
  * Mission Control's workspace-only Post for Me connection entry point.
@@ -40,7 +32,7 @@ export async function POST(
 
     const body = await req.json().catch(() => ({}))
     const platform = typeof body.platform === 'string' ? body.platform : ''
-    if (!VALID_PLATFORMS.has(platform)) {
+    if (!VALID_SOCIAL_PLATFORMS.has(platform)) {
       return NextResponse.json({ error: 'A valid platform is required' }, { status: 400 })
     }
 
