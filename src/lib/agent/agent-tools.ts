@@ -837,7 +837,7 @@ async function executePublishContent(
   // Verify content belongs to workspace and is approved
   const { data: contentOutput } = await scoped.client
     .from('content_outputs')
-    .select('id, review_status, client_workspace_id, sources, research_derived, content_class')
+    .select('id, review_status, client_workspace_id, sources, research_derived, content_class, created_at')
     .eq('id', contentOutputId)
     .eq('client_workspace_id', scoped.workspaceId)
     .single()

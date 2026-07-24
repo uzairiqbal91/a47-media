@@ -33,6 +33,7 @@ export async function verifyContentOutputOwnership(
         sources,
         research_derived,
         content_class,
+        created_at,
         runs!inner(publisher_id)
       `
     )

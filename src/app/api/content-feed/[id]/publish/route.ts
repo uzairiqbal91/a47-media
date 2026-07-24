@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, requireOnboarded } from '@/lib/workspace/resolve-workspace-actor'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
+import { sourcesGateReason } from '@/lib/content/publish-sources'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -45,9 +46,11 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
   const { data: contentOutput } = await service
     .from('content_outputs')
-    // content_class is selected for the Phase-2 publish gate (U5/U7): a column missing from a gate-read
-    // select arrives as undefined → reads as NULL → grandfathers the row, a silent fail-open (KTD6).
-    .select('id, review_status, client_workspace_id, content_class')
+    // content_class / created_at / sources / research_derived feed the Phase-2 publish gate (U5/U7): a
+    // column missing from a gate-read select arrives as undefined → reads as NULL → and for created_at
+    // a missing value fails CLOSED, while a missing class would grandfather the row (KTD6). Select the
+    // full fixed list so the gate never fails open.
+    .select('id, review_status, client_workspace_id, content_class, created_at, sources, research_derived')
     .eq('id', id)
     .single()
 
@@ -58,7 +61,10 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     id: string
     review_status: string | null
     client_workspace_id: string | null
-    content_class: string | null
+    content_class: import('@/lib/content/content-class').ContentClass | null
+    created_at: string | null
+    sources: unknown
+    research_derived: boolean | null
   }
 
   // ─── Authorize on the workspace — the real (and only) boundary ───
@@ -85,6 +91,19 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     return NextResponse.json(
       { error: 'This content must be approved before it can be published.' },
       { status: 400 },
+    )
+  }
+
+  // ─── The source-verification gate (U7) — a SIBLING of the compliance chokepoint (KTD9) ───
+  // Even though this is a dry run that flips review_status internally, a factual_unverified piece
+  // (research ran, nothing verified) or a post-migration NULL-class row (client-mintable) must NOT be
+  // recorded as "published". Refuse BEFORE the review_status write. A creative or grandfathered
+  // pre-migration row passes through untouched.
+  const sourceGate = sourcesGateReason(co)
+  if (sourceGate) {
+    return NextResponse.json(
+      { error: `Cannot publish: ${sourceGate}.`, code: 'sources_required' },
+      { status: 422 },
     )
   }
 

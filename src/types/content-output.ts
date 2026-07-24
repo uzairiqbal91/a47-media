@@ -30,4 +30,10 @@ export interface ContentOutputDetails {
    * gate-read select MUST include `content_class`.
    */
   content_class?: ContentClass | null
+  /**
+   * Row creation time — the Phase-2 publish gate's NULL-class grandfather (KTD6) reads it: a NULL
+   * class before the migration ts keeps old behavior, at/after it (or a missing `created_at`) fails
+   * closed. Every gate-read select MUST include `created_at` so the grandfather never fails open.
+   */
+  created_at?: string | null
 }
