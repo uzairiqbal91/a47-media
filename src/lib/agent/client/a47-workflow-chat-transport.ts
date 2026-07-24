@@ -143,9 +143,9 @@ export function createA47WorkflowChatTransport(
       body: {
         messages,
         message: latestText(messages),
-        conversation_id: options.conversationId
-          ?? sessionStorage.getItem(keys.conversationId)
-          ?? undefined,
+        conversation_id: options.conversationId === undefined
+          ? sessionStorage.getItem(keys.conversationId) ?? undefined
+          : options.conversationId ?? undefined,
         clientRequestId: options.clientRequestId?.() ?? crypto.randomUUID(),
       },
       headers,

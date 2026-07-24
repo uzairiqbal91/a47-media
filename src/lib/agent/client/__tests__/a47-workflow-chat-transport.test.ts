@@ -80,6 +80,35 @@ describe('A47 WorkflowChatTransport wrapper', () => {
     expect(Object.keys(sessionStorage).every((key) => key.startsWith(A47_AGENT_TASK_STORAGE_PREFIX))).toBe(true)
   })
 
+  it('does not reuse a stored conversation when explicit null requests a new chat', async () => {
+    const keys = a47AgentTaskStorageKeys(workspaceId)
+    sessionStorage.setItem(keys.conversationId, conversationId)
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(
+      sseStream([{ type: 'finish', finishReason: 'stop' }]),
+      { headers: { 'x-workflow-run-id': taskId } },
+    ))
+    const transport = createA47WorkflowChatTransport({
+      workspaceId,
+      conversationId: null,
+      fetch: fetchImpl,
+    })
+
+    await readAll(await transport.sendMessages({
+      chatId: 'new-request',
+      messages: [{
+        id: 'user-new',
+        role: 'user',
+        parts: [{ type: 'text', text: 'start fresh' }],
+      }] as UIMessage[],
+      trigger: 'submit-message',
+      messageId: undefined,
+      abortSignal: undefined,
+    }))
+
+    const body = JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))
+    expect(body).not.toHaveProperty('conversation_id')
+  })
+
   it('reconnects through the task-addressed stream endpoint using the stored tail index', async () => {
     const keys = a47AgentTaskStorageKeys(workspaceId)
     sessionStorage.setItem(keys.taskId, taskId)
