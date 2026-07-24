@@ -2,10 +2,28 @@ import sharp from 'sharp'
 import { createServiceClient } from '@/lib/supabase/server'
 import { generateSingleImage } from '@/lib/ai/seedream'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
+import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
+import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
+import type { WatermarkConfig } from '@/lib/brand/watermark-defaults'
 
 /** Hero images are 4:3 landscape (matches the prior Gemini output shape). */
 const HERO_WIDTH = 2880
 const HERO_HEIGHT = 2160
+
+/** Model label stored on a hero that came from a source photo (not AI-generated). */
+export const SOURCE_HERO_MODEL = 'source-photo'
+
+// Watermark bar geometry, expressed as ratios of the hero frame so the bar scales with the image.
+// Tuned against the 2880×2160 hero: ~7.5% of frame height reads as a credit bar without dominating
+// the photo; text at ~42% of the bar height leaves comfortable padding; the baseline nudge centres
+// the cap-height inside the bar. The px floors keep the bar/text legible on any smaller input.
+const BAR_HEIGHT_RATIO = 0.075
+const MIN_BAR_HEIGHT_PX = 40
+const TEXT_TO_BAR_RATIO = 0.42
+const MIN_FONT_SIZE_PX = 14
+const TEXT_BASELINE_RATIO = 0.34
+/** Cap on the satori text render so an uncovered-glyph slow-path can't consume the caller's budget. */
+const TEXT_RENDER_TIMEOUT_MS = 8_000
 
 /**
  * Render a hero illustration via Seedream 5.0 and cover-crop it to 4:3.
@@ -27,6 +45,114 @@ export async function renderHeroImageBytes(
     .png()
     .toBuffer()
   return { bytes: new Uint8Array(cropped), mimeType: 'image/png' }
+}
+
+/** Parse a `#rrggbb` hex into an `{r,g,b}` triple; falls back to the given default on bad input. */
+function hexToRgb(hex: string, fallback: { r: number; g: number; b: number }) {
+  const m = /^#([0-9a-fA-F]{6})$/.exec(hex.trim())
+  if (!m) return fallback
+  const n = parseInt(m[1], 16)
+  return { r: (n >> 16) & 0xff, g: (n >> 8) & 0xff, b: n & 0xff }
+}
+
+/**
+ * Paint the branded watermark bar onto a finished 2880×2160 hero — a solid bar across the bottom
+ * (colour + opacity) with the masthead text centred inside it. Mirrors NewsroomOS's source-image
+ * watermark. The bar is an SVG rect composited via sharp; the text rides A47's satori/embedded-Noto
+ * path so non-Latin mastheads render without tofu. Best-effort: returns the un-watermarked bytes if
+ * anything fails (never blocks the hero).
+ *
+ * Applied centrally to EVERY hero — both real source photos and AI-generated illustrations — so the
+ * client's credit bar is present on every story image, not only the rare stories with a usable
+ * source photo. Returns the bytes UNCHANGED when disabled (`enabled: false`) OR when there is no
+ * text to credit (empty/blank `text`) — a bar with no text is pointless and would just occlude the
+ * bottom of the photo (e.g. a personal/null workspace whose brand name is empty).
+ */
+export async function applyHeroWatermark(
+  hero: Buffer | Uint8Array,
+  watermark: WatermarkConfig,
+): Promise<Uint8Array> {
+  const asBytes = (b: Buffer | Uint8Array) => (b instanceof Uint8Array ? b : new Uint8Array(b))
+  const text = watermark.text.trim()
+  // Nothing to paint: disabled, or no masthead text to credit (an empty bar just hides the photo).
+  if (!watermark.enabled || !text) return asBytes(hero)
+  try {
+    const barHeight = Math.max(MIN_BAR_HEIGHT_PX, Math.round(HERO_HEIGHT * BAR_HEIGHT_RATIO))
+    const barY = HERO_HEIGHT - barHeight
+    const bar = hexToRgb(watermark.barColor, { r: 255, g: 255, b: 255 })
+    const opacity = Math.min(1, Math.max(0, watermark.barOpacity))
+
+    const barSvg = Buffer.from(
+      `<svg width="${HERO_WIDTH}" height="${HERO_HEIGHT}" xmlns="http://www.w3.org/2000/svg">` +
+        `<rect x="0" y="${barY}" width="${HERO_WIDTH}" height="${barHeight}" ` +
+        `fill="rgb(${bar.r},${bar.g},${bar.b})" fill-opacity="${opacity}"/></svg>`,
+    )
+
+    let composited = await sharp(hero)
+      .composite([{ input: barSvg, top: 0, left: 0 }])
+      .png()
+      .toBuffer()
+
+    const fontSize = Math.max(MIN_FONT_SIZE_PX, Math.round(barHeight * TEXT_TO_BAR_RATIO))
+    const item: AbsoluteTextItem = {
+      text,
+      x: HERO_WIDTH / 2,
+      baseline: barY + Math.round(barHeight / 2 + fontSize * TEXT_BASELINE_RATIO),
+      boxWidth: HERO_WIDTH,
+      fontSize,
+      color: watermark.textColor,
+      align: 'center',
+      fontWeight: 600,
+    }
+    // Bound the satori render: a masthead name with a glyph outside the embedded font stack can send
+    // next/og down an uncovered-glyph slow-path; cap it so it can't hang the hero step's budget.
+    const textLayer = await Promise.race([
+      renderAbsoluteTextLayer(HERO_WIDTH, HERO_HEIGHT, [item]),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), TEXT_RENDER_TIMEOUT_MS)),
+    ])
+    if (textLayer) {
+      composited = await sharp(composited)
+        .composite([{ input: textLayer, top: 0, left: 0 }])
+        .png()
+        .toBuffer()
+    } else {
+      // Text render failed or timed out — the bar still shipped, but the credit text didn't. Make the
+      // silent degradation observable rather than shipping an unexplained blank bar unnoticed.
+      console.error('[Hero Image] Watermark text render returned no layer (timeout or uncovered glyph); bar shipped without text')
+    }
+
+    return asBytes(composited)
+  } catch (err) {
+    console.error('[Hero Image] Watermark render failed, using un-watermarked hero:', err)
+    return asBytes(hero)
+  }
+}
+
+/**
+ * Render a hero FROM A SOURCE ARTICLE'S PHOTO (the `image_scrape_url` captured during research) —
+ * the preferred hero when a real source photo exists, with `renderHeroImageBytes` (Seedream) as the
+ * fallback. The caller applies the client watermark centrally (via `applyHeroWatermark`) so both this
+ * and the AI hero carry the branded bar — this function only crops.
+ *
+ * Best-effort by contract: returns null (never throws) on any problem — download/SSRF failure, a
+ * non-image or too-small asset (logo/pixel), or a decode error — so the caller falls back to AI
+ * generation. `downloadImageAsBase64` is SSRF-safe and caps the download at 5 MB.
+ */
+export async function renderSourceHeroBytes(
+  imageUrl: string,
+): Promise<{ bytes: Uint8Array; mimeType: 'image/png' } | null> {
+  try {
+    const raw = await fetchUsableSourcePhoto(imageUrl)
+    if (!raw) return null
+    const cropped = await sharp(raw)
+      .resize(HERO_WIDTH, HERO_HEIGHT, { fit: 'cover', position: 'attention' })
+      .png()
+      .toBuffer()
+    return { bytes: new Uint8Array(cropped), mimeType: 'image/png' }
+  } catch (err) {
+    console.warn('[Hero Image] Source photo render failed, will fall back to AI:', err)
+    return null
+  }
 }
 
 /**

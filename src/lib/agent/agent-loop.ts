@@ -57,6 +57,12 @@ const PAID_TOOL_MIN_MS: Partial<Record<AgentToolName, number>> = {
   // (the refund never runs). Gate it at its true worst-case cost so it only starts with enough
   // budget to finish AND refund. Matches the `timeout` in watch-video.ts's analyzeYouTubeVideo.
   watch_video: 200_000,
+  // research_topic runs live web search + LLM synthesis + a bounded source-image cascade, none of
+  // which are tied to the run's AbortSignal — once started it runs to completion. Started late in a
+  // headless turn it can outlive the turn/cron wall-clock budget and be hard-killed mid-flight,
+  // leaving the run's rows non-terminal until the next natural schedule. Gate it at a conservative
+  // worst-case floor so it only starts with enough budget to finish.
+  research_topic: 120_000,
 }
 
 /**

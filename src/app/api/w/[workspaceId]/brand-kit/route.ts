@@ -4,6 +4,7 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
 import { resolveVideoConfig, serializeVideoConfig } from '@/lib/brand/video-config'
+import { serializeWatermarkSettings } from '@/lib/brand/watermark-settings'
 
 export const maxDuration = 30
 
@@ -89,6 +90,13 @@ export async function POST(
     const videoConfigProvided = body.video_config !== undefined
     const resolvedVideoConfig = videoConfigProvided ? resolveVideoConfig(body.video_config) : undefined
     const videoConfigStored = resolvedVideoConfig ? serializeVideoConfig(resolvedVideoConfig) : undefined
+
+    // Source-image watermark ("Show watermark on source images"). Canonicalized so malformed
+    // hex/opacity fields drop to their defaults rather than being persisted. `undefined` = unchanged.
+    const watermarkProvided = (body as { watermark?: unknown }).watermark !== undefined
+    const watermarkStored = watermarkProvided
+      ? serializeWatermarkSettings((body as { watermark?: unknown }).watermark)
+      : undefined
 
     // #343 (KTD3 — config-time ownership for the narration slug). The read paths that consume this
     // slug — `resolveNarrationVoiceId` (agent video), `avatar-submit`, and the agent's voice menu —
@@ -193,6 +201,7 @@ export async function POST(
           ...(body.guidelines !== undefined && { guidelines: body.guidelines }),
           ...(body.avatar_url !== undefined && { avatar_url: body.avatar_url }),
           ...(videoConfigProvided && { video_config: videoConfigStored }),
+          ...(watermarkProvided && { watermark: watermarkStored }),
           ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
           updated_at: new Date().toISOString(),
         })
@@ -224,6 +233,7 @@ export async function POST(
           guidelines: body.guidelines || null,
           avatar_url: body.avatar_url || null,
           ...(videoConfigProvided && { video_config: videoConfigStored }),
+          ...(watermarkProvided && { watermark: watermarkStored }),
           ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
         })
         .select()

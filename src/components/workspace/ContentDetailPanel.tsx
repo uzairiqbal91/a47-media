@@ -41,6 +41,7 @@ interface ContentDetail {
   carouselCopy: { slides?: DetailSlide[]; caption?: string } | null
   generatedImageUrls: string[]
   infographicImage: { image_url?: string } | null
+  heroImage: { image_url?: string; status?: string } | null
   audioFile: { file_url?: string; mime_type?: string } | null
   videoUrl: string | null
   videoStatus: string | null
@@ -181,6 +182,15 @@ function DetailBody({
   const article = resolveArticleBody(detail.content)
   return (
     <div className="max-w-[640px] mx-auto space-y-3">
+      {detail.heroImage?.image_url && (
+        // Hero photo — a watermarked source photo (#hero-from-source) or the AI fallback.
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={detail.heroImage.image_url}
+          alt={detail.title}
+          className="w-full rounded-xl border border-black/10"
+        />
+      )}
       {detail.audioFile?.file_url && <audio src={detail.audioFile.file_url} controls className="w-full" />}
       {article ? (
         editing ? (
