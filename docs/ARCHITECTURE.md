@@ -1,43 +1,27 @@
-# A47 Media Workbench - Technical Architecture
+# A47 Media — Technical Architecture
 
-**Last Updated: March 18, 2026**
+**Last Updated: July 22, 2026**
 
 ## Overview
 
-A47 Media Workbench is an AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content (video, audio, text, graphic) while maintaining authentic brand voice through the “House Lens” system.
+A47 Media is the **agentic newsroom for digital publishers**: six AI agents run a publisher's content operation — source to verified, on-brand, multi-format story — in the masthead's voice via the "House Lens" / workspace brand-identity system.
 
-**Core Philosophy**: Human-in-the-loop AI assistance where AI augments creativity, humans maintain control, and brand voice is sacred.
+This doc is the **hub**: system-level map, data-model overview, integration inventory, and cross-cutting operational gotchas. Deep domain detail lives in the domain docs below — follow the links instead of duplicating them here.
 
-See also: [Workspace Model](WORKSPACE-MODEL.md) | [Agent Architecture](AGENT-ARCHITECTURE.md) | [Social Posting](SOCIAL-POSTING.md) | [Video Pipeline](VIDEO-PIPELINE.md) | [Carousel Rendering](CAROUSEL.md)
+### Documentation map
 
-## Mission Control (added Mar 2026)
-
-Agent-centric agency operations platform. Operators manage 3-5 clients via per-client AI agents.
-
-**New Routes (coexist with `/dashboard/`)**:
-- `/mission-control` — cross-workspace dashboard (stat cards, attention queue, agent activity)
-- `/w/[workspaceId]` — workspace detail (Chat + Feed, Content Library, Brand, Automations, Config tabs)
-- `/w/[workspaceId]/video/[id]` — smart video assembly (scene strip, preview, reorder, re-render)
-
-**New API Routes**:
-- `/api/workspaces/*` — CRUD, migrate, cutover-status
-- `/api/agent/[workspaceId]/chat` — SSE streaming agent chat (maxDuration=300)
-- `/api/content-feed` — paginated feed with cursor pagination
-- `/api/content-feed/[id]/review` — approve/reject
-- `/api/content-feed/[id]/publish` — publish to social platforms
-- `/api/w/[workspaceId]/video/[id]/*` — assembly, reorder, render
-
-**New Libraries**:
-- `src/lib/workspace/` — types, scoped client, migration, verification, credits
-- `src/lib/agent/` — agent loop, tools, workspace context, confidence scorer
-- `src/lib/automation/orchestrator.ts` — extracted `prepareRun()` + `routeByFormat()`
-
-**New Components**:
-- `src/components/workspace/` — ChatPanel, ChatMessage, ContentFeed, ContentFeedItem, WorkspaceSidebar, WorkspaceTabs, WorkspaceProvider, CreateWorkspaceDialog, PublishDialog, RejectDialog, ConfidenceBadge
-- `src/components/mission-control/` — MissionControlDashboard, MissionControlHeader
-- `src/components/video-assembly/` — SmartAssembly, SceneCard
-
----
+| Doc | Covers |
+|-----|--------|
+| [WORKSPACE-MODEL.md](WORKSPACE-MODEL.md) | Client workspaces, `resolveWorkspaceActor` authorization, RLS, onboarding gate, migration/cutover |
+| [AGENT-ARCHITECTURE.md](AGENT-ARCHITECTURE.md) | Agent loop, tools, memory, SSE streaming, confidence scorer |
+| [AI-VIDEOS.md](AI-VIDEOS.md) | AI video studio: providers (Seedance/Wan/HappyHorse/HeyGen/Gemini Omni Flash), credits, CAS claims, SSRF allowlist |
+| [STORY-STUDIO.md](STORY-STUDIO.md) | Idea→beats→scenes→references→shots→episode; wizard + node-canvas; model auto-routing; CDN re-sync trap |
+| [UGC-REELS.md](UGC-REELS.md) | `ugc_ad`/`faceless`/`paper_explainer` reels; status-gated ready; ElevenLabs v3 measured timing; local ffmpeg handover |
+| [SOCIAL-POSTING.md](SOCIAL-POSTING.md) | Post for Me (5 platforms) + direct LinkedIn; `content_output_posts` source of truth |
+| [VIDEO-PIPELINE.md](VIDEO-PIPELINE.md) | VPS worker: FFmpeg pipeline, TTS, B-roll acquisition, Remotion overlays |
+| [CAROUSEL.md](CAROUSEL.md) | ⚠️ Largely retired (Jul 2026) — only the external n8n bridge routes survive |
+| [DESIGN.md](../DESIGN.md) | Single Editorial design system (cream/ink/rust, Fraunces + Inter) — prescriptive for all UI |
+| [HISTORY.md](HISTORY.md) | Version history and session summaries |
 
 ---
 
@@ -45,153 +29,126 @@ Agent-centric agency operations platform. Operators manage 3-5 clients via per-c
 
 ```mermaid
 graph TB
-    subgraph "Frontend Layer"
-        UI[Next.js 14 App Router]
-        Wizard[Content Wizard<br/>6-Step Flow]
-        Dashboard[Dashboard UI]
-        Templates[Template Manager]
+    subgraph "Next.js 16 App (Vercel, App Router, React 19)"
+        Marketing["(marketing) — a47media.com"]
+        Creator["/dashboard — public creator front<br/>(5 AI studio tools + Settings)"]
+        MC["/mission-control — staff ops"]
+        WS["/w/[workspaceId] — client workspace"]
+        API["API routes + Server Actions"]
+        Cron["/api/cron/* — scheduled jobs"]
     end
 
-    subgraph "API Layer"
-        RunsAPI[Runs API<br/>Content Generation]
-        LensAPI[Lens API<br/>Brand Voice]
-        SearchAPI[Search API<br/>Web Search]
-        FigmaAPI[Figma API Proxy]
-        WebhookAPI[Webhook Handler]
+    subgraph "Data (Supabase)"
+        DB[("PostgreSQL + pgvector<br/>~75 tables, RLS")]
+        Storage["Storage buckets<br/>ai_videos, ai-generated-images,<br/>ai_avatars, brand-kit-assets, …"]
+        Auth["Supabase Auth"]
     end
 
-    subgraph "AI Services"
-        OpenRouter[OpenRouter<br/>Claude Sonnet 4.5]
-        Grok[Grok 4.1 Fast<br/>:online mode]
-        Gemini[Gemini API<br/>Infographics]
+    subgraph "LLM / Vision / Search (OpenRouter)"
+        Claude["Claude Sonnet 4.5 / Haiku 4.5"]
+        Grok["Grok :online (GROK_SEARCH_MODEL)"]
+        Vision["Llama 4 Maverick · Gemini 2.0 Flash"]
+        GPTImg["GPT Image 2"]
     end
 
-    subgraph "External Services"
-        Supabase[(Supabase PostgreSQL<br/>Auth + Storage)]
-        n8n[n8n Automation<br/>Image Generation]
-        FigmaBackend[Figma Backend<br/>Template Engine]
+    subgraph "Direct Providers"
+        BytePlus["BytePlus — Seedance 2.0 T2V,<br/>Seedream 5.0/Pro T2I, OmniHuman"]
+        DashScope["DashScope — Wan 2.7, HappyHorse 1.0,<br/>Qwen3-TTS"]
+        HeyGen["HeyGen Avatar IV (I2V)"]
+        Eleven["ElevenLabs TTS"]
+        Tavily["Tavily (agent research)"]
     end
 
-    subgraph "Storage"
-        DB[(PostgreSQL DB)]
-        Buckets[Storage Buckets<br/>avatars, figma_templates, A47]
+    subgraph "External Systems"
+        Worker["VPS video worker<br/>(FFmpeg/Remotion pipeline)"]
+        n8n["n8n — legacy carousel images"]
+        PFM["Post for Me — 5 social platforms"]
+        LinkedIn["LinkedIn OAuth (direct)"]
+        Stripe["Stripe — checkout + webhooks"]
     end
 
-    UI --> Wizard
-    UI --> Dashboard
-    UI --> Templates
+    Marketing --> API
+    Creator --> API
+    MC --> API
+    WS --> API
 
-    Wizard --> RunsAPI
-    Wizard --> SearchAPI
-    Dashboard --> LensAPI
-    Templates --> FigmaAPI
+    API --> DB
+    API --> Storage
+    API --> Auth
+    Cron --> DB
 
-    RunsAPI --> OpenRouter
-    LensAPI --> OpenRouter
-    SearchAPI --> Grok
-    FigmaAPI --> FigmaBackend
+    API --> Claude
+    API --> Grok
+    API --> Vision
+    API --> GPTImg
+    Cron --> Claude
 
-    RunsAPI --> WebhookAPI
-    WebhookAPI --> n8n
-    n8n --> Buckets
+    API --> BytePlus
+    API --> DashScope
+    API --> HeyGen
+    API --> Eleven
+    API --> Tavily
 
-    RunsAPI --> DB
-    LensAPI --> DB
-    SearchAPI --> DB
-    FigmaAPI --> DB
+    API --> Worker
+    API --> n8n
+    API --> PFM
+    API --> LinkedIn
+    API --> Stripe
 
-    Supabase --> DB
-    Supabase --> Buckets
-
-    FigmaBackend --> Buckets
+    BytePlus -. "webhook /api/webhook/byteplus-video" .-> API
+    Stripe -. "webhook /api/webhook/stripe" .-> API
+    n8n -. "callback /api/webhook/n8n-callback" .-> API
+    Worker --> Storage
+    n8n --> Storage
 ```
+
+**Runtime shape**: one Next.js 16 deployment on Vercel (team `a47-media`), one Supabase project (`cfsktcwxalknmohpuocg`), one VPS running the video worker (`/worker`, Express + FFmpeg + Remotion), plus scheduled work through Vercel Cron hitting `/api/cron/*`. All LLM/vision/search goes through OpenRouter; video/image/TTS providers are called direct. There is **no Trigger.dev deployment in this repo today** (see [Durable Agent Runtime](#durable-agent-runtime-triggerdev--planned-not-yet-built-extracted-from-claudemd-jul-2026)).
 
 ---
 
-## Content Generation Flow (6-Step Wizard)
+## Product Surfaces (post dashboard-consolidation, Jul 2026 — #416/#417)
 
-```mermaid
-sequenceDiagram
-    actor User
-    participant UI as Content Wizard
-    participant API as Runs API
-    participant AI as OpenRouter<br/>(Claude)
-    participant DB as Supabase DB
-    participant n8n as n8n Webhook
-    participant Storage as Supabase Storage
+The dashboard was split into two audiences (plan `docs/plans/2026-07-21-002-*.md`):
 
-    Note over User,Storage: Step 1: Select Article
-    User->>UI: Select from A47 feed OR Search Web
-    alt Web Search
-        UI->>API: Keyword search (Grok :online)
-        API->>AI: Live web search
-        AI-->>API: Search results
-        API->>API: URL verification
-        API->>API: Deep research + summarize
-        API->>DB: INSERT into news (source_type='user_search')
-    end
+| Surface | Audience | Contents |
+|---------|----------|----------|
+| `(marketing)` | Public | a47media.com: `/`, `/how-it-works`, `/solutions/*`, `/customers`, `/company`, `/contact`, `/investors`, legal |
+| `/dashboard` | Public creators | The five AI studio tools — **AI Videos, AI Images, Story Studio, Reels, Podcasts** — plus AI Avatars, articles, history, automations, templates, video-templates, handbook, notifications, settings, help |
+| `/mission-control` | Staff only | Cross-client ops dashboard (stat cards, attention queue, agent activity, ops-alerts) |
+| `/w/[workspaceId]` | Staff + client owner | One client workspace: Chat + Feed, Content Library, Brand, Automations, Config tabs; `video/[id]` smart assembly |
 
-    Note over User,Storage: Step 2-3: Select Lens & Format
-    User->>UI: Choose House Lens & Format
-    UI->>DB: Fetch lens JSON + format specs
+**Redirects (replace-don't-delete convention)**:
+- `/dashboard/create` → `/dashboard/ai-videos` — the 6-step wizard was retired (#370); the personal-workspace agentic "Create" entry was retired in consolidation (R7). Ad-hoc creative work happens in the standalone studio tools; agentic work lives inside a client workspace.
+- `/dashboard/clients` → `/mission-control` (stub kept for bookmarks, R11).
+- `/dashboard/brand-rag` → redirect only (Brand RAG removed — see Removed Subsystems).
 
-    Note over User,Storage: Step 4: Generate Angles
-    User->>UI: Generate content angles
-    UI->>API: POST /api/runs/{id}/angles
-    API->>DB: CREATE run, INSERT artifact (type='angles')
-    API->>AI: GENERATE_ANGLES prompt
-    AI-->>API: 4-6 angles (JSON)
-    API->>DB: UPDATE artifact content
-    API-->>UI: Return angles
-    User->>UI: Select preferred angle
+**Consolidation mechanics worth knowing**: legacy `automations` rows were paused and rebuilt as workspace-scoped agent-driven jobs — the instruction lives in `selection_criteria.instruction`, the workspace's approved brand identity acts as the lens, and `format_spec_id` went nullable (`20260721_workspace_automations.sql`, applied to prod 2026-07-21). `agent_tasks.trigger_type` (`chat | automation | cron`) already admitted `automation`.
 
-    Note over User,Storage: Step 5: Review Storyboard
-    User->>UI: Generate storyboard
-    UI->>API: POST /api/runs/{id}/storyboard
-    API->>AI: GENERATE_STORYBOARD prompt
-    AI-->>API: Format-specific outline (JSON)
-    API->>DB: INSERT artifact (type='storyboard')
-    API-->>UI: Return storyboard
-    User->>UI: Edit inline (optional)
-    UI->>DB: UPDATE artifact
+---
 
-    Note over User,Storage: Step 6: Generate Content
-    User->>UI: Generate final content
-    UI->>API: POST /api/runs/{id}/content
+## Content Pipelines at a Glance
 
-    alt Text/Audio/Video
-        API->>AI: GENERATE_CONTENT prompt
-        AI-->>API: Final content (JSON)
-        API->>DB: INSERT content_outputs
-    else Graphic (Carousel)
-        API->>DB: Query templates (selection_criteria)
-        API->>AI: GENERATE_CAROUSEL_STRUCTURE
-        AI-->>API: Matched template + structure
-        API->>AI: GENERATE_CAROUSEL_COPY
-        AI-->>API: Carousel copy (JSON)
-        API->>DB: INSERT content_outputs (carousel_structure + carousel_copy)
-        API->>n8n: Fire-and-forget webhook (run_id, carousel data)
-        n8n->>n8n: Generate images
-        n8n->>Storage: Upload to A47/Graphic/{run_id}-*
-        Storage->>DB: Trigger: on_graphic_image_upload
-        DB->>DB: UPDATE content_outputs.generated_image_urls
-        UI->>API: Poll /api/runs/{id}/content/images
-        API->>DB: SELECT generated_image_urls
-        API-->>UI: Progressive image URLs
-    end
-
-    Note over User,Storage: Content Refinement (Optional)
-    User->>UI: Refine (Shorter/Longer/Casual/etc)
-    UI->>API: POST /api/runs/{id}/content/refine
-    API->>AI: Refinement prompt
-    AI-->>API: Refined content
-    API->>DB: INSERT new version (version_number++)
-    API-->>UI: Updated content
-```
+| Pipeline | Surface | Engine | Key tables | Deep doc |
+|----------|---------|--------|-----------|----------|
+| Agent content (search → angle → storyboard → content) | `/w/[workspaceId]` chat | Agent loop (SSE, `maxDuration=300`), tools in `src/lib/agent/` | `runs`, `artifacts`, `content_outputs`, `agent_tasks`, `agent_conversations`, `agent_messages` | AGENT-ARCHITECTURE.md |
+| Agent-native multi-scene video (phase 1) | workspace chat / video assembly | `src/lib/agent/video/` + stitch worker | `runs.storyboard`, `content_outputs`, `ai_video_generations` | AGENT-ARCHITECTURE.md |
+| AI Videos (T2V/I2V/R2V, avatars) | `/dashboard/ai-videos` | provider routes + webhook/poll CAS | `ai_video_generations` | AI-VIDEOS.md |
+| AI Images | `/dashboard/ai-images` | Seedream 5.0 / 5.0 Pro / GPT Image 2 | `ai_image_generations` | this doc (canonical) |
+| Story Studio | `/dashboard/story-studio` | GPT Image 2 stills + HappyHorse R2V / Seedance I2V, auto-routed | `story_projects`, `story_episodes`, `story_scenes`, `story_shots`, `story_shot_references`, `story_reference_assets` | STORY-STUDIO.md |
+| UGC Reels + Paper-explainer | `/dashboard/reels` | HeyGen/VO + b-roll; local ffmpeg handover | `ugc_reels` | UGC-REELS.md |
+| Podcasts | `/dashboard/podcasts` | article selection → episode audio | `podcast_episodes`, `podcast_episode_articles` | this doc |
+| Classic video pipeline | `/dashboard/video` | VPS worker (Express + FFmpeg + Remotion) | `videos`, `video_types`, `video_overlay_templates`, `presenters`, `video_voices` | VIDEO-PIPELINE.md |
+| Feed (articles → clusters → idea cards) | `/dashboard/articles`, workspace feed | crons: `feed-ingest`, `feed-embed`, `feed-cluster`, `feed-build`, `classify-articles` | `feed_articles`, `feed_cluster_centroids`, `feed_idea_cards` | this doc |
+| Graphics (Seedream-native) | workspace + studio | `render-native-graphic`, `infographic-image`, server-side text overlays | `content_outputs` | CAROUSEL.md (surviving path) |
+| Social publishing | workspace library publish modal | Post for Me + direct LinkedIn | `social_connections`, `content_output_posts` | SOCIAL-POSTING.md |
+| Compliance review | workspace (regulated clients) | rulesets + approvals + HMAC audit chain + WORM export | `compliance_*` (9 tables) | this doc |
+| Brand identity | workspace Brand tab | brand-kit ingest + research + editorial guidelines | `brand_kits`, `brand_kit_assets`, `brand_kit_ingest_runs`, `brand_research_runs`, `brand_documents`, `brand_memory`, `editorial_guidelines(+_versions)` | WORKSPACE-MODEL.md |
 
 ---
 
 ## Database Schema
+
+### Core content model
 
 ```mermaid
 erDiagram
@@ -200,31 +157,26 @@ erDiagram
     publishers ||--o{ automations : "owns"
     publishers ||--o{ notifications : "receives"
     publishers ||--o{ runs : "creates"
-    publishers ||--o{ user_templates : "owns"
     publishers ||--o{ news : "searches (user_search)"
+    publishers ||--o{ saved_articles : "saves"
+    publishers ||--o{ social_connections : "connects"
+    publishers ||--o{ credits : "balance"
+    publishers ||--o{ client_workspaces : "created_by"
 
     lenses ||--o{ lens_versions : "versioned"
     lenses ||--o{ runs : "applies_to"
-
     news ||--o{ runs : "source_for"
-
     format_specs ||--o{ runs : "defines_format"
-    format_specs ||--o{ automations : "used_in"
-
     runs ||--o{ artifacts : "generates"
     runs ||--o{ content_outputs : "produces"
-
-    templates ||--o{ content_outputs : "structures (carousel)"
-
-    publishers ||--o{ social_connections : "connects"
     content_outputs ||--o{ content_output_posts : "posts_to"
-    publishers ||--o{ content_output_posts : "publishes"
+    client_workspaces ||--o{ agent_tasks : "runs"
+    client_workspaces ||--o{ agent_conversations : "chats"
+    client_workspaces ||--o{ editorial_guidelines : "approves"
 
     publishers {
-        uuid id PK
-        uuid user_id FK
+        uuid id PK "query with .eq('id', user.id)"
         text name
-        text bio
         timestamptz created_at
     }
 
@@ -232,7 +184,7 @@ erDiagram
         uuid id PK
         uuid publisher_id FK
         text name
-        timestamptz created_at
+        timestamptz archived_at "soft-delete — always .is('archived_at', null)"
     }
 
     lens_versions {
@@ -242,25 +194,15 @@ erDiagram
         jsonb json_payload "6 sections"
         boolean is_current
         boolean is_definitive
-        timestamptz created_at
     }
 
     news {
         uuid id PK
         int news_id UK "editorial=sequential, user_search=epoch+random"
         text title
-        text summary
-        text content
-        text category
-        text region
-        text source_url
-        int virality_score
-        text image_scrape_url
         text source_type "editorial | user_search"
         uuid publisher_id FK "NULL for editorial"
-        text search_keyword "for user_search"
-        text original_url "for user_search"
-        timestamptz created_at
+        text search_keyword "user_search only"
     }
 
     format_specs {
@@ -268,7 +210,6 @@ erDiagram
         text name
         text category "video | audio | text | graphic"
         jsonb specs
-        timestamptz created_at
     }
 
     runs {
@@ -277,195 +218,159 @@ erDiagram
         int news_id FK
         uuid lens_id FK
         uuid format_spec_id FK
-        text status "draft | in_progress | completed | failed"
-        timestamptz created_at
+        jsonb storyboard "agent-native video (20260718)"
+        text status
     }
 
     artifacts {
         uuid id PK
         uuid run_id FK
-        text artifact_type "angles | storyboard | styles (legacy)"
+        text artifact_type "angles | storyboard"
         jsonb content
         int version_number
         boolean is_active
-        timestamptz superseded_at
-        timestamptz created_at
     }
 
     content_outputs {
         uuid id PK
         uuid run_id FK
-        jsonb content "text/audio/video"
-        jsonb carousel_structure "graphic carousel"
-        jsonb carousel_copy "graphic carousel"
-        text[] generated_image_urls "from n8n"
-        text infographic_image
+        jsonb content
+        jsonb carousel_structure
+        jsonb carousel_copy
+        text[] generated_image_urls
         int version_number
         boolean is_current
-        timestamptz created_at
     }
 
-    templates {
+    content_output_posts {
         uuid id PK
-        text name
-        text category
-        boolean requires_image
-        text status "WORKING | PARTIAL | SKIPPED"
-        text usage_notes
-        jsonb text_limits "max_characters per field"
-        jsonb input_fields
-        jsonb selection_criteria "matching logic"
-        text figma_node_id
-        jsonb layout_config
-        jsonb layer_config
+        uuid content_output_id FK
+        text platform
+        text status "queued|uploading|completed|failed — SOURCE OF TRUTH for posting"
+        text external_id
+        text url
     }
 
-    brand_kits {
+    social_connections {
         uuid id PK
         uuid publisher_id FK
-        jsonb colors
-        jsonb templates
-        text guidelines
-        text avatar_url
-        timestamptz created_at
+        text platform "youtube|tiktok|facebook|instagram|x|linkedin"
+        boolean connected
+        timestamptz expires_at
     }
 
     automations {
         uuid id PK
         uuid publisher_id FK
-        text name
-        text status "active | paused"
-        text schedule_type "daily | weekly | custom"
-        time schedule_time
-        jsonb selection_criteria
-        uuid format_spec_id FK
-        timestamptz created_at
+        uuid client_workspace_id FK "workspace-scoped since consolidation"
+        jsonb selection_criteria "agent jobs carry .instruction"
+        uuid format_spec_id FK "NULLABLE since U12 (20260721)"
+        text status "legacy rows paused Jul 2026"
     }
 
     notifications {
         uuid id PK
         uuid publisher_id FK
         text type
-        text title
-        text message
-        jsonb preview_data
         boolean is_read
-        uuid related_run_id FK
-        uuid related_automation_id FK
-        timestamptz created_at
     }
 
-    user_templates {
+    credits {
         uuid id PK
-        uuid publisher_id FK
-        text figma_template_id
-        text name
-        text preview_url
-        text storage_bucket "figma_templates"
-        timestamptz created_at
+        uuid publisher_id "one row per publisher"
+        int balance "in supabase_realtime — no sensitive columns"
     }
 
-    social_connections {
+    client_workspaces {
         uuid id PK
-        uuid publisher_id FK
-        text platform "youtube|tiktok|facebook|x|instagram|linkedin"
-        boolean connected
-        text platform_user_id
-        text platform_username
-        timestamptz connected_at
-        timestamptz expires_at
-        timestamptz created_at
-        timestamptz updated_at
-    }
-
-    content_output_posts {
-        uuid id PK
-        uuid publisher_id FK
-        uuid content_output_id FK
-        text platform
-        text method
-        text status "queued|uploading|completed|failed"
-        text external_id
-        text url
-        text error_message
-        jsonb payload
-        timestamptz created_at
-        timestamptz updated_at
+        uuid created_by FK "authorization: created_by = actor OR is_staff(actor)"
+        text onboarding_status "onboarding → onboarded (server-managed)"
     }
 ```
+
+### Domain table groups (full inventory)
+
+Live schema = `supabase/baseline/0001_public_schema.sql` + `supabase/migrations/` (live tree). `migrations-archive/` is historical; `prepared/` is staged-not-applied. Details per domain live in the linked docs.
+
+| Domain | Tables | Doc |
+|--------|--------|-----|
+| Workspace & agent | `client_workspaces`, `client_workspace_audit_log`, `agent_conversations`, `agent_messages`, `agent_tasks`, `agent_runtime`, `workspace_content_stats`, `workspace_cost_ledger` | WORKSPACE-MODEL.md |
+| Brand identity | `brand_kits`, `brand_kit_assets`, `brand_kit_ingest_runs`, `brand_research_runs`, `brand_documents`, `brand_memory`, `editorial_guidelines`, `editorial_guideline_versions` | WORKSPACE-MODEL.md |
+| Story Studio | `story_projects`, `story_episodes`, `story_scenes`, `story_shots`, `story_shot_references`, `story_reference_assets` | STORY-STUDIO.md |
+| Reels | `ugc_reels` | UGC-REELS.md |
+| Video (classic + AI) | `videos`, `video_types`, `video_overlay_templates`, `video_voices`, `video_ae_snapshots`, `video_checkpoint_decisions`, `video_engagement`, `video_post_pipeline_edits`, `video_session_feedback`, `ai_video_generations` | VIDEO-PIPELINE.md / AI-VIDEOS.md |
+| Avatars & voices | `presenters`, `presenter_backgrounds`, `presenter_composites`, `cloned_voices`, `tts_voices`, `voice_samples`, `ai_avatar_generations` | AI-VIDEOS.md |
+| Images | `ai_image_generations` | this doc |
+| Feed | `feed_articles`, `feed_cluster_centroids`, `feed_idea_cards` | this doc |
+| Podcasts | `podcast_episodes`, `podcast_episode_articles` | this doc |
+| Compliance | `compliance_rulesets`, `compliance_rules`, `compliance_ruleset_snapshots`, `compliance_pieces`, `compliance_approvals`, `compliance_audit_log`, `compliance_audit_chain_head`, `compliance_workspace_config`, `compliance_workspace_approvers` | this doc |
+| Billing | `credits`, `credit_transactions` | this doc |
+| Social | `social_connections`, `content_output_posts` | SOCIAL-POSTING.md |
+| Ops & misc | `ops_alerts`, `api_lease_locks`, `api_keys`, `user_preferences`, `run_articles`, `prompt_versions`, `vid_skill_brand_pack_audit`, `client_interviews`, `agency_leads`, `investor_inquiries` | this doc |
+
+**Dropped (Jul 2026)**: `templates`, `system_templates`, `system_template_layers`, `figma_templates`, `figma_template_layers` (`20260720_drop_figma_template_tables.sql` — the Figma retirement), `document_chunks` (Brand RAG removal). `video_templates` is DEPRECATED (2 rows, no code reads it) but not dropped.
+
+---
+
+## Security & Authorization
+
+```mermaid
+graph TB
+    subgraph "Authentication"
+        Auth["Supabase Auth (email/password + OAuth)"]
+        Middleware["src/middleware.ts — @supabase/ssr cookie session refresh"]
+    end
+
+    subgraph "Authorization"
+        RLS["Row-Level Security on all user tables"]
+        Predicate["Workspace predicate (ONE rule):<br/>created_by = actor OR is_staff(actor)<br/>resolveWorkspaceActor()"]
+        Onboard["Onboarding gate:<br/>onboarding_status='onboarding' locks workspace<br/>until guideline approval → 'onboarded'"]
+    end
+
+    subgraph "Privileged paths"
+        Service["createServiceClient() — RLS bypass"]
+        SecDef["SECURITY DEFINER RPCs:<br/>REVOKE FROM authenticated, PUBLIC;<br/>GRANT TO service_role only"]
+    end
+
+    Auth --> Middleware --> RLS
+    RLS --> Predicate
+    Predicate --> Onboard
+    Service -.-> RLS
+    SecDef -.-> RLS
+```
+
+- **Workspace authorization — ONE predicate** (`resolveWorkspaceActor()` in `src/lib/workspace/resolve-workspace-actor.ts`): `created_by = actor OR is_staff(actor)`. Every workspace surface gates on it — chat, conversations, messages, ContentFeed, automations, brand kit — and **agent tool executors re-verify it per side-effecting call**, acting as `agent_tasks.triggered_by`, never the creator/service identity. The old `createWorkspaceScopedClient` is DELETED. Full rationale: WORKSPACE-MODEL.md.
+- **Onboarding gate**: `client_workspaces.onboarding_status` is server-managed via a `BEFORE INSERT OR UPDATE` trigger (client writes blocked); `onboarding` locks the workspace until the editorial guideline is approved → `onboarded`. Fail-open; grandfathered 2026-07-16.
+- **Clients-section `SECURITY DEFINER` RPCs**: must `REVOKE … FROM authenticated, PUBLIC` + `GRANT TO service_role` only — otherwise `p_user_id` audit forgery is possible. `REVOKE FROM PUBLIC` alone is insufficient for tables (default privileges re-grant anon/authenticated, including TRUNCATE, which RLS does not police) — assert the grant, not the policy.
+- **RLS shape**: owner-scoped CRUD on user tables (`publishers` queried `.eq('id', user.id)` — its `publisher_id` column is always NULL); `news` is `editorial=all, user_search=owner`; `brand_kits` are workspace-scoped since `20260720_brand_kits_workspace_rls.sql` (also keep the `.eq('publisher_id', user.id)` filter + PGRST116 handling on legacy paths).
+- **Service role usage** (`createServiceClient()`): webhook handlers, cron jobs, DB-trigger functions, credit deductions, and cross-workspace staff reads after a predicate pre-flight.
+- **Realtime exposure**: `credits` and `content_outputs` are in the `supabase_realtime` publication — every column ships to the browser on UPDATE. No sensitive columns on either (see Stress Test & Realtime notes).
 
 ---
 
 ## House Lens System
 
-The House Lens is the core brand voice filter that transforms generic news into brand-specific content.
+The House Lens is the brand-voice filter that turns generic news into masthead-specific content. The **6-section JSON model survives**; the standalone wizard UX does not.
 
-### Architecture
+### 6 Fixed Sections (`lens_versions.json_payload`)
 
-```mermaid
-graph LR
-    subgraph "Lens Creation"
-        QA[Q&A Wizard<br/>15 questions]
-        Samples[Sample Content<br/>3-5 examples]
-        Manual[Manual Entry<br/>6 sections]
-    end
+1. **Brand Voice & Personality** — who they are, credentials, values, communication style
+2. **Target Audience** — demographics, psychographics, pain points, needs
+3. **Topics Covered** — themes, subjects, industries, areas of focus
+4. **Tone & Style** — writing tone, formality, vocabulary, stylistic preferences
+5. **Editorial Perspective** — unique angle, stance on issues, worldview
+6. **Content Goals** — what content should achieve, how readers should think/feel/act
 
-    subgraph "Lens Storage"
-        LensTable[(lenses table)]
-        VersionTable[(lens_versions table)]
-    end
+### Storage & versioning
 
-    subgraph "JSON Payload Structure"
-        BrandVoice[1. Brand Voice &<br/>Personality]
-        Audience[2. Target Audience]
-        Topics[3. Topics Covered]
-        Tone[4. Tone & Style]
-        Perspective[5. Editorial<br/>Perspective]
-        Goals[6. Content Goals]
-    end
+- JSON-first in `lens_versions.json_payload`; bidirectional markdown ↔ JSON conversion for AI compatibility; `is_definitive` flag; draft → test → refine → definitive workflow. Always filter `.is('archived_at', null)` (soft delete).
 
-    subgraph "Usage in Content Gen"
-        AnglesPrompt[Angles Generation]
-        StoryboardPrompt[Storyboard Gen]
-        ContentPrompt[Content Gen]
-    end
+### Where lenses live now (Jul 2026)
 
-    QA --> LensTable
-    Samples --> LensTable
-    Manual --> LensTable
-
-    LensTable --> VersionTable
-
-    VersionTable --> BrandVoice
-    VersionTable --> Audience
-    VersionTable --> Topics
-    VersionTable --> Tone
-    VersionTable --> Perspective
-    VersionTable --> Goals
-
-    BrandVoice --> AnglesPrompt
-    Audience --> AnglesPrompt
-    Topics --> AnglesPrompt
-    Tone --> StoryboardPrompt
-    Perspective --> StoryboardPrompt
-    Goals --> ContentPrompt
-```
-
-### 6 Fixed Sections
-
-1. **Brand Voice & Personality** - Who they are, credentials, values, communication style
-2. **Target Audience** - Demographics, psychographics, pain points, needs
-3. **Topics Covered** - Themes, subjects, industries, areas of focus
-4. **Tone & Style** - Writing tone, formality, vocabulary, stylistic preferences
-5. **Editorial Perspective** - Unique angle, stance on issues, worldview
-6. **Content Goals** - What content should achieve, how readers should think/feel/act
-
-### Storage & Versioning
-
-- All lens data stored in `json_payload` column (JSON-first architecture)
-- Bidirectional markdown ↔ JSON conversion for AI compatibility
-- Version tracking with `is_definitive` flag
-- Iterative workflow: draft → test → refine → definitive
+- Lens authoring happens **per client workspace**: `/dashboard/clients/[workspaceId]/qa-lens` and `…/sample-lens` (with print views), and the workspace **Brand** tab (`/w/[workspaceId]/brand`).
+- The agent path does not read `lenses` directly — it uses the workspace's **brand kit + approved editorial guidelines** as the voice source (see WORKSPACE-MODEL.md). Agent-driven automations write `lens_id = NULL` for the same reason.
+- A read-only export of the merged voice exists at `GET /api/v1/clients/[workspaceId]/master-lens.md` (token: `MASTER_LENS_EXPORT_TOKEN`).
+- **Removed**: the standalone `/dashboard/lens` wizard + `/api/lens/*` + `src/components/lens/` (retired with the Figma/lens-wizard retirement, #408/#411, Jul 2026).
 
 ---
 
@@ -475,19 +380,19 @@ graph LR
 graph TB
     subgraph "Primary AI (OpenRouter)"
         Claude[Claude Sonnet 4.5<br/>Default Model]
-        ClaudeUse[Angles, Storyboards,<br/>Content, Refinement,<br/>Lens Generation]
+        ClaudeUse[Agent loop, angles, storyboards,<br/>content, refinement,<br/>lens & guideline generation]
     end
 
-    subgraph "Search AI (Grok)"
-        GrokOnline[Grok 4.1 Fast<br/>:online mode]
-        GrokUse[Live Web Search<br/>X/Twitter Search]
-        DeepResearch[Deep Research<br/>Multi-turn]
-        Summarize[Summarization]
+    subgraph "Search AI"
+        GrokOnline[Grok :online<br/>GROK_SEARCH_MODEL]
+        GrokUse[Live web search<br/>X/Twitter search]
+        DeepResearch[Deep research<br/>Multi-turn]
+        TavilyS[Tavily — agent research_topic]
     end
 
-    subgraph "Infographic AI (Gemini)"
-        GeminiPro[Gemini 3 Pro<br/>Image Preview]
-        GeminiUse[Image Generation<br/>Text Overlays]
+    subgraph "Infographic AI (Seedream 5.0)"
+        SeedreamField[Seedream 5.0<br/>Text-free visual field]
+        OverlayText[Overlay draws text<br/>infographic-image.ts]
     end
 
     subgraph "Prompt Architecture"
@@ -499,8 +404,8 @@ graph TB
     Claude --> ClaudeUse
     GrokOnline --> GrokUse
     GrokOnline --> DeepResearch
-    Claude --> Summarize
-    GeminiPro --> GeminiUse
+    Claude --> Summarize[Summarization]
+    SeedreamField --> OverlayText
 
     ClaudeUse --> System
     GrokUse --> System
@@ -510,244 +415,118 @@ graph TB
 
 ### Model Selection
 
-| Use Case | Model | Key Features |
-|----------|-------|-------------|
-| Primary Content Gen | Claude Sonnet 4.5 | High-quality text, JSON output, context understanding |
-| Keyword Search | Grok 4.1 Fast `:online` | Live web search, X/Twitter integration, real-time data |
-| Deep Research | Grok 4.1 Fast | Multi-turn conversation, detailed analysis |
-| Summarization | Claude Sonnet 4.5 | Quality synthesis, editorial voice |
-| Infographics | Gemini 3 Pro Image Preview | Image generation, text overlays |
+All LLM/vision/search via OpenRouter; video/image/TTS direct to provider.
+
+| Role | Model |
+|------|-------|
+| Primary | Claude Sonnet 4.5 via OpenRouter |
+| Vision (docs/images) | Llama 4 Maverick via OpenRouter |
+| Vision (YouTube) | Llama 3.2 90B Vision via OpenRouter |
+| Vision (enhance-prompt) | Gemini 2.0 Flash via OpenRouter |
+| Search | Grok 4.3 `:online` (`GROK_SEARCH_MODEL` from `@/lib/ai` — never hardcode the string) |
+| Web search (enhance-prompt) | Perplexity Sonar via OpenRouter |
+| Agent research | Tavily + Grok (`research_topic`) |
+| Topic classifier | Claude Haiku 4.5 via OpenRouter |
+| TTS (stock) | Qwen3-TTS-Instruct-Flash (DashScope) |
+| TTS (custom) | Qwen3-TTS-VD-2026-01-26 (Ali/Aisha) |
+| TTS (ElevenLabs) | eleven_multilingual_v2 (Ali=Liam, Aisha=Chelsie); **v3 with-timestamps** for paper-explainer VO |
+| I2V | HeyGen Engine IV ($0.10/s, 1080x1920) — OmniHuman 1.5 fallback via `PRESENTER_PROVIDER` |
+| T2V (Seedance 1.5) | BytePlus `seedance-1-5-pro-251215` — hidden from UI |
+| T2V (Seedance 2.0) | BytePlus `dreamina-seedance-2-0-260128` — multimodal refs, 720p only. `seedance-2-0-fast` implemented but `hidden: true` pending BytePlus account activation |
+| T2V/I2V/R2V (Wan) | DashScope `wan2.7-{t2v,i2v,r2v}` — poll-only, no webhook |
+| T2V/I2V/R2V (HappyHorse) | DashScope `happyhorse-1.0-{t2v,i2v,r2v}` — native audio |
+| T2V (Gemini Omni Flash) | SYNCHRONOUS in-request (`maxDuration=300`), reupload before `completed` |
+| T2I (Seedream) | BytePlus `seedream-5-0-260128` |
+| T2I (Seedream Pro) | BytePlus `dola-seedream-5-0-pro-260628` — AI Images studio only, ≤10 refs, no batch/stream params |
+| T2I (GPT Image 2) | OpenAI `openai/gpt-5.4-image-2` via OpenRouter — 280s timeout, 1 image/req |
+
+**Cross-cutting AI gotchas** (details in CLAUDE.md): `parseAIResponse()` has a fallback regex; OpenRouter wraps upstream 429/502 as HTTP 200 + `{"error"}` — check `data.error` before `choices`; carousel maxTokens ≥8192 (4096 → silent `jsonrepair` data loss); call everything through `callOpenRouter()` from `@/lib/ai` — no direct provider SDKs.
 
 ### Prompt Organization
 
-```
-/src/lib/ai/
-├── index.ts                  # Barrel exports
-├── openrouter.ts            # callOpenRouter(), parseAIResponse()
-├── wizard-prompts.ts        # GENERATE_ANGLES, GENERATE_STORYBOARD, GENERATE_CONTENT
-├── carousel-prompts.ts      # GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY
-├── infographic-prompts.ts   # GENERATE_INFOGRAPHIC_PROMPT
-├── lens-prompts.ts          # SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT
-├── search-prompts.ts        # SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM
-└── text-prompts.ts          # GENERATE_BLOG_POST_LONG/SHORT, GENERATE_LINKEDIN_POST, GENERATE_NEWSLETTER, GENERATE_TWEET_THREAD
-```
-
----
-
-## Keyword Search Flow
-
-```mermaid
-sequenceDiagram
-    actor User
-    participant UI as Search Panel
-    participant API as Search API
-    participant Grok as Grok :online
-    participant Scraper as Web Scraper
-    participant Claude as Claude Sonnet 4.5
-    participant DB as Supabase DB
-
-    User->>UI: Enter keyword
-    UI->>API: POST /api/search/keyword
-
-    Note over API,Grok: Phase 1: Live Search
-    API->>Grok: Search with :online mode
-    Grok->>Grok: Web + X/Twitter search
-    Grok-->>API: 10-15 results with URLs
-
-    Note over API: Phase 2: URL Verification
-    API->>API: Parallel HEAD requests (5s timeout)
-    API->>API: Filter out fabricated URLs
-    API-->>UI: Verified search results
-
-    Note over User,DB: User Selects Articles
-    User->>UI: Check articles (1-5)
-    UI->>API: POST /api/search/process
-
-    loop For each selected article
-        Note over API,Scraper: Phase 3: Scrape
-        API->>Scraper: Beautiful Soup scrape
-        Scraper-->>API: Hero image URL
-
-        Note over API,Grok: Phase 4: Deep Research
-        API->>Grok: Multi-turn deep research
-        Grok-->>API: Detailed findings
-
-        Note over API,Claude: Phase 5: Summarize
-        API->>Claude: SUMMARY_AGENT_SYSTEM prompt
-        Claude-->>API: Executive summary + full article
-
-        Note over API,DB: Phase 6: Store
-        API->>DB: INSERT into news<br/>(source_type='user_search'<br/>publisher_id=user.id<br/>news_id=epoch+random)
-    end
-
-    API-->>UI: Processing complete
-    UI->>UI: Articles appear in wizard
-```
-
-### Key Features
-
-- **Live Search**: Grok `:online` mode for real-time web + X/Twitter results
-- **URL Verification**: Parallel HEAD requests filter out AI-fabricated URLs
-- **Hero Image Scraping**: Beautiful Soup for visual content
-- **Deep Research**: Multi-turn Grok conversation for comprehensive analysis
-- **Smart IDs**: Epoch seconds + random offset (avoids n8n collision)
-- **Privacy**: User-owned articles with RLS via `publisher_id`
-
----
-
-## Figma Integration Architecture
-
-```mermaid
-graph TB
-    subgraph "Figma Design Tool"
-        Designer[Designer in Figma]
-        Plugin[A47 Community Plugin]
-        FigmaJSON[Template JSON Export]
-    end
-
-    subgraph "A47 Platform"
-        Upload[Template Upload UI]
-        TemplateEditor[Layer Mapping Editor]
-        RenderPreview[Render Preview]
-    end
-
-    subgraph "Figma Backend (72.62.254.27:8200)"
-        Convert[/api/a47/convert<br/>Parse template]
-        Render[/api/a47/render<br/>Generate image]
-        CRUD[/api/a47/templates/*<br/>Manage templates]
-    end
-
-    subgraph "Storage Layer"
-        A47Bucket[Supabase Storage<br/>figma_templates bucket]
-        UserFolder[User-specific folders<br/>{publisher_id}/{template_id}/]
-    end
-
-    subgraph "Database"
-        UserTemplates[(user_templates table)]
-        Templates[(templates table)]
-    end
-
-    Designer --> Plugin
-    Plugin --> FigmaJSON
-    FigmaJSON --> Upload
-
-    Upload --> Convert
-    Convert --> A47Bucket
-    Convert --> UserTemplates
-
-    Upload --> TemplateEditor
-    TemplateEditor --> CRUD
-    CRUD --> A47Bucket
-    CRUD --> UserTemplates
-
-    TemplateEditor --> RenderPreview
-    RenderPreview --> Render
-    Render --> A47Bucket
-
-    UserTemplates --> UserFolder
-    Templates --> UserFolder
-```
-
-### Template Flow
-
-1. **Design Phase**: Designer creates template in Figma
-2. **Export Phase**: Run A47 Community Plugin → export JSON
-3. **Upload Phase**: Upload JSON to A47 platform
-4. **Convert Phase**: Backend parses Figma structure → stores assets in Supabase
-5. **Mapping Phase**: User maps text layers to content fields
-6. **Test Phase**: Generate preview render with sample data
-7. **Production Phase**: Template available for content generation
-
-### Storage Structure
+`src/lib/ai/` — ~50 modules. The load-bearing groups:
 
 ```
-figma_templates/
-└── {publisher_id}/
-    └── {template_id}/
-        ├── template.json         # Figma structure
-        ├── images/
-        │   ├── layer1.png
-        │   └── layer2.png
-        └── previews/
-            └── preview.png
+src/lib/ai/
+├── openrouter.ts              # callOpenRouter(), parseAIResponse()
+├── wizard-prompts.ts          # GENERATE_ANGLES, GENERATE_STORYBOARD, GENERATE_CONTENT (agent pipeline)
+├── carousel-prompts.ts        # GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY
+├── infographic-prompts.ts     # INFOGRAPHIC_FIELD_PROMPT (live) + legacy GENERATE_INFOGRAPHIC_PROMPT
+├── lens-prompts.ts            # SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT
+├── editorial-guideline-prompts.ts  # workspace onboarding guidelines
+├── search-prompts.ts          # SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM
+├── research-topic.ts          # agent research_topic (Tavily + Grok)
+├── text-prompts.ts            # blog, LinkedIn, newsletter, tweet-thread
+├── story-studio/              # beats/script/references/storyboard builders + DRAMA_SUBGENRE_GUIDANCE
+├── reel/                      # reel + paper-explainer prompts
+├── seedance-prompt-kit.ts     # withConstraintTail() — inline 'Avoid:' negatives, @Image N refs
+├── ai-video-providers.ts      # provider registry (Seedance/Wan/HappyHorse/HeyGen/Gemini)
+├── heygen-avatar-provider.ts / dashscope-video-provider.ts / gemini-video-provider.ts
+├── seedream.ts / gpt-image.ts / dashscope-t2i.ts   # image providers
+├── dashscope-tts.ts / elevenlabs-tts.ts / tts-provider.ts
+├── embeddings.ts              # generateEmbeddings (feed-embed cron; pgvector — relocated from RAG)
+└── index.ts                   # barrel exports
 ```
 
 ---
 
-## n8n Image Generation Flow
+## Research, Search & Feed
 
-```mermaid
-sequenceDiagram
-    participant UI as Step 7 UI
-    participant API as Webhook Proxy
-    participant n8n as n8n Automation
-    participant AI as Image Gen AI
-    participant Storage as Supabase Storage
-    participant DB as PostgreSQL
-    participant Trigger as DB Trigger
+- **Article search** (user-facing): `GET /api/search/news` (editorial + user_search corpus with the privacy filter `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')`) and `POST /api/search/topic` (topic research → summarized articles into `news` with `source_type='user_search'`, `news_id = epoch+random` to avoid n8n collisions).
+- **Agent research**: `research_topic` tool — Tavily + Grok `:online`, writes cited sources that are later attached to published content (see research-source provenance below).
+- **Research-source provenance (in progress, Jul 2026)**: agent content cites its research sources at publish (footnote/caption + a hard gate) across all formats incl. video via optional `article_id`. `content_output_sources` migration `20260721_add_content_output_sources.sql` is in the live tree; the feature wiring landed 2026-07-21. Verify the migration is applied to prod before relying on it.
+- **Feed pipeline**: crons `feed-ingest` → `feed-embed` (pgvector embeddings via `src/lib/ai/embeddings.ts`) → `feed-cluster` (`feed_cluster_centroids`) → `feed-build` (`feed_idea_cards`); `classify-articles` tags the corpus (Haiku 4.5). Feed logic in `src/lib/feed/` (`build.ts`, `rank.ts`, `localize.ts`, `sources.ts`).
 
-    Note over UI,Trigger: Fire-and-Forget Pattern
+---
 
-    UI->>API: POST /api/webhook/n8n-images<br/>{run_id, carousel_data}
-    API->>n8n: Fire webhook (no wait)
-    API-->>UI: 200 OK immediately
+## Credits, Billing & Rate Limits
 
-    Note over UI: UI starts polling
+- **Model**: `credits` (balance per publisher) + `credit_transactions` (ledger). Default signup grant: **30 credits** (`src/lib/credits/constants.ts`). Workspace credits via `src/lib/workspace/init-credits.ts`; spend tracked in `workspace_cost_ledger`.
+- **Stripe**: checkout via `POST /api/checkout/session`; webhook `/api/webhook/stripe`; five price tiers (`STRIPE_PRICE_{STARTER,BASIC,STANDARD,PRO,ENTERPRISE}`). SDK pinned (`apiVersion`); live key in Vercel prod env.
+- **AI-video spend pattern** (safety-critical — full detail in AI-VIDEOS.md): upfront `deduct_credits` → **refund on failure**; webhook + poll claim via CAS `processing → downloading`; Gemini Omni Flash charges the 10-credit cap upfront and refunds down to observed `outputSeconds`; HeyGen refunds via `refundAvatarCredits`.
+- **Rate limiting**: per-user concurrency caps via env (`MAX_USER_CONCURRENT_IMAGES` default 4, `MAX_USER_CONCURRENT_JOBS`, `MAX_GLOBAL_CONCURRENT_JOBS` default 10 for BytePlus, `MAX_HEYGEN_CONCURRENT`, `MAX_USER_HOURLY_AVATARS`, `MAX_STORY_LLM_PER_HOUR`, `MAX_VIDEO_UPLOADS_PER_HOUR`); `src/lib/rateLimit.ts`; long-running generate routes serialize with `withAdvisoryLock` (see Database Operational Gotchas).
 
-    par n8n Processing
-        n8n->>n8n: Parse carousel_data
-        loop For each carousel slide
-            n8n->>AI: Generate image
-            AI-->>n8n: Image bytes
-            n8n->>Storage: Upload to A47/Graphic/{run_id}-slide-{N}.png
-            Storage->>Trigger: INSERT event on storage.objects
-            Trigger->>DB: UPDATE content_outputs.generated_image_urls<br/>Re-aggregate ALL images for run_id
-        end
-    and UI Polling
-        loop Every 3 seconds
-            UI->>API: GET /api/runs/{id}/content/images
-            API->>DB: SELECT generated_image_urls
-            DB-->>API: Current image URLs
-            API-->>UI: Image URLs array
-            UI->>UI: Show "X of Y" progress
+---
 
-            alt All images present
-                UI->>UI: Display all images, stop polling
-            else Partial images
-                UI->>UI: Continue polling (skip re-trigger)
-            else Zero images after 30s
-                UI->>UI: Show "Check Again" button
-            end
-        end
-    end
+## Background Jobs (`/api/cron/*`)
 
-    Note over UI,Trigger: Smart Retrigger Logic
-    UI->>API: Click "Check Again" (only if zero images)
-    API->>n8n: Retrigger webhook
-```
+All cron routes are Vercel Cron–invoked and gated by `CRON_SECRET`.
 
-### Progressive Loading Strategy
+| Cron | Purpose |
+|------|---------|
+| `feed-ingest` / `feed-embed` / `feed-cluster` / `feed-build` | Feed pipeline (ingest → embed → cluster → idea cards) |
+| `classify-articles` | Topic classification of the article corpus |
+| `automation` | Workspace automation runner (agent-driven; CAS + budget guard since #416) |
+| `ai-video-queue` / `ai-video-reupload` / `poll-byteplus` / `poll-dashscope` | Video generation queue drain, provider polling fallback, CDN→Supabase reupload |
+| `ai-avatar-reupload` | Avatar video reupload to permanent storage |
+| `ai-videos-cleanup-uploads` | Orphan upload cleanup (`AI_VIDEOS_ORPHAN_TTL_DAYS`, `AI_VIDEOS_CLEANUP_MAX`) |
+| `agent-video-drain` / `story-shot-queue` / `reels-drain` | Drain agent video jobs, queued story shots, reel generation |
+| `ingest-reconcile` | Reconcile ingestion state |
+| `poll-postforme-posts` | Social post status polling (Post for Me) |
+| `compliance-audit-anchor` | Anchors the compliance audit hash chain |
 
-| Scenario | Generated Images | UI Behavior |
-|----------|------------------|-------------|
-| All present | 5 of 5 | Display all, stop polling ✅ |
-| Partial | 2 of 5 | Continue polling, show progress 🔄 |
-| Zero (< 30s) | 0 of 5 | Continue polling ⏳ |
-| Zero (> 30s) | 0 of 5 | Show "Check Again" button 🔴 |
+---
 
-### Database Trigger
+## Removed Subsystems
 
-```sql
--- Auto-populate generated_image_urls on image upload
-CREATE OR REPLACE FUNCTION on_graphic_image_upload()
-RETURNS TRIGGER AS $$
-BEGIN
-  -- Extract run_id from path: A47/Graphic/{run_id}-slide-1.png
-  -- Re-aggregate ALL images for that run_id (ordered by created_at ASC)
-  -- UPDATE content_outputs.generated_image_urls
-END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
-```
+Short institutional-memory notes; git history has the full content.
+
+- **6-step content wizard + Runs API (removed Jul 2026)** — `src/components/wizard/`, `src/app/api/runs/**`, `/dashboard/create` flow. Retired in #370; `/dashboard/create` is now a redirect to `/dashboard/ai-videos`. The `runs`/`artifacts`/`content_outputs` data model survives as the agent pipeline's backing store; angle/storyboard/content generation now runs through the agent loop (`src/lib/agent/`, prompts in `wizard-prompts.ts`) and the automation orchestrator (`src/lib/automation/`). `src/lib/wizard/` retains only `format-config.ts` + `serialize-content.ts` for output serialization.
+- **Figma template engine (removed Jul 2026)** — the whole Figma integration: `src/lib/figma/`, `src/components/figma/`, `src/app/api/figma/`, the Python Figma backend (`72.62.254.27:8200`), `user_templates` upload flow, Konva `FigmaSlideDisplay`/`CarouselEditor`, and the five DB tables (`templates`, `system_templates(+_layers)`, `figma_templates(+_layers)`), dropped by `20260720_drop_figma_template_tables.sql`. Retired in #408/#411 (191 files, −42k LOC). What survives: the Seedream-native graphics path (`render-native-graphic`, `infographic-image`, server-side text overlays) and two carousel routes kept solely for the external n8n bridge (see below). Historical detail: CAROUSEL.md.
+- **Standalone lens wizard (removed Jul 2026)** — `/dashboard/lens`, `/api/lens/*`, `src/components/lens/`. Lens authoring moved into client workspaces (see House Lens System).
+- **Social Post Creator (removed Jul 2026)** — the `/api/social-post/*` routes and client-side Konva poster composer; publishing consolidated into the Library publish modal (SOCIAL-POSTING.md).
+- **Brand RAG (removed Jul 2026 — extracted from CLAUDE.md)** — `src/lib/rag/**`, the 10 `/api/rag/*` routes, `/api/search/brand`, the 8 `src/components/rag/*` components and the `document_chunks` table are all deleted. It leaked across clients: `searchBrandKnowledge` filtered `{ uid: userId }` — keyed to the **publisher**, not the workspace — so every document a staff member had ever uploaded, for *any* client, was pooled into one index and dropped into whichever client's system prompt was being built. `/dashboard/brand-rag` survives only as a redirect. Two things were **relocated, not deleted** — do not re-delete them: `generateEmbeddings` → `src/lib/ai/embeddings.ts` (the feed-embed cron needs it, and **pgvector stays**: `feed_articles.embedding` + `feed_cluster_centroids.centroid` are live), and the SSRF guard → `src/lib/net/safe-fetch.ts` (`reels/from-url` fetches attacker-supplied URLs through it).
+
+---
+
+## n8n Carousel Bridge (legacy, still live)
+
+The only surviving n8n integration generates carousel slide images for the **external** n8n pipeline:
+
+- `POST /api/webhook/n8n-images` — proxy that MUST `await` the n8n response. `imageUrls`/`sourceImageUrls` MUST be JSON arrays; `sourceImageUrls` needs the `/public/` prefix — never external URLs.
+- `POST /api/webhook/n8n-callback` — persists `generated_image_urls` + injects `sourceImageUrls`.
+- `POST /api/carousel/[runId]/render-slide` and `/api/carousel/upload-image` — kept solely for this bridge; `render-slide` still proxies to the legacy Figma backend (`FIGMA_API_URL`) and writes to `GraphicEdits/{runId}/` specifically to avoid the storage trigger.
+- Fire-and-forget + progressive polling pattern. `generated_image_urls` is maintained two ways: the DB trigger `on_graphic_image_upload()` re-aggregates on storage upload to the `A47` bucket (`Graphic/{run_id}-slide-{N}.png`), and the n8n-callback route also writes the array directly.
 
 ---
 
@@ -757,111 +536,43 @@ $$ LANGUAGE plpgsql SECURITY DEFINER;
 
 | Technology | Version | Purpose |
 |------------|---------|---------|
-| Next.js | 14.2.35 | App Router, SSR, API routes |
-| React | 18.3.1 | UI components, client state |
-| TypeScript | 5.3.3 | Type safety |
-| TailwindCSS | 3.4.1 | Utility-first styling |
-| Zustand | 4.5.0 | Client state management |
-| React Query | 5.17.19 | Server state, caching |
-| @headlessui/react | 1.7.18 | Accessible UI primitives |
-| react-markdown | 10.1.0 | Markdown rendering |
-| date-fns | 3.3.1 | Date utilities |
+| Next.js | 16.2.6 | App Router, SSR, API routes (dev runs `--webpack` + 8GB heap; Turbopack OOMs on Konva/canvas deps) |
+| React | 19.2 | UI components, client state |
+| TypeScript | 5.3 | Type safety |
+| TailwindCSS | 3.4 | Utility-first styling (+ shadcn/ui new-york, Radix, Lucide) |
+| Zustand | 4.5 | Client state management |
+| React Query | 5.17 | Server state, caching |
+| @xyflow/react | 12.11 | Story Studio node canvas |
+| Konva + react-konva | 10.2 / 19.2 | Carousel/studio canvases (legacy surfaces) |
+| GSAP + Framer Motion | — | Marketing motion |
+| Vitest | 4.1 | Unit/integration tests (`npm test`, `test:run`, `test:integration`) |
 
 ### Backend
 
 | Service | Technology | Purpose |
 |---------|-----------|---------|
-| Database | Supabase PostgreSQL | Primary data store |
-| Auth | Supabase Auth | Email/password auth |
-| Storage | Supabase Storage | File storage (avatars, templates, images) |
-| AI (Primary) | OpenRouter + Claude Sonnet 4.5 | Content generation |
-| AI (Search) | Grok 4.1 Fast `:online` | Web search |
-| AI (Infographic) | Gemini API | Image generation |
-| Automation | n8n | Graphic generation |
-| Figma Backend | Custom Python service | Template rendering |
+| Database | Supabase PostgreSQL + pgvector | Primary data store, embeddings |
+| Auth | Supabase Auth (`@supabase/ssr`) | Email/password + OAuth, cookie sessions via middleware |
+| Storage | Supabase Storage + Volcengine TOS | Media files (`VIDEO_STORAGE_PROVIDER` switches video storage) |
+| AI (LLM/vision/search) | OpenRouter | Single gateway — Claude, Grok, Llama, Gemini, Perplexity |
+| AI (video) | BytePlus, DashScope, HeyGen, Gemini | Direct provider calls |
+| AI (image) | BytePlus Seedream, OpenAI via OpenRouter | Direct + gateway |
+| AI (TTS) | DashScope Qwen3, ElevenLabs | Stock + cloned voices |
+| Agent research | Tavily | `research_topic` tool |
+| Payments | Stripe | Checkout + webhooks |
+| Email | Resend | Transactional (investor inquiries, notifications) |
+| Social posting | Post for Me + direct LinkedIn | 5 platforms + LinkedIn fallback |
+| Legacy automation | n8n | Carousel image generation only |
+| Video rendering | VPS worker (Express + FFmpeg + Remotion) | Classic pipeline |
 
-### Design System (Redesign Feb 2026)
+### Design System
 
-- **Brand Colors**: Red (#FF3C51) + Navy (#12122E), mapped to shadcn semantic tokens
-- **Fonts**: Saira Semi Condensed (headings, 500/600/700 weights) + Montserrat (body, 400/500/600)
-- **Font classes**: Use `font-['Saira_Semi_Condensed',sans-serif]` for headings, `font-['Montserrat',sans-serif]` for body
-- **Components**: shadcn/ui (Button, Input, Tabs, Separator, Accordion, Badge, Switch, Label) — no more LegacyButton
-- **Color tokens**: Use `bg-primary`, `text-primary`, `bg-secondary`, `text-foreground`, `text-muted-foreground`, `bg-muted`, `bg-card`, `border` (no raw `bg-brand`/`text-brand`)
-- **NEVER use**: `text-neutral-*`, `bg-neutral-*`, `border-neutral-*` hardcoded colors — always use semantic tokens
-- **NEVER use**: Glassmorphism (`bg-white/40 backdrop-blur-xl`, `bg-white/60`, `bg-white/80`) — use `bg-card`, `bg-muted/50`, `bg-background`
-- **Dark surfaces**: Inside dark backgrounds (e.g. AudioPlayer), use `bg-white/10`, `bg-white/20` instead of `bg-muted`
-- **Error states**: `bg-destructive/5 border-destructive/20 text-destructive`
-- **Sidebar**: Navy with `--sidebar-*` tokens, 8 nav items + Help at bottom
-- **Card radius**: Dashboard/Sources cards `rounded-[4px]`, others `rounded-lg`
+**Single source of truth: [DESIGN.md](../DESIGN.md)** (prescriptive for all UI). Short version:
 
----
-
-## Security Architecture
-
-```mermaid
-graph TB
-    subgraph "Authentication Layer"
-        SupabaseAuth[Supabase Auth]
-        JWT[JWT Tokens]
-        Session[Session Management]
-    end
-
-    subgraph "Authorization Layer (RLS)"
-        PublisherRLS[Publishers:<br/>self-owned rows only]
-        LensRLS[Lenses:<br/>owner CRUD]
-        RunsRLS[Runs:<br/>owner CRUD]
-        NewsRLS[News:<br/>editorial=all, user_search=owner]
-        TemplateRLS[User Templates:<br/>owner CRUD]
-    end
-
-    subgraph "Service Role Bypass"
-        ServiceClient[createServiceClient()]
-        SearchInsert[Search Article Insert]
-        TriggerFunc[DB Trigger Functions]
-    end
-
-    subgraph "API Layer"
-        Middleware[Next.js Middleware]
-        RouteAuth[Route-level Auth Checks]
-    end
-
-    SupabaseAuth --> JWT
-    JWT --> Session
-    Session --> Middleware
-
-    Middleware --> RouteAuth
-    RouteAuth --> PublisherRLS
-    RouteAuth --> LensRLS
-    RouteAuth --> RunsRLS
-    RouteAuth --> NewsRLS
-    RouteAuth --> TemplateRLS
-
-    ServiceClient --> SearchInsert
-    ServiceClient --> TriggerFunc
-```
-
-### RLS Policies
-
-| Table | SELECT | INSERT | UPDATE | DELETE |
-|-------|--------|--------|--------|--------|
-| `publishers` | Self only | Self only | Self only | Self only |
-| `lenses` | Self only | Self only | Self only | Self only |
-| `news` | Editorial=all, user_search=self | Self only | Self only | Self only |
-| `runs` | Self only | Self only | Self only | Self only |
-| `artifacts` | Via run owner | Via run owner | Via run owner | Via run owner |
-| `content_outputs` | Via run owner | Via run owner | Via run owner | Via run owner |
-| `format_specs` | All | None | None | None |
-| `templates` | All | None | None | None |
-| `user_templates` | Self only | Self only | Self only | Self only |
-| `brand_kits` | Self only | Self only | Self only | Self only |
-| `automations` | Self only | Self only | Self only | Self only |
-
-### Service Role Usage
-
-`createServiceClient()` bypasses RLS for:
-- **Keyword search**: Insert user-searched articles into `news` table
-- **DB Triggers**: Auto-populate `generated_image_urls` from storage events
-- **Admin operations**: Internal data migrations (rare)
+- **One Editorial palette** across marketing AND product: cream `#F9FAFB`, ink `#1A1A1A`, **rust `#B8451E` the only saturated accent** (the old coral/navy "brand palette" is retired — logo-export only; teal sparingly as second chart series).
+- **Flat, not SaaS**: hairline `border-editorial-rule` borders, no shadows, no glassmorphism, `--radius: 6px`; hover deepens a border. Light mode only.
+- **Type**: Fraunces headlines + Inter body.
+- Benchmark: `a47media.com`. Marketing posture = magazine; product posture = dense utility, same tokens.
 
 ---
 
@@ -870,82 +581,58 @@ graph TB
 ```
 /src
 ├── app/
-│   ├── api/                           # API Routes
-│   │   ├── runs/[id]/                # Content generation
-│   │   │   ├── angles/route.ts
-│   │   │   ├── storyboard/route.ts
-│   │   │   └── content/
-│   │   │       ├── route.ts
-│   │   │       ├── refine/route.ts
-│   │   │       └── images/route.ts
-│   │   ├── lens/                     # Lens generation
-│   │   ├── search/                   # Keyword search
-│   │   │   ├── keyword/route.ts     # Grok live search
-│   │   │   └── process/route.ts     # Deep research + store
-│   │   ├── figma/                    # Figma integration
-│   │   ├── webhook/                  # n8n webhooks
-│   │   ├── brand-kit/               # Brand Kit CRUD
-│   │   ├── automations/             # Automation CRUD
-│   │   └── notifications/           # Notifications
-│   ├── dashboard/                    # Dashboard pages
-│   │   ├── page.tsx                 # Dashboard home
-│   │   ├── create/page.tsx          # Content wizard
-│   │   ├── library/page.tsx         # Articles + History
-│   │   ├── lens/                    # Lens management
-│   │   ├── templates/               # Template management
-│   │   ├── brand-kit/page.tsx      # Brand Kit
-│   │   ├── automations/            # Automations
-│   │   ├── settings/page.tsx       # Settings
-│   │   └── help/page.tsx           # Help
-│   ├── auth/                        # Auth pages
-│   └── page.tsx                     # Landing page
-├── components/
-│   ├── wizard/                      # Content wizard (6 steps)
-│   │   ├── ContentWizard.tsx       # Main orchestrator
-│   │   ├── Step1SelectArticle.tsx  # Article + search
-│   │   ├── Step2SelectLens.tsx
-│   │   ├── Step3SelectFormat.tsx
-│   │   ├── Step4GenerateAngles.tsx
-│   │   ├── Step6ReviewStoryboard.tsx  # (was Step 5)
-│   │   ├── Step7GenerateContent.tsx   # (was Step 6)
-│   │   ├── KeywordSearchPanel.tsx
-│   │   ├── SearchResultCard.tsx
-│   │   └── ProcessingOverlay.tsx
-│   ├── dashboard/                   # Dashboard components
-│   ├── lens/                        # Lens components
-│   ├── figma/                       # Figma components
-│   ├── history/                     # History display
-│   ├── brand-kit/                   # Brand Kit form
-│   ├── automations/                 # Automation components
-│   ├── notifications/               # Notification bell
-│   └── ui/                          # Reusable UI
+│   ├── (marketing)/               # a47media.com — /, how-it-works, solutions/*, customers,
+│   │                              #   company, contact, investors, privacy-policy, terms-of-service
+│   ├── api/                       # ~40 route groups — see Component & File Path Index
+│   ├── auth/                      # login / signup / callback
+│   ├── dashboard/                 # public creator front (post-consolidation)
+│   │   ├── ai-videos/  ai-images/  story-studio/  reels/  podcasts/   # the five AI studio tools
+│   │   ├── ai-avatars/  video/  video-templates/  templates/  handbook/
+│   │   ├── articles/  history/  automations/  notifications/  settings/  help/
+│   │   ├── create/                # redirect → /dashboard/ai-videos (#370, consolidation R7)
+│   │   ├── clients/               # redirect stub → /mission-control (R11)
+│   │   └── brand-rag/             # redirect only (Brand RAG removed)
+│   ├── mission-control/           # staff-only cross-client ops dashboard
+│   ├── w/[workspaceId]/           # client workspace: page (chat+feed), library, brand,
+│   │                              #   automations, config, video/[id] assembly
+│   ├── layout.tsx  globals.css  fonts.ts  sitemap.ts  robots.ts  not-found.tsx
+├── components/                    # one directory per surface:
+│   │                              #   workspace, mission-control, story-studio, reels, ai-videos,
+│   │                              #   ai-images, ai-avatars, podcast, feed, compliance, clients, brand,
+│   │                              #   credits, marketing, video, video-assembly, video-templates, voices,
+│   │                              #   dashboard, library, articles, history, automations, notifications,
+│   │                              #   settings, help, handbook, content-display, auth, shared, ui
 ├── lib/
-│   ├── ai/                          # AI integration
-│   │   ├── openrouter.ts           # callOpenRouter()
-│   │   ├── wizard-prompts.ts
-│   │   ├── carousel-prompts.ts
-│   │   ├── infographic-prompts.ts
-│   │   ├── lens-prompts.ts
-│   │   ├── search-prompts.ts
-│   │   ├── text-prompts.ts         # Text format prompts (blog, LinkedIn, newsletter, tweets)
-│   │   └── index.ts                # Barrel exports
-│   ├── supabase/
-│   │   ├── client.ts               # Browser client
-│   │   └── server.ts               # Server client + service role
-│   ├── templates/
-│   │   ├── getTemplatesForCarousel.ts
-│   │   └── formatTemplatesForPrompt.ts
-│   ├── figma/                       # Figma integration
-│   ├── lens/                        # Lens utilities
-│   ├── webhooks/                    # n8n webhooks
-│   └── utils/
-│       ├── logger.ts                # Logging utility
-│       └── cn.ts                    # Class name merge
+│   ├── agent/                     # agent loop, tools, tool-policy, workspace-context, confidence-scorer,
+│   │                              #   media-bridge, video/ (agent-native video)
+│   ├── ai/                        # providers + prompts (see Prompt Organization)
+│   ├── api/                       # advisory-lock + shared API helpers
+│   ├── automation/                # orchestrator (prepareRun/routeByFormat), executor, pipeline, scheduler
+│   ├── workspace/                 # resolve-workspace-actor, staff-workspace-client, migration,
+│   │                              #   cutover-verification, init-credits, provision-personal-workspace
+│   ├── brand/                     # brand identity, personal-brand-kit, video-config, known-fonts
+│   ├── story-studio/              # build-graph, model-routing, shot-neighbors, handover, drain, export
+│   ├── reel/                      # submit-reel, process-paper-explainer, handovers, paper-status
+│   ├── feed/                      # build, rank, localize, sources
+│   ├── compliance/                # gate, audit-chain, audit-store, publish-guard, disclaimers
+│   ├── credits/                   # constants + credit helpers
+│   ├── social/                    # Post for Me + LinkedIn clients
+│   ├── clients/  mission-control/  content/  search/  podcast/  audio/  ingest/  email/
+│   ├── net/                       # safe-fetch (SSRF guard — relocated from RAG)
+│   ├── storage/                   # video upload, TOS client, completion handler
+│   ├── supabase/                  # client.ts (browser), server.ts (server + service role)
+│   ├── templates/                 # manifest-data (generated), carousel template helpers, enforceTextLimits
+│   ├── webhooks/  validation/  db/  constants/  i18n/  og/  ops/  utils/
+│   └── wizard/                    # LEGACY: format-config + serialize-content only
+├── middleware.ts                  # Supabase SSR session refresh
 └── types/
-    ├── database.ts                  # DB types
-    ├── brand-kit.ts                 # Brand Kit types
-    ├── text-content.ts              # Text format content types
-    └── index.ts                     # Barrel exports
+/worker                            # VPS video worker (Express + FFmpeg + Remotion) — see VIDEO-PIPELINE.md
+/scripts                           # fetch-manifest.ts (prebuild), stress-test, lint guards
+/supabase
+├── baseline/                      # verified schema baseline (0001_public_schema.sql)
+├── migrations/                    # live tree
+├── migrations-archive/            # historical (DDL archaeology lives here — grep before trusting)
+└── prepared/                      # staged, hand-run-by-operator only
 ```
 
 ---
@@ -957,303 +644,148 @@ graph TB
 | Service | Endpoint | Purpose |
 |---------|----------|---------|
 | Supabase | `cfsktcwxalknmohpuocg.supabase.co` | Database + Auth + Storage |
-| OpenRouter | `openrouter.ai/api/v1/chat/completions` | Claude API |
-| Figma Backend | `http://72.62.254.27:8200` | Template engine |
-| n8n Webhook | `n8n.srv1078519.hstgr.cloud/webhook/...` | Graphic generation |
-| Image Scraper | `http://72.60.237.157:5002/scrape-images` | Beautiful Soup scraper |
+| OpenRouter | `openrouter.ai/api/v1` | All LLM/vision/search |
+| BytePlus ModelArk | Seedance/Seedream/OmniHuman | T2V, T2I, I2V |
+| DashScope | Wan 2.7, HappyHorse 1.0, Qwen3-TTS | T2V/I2V/R2V, TTS |
+| HeyGen | Avatar IV | I2V presenter video |
+| ElevenLabs | multilingual v2 / v3 with-timestamps | TTS + cloned voices |
+| Tavily | API | Agent research |
+| Post for Me | `postforme.dev` | YouTube/TikTok/Facebook/Instagram/X posting |
+| Stripe | API + webhook | Billing |
+| VPS video worker | `VIDEO_WORKER_URL` | Classic video pipeline |
+| VPS stitch worker | `VIDEO_STITCH_WORKER_URL` | Agent-native video stitch |
+| n8n | `n8n.srv1078519.hstgr.cloud/webhook/...` | Legacy carousel images |
+| YT proxy | `YT_PROXY_URL` | YouTube B-roll fetch (worker) |
+| Image scraper | `http://72.60.237.157:5002/scrape-images` | Hero-image scraping (search) |
+| Apify | API + webhook | `reels/from-url` source scraping |
 
 ### Storage Buckets
 
-| Bucket | Path Structure | RLS | Max Size |
-|--------|---------------|-----|----------|
-| `avatars` | `{user_id}/avatar.{ext}` | User-owned | 10MB |
-| `figma_templates` | `{publisher_id}/{template_id}/...` | User-owned | 50MB |
-| `A47` | `Graphic/{run_id}-slide-{N}.png` | Public read | 10MB/file |
+| Bucket | Contents | Access |
+|--------|----------|--------|
+| `ai_videos` | AI-generated videos (permanent home after CDN reupload) | Public read |
+| `ai-generated-images` | AI images, story keyframes/references, motion boards | Public read |
+| `ai_avatars` / `ai_avatar_uploads` | Generated avatars / user consent uploads (center-cropped 9:16 before HeyGen submit) | Mixed |
+| `brand-kit-assets` | Workspace brand assets | Workspace-scoped |
+| `agent-chat-attachments` | Transient agent-chat image uploads (`{workspaceId}/{uuid}.{ext}`; expired by the `chat-attachments-cleanup` cron, default 24h) | **Private, no storage policies** — service-role only behind route checks; previews via server-minted signed URLs. Created BY HAND in the dashboard (public-schema-only migration tree; same precedent as `brand-kit-assets`) |
+| `reel-music` | Reel backing tracks | Public read |
+| `videos` | Classic pipeline output | Public read |
+| `audio-files` | TTS/podcast audio | Public read |
+| `avatars` | User profile avatars (`{user_id}/avatar.{ext}`) | User-owned |
+| `video_overlay_templates` | Licensed AE `.aep` files | **Private — NEVER public** |
+| `video_overlay_previews` | AE template previews | Public read |
+| `video_gen_A47` | Internal template ZIPs + previews (`A47/templates/`) | Public read |
+| `A47` | n8n carousel output (`Graphic/{run_id}-slide-{N}.png`) | Public read |
 
 ---
 
 ## Environment Variables
 
-| Variable | Purpose |
-|----------|---------|
-| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anonymous key |
-| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role (RLS bypass) |
-| `OPENROUTER_API_KEY` | AI (Claude + Grok) |
-| `DASHSCOPE_API_KEY` | TTS synthesis + Wan 2.6 T2I |
-| `ELEVENLABS_API_KEY` | ElevenLabs TTS (optional) |
-| `FIGMA_API_URL` | `http://72.62.254.27:8200` |
-| `N8N_GRAPHIC_WEBHOOK_URL` | Image generation |
-| `N8N_CALLBACK_SECRET` | Webhook auth |
-| `VIDEO_WORKER_URL` | `http://72.62.254.27:3100` |
-| `VIDEO_WORKER_SECRET` | Worker auth |
-| `PEXELS_API_KEY` | B-roll search (optional) |
-| `YT_PROXY_URL` | `http://136.113.202.246:3200` |
-| `YT_PROXY_SECRET` | Proxy auth |
-| `BYTEPLUS_AK/SK` | OmniHuman 1.5 (VPS) |
-| `ARK_API_KEYS` | Comma-separated BytePlus API keys for multi-account load balancing (N keys = N×10 concurrent). Falls back to single-key env vars if unset. |
-| `BYTEPLUS_MODELARK_API_KEY` | Seedance 1.5 T2V + Seedream T2I (single-account fallback; read first, falls back to `BYTEPLUS_API_KEY`) |
-| `BYTEPLUS_WEBHOOK_SECRET` | BytePlus webhook auth token (optional — polling fallback if unset) |
-| `MAX_GLOBAL_CONCURRENT_JOBS` | Global BytePlus concurrent limit (default: 10). Queue buffers excess. |
-| `MAX_USER_CONCURRENT_IMAGES` | Per-user concurrent image gen limit (default: 4) |
-| `YOUTUBE_CLIENT_ID/SECRET/REDIRECT_URI` | YouTube OAuth |
-| `TIKTOK_CLIENT_KEY/SECRET/REDIRECT_URI` | TikTok OAuth |
-| `FACEBOOK_APP_ID/SECRET/REDIRECT_URI` | Facebook OAuth |
-| `INSTAGRAM_APP_ID/SECRET/REDIRECT_URI` | Instagram OAuth |
-| `LINKEDIN_CLIENT_ID/SECRET/REDIRECT_URI` | LinkedIn OAuth |
-| `X_CLIENT_ID/SECRET/REDIRECT_URI` | X/Twitter OAuth |
-| `ENABLE_BUNDLE_CACHE` | Remotion bundle cache (default: true) (VPS) |
-| `SCENE_CONCURRENCY` | Parallel scene processing limit (default: 2) (VPS) |
-| `DASHSCOPE_CONCURRENCY` | DashScope API call limit (default: 4) (VPS) |
-| `STRIPE_SECRET_KEY` | Stripe API secret key |
-| `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret |
-| `STRIPE_PRICE_STARTER` | Stripe Price ID for Starter tier |
-| `STRIPE_PRICE_BASIC` | Stripe Price ID for Basic tier |
-| `STRIPE_PRICE_STANDARD` | Stripe Price ID for Standard tier |
-| `STRIPE_PRICE_PRO` | Stripe Price ID for Pro tier |
-| `STRIPE_PRICE_ENTERPRISE` | Stripe Price ID for Enterprise tier |
-| `NEXT_PUBLIC_SITE_URL` | `https://a47.app` |
+Significant vars actually referenced in code (grouped; test/eval-only vars omitted):
+
+| Group | Variables |
+|-------|-----------|
+| Supabase | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (+ `SUPABASE_URL`/`SUPABASE_BUCKET` for scripts) |
+| AI gateway | `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `TAVILY_API_KEY` |
+| BytePlus | `BYTEPLUS_API_KEY`, `BYTEPLUS_MODELARK_API_KEY`, `ARK_API_KEY` / `ARK_API_KEYS` (multi-account load balancing, N keys = N×10 concurrent), `BYTEPLUS_AK`/`BYTEPLUS_SK` (OmniHuman signing), `BYTEPLUS_WEBHOOK_SECRET` (optional — poll fallback), `MAX_GLOBAL_CONCURRENT_JOBS` (default 10), `MAX_USER_CONCURRENT_JOBS` |
+| DashScope | `DASHSCOPE_API_KEY`, `DASHSCOPE_BASE_URL`, `DASHSCOPE_CONCURRENCY` (default 4) |
+| HeyGen / avatars | `HEYGEN_API_KEY`, `HEYGEN_PHOTO_ID`(+`_ALI`/`_AISHA`), `PRESENTER_PROVIDER`, `MAX_HEYGEN_CONCURRENT`, `MAX_USER_HOURLY_AVATARS`, `AVATAR_STUDIO_ENABLED`, `AVATAR_CREDITS_PER_SECOND`, `AVATAR_MIN_CREDIT_FLOOR`, `AVATAR_PORTRAIT_CREDITS` |
+| ElevenLabs | `ELEVENLABS_API_KEY` |
+| Video storage | `VIDEO_STORAGE_PROVIDER`, `TOS_ACCESS_KEY`/`TOS_SECRET_KEY`/`TOS_ENDPOINT`/`TOS_REGION`/`TOS_BUCKET` (Volcengine TOS) |
+| VPS workers | `VIDEO_WORKER_URL`/`VIDEO_WORKER_SECRET`, `VIDEO_STITCH_WORKER_URL`/`VIDEO_STITCH_WORKER_SECRET`, `ENABLE_BUNDLE_CACHE`, `SCENE_CONCURRENCY` (default 2), `WHISPER_BIN_PATH`/`WHISPER_MODEL_PATH`/`WHISPER_THREADS`/`WHISPER_TIMEOUT_MS`, `YT_PROXY_URL`/`YT_PROXY_SECRET`, `YOUTUBE_COOKIES_PATH`, `PEXELS_API_KEY`, `STORYBLOCKS_API_KEY`/`STORYBLOCKS_PROJECT_ID`/`STORYBLOCKS_USER_ID`, worker feature flags (`ENABLE_SMART_TIMESTAMPS`, `ENABLE_SMART_TRIM`, `ENABLE_TRANSITION_CLIPS`, `ENABLE_MULTI_ORIENTATION_BROLL`, `ENABLE_SPLIT_DIALOGUE`, `ENABLE_HIGHLIGHT_SNIPPETING`) |
+| n8n (legacy) | `N8N_GRAPHIC_WEBHOOK_URL`, `N8N_CALLBACK_SECRET`, `FIGMA_API_URL` (only the surviving `render-slide` bridge route) |
+| Reels | `APIFY_API_KEY`/`APIFY_TOKEN`/`APIFY_WEBHOOK_SECRET`, `PAPER_EXPLAINER_ALLOWED_VOICE_IDS` |
+| Social | `POSTFORME_API_KEY`, `POSTFORME_WEBHOOK_SECRET`, `LINKEDIN_CLIENT_ID`/`LINKEDIN_CLIENT_SECRET`/`LINKEDIN_REDIRECT_URI` (confidential-client, no PKCE), `X_CLIENT_ID`/`X_CLIENT_SECRET`/`X_REDIRECT_URI` |
+| Stripe | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_{STARTER,BASIC,STANDARD,PRO,ENTERPRISE}` |
+| Compliance | `COMPLIANCE_AUDIT_HMAC_KEY`(+`_VERSION`, `COMPLIANCE_AUDIT_HMAC_KEYS` rotation), `COMPLIANCE_WORM_{BUCKET,REGION,ACCESS_KEY_ID,SECRET_ACCESS_KEY}` |
+| Story Studio | `MAX_STORY_LLM_PER_HOUR`, `MAX_STORY_PROJECTS`, `MAX_SWAP_FRAME_PER_HOUR` |
+| Ops | `CRON_SECRET`, `RESEND_API_KEY`, `GITHUB_TOKEN` (Vercel build; ~90-day expiry breaks all builds), `NEXT_PUBLIC_ADMIN_USER_IDS`, `NEXT_PUBLIC_ADMIN_UPLOAD_PASSWORD`, `INTERNAL_TEMPLATE_PASSWORD` (server-only), `MASTER_LENS_EXPORT_TOKEN`, `INVESTOR_NOTIFY_FROM`/`INVESTOR_NOTIFY_TO`, `GOOGLE_SERVICE_ACCOUNT_EMAIL`/`GOOGLE_PRIVATE_KEY`/`GOOGLE_SHEET_ID` |
+| App | `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_APP_URL`, `BASE_URL`, `PUBLIC_BASE_URL`, `MAX_USER_CONCURRENT_IMAGES` (default 4), `MAX_VIDEO_UPLOADS_PER_HOUR`, `AI_VIDEOS_ORPHAN_TTL_DAYS`, `AI_VIDEOS_CLEANUP_MAX` |
 
 ---
 
 ## Development Workflow
 
-### Local Development
-
 ```bash
-# Install dependencies
-npm install
-
-# Start dev server
-npm run dev
-
-# Start local Supabase (optional)
-npx supabase start
-
-# Build for production
-npm run build
-
-# Type check
-npm run type-check
+npm run dev        # :3000 — next dev --webpack with 8GB heap (Turbopack OOMs on Konva/canvas deps)
+npm run build      # prebuild fetches template manifest from GitHub first (fails LOUD in CI)
+npm test           # Vitest watch; npm run test:run (single: npx vitest run path/to/file.test.ts)
+npm run test:integration   # integration config (baseline-seeded schema replay)
+npm run lint:rpc-guard     # RPC try/catch guard
+npx supabase start # local Supabase (optional)
 ```
 
-### Content Creation Flow
+**Deployment**: Vercel team `a47-media`, project `a47-newsroom-platform-andre`; push to `main` auto-deploys; Node 24.x. Do NOT use `next/dynamic` with `{ ssr: false }` in Server Components. `serverActions.bodySizeLimit: 100mb` covers Server Actions ONLY — API routes cap at 4.5MB on Vercel, so large uploads must use a Server Action. Next 16 build fails on any non-handler export from a `route.ts` (tsc misses it — caught at build).
 
-1. **Dashboard** → Click "Create Content"
-2. **Step 1** → Select article (browse A47 feed OR search web)
-3. **Step 2** → Select House Lens (brand voice filter)
-4. **Step 3** → Select Format (video/audio/text/graphic)
-5. **Step 4** → AI generates 4-6 angles → select one
-6. **Step 5** → Review storyboard → inline edit if needed
-7. **Step 6** → Generate content → refine if needed → download
+**DDL convention**: migrations are hand-run by the operator, never auto-applied. Stage in `supabase/prepared/`, apply, then graduate into `supabase/migrations/` so the replay/integration harnesses match prod. New server-managed columns need a migration `CREATE OR REPLACE`-ing the relevant guard trigger.
 
-### Keyword Search Flow
+### Typical flows
 
-1. Enter keyword (e.g., "renewable energy")
-2. Grok live search (web + X/Twitter)
-3. URL verification (filter fakes)
-4. Select 1-5 articles
-5. Processing: scrape → deep research → summarize
-6. Articles appear in wizard (Step 1)
+- **Studio content**: open the tool (`/dashboard/ai-videos` etc.) → configure → submit → insert-first DB row → provider call → webhook/poll completion → CDN reupload → ready.
+- **Agent content**: open `/w/[workspaceId]` → chat the instruction → agent loop runs tools (research → angles → storyboard → content) → outputs land in the ContentFeed → approve/publish from the Library.
+- **Automation**: create in workspace Automations tab → `cron/automation` executes on schedule as an `agent_tasks` row (`trigger_type='automation'`).
 
 ---
 
 ## Performance Considerations
 
-### Frontend Optimizations
+### Frontend
 
-- **Code Splitting**: Next.js automatic route-based splitting
-- **Image Optimization**: Next.js Image component with lazy loading
-- **Caching**: React Query for server state with stale-while-revalidate
-- **Progressive Enhancement**: Core functionality works without JS
+- **Code splitting**: route-based (Next.js automatic); Story Studio canvas uses `next/dynamic { ssr:false }` inside a `'use client'` component (Next 16 rule).
+- **Caching**: React Query stale-while-revalidate; workspace feed uses cursor pagination (validate ISO timestamp + UUID before interpolating into PostgREST filters — injection risk).
+- **Known gap (P3)**: no virtualization for large content lists — mobile scroll perf suffers on big feeds.
 
-### Backend Optimizations
+### Backend
 
-- **Connection Pooling**: Supabase connection management
-- **Database Indexes**: On `publisher_id`, `news_id`, `run_id`, `artifact_type`
-- **RLS Performance**: Indexed foreign keys for fast policy evaluation
-- **AI Rate Limiting**: Retry logic with exponential backoff
+- **Connection pooling**: Supabase pooler; long routes use the row-lease advisory lock, never session-scoped `pg_advisory_lock` (leaks under PgBouncer — see Database Operational Gotchas).
+- **Indexes**: on `publisher_id`, `news_id`, `run_id`, `artifact_type`, workspace FKs; RLS policies ride indexed FKs.
+- **AI**: retry with exponential backoff; OpenRouter 200-wrapped errors checked before `choices`; bounded concurrency via env caps; `.in()` queries chunked via `queryInChunks()` (50/batch).
 
-### AI Cost Management
+### AI Cost Management (LLM side)
 
-| Operation | Model | Tokens (avg) | Cost per Run |
-|-----------|-------|--------------|--------------|
-| Angles | Claude Sonnet 4.5 | ~2K | $0.02 |
-| Storyboard | Claude Sonnet 4.5 | ~3K | $0.03 |
-| Content | Claude Sonnet 4.5 | ~4K | $0.04 |
-| Refinement | Claude Sonnet 4.5 | ~2K | $0.02 |
-| Keyword Search | Grok 4.1 Fast | ~1K | $0.005 |
-| Deep Research | Grok 4.1 Fast | ~5K | $0.025 |
+| Operation | Model | Tokens (avg) | Cost |
+|-----------|-------|--------------|------|
+| Angles | Claude Sonnet 4.5 | ~2K | ~$0.02 |
+| Storyboard | Claude Sonnet 4.5 | ~3K | ~$0.03 |
+| Content | Claude Sonnet 4.5 | ~4K | ~$0.04 |
+| Refinement | Claude Sonnet 4.5 | ~2K | ~$0.02 |
+| Research/search | Grok `:online` / Tavily | ~1–5K | ~$0.005–0.025 |
 
-**Total per content piece**: ~$0.15-0.20
+Media generation (video/image/TTS) is provider-metered and credit-gated — see AI-VIDEOS.md for per-provider rates.
 
 ---
 
 ## Error Handling
 
-### API Error Responses
-
-```typescript
-// Success
-{ success: true, data: {...} }
-
-// Error
-{ error: "Detailed error message" }
-```
-
-### Frontend Error Display
-
-- **Banner Errors**: Show error message at top of wizard step
-- **Previous Data Persistence**: Don't hide valid data on error
-- **Retry Logic**: Automatic retry for transient failures (3 attempts)
-- **User Feedback**: Clear error messages, no generic "Something went wrong"
-
-### Database Error Handling
-
-- **PGRST116**: No rows found → handle gracefully with empty state
-- **RLS Violations**: 403 Forbidden → redirect to auth
-- **Constraint Violations**: 409 Conflict → show user-friendly message
+- **API shape**: `{ success: true, data }` / `{ error: "message" }`; provider-specific error taxonomy in `src/lib/ai/video-error-categories.ts`; moderation fallback in `src/lib/ai/moderation-fallback.ts`; failed generations reconciled by `reconcile-generation-failure.ts` (credit refund path).
+- **Frontend**: banner errors, previous-data persistence (don't hide valid data on error), bounded automatic retry for transient failures, specific messages (no generic "Something went wrong").
+- **Database**: PGRST116 → empty state; RLS 403 → auth redirect; constraint 409 → user-friendly message. Inserts that fail on a widened CHECK constraint (23514) must refund credits — see the `ai_image_generations` trap below.
 
 ---
 
 ## Monitoring & Logging
 
-### Application Logging
-
-```typescript
-// Use structured logger from /src/lib/utils/logger.ts
-import { logger } from '@/lib/utils'
-
-logger.info('Step completed', { step: 4, runId })
-logger.error('AI generation failed', { error, attempt: 3 })
-logger.warn('Slow response', { duration: 5000 })
-```
-
-### Key Metrics
-
-- **Content Generation**: Success rate, avg duration per step
-- **AI Performance**: Token usage, response time, error rate
-- **User Engagement**: Wizard completion rate, refinement usage
-- **Search Quality**: URL verification success, articles selected
+- **Logger**: `src/lib/utils/logger.ts` — `logger.info/error/warn` with structured context.
+- **Ops alerts**: `ops_alerts` table + `/api/mission-control/ops-alerts` surface Mission-Control-level operational alerts (created `20260719_create_ops_alerts.sql`); refund-failure reporting wires into it.
+- **Key metrics**: content-generation success rate and duration, AI token usage/error rate, provider completion latency (webhook vs poll), wizard→agent task completion, automation run success.
 
 ---
 
-## Future Enhancements
+## Active Issues
 
-### High Priority
-
-1. **Automation Execution**: Background job scheduler for automated content
-2. **Brand Kit Integration**: Feed brand assets to AI prompts
-3. **Multi-Template Support**: Fix Figma template storage for multiple templates
-4. **End-to-End Testing**: Comprehensive workflow verification
-
-### Medium Priority
-
-- **Video Generation**: Integrate video synthesis API
-- **Audio Generation**: Text-to-speech with brand voice
-- **Batch Processing**: Generate multiple pieces simultaneously
-- **Analytics Dashboard**: Content performance tracking
-
-### Low Priority
-
-- **Mobile App**: React Native companion app
-- **Browser Extension**: Quick content generation from any page
-- **API Webhooks**: Notify external systems on content completion
+- **DashScope webhook gap (P2)**: Wan completion relies on 60s polling — may rate-limit at 500+ jobs; prefer Seedance at scale.
+- **API timeout (P2)**: `src/app/api/runs/[id]/storyboard/route.ts` lacks a `maxDuration` export — Vercel may kill long AI calls. (Route lives under the automation/orchestrator paths post-wizard-retirement; verify before extending.)
+- **List virtualization (P3)**: large feeds scroll poorly on mobile.
 
 ---
 
-## Reference Documents
+## Durable Agent Runtime (Trigger.dev — planned, not yet built; extracted from CLAUDE.md, Jul 2026)
 
-- [HISTORY.md](./HISTORY.md) - Version history and session summaries
-- [WORKFLOWS.md](./WORKFLOWS.md) - User journeys and content pipeline
-- [N8N-INTEGRATION.md](./N8N-INTEGRATION.md) - n8n webhook integration details
-- [CLAUDE.md](../CLAUDE.md) - Development guidelines and active priorities
-- [README.md](../README.md) - Quick start and basic setup
+> Plan: `docs/plans/2026-07-14-003-feat-mission-control-agent-runtime-brand-kit-plan.md`. This repo does **not** run Trigger.dev today; the plan introduces it. These gotchas broke a prior draft of that plan and cost real money if rediscovered late.
 
----
-
-## Component & File Path Index
-
-### Core Wizard (6-step flow, 40/60 split layout)
-- `/src/components/wizard/ContentWizard.tsx` — Main orchestrator (40% left controls, 60% right panel)
-- `/src/components/wizard/Step1SelectArticle.tsx` — Two-tile layout: Browse A47 Articles + Search the Web
-- `/src/components/wizard/Step6ReviewStoryboard.tsx` — TOC left, section detail right panel
-- `/src/components/wizard/Step7GenerateContent.tsx` — Controls left, ContentOutputView right panel
-- `/src/components/wizard/right-panels/RecipeCard.tsx` — Steps 1-3 context accumulator (article + lens + format)
-- `/src/components/wizard/right-panels/AngleDetailView.tsx` — Step 4 angle detail display
-- `/src/components/wizard/right-panels/StoryboardSectionView.tsx` — Step 5 section detail with inline editing
-- `/src/components/wizard/right-panels/ContentOutputView.tsx` — Step 6-7 content output display
-
-### AI System
-- `/src/lib/ai/index.ts` — Barrel re-exports all prompts + utilities
-- `/src/lib/ai/openrouter.ts` — callOpenRouter, callOpenRouterVision, callOpenRouterImageGen, parseAIResponse. Vision models: VISION_MODEL (Llama 4 Maverick), YOUTUBE_VISION_MODEL (Llama 3.2 90B, exported)
-
-### Template System
-- `/src/lib/templates/getTemplatesForCarousel.ts` — Runtime DB query with selection_criteria
-- `/src/lib/templates/formatTemplatesForPrompt.ts` — Format templates for AI (human-readable + JSON)
-- `/src/lib/templates/enforceTextLimits.ts` — Server-side text limit enforcement + `buildTemplateLimitsLookup()` helper
-
-### Keyword Search
-- `/src/app/api/search/keyword/route.ts` — Grok live search + URL verification
-- `/src/app/api/search/process/route.ts` — Scrape + deep research + summarize + INSERT into news
-- `/src/components/wizard/KeywordSearchPanel.tsx` — Search UI (input → results → processing)
-- `/src/components/wizard/SearchResultCard.tsx` — Expandable cards with executive summary
-
-### Figma Integration
-- `/src/lib/figma/` — types, api, template-storage, content-mapper, actions (Server Action for large uploads)
-- `/src/components/figma/` — UI components for template editing/rendering
-- `/src/app/api/figma/` — Proxy routes with ownership checks (to `http://72.62.254.27:8200`)
-
-### Video Pipeline (VPS Worker)
-- `/worker/server.ts` — Express server, job queue, FFmpeg pipeline
-- `/worker/script-expander.ts` — AI expands storyboard beats → scene instructions
-- `/worker/scene-processor.ts` — TTS + I2V/T2I per scene (presenter/voiceover/kinetic modes)
-- `/worker/concurrency.ts` — p-queue bounded concurrency + async-mutex render lock
-- `/worker/pipeline/clip-acquirer.ts` — B-roll acquisition (YouTube → Pexels → T2I+Ken Burns fallback)
-- `/worker/pipeline/smart-timestamp.ts` — AI timestamp selection cascade
-- `/worker/pipeline/clip-scorer.ts` — Claude Haiku vision scoring of B-roll candidates
-- `/worker/pipeline/visual-orchestrator.ts` — Claude Sonnet narrative-aware B-roll query generation
-- `/worker/types.ts` — VideoTypeConfig, SceneInstruction, OverlayIntent types
-- `/worker/remotion/` — Remotion compositions (captions, text cards, overlays)
-- `/worker/remotion/render.ts` — 3 render functions. Per-render UUID dirs for parallel safety.
-- `/worker/remotion/bundle-cache.ts` — Webpack bundle caching (saves 15-30s/render)
-- `/worker/timing-orchestrator.ts` — Master timeline: scene offsets, whisper word chunks, A/V sync
-- `/worker/pipeline/tts.ts` — TTS synthesis with multi-model routing
-- `/worker/pipeline/omnihuman.ts` — BytePlus OmniHuman 1.5 API client
-- `/worker/pipeline/byteplus-signer.ts` — HMAC-SHA256 request signing
-
-### Carousel Editor (Live Text Rendering)
-- `/src/components/carousel-editor/CarouselEditor.tsx` — Main editor orchestrator (text-free BG fetch, Konva canvas)
-- `/src/components/carousel-editor/KonvaCanvas.tsx` — Konva slide canvas (baked + live text mode). React.memo + RAF-batched fontSize.
-- `/src/components/carousel/SeedreamImageField.tsx` — 3-tab image selector: Current | AI Generate | Upload Your Own
-- `/src/lib/carousel/template-layers.ts` — Template layer definitions for Konva (1080x1350 coordinate space)
-- `/src/app/api/carousel/[runId]/render-slide/route.ts` — Per-slide re-render (VPS ComfyUI proxy)
-- `/src/app/api/carousel/[runId]/save-overrides/route.ts` — Save carousel copy edits
-- `/src/app/api/webhook/n8n-callback/route.ts` — n8n callback: persists `generated_image_urls` + injects `sourceImageUrls`
-
-### AI Image Studio
-- `/src/components/ai-images/AiImageStudio.tsx` — Gallery-first layout orchestrator
-- `/src/components/ai-images/ImagePromptBar.tsx` — Sticky prompt bar with `forwardRef` + `setPrompt()` handle
-- `/src/components/ai-images/ImageGrid.tsx` — CSS masonry grid
-- `/src/components/ai-images/ImageLightbox.tsx` — Full-screen viewer with keyboard nav
-- `/src/lib/ai/ai-image-models.ts` — Types, constants, SSRF guard
-- `/src/app/api/ai-images/route.ts` — GET (list) + POST (validate → billing → generate → download/reupload)
-- Per-user concurrency: max 4. Daily rate limit: 20/day. Storage: `ai-generated-images` bucket.
-
-### Key API Routes
-- `/src/app/api/runs/[id]/content/refine/route.ts` — Content refinement (6 presets)
-- `/src/app/api/runs/[id]/content/route.ts` — Content generation (carousel/infographic/video/text/audio)
-- `/src/app/api/runs/[id]/storyboard/route.ts` — Storyboard generation (video-aware)
-- `/src/app/api/webhook/n8n-images/route.ts` — n8n image generation proxy
-- `/src/app/api/saved-articles/route.ts` — GET saved list, POST save article
-- `/src/app/api/automations/[id]/run/route.ts` — Manual "Run Now" trigger
-- `/src/app/api/help/chat/route.ts` — FAQ chatbot (Claude via OpenRouter)
-
-### Automations
-- `/src/components/automations/ScheduleAutomationWizard.tsx` — 5-step wizard
-- `/src/lib/automation/executor.ts` — executeAutomation(), updateAutomationStats(), createNotification()
-- `/src/lib/automation/pipeline.ts` — generateAnglesForRun, generateStoryboardForRun, generateContentForRun
-- `/src/lib/automation/scheduler.ts` — getDueAutomations() for cron-like scheduling
+- **Trigger.dev is v4 everywhere in this workspace, not v3.** `a47-trigger` pins SDK **4.4.6** (`a47news-nextjs`: 4.4.5) — it merely *imports* through the deprecated `@trigger.dev/sdk/v3` compat subpath, which is why it is widely mislabelled v3. This is load-bearing: **`wait.forToken`** (suspend a run for days awaiting a human approval, unbilled, exempt from `maxDuration`) is **v4-only**. A reader who believes "v3" will wrongly conclude the human-in-the-loop design is impossible.
+- **Trigger's `idempotencyKey` does NOT give exactly-once for a paid tool call.** It caches **success only** — *"when a run with an idempotency key fails, the key is automatically cleared."* So the one scenario that costs money (provider charges us → our task dies before persisting → retry) is precisely the one it does not cover. Exactly-once must be a **DB CAS claim taken BEFORE the provider call** (`agent_tool_calls(tool_call_id PK)`, `pending → in_flight`), keyed on the stable `toolCallId`, never on a per-invocation row id. Same shape as the AI-video `processing → downloading` CAS + `p_dedupe_id`. Do not "simplify" this away by trusting the vendor.
+- **Trigger does not checkpoint mid-execution, and a `CRASHED` run is never retried** (only *thrown-error* failures are). A LangGraph checkpointer only helps if something calls `run()` again — so crash-resume needs an explicit `machine` preset, `retry.outOfMemory`, and a reconciler that re-triggers `CRASHED`/`SYSTEM_FAILURE` runs on the same `thread_id`. The default machine (`small-1x`, 0.5 GB) will not hold a long agent turn plus a `pg` pool.
 
 ---
 
@@ -1290,6 +822,13 @@ logger.warn('Slow response', { duration: 5000 })
 - `src/components/ai-images/ImageModelSelector.tsx` — dropdown
 - Solution doc: `docs/solutions/integration-issues/openrouter-gpt-image-2-timeout-and-db-migration.md`
 
+### Seedream 5.0 Pro + constraint traps (Jul 2026 — extracted from CLAUDE.md)
+- **Seedream 5.0 Pro**: third studio model, logical id `seedream-pro` → DB stores `dola-seedream-5-0-pro-260628` (`SEEDREAM_PRO_MODEL`). Pro's API contract differs from Lite and HARD-ERRORS if called the same way: `sequential_image_generation`/`stream` must be OMITTED, there is no `negative_prompt` param (folded into the prompt as a trailing `Avoid:` line), and refs cap at 10 (`maxReferenceImagesFor()` is the single source of truth — route 400s with remove-N, never silently trims; UI disables Generate). Pro-detection is `model.includes('5-0-pro')` inside `generateSingleImage` — the nine other Seedream consumers are unaffected by construction; do NOT add per-call-site model checks. Pro timeout 180s (measured ~150s with 2 refs); Lite stays 90s with a byte-identical body. AI Images studio ONLY — pipelines stay on Lite ($0.09 vs $0.035/image).
+- **`ai_image_generations.model` HAS a CHECK constraint** (`ai_image_generations_model_check`, from archived 20260422 migration — the same trap as the `size` CHECK below): adding any new model value needs a widening migration run manually by Ken or inserts fail 23514 → route 500s "Failed to create image records" (credit correctly refunded). Widened for Pro by `20260720_add_seedream_5_pro_model.sql` (APPLIED 2026-07-20). Verify empirically with a control insert, not by grepping `supabase/migrations/` — the table's DDL history lives in `migrations-archive/` + `baseline/`.
+- **DB size constraint**: `ai_image_generations_size_check` includes legacy pixel values — always query `SELECT DISTINCT size FROM ai_image_generations` before adding new CHECK constraint values; undocumented legacy rows (`720x1440`, `1440x720`) exist.
+- **Gallery view toggle removed**: AI Images uses the masonry grid only. Do not re-add `GalleryViewToggle` unless `ImageGrid` implements both modes; the old compact/detailed buttons were dead controls.
+- **GPT Image 2 size param**: OpenRouter silently ignores OpenAI-native `size: '1024x1536'`. Must use `image_config: { aspect_ratio: '9:16', image_size: '2K' }`. UI/types use aspect ratios (`'1:1'`, `'9:16'`, `'16:9'`), NOT pixel sizes. Seedream still uses `size: '2K'` via BytePlus (unaffected). See `docs/solutions/integration-issues/openrouter-gpt-image-2-size-param-aspect-ratio-fix.md`.
+
 ---
 
 ## Templates System (Apr 2026)
@@ -1301,13 +840,24 @@ logger.warn('Slow response', { duration: 5000 })
 - **Types**: `DownloadableTemplate` in `src/components/video-templates/a47-internal-templates-types.ts` — includes `defaultFlags`, `options` (`supportsPresenter`, `supportsVoice`, `supportsBroll`, `supportsMode`, `supportsLipsyncResolution`, `supportsFromScript`, `supportsNoReview`, `supportsNoPremiere`).
 - **Re-export**: `a47-internal-templates.ts` is a 2-line re-export from `manifest-data.ts`. NEVER add hardcoded templates.
 - **`video_templates` DB table**: DEPRECATED (Apr 22). 2 rows still exist but no code queries them. Created manually Apr 21, no migration. Left in place.
+- **Do NOT use the `a47-10x-team` alias** (extracted from CLAUDE.md, Jul 2026) — GitHub's web UI 301-redirects it, but `api.github.com` returns 404 for renames it doesn't know about. PR #221 reverted a switch to the alias after Vercel builds started shipping stale snapshots. Stick with `a47-10x-team-plugins` (verify with `gh api repos/S-W-Leong/a47-10x-team-plugins --jq .full_name`).
+- **Prebuild loud-fallback** (extracted from CLAUDE.md, Jul 2026): in CI (`process.env.CI || process.env.VERCEL`), `fetch-manifest.ts` refuses to silent-fallback to the committed snapshot — it `process.exit(1)`s instead. Local dev still falls back so contributors aren't blocked offline. Same rule for handbook docs (`VIDEO_SKILL_USAGE_GUIDE.md`, `VIDEO_EDITOR_ONBOARDING_HANDBOOK.md`).
+- **Manifest content hash** (extracted from CLAUDE.md, Jul 2026): `manifest-data.ts` carries a `// Manifest SHA-256: …` header derived from raw manifest text (was wall-clock timestamp), so identical manifests produce identical files — git only diffs when content actually changes.
+- **Optional assets** (extracted from CLAUDE.md, Jul 2026): skill-based templates (e.g. `news-presenter`, `film`) have no `assets` block; `fetch-manifest` emits `downloadUrl: ''` and the `/api/internal-templates/download` route returns 404 for them. Do not assume `DownloadableTemplate.downloadUrl` is non-empty.
 
 ### VideoCommandBuilder
-- Props-driven (no DB query). Accepts `baseCommand`, `trailingFlags`, `defaultFlags`, all `supports*` flags, `minUrls`, `maxUrls`.
-- Pipeline pill selectors: B-roll Source (AI/YouTube/Hybrid), Processing Mode (Checkpoint/Auto), Lipsync Resolution (720p/1080p).
-- Boolean toggles: Skip Review (`--no-review`), Skip Premiere (`--no-premiere`).
-- User selections override `defaultFlags` via merged flags (no duplicates).
-- "Resume from Script Review" section appears in checkpoint mode for templates with `supportsFromScript: true`.
+- Props-driven (no DB query). Accepts `baseCommand`, `trailingFlags`, `defaultFlags`, all `supports*` flags, `minUrls`, `maxUrls`. User selections override `defaultFlags` via merged flags (no duplicates). "Resume from Script Review" section appears in checkpoint mode for templates with `supportsFromScript: true`.
+- **Dynamic pipeline flags (Apr–May 2026 — supersedes the old hardcoded pill-selector/toggle list; extracted from CLAUDE.md, Jul 2026)**: pipeline options (B-roll, mode, lipsync, speed, toggles) are rendered dynamically from the `pipelineFlags` array in manifest.json — NOT hardcoded in `VideoCommandBuilder.tsx`. Adding a new flag = edit `manifest.json` only, zero website code changes. Five types supported: `select` (pill buttons), `slider` (Radix Slider), `toggle` (Switch), `number` (number input — `default: null` means auto, flag omitted when empty), `text` (single-line text input — empty/whitespace omits the flag, value is shell-escaped + quoted). Unknown types fail the CI prebuild (loud) so the website stays in sync with the manifest contract.
+- **Visibility predicates**: `showWhen` and `hideWhen` (both `{ key, equals }`) gate flags. Hidden flags are also excluded from the emitted command, not just the UI — `--video-model`/`--image-model` disappear when `--broll=none` (PR #218).
+- **Flag tooltips**: every pipelineFlag accepts a `description` string that renders as a Tailwind group-hover tooltip on the label (no extra deps).
+- **`number` flag constraints**: `min`, `max`, and `step` should be ≥ `1e-6` to avoid JS scientific-notation in emitted commands (e.g., `1e-7` would render as `--flag 1e-7`, which most CLI parsers reject).
+- **Unified `flagState`** replaces individual state vars. Shared helpers (`buildUrlParts`, `buildPresenterVoiceParts`, `buildPipelineFlagParts`) used by BOTH main command and resume command — resume includes all pipeline flags. Toggle flags emit flag-only (`--no-review`), select/slider/number emit flag + value (`--speed 1.0`).
+- **Current pipelineFlags** (weekly-replay has 11, daily-highlight has 9): `--broll` (select), `--mode` (select), `--lipsync-resolution` (select, weekly-replay only), `--speed` (slider 0.5-2.0), `--no-review` (toggle), `--no-premiere` (toggle, weekly-replay only), plus `--video-model`/`--image-model` gated by `hideWhen`.
+- **Adding a new pipeline flag**: edit `manifest.json` `pipelineFlags` array in plugin repo → push → Vercel redeploy → new option appears. See `docs/solutions/integration-issues/video-command-builder-dynamic-pipeline-flags-from-manifest.md`.
+- **Slider component**: `src/components/ui/slider.tsx` (shadcn/Radix).
+- **Special-cased options**: Presenter, Voice, FromScript keep their own `supports*` booleans (custom UI too complex for generic schema).
+- **VoiceSelector hydration**: outer click target is `<div role="button">`, NOT `<button>`. Nesting `<button>` inside `<button>` (favorite icon inside row) is invalid HTML and crashes hydration in Next.js 16 (PR #218).
+- **Text-prompt mode**: manifest inputs of `type: 'text-prompt'` (e.g. `film` template) cause `VideoCommandBuilder` to render a `<Textarea>` instead of URL inputs; the trimmed prompt becomes the positional command argument. Text-prompt inputs are always required (must have ≥1 character, or `minLength` if set) — the manifest `required` field has been removed (YAGNI). Newlines are collapsed to spaces during escape.
 
 ### Workflow
 - **Adding a template**: Edit `manifest.json` + `SKILL.md` in plugin repo → push → GitHub Action triggers Vercel redeploy → prebuild fetches manifest → new card. No website code change. No Supabase step. See `docs/solutions/integration-issues/template-manifest-sync-consolidation-prebuild-pipeline.md`.
@@ -1332,7 +882,16 @@ logger.warn('Slow response', { duration: 5000 })
 - Both have hover-to-play preview videos + "View full reel" Instagram links.
 - **Layout flag removed**: `--layout black-bars` removed from `defaultFlags` — irrelevant with native 1080x1920 HeyGen output.
 
-### ZIP download
+### Video Template Handbook (Apr 29, 2026 — extracted from CLAUDE.md, Jul 2026)
+- **Route**: `/dashboard/handbook` — auth-gated (inside dashboard layout, middleware protects it).
+- **Two tabs**: "Usage Guide" (`VIDEO_SKILL_USAGE_GUIDE.md`) + "Onboarding Handbook" (`VIDEO_EDITOR_ONBOARDING_HANDBOOK.md`). Both fetched at build time from `S-W-Leong/a47-10x-team-plugins` `docs/` path on `master` (the canonical repo name; `a47-10x-team` is an alias that 301-redirects but isn't durable).
+- **Build-time fetch**: `fetch-manifest.ts` fetches both docs via GitHub API → emitted as `USAGE_GUIDE_MARKDOWN` / `ONBOARDING_HANDBOOK_MARKDOWN` string exports in `src/lib/templates/manifest-data.ts`. Update docs in plugin repo → rebuild website. No code change needed.
+- **Search**: client-side filter splits on `## ` headings; only sections containing the query are shown. Suggestion pills toggle common queries.
+- **GuideRenderer**: `src/components/handbook/GuideRenderer.tsx` — uses Tailwind arbitrary variants (`[&_h2]:...`); does NOT require `@tailwindcss/typography`. Strips YAML frontmatter + leading H1.
+- **Entry point**: "Template Handbook" link in the Video Templates tab header only (`/dashboard/templates?tab=video-templates`).
+
+### ZIP download (removed from UI, Jul 2026)
+- The Download ZIP button + `DownloadPasswordModal` were removed from `InternalTemplatesSection`. `DownloadPasswordModal.tsx` and `POST /api/internal-templates/download` still exist but are no longer surfaced in the UI.
 - `DownloadPasswordModal.tsx` → `POST /api/internal-templates/download` validates password server-side → returns `{ downloadUrl }` from manifest data.
 - Password env: `INTERNAL_TEMPLATE_PASSWORD` (current: `a47media`). NEVER `NEXT_PUBLIC_`.
 - Storage: ZIPs + previews in public bucket `video_gen_A47/A47/templates/`. Password is cosmetic friction (bucket is public).
@@ -1364,9 +923,9 @@ logger.warn('Slow response', { duration: 5000 })
 
 ## Branding & Meta
 - **Favicon**: `src/app/favicon.ico` (32x32), `src/app/icon.png` (32x32), `src/app/apple-icon.png` (180x180)
-- **OG image**: `src/app/opengraph-image.png` — static 1200x630 hero from Figma landing page
-- **Logo wordmark**: `public/a47-logo.png` — "A47 Media" text logo (red A47, navy Media)
-- **Metadata**: Title "A47 Media - AI Video Studio" in `src/app/layout.tsx`
+- **OG image**: `src/app/opengraph-image.tsx` (code-generated)
+- **Logo wordmark**: `public/a47-logo.png`
+- **Metadata**: Title "A47 Media — The agentic newsroom for digital publishers" in `src/app/layout.tsx`
 - **Default signup credits**: 30 (`src/lib/credits/constants.ts`)
 
 ---
@@ -1377,10 +936,132 @@ logger.warn('Slow response', { duration: 5000 })
 - `scripts/stress-test/cleanup-safe.ts` — regex-validated cascading delete for test data (use `--dry-run` first).
 - **Last run: 2026-03-26** — removed 600 test users (`stress-*@a47-test.local`), 1,596 test videos, 600 credits, 1,132 credit transactions, 600 publishers, storage files. 389 real videos + 48 real images from 27+ real users preserved. Post-cleanup: 0 test artifacts remaining.
 
-### Realtime publication on `credits`
-- `credits` table is in `supabase_realtime` publication as of 2026-04-22 (`CreditBalanceProvider` subscribes to each user's own row).
-- Every column on UPDATE ships to the owning browser. Do NOT add sensitive columns (`stripe_customer_id`, `admin_note`, `fraud_flag`) without first running `ALTER PUBLICATION supabase_realtime DROP TABLE public.credits;`.
+### Realtime publication on `credits` (and `content_outputs`)
+- `credits` is in `supabase_realtime` (since 2026-04-22, `CreditBalanceProvider` subscribes to each user's own row); `content_outputs` since 2026-07-20 (`20260720_enable_content_outputs_realtime.sql`, so a workspace browser can subscribe to new outputs).
+- Every column on UPDATE ships to the owning browser. Do NOT add sensitive columns (`stripe_customer_id`, `admin_note`, `fraud_flag`) without first running `ALTER PUBLICATION supabase_realtime DROP TABLE public.<table>;`.
 
 ---
 
-**Architecture Last Reviewed**: March 18, 2026
+## Database Operational Gotchas (extracted from CLAUDE.md, Jul 2026)
+
+- **Table naming**: 7+ "templates" tables exist. NEVER name a table just `*_templates` — use a domain prefix (`video_`, `figma_`, `podcast_`).
+- **publishers**: query with `.eq('id', user.id)`. The `publisher_id` column on `publishers` is unused (always NULL).
+- **brand_kits**: MUST include `.eq('publisher_id', user.id)` and handle PGRST116 — `.single()` without filter causes 406.
+- **Privacy filter for articles**: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')`.
+- **Soft-delete (lenses)**: always add `.is('archived_at', null)`.
+- **Advisory locks — row-lease, not pg_advisory_lock**: long-running generate routes use `withAdvisoryLock(client, hashLockKey(scope), work)` from `src/lib/api/advisory-lock.ts`. The underlying primitive is a row-level lease on `api_lease_locks` (PostgREST-pool-safe), NOT `pg_advisory_lock` (session-scoped, leaks under PgBouncer). 360s TTL auto-recovers from worker crashes. Do NOT re-add session-scoped advisory locks even "for low-cost serialization" — the original implementation in `20260512_create_advisory_lock_rpcs.sql` leaked locks until backend recycle.
+- **Cursor pagination**: validate cursor as ISO timestamp + UUID before interpolating into PostgREST filters (injection risk).
+- **`.in()` URL limit**: use `queryInChunks()` (batch 50 IDs) for large ID sets.
+- **`listUsers()` at scale**: breaks beyond ~800 users (pagination bug). Use SQL Editor (`SELECT FROM auth.users`) for bulk queries.
+- **RLS bypass**: `createServiceClient()` from `src/lib/supabase/server.ts`.
+- **Story Studio DDL**: all `story_*` DDL is manual-run — probe prod (`pg_proc`) before trusting applied-claims; a NEW server-managed column = a NEW migration `CREATE OR REPLACE`-ing the guard trigger. Same convention applies to `ugc_reels` DDL.
+
+---
+
+## Reference Documents
+
+- [WORKSPACE-MODEL.md](./WORKSPACE-MODEL.md) — workspaces, authorization, onboarding gate
+- [AGENT-ARCHITECTURE.md](./AGENT-ARCHITECTURE.md) — agent loop, tools, streaming
+- [AI-VIDEOS.md](./AI-VIDEOS.md) — AI video providers, credits, CAS claims
+- [STORY-STUDIO.md](./STORY-STUDIO.md) — Story Studio pipeline
+- [UGC-REELS.md](./UGC-REELS.md) — reels + paper-explainer
+- [SOCIAL-POSTING.md](./SOCIAL-POSTING.md) — Post for Me + LinkedIn
+- [VIDEO-PIPELINE.md](./VIDEO-PIPELINE.md) — VPS worker
+- [CAROUSEL.md](./CAROUSEL.md) — carousel (largely retired; n8n bridge survives)
+- [HISTORY.md](./HISTORY.md) — version history and session summaries
+- [DESIGN.md](../DESIGN.md) — design system (single source of truth)
+- [CONCEPTS.md](../CONCEPTS.md) — vocabulary
+- [CLAUDE.md](../CLAUDE.md) — development guidelines and safety-critical gotchas
+- [docs/solutions/](./solutions/) — past problem writeups; grep before debugging
+
+---
+
+## Component & File Path Index
+
+### Workspace & Agent
+- `/src/lib/agent/agent-loop.ts` — agent turn loop (SSE via `/api/agent/[workspaceId]/chat`, `maxDuration=300`)
+- `/src/lib/agent/agent-tools.ts` + `tool-definitions.ts` + `tool-policy.ts` — tool executors (re-verify `resolveWorkspaceActor` per side-effecting call); `publish_content` is OFF by default (`agent_config.enabledTools`)
+- `/src/lib/agent/workspace-context.ts` — workspace system-prompt assembly
+- `/src/lib/agent/video/` — agent-native multi-scene video (phase 1)
+- `/src/lib/workspace/resolve-workspace-actor.ts` — the ONE authorization predicate
+- `/src/lib/workspace/staff-workspace-client.ts` — staff-scoped client after predicate pre-flight
+- `/src/components/workspace/` — ChatPanel, ContentFeed, WorkspaceSidebar/Tabs, PublishDialog, ConfidenceBadge
+- `/src/components/mission-control/` — ops dashboard components
+
+### Story Studio
+- `/src/lib/story-studio/model-routing.ts` — `routeShot()`: ≥1 reference → HappyHorse R2V, else Seedance I2V; all branches MUST pass `ratio`
+- `/src/lib/story-studio/build-graph.ts` — canvas graph (structural-signature rebuilds only)
+- `/src/app/api/story-studio/{projects,episodes,scenes,shots,references,subgenre-recipe}` — REST surface
+- `/src/components/story-studio/` — wizard + `StoryStudioWorkspace` canvas toggle
+- Deep doc: [STORY-STUDIO.md](./STORY-STUDIO.md)
+
+### UGC Reels
+- `/src/lib/reel/submit-reel.ts` — `resolveReelStatus` (ready-gate by STATUS, never `broll_generation_ids !== null`)
+- `/src/lib/reel/process-paper-explainer.ts` — isolated two-phase paper-explainer pipeline
+- `/src/app/api/reels/` — `route.ts`, `[id]/`, `from-url/`, `paper-explainer/`, `plan/`, `upload-product/`
+- Deep doc: [UGC-REELS.md](./UGC-REELS.md)
+
+### AI System
+- `/src/lib/ai/index.ts` — barrel re-exports all prompts + utilities
+- `/src/lib/ai/openrouter.ts` — `callOpenRouter`, `callOpenRouterVision`, `callOpenRouterImageGen`, `parseAIResponse`; `GROK_SEARCH_MODEL`; vision models `VISION_MODEL` (Llama 4 Maverick), `YOUTUBE_VISION_MODEL` (Llama 3.2 90B)
+
+### Template System
+- `/src/lib/templates/manifest-data.ts` — GENERATED by prebuild (`scripts/fetch-manifest.ts`); do not hand-edit
+- `/src/lib/templates/types.ts` — template types
+- (`getTemplatesForCarousel.ts`, `formatTemplatesForPrompt.ts`, `enforceTextLimits.ts` were removed with the Figma/carousel retirement, Jul 2026)
+
+### Search & Research
+- `/src/app/api/search/news/route.ts` — article corpus search (privacy filter)
+- `/src/app/api/search/topic/route.ts` — topic research → summarized articles into `news`
+- `/src/lib/ai/research-topic.ts` — agent `research_topic` (Tavily + Grok)
+
+### Video Pipeline (VPS Worker)
+- `/worker/server.ts` — Express server, job queue, FFmpeg pipeline
+- `/worker/script-expander.ts` — AI expands storyboard beats → scene instructions
+- `/worker/scene-processor.ts` — TTS + I2V/T2I per scene (presenter/voiceover/kinetic modes)
+- `/worker/concurrency.ts` — p-queue bounded concurrency + async-mutex render lock
+- `/worker/pipeline/clip-acquirer.ts` — B-roll acquisition (YouTube → Pexels → T2I+Ken Burns fallback)
+- `/worker/pipeline/smart-timestamp.ts` — AI timestamp selection cascade
+- `/worker/pipeline/clip-scorer.ts` — Claude Haiku vision scoring of B-roll candidates
+- `/worker/pipeline/visual-orchestrator.ts` — Claude Sonnet narrative-aware B-roll query generation
+- `/worker/remotion/` — Remotion compositions + bundle cache
+- `/worker/timing-orchestrator.ts` — master timeline (scene offsets, whisper chunks, A/V sync)
+- `/worker/pipeline/tts.ts`, `/worker/pipeline/omnihuman.ts`, `/worker/pipeline/byteplus-signer.ts`
+- Full reference: [VIDEO-PIPELINE.md](./VIDEO-PIPELINE.md)
+
+### Carousel (legacy n8n bridge only)
+- `/src/app/api/carousel/[runId]/render-slide/route.ts` — per-slide render proxy (legacy Figma backend)
+- `/src/app/api/carousel/upload-image/route.ts` — slide image upload
+- `/src/app/api/webhook/n8n-images/route.ts` + `/src/app/api/webhook/n8n-callback/route.ts` — n8n bridge
+- The Konva `CarouselEditor`/`FigmaSlideDisplay` and Seedream template flows are retired — see CAROUSEL.md
+
+### AI Image Studio
+- `/src/components/ai-images/AiImageStudio.tsx` — gallery-first orchestrator
+- `/src/components/ai-images/ImagePromptBar.tsx` — sticky prompt bar (`forwardRef` + `setPrompt()`)
+- `/src/components/ai-images/ImageGrid.tsx` / `ImageLightbox.tsx` — masonry grid + viewer
+- `/src/app/api/ai-images/route.ts` — GET (list) + POST (validate → billing → generate → download/reupload)
+
+### Key API Routes
+- `/src/app/api/agent/[workspaceId]/chat/route.ts` — SSE agent chat (`maxDuration=300`)
+- `/src/app/api/workspaces/` — CRUD + `migrate/` + `cutover-status/`
+- `/src/app/api/w/[workspaceId]/` — `brand-kit/`, `brand-doc/`, `onboarding-basics/`, `video/`
+- `/src/app/api/content-feed/` — feed + `[id]/review` + `[id]/publish`
+- `/src/app/api/mission-control/ops-alerts/` — ops alert surface
+- `/src/app/api/ai-videos/` — AI video generation (insert-first pattern)
+- `/src/app/api/ai-avatars/` — avatar generation (HeyGen)
+- `/src/app/api/generate-image/` — shared image generation
+- `/src/app/api/social/{connect,callback,disconnect,post,webhook}` + `/api/linkedin/` + `/api/x/` — social auth + posting
+- `/src/app/api/credits/` + `/api/checkout/session/` + `/api/webhook/stripe/` — billing
+- `/src/app/api/webhook/{byteplus-video,apify,n8n-images,n8n-callback,stripe}` — provider callbacks
+- `/src/app/api/v1/clients/[workspaceId]/master-lens.md/route.ts` — public master-lens export (`MASTER_LENS_EXPORT_TOKEN`)
+- `/src/app/api/automations/[id]/run/route.ts` — manual "Run Now"
+- `/src/app/api/help/chat/route.ts` — FAQ chatbot (Claude via OpenRouter)
+- `/src/app/api/saved-articles/route.ts` — GET saved list, POST save article
+
+### Automations
+- `/src/lib/automation/orchestrator.ts` — `prepareRun()` + `routeByFormat()`
+- `/src/lib/automation/agent-runner.ts` — executes an automation as an agent task (`trigger_type='automation'`)
+- `/src/lib/automation/pipeline.ts` — angles/storyboard/content generation
+- `/src/lib/automation/scheduler.ts` — `getDueAutomations()` for the cron runner
+- `/src/lib/automation/authorize-automation.ts` / `notify.ts` / `article-selector.ts` / `angle-selector.ts` — authz, notifications, selection
+- `/src/app/api/cron/automation/` — scheduled runner (CAS claim + budget guard since #416)

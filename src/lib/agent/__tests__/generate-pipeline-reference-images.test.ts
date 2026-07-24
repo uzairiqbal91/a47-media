@@ -1,0 +1,144 @@
+/**
+ * U2 (plan 2026-07-22-004) — ad-hoc reference carriage through the orchestrator (R10, KTD2/KTD3).
+ *
+ * The failure mode this file pins: an in-memory tool param is DROPPED when the render context is
+ * rebuilt from the run by `runId` — so the reference must leave `executeGenerateFullPipeline`
+ * ON the prepareRun call (stamped onto runs.metadata by the orchestrator). And the guard runs
+ * BEFORE enqueue: a sibling-workspace URL never creates a run.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+const prepareRunMock = vi.fn(async (..._a: unknown[]) => ({ skipped: true, reason: 'test-shortcircuit' }))
+vi.mock('@/lib/automation/orchestrator', () => ({
+  prepareRun: (...a: unknown[]) => prepareRunMock(...a),
+  routeByFormat: vi.fn(),
+}))
+vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
+  const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
+  return { ...actual, resolveWorkspaceActor: vi.fn() }
+})
+vi.mock('@/lib/agent/tool-policy', () => ({ assertToolEnabled: vi.fn(async () => {}) }))
+
+import { executeAgentTool, AGENT_TOOL_DEFINITIONS } from '@/lib/agent/agent-tools'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-references'
+
+const SUPABASE = 'https://projectref.supabase.co'
+const WS = '11111111-1111-1111-1111-111111111111'
+const SIBLING = '22222222-2222-2222-2222-222222222222'
+const USER = 'user-1'
+
+function makeClient() {
+  const b: Record<string, unknown> = {}
+  let table = ''
+  b.from = (t: string) => { table = t; return b }
+  b.select = () => b
+  b.eq = () => b
+  b.order = () => b
+  b.limit = () => b
+  b.single = async () => (table === 'client_workspaces' ? { data: { lens_id: 'lens-1', agent_config: {} }, error: null } : { data: null, error: null })
+  b.maybeSingle = async () => (table === 'format_specs' ? { data: { id: 'carousel-spec-id' }, error: null } : { data: null, error: null })
+  return b as never
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  process.env.NEXT_PUBLIC_SUPABASE_URL = SUPABASE
+  vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: makeClient(), actorUserId: USER, workspaceId: WS } as never)
+})
+afterEach(() => {
+  delete process.env.NEXT_PUBLIC_SUPABASE_URL
+})
+
+const attachment = `${TRANSIENT_ATTACHMENT_BUCKET}/${WS}/att-1.png`
+
+describe('U2 — tool schema', () => {
+  it('generate_full_pipeline exposes an OPTIONAL reference_images array', () => {
+    const def = AGENT_TOOL_DEFINITIONS.find((d) => d.function.name === 'generate_full_pipeline')
+    const props = def!.function.parameters.properties as Record<string, { type: string }>
+    expect(props.reference_images.type).toBe('array')
+    expect(def!.function.parameters.required as string[]).not.toContain('reference_images')
+  })
+})
+
+describe('U2 — carriage: the reference leaves on the run, not in memory', () => {
+  it('a call WITH a reference validates it and hands prepareRun the normalized {bucket}/{path}', async () => {
+    const res = await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'carousel',
+        format_description: 'a 5-slide deck',
+        reference_images: [attachment],
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+    expect(res.error).toMatch(/^Content generation could not be prepared\. Reference: /)
+    expect(prepareRunMock).toHaveBeenCalledTimes(1)
+    const arg = prepareRunMock.mock.calls[0][0] as { adHocReferences?: string[] }
+    expect(arg.adHocReferences).toEqual([attachment])
+  })
+
+  it('a SIGNED own-storage URL normalizes to {bucket}/{path} (the token dies at the guard)', async () => {
+    const signedUrl = `${SUPABASE}/storage/v1/object/sign/${TRANSIENT_ATTACHMENT_BUCKET}/${WS}/att-2.jpg?token=secret`
+    await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'image', format_description: 'a graphic', reference_images: [signedUrl] },
+      WS,
+      USER,
+      makeClient(),
+    )
+    const arg = prepareRunMock.mock.calls[0][0] as { adHocReferences?: string[] }
+    expect(arg.adHocReferences).toEqual([`${TRANSIENT_ATTACHMENT_BUCKET}/${WS}/att-2.jpg`])
+  })
+
+  it('a call WITHOUT a reference behaves exactly as today (no adHocReferences)', async () => {
+    await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'carousel', format_description: 'a 5-slide deck' },
+      WS,
+      USER,
+      makeClient(),
+    )
+    const arg = prepareRunMock.mock.calls[0][0] as Record<string, unknown>
+    expect(arg.adHocReferences).toBeUndefined()
+  })
+
+  it('a SIBLING-workspace reference is rejected BEFORE any run is enqueued', async () => {
+    const res = await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'carousel',
+        format_description: 'a 5-slide deck',
+        reference_images: [`${TRANSIENT_ATTACHMENT_BUCKET}/${SIBLING}/stolen.png`],
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/different workspace/)
+    expect(prepareRunMock).not.toHaveBeenCalled()
+  })
+
+  it('a non-own-storage reference is rejected with guidance (attach or re-host first)', async () => {
+    const res = await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'carousel',
+        format_description: 'a 5-slide deck',
+        reference_images: ['https://i.pinimg.com/originals/ab/cd.jpg'],
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/attach the image in the chat|read_image_url/)
+    expect(prepareRunMock).not.toHaveBeenCalled()
+  })
+})

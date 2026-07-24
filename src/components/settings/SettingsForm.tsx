@@ -22,7 +22,14 @@ interface SettingsFormProps {
   lenses: { id: string; name: string; publisher_id: string; created_at: string }[]
   formats: { id: string; format: string; spec_name: string; is_active: boolean }[]
   socialConnections: SocialConnection[]
-  isUnlocked: boolean
+  /**
+   * Gates the Integrations (social-account OAuth for publishing) tab. Keyed on `is_staff`
+   * (dashboard-consolidation, Jul 2026): publishing to social accounts is a staff/client
+   * concern; public creators use the download-oriented Studio tools and no longer see it.
+   * This gate is UI-only — the OAuth/publish endpoints still gate on ownership + compliance,
+   * which is safe because public creators have no bound `content_outputs`.
+   */
+  isStaff: boolean
 }
 
 const TABS = [
@@ -39,11 +46,11 @@ export function SettingsForm({
   lenses,
   formats,
   socialConnections,
-  isUnlocked,
+  isStaff,
 }: SettingsFormProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const visibleTabs = isUnlocked ? TABS : TABS.filter(t => t.value !== 'integrations')
+  const visibleTabs = isStaff ? TABS : TABS.filter(t => t.value !== 'integrations')
   const defaultTab = searchParams.get('tab') || 'billing'
 
   const handleTabChange = (value: string) => {
@@ -80,7 +87,7 @@ export function SettingsForm({
           />
         </TabsContent>
 
-        {isUnlocked && (
+        {isStaff && (
           <TabsContent value="integrations">
             <IntegrationsTab
               user={user}

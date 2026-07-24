@@ -4,11 +4,27 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import type { UIMessage, UIMessageChunk } from 'ai'
 import { useWorkspace } from './WorkspaceProvider'
 import { ChatMessage, type ChatMessageData } from './ChatMessage'
-import { Bot, Send, Square, ChevronDown, Plus, MessageSquare, Loader2 } from 'lucide-react'
+import {
+  Bot,
+  Send,
+  Square,
+  ChevronDown,
+  Plus,
+  MessageSquare,
+  Loader2,
+  Paperclip,
+  X,
+} from 'lucide-react'
+import { toast } from 'sonner'
+import { uploadChatAttachment } from '@/app/w/[workspaceId]/actions'
 import {
   createA47WorkflowChatTransport,
   type ActiveAgentTaskSnapshot,
 } from '@/lib/agent/client/a47-workflow-chat-transport'
+import {
+  MAX_CHAT_ATTACHMENTS_PER_TURN,
+  MAX_CHAT_ATTACHMENT_BYTES,
+} from '@/lib/agent/chat-attachments'
 import { AgentTaskStatus } from './AgentTaskStatus'
 import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentTaskInputCard } from './AgentTaskInputCard'
@@ -117,6 +133,20 @@ function formatRelativeTime(dateStr: string): string {
 /** Tools whose completion produces a new feed item worth showing a "generating…" placeholder for. */
 const CONTENT_PRODUCING_TOOLS = new Set(['generate_full_pipeline', 'generate_avatar', 'render_video', 'generate_video'])
 
+interface PendingAttachment {
+  id: string
+  name: string
+  previewUrl: string
+  path?: string
+  uploading: boolean
+}
+
+function revokeBlobPreview(attachment: PendingAttachment) {
+  if (attachment.previewUrl.startsWith('blob:')) {
+    URL.revokeObjectURL(attachment.previewUrl)
+  }
+}
+
 function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null {
   const task = (value as { task?: Record<string, unknown> | null })?.task
   if (!task) return null
@@ -160,10 +190,13 @@ export function ChatPanel() {
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [loadingHistory, setLoadingHistory] = useState(true)
   const [activeTask, setActiveTask] = useState<ActiveAgentTaskSnapshot | null>(null)
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([])
+  const [dragOver, setDragOver] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
+  const attachInputRef = useRef<HTMLInputElement>(null)
   const conversationIdRef = useRef<string | null>(conversationId)
   const recoveredConversationRef = useRef<string | null>(null)
   const streamScopeRef = useRef(0)
@@ -500,6 +533,10 @@ export function ChatPanel() {
     setConversationTitle(conv.title)
     setCanReply(conv.canReply ?? true)
     setMessages([]) // Clear while loading
+    setAttachments((current) => {
+      current.forEach(revokeBlobPreview)
+      return []
+    })
 
     try {
       const res = await fetch(
@@ -526,25 +563,138 @@ export function ChatPanel() {
     setCanReply(true) // a fresh chat is always yours to type in
     setActiveTask(null)
     setMessages([])
+    setAttachments((current) => {
+      current.forEach(revokeBlobPreview)
+      return []
+    })
     setDropdownOpen(false)
     inputRef.current?.focus()
   }, [detachCurrentStream])
 
+  const addFiles = useCallback(async (files: FileList | File[] | null) => {
+    const list = files ? Array.from(files) : []
+    if (list.length === 0) return
+    if (attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN) {
+      toast.error(`Up to ${MAX_CHAT_ATTACHMENTS_PER_TURN} images per message`)
+      return
+    }
+
+    let room = MAX_CHAT_ATTACHMENTS_PER_TURN - attachments.length
+    for (const file of list) {
+      if (room <= 0) {
+        toast.error(`Only ${MAX_CHAT_ATTACHMENTS_PER_TURN} images per message — the rest were skipped`)
+        break
+      }
+      if (!/^image\/(png|jpe?g|webp|gif)$/i.test(file.type)) {
+        toast.error(`"${file.name}" isn't a supported image — use PNG, JPEG, WebP, or GIF`)
+        continue
+      }
+      if (file.size > MAX_CHAT_ATTACHMENT_BYTES) {
+        toast.error(`"${file.name}" is over 10MB`)
+        continue
+      }
+
+      room -= 1
+      const id = crypto.randomUUID()
+      const previewUrl = URL.createObjectURL(file)
+      setAttachments((current) => [
+        ...current,
+        { id, name: file.name, previewUrl, uploading: true },
+      ])
+      let revokePreview = false
+      try {
+        const formData = new FormData()
+        formData.append('file', file)
+        const result = await uploadChatAttachment(workspace.id, formData)
+        if (result.ok) {
+          revokePreview = Boolean(result.signedUrl)
+          setAttachments((current) => current.map((attachment) => (
+            attachment.id === id
+              ? {
+                  ...attachment,
+                  uploading: false,
+                  path: result.path,
+                  previewUrl: result.signedUrl || attachment.previewUrl,
+                }
+              : attachment
+          )))
+        } else {
+          toast.error(result.error)
+          setAttachments((current) => current.filter((attachment) => attachment.id !== id))
+          revokePreview = true
+        }
+      } catch {
+        toast.error(`Could not upload "${file.name}"`)
+        setAttachments((current) => current.filter((attachment) => attachment.id !== id))
+        revokePreview = true
+      } finally {
+        if (revokePreview) URL.revokeObjectURL(previewUrl)
+      }
+    }
+  }, [attachments.length, workspace.id])
+
+  const removeAttachment = useCallback((id: string) => {
+    setAttachments((current) => {
+      const target = current.find((attachment) => attachment.id === id)
+      if (target) revokeBlobPreview(target)
+      return current.filter((attachment) => attachment.id !== id)
+    })
+  }, [])
+
+  const handlePromoteAttachment = useCallback(async (path: string) => {
+    try {
+      const response = await fetch(`/api/w/${workspace.id}/brand-kit/assets/promote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path }),
+      })
+      const result = await response.json().catch(() => ({}))
+      if (response.ok && result.alreadyInBrandKit) {
+        toast('Already in the brand kit')
+      } else if (response.ok) {
+        toast.success('Saved to the brand kit — it will steer future visuals')
+      } else {
+        toast.error(result.error || 'Could not save to the brand kit')
+      }
+    } catch {
+      toast.error('Could not save to the brand kit')
+    }
+  }, [workspace.id])
+
   const handleSend = useCallback(async () => {
     const text = input.trim()
-    if (!text || streaming || !canReply) return
+    const readyAttachments = attachments.filter((attachment) => (
+      attachment.path && !attachment.uploading
+    ))
+    if ((!text && readyAttachments.length === 0) || streaming || !canReply) return
+    if (attachments.some((attachment) => attachment.uploading)) return
 
     const scope = ++streamScopeRef.current
     setInput('')
+    setAttachments([])
     setStreaming(true)
     setActiveTask(null)
 
+    const displayText = text || `Attached ${readyAttachments.length} reference image${
+      readyAttachments.length === 1 ? '' : 's'
+    }.`
     const userMsg: ChatMessageData = {
       id: `user-${crypto.randomUUID()}`,
       role: 'user',
       messageType: 'text',
-      content: text,
+      content: displayText,
       senderName: viewerName ?? null,
+      ...(readyAttachments.length > 0
+        ? {
+            metadata: {
+              attachments: readyAttachments.map((attachment) => ({
+                path: attachment.path,
+                name: attachment.name,
+                url: attachment.previewUrl,
+              })),
+            },
+          }
+        : {}),
     }
     setMessages((prev) => [...prev, userMsg])
 
@@ -556,7 +706,7 @@ export function ChatPanel() {
     const uiMessage: UIMessage = {
       id: userMsg.id,
       role: 'user',
-      parts: [{ type: 'text', text }],
+      parts: [{ type: 'text', text: displayText }],
     }
 
     try {
@@ -564,6 +714,10 @@ export function ChatPanel() {
         workspaceId: workspace.id,
         conversationId,
         initialStartIndex: -50,
+        attachments: readyAttachments.map((attachment) => ({
+          path: attachment.path!,
+          name: attachment.name,
+        })),
         clientRequestId: () => clientRequestId,
         onTaskId: (taskId) => {
           if (streamScopeRef.current !== scope) return
@@ -626,7 +780,7 @@ export function ChatPanel() {
         abortRef.current = null
       }
     }
-  }, [canReply, consumeWorkflowStream, conversationId, input, refreshConversations, setActiveConversationId, setPendingGeneration, streaming, viewerName, workspace.id])
+  }, [attachments, canReply, consumeWorkflowStream, conversationId, input, refreshConversations, setActiveConversationId, setPendingGeneration, streaming, viewerName, workspace.id])
 
   const handleStop = useCallback(async () => {
     const taskId = activeTask?.taskId
@@ -664,7 +818,23 @@ export function ChatPanel() {
   }
 
   return (
-    <div className="w-full h-full bg-card border-r border-black/10 flex flex-col">
+    <div
+      className="w-full h-full bg-card border-r border-black/10 flex flex-col"
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return
+        event.preventDefault()
+        if (canReply && !streaming) setDragOver(true)
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragOver(false)
+      }}
+      onDrop={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return
+        event.preventDefault()
+        setDragOver(false)
+        if (canReply && !streaming) void addFiles(event.dataTransfer.files)
+      }}
+    >
       {/* Header with conversation dropdown */}
       <div className="px-4 py-3 border-b border-black/10 flex items-center justify-between flex-shrink-0 gap-2">
         <div className="relative flex-1 min-w-0" ref={dropdownRef}>
@@ -747,7 +917,11 @@ export function ChatPanel() {
           </div>
         ) : (
           messages.map((msg) => (
-            <ChatMessage key={msg.id} message={msg} />
+            <ChatMessage
+              key={msg.id}
+              message={msg}
+              onPromoteAttachment={handlePromoteAttachment}
+            />
           ))
         )}
 
@@ -755,7 +929,9 @@ export function ChatPanel() {
       </div>
 
       {/* Input */}
-      <div className="border-t border-black/10 flex-shrink-0">
+      <div className={`border-t flex-shrink-0 transition-colors ${
+        dragOver ? 'border-primary/60 bg-primary/5' : 'border-black/10'
+      }`}>
         <AgentTaskStatus task={activeTask} />
         {activeTask?.approvals.map((approval) => (
           <AgentApprovalCard
@@ -786,12 +962,73 @@ export function ChatPanel() {
             Read-only — this conversation was started by someone else. Start a new chat to reply.
           </div>
         )}
+        {attachments.length > 0 && (
+          <div className="px-4 pt-2.5 flex flex-wrap gap-2">
+            {attachments.map((attachment) => (
+              <div
+                key={attachment.id}
+                className="relative h-14 w-14 rounded-lg border border-black/10 overflow-hidden bg-muted group"
+                title={attachment.name}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={attachment.previewUrl}
+                  alt={attachment.name}
+                  className="h-full w-full object-cover"
+                />
+                {attachment.uploading && (
+                  <div className="absolute inset-0 bg-black/45 flex items-center justify-center">
+                    <Loader2 className="h-4 w-4 animate-spin text-white" />
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => removeAttachment(attachment.id)}
+                  className="absolute top-0.5 right-0.5 h-4 w-4 rounded-full bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                  title="Remove"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="px-4 py-3 flex items-end gap-2">
+          <input
+            ref={attachInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            hidden
+            onChange={(event) => {
+              void addFiles(event.target.files)
+              event.target.value = ''
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => attachInputRef.current?.click()}
+            disabled={
+              streaming
+              || !canReply
+              || attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN
+            }
+            className="w-9 h-9 rounded-full border border-black/10 flex items-center justify-center text-muted-foreground hover:text-foreground hover:border-foreground/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex-shrink-0"
+            title={`Attach an image (up to ${MAX_CHAT_ATTACHMENTS_PER_TURN})`}
+          >
+            <Paperclip className="h-4 w-4" />
+          </button>
           <textarea
             ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
+            onPaste={(event) => {
+              if (event.clipboardData.files.length > 0) {
+                event.preventDefault()
+                void addFiles(event.clipboardData.files)
+              }
+            }}
             placeholder={
               canReply ? `Message ${workspace.name} agent...` : 'Read-only — start a new chat to reply'
             }
@@ -810,7 +1047,13 @@ export function ChatPanel() {
           ) : (
             <button
               onClick={handleSend}
-              disabled={!input.trim() || !canReply}
+              disabled={
+                (!input.trim() && !attachments.some((attachment) => (
+                  attachment.path && !attachment.uploading
+                )))
+                || !canReply
+                || attachments.some((attachment) => attachment.uploading)
+              }
               title="Send"
               className="w-9 h-9 rounded-full bg-primary text-white flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors flex-shrink-0"
             >

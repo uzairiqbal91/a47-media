@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  BookmarkPlus,
 } from 'lucide-react'
 import { memo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
@@ -111,6 +112,8 @@ export interface ChatMessageData {
 
 interface ChatMessageProps {
   message: ChatMessageData
+  /** U5: promote an attached image to the brand kit. Absent → no promote affordance. */
+  onPromoteAttachment?: (path: string) => void | Promise<unknown>
 }
 
 /**
@@ -122,7 +125,7 @@ interface ChatMessageProps {
  * streaming message's object (`updated[idx] = { ...updated[idx], content }`), so every other
  * message keeps its reference and is correctly skipped.
  */
-export const ChatMessage = memo(function ChatMessage({ message }: ChatMessageProps) {
+export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachment }: ChatMessageProps) {
   if (message.messageType === 'status') {
     return <StatusMessage content={message.content} />
   }
@@ -142,16 +145,7 @@ export const ChatMessage = memo(function ChatMessage({ message }: ChatMessagePro
 
   // Text messages
   if (message.role === 'user') {
-    return (
-      <div className="flex flex-col items-end gap-1">
-        {message.senderName && (
-          <span className="text-[11px] text-muted-foreground pr-1.5">{message.senderName}</span>
-        )}
-        <div className="max-w-[85%] px-4 py-3 bg-primary text-white rounded-2xl rounded-br-sm text-[13px] leading-relaxed">
-          {message.content}
-        </div>
-      </div>
-    )
+    return <UserMessage message={message} onPromoteAttachment={onPromoteAttachment} />
   }
 
   // Agent text message — rendered as markdown (links, lists, bold, code) so it reads like a real
@@ -164,6 +158,82 @@ export const ChatMessage = memo(function ChatMessage({ message }: ChatMessagePro
     </div>
   )
 })
+
+/**
+ * The human's own bubble. U4: attached images render as chips under the bubble (`url` is
+ * server-signed on the history read; a missing url means the transient object expired — the
+ * chip degrades to a labelled tile instead of a broken image). U5: each live chip can be
+ * PROMOTED to the brand kit — the hover bookmark fires the workspace-scoped promote route;
+ * content-hash dedupe on the server means a repeat click is a toast, not a duplicate row.
+ */
+function UserMessage({
+  message,
+  onPromoteAttachment,
+}: {
+  message: ChatMessageData
+  onPromoteAttachment?: (path: string) => void | Promise<unknown>
+}) {
+  const [promotingPath, setPromotingPath] = useState<string | null>(null)
+  const atts = Array.isArray((message.metadata as { attachments?: unknown } | undefined)?.attachments)
+    ? ((message.metadata as { attachments: Array<{ path?: string; name?: string; url?: string }> }).attachments)
+    : []
+  return (
+    <div className="flex flex-col items-end gap-1">
+      {message.senderName && (
+        <span className="text-[11px] text-muted-foreground pr-1.5">{message.senderName}</span>
+      )}
+      {message.content && (
+        <div className="max-w-[85%] px-4 py-3 bg-primary text-white rounded-2xl rounded-br-sm text-[13px] leading-relaxed">
+          {message.content}
+        </div>
+      )}
+      {atts.length > 0 && (
+        <div className="flex flex-wrap justify-end gap-1.5 pr-0.5">
+          {atts.map((a, i) =>
+            a.url ? (
+              <div key={`${a.path ?? i}`} className="relative group" title={a.name || 'Attached image'}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={a.url}
+                  alt={a.name || 'Attached image'}
+                  className="h-16 w-16 rounded-lg border border-black/10 object-cover"
+                />
+                {onPromoteAttachment && a.path && (
+                  <button
+                    type="button"
+                    title="Save to brand kit"
+                    disabled={promotingPath === a.path}
+                    onClick={() => {
+                      setPromotingPath(a.path!)
+                      Promise.resolve(onPromoteAttachment(a.path!)).finally(() =>
+                        setPromotingPath((p) => (p === a.path ? null : p)),
+                      )
+                    }}
+                    className="absolute bottom-0.5 right-0.5 h-5 w-5 rounded-md bg-black/60 text-white items-center justify-center hidden group-hover:flex disabled:opacity-60"
+                  >
+                    {promotingPath === a.path ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <BookmarkPlus className="h-3 w-3" />
+                    )}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <span
+                key={`${a.path ?? i}`}
+                title={a.name || 'Attached image (expired)'}
+                className="h-16 w-16 rounded-lg border border-black/10 bg-muted flex items-center justify-center text-[9px] text-muted-foreground text-center px-1"
+              >
+                expired
+              </span>
+            ),
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
 
 function StatusMessage({ content }: { content: string }) {
   try {

@@ -27,6 +27,8 @@ All platforms route through unified endpoints that dispatch to Post for Me or th
 
 The unified routes detect `platform === 'linkedin'` and proxy to the direct integration routes at `/api/linkedin/*`. This includes forwarding auth cookies and Set-Cookie headers (CSRF state). When Post for Me fixes their LinkedIn OAuth, remove the `if (platform === 'linkedin')` blocks in the connect, disconnect, and post routes.
 
+- **LinkedIn OAuth — no PKCE with client_secret** (extracted from CLAUDE.md, Jul 2026): LinkedIn rejects `client_secret` + `code_verifier` together with a misleading auth error. Stay confidential-client only — do NOT re-add PKCE "for defense-in-depth."
+
 LinkedIn direct routes still live at:
 - `GET /api/linkedin` — OAuth init
 - `POST /api/linkedin/access-token` — token exchange

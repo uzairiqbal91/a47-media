@@ -1,0 +1,70 @@
+/**
+ * Content classification (U5 / R14, R21) — the internal signal the Phase-2 publish gate keys off.
+ *
+ * A `content_outputs` row's class records what the piece EXPECTS, derived from SERVER-SIDE state and
+ * never from the length of its source array or a model-supplied argument:
+ *
+ *  - `creative`            — no research step backed this piece. Never gated; nothing is rendered to
+ *                            the reader (R15) — the class is internal only.
+ *  - `factual`             — research ran and produced verified sources. Gated: must carry them.
+ *  - `factual_unverified`  — research ran but produced NO verified sources. A BLOCK state, never
+ *                            creative (AE6) — this is the case the whole feature exists to catch.
+ *
+ * The class is written at every `content_outputs` insert site (the automation pipeline funnel + the
+ * two agent media-bridge sites) and read at every publish/gate select. A NULL class on a row created
+ * after the U4 migration is treated as unverified by the gate (KTD6) — this module only derives a
+ * value; the grandfather lives in the gate.
+ */
+export type ContentClass = 'creative' | 'factual' | 'factual_unverified'
+
+/**
+ * `news.source_type` values where a per-run research step was EXPECTED to produce sources (the user
+ * asked a question / searched a topic), as opposed to the curated editorial feed. An empty source set
+ * on one of these means research ran and found nothing verifiable → the block state.
+ */
+const RESEARCH_SOURCE_TYPES: ReadonlySet<string> = new Set(['user_topic', 'user_search'])
+
+/**
+ * Derive the class for the AUTOMATION / cron pipeline path (`generateContentForRun`). This path is NOT
+ * model-steerable, so the class comes from the run's research linkage — the backing `news` article's
+ * `source_type` — plus whether any source survived, never from `sources.length` alone:
+ *
+ *  - sources present                       → `factual`            (unchanged from prior gate behavior)
+ *  - no sources, research source_type      → `factual_unverified` (the fix: research ran, nothing survived — BLOCK)
+ *  - no sources, editorial / no linkage    → `creative`           (curated feed publishes freely, as today)
+ *
+ * The block direction is the safe one: any run whose backing article came from a research source
+ * (`user_topic` / `user_search`) but carries no sources is treated as unverified, never creative.
+ */
+export function derivePipelineContentClass(
+  sourceType: string | null | undefined,
+  hasSources: boolean,
+): ContentClass {
+  if (hasSources) return 'factual'
+  if (sourceType != null && RESEARCH_SOURCE_TYPES.has(sourceType)) return 'factual_unverified'
+  return 'creative'
+}
+
+/**
+ * Derive the class for the AGENT media path (`generate_video` / `generate_avatar`), from U10's
+ * server-side per-turn research outcome — never from a model-supplied `article_id`:
+ *
+ *  - outcome `'factual'`    → `factual`
+ *  - outcome `'unverified'` → `factual_unverified`
+ *  - no outcome this turn   → mirror `researchDerived`: an article-backed cross-message write (sources
+ *                             present → researchDerived true) stays `factual` so the class never
+ *                             disagrees with `research_derived` in a fail-open direction; a genuinely
+ *                             source-less write is `creative`.
+ *
+ * `researchDerived` here is the value {@link resolveArticleSources} already computed — when an outcome
+ * was recorded this turn it is always `true`, so the outcome branches decide those cases; the fallback
+ * only governs the same-turn-boundary case where no research ran in THIS turn.
+ */
+export function deriveMediaContentClass(
+  outcome: 'factual' | 'unverified' | null | undefined,
+  researchDerived: boolean,
+): ContentClass {
+  if (outcome === 'unverified') return 'factual_unverified'
+  if (outcome === 'factual') return 'factual'
+  return researchDerived ? 'factual' : 'creative'
+}

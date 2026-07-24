@@ -41,6 +41,7 @@ const actorUserId = '22222222-2222-4222-8222-222222222222'
 const taskId = '33333333-3333-4333-8333-333333333333'
 const conversationId = '44444444-4444-4444-8444-444444444444'
 const clientRequestId = '55555555-5555-4555-8555-555555555555'
+const attachmentBucket = 'agent-chat-attachments'
 
 function body(message = 'Draft the post') {
   return {
@@ -112,6 +113,54 @@ describe('production agent chat route', () => {
     )
 
     expect(response.status).toBe(400)
+    expect(mocks.createAgentTurn).not.toHaveBeenCalled()
+  })
+
+  it('validates workspace attachments and carries them into the durable turn', async () => {
+    const attachment = {
+      path: `${attachmentBucket}/${workspaceId}/reference.png`,
+      name: 'reference.png',
+    }
+    const response = await POST(
+      new Request('http://localhost/api', {
+        method: 'POST',
+        body: JSON.stringify({
+          clientRequestId,
+          conversation_id: conversationId,
+          message: '',
+          attachments: [attachment],
+        }),
+      }),
+      { params: Promise.resolve({ workspaceId }) },
+    )
+
+    expect(response.status).toBe(200)
+    expect(mocks.createAgentTurn).toHaveBeenCalledWith({
+      workspaceId,
+      actorUserId,
+      conversationId,
+      clientRequestId,
+      instruction: 'Attached 1 reference image.',
+      attachments: [attachment],
+    })
+  })
+
+  it('rejects a sibling-workspace attachment after actor authorization', async () => {
+    const response = await POST(
+      new Request('http://localhost/api', {
+        method: 'POST',
+        body: JSON.stringify({
+          message: 'Use this',
+          attachments: [{
+            path: `${attachmentBucket}/99999999-9999-4999-8999-999999999999/stolen.png`,
+          }],
+        }),
+      }),
+      { params: Promise.resolve({ workspaceId }) },
+    )
+
+    expect(response.status).toBe(400)
+    expect(mocks.resolveWorkspaceActor).toHaveBeenCalled()
     expect(mocks.createAgentTurn).not.toHaveBeenCalled()
   })
 })

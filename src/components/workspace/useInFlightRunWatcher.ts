@@ -24,8 +24,11 @@ import { toast } from 'sonner'
  *
  * Known limit: a stream that dies WITHOUT a reload (laptop sleep, network
  * blip) starts its run after mount, so it isn't adopted. Background
- * automation/cron content is likewise out of scope — that's issue #348, which
- * wants a `content_outputs` realtime publication rather than a poll.
+ * automation/cron content needs no adoption here at all — since the ENG-40 RLS
+ * arm (20260722_content_outputs_select_workspace_staff_arm) the workspace's
+ * realtime subscription delivers those INSERTs to authorized staff viewers
+ * straight to `bumpFeedRefresh`, which is exactly what this hook would have
+ * polled for. This watcher stays mount-adoption-only on purpose.
  */
 
 /** Poll cadence while a run is in flight. Generation is ~2 min, so this is ~24 polls. */

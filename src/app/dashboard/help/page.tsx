@@ -47,8 +47,16 @@ export default async function HelpPage() {
       answer: 'Yes! In AI Images, click on a completed image and select "Use as Reference". This sets it as the reference image for your next generation. You can also use reference images in AI Videos to guide the visual style.'
     },
     {
-      question: 'What are the Seedance hackathon competition categories?',
-      answer: 'There are three categories, each with an RM 2,000 prize: (1) AI News Anchor — create realistic AI-generated news anchors delivering headlines, (2) Social Media Brand Avatar — design AI avatars for TikTok or Instagram Reels, (3) AI Explainer — produce educational explainer videos using AI.'
+      question: 'How do I create an AI avatar video?',
+      answer: 'Go to AI Avatars from the sidebar. Choose an avatar source — a stock preset, a generated portrait, or your own uploaded photo (uploads need a consent attestation) — write the script, pick a voice, and generate. The result is a 9:16 talking-avatar video, voiced by ElevenLabs. Uploaded photos are automatically cropped to 9:16.'
+    },
+    {
+      question: 'What is Story Studio?',
+      answer: 'Story Studio turns an idea into a multi-scene short video: idea → beats → scenes → references → shots → a stitched episode. Pick a genre, visual style, aspect ratio, and language up front; the studio generates keyframes and renders each shot, then hands you an assembly prompt you can run locally with ffmpeg. Work in either the step-by-step Wizard or the node Canvas.'
+    },
+    {
+      question: 'What are Reels?',
+      answer: 'Reels turns a script or URL into a finished 9:16 short — a UGC-style presenter ad, a faceless voiceover reel, or a paper-collage news explainer. The reel is assembled locally via an ffmpeg handover; no server render is needed.'
     },
     {
       question: 'Tips for creating great AI videos',
@@ -75,12 +83,24 @@ export default async function HelpPage() {
     },
     {
       step: 3,
-      title: 'Experiment and Iterate',
-      description: 'Generate multiple variations with different prompts. Use the Refinement Chat on AI Videos to iterate on your best results. Compare outputs and refine until you\'re happy.',
-      link: '/dashboard/ai-videos'
+      title: 'Make an AI Avatar',
+      description: 'Go to AI Avatars to turn a script into a 9:16 talking-avatar video. Choose a stock preset, a generated portrait, or upload your own photo, then pick a voice and generate.',
+      link: '/dashboard/ai-avatars'
     },
     {
       step: 4,
+      title: 'Build a Story in Story Studio',
+      description: 'Go to Story Studio to develop an idea into a multi-scene short — beats, scenes, references, shots, and a stitched episode. Pick a genre, visual style, and aspect ratio, then generate.',
+      link: '/dashboard/story-studio'
+    },
+    {
+      step: 5,
+      title: 'Produce a Reel',
+      description: 'Go to Reels to turn a script or URL into a finished 9:16 short — a presenter ad, a faceless voiceover reel, or a paper-collage explainer, assembled locally with ffmpeg.',
+      link: '/dashboard/reels'
+    },
+    {
+      step: 6,
       title: 'Manage Your Credits',
       description: 'Your credit balance is shown in the header. Track usage in Settings → Billing. Purchase more credits when you need them — packages start at $15 for 60 credits.',
       link: '/dashboard/settings'
@@ -185,17 +205,6 @@ export default async function HelpPage() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
             </svg>
             Email Support
-          </a>
-          <a
-            href="https://github.com/yourusername/publisher-lens/issues"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center justify-center gap-2 px-6 py-3 bg-card border-2 border text-foreground rounded-xl font-semibold hover:border-primary hover:text-primary transition-all"
-          >
-            <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
-              <path fillRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" clipRule="evenodd" />
-            </svg>
-            Report Issue
           </a>
         </div>
       </div>

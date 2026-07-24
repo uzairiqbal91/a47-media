@@ -34,6 +34,11 @@ const KIND_META: Record<
     label: 'Failed',
     className: 'text-destructive',
   },
+  failed_task: {
+    icon: AlertTriangle,
+    label: 'Failed',
+    className: 'text-destructive',
+  },
   agent_dispatch_stuck: {
     icon: RadioTower,
     label: 'Agent',

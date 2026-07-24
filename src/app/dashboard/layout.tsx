@@ -7,8 +7,6 @@ import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
 import { FAQChatWidget } from '@/components/help/FAQChatWidget'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
-import { AdHocCreateProvider } from '@/components/dashboard/AdHocCreateProvider'
-import { resolveAgenticCreateHref } from '@/lib/workspace/ad-hoc-create'
 import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 
 export default async function DashboardLayout({
@@ -32,12 +30,11 @@ export default async function DashboardLayout({
     supabase.from('publishers').select('full_platform_access, is_staff').eq('id', user.id).single(),
   ])
 
+  // `full_platform_access` is a dormant legacy flag — it no longer gates nav (dashboard-consolidation,
+  // Jul 2026). It still keys the client-side route guard, which harmlessly redirects any non-allowlisted
+  // route to AI Videos now that the ops pages are gone.
   const isUnlocked = publisherResult.data?.full_platform_access ?? false
   const isStaff = publisherResult.data?.is_staff ?? false
-
-  // Staff ad-hoc creation lands in their personal workspace's agentic chat; non-staff resolve to null
-  // and every "Create" entry point falls back to /dashboard (the wizard was retired — #370).
-  const agenticCreateHref = await resolveAgenticCreateHref(user.id, isStaff)
 
   // Auto-initialize credits for new users who don't have a row yet
   let creditBalance = creditsResult.data?.balance ?? null
@@ -59,10 +56,9 @@ export default async function DashboardLayout({
   }
 
   return (
-    <AdHocCreateProvider href={agenticCreateHref}>
     <div className="flex h-screen w-full overflow-hidden bg-[#F9FAFB]">
       {/* Sidebar Navigation */}
-      <DashboardNav isUnlocked={isUnlocked} isStaff={isStaff} />
+      <DashboardNav isStaff={isStaff} />
 
       {/* Main Content Area — 80px offset for collapsed sidebar */}
       <div className="flex-1 flex flex-col h-screen overflow-hidden lg:pl-20 transition-all duration-300">
@@ -72,7 +68,6 @@ export default async function DashboardLayout({
             <DashboardHeader
               user={user}
               lensCount={lensesResult.count ?? 0}
-              isUnlocked={isUnlocked}
               isStaff={isStaff}
             />
 
@@ -92,6 +87,5 @@ export default async function DashboardLayout({
 
       <Toaster position="bottom-right" richColors closeButton />
     </div>
-    </AdHocCreateProvider>
   )
 }

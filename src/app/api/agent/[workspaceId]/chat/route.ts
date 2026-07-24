@@ -5,7 +5,12 @@ import { z, ZodError } from 'zod'
 
 import { dispatchAgentTask } from '@/lib/agent/durable/dispatcher'
 import { createAgentTurn } from '@/lib/agent/durable/task-store'
+import {
+  MAX_CHAT_ATTACHMENTS_PER_TURN,
+  type ChatAttachmentRef,
+} from '@/lib/agent/chat-attachments'
 import { createClient } from '@/lib/supabase/server'
+import { resolveWorkspaceReference } from '@/lib/workspace/workspace-references'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
@@ -25,17 +30,24 @@ const messageSchema = z.object({
   parts: z.array(z.unknown()),
 })
 
+const attachmentSchema = z.strictObject({
+  path: z.string().min(1).max(2_000),
+  name: z.string().max(120).optional(),
+})
+
 const workflowChatRequestSchema = z.object({
   clientRequestId: z.string().uuid().optional(),
   conversation_id: z.string().uuid().optional(),
   message: z.string().optional(),
   messages: z.array(messageSchema).min(1).optional(),
+  attachments: z.array(attachmentSchema).max(MAX_CHAT_ATTACHMENTS_PER_TURN).optional(),
 })
 
 function parseWorkflowChatRequest(value: unknown): {
   conversationId: string | undefined
   clientRequestId: string
   instruction: string
+  attachments: ChatAttachmentRef[]
 } {
   const body = workflowChatRequestSchema.parse(value)
   const latestUserMessage = [...(body.messages ?? [])]
@@ -51,7 +63,8 @@ function parseWorkflowChatRequest(value: unknown): {
       : body.message ?? ''
   ).trim()
 
-  if (!instruction) throw new Error('Instruction is required')
+  const attachments = body.attachments ?? []
+  if (!instruction && attachments.length === 0) throw new Error('Instruction is required')
   if (instruction.length > 10_000) {
     throw new Error('Instruction is too long (max 10,000 characters)')
   }
@@ -59,7 +72,8 @@ function parseWorkflowChatRequest(value: unknown): {
   return {
     conversationId: body.conversation_id,
     clientRequestId: body.clientRequestId ?? crypto.randomUUID(),
-    instruction,
+    instruction: instruction || `Attached ${attachments.length} reference image${attachments.length === 1 ? '' : 's'}.`,
+    attachments,
   }
 }
 
@@ -99,6 +113,21 @@ export async function POST(
   })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
+  const attachments: ChatAttachmentRef[] = []
+  for (const attachment of parsed.attachments) {
+    const checked = resolveWorkspaceReference(attachment.path, workspaceId)
+    if (!checked.ok) {
+      return Response.json(
+        { error: 'An attachment is not one of this workspace’s uploads — re-attach it and try again.' },
+        { status: 400 },
+      )
+    }
+    attachments.push({
+      path: `${checked.ref.bucket}/${checked.ref.path}`,
+      ...(attachment.name ? { name: attachment.name } : {}),
+    })
+  }
+
   try {
     const task = await createAgentTurn({
       workspaceId,
@@ -106,6 +135,7 @@ export async function POST(
       conversationId: parsed.conversationId,
       clientRequestId: parsed.clientRequestId,
       instruction: parsed.instruction,
+      ...(attachments.length > 0 ? { attachments } : {}),
     })
     const dispatch = await dispatchAgentTask(task.id)
     const readable = getRun(dispatch.runId).getReadable({ startIndex: -50 })

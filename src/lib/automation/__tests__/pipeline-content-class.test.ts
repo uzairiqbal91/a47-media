@@ -1,0 +1,173 @@
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  derivePipelineContentClass,
+  deriveMediaContentClass,
+  type ContentClass,
+} from '@/lib/content/content-class'
+
+/**
+ * U5 — every new content_outputs row carries an explicit content_class derived from SERVER state
+ * (never source-array length), and every gate-read select actually selects the column so a missing
+ * field can't silently fail the gate open.
+ *
+ * Two layers of test:
+ *   1. Behavioural — the class-derivation logic for BOTH paths (pipeline research linkage + agent
+ *      turn outcome), including the load-bearing "research-backed but empty → factual_unverified,
+ *      NOT creative" case (AE6).
+ *   2. Structural — read the actual write sites and gate-read selects and assert the column is
+ *      present, so a missed insert site or a dropped select column fails the test instead of
+ *      shipping a silent fail-open.
+ */
+
+// ─── 1. Pipeline path (automation / cron): class from the backing article's research linkage ───
+
+describe('derivePipelineContentClass', () => {
+  it('a research-backed run with sources present is factual', () => {
+    // user_topic = a research_topic / search-wizard run; sources survived → factual.
+    expect(derivePipelineContentClass('user_topic', true)).toBe('factual')
+    expect(derivePipelineContentClass('user_search', true)).toBe('factual')
+  })
+
+  it('a run with no research (editorial feed / no linkage) is creative', () => {
+    // Editorial feed article with no sources publishes freely, exactly as before this unit.
+    expect(derivePipelineContentClass('editorial', false)).toBe('creative')
+    expect(derivePipelineContentClass(null, false)).toBe('creative')
+    expect(derivePipelineContentClass(undefined, false)).toBe('creative')
+  })
+
+  it('a research-backed run whose sources were all judged away is factual_unverified, NOT creative (AE6)', () => {
+    // The block state the whole feature exists to catch: research ran (user_topic) and nothing
+    // survived. This MUST NOT be creative (which would never gate) — it must block.
+    expect(derivePipelineContentClass('user_topic', false)).toBe('factual_unverified')
+    expect(derivePipelineContentClass('user_search', false)).toBe('factual_unverified')
+    expect(derivePipelineContentClass('user_topic', false)).not.toBe('creative')
+  })
+
+  it('an editorial feed article carrying sources is still gated (factual), never dropped', () => {
+    expect(derivePipelineContentClass('editorial', true)).toBe('factual')
+  })
+})
+
+// ─── 2. Agent media path: class from U10's server-side per-turn research outcome ───
+
+describe('deriveMediaContentClass', () => {
+  it("outcome 'factual' → factual", () => {
+    // researchDerived is always true when an outcome was recorded this turn.
+    expect(deriveMediaContentClass('factual', true)).toBe('factual')
+  })
+
+  it("outcome 'unverified' → factual_unverified, never creative", () => {
+    expect(deriveMediaContentClass('unverified', true)).toBe('factual_unverified')
+    expect(deriveMediaContentClass('unverified', true)).not.toBe('creative')
+  })
+
+  it('a video produced with NO article_id in a research turn (outcome factual) is factual, not creative', () => {
+    // The AE11-adjacent case: no article_id, but research ran this turn → server state wins.
+    expect(deriveMediaContentClass('factual', true)).toBe('factual')
+    expect(deriveMediaContentClass('factual', true)).not.toBe('creative')
+  })
+
+  it('no research this turn and no sources → creative', () => {
+    expect(deriveMediaContentClass(null, false)).toBe('creative')
+    expect(deriveMediaContentClass(undefined, false)).toBe('creative')
+  })
+
+  it('no research this turn but article-backed sources (cross-message) → factual, never a fail-open creative', () => {
+    // researchDerived true via source presence in the same-turn-boundary fallback: mirror it so the
+    // class never disagrees with research_derived in the fail-open direction.
+    expect(deriveMediaContentClass(null, true)).toBe('factual')
+  })
+
+  it('the class value is never surfaced to the reader (R15 / AE5) — the derivations return only the internal enum', () => {
+    // AE5: content_class is an internal enum, not reader-facing copy. The three values are the ONLY
+    // outputs and none is a rendered string/caption fragment.
+    const values: ContentClass[] = [
+      derivePipelineContentClass('user_topic', true),
+      derivePipelineContentClass('editorial', false),
+      derivePipelineContentClass('user_topic', false),
+      deriveMediaContentClass('factual', true),
+      deriveMediaContentClass('unverified', true),
+      deriveMediaContentClass(null, false),
+    ]
+    for (const v of values) {
+      expect(['creative', 'factual', 'factual_unverified']).toContain(v)
+    }
+  })
+})
+
+// ─── 3. Structural: every content_outputs INSERT site sets content_class ───
+//
+// The U4 guard's INSERT arm rejects a client from fixing the class up after the fact, so a write site
+// that FORGETS to set it cannot be patched later — it must be caught here. The two agent media-bridge
+// inserts + the pipeline funnel are the sites that create rows carrying content_class.
+
+const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8')
+
+describe('every content_outputs insert site sets content_class', () => {
+  it('media-bridge: both content_outputs inserts carry content_class', () => {
+    const src = read('src/lib/agent/media-bridge.ts')
+    // Isolate each `.from('content_outputs')\n.insert({ ... })` block and assert content_class is in it.
+    const blocks = src.split(".from('content_outputs')").slice(1)
+    const insertBlocks = blocks.filter((b) => b.trimStart().startsWith('.insert('))
+    expect(insertBlocks.length, 'expected two content_outputs inserts in media-bridge').toBe(2)
+    for (const block of insertBlocks) {
+      // Look only at the insert payload (up to its closing `.select('id')`).
+      const payload = block.split(".select('id')")[0]
+      expect(payload, 'a media-bridge content_outputs insert is missing content_class').toContain('content_class')
+    }
+  })
+
+  it('pipeline funnel: the shared insertPayload sets content_class from research linkage', () => {
+    const src = read('src/lib/automation/pipeline.ts')
+    expect(src).toContain('insertPayload.content_class = derivePipelineContentClass(')
+  })
+})
+
+// ─── 4. Structural: every gate-read select includes content_class ───
+//
+// A column missing from a .select() arrives as undefined → reads as NULL → grandfathered → fail-open
+// of the gate being added. Each publish/gate select must name content_class (or select '*').
+
+describe('every gate-read select includes content_class', () => {
+  const gateReadFiles = [
+    'src/lib/social/verify-ownership.ts', // social/post + x + all three linkedin routes
+    'src/lib/agent/agent-tools.ts', // executePublishContent gate select
+    'src/app/api/content-feed/[id]/publish/route.ts',
+    'src/app/api/social/wordpress/publish/route.ts', // selects '*'
+  ]
+
+  it('each file selecting content_outputs for a publish decision names content_class (or selects *)', () => {
+    for (const rel of gateReadFiles) {
+      const src = read(rel)
+      // Every content_outputs select in a gate-read file must either name content_class or be a `*`.
+      const selectsStar = /\.select\(\s*['"`]\*['"`]\s*\)/.test(src)
+      const namesClass = src.includes('content_class')
+      expect(
+        selectsStar || namesClass,
+        `${rel} selects content_outputs for a gate decision but does not include content_class`,
+      ).toBe(true)
+    }
+  })
+
+  it('the agent publish-gate select carries the load-bearing gate columns', () => {
+    // The publish-gate select in agent-tools.ts must name both class-gate columns the U7 gate needs:
+    // content_class (the predicate) AND created_at (the time-bounded grandfather). Assert their
+    // presence in an executePublishContent-context select rather than pinning the exact field list —
+    // other units legitimately add fields (U8 added `content` for the claim check), and a rigid
+    // exact-string match would break on a benign addition while a real dropped column is what matters.
+    const src = read('src/lib/agent/agent-tools.ts')
+    const gateSelect = src
+      .split('\n')
+      .find((l) => l.includes('.select(') && l.includes('research_derived') && l.includes('client_workspace_id'))
+    expect(gateSelect, 'no executePublishContent gate select found in agent-tools.ts').toBeTruthy()
+    expect(gateSelect, 'publish-gate select must name content_class (the U7 predicate)').toContain('content_class')
+    expect(gateSelect, 'publish-gate select must name created_at (the grandfather boundary)').toContain('created_at')
+  })
+
+  it('verify-ownership (the 5-surface shared select) names content_class', () => {
+    const src = read('src/lib/social/verify-ownership.ts')
+    expect(src).toContain('content_class')
+  })
+})

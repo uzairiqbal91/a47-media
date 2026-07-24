@@ -25,6 +25,31 @@ import { cn } from '@/lib/utils'
  * bubbles — it deliberately supports just bold/italic/code/bullets and would
  * leave `## Heading` untouched.
  */
+/**
+ * The editorial rich-text element styles, shared between the renderer and the WYSIWYG editor
+ * surface so an article looks identical while reading and while editing.
+ */
+export const RICH_TEXT_CLASSES = [
+  'text-foreground leading-relaxed',
+  '[&_p]:my-3 first:[&_p]:mt-0 last:[&_p]:mb-0',
+  '[&_h1]:text-xl [&_h1]:font-display [&_h1]:font-semibold [&_h1]:mt-6 [&_h1]:mb-2 first:[&_h1]:mt-0',
+  '[&_h2]:text-lg [&_h2]:font-display [&_h2]:font-semibold [&_h2]:mt-6 [&_h2]:mb-2 first:[&_h2]:mt-0',
+  '[&_h3]:text-base [&_h3]:font-semibold [&_h3]:mt-4 [&_h3]:mb-1.5 first:[&_h3]:mt-0',
+  '[&_h4]:text-sm [&_h4]:font-semibold [&_h4]:mt-4 [&_h4]:mb-1.5',
+  '[&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-5',
+  '[&_li]:my-1',
+  '[&_strong]:font-semibold [&_em]:italic',
+  '[&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2',
+  '[&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-editorial-rule [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground',
+  '[&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[13px]',
+  '[&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3',
+  '[&_pre_code]:bg-transparent [&_pre_code]:p-0',
+  '[&_hr]:my-5 [&_hr]:border-editorial-rule',
+  '[&_table]:my-3 [&_table]:w-full [&_table]:border-collapse [&_table]:text-sm',
+  '[&_th]:border [&_th]:border-editorial-rule [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-semibold',
+  '[&_td]:border [&_td]:border-editorial-rule [&_td]:px-2 [&_td]:py-1',
+].join(' ')
+
 export function RichText({
   children,
   className,
@@ -33,29 +58,7 @@ export function RichText({
   className?: string
 }) {
   return (
-    <div
-      className={cn(
-        'text-foreground leading-relaxed',
-        '[&_p]:my-3 first:[&_p]:mt-0 last:[&_p]:mb-0',
-        '[&_h1]:text-xl [&_h1]:font-display [&_h1]:font-semibold [&_h1]:mt-6 [&_h1]:mb-2 first:[&_h1]:mt-0',
-        '[&_h2]:text-lg [&_h2]:font-display [&_h2]:font-semibold [&_h2]:mt-6 [&_h2]:mb-2 first:[&_h2]:mt-0',
-        '[&_h3]:text-base [&_h3]:font-semibold [&_h3]:mt-4 [&_h3]:mb-1.5 first:[&_h3]:mt-0',
-        '[&_h4]:text-sm [&_h4]:font-semibold [&_h4]:mt-4 [&_h4]:mb-1.5',
-        '[&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-5',
-        '[&_li]:my-1',
-        '[&_strong]:font-semibold [&_em]:italic',
-        '[&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2',
-        '[&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-editorial-rule [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground',
-        '[&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[13px]',
-        '[&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3',
-        '[&_pre_code]:bg-transparent [&_pre_code]:p-0',
-        '[&_hr]:my-5 [&_hr]:border-editorial-rule',
-        '[&_table]:my-3 [&_table]:w-full [&_table]:border-collapse [&_table]:text-sm',
-        '[&_th]:border [&_th]:border-editorial-rule [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-semibold',
-        '[&_td]:border [&_td]:border-editorial-rule [&_td]:px-2 [&_td]:py-1',
-        className,
-      )}
-    >
+    <div className={cn(RICH_TEXT_CLASSES, className)}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{

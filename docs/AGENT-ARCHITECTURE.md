@@ -30,7 +30,7 @@ It never stores raw vendor run IDs. Reconnect maps the A47 task ID to `/api/agen
 
 ## Tool Surfaces
 
-The canonical tool registry is `src/lib/agent/tool-registry.ts`. It declares exactly 17 tools:
+The canonical tool registry is `src/lib/agent/tool-registry.ts`. It declares exactly 20 tools:
 
 1. `research_topic`
 2. `search_articles`

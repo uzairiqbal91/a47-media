@@ -52,7 +52,21 @@ function serviceDouble(reviewStatus: string, workspaceId: string | null) {
       b.single = () => {
         if (table === 'content_outputs') {
           return Promise.resolve({
-            data: { id: CO, review_status: reviewStatus, client_workspace_id: workspaceId },
+            // `content_class: 'creative'` so the Phase-2 source gate (sourcesGateReason) + claim check
+            // this route now runs classify the row as FREE and pass it through — these tests exercise
+            // the dry-run mechanics (no content_output_posts write, auth, compliance mapping), which are
+            // orthogonal to the source gate; the gate itself is covered in publish-surface-coverage.test.
+            // `content: null` → resolveArticleBody null → the claim check is skipped (creative anyway).
+            data: {
+              id: CO,
+              review_status: reviewStatus,
+              client_workspace_id: workspaceId,
+              content_class: 'creative',
+              created_at: null,
+              sources: [],
+              research_derived: false,
+              content: null,
+            },
             error: null,
           })
         }

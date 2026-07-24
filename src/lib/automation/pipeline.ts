@@ -1,13 +1,11 @@
 /**
- * Automation pipeline — single source of truth for automated content generation.
+ * Automation pipeline — shared content-generation stages (angles, storyboard, content, audio,
+ * hero/graphic imagery). These are consumed by the orchestrator (`prepareRun`/`routeByFormat`) and
+ * the agent's `generate_full_pipeline` executor.
  *
- * Contains both:
- *   - Pipeline functions (angles, storyboard, content, audio, hero/graphic imagery)
- *   - Execution orchestrator (executeAutomation) used by cron + "Run Now"
- *
- * Called by:
- *   - Vercel Cron route (scheduled execution)
- *   - "Run Now" endpoint (manual trigger)
+ * The legacy automation execution orchestrator (`executeAutomation`) was retired in the
+ * dashboard-consolidation refactor (Jul 2026): automations now run the workspace agent headless via
+ * `runWorkspaceAgentTurn` (`src/lib/automation/agent-runner.ts`), not this article-selection pipeline.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -27,13 +25,17 @@ import {
   buildHeroImagePrompt,
 } from '@/lib/ai'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
-import { renderHeroImageBytes } from '@/lib/content/hero-image'
+import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL } from '@/lib/content/hero-image'
+import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
+import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
 import { normalizeSources, appendFootnoteToTextContent } from '@/lib/content/sources'
+import { derivePipelineContentClass } from '@/lib/content/content-class'
 import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
-import { resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
+import { loadBrandIdentity, resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
+import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import {
   isAudioScriptOutput,
@@ -41,9 +43,6 @@ import {
 } from '@/types/audio-content'
 import type { AudioFileMetadata } from '@/types/database'
 import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-audio'
-import { selectArticle } from './article-selector'
-import { selectBestAngle } from './angle-selector'
-import { prepareRun, routeByFormat } from './orchestrator'
 import { CAROUSEL_FORMATS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 import { readFormatIntent, clampSlideCount } from '@/lib/content/format-intent'
 
@@ -395,7 +394,7 @@ export async function generateContentForRun(
         id, spec_name, format, spec_details
       ),
       news!runs_news_id_fkey (
-        id, title, summary, deep_research_article, image_scrape_url, sources
+        id, title, summary, deep_research_article, image_scrape_url, sources, source_type
       )
     `)
     .eq('id', runId)
@@ -489,6 +488,9 @@ export async function generateContentForRun(
     }
     // #346: shared native renderer (Seedream text-free field + sharp-typeset text, brand refs).
     // The pipeline runs service-role, so brand loading and the storage upload share `client`.
+    // Plan 2026-07-22-004 (R9): the ad-hoc chat attachment reaches the infographic too — read
+    // back off the run (KTD2) and RE-VALIDATED against the run's own workspace, because
+    // runs.metadata is client-writable under runs_update_own RLS.
     const rendered = await generateInfographicImage({
       graphicStructure,
       newsTitle: news?.title || 'Untitled Article',
@@ -499,6 +501,12 @@ export async function generateContentForRun(
       uploadClient: client,
       storagePath: `${runId}/v1.png`,
       styleGuidance: intent?.description, // #369: free-form style guidance for the image
+      adHocReferences: run.client_workspace_id
+        ? sanitizeAdHocReferencePaths(
+            (run.metadata as { ad_hoc_references?: unknown } | null)?.ad_hoc_references,
+            run.client_workspace_id,
+          )
+        : undefined,
     })
 
     if (!rendered.ok) {
@@ -891,6 +899,14 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // = sources present; the publish gate requires these to ride the caption/body for a derived piece.
   insertPayload.sources = provenanceSources
   insertPayload.research_derived = provenanceSources.length > 0
+  // Content class (U5 / R14, R21) — the internal Phase-2 gate signal, from the run's research LINKAGE
+  // (the backing article's source_type), NEVER from a model argument. A research run (user_topic /
+  // user_search) with NO surviving sources lands `factual_unverified` (blocks at publish, AE6) rather
+  // than creative; the editorial feed with no sources stays creative (publishes freely, as today).
+  insertPayload.content_class = derivePipelineContentClass(
+    (news as { source_type?: string | null } | null)?.source_type,
+    provenanceSources.length > 0,
+  )
 
   // Insert content output
   const { data: insertedRow, error: contentError } = await client
@@ -943,7 +959,45 @@ Transform this storyboard into publish-ready content that matches the creator's 
         lensMarkdown
       )
 
-      const { bytes: imageBytes, mimeType } = await renderHeroImageBytes(prompt)
+      // Prefer the REAL source photo (#hero-from-source): the article's share image captured on
+      // `news.image_scrape_url` during research. Falls back to the Seedream AI illustration when
+      // there's no source photo or it isn't usable (too small, a logo, download/SSRF failure), so a
+      // story never ends up without a hero.
+      let imageBytes: Uint8Array
+      let mimeType: 'image/png'
+      let heroModel = SEEDREAM_MODEL
+      let heroSourceUrl: string | null = null
+
+      let sourceHero: { bytes: Uint8Array; mimeType: 'image/png' } | null = null
+      if (news?.image_scrape_url) {
+        sourceHero = await renderSourceHeroBytes(news.image_scrape_url)
+      }
+
+      if (sourceHero) {
+        imageBytes = sourceHero.bytes
+        mimeType = sourceHero.mimeType
+        heroModel = SOURCE_HERO_MODEL
+        heroSourceUrl = news.image_scrape_url
+      } else {
+        const generated = await renderHeroImageBytes(prompt)
+        imageBytes = generated.bytes
+        mimeType = generated.mimeType
+      }
+
+      // Paint the client's branded credit bar on EVERY hero — source photo AND AI illustration —
+      // using the masthead name + per-client colour/opacity overrides. Load the (cheap) overrides
+      // first and skip the heavier brand-identity load + compositing entirely when the watermark is
+      // disabled, so a client that opted out pays no extra round trips on the timeout-sensitive hero
+      // step.
+      const wsId = run.client_workspace_id ?? null
+      const overrides = await loadWatermarkOverrides(wsId, client)
+      const watermarkEnabled = overrides?.enabled ?? DEFAULT_WATERMARK.enabled
+      if (watermarkEnabled) {
+        const brand = await loadBrandIdentity(wsId, client)
+        const watermark = watermarkConfigFor(brand.name, overrides)
+        imageBytes = await applyHeroWatermark(imageBytes, watermark)
+      }
+
       const storagePath = `${runId}/hero-v1.png`
 
       const { error: uploadError } = await client.storage
@@ -960,18 +1014,21 @@ Transform this storyboard into publish-ready content that matches the creator's 
         .from('content_outputs')
         .update({
           hero_image: {
-            status: 'completed',
+            status: 'completed' as const,
             image_url: urlData.publicUrl,
             storage_path: storagePath,
-            prompt_used: prompt,
-            model: SEEDREAM_MODEL,
+            // A source-photo hero records its origin URL; an AI hero records the prompt.
+            ...(heroSourceUrl ? { source_url: heroSourceUrl } : { prompt_used: prompt }),
+            model: heroModel,
             mime_type: mimeType,
             generated_at: new Date().toISOString(),
           },
         })
         .eq('id', insertedRow.id)
 
-      console.log(`[generateContentForRun] Hero image generated for run ${runId}`)
+      console.log(
+        `[generateContentForRun] Hero image ${heroModel === SOURCE_HERO_MODEL ? 'from source photo' : 'AI-generated'} for run ${runId}`
+      )
     } catch (heroErr) {
       console.error(`[generateContentForRun] Hero image failed for run ${runId}:`, heroErr)
       await client
@@ -1157,236 +1214,4 @@ export async function synthesizeAudioForRun(
   }
 
   return audioFileMetadata
-}
-
-// ============================================
-// EXECUTION ORCHESTRATOR
-// ============================================
-
-export interface ExecutionResult {
-  automationId: string
-  runId: string | null
-  success: boolean
-  error?: string
-}
-
-interface AutomationStatsUpdateOptions {
-  incrementRunCount?: boolean
-}
-
-interface NotificationParams {
-  publisherId: string
-  type: 'automation_complete' | 'automation_failed' | 'system'
-  title: string
-  message: string
-  runId?: string
-  automationId?: string
-  previewData?: Record<string, any>
-}
-
-/**
- * Run the full content generation pipeline for an automation.
- * Used by both Vercel Cron (scheduled) and "Run Now" (manual trigger).
- *
- * Delegates to prepareRun() + routeByFormat() from orchestrator.ts (single source of truth).
- * Wraps with automation-specific concerns: notifications, stats, logging.
- *
- * Status lifecycle: generating → completed (success) | failed (error)
- */
-export async function executeAutomation(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  automation: any,
-  client: SupabaseClient
-): Promise<ExecutionResult> {
-  const automationId = automation.id
-  let runId: string | null = null
-  let statsUpdatedForThisExecution = false
-
-  console.log(`[AutomationExecute] Running automation "${automation.name}" (${automationId})`)
-
-  try {
-    // Pre-check: lens_id is required (automation-specific notification)
-    if (!automation.lens_id) {
-      console.log(`[AutomationExecute] No lens_id set for "${automation.name}"`)
-      await createNotification(client, {
-        publisherId: automation.publisher_id,
-        type: 'automation_failed',
-        title: `${automation.name}: No House Lens`,
-        message: 'Edit this automation to select a House Lens.',
-        automationId,
-      })
-      await updateAutomationStats(automationId, client, { incrementRunCount: false })
-      return { automationId, runId: null, success: false, error: 'no House Lens configured' }
-    }
-
-    // Delegate to orchestrator's prepareRun (handles stale cleanup, in-progress guard,
-    // lens loading, article selection, duplicate guard, run creation, brand context)
-    const prepResult = await prepareRun(
-      {
-        publisherId: automation.publisher_id,
-        lensId: automation.lens_id,
-        formatSpecId: automation.format_spec_id,
-        videoTypeId: automation.video_type_id,
-        automationId,
-        selectionCriteria: automation.selection_criteria as Record<string, unknown>,
-        // Without this the run — and therefore every content_outputs row it produces —
-        // is orphaned from the client whose automation asked for it, and the workspace
-        // feed stays empty by construction.
-        clientWorkspaceId: automation.client_workspace_id ?? undefined,
-      },
-      client
-    )
-
-    if (prepResult.skipped) {
-      // Map skip reasons to automation-specific notifications
-      const reason = prepResult.reason
-      console.log(`[AutomationExecute] Skipping "${automation.name}" — ${reason}`)
-
-      if (reason !== 'run already in progress') {
-        const criteria = automation.selection_criteria
-        await createNotification(client, {
-          publisherId: automation.publisher_id,
-          type: reason.startsWith('duplicate') ? 'system' : (reason.includes('House Lens') ? 'automation_failed' : 'system'),
-          title: `${automation.name} skipped`,
-          message: reason === 'no matching articles'
-            ? (criteria.topic_description
-                ? 'No articles matched your topic criteria in the selected time period.'
-                : 'No articles matched your criteria in the selected time period.')
-            : reason,
-          automationId,
-        })
-      }
-      await updateAutomationStats(automationId, client, { incrementRunCount: false })
-      return { automationId, runId: null, success: true, error: `skipped: ${reason}` }
-    }
-
-    runId = prepResult.runId
-    console.log(`[AutomationExecute] Run created: ${runId}`)
-
-    // Count this execution attempt immediately (automation-specific stat tracking)
-    await updateAutomationStats(automationId, client)
-    statsUpdatedForThisExecution = true
-
-    // Delegate to orchestrator's routeByFormat (angles → storyboard → content → n8n → TTS)
-    const contentResult = await routeByFormat(
-      prepResult.runId,
-      prepResult.lensMarkdown,
-      prepResult.lensVersion,
-      automation.publisher_id,
-      client
-    )
-    console.log(`[AutomationExecute] Content generated (${contentResult.format})`)
-
-    // Automation-specific: success notification
-    await createNotification(client, {
-      publisherId: automation.publisher_id,
-      type: 'automation_complete',
-      title: `${automation.name} completed`,
-      message: `New ${contentResult.format} content ready: "${prepResult.article.title}"`,
-      runId,
-      automationId,
-      previewData: {
-        article_title: prepResult.article.title,
-        format: contentResult.format,
-      },
-    })
-
-    console.log(`[AutomationExecute] Automation "${automation.name}" completed successfully`)
-    return { automationId, runId, success: true }
-
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error'
-    console.error(`[AutomationExecute] Automation "${automation.name}" failed:`, errorMessage)
-
-    // Mark the run as failed if it was created (unblocks in-progress guard)
-    if (runId) {
-      await client
-        .from('runs')
-        .update({ status: 'failed', skip_reason: errorMessage })
-        .eq('id', runId)
-        .then(null, (dbErr: Error) => {
-          console.error('[AutomationExecute] Failed to mark run as failed:', dbErr.message)
-        })
-    }
-
-    // Update stats if this execution path didn't already do it after run creation
-    if (!statsUpdatedForThisExecution) {
-      await updateAutomationStats(automationId, client, { incrementRunCount: !!runId }).catch((statsErr: Error) => {
-        console.error('[AutomationExecute] Failed to update stats after failure:', statsErr.message)
-      })
-    }
-
-    // Automation-specific: failure notification
-    await createNotification(client, {
-      publisherId: automation.publisher_id,
-      type: 'automation_failed',
-      title: `${automation.name} failed`,
-      message: errorMessage,
-      runId: runId ?? undefined,
-      automationId,
-    }).catch(notifError => {
-      console.error('[AutomationExecute] Failed to create error notification:', notifError)
-    })
-
-    return { automationId, runId, success: false, error: errorMessage }
-  }
-}
-
-export async function updateAutomationStats(
-  automationId: string,
-  client: SupabaseClient,
-  options?: AutomationStatsUpdateOptions
-): Promise<void> {
-  const { data: automation } = await client
-    .from('automations')
-    .select('run_count, schedule_type, schedule_time, timezone')
-    .eq('id', automationId)
-    .single()
-
-  const currentCount = automation?.run_count || 0
-  const incrementRunCount = options?.incrementRunCount ?? true
-
-  let nextRunAt: string | null = null
-  if (automation) {
-    if (automation.schedule_type === 'hourly') {
-      const nextRun = new Date(Date.now() + 60 * 60 * 1000)
-      nextRunAt = nextRun.toISOString()
-    } else if (automation.schedule_type === 'daily') {
-      const nextRun = new Date(Date.now() + 24 * 60 * 60 * 1000)
-      nextRunAt = nextRun.toISOString()
-    }
-  }
-
-  await client
-    .from('automations')
-    .update({
-      last_run_at: new Date().toISOString(),
-      next_run_at: nextRunAt,
-      run_count: incrementRunCount ? currentCount + 1 : currentCount,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', automationId)
-}
-
-export async function createNotification(
-  client: SupabaseClient,
-  params: NotificationParams
-): Promise<void> {
-  const { error } = await client
-    .from('notifications')
-    .insert({
-      publisher_id: params.publisherId,
-      type: params.type,
-      title: params.title,
-      message: params.message,
-      related_run_id: params.runId || null,
-      related_automation_id: params.automationId || null,
-      preview_data: params.previewData || {},
-      is_read: false,
-    })
-
-  if (error) {
-    console.error('[AutomationExecute] Notification insert failed:', error)
-    // Don't throw - notifications are best-effort
-  }
 }

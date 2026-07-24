@@ -47,6 +47,9 @@ describe('durable task store', () => {
       p_conversation_id: conversationId,
       p_client_request_id: clientRequestId,
       p_instruction: 'produce a brief',
+      p_attachments: [],
+      p_trigger_type: 'chat',
+      p_forbidden_tools: [],
     })
   })
 
@@ -75,7 +78,37 @@ describe('durable task store', () => {
       p_conversation_id: null,
       p_client_request_id: clientRequestId,
       p_instruction: 'produce a brief',
+      p_attachments: [],
+      p_trigger_type: 'chat',
+      p_forbidden_tools: [],
     })
+  })
+
+  it('records unattended trigger policy in the atomic turn RPC', async () => {
+    const rpc = vi.fn().mockResolvedValue({
+      data: [{
+        task_id: taskId,
+        conversation_id: conversationId,
+        message_id: 'message-1',
+        created: true,
+      }],
+      error: null,
+    })
+    const store = createTaskStore(clientWithRpc(rpc))
+
+    await store.createAgentTurn({
+      workspaceId,
+      actorUserId,
+      clientRequestId,
+      instruction: 'produce one reviewable draft',
+      triggerType: 'automation',
+      forbiddenTools: ['publish_content', 'reframe_as_opinion'],
+    })
+
+    expect(rpc).toHaveBeenCalledWith('create_agent_turn', expect.objectContaining({
+      p_trigger_type: 'automation',
+      p_forbidden_tools: ['publish_content', 'reframe_as_opinion'],
+    }))
   })
 
   it('reports the bound winner and returns the existing run to a binding loser', async () => {

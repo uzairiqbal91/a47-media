@@ -45,6 +45,16 @@ The following functions are `SECURITY DEFINER` and **must** restrict EXECUTE to 
 
 Any new `SECURITY DEFINER` function on Clients-section tables that accepts caller identity as a parameter must follow the same `REVOKE` pattern. RLS doesn't help here — `SECURITY DEFINER` runs as the function owner, bypassing the policy stack.
 
+## Client onboarding gate (LIVE since 2026-07-16)
+
+The **editorial guideline is the client profile AND the onboarding gate** — a workspace unlocks (Chat/Content/Automations tabs) only when `client_workspaces.onboarding_status = 'onboarded'`, flipped by **approving** the guideline (approval also renders `rendered_markdown`, the only form `loadBrandIdentity` feeds the agent). Plan: `docs/plans/2026-07-16-001-feat-client-onboarding-lifecycle-brand-doc-plan.md`.
+
+- **Enforcement (UI)**: `src/app/w/[workspaceId]/layout.tsx` — a workspace with `onboarding_status === 'onboarding'` redirects every tab into the onboarding flow (`src/components/mission-control/OnboardingFlow.tsx`). Only the literal `'onboarding'` value locks — **a missing/null status never bricks a workspace (fail-open by design)**.
+- **The flip**: `POST /api/clients/[workspaceId]/editorial-guideline/[guidelineId]/approve` sets `onboarding_status='onboarded'` + `onboarded_at` + `onboarded_by` server-side (never a client-supplied approver id); the `.eq('onboarding_status','onboarding')` predicate makes re-approving a grandfathered client a no-op.
+- **Grandfathering is DONE**: all 11 live workspaces were set to `'onboarded'` at rollout (2026-07-16), so the live operation (incl. berita ks) never locked. The four columns (`onboarding_status`, `onboarded_at`, `onboarded_by`, `content_language`) are server-managed via the `client_workspaces_block_client_writes` BEFORE INSERT OR UPDATE trigger (`supabase/migrations/20260716_client_onboarding_status_block_writes.sql`), and `owner_all` ANDs `is_staff(auth.uid())` into USING + WITH CHECK (`20260718_harden_client_workspaces_owner_all_staff_gate.sql`) — a non-staff signup cannot INSERT a workspace at all.
+- **Lesson for any future gate**: grandfather existing rows BEFORE enforcing, and fail open on missing status.
+- **Residual**: `/dashboard/clients` still exists — its retirement into Mission Control's Add-Client flow is incomplete.
+
 ## Entity Relationship
 
 ```mermaid

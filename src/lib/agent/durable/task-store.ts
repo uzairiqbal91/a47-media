@@ -65,6 +65,9 @@ export function createTaskStore(client?: AgentTaskStoreClient) {
         p_actor_user_id: parsed.actorUserId,
         p_client_request_id: parsed.clientRequestId,
         p_instruction: parsed.instruction,
+        p_attachments: parsed.attachments ?? [],
+        p_trigger_type: parsed.triggerType ?? 'chat',
+        p_forbidden_tools: parsed.forbiddenTools ?? [],
       }) as RpcResult<Array<{
         task_id: string
         conversation_id: string

@@ -69,6 +69,7 @@ export type PrepareWorkflowApproval = (input: {
 
 export interface WorkflowToolAdapterDependencies {
   task: WorkflowToolTaskContext
+  forbiddenTools?: readonly AgentToolName[]
   serviceClient?: SupabaseClient
   executeLocalTool?: ExecuteLocalWorkflowTool
   sendEffectCommand?: SendWorkflowEffectCommand
@@ -122,6 +123,7 @@ export function createWorkflowToolAdapters(
   const sendEffectCommand = dependencies.sendEffectCommand
 
   for (const registration of AGENT_TOOL_REGISTRY) {
+    if (dependencies.forbiddenTools?.includes(registration.name)) continue
     adapters[registration.name] = {
       description: registration.description,
       inputSchema: registration.inputSchema,

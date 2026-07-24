@@ -27,11 +27,13 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
-import { INFOGRAPHIC_FIELD_PROMPT } from '@/lib/ai/infographic-prompts'
+import { INFOGRAPHIC_FIELD_PROMPT, type ReservedTextZone } from '@/lib/ai/infographic-prompts'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { generateSingleImage } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
-import { wrapText, pickAccent } from '@/lib/content/overlay-slide-text'
+import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
+import { pickAccent } from '@/lib/content/overlay-slide-text'
+import { wrapAndClampLines, ellipsizeToWidth } from '@/lib/content/text-metrics'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
 import { ASPECT_RATIO_DIMENSIONS } from '@/lib/wizard/format-config'
 import { classifyImageRenderError, isSeedreamModerationError, reportSlideRenderFailure } from '@/lib/content/image-render-telemetry'
@@ -79,6 +81,10 @@ export interface GenerateInfographicImageParams {
   storagePath: string
   /** #369 free-form style guidance (agent runs) / accumulated refine instructions. */
   styleGuidance?: string
+  /** Plan 2026-07-22-004 (R8): guard-validated ad-hoc references from the run's metadata —
+   *  they take the priority reference slots while ≥1 brand image is kept. Absent on the
+   *  wizard/refine paths (no chat attachment there), which renders exactly as before. */
+  adHocReferences?: OwnStorageReference[]
 }
 
 /** Hard deadlines. `generateSingleImage`'s own worst case (4 attempts × 90s + backoff
@@ -136,18 +142,28 @@ export async function generateInfographicImage(
 ): Promise<InfographicRenderResult> {
   const {
     graphicStructure, newsTitle, newsSummary, clientWorkspaceId,
-    serviceClient, uploadClient, storagePath, styleGuidance,
+    serviceClient, uploadClient, storagePath, styleGuidance, adHocReferences,
   } = params
 
   const ratio = ASPECT_RATIO_DIMENSIONS[params.ratio] ? params.ratio : '9:16'
   const dims = ASPECT_RATIO_DIMENSIONS[ratio]
 
-  const brand = await loadBrandIdentity(clientWorkspaceId, serviceClient, { withImageBranding: true })
+  const brand = await loadBrandIdentity(clientWorkspaceId, serviceClient, {
+    withImageBranding: true,
+    adHocReferences,
+  })
 
+  // U4: the layout is deterministic from (structure, dims, credit), so the SAME text-zone
+  // geometry the overlay will paint can steer the background FIRST — the prompt carries the
+  // reserved rects as keep-calm regions and detail clusters in the visible gutters.
+  const promptLayout = computeInfographicLayout({
+    graphicStructure, width: dims.width, height: dims.height, credit: brand.name,
+  })
   const prompt = INFOGRAPHIC_FIELD_PROMPT(
     graphicStructure, newsTitle, newsSummary, ratio,
     brand.paletteDirective || undefined,
     styleGuidance,
+    reservedTextZones(promptLayout, dims.width, dims.height),
   )
 
   // #347 — a non-moderation failure THROWS (the caller refunds, per the wizard's
@@ -240,6 +256,10 @@ export async function generateInfographicImage(
 
 /* ═══════════════════ sharp-side typesetting (the Arm-B overlay) ═══════════════════ */
 
+/** Credit-line tracking (px) — ONE constant so the U1 width measurement and the satori render
+ *  style can never drift apart (measured-wrap must equal rendered-wrap or the clip returns). */
+const CREDIT_LETTER_SPACING = 1.5
+
 interface OverlayInfographicOptions {
   graphicStructure: GraphicStructure
   width: number
@@ -267,10 +287,14 @@ interface LayoutCard {
 export interface InfographicLayout {
   scale: number
   titleTexts: LayoutText[]
+  /** Full-width band behind the title block — the U2 mask rect and a U4 reserved zone. */
+  titleZone: { x: number; y: number; w: number; h: number }
   accentBar: { x: number; y: number; w: number; h: number }
   scrimBottom: number
   cards: LayoutCard[]
   creditText: LayoutText | null
+  /** Band behind the credit line (null when there is no credit) — U2 mask + U4 reserved zone. */
+  creditZone: { x: number; y: number; w: number; h: number } | null
   /** Section names that could not be placed within the canvas — should be EMPTY for every
    *  wizard ratio with typical storyboards; non-empty means the canvas is over-budget. */
   droppedSections: string[]
@@ -323,19 +347,24 @@ function layoutAtScale(
   const layout: InfographicLayout = {
     scale: S,
     titleTexts: [],
+    titleZone: { x: 0, y: 0, w: width, h: 0 },
     accentBar: { x: PAD, y: 0, w: 120 * S, h: 6 * S },
     scrimBottom: 0,
     cards: [],
     creditText: null,
+    creditZone: null,
     droppedSections: [],
   }
   if (sections.length === 0) return layout
 
   const [title, ...rest] = sections
 
-  // ── title block
-  const titleLines = wrapText(title.headline ?? title.section_name ?? '', innerW, TITLE_SIZE, 0.56).slice(0, 3)
-  const titleBodyLines = wrapText(title.body_text ?? '', innerW, TITLE_BODY_SIZE, 0.5).slice(0, 3)
+  // ── title block. U1: wraps measure EXACT Montserrat advances (text-metrics) — the old
+  // charFactor estimate ran ~12–25% narrow on caps-heavy headlines and painted past the right
+  // edge. `wrapAndClampLines` also ends an over-long block with a visible ellipsis instead of
+  // the old `.slice()` that dropped the tail silently.
+  const titleLines = wrapAndClampLines(title.headline ?? title.section_name ?? '', innerW, TITLE_SIZE, 700, 3)
+  const titleBodyLines = wrapAndClampLines(title.body_text ?? '', innerW, TITLE_BODY_SIZE, 400, 3)
   let y = PAD + TITLE_SIZE
   for (const line of titleLines) {
     layout.titleTexts.push({ text: line, x: PAD, y: Math.round(y), size: TITLE_SIZE, kind: 'title' })
@@ -349,18 +378,23 @@ function layoutAtScale(
   layout.accentBar.y = Math.round(y + 10 * S)
   const titleBottom = y + 26 * S
   layout.scrimBottom = Math.round(titleBottom + 40 * S)
+  layout.titleZone = { x: 0, y: 0, w: width, h: layout.scrimBottom }
 
-  // ── credit (bottom, reserved before cards are budgeted)
+  // ── credit (bottom, reserved before cards are budgeted). The credit was the one unwrapped
+  // text on the canvas — a long masthead name clipped the right edge; it now ellipsizes to fit.
   const credit = opts.credit?.trim()
   const creditH = credit ? CREDIT_SIZE * 1.4 + PAD : PAD
   if (credit) {
+    const baseline = Math.round(height - PAD * 0.6)
     layout.creditText = {
-      text: credit.toUpperCase(),
+      text: ellipsizeToWidth(credit.toUpperCase(), innerW, CREDIT_SIZE, 700, CREDIT_LETTER_SPACING),
       x: PAD,
-      y: Math.round(height - PAD * 0.6),
+      y: baseline,
       size: CREDIT_SIZE,
       kind: 'credit',
     }
+    const zoneTop = Math.round(baseline - CREDIT_SIZE * 1.6)
+    layout.creditZone = { x: 0, y: zoneTop, w: width, h: height - zoneTop }
   }
 
   // ── section cards, budgeted into [cardsTop, cardsBottom]
@@ -381,8 +415,8 @@ function layoutAtScale(
   )
   let cy = cardsTop
   for (const section of rest) {
-    let headLines = wrapText(section.headline ?? section.section_name ?? '', cardInnerW, HEAD_SIZE, 0.52).slice(0, 2)
-    let bodyLines = maxBodyLines > 0 ? wrapText(section.body_text ?? '', cardInnerW, BODY_SIZE, 0.5).slice(0, maxBodyLines) : []
+    let headLines = wrapAndClampLines(section.headline ?? section.section_name ?? '', cardInnerW, HEAD_SIZE, 700, 2)
+    let bodyLines = wrapAndClampLines(section.body_text ?? '', cardInnerW, BODY_SIZE, 400, maxBodyLines)
     const cardH = (head: string[], body: string[]) =>
       CARD_PAD * 2 + head.length * HEAD_SIZE * 1.2 + (body.length ? 8 * S + body.length * BODY_SIZE * 1.35 : 0)
 
@@ -419,6 +453,61 @@ function layoutAtScale(
   }
 
   return layout
+}
+
+/**
+ * U4: the text zones as normalized canvas fractions (0–1) for the field prompt's keep-calm
+ * guidance — title band, each card, credit strip, top to bottom. Empty when there are no
+ * sections (no text zones exist). Pure + exported for tests.
+ */
+export function reservedTextZones(
+  layout: InfographicLayout,
+  width: number,
+  height: number,
+): ReservedTextZone[] {
+  const norm = (r: { x: number; y: number; w: number; h: number }): ReservedTextZone => ({
+    x: Math.round((r.x / width) * 1000) / 1000,
+    y: Math.round((r.y / height) * 1000) / 1000,
+    w: Math.round((r.w / width) * 1000) / 1000,
+    h: Math.round((r.h / height) * 1000) / 1000,
+  })
+  const zones: ReservedTextZone[] = []
+  if (layout.titleZone.h > 0) zones.push(norm(layout.titleZone))
+  for (const card of layout.cards) zones.push(norm(card))
+  if (layout.creditZone) zones.push(norm(layout.creditZone))
+  return zones
+}
+
+/**
+ * U5/U2 zone colour: the card/scrim fill derived from the client's brand palette with a WCAG
+ * contrast guard — white overlay text must stay readable, so the chosen colour is darkened in
+ * steps until white-on-fill clears 4.5:1 (the old fixed `rgba(8,8,8,0.55)` both showed the
+ * background through — the collision defect — and ignored the brand). Empty/invalid palette
+ * falls back to the near-black house default. Pure + exported for tests.
+ */
+export function deriveZoneColor(palette: string[] | undefined): string {
+  const FALLBACK = '#101014'
+  const first = (palette ?? []).find((c) => /^#[0-9a-fA-F]{6}$/.test(c))
+  if (!first) return FALLBACK
+  let [r, g, b] = [parseInt(first.slice(1, 3), 16), parseInt(first.slice(3, 5), 16), parseInt(first.slice(5, 7), 16)]
+  for (let i = 0; i < 12 && contrastWithWhite(r, g, b) < 4.5; i++) {
+    // Blend 15% toward black per step — at most ~85% darkened, which passes for any input.
+    r = Math.round(r * 0.85)
+    g = Math.round(g * 0.85)
+    b = Math.round(b * 0.85)
+  }
+  const hex = (v: number) => v.toString(16).padStart(2, '0')
+  return `#${hex(r)}${hex(g)}${hex(b)}`
+}
+
+/** WCAG 2.x relative-luminance contrast of white text on the given fill. */
+function contrastWithWhite(r: number, g: number, b: number): number {
+  const lum = (c: number) => {
+    const s = c / 255
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+  }
+  const L = 0.2126 * lum(r) + 0.7152 * lum(g) + 0.0722 * lum(b)
+  return 1.05 / (L + 0.05)
 }
 
 /**
@@ -460,12 +549,12 @@ export async function overlayInfographicText(
       case 'body':
         return { fontWeight: 400, color: '#EDEDED' }
       case 'credit':
-        return { fontWeight: 700, color: accent, letterSpacing: 1.5 }
+        return { fontWeight: 700, color: accent, letterSpacing: CREDIT_LETTER_SPACING }
     }
   }
 
-  // Text renders via satori with a bundled font (never tofu); the scrim, accent bar and card rects
-  // stay in the font-free SVG that librsvg rasterizes without any system-font lookup.
+  // Text renders via satori with a bundled font (never tofu); the zone masks, accent bar and
+  // card rects stay in the font-free SVG that librsvg rasterizes without any system-font lookup.
   const textItems: AbsoluteTextItem[] = []
   const pushText = (t: LayoutText) => {
     const s = styleFor(t.kind)
@@ -480,27 +569,35 @@ export async function overlayInfographicText(
     })
   }
 
+  // U2: every text zone gets a FULLY OPAQUE mask in the palette-derived zone colour (U5), so
+  // whatever Seedream drew underneath — motifs, gibberish logos — cannot show through where
+  // text sits. The background stays visible only in the gutters between zones. The old
+  // gradient scrim + rgba(0.55) cards let the art bleed through and collide with the copy.
+  const zoneColor = deriveZoneColor(opts.palette)
   const rectParts: string[] = []
+  if (layout.titleZone.h > 0) {
+    rectParts.push(
+      `<rect x="0" y="0" width="${width}" height="${layout.titleZone.h}" fill="${zoneColor}"/>`,
+    )
+  }
   for (const t of layout.titleTexts) pushText(t)
   rectParts.push(
     `<rect x="${Math.round(layout.accentBar.x)}" y="${layout.accentBar.y}" width="${Math.round(layout.accentBar.w)}" height="${Math.round(layout.accentBar.h)}" fill="${accent}"/>`,
   )
   for (const card of layout.cards) {
     rectParts.push(
-      `<rect x="${Math.round(card.x)}" y="${card.y}" width="${card.w}" height="${card.h}" rx="${Math.round(10 * S)}" fill="rgba(8,8,8,0.55)"/>`,
+      `<rect x="${Math.round(card.x)}" y="${card.y}" width="${card.w}" height="${card.h}" rx="${Math.round(10 * S)}" fill="${zoneColor}"/>`,
     )
     for (const t of card.texts) pushText(t)
+  }
+  if (layout.creditZone) {
+    rectParts.push(
+      `<rect x="0" y="${layout.creditZone.y}" width="${width}" height="${layout.creditZone.h}" fill="${zoneColor}"/>`,
+    )
   }
   if (layout.creditText) pushText(layout.creditText)
 
   const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
-    <defs>
-      <linearGradient id="topscrim" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="rgba(0,0,0,0.62)"/>
-        <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
-      </linearGradient>
-    </defs>
-    <rect x="0" y="0" width="${width}" height="${layout.scrimBottom}" fill="url(#topscrim)"/>
     ${rectParts.join('')}
   </svg>`
 

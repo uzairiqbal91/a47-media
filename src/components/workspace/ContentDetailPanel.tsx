@@ -1,9 +1,29 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { ArrowLeft, Loader2, RefreshCw } from 'lucide-react'
+import dynamic from 'next/dynamic'
+import { ArrowLeft, Loader2, Pencil, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { RichText } from '@/components/content-display/RichText'
+import { CopyArticleButton } from '@/components/content-display/CopyArticleButton'
+import { DownloadDocxButton } from '@/components/content-display/DownloadDocxButton'
+import { replaceArticleBody, resolveArticleBody } from '@/lib/content/article-body'
+
+// The Tiptap/ProseMirror editor stack (~167KB gzip) is only reachable behind the Edit toggle, so
+// code-split it out of the workspace bundle — it loads on first edit, not on every panel open.
+// ssr:false must live in a client component (Next 16); mirrors StoryStudioWorkspace's canvas.
+const TextArticleEditor = dynamic(
+  () => import('@/components/content-display/TextArticleEditor').then((m) => m.TextArticleEditor),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex min-h-[280px] items-center justify-center rounded-xl border border-black/10 bg-card">
+        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+      </div>
+    ),
+  },
+)
 
 interface DetailSlide {
   content?: { image_url?: string; headline?: string; body?: string } & Record<string, unknown>
@@ -21,26 +41,10 @@ interface ContentDetail {
   carouselCopy: { slides?: DetailSlide[]; caption?: string } | null
   generatedImageUrls: string[]
   infographicImage: { image_url?: string } | null
+  heroImage: { image_url?: string; status?: string } | null
   audioFile: { file_url?: string; mime_type?: string } | null
   videoUrl: string | null
   videoStatus: string | null
-}
-
-/** Pull readable paragraphs out of a text content_output's `content` jsonb (best-effort). */
-function readableText(content: unknown): string[] {
-  if (!content) return []
-  if (typeof content === 'string') return content.trim() ? [content] : []
-  if (typeof content === 'object') {
-    const obj = content as Record<string, unknown>
-    if (typeof obj.content === 'string') return [obj.content]
-    if (obj.content && typeof obj.content === 'object') return readableText(obj.content)
-    const out: string[] = []
-    for (const v of Object.values(obj)) {
-      if (typeof v === 'string' && v.trim()) out.push(v)
-    }
-    if (out.length) return out
-  }
-  return [JSON.stringify(content, null, 2)]
 }
 
 /**
@@ -57,6 +61,15 @@ export function ContentDetailPanel({
   const [detail, setDetail] = useState<ContentDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  // Unsaved WYSIWYG edits in the detail body — guards the exit paths below.
+  const [editDirty, setEditDirty] = useState(false)
+
+  useEffect(() => setEditDirty(false), [contentOutputId])
+
+  function handleClose() {
+    if (editDirty && !window.confirm('Discard your unsaved edits?')) return
+    onClose()
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -85,7 +98,7 @@ export function ContentDetailPanel({
     <div className="flex-1 flex flex-col overflow-hidden">
       <div className="flex items-center gap-2 px-5 py-3 border-b border-black/10 flex-shrink-0">
         <button
-          onClick={onClose}
+          onClick={handleClose}
           className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground"
         >
           <ArrowLeft className="h-4 w-4" />
@@ -101,13 +114,35 @@ export function ContentDetailPanel({
           </div>
         )}
         {error && !loading && <div className="text-sm text-destructive py-8 text-center">{error}</div>}
-        {detail && !loading && <DetailBody detail={detail} />}
+        {detail && !loading && (
+          <DetailBody
+            detail={detail}
+            onEditDirtyChange={setEditDirty}
+            onContentUpdated={(content) => setDetail((prev) => (prev ? { ...prev, content } : prev))}
+          />
+        )}
       </div>
     </div>
   )
 }
 
-function DetailBody({ detail }: { detail: ContentDetail }) {
+function DetailBody({
+  detail,
+  onEditDirtyChange,
+  onContentUpdated,
+}: {
+  detail: ContentDetail
+  onEditDirtyChange: (dirty: boolean) => void
+  onContentUpdated: (content: unknown) => void
+}) {
+  const [editing, setEditing] = useState(false)
+  // A different article in the same panel always exits edit mode (and clears the dirty guard).
+  useEffect(() => {
+    setEditing(false)
+    onEditDirtyChange(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail.id])
+
   const caption = detail.carouselCopy?.caption?.trim()
   const slides = detail.carouselCopy?.slides ?? []
 
@@ -141,14 +176,63 @@ function DetailBody({ detail }: { detail: ContentDetail }) {
     )
   }
 
+  // Text article — markdown body rendered as rich text (ENG-32; every text surface routes
+  // through RichText). resolveArticleBody is the same resolver the edit-text write path uses,
+  // so what is displayed here is exactly the field an edit targets.
+  const article = resolveArticleBody(detail.content)
   return (
     <div className="max-w-[640px] mx-auto space-y-3">
+      {detail.heroImage?.image_url && (
+        // Hero photo — a watermarked source photo (#hero-from-source) or the AI fallback.
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={detail.heroImage.image_url}
+          alt={detail.title}
+          className="w-full rounded-xl border border-black/10"
+        />
+      )}
       {detail.audioFile?.file_url && <audio src={detail.audioFile.file_url} controls className="w-full" />}
-      {readableText(detail.content).map((para, i) => (
-        <p key={i} className="text-[14px] leading-relaxed whitespace-pre-wrap text-foreground">
-          {para}
-        </p>
-      ))}
+      {article ? (
+        editing ? (
+          <TextArticleEditor
+            key={detail.id}
+            contentId={detail.id}
+            initialMarkdown={article.body}
+            onSaved={(newBody) => {
+              // Mirror the in-place write locally — the rendered view reflects the edit with no
+              // refetch, and the guard state clears.
+              onContentUpdated(replaceArticleBody(detail.content, article, newBody))
+              setEditing(false)
+              onEditDirtyChange(false)
+            }}
+            onCancel={() => {
+              setEditing(false)
+              onEditDirtyChange(false)
+            }}
+            onDirtyChange={onEditDirtyChange}
+          />
+        ) : (
+          <>
+            <div className="flex items-center gap-4 border-b border-black/10 pb-2">
+              <button
+                type="button"
+                onClick={() => setEditing(true)}
+                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <Pencil className="h-4 w-4" />
+                Edit
+              </button>
+              <CopyArticleButton markdown={article.body} />
+              <DownloadDocxButton markdown={article.body} title={detail.title} />
+            </div>
+            <RichText className="text-[14px]">{article.body}</RichText>
+          </>
+        )
+      ) : (
+        <pre className="whitespace-pre-wrap text-xs text-muted-foreground">
+          {JSON.stringify(detail.content, null, 2)}
+        </pre>
+      )}
     </div>
   )
 }

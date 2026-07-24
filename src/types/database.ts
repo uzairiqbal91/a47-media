@@ -672,6 +672,13 @@ export type TrendingVelocityFilter = 'low' | 'medium' | 'high'
 export type RecencyHours = 6 | 12 | 24 | 48
 
 export interface SelectionCriteria {
+  /**
+   * Agent-driven automations (dashboard-consolidation Phase 2): the saved natural-language
+   * instruction the workspace agent runs each scheduled tick, against the workspace's own brand
+   * identity. This is the ONLY field the new engine reads; the article-selection fields below are
+   * legacy (the retired pipeline) and are ignored by `runWorkspaceAgentTurn`.
+   */
+  instruction?: string
   categories?: string[]
   keywords?: string[]              // legacy — kept for backward compat
   topic_description?: string       // natural language topic input (replaces keywords)
@@ -691,8 +698,11 @@ export interface Automation {
   schedule_days?: number[] // [0-6] where 0=Sunday (JS convention), for weekly schedules
   timezone: string
   selection_criteria: SelectionCriteria
-  format_spec_id: string
-  lens_id: string
+  // Agent-driven automations (dashboard-consolidation Phase 2) create with both NULL — the
+  // workspace's own approved brand identity is the lens, and the instruction rides in
+  // `selection_criteria`. Legacy article-selection automations still carry non-null values.
+  format_spec_id: string | null
+  lens_id: string | null
   created_at: string
   updated_at: string
   last_run_at?: string
@@ -759,6 +769,9 @@ export interface HeroImageMetadata {
   image_url?: string
   storage_path?: string
   prompt_used?: string
+  /** Set when the hero is the article's real photo (model `source-photo`): the source page URL the
+   *  `image_scrape_url` came from. Absent for AI-generated heroes (which carry `prompt_used`). */
+  source_url?: string
   model?: string
   mime_type?: string
   generated_at?: string

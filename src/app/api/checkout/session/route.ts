@@ -3,8 +3,22 @@ import Stripe from 'stripe'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { PRICING_TIERS } from '@/lib/credits/constants'
 import { getStripe, getStripePriceId } from '@/lib/stripe'
+import { getRequestHost } from '@/lib/net/request-host'
 
-function getSiteUrl(): string {
+function getSiteUrl(req: Request): string {
+  // Return to the host the user is actually browsing. Supabase auth cookies are
+  // host-only, so redirecting to a fixed NEXT_PUBLIC_SITE_URL can land the user
+  // on a host without their session cookie, bouncing them to /auth/login after a
+  // successful payment. The request's own host is where their cookie lives.
+  // www→apex canonicalization now exists (middleware.ts + the Vercel domain
+  // redirect), so in practice this derivation matters most for preview
+  // deployments and localhost — and for any host the user genuinely browses.
+  const forwardedHost = getRequestHost(req.headers)
+  if (forwardedHost) {
+    const proto = req.headers.get('x-forwarded-proto') ??
+      (forwardedHost.startsWith('localhost') || forwardedHost.startsWith('127.0.0.1') ? 'http' : 'https')
+    return `${proto}://${forwardedHost}`
+  }
   if (process.env.NEXT_PUBLIC_SITE_URL) return process.env.NEXT_PUBLIC_SITE_URL
   if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`
   return 'http://localhost:3000'
@@ -58,7 +72,7 @@ export async function POST(req: Request) {
 
     // Create Stripe Checkout Session
     const stripe = getStripe()
-    const siteUrl = getSiteUrl()
+    const siteUrl = getSiteUrl(req)
     console.log('[Checkout] Creating session:', { tierName, stripePriceId, siteUrl, userId: user.id })
 
     const session = await stripe.checkout.sessions.create({

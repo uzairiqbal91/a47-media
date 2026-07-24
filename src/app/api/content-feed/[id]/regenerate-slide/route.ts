@@ -53,7 +53,13 @@ export async function POST(
     return NextResponse.json({ error: 'Regenerate is only available for workspace content' }, { status: 403 })
   }
 
-  const ctx = await loadNativeGraphicContext(co.run_id as string, service)
+  // Pin the render to the workspace we just authorized on the content_output — the run's own
+  // client_workspace_id is client-writable and must never redirect the render to another tenant.
+  const ctx = await loadNativeGraphicContext(
+    co.run_id as string,
+    service,
+    co.client_workspace_id as string,
+  )
   if (!ctx) return NextResponse.json({ error: 'This piece has no native slides to regenerate' }, { status: 400 })
   if (slideIndex >= ctx.slides.length) {
     return NextResponse.json({ error: 'Slide index out of range' }, { status: 400 })

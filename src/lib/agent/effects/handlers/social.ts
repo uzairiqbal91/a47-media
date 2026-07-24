@@ -5,6 +5,7 @@ import type {
   AgentEffectHandlerContext,
   AgentEffectHandlerOutcome,
 } from '../executor'
+import { clientForAgentEffectHandler } from '../executor'
 
 export type PublishPlatform = 'youtube' | 'tiktok' | 'facebook' | 'instagram' | 'linkedin' | 'x'
 export type PublishPlatformStatus = 'published' | 'already_published' | 'skipped'
@@ -52,8 +53,11 @@ const PUBLISH_OPERATIONS: readonly PublishPlatform[] = [
 ]
 
 function serviceClientFromContext(context: AgentEffectHandlerContext): SupabaseClient {
-  const maybeClient = (context as { client?: SupabaseClient }).client
-  return maybeClient ?? ({} as SupabaseClient)
+  try {
+    return clientForAgentEffectHandler(context)
+  } catch {
+    return {} as SupabaseClient
+  }
 }
 
 function stringArg(args: Record<string, unknown>, key: string): string {

@@ -48,6 +48,11 @@ The fail-closed control a regulated content piece must pass before it can publis
 ### Compliance piece
 A unit of regulated content tracked through the gate, carrying its own status and version and bound to a workspace and an underlying content output. A piece exists only for regulated workspaces; non-regulated content never enters the gate.
 
+### Review status
+The non-regulated approval representation: a decided/draft/published state carried directly on the content output, distinct from the Compliance piece's status. It is the store the publish route's own approval gate reads for non-regulated content — where no Compliance piece exists, so the Publish chokepoint proper is a no-op — set by a legacy review action that explicitly refuses to decide regulated content.
+
+Approval therefore lives in two disjoint stores keyed by regulated-ness: the Compliance piece for regulated content, the review status for everything else. Any action that must void approval on edit has to clear whichever store applies — voiding only the compliance piece leaves a non-regulated output approved and publishable, since the publish route still reads an untouched review status.
+
 ### Regulated workspace
 A client workspace whose compliance jurisdiction is configured. Regulated-ness derives from the workspace jurisdiction (and from a piece already existing), never from request input; clearing the jurisdiction after a piece exists does not un-regulate that piece.
 
@@ -190,6 +195,11 @@ A database function that runs with its owner's authority rather than the caller'
 
 Locking one down here takes more than the obvious revoke. This project auto-grants execute to the anonymous and signed-in roles whenever a function is created, so those grants are attached *directly* rather than inherited from the public pseudo-role — revoking the public role therefore changes nothing. The function is only closed by revoking from the anonymous and signed-in roles **by name** and granting solely to the service role, and **re-creating the function silently re-opens it**.
 
+### SECURITY INVOKER function
+A database function that runs with the caller's own authority — the default mode, and the counterpart to a **SECURITY DEFINER function**. Because it executes as whoever calls it, row-level security still applies to every table it touches, so wrapping a read in one does **not** let it see rows the caller could not; calling it from a signed-in client is exactly as RLS-constrained as the equivalent direct query.
+
+This is why "route the check through the function" is not, by itself, a way to escape RLS. A read-only status helper written this way is safe to grant to signed-in callers — it takes no caller-supplied identity beyond the row it reads and performs no writes — and the reasons to prefer it over an inline query are robustness (a clean false for a missing row instead of an error) and one consistent call site, not privilege.
+
 ## Content generation
 
 ### Run
@@ -214,9 +224,20 @@ The mechanism that surfaces a publisher-scoped media generation (an agent-made a
 
 The feed entry and its anchor run must mirror the generation's real state across the *whole* lifecycle: a status is derived from the generation, never hardcoded, and every terminal transition — completed, failed, and a permanent-storage give-up (which resolves to failed) — re-syncs both. The reconcilers that finalize a generation outside its original request create-or-sync rather than update-only, so they heal a missed link instead of only patching an existing entry, and a charged generation can never be stranded out of the feed.
 
+### Research provenance
+The record of the external sources an agent consulted to produce a piece, surfaced on the published output — a footnote or byline for text and graphics, a caption for video and audio — and enforced by a hard publish gate: a piece whose claims rest on research cannot publish without its sources attached. Provenance travels with the content across every format (a video carries it via the optional article link), so the source trail is a property of the piece, not of the surface that happens to render it. It is distinct from the compliance gate: provenance answers *where a claim came from*, the compliance gate answers *whether the piece may ship* — a regulated piece must clear both.
+
+## Platform & hosts
+
+### Canonical host
+The single public host the app treats as definitive — the apex domain, with the www alias permanent-redirecting to it. Anything that names the app to an outside system must use it: webhook registrations, OAuth callback URLs, published API documentation, and env-derived absolute URLs. Webhook senders do not follow POST redirects, and HTTP clients drop the Authorization header on the cross-host hop, so naming the wrong twin breaks delivery silently.
+
+Auth session cookies are scoped to the exact host that set them, so the www and apex twins are two separate cookie jars — a user moved across hosts mid-flow appears logged out. Browser-facing flows therefore either return the user to the host they started on or send them to the canonical host, never silently across.
+
 ## Relationships
 
 - A **Schema baseline** must reproduce the auto-grant behaviour that governs every **SECURITY DEFINER function**, or tests written against it are theatre.
+- A **SECURITY INVOKER function** runs as the caller and stays RLS-constrained; a **SECURITY DEFINER function** runs as its owner and does not. A read-only staff-status gate relies on the former; the classic staff-gate *bypass* is the latter mistakenly granted to signed-in callers.
 - A **Prepared migration** is graduated onto the **Schema baseline** by date; until it is — and unless the whole file is applied by hand, not just its headline statements — production and a baseline rebuild can silently diverge.
 - A **Client workspace** is single-owner for writes but visible to and openable by all staff through **Cross-staff visibility**; a **Regulated workspace** is a **Client workspace** with a compliance jurisdiction configured.
 - A **Client workspace** surfaces in **Mission Control** only when its **Master Lens** is **Definitive**; otherwise it appears only in the broader Clients CRM.
@@ -231,3 +252,4 @@ The feed entry and its anchor run must mirror the generation's real state across
 - A **Paper-explainer** owns one **Cut sheet**; a **Cut sheet** is an ordered, gap-free set of **Cuts**, each carrying exactly one **Tier**.
 - A **Run** anchors exactly one **Format spec**; a free-form run additionally carries a **Format intent**, whose **Modality** — not the anchored spec — decides which generation machinery runs (the **Preset anchor** pattern).
 - An agent-triggered media generation is made workspace-visible by the **Feed bridge**, which anchors it to a lightweight **Run** whose status mirrors the generation's lifecycle.
+- A published piece carries its **Research provenance** across every format, gated at publish; a **Regulated workspace**'s piece must clear both that gate and the **Publish chokepoint**.

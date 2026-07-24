@@ -43,6 +43,15 @@ export interface PrepareRunInput {
   clientWorkspaceId?: string
   /** Optional: the agent conversation that triggered this run (chat-scoped feed). */
   conversationId?: string
+  /**
+   * Plan 2026-07-22-004 (R10/KTD2): ad-hoc reference images for the render, as normalized
+   * `{bucket}/{path}` strings ALREADY validated against `clientWorkspaceId` by the caller
+   * (`resolveWorkspaceReferences`). Stamped onto `runs.metadata.ad_hoc_references` — the render
+   * context is rebuilt from the run by `runId`, so an in-memory param would be dropped; the run
+   * row is the carriage. The read side re-validates (`sanitizeAdHocReferencePaths`) because
+   * `runs.metadata` is client-writable under `runs_update_own` RLS.
+   */
+  adHocReferences?: string[]
 }
 
 export interface PrepareRunResult {
@@ -317,6 +326,7 @@ export async function prepareRun(
     articleTitle: inputArticleTitle,
     clientWorkspaceId,
     conversationId,
+    adHocReferences,
   } = input
 
   // If automation-scoped, clean up stale runs and check for in-progress
@@ -423,7 +433,12 @@ export async function prepareRun(
   // #369: stamp the free-form intent so generateContentForRun honors it. Only
   // set for free-form runs; automation/wizard runs leave metadata at its '{}'
   // default, which is exactly what keeps their generation path unchanged.
-  if (formatIntent) runInsert.metadata = { format_intent: formatIntent }
+  // Plan 2026-07-22-004: the ad-hoc reference rides the same metadata seam (KTD2) — the render
+  // context is rebuilt from the run by runId, so an in-memory param would not survive.
+  const metadata: Record<string, unknown> = {}
+  if (formatIntent) metadata.format_intent = formatIntent
+  if (adHocReferences && adHocReferences.length > 0) metadata.ad_hoc_references = adHocReferences
+  if (Object.keys(metadata).length > 0) runInsert.metadata = metadata
 
   const { data: run, error: runError } = await client
     .from('runs')

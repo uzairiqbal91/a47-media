@@ -1,37 +1,40 @@
 'use client'
 
-import Link from 'next/link'
-import { useRouter } from 'next/navigation'
 import type { AutomationWithRelations } from '@/types/database'
-import { Pencil, Trash2, Clock, Play, Loader2 } from 'lucide-react'
+import { Trash2, Clock, Play, Loader2, Pencil } from 'lucide-react'
 
 interface AutomationCardProps {
   automation: AutomationWithRelations
   onToggle: (id: string) => void
   onDelete: (id: string) => void
+  onEdit?: (id: string) => void
   onRunNow?: (id: string) => void
   isRunning?: boolean
 }
 
-export function AutomationCard({ automation, onToggle, onDelete, onRunNow, isRunning }: AutomationCardProps) {
-  const router = useRouter()
+/**
+ * Workspace automation card (dashboard-consolidation Phase 2, U11). An automation is now an
+ * instruction + a schedule, fully managed inside the workspace Automations tab — there is no
+ * dashboard-level detail page anymore, so the card is self-contained (run / toggle / delete).
+ */
+export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNow, isRunning }: AutomationCardProps) {
   const isActive = automation.status === 'active'
-  const detailUrl = `/dashboard/automations/${automation.id}`
+  const instruction = automation.selection_criteria?.instruction?.trim()
 
   // Format schedule display
   const getScheduleText = () => {
     if (automation.schedule_type === 'hourly') {
       return 'Every hour'
     }
+    const prefix = automation.schedule_type === 'weekly' ? 'Weekly' : 'Daily'
     if (automation.schedule_time) {
-      // Convert HH:MM:SS to readable format
       const [hours, minutes] = automation.schedule_time.split(':')
       const hour = parseInt(hours)
       const ampm = hour >= 12 ? 'PM' : 'AM'
       const displayHour = hour % 12 || 12
-      return `Daily at ${displayHour}:${minutes} ${ampm}`
+      return `${prefix} at ${displayHour}:${minutes} ${ampm}`
     }
-    return 'Daily'
+    return prefix
   }
 
   // Format last run time
@@ -49,51 +52,27 @@ export function AutomationCard({ automation, onToggle, onDelete, onRunNow, isRun
     return `${diffDays}d ago`
   }
 
-  // Get criteria summary
-  const getCriteriaSummary = () => {
-    const criteria = automation.selection_criteria
-    const parts: string[] = []
-
-    if (criteria.categories?.length) {
-      parts.push(criteria.categories.slice(0, 2).join(', '))
-    }
-    if (criteria.keywords?.length) {
-      parts.push(`Keywords: ${criteria.keywords.slice(0, 2).join(', ')}`)
-    }
-    if (criteria.min_trending_velocity) {
-      parts.push(`${criteria.min_trending_velocity}+ velocity`)
-    }
-
-    return parts.length > 0 ? parts.join(' • ') : 'No criteria set'
-  }
-
   return (
-    <div
-      role="link"
-      tabIndex={0}
-      onClick={() => router.push(detailUrl)}
-      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); router.push(detailUrl) } }}
-      className="relative block rounded-lg border bg-card overflow-hidden hover:shadow-xl transition-all duration-300 group cursor-pointer"
-    >
+    <div className="relative block rounded-lg border bg-card overflow-hidden hover:shadow-xl transition-all duration-300 group">
       {/* Running Overlay */}
       {isRunning && (
         <div className="absolute inset-0 z-10 bg-card/80 flex flex-col items-center justify-center gap-2">
           <Loader2 className="w-6 h-6 animate-spin text-primary" />
-          <p className="text-sm font-medium text-foreground">Running automation...</p>
+          <p className="text-sm font-medium text-foreground">Starting run…</p>
         </div>
       )}
 
       {/* Header */}
       <div className="p-6 pb-4">
         <div className="flex items-start justify-between mb-3">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             {/* Status Indicator */}
-            <div className={`w-3 h-3 rounded-full ${isActive ? 'bg-primary' : 'bg-muted-foreground/30'}`} />
-            <h3 className="font-bold text-lg text-foreground group-hover:text-primary transition-colors">{automation.name}</h3>
+            <div className={`w-3 h-3 rounded-full flex-shrink-0 ${isActive ? 'bg-primary' : 'bg-muted-foreground/30'}`} />
+            <h3 className="font-bold text-lg text-foreground truncate">{automation.name}</h3>
           </div>
 
           {/* Actions */}
-          <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          <div className="flex items-center gap-1 flex-shrink-0">
             {onRunNow && (
               <button
                 onClick={() => onRunNow(automation.id)}
@@ -108,15 +87,17 @@ export function AutomationCard({ automation, onToggle, onDelete, onRunNow, isRun
                 )}
               </button>
             )}
-            <Link
-              href={`${detailUrl}?tab=settings`}
-              className="p-2 text-muted-foreground hover:text-primary transition-colors"
-              title="Edit"
-            >
-              <Pencil className="w-4 h-4" />
-            </Link>
+            {onEdit && (
+              <button
+                onClick={() => onEdit(automation.id)}
+                className="p-2 text-muted-foreground hover:text-primary transition-colors"
+                title="Edit"
+              >
+                <Pencil className="w-4 h-4" />
+              </button>
+            )}
             <button
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); onDelete(automation.id) }}
+              onClick={() => onDelete(automation.id)}
               className="p-2 text-muted-foreground hover:text-destructive transition-colors"
               title="Delete"
             >
@@ -125,25 +106,15 @@ export function AutomationCard({ automation, onToggle, onDelete, onRunNow, isRun
           </div>
         </div>
 
-        {/* Format Badge */}
-        <div className="flex items-center gap-2 mb-4">
-          <span className="px-3 py-1 bg-primary/10 text-primary text-xs font-semibold rounded-full">
-            {automation.format_specs?.spec_name || 'Unknown Format'}
-          </span>
-          <span className="px-3 py-1 bg-muted text-muted-foreground text-xs font-semibold rounded-full">
-            {automation.format_specs?.format || 'unknown'}
-          </span>
-        </div>
-
         {/* Schedule */}
-        <div className="flex items-center gap-2 text-sm text-muted-foreground mb-2">
+        <div className="flex items-center gap-2 text-sm text-muted-foreground mb-3">
           <Clock className="w-4 h-4" />
           {getScheduleText()}
         </div>
 
-        {/* Criteria Summary */}
-        <p className="text-sm text-muted-foreground line-clamp-2">
-          {getCriteriaSummary()}
+        {/* Instruction */}
+        <p className="text-sm text-foreground line-clamp-3">
+          {instruction || <span className="text-muted-foreground italic">No instruction set</span>}
         </p>
       </div>
 
@@ -157,10 +128,11 @@ export function AutomationCard({ automation, onToggle, onDelete, onRunNow, isRun
 
         {/* Toggle Switch */}
         <button
-          onClick={(e) => { e.preventDefault(); e.stopPropagation(); onToggle(automation.id) }}
+          onClick={() => onToggle(automation.id)}
           className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
             isActive ? 'bg-primary' : 'bg-muted-foreground/30'
           }`}
+          title={isActive ? 'Pause automation' : 'Activate automation'}
         >
           <span
             className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${

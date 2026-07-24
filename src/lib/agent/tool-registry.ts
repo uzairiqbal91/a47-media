@@ -6,6 +6,10 @@ import {
 } from '@/lib/ai/ai-avatar-models'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/constants'
+import {
+  READ_IMAGE_URL_CREDIT_COST,
+  WATCH_VIDEO_CREDIT_COST,
+} from '@/lib/agent/tool-costs'
 
 export const EXPECTED_AGENT_TOOLS = [
   'research_topic',
@@ -24,6 +28,9 @@ export const EXPECTED_AGENT_TOOLS = [
   'list_avatars',
   'delete_avatar',
   'resolve_partial_video',
+  'reframe_as_opinion',
+  'read_image_url',
+  'watch_video',
   'complete_task',
 ] as const
 
@@ -210,6 +217,26 @@ const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     contentOutputId: z.string(),
     action: z.enum(['retry_failed', 'accept_partial']),
   })),
+  reframe_as_opinion: outputSchema(z.object({
+    reframed: z.literal(true),
+    research_derived: z.literal(false),
+    sources: z.array(sourceOutputSchema).max(0),
+    instruction: z.string(),
+  })),
+  read_image_url: outputSchema(z.object({
+    description: z.string(),
+    url: z.string(),
+    path: z.string(),
+    bytes: z.number().int().nonnegative(),
+    note: z.string(),
+  })),
+  watch_video: outputSchema(z.object({
+    transcript: z.string(),
+    breakdown: z.string(),
+    source_url: z.string(),
+    model: z.string(),
+    note: z.string(),
+  })),
   complete_task: outputSchema(z.object({ summary: z.string() }), { completed: true }),
 }
 
@@ -333,6 +360,10 @@ const safeArticleSummary = safeObject({
   summary: safeNullish(safeText),
   date: safeNullish(safeStatus),
 })
+const safeCreator = safeObject({
+  id: safeId,
+  name: safeString(80, 1),
+})
 const safeFeedItem = safeObject({
   id: safeId,
   title: safeShortText,
@@ -341,6 +372,7 @@ const safeFeedItem = safeObject({
   status: safeStatus,
   confidenceScore: safeNullish(safeNumber),
   createdAt: safeNullish(safeStatus),
+  creator: safeNullable(safeCreator),
 })
 const safeRecentContent = safeObject({
   id: safeId,
@@ -349,6 +381,7 @@ const safeRecentContent = safeObject({
   status: safeStatus,
   confidenceScore: safeNullish(safeNumber),
   createdAt: safeNullish(safeStatus),
+  creator: safeNullable(safeCreator),
 })
 const safeCounts = safeObject({
   completed: safeCount,
@@ -547,6 +580,26 @@ const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContract> = {
     remaining: safeOptional(safeCount),
     message: safeOptional(safeText),
   })),
+  reframe_as_opinion: safeOutputContract(safeObject({
+    reframed: safeValue(z.literal(true)),
+    research_derived: safeValue(z.literal(false)),
+    sources: safeArray(safeSource, 0),
+    instruction: safeText,
+  })),
+  read_image_url: safeOutputContract(safeObject({
+    description: safeText,
+    url: safeUrl,
+    path: safeUrl,
+    bytes: safeValue(z.number().int().nonnegative().max(10 * 1024 * 1024)),
+    note: safeText,
+  })),
+  watch_video: safeOutputContract(safeObject({
+    transcript: safeText,
+    breakdown: safeText,
+    source_url: safeUrl,
+    model: safeStatus,
+    note: safeText,
+  })),
   complete_task: safeOutputContract(
     safeObject({ summary: safeString(4_000) }),
     { completed: true },
@@ -671,6 +724,13 @@ const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       contentOutputId: checkpointId,
       action: z.literal('accept_partial'),
     }).strict(),
+  },
+  reframe_as_opinion: {},
+  read_image_url: {
+    analyze_image: z.object({ completed: z.literal(true) }).strict(),
+  },
+  watch_video: {
+    analyze_video: z.object({ completed: z.literal(true) }).strict(),
   },
   complete_task: {},
 }
@@ -822,6 +882,9 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
       ),
       target_seconds: z.number().optional().describe(
         'Optional duration in seconds for audio.',
+      ),
+      reference_images: z.array(z.string().trim().min(1).max(4_000)).max(6).optional().describe(
+        'Optional workspace-owned attachment or brand-asset paths to guide generated visuals.',
       ),
     }),
     executionClass: 'external_effect', approval: 'never', availability: 'default',
@@ -992,6 +1055,40 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
     ),
     timeoutMs: 300_000, retry: 'observe_existing',
     operationKeys: ['retry_failed_scenes', 'accept_partial_stitch'],
+  }),
+  register({
+    name: 'reframe_as_opinion',
+    description:
+      'After research returned a genuine no-survivors result, ask the attended operator whether to reframe the piece as clearly labelled opinion with no sources. Call only with confirm=true after explicit consent.',
+    inputSchema: z.object({
+      confirm: z.literal(true).describe('True only after the operator explicitly chose an opinion reframe.'),
+    }),
+    executionClass: 'control', approval: 'never', availability: 'default',
+    maxCredits: 0, timeoutMs: 10_000, retry: 'none', operationKeys: [],
+  }),
+  register({
+    name: 'read_image_url',
+    description:
+      'Read and describe a public image URL, re-hosting it into this workspace so it can be reused as a visual reference.',
+    inputSchema: z.object({
+      url: workflowHttpUrl('The public http(s) image URL').max(2_048),
+      question: z.string().trim().max(500).optional().describe('Optional focus for the visual analysis.'),
+    }),
+    executionClass: 'external_effect', approval: 'never', availability: 'default',
+    maxCredits: READ_IMAGE_URL_CREDIT_COST, timeoutMs: 180_000,
+    retry: 'proven_pre_submit_only', operationKeys: ['analyze_image'],
+  }),
+  register({
+    name: 'watch_video',
+    description:
+      'Watch a public YouTube video and return an ephemeral transcript plus structural and visual breakdown.',
+    inputSchema: z.object({
+      url: workflowHttpUrl('The public YouTube URL').max(2_048),
+      focus: z.string().trim().max(500).optional().describe('Optional analysis focus.'),
+    }),
+    executionClass: 'external_effect', approval: 'never', availability: 'default',
+    maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: 210_000,
+    retry: 'proven_pre_submit_only', operationKeys: ['analyze_video'],
   }),
   register({
     name: 'complete_task',

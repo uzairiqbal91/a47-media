@@ -4,9 +4,13 @@ import {
   parseAIResponse,
   sanitizeForPrompt,
   GROK_SEARCH_MODEL,
+  HAIKU_MODEL,
   TOPIC_RESEARCH_SYSTEM_PROMPT,
   TOPIC_SYNTHESIS_PROMPT,
 } from '@/lib/ai'
+import { wrapUserContent } from '@/lib/ai/prompt-safety'
+import { verifySources } from '@/lib/ai/verify-sources'
+import { resolveSourceImageUrl } from '@/lib/content/source-image'
 
 /**
  * Research a topic with LIVE web search and persist a synthesized source article.
@@ -41,21 +45,73 @@ export interface WebSource {
    *  absent for Tavily `general` (which never returns it) — the chip then renders no suffix. */
   published_date?: string
   key_facts?: string[]
+  /** Tavily's per-result relevance score (0–1). Carried through so the source verifier (U2) can
+   *  prefilter cheaply before the LLM judge. Absent for Grok sources and any backend that omits it —
+   *  a missing score never means "irrelevant", so it is never treated as a drop signal. */
+  score?: number
 }
+
+/**
+ * The relevance floor applied ONLY on the `research_topic` path (`topic:'news'`). When a topic has no
+ * genuine match, Tavily's `news` corpus still hands back the day's recent news; those filler results
+ * carry a low `score`, so dropping everything below this floor removes them without an LLM call.
+ * Deliberately conservative — a real match on `advanced` depth scores well above this, and if
+ * measurement (U1/U2) shows the score isn't discriminating this floor is dropped and the judge carries
+ * the load (a cost change, not a correctness change; see the plan's Assumptions). Brand deep-research
+ * (`searchWeb`, `topic:'general'`) never applies it — its scores are calibrated differently and a
+ * news-tuned floor would silently cut recall. Results with NO score are always kept.
+ */
+export const RESEARCH_SCORE_FLOOR = 0.3
 
 export interface ResearchedArticle {
   news_id: string
   title: string
   summary: string
   deep_research_article: string
+  /**
+   * CITATION-ONLY (R22/R23 split). What crosses back to the model's next turn and the chat citation
+   * chips — url/title/outlet/date, NEVER the fetched page excerpt or its hash. The full survivor
+   * shape (with excerpt + hash + final_url) is persisted to `news.sources` for U8; only this bounded
+   * projection returns, so attacker-controlled page text never re-enters the model context.
+   */
   sources: Array<{ url: string; title: string; source_name: string; published_date?: string }>
 }
 
+/**
+ * The typed failure discriminant on the `!ok` arm (KTD8). REQUIRED so tsc enumerates every return
+ * site, and so the three research outcomes stay machine-distinguishable at the callers:
+ *   - `invalid_input`      — the topic itself was rejected (too short) before any network call.
+ *   - `backend_unavailable`— an OUTAGE: retrieval returned nothing from BOTH backends, OR the judge
+ *                            was degenerate across the batch. Transient — "try again", not "no story".
+ *   - `no_survivors`       — candidates existed but NONE substantiated the topic. A real verdict.
+ *   - `synthesis_failed`   — the writer step returned nothing usable.
+ *   - `persist_failed`     — the `news` insert failed.
+ * `ok` stays a BOOLEAN — widening it to a string would make the consumers' `if (!result.ok)` checks
+ * always-false and let an outage read as success (crash on `result.article`).
+ */
+export type ResearchFailureReason =
+  | 'invalid_input'
+  | 'backend_unavailable'
+  | 'no_survivors'
+  | 'synthesis_failed'
+  | 'persist_failed'
+
 export type ResearchTopicResult =
   | { ok: true; article: ResearchedArticle }
-  | { ok: false; error: string; status: number }
+  | { ok: false; reason: ResearchFailureReason; error: string; status: number }
 
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
+
+/** Bound the Tavily request itself — a bare `fetch` inherits no timeout, so a slow Tavily would add
+ *  unbounded latency under the 120s route budget. A timeout aborts to `null` → the Grok fallback. */
+const TAVILY_TIMEOUT_MS = 8_000
+
+/** Bound the Grok `:online` FALLBACK when it runs under the `researchTopicToArticle` route budget.
+ *  `callOpenRouter` defaults to a 180s timeout AND 3 retries (~540s worst case); left unbounded, a
+ *  Tavily outage that falls through to Grok would blow the 120s route and hard-kill it as a raw 504
+ *  instead of returning the graceful `backend_unavailable` (503). Brand deep-research (`searchWeb`)
+ *  keeps the generous defaults — it is not under this route budget. */
+const GROK_FALLBACK_TIMEOUT_MS = 30_000
 
 /** A readable source name from a URL host (e.g. `https://www.reuters.com/…` → "reuters.com"). */
 function sourceNameFromUrl(url: string): string {
@@ -64,6 +120,17 @@ function sourceNameFromUrl(url: string): string {
   } catch {
     return 'Web'
   }
+}
+
+/** Per-caller knobs for `tavilySearch`. Both default OFF so the shared `searchWeb` (brand
+ *  deep-research) behaviour is unchanged; only the `research_topic` path opts in. */
+interface TavilySearchOptions {
+  /** Ask Tavily for the parsed page body (`raw_content`) so it is available for Tavily-sourced
+   *  candidates. Inflates the response payload, so only the news path (≤1 query) sets it — not the
+   *  brand sweep, which fans out across many queries within a budget this does not model. */
+  includeRawContent?: boolean
+  /** Drop results whose relevance `score` is below this floor. Results with NO score are kept. */
+  scoreFloor?: number
 }
 
 /**
@@ -76,10 +143,14 @@ function sourceNameFromUrl(url: string): string {
  * the freshness chip. Brand deep-research (`searchWeb`) keeps `'general'`: it gathers competitor /
  * audience / positioning pages, where news-only would be wrong. So the recall shift is confined to
  * the research tool, not the whole feature.
+ *
+ * `options` is likewise per-caller: the score floor and `include_raw_content` are opt-in so the
+ * shared brand-research recall is untouched (it passes no options). Never mutate the default here.
  */
-async function tavilySearch(
+export async function tavilySearch(
   query: string,
   topic: 'general' | 'news' = 'general',
+  options: TavilySearchOptions = {},
 ): Promise<WebSource[] | null> {
   const key = process.env.TAVILY_API_KEY
   if (!key) return null
@@ -92,21 +163,39 @@ async function tavilySearch(
         search_depth: 'advanced',
         max_results: 8,
         topic,
+        // Opt-in per caller — omit the key entirely when off so the brand-research request is byte-for-byte unchanged.
+        ...(options.includeRawContent ? { include_raw_content: true } : {}),
       }),
+      // A slow Tavily must not stall the whole route — abort to `null` (→ Grok fallback) on timeout.
+      signal: AbortSignal.timeout(TAVILY_TIMEOUT_MS),
     })
     if (!resp.ok) return null
     const data = (await resp.json()) as {
-      results?: Array<{ title?: string; url?: string; content?: string; published_date?: string }>
+      results?: Array<{
+        title?: string
+        url?: string
+        content?: string
+        raw_content?: string
+        published_date?: string
+        score?: number
+      }>
     }
+    const floor = options.scoreFloor
     const sources: WebSource[] = (data.results ?? [])
       .filter((r) => r.url && r.title)
+      // Score floor is opt-in AND absence-tolerant: only drop a result that HAS a numeric score below
+      // the floor. A missing score is never a drop signal (don't cut everything when Tavily omits it).
+      .filter((r) => floor === undefined || typeof r.score !== 'number' || r.score >= floor)
       .map((r) => ({
         title: r.title as string,
+        // Prefer the fuller parsed page body when we asked for it; fall back to the snippet.
+        summary: r.raw_content ?? r.content ?? '',
         url: r.url as string,
-        summary: r.content ?? '',
         source_name: sourceNameFromUrl(r.url as string),
         // Only present on `news` results — omit (not empty-string) so the chip renders no suffix.
         ...(r.published_date ? { published_date: r.published_date } : {}),
+        // Carry Tavily's relevance signal through for the verifier; omit when absent.
+        ...(typeof r.score === 'number' ? { score: r.score } : {}),
         key_facts: [],
       }))
     return sources.length > 0 ? sources : null
@@ -115,16 +204,57 @@ async function tavilySearch(
   }
 }
 
-/** Grok `:online` web research fallback — parses the model's JSON source list. Null if unparseable. */
-async function grokSearch(topic: string): Promise<WebSource[] | null> {
+/** True only for a syntactically valid http(s) URL — the model sometimes emits bare titles,
+ *  relative paths, or `example.com` placeholders that would poison a citation. */
+function isHttpUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  try {
+    const { protocol } = new URL(value)
+    return protocol === 'http:' || protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Grok `:online` web research fallback — parses the model's JSON source list. Null if unparseable.
+ *
+ * The model's output is untrusted: re-validate each entry field-by-field (the house pattern) rather
+ * than casting the parsed blob. Drop any entry lacking a title or a valid http(s) URL; keep the rest.
+ * Returns null when nothing parses OR nothing survives validation, preserving the "fall through to []"
+ * contract its callers rely on.
+ */
+async function grokSearch(
+  topic: string,
+  options: { timeout?: number; maxRetries?: number } = {},
+): Promise<WebSource[] | null> {
   const raw = await callOpenRouter(
     TOPIC_RESEARCH_SYSTEM_PROMPT,
     `Research this topic thoroughly: ${topic}`,
-    { model: GROK_SEARCH_MODEL, temperature: 0.3, maxTokens: 4096 },
+    // Bounded per-caller: the research route passes a short timeout + a single retry so a Tavily
+    // outage that falls through here fails FAST and graceful; brand deep-research passes nothing and
+    // keeps callOpenRouter's generous 180s/3-retry defaults.
+    { model: GROK_SEARCH_MODEL, temperature: 0.3, maxTokens: 4096, ...options },
   )
   const parsed = parseAIResponse(raw)
   if (!parsed || !Array.isArray(parsed) || parsed.length === 0) return null
-  return parsed as WebSource[]
+
+  const valid: WebSource[] = []
+  for (const entry of parsed as unknown[]) {
+    if (!entry || typeof entry !== 'object') continue
+    const r = entry as Record<string, unknown>
+    if (typeof r.title !== 'string' || !r.title.trim()) continue
+    if (!isHttpUrl(r.url)) continue
+    const source: WebSource = { title: r.title.trim(), url: r.url }
+    if (typeof r.summary === 'string') source.summary = r.summary
+    if (typeof r.source_name === 'string') source.source_name = r.source_name
+    if (typeof r.published_date === 'string') source.published_date = r.published_date
+    if (Array.isArray(r.key_facts)) {
+      source.key_facts = r.key_facts.filter((f): f is string => typeof f === 'string')
+    }
+    valid.push(source)
+  }
+  return valid.length > 0 ? valid : null
 }
 
 /**
@@ -160,35 +290,89 @@ export async function researchTopicToArticle(params: {
 }): Promise<ResearchTopicResult> {
   const topic = sanitizeForPrompt(params.topic, 200)
   if (topic.length < 3) {
-    return { ok: false, error: 'Topic must be at least 3 characters', status: 400 }
-  }
-
-  // ── Step 1: live web research — Tavily primary (news topic → dated results), Grok :online fallback ──
-  const webSources = (await tavilySearch(topic, 'news')) ?? (await grokSearch(topic))
-  if (!webSources || webSources.length === 0) {
     return {
       ok: false,
-      error: 'Limited information found about this topic. Try a more specific description.',
+      reason: 'invalid_input',
+      error: 'Topic must be at least 3 characters',
       status: 400,
     }
   }
 
-  // ── Step 2: synthesize a structured reference article ──
+  // The shared outage result — retrieval came up empty on BOTH backends, or the judge was degenerate.
+  // Transient by nature, so the message says "try again", NOT "no story for this topic" (KTD8). Kept
+  // distinct from `no_survivors` so callers never conflate an outage with a real "nothing verified".
+  const outageResult = (): ResearchTopicResult => ({
+    ok: false,
+    reason: 'backend_unavailable',
+    error: 'Research is temporarily unavailable. Please try again in a moment.',
+    status: 503,
+  })
+
+  // ── Step 1: live web research — Tavily primary (news topic → dated results), Grok :online fallback ──
+  // Research-only knobs: prefilter by relevance score and pull raw page bodies. Both are scoped to
+  // THIS caller — `searchWeb` (brand deep-research) passes no options, so its recall is unchanged.
+  const webSources =
+    (await tavilySearch(topic, 'news', {
+      includeRawContent: true,
+      scoreFloor: RESEARCH_SCORE_FLOOR,
+    })) ?? (await grokSearch(topic, { timeout: GROK_FALLBACK_TIMEOUT_MS, maxRetries: 1 }))
+  // Retrieval-empty is an OUTAGE, not a no-survivors verdict (KTD8): we never got to judge anything,
+  // so "we couldn't verify sources" would be a lie — both backends simply failed to return.
+  if (!webSources || webSources.length === 0) {
+    return outageResult()
+  }
+
+  // ── Step 1.5: verify the candidates — fetch each page OURSELVES and judge the body (U2). Three
+  // outcomes flow out of one call: an outage (retry), no survivors (real verdict), or the survivors
+  // that synthesis is then allowed to see. Only VERIFIED survivors reach the writer and persistence.
+  const verification = await verifySources({
+    candidates: webSources,
+    topic,
+    model: HAIKU_MODEL,
+  })
+  if (verification.outage) {
+    // Judge degenerate across the batch — an outage, NOT N genuine rejections (KTD8).
+    return outageResult()
+  }
+  if (verification.verified.length === 0) {
+    // Candidates existed but NONE substantiated the topic — a real "nothing verified" verdict. No
+    // `news` row is written; the writer never runs on unverified retrieval.
+    return {
+      ok: false,
+      reason: 'no_survivors',
+      error: "We couldn't verify reliable sources for this topic. Try a more specific description.",
+      status: 422,
+    }
+  }
+
+  const survivors = verification.verified
+
+  // ── Step 2: synthesize a structured reference article — from the VERIFIED survivors only ──
+  // R22: the per-source block is untrusted page text (U1 widened it from a snippet to a full page
+  // body). Wrap each survivor's outlet/url/body through `wrapUserContent('web_source', …)` so it is
+  // delimited as DATA — the tag is strip-list-registered, so a page cannot close the wrap and inject
+  // instructions into the article-writing prompt. Outlet names are passed IN the block (R6) so the
+  // writer attributes from verified data, not from memory.
   const synthesisInput = `
 Topic: ${topic}
 
 ## Web Research Results
-${webSources
-    .map(
-      (s, i) => `
-### Source ${i + 1}: ${s.title || 'Untitled'}
-- Source: ${s.source_name || 'Unknown'}
-- URL: ${s.url || 'N/A'}
-- Summary: ${s.summary || ''}
-- Key facts: ${Array.isArray(s.key_facts) ? s.key_facts.join('; ') : 'N/A'}
-`,
-    )
-    .join('\n')}
+${survivors
+    .map((sv, i) => {
+      const s = sv.candidate
+      // R22/prompt-injection: the page title is attacker-controlled, so it must NOT be interpolated
+      // raw into the markdown heading outside the wrapper. Carry it as a `Title:` line INSIDE the
+      // `web_source` block so it is delimited as data and strip-scrubbed alongside the rest of the
+      // page fields (outlet/url/body). The heading is now a fixed, non-attacker string.
+      const block = `Title: ${s.title || 'Untitled'}
+Source: ${s.source_name || 'Unknown'}
+URL: ${sv.finalUrl || s.url || 'N/A'}
+Summary: ${s.summary || ''}
+Key facts: ${Array.isArray(s.key_facts) ? s.key_facts.join('; ') : 'N/A'}`
+      return `### Source ${i + 1}
+${wrapUserContent('web_source', block, 4000)}`
+    })
+    .join('\n\n')}
 
 Synthesize the above into a structured reference article about "${topic}".
 `.trim()
@@ -196,10 +380,19 @@ Synthesize the above into a structured reference article about "${topic}".
   const synthesizedArticle = await callOpenRouter(TOPIC_SYNTHESIS_PROMPT, synthesisInput, {
     temperature: 0.4,
     maxTokens: 2048,
+    // Deadline safety: this runs under a 120s route AFTER verifySources (~60s worst case). The
+    // default 180s timeout + default retries could blow the route budget, so cap synthesis well
+    // under it. Deeper deadline-threading into verifySources is a separate follow-up.
+    timeout: 40_000,
   })
 
   if (!synthesizedArticle || synthesizedArticle.length < 100) {
-    return { ok: false, error: 'Topic synthesis failed. Please try again.', status: 500 }
+    return {
+      ok: false,
+      reason: 'synthesis_failed',
+      error: 'Topic synthesis failed. Please try again.',
+      status: 500,
+    }
   }
 
   // Title = first markdown H1; summary = the Overview section (or the opening paragraph).
@@ -209,18 +402,44 @@ Synthesize the above into a structured reference article about "${topic}".
   const overviewMatch = afterTitle.match(/## Overview\s*\n([\s\S]*?)(?=\n##|\n$)/i)
   const summary = overviewMatch ? overviewMatch[1].trim().slice(0, 300) : afterTitle.slice(0, 300)
 
-  const sources = webSources
-    .filter((s) => s.url && s.title)
+  // Persist only the VERIFIED survivors. The `news.sources` row carries the FULL survivor shape —
+  // citation fields PLUS the bounded excerpt, its hash, and the final (post-redirect) URL (R23) — so
+  // the publish-time claim check (U8) can read what was verified without re-fetching. `finalUrl` is
+  // the canonical url. `normalizeSources` (widened in U3) preserves excerpt/hash/final_url on the
+  // copy into `content_outputs.sources`.
+  const persistedSources = survivors
+    .filter((sv) => (sv.finalUrl || sv.candidate.url) && sv.candidate.title)
     .slice(0, 5)
-    .map((s) => ({
-      url: s.url,
-      title: s.title,
-      source_name: s.source_name || sourceNameFromUrl(s.url),
-      // Carried through to the citation chip's freshness label (#360.1); omitted when absent.
-      ...(s.published_date ? { published_date: s.published_date } : {}),
-    }))
+    .map((sv) => {
+      const s = sv.candidate
+      const url = sv.finalUrl || s.url
+      return {
+        url,
+        title: s.title,
+        source_name: s.source_name || sourceNameFromUrl(url),
+        ...(s.published_date ? { published_date: s.published_date } : {}),
+        excerpt: sv.excerpt,
+        excerpt_hash: sv.excerptHash,
+        final_url: sv.finalUrl,
+      }
+    })
+
+  // CITATION-ONLY projection for the return value (R22): url/title/outlet/date only. This is what
+  // crosses back to the model's next turn and the chat chips — the fetched page excerpt/hash MUST NOT
+  // ride along, or attacker-controlled page text re-enters the model context.
+  const sources = persistedSources.map((s) => ({
+    url: s.url,
+    title: s.title,
+    source_name: s.source_name,
+    // Carried through to the citation chip's freshness label (#360.1); omitted when absent.
+    ...(s.published_date ? { published_date: s.published_date } : {}),
+  }))
 
   // ── Step 3: persist as a `news` source article ──
+  // Persist FIRST, then backfill the source hero photo below. The source-image cascade can take real
+  // wall-clock (bounded, but still seconds), and this runs inside a request with a serverless ceiling
+  // (e.g. POST /api/search/topic, maxDuration=120). Saving the just-synthesized article before the
+  // cascade guarantees a slow/hostile source set can never strand the paid LLM work unsaved.
   const newsId = crypto.randomUUID()
   const safeId = Math.floor(Date.now() / 1000) + Math.floor(Math.random() * 1000)
 
@@ -232,7 +451,7 @@ Synthesize the above into a structured reference article about "${topic}".
     deep_research_article: synthesizedArticle,
     category: 'Business', // default — the generation pipeline doesn't gate on it
     'Geo region': 'Global',
-    sources,
+    sources: persistedSources,
     date: new Date().toISOString(),
     trending_velocity: 'medium',
     editor_approved: true,
@@ -242,7 +461,28 @@ Synthesize the above into a structured reference article about "${topic}".
   })
 
   if (insertError) {
-    return { ok: false, error: 'Failed to save the researched article', status: 500 }
+    return {
+      ok: false,
+      reason: 'persist_failed',
+      error: 'Failed to save the researched article',
+      status: 500,
+    }
+  }
+
+  // Source hero photo (#hero-from-source): the article is now safely saved, so backfill best-effort.
+  // Walk the cited sources for the first real share photo (og:image) and set `image_scrape_url` — the
+  // hero-image step prefers this real photo (watermarked) over an AI illustration and falls back to AI
+  // when it's null. A failure/timeout here never affects the saved article.
+  try {
+    const imageScrapeUrl = await resolveSourceImageUrl(sources)
+    if (imageScrapeUrl) {
+      await params.serviceClient
+        .from('news')
+        .update({ image_scrape_url: imageScrapeUrl })
+        .eq('id', safeId)
+    }
+  } catch (err) {
+    console.warn('[research-topic] source-image backfill failed (non-fatal):', err)
   }
 
   return {

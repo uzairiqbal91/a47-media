@@ -2,6 +2,7 @@ import { WorkflowChatTransport } from '@ai-sdk/workflow'
 import type { UIMessage } from 'ai'
 
 import type { AgentTaskStatus, AgentWaitReason } from '@/lib/agent/durable/contracts'
+import type { ChatAttachmentRef } from '@/lib/agent/chat-attachments'
 
 export const A47_AGENT_TASK_STORAGE_PREFIX = 'a47-agent-task:v1'
 
@@ -29,6 +30,7 @@ export interface A47WorkflowChatTransportOptions {
   workspaceId: string
   conversationId?: string | null
   initialStartIndex?: number
+  attachments?: readonly ChatAttachmentRef[]
   clientRequestId?: () => string
   fetch?: typeof fetch
   onTaskId?: (taskId: string) => void
@@ -151,6 +153,9 @@ export function createA47WorkflowChatTransport(
           ? sessionStorage.getItem(keys.conversationId) ?? undefined
           : options.conversationId ?? undefined,
         clientRequestId: options.clientRequestId?.() ?? crypto.randomUUID(),
+        ...(options.attachments?.length
+          ? { attachments: options.attachments }
+          : {}),
       },
       headers,
       credentials,

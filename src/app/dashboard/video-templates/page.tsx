@@ -5,9 +5,10 @@ export const metadata = {
 }
 
 /**
- * Legacy route — video templates now live as a tab under /dashboard/templates.
- * Kept as a redirect so bookmarks and in-flight links resolve (listed in CLAUDE.md Key URLs).
+ * Legacy route — the Video Templates catalog now lives on the staff-gated `/dashboard/handbook`
+ * (dashboard-consolidation, Jul 2026 — R10). Kept as a redirect so old bookmarks resolve; the
+ * handbook enforces the `is_staff` gate.
  */
 export default function VideoTemplatesRedirect() {
-  redirect('/dashboard/templates?tab=video-templates')
+  redirect('/dashboard/handbook')
 }

@@ -109,6 +109,41 @@ describe('A47 WorkflowChatTransport wrapper', () => {
     expect(body).not.toHaveProperty('conversation_id')
   })
 
+  it('forwards pending attachment references with the durable turn request', async () => {
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(
+      sseStream([{ type: 'finish', finishReason: 'stop' }]),
+      { headers: { 'x-workflow-run-id': taskId } },
+    ))
+    const transport = createA47WorkflowChatTransport({
+      workspaceId,
+      conversationId,
+      attachments: [{
+        path: `${workspaceId}/uploads/reference.png`,
+        name: 'reference.png',
+      }],
+      fetch: fetchImpl,
+    })
+
+    await readAll(await transport.sendMessages({
+      chatId: conversationId,
+      messages: [{
+        id: 'user-attachment',
+        role: 'user',
+        parts: [{ type: 'text', text: 'use this image' }],
+      }] as UIMessage[],
+      trigger: 'submit-message',
+      messageId: undefined,
+      abortSignal: undefined,
+    }))
+
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toMatchObject({
+      attachments: [{
+        path: `${workspaceId}/uploads/reference.png`,
+        name: 'reference.png',
+      }],
+    })
+  })
+
   it('reconnects through the task-addressed stream endpoint using the stored tail index', async () => {
     const keys = a47AgentTaskStorageKeys(workspaceId)
     sessionStorage.setItem(keys.taskId, taskId)

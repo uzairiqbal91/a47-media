@@ -48,6 +48,7 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
       status: 'draft',
       confidenceScore: 0.9,
       createdAt: '2026-07-23T00:00:00.000Z',
+      creator: { id: 'publisher-1', name: 'Publisher' },
     }],
   },
   review_content: {
@@ -65,6 +66,7 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
       status: 'draft',
       confidenceScore: 0.9,
       createdAt: '2026-07-23T00:00:00.000Z',
+      creator: { id: 'publisher-1', name: 'Publisher' },
     }],
     count: 1,
   },
@@ -123,6 +125,26 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
   list_avatars: { avatars: [{ id: 'a', status: 'pending' }], count: 1 },
   delete_avatar: { id: 'a', deleted: true },
   resolve_partial_video: { contentOutputId: 'c', action: 'retry_failed' },
+  reframe_as_opinion: {
+    reframed: true,
+    research_derived: false,
+    sources: [],
+    instruction: 'Label it as opinion.',
+  },
+  read_image_url: {
+    description: 'A newsroom image.',
+    url: 'https://example.com/signed-image',
+    path: 'chat-attachments/ws/image.png',
+    bytes: 1024,
+    note: 'Temporary reference.',
+  },
+  watch_video: {
+    transcript: 'Transcript',
+    breakdown: 'Breakdown',
+    source_url: 'https://www.youtube.com/watch?v=abc',
+    model: 'google/gemini',
+    note: 'Ephemeral.',
+  },
   complete_task: { summary: 'done' },
 }
 
@@ -138,7 +160,7 @@ function injectUnknownFields(value: unknown): unknown {
 }
 
 describe('production agent tool registry', () => {
-  it('is the exact duplicate-free 17-tool inventory', () => {
+  it('is the exact duplicate-free 20-tool inventory', () => {
     const names = AGENT_TOOL_REGISTRY.map((tool) => tool.name)
 
     expect(names).toEqual(EXPECTED_AGENT_TOOLS)
@@ -366,6 +388,12 @@ describe('production agent tool registry', () => {
           action: 'accept_partial',
         },
       },
+      read_image_url: {
+        analyze_image: { completed: true },
+      },
+      watch_video: {
+        analyze_video: { completed: true },
+      },
     }
 
     for (const registration of AGENT_TOOL_REGISTRY) {
@@ -396,7 +424,7 @@ describe('production agent tool registry', () => {
     }
   })
 
-  it('validates representative success and invalid success results for all 17 tools', () => {
+  it('validates representative success and invalid success results for all 20 tools', () => {
     for (const tool of AGENT_TOOL_REGISTRY) {
       const envelope = {
         success: true,

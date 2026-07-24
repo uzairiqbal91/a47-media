@@ -43,6 +43,10 @@ import { callOpenRouter } from '@/lib/ai'
 import { createOpenRouterWorkflowModel } from '@/lib/ai/openrouter-workflow-model'
 import { createServiceClient } from '@/lib/supabase/service'
 import {
+  attachmentManifestFor,
+  type ChatAttachmentRef,
+} from '@/lib/agent/chat-attachments'
+import {
   resolveWorkspaceActor,
   type WorkspaceActorResult,
 } from '@/lib/workspace/resolve-workspace-actor'
@@ -75,7 +79,11 @@ export interface ProductionTaskRow {
   workspaceId: string
   actorUserId: string
   conversationId: string | null
-  input: { message?: unknown } | null
+  input: {
+    message?: unknown
+    attachments?: unknown
+    forbiddenTools?: unknown
+  } | null
   status: string
 }
 
@@ -283,6 +291,11 @@ async function runWorkflowAgentStream(
         actorUserId: loaded.task.actorUserId,
         conversationId: loaded.task.conversationId,
       },
+      forbiddenTools: Array.isArray(loaded.task.input?.forbiddenTools)
+        ? loaded.task.input.forbiddenTools.filter(
+            (value): value is any => typeof value === 'string',
+          )
+        : [],
       executeLocalTool: executeLocalWorkflowToolFromStep,
       sendEffectCommand: sendWorkflowEffectCommandFromStep,
       prepareApproval: async (approval) => await prepareWorkflowApprovalFromStep(loaded, approval),
@@ -599,6 +612,18 @@ async function loadProductionAgentTurn(
   if (!instruction.trim() || instruction.length > 10_000) {
     throw new Error('Agent task instruction is invalid')
   }
+  const attachments = Array.isArray(task.input?.attachments)
+    ? task.input.attachments.flatMap((value): ChatAttachmentRef[] => {
+        if (!value || typeof value !== 'object') return []
+        const row = value as Record<string, unknown>
+        if (typeof row.path !== 'string' || !row.path.trim()) return []
+        return [{
+          path: row.path,
+          ...(typeof row.name === 'string' ? { name: row.name } : {}),
+        }]
+      })
+    : []
+  const modelInstruction = attachmentManifestFor(instruction, attachments)
 
   const [systemPrompt, historyRows] = await Promise.all([
     runtime.buildSystemPrompt(task.workspaceId, task.actorUserId),
@@ -606,7 +631,7 @@ async function loadProductionAgentTurn(
   ])
   const messages: ModelMessage[] = [
     ...historyToModelMessages(historyRows),
-    { role: 'user', content: instruction },
+    { role: 'user', content: modelInstruction },
   ]
 
   if (task.conversationId) {

@@ -38,6 +38,7 @@ const PLATFORM_NAMES: Record<SocialPlatform, string> = {
   instagram: 'Instagram',
   linkedin: 'LinkedIn',
   x: 'X',
+  wordpress: 'WordPress',
 }
 
 const PLATFORM_ICONS: Record<SocialPlatform, string> = {
@@ -47,6 +48,7 @@ const PLATFORM_ICONS: Record<SocialPlatform, string> = {
   instagram: '📷',
   linkedin: '💼',
   x: '𝕏',
+  wordpress: '🌐',
 }
 
 export function UnifiedPostModal({

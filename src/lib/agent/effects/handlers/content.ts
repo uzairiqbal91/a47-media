@@ -15,11 +15,22 @@ import {
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { scoreContent, determineReviewStatus } from '@/lib/agent/confidence-scorer'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
+import {
+  categoryForModality,
+  clampIntentInt,
+  CUSTOM_TEXT_SPEC,
+  INTENT_BOUNDS,
+  isContentModality,
+  presetSpecNameForMediaModality,
+  type FormatIntent,
+} from '@/lib/content/format-intent'
+import { resolveWorkspaceReferences } from '@/lib/workspace/workspace-references'
 import type {
   AgentEffectHandler,
   AgentEffectHandlerContext,
   AgentEffectHandlerOutcome,
 } from '../executor'
+import { clientForAgentEffectHandler } from '../executor'
 
 export { CONTENT_PIPELINE_OPERATIONS }
 
@@ -140,8 +151,11 @@ const PAID_PIPELINE_OPERATIONS = new Set<string>([
 ])
 
 function serviceClientFromContext(context: AgentEffectHandlerContext): SupabaseClient {
-  const maybeClient = (context as { client?: SupabaseClient }).client
-  return maybeClient ?? ({} as SupabaseClient)
+  try {
+    return clientForAgentEffectHandler(context)
+  } catch {
+    return {} as SupabaseClient
+  }
 }
 
 function stringArg(args: Record<string, unknown>, key: string): string {
@@ -183,18 +197,100 @@ function normalizeModality(args: Record<string, unknown>): string {
   return raw.toLowerCase() === 'infographic' ? 'image' : raw.toLowerCase()
 }
 
-function prepareInputFromArgs(
+async function prepareInputFromArgs(
   context: AgentEffectHandlerContext,
   client: SupabaseClient,
-): PrepareRunInput & { client: SupabaseClient; context: AgentEffectHandlerContext } {
+): Promise<PrepareRunInput & { client: SupabaseClient; context: AgentEffectHandlerContext }> {
   const args = context.command.args
+  let lensId = stringArg(args, 'lens_id')
+  let formatSpecId = stringArg(args, 'format_spec_id')
+  let formatIntent: FormatIntent | undefined
+
+  const canQuery = typeof (client as { from?: unknown }).from === 'function'
+  if (!lensId && canQuery) {
+    const { data: workspace } = await client
+      .from('client_workspaces')
+      .select('lens_id')
+      .eq('id', context.workspaceId)
+      .single()
+    lensId = workspace?.lens_id ?? ''
+  }
+
+  const modality = normalizeModality(args)
+  if (!isContentModality(modality)) throw new Error('Invalid content modality.')
+  const description = stringArg(args, 'format_description').slice(
+    0,
+    INTENT_BOUNDS.descriptionMaxChars,
+  )
+  const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
+  const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+  const targetSeconds = clampIntentInt(args.target_seconds, INTENT_BOUNDS.maxSeconds)
+
+  if (!formatSpecId && modality === 'text' && canQuery) {
+    const { data } = await client
+      .from('format_specs')
+      .select('id')
+      .eq('format', CUSTOM_TEXT_SPEC.format)
+      .eq('spec_name', CUSTOM_TEXT_SPEC.specName)
+      .maybeSingle()
+    formatSpecId = data?.id ?? ''
+  } else if (!formatSpecId && canQuery) {
+    const preset = presetSpecNameForMediaModality(
+      modality as 'carousel' | 'audio' | 'image' | 'video',
+      {
+      slides: targetSlides,
+      seconds: targetSeconds,
+      },
+    )
+    const { data } = await client
+      .from('format_specs')
+      .select('id')
+      .eq('is_active', true)
+      .eq('spec_name', preset)
+      .maybeSingle()
+    formatSpecId = data?.id ?? ''
+    if (!formatSpecId) {
+      const { data: fallback } = await client
+        .from('format_specs')
+        .select('id')
+        .eq('is_active', true)
+        .eq('format', categoryForModality(modality))
+        .order('spec_name')
+        .limit(1)
+        .maybeSingle()
+      formatSpecId = fallback?.id ?? ''
+    }
+  }
+
+  if (description) {
+    formatIntent = {
+      modality,
+      description,
+      ...(targetWords ? { words: targetWords } : {}),
+      ...(targetSlides ? { slides: targetSlides } : {}),
+      ...(targetSeconds ? { seconds: targetSeconds } : {}),
+    }
+  }
+
+  let adHocReferences: string[] | undefined
+  if (Array.isArray(args.reference_images) && args.reference_images.length > 0) {
+    const checked = resolveWorkspaceReferences(
+      args.reference_images.filter((value): value is string => typeof value === 'string').slice(0, 6),
+      context.workspaceId,
+    )
+    if (!checked.ok) throw new Error('Reference image is not owned by this workspace.')
+    adHocReferences = checked.refs.map((reference) => `${reference.bucket}/${reference.path}`)
+  }
+
   return {
     publisherId: context.actorUserId,
-    lensId: stringArg(args, 'lens_id'),
-    formatSpecId: stringArg(args, 'format_spec_id'),
+    lensId,
+    formatSpecId,
+    formatIntent,
     articleNewsId: stringArg(args, 'article_id'),
     clientWorkspaceId: context.workspaceId,
     conversationId: context.task.conversationId ?? undefined,
+    adHocReferences,
     client,
     context,
   }
@@ -209,7 +305,7 @@ export function createContentEffectHandlers(
       switch (context.operationKey) {
       case 'prepare':
         return await runCheckpointed(context, {
-          run: async () => await capabilities.prepare(prepareInputFromArgs(context, client)),
+          run: async () => await capabilities.prepare(await prepareInputFromArgs(context, client)),
         })
       case 'generate-angles': {
         const prepare = await context.effects.getPriorCheckpoint('prepare')

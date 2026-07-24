@@ -1,18 +1,21 @@
 /**
- * Manual automation execution endpoint — "Run Now".
- * Triggers the full content generation pipeline for a single automation.
+ * Manual automation execution — "Run Now" (dashboard-consolidation Phase 2, U11).
  *
- * Auth: User session (not cron secret). Verifies ownership.
- * Execution: Synchronous — response returns after pipeline completes (30-90s).
+ * Runs the workspace agent headless via `runWorkspaceAgentTurn`, exactly as the scheduled cron does,
+ * attributed to the automation OWNER (`automations.publisher_id`). A run produces ONE unpublished
+ * draft in the workspace feed for review — it never auto-publishes.
+ *
+ * This is a BACKGROUND job: an agent turn can take minutes, so we authorize + validate synchronously,
+ * respond immediately (202), and run the turn in `after()` — a synchronous await would freeze the UI
+ * and risk a proxy timeout. The UI shows a running→done state and links to the produced draft.
  */
 
-import { NextRequest, NextResponse } from 'next/server'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { executeAutomation } from '@/lib/automation/pipeline'
+import { NextRequest, NextResponse, after } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
+import { runWorkspaceAgentTurn } from '@/lib/automation/agent-runner'
+import { notifyAutomationOutcome } from '@/lib/automation/notify'
 
-// 300, not 120: the infographic path's shared Seedream renderer allows up to 210s for the
-// render alone (+ bounded post-render legs) — a 120s budget killed the function mid-render
-// and stranded the run at 'generating'.
 export const maxDuration = 300
 
 export async function POST(
@@ -28,99 +31,85 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Verify ownership and load automation with relations (includes lens archived_at for validation)
-    const { data: automation, error: fetchError } = await supabase
+    // Client-scoped + onboarding-gated: anyone authorized for the workspace (creator OR staff) may run
+    // it. The helper fetches via a service client, so a colleague who didn't create it can still run it,
+    // and the run stays attributed to the OWNER (never the clicker).
+    const auth = await authorizeAutomationById(id, user.id, { requireOnboarded: true })
+    if (!auth.ok) return auth.response
+    const { client: serviceClient, ownerUserId, workspaceId } = auth
+
+    if (!workspaceId) {
+      return NextResponse.json(
+        { error: 'This automation is not attached to a client workspace and cannot run in the new engine.' },
+        { status: 400 },
+      )
+    }
+
+    // Load the instruction + name via the authorized (service) client.
+    const { data: automation } = await serviceClient
       .from('automations')
-      .select(`
-        *,
-        format_specs (id, format, spec_name),
-        lenses (id, name, archived_at)
-      `)
+      .select('name, selection_criteria')
       .eq('id', id)
-      .eq('publisher_id', user.id)
       .single()
 
-    if (fetchError || !automation) {
-      return NextResponse.json({ error: 'Automation not found' }, { status: 404 })
-    }
-
-    // Validate completeness
-    if (!automation.format_spec_id) {
+    const instruction =
+      typeof (automation?.selection_criteria as { instruction?: unknown } | null)?.instruction === 'string'
+        ? ((automation!.selection_criteria as { instruction: string }).instruction).trim()
+        : ''
+    if (!instruction) {
       return NextResponse.json(
-        { error: 'Cannot run: no content format selected. Edit this automation to choose a format.' },
-        { status: 400 }
+        { error: 'This automation has no instruction. Edit it to add one before running.' },
+        { status: 400 },
       )
     }
+    const automationName = (automation?.name as string | undefined) ?? 'Automation'
 
-    if (!automation.lens_id) {
-      return NextResponse.json(
-        { error: 'Cannot run: no House Lens selected. Edit this automation to choose a House Lens.' },
-        { status: 400 }
-      )
-    }
-
-    // Check if the lens is archived (from the JOIN above)
-    const lensData = automation.lenses as { archived_at: string | null } | { archived_at: string | null }[] | null
-    const lensRecord = Array.isArray(lensData) ? lensData[0] : lensData
-    if (lensRecord?.archived_at) {
-      return NextResponse.json(
-        { error: 'Cannot run: the selected House Lens has been archived. Edit this automation to choose a different lens.' },
-        { status: 400 }
-      )
-    }
-
-    // Expire stale runs stuck in 'generating' for over 10 minutes (e.g., Vercel timeout)
-    const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString()
-    const serviceClient = await createServiceClient()
-    await serviceClient
-      .from('runs')
-      .update({ status: 'failed', skip_reason: 'Expired: stuck in generating for over 10 minutes' })
-      .eq('automation_id', id)
-      .eq('status', 'generating')
-      .lt('created_at', tenMinutesAgo)
-
-    // Check for in-progress run (only genuinely active ones remain after cleanup)
-    const { count: inProgressCount } = await supabase
-      .from('runs')
-      .select('*', { count: 'exact', head: true })
-      .eq('automation_id', id)
-      .eq('status', 'generating')
-
-    if (inProgressCount && inProgressCount > 0) {
-      return NextResponse.json(
-        { error: 'A run is already in progress for this automation.' },
-        { status: 409 }
-      )
-    }
-
-    // Race guard: if last_run_at is very recent, a cron execution likely just ran
+    // Race guard: if last_run_at is very recent, a cron execution likely just ran (or is running).
     const twoMinutesAgo = new Date(Date.now() - 2 * 60 * 1000)
-    if (automation.last_run_at && new Date(automation.last_run_at) > twoMinutesAgo) {
+    const { data: fresh } = await serviceClient
+      .from('automations')
+      .select('last_run_at')
+      .eq('id', id)
+      .single()
+    if (fresh?.last_run_at && new Date(fresh.last_run_at) > twoMinutesAgo) {
       return NextResponse.json(
         { error: 'This automation just ran within the last 2 minutes. Please wait before running again.' },
-        { status: 409 }
+        { status: 409 },
       )
     }
 
-    // Execute with service client (needs RLS bypass for pipeline operations)
-    const result = await executeAutomation(automation, serviceClient)
+    // Stamp claim time so a concurrent cron tick will not also pick it up mid-run.
+    await serviceClient
+      .from('automations')
+      .update({ last_run_at: new Date().toISOString() })
+      .eq('id', id)
 
-    if (result.success) {
-      return NextResponse.json({
-        success: true,
-        runId: result.runId,
-        message: result.error || 'Content generated successfully',
-      })
-    } else {
-      return NextResponse.json({
-        success: false,
-        error: result.error || 'Automation execution failed',
-      })
-    }
+    // Fire the turn in the background, attributed to the OWNER, and respond immediately.
+    after(async () => {
+      try {
+        const outcome = await runWorkspaceAgentTurn({
+          workspaceId,
+          ownerUserId,
+          instruction,
+          serviceClient,
+        })
+        // Owner-facing signal (best-effort) so a background run that fails isn't invisible.
+        await notifyAutomationOutcome(serviceClient, {
+          automationId: id,
+          ownerUserId,
+          automationName,
+          outcome,
+        })
+      } catch (err) {
+        console.error('[RunNow] Background run failed:', err)
+      }
+    })
+
+    return NextResponse.json({ success: true, started: true }, { status: 202 })
   } catch (error) {
     console.error('[RunNow] Error:', error)
     return NextResponse.json(
-      { error: 'Failed to execute automation' },
+      { error: 'Failed to start automation run' },
       { status: 500 }
     )
   }

@@ -1,5 +1,14 @@
 import type { GraphicStructure } from '@/types/database'
 
+/** A rectangle the typesetter will cover with an opaque card, in normalized canvas fractions
+ *  (0–1). Fed into the field prompt as keep-calm guidance (U4). */
+export interface ReservedTextZone {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
 /**
  * Arm-B (probe-decided, 2026-07-19) infographic FIELD prompt: Seedream renders a text-free branded
  * visual field and the section text is drawn sharp-side by the overlay in
@@ -12,6 +21,15 @@ import type { GraphicStructure } from '@/types/database'
  * storyboard's AI-invented `design_specs.color_palette` — the brand's real look wins over what the
  * storyboard model made up. Seedream 5.0 has no working `negative_prompt`, so stray-text suppression
  * rides in the positive prompt.
+ *
+ * U4 hardening: the old single-sentence "ABSOLUTE RULE: NO text" was not enough — verified outputs
+ * still carried gibberish logos, badge-like marks, and literal objects (the model reads "no text"
+ * as "no paragraphs" and happily draws a fake wordmark). The suppression is now explicit about
+ * EVERY junk class (text fragments, logos/badges/watermarks, photorealistic literal objects), and
+ * the layout's reserved text-zone rectangles are passed as keep-calm regions so detail clusters in
+ * the gutters. RESIDUAL RISK (documented in the plan, KTD4): adherence is probabilistic — junk can
+ * still appear in EXPOSED background areas; the opaque zone masks (U2) are the reliability backstop
+ * for anything under text.
  */
 export const INFOGRAPHIC_FIELD_PROMPT = (
   graphicStructure: GraphicStructure,
@@ -21,7 +39,10 @@ export const INFOGRAPHIC_FIELD_PROMPT = (
   /** Brand palette directive from `loadClientImageBranding` — takes precedence when non-empty. */
   paletteDirective?: string,
   /** #369: the operator's free-form format/style request, when this is an agent free-form run. */
-  styleGuidance?: string
+  styleGuidance?: string,
+  /** U4: normalized rectangles the typesetter will cover with opaque cards — rendered into the
+   *  prompt as keep-calm regions so motifs cluster in the visible gutters. */
+  reservedZones?: ReservedTextZone[],
 ): string => {
   const { visual_hierarchy, slides_or_sections, design_specs } = graphicStructure
 
@@ -34,6 +55,11 @@ export const INFOGRAPHIC_FIELD_PROMPT = (
     ? paletteDirective.trim()
     : `Color palette: ${design_specs.color_palette?.join(', ') || '#1a1a2e, #e94560, #ffffff'}.`
 
+  const pct = (v: number) => `${Math.round(v * 100)}%`
+  const zoneLines = (reservedZones ?? [])
+    .map((z, i) => `- Zone ${i + 1}: vertical band y ${pct(z.y)} to ${pct(z.y + z.h)}, horizontal span x ${pct(z.x)} to ${pct(z.x + z.w)}`)
+    .join('\n')
+
   return `Design a single vertical editorial infographic BACKGROUND field (${ratioLabel} aspect ratio) for a news graphic about: "${articleTitle}". ${articleSummary}
 ${styleGuidance ? `\nREQUESTED STYLE (honor this): ${styleGuidance}\n` : ''}
 COMPOSITION:
@@ -41,14 +67,21 @@ COMPOSITION:
 - Primary focal point: ${visual_hierarchy.primary_focal_point}
 - Flow direction: ${visual_hierarchy.flow_direction}
 - Structure the canvas as ${Math.max(slides_or_sections.length, 2)} distinct stacked horizontal zones separated by subtle dividers, each zone a calm area of low visual complexity so text can be printed over it later.
-${motifs.length ? `- Zone motifs, in order: ${motifs.join('; ')}.` : ''}
+${motifs.length ? `- Zone motifs, in order (render each as a flat abstract ICON or geometric shape — never a photorealistic object): ${motifs.join('; ')}.` : ''}
 
 DESIGN:
 - ${paletteLine}
 - ${design_specs.icon_style || 'flat'} illustrative motifs and abstract shapes only.
 - Clean, professional, publication-ready editorial design with generous breathing room.
-
-ABSOLUTE RULE: the image must contain NO text of any kind — no words, letters, numbers, digits, typography, labels, captions, logos, watermarks, or UI elements. Purely abstract visual zones, icons and shapes. All wording is printed later by a separate typesetting step.`
+${zoneLines ? `
+RESERVED TEXT ZONES — these bands will be covered by text cards in a later typesetting step. Keep each listed band smooth, empty and LOW-DETAIL: flat colour, soft gradient or very subtle texture only. Concentrate ALL motifs, icons, dividers and decorative detail in the gutters BETWEEN the bands, never inside them:
+${zoneLines}
+` : ''}
+ABSOLUTE RULES — the image is a BACKGROUND ONLY. It must contain:
+1. NO text of any kind, anywhere: no words, letters, numbers, digits, typography, calligraphy, handwriting, labels, captions, headlines, speech bubbles, signs, posters, book or magazine covers, newspapers, documents, receipts, tickets, screens, or UI elements.
+2. NO logos, brand marks, wordmarks, monograms, badges, emblems, seals, stamps, crests, flags, watermarks, app icons, or social-media icons — not even abstract or partial ones.
+3. NO photorealistic literal objects, product shots, devices, packaging, or branded items — every motif is a flat abstract icon or geometric shape, never a real-world object.
+4. ONLY purely abstract visual zones, gradients, textures and flat icon shapes. All wording is printed later by a separate typesetting step.`
 }
 
 /**

@@ -5,6 +5,7 @@ import type {
   AgentEffectHandlerContext,
   AgentEffectHandlerOutcome,
 } from '../executor'
+import { clientForAgentEffectHandler } from '../executor'
 
 type VideoRoute = 'multi_scene' | 'avatar' | 'single_scene'
 type PartialAction = 'retry_failed' | 'accept_partial'
@@ -76,8 +77,11 @@ export interface MediaEffectCapabilities {
 }
 
 function serviceClientFromContext(context: AgentEffectHandlerContext): SupabaseClient {
-  const maybeClient = (context as { client?: SupabaseClient }).client
-  return maybeClient ?? ({} as SupabaseClient)
+  try {
+    return clientForAgentEffectHandler(context)
+  } catch {
+    return {} as SupabaseClient
+  }
 }
 
 function stringArg(args: Record<string, unknown>, key: string): string {

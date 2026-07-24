@@ -12,7 +12,7 @@
  * drives one insert cannot catch the eleventh site someone adds next month — a test
  * that reads every insert in the tree can.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -70,11 +70,11 @@ describe('content_outputs inserts bind the client workspace (U1)', () => {
   const sites = findContentOutputInserts()
 
   it('finds every known insert site — the scanner itself is not silently matching nothing', () => {
-    // Three, verified by grep: the automation pipeline insert + the agent media-bridge's two.
-    // Was ten before #370 retired the create wizard (−6), then four; plan 2026-07-20-003 removed
-    // the last legacy site (`/api/social-post/generate`, the retired Figma-carousel path). A higher
-    // count is fine (new features insert content); a lower one means the scanner broke and the
-    // per-site assertion below became vacuous.
+    // The automation pipeline insert (`generateContentForRun`, now driven by the workspace agent's
+    // generate_full_pipeline executor) + the agent media-bridge's two. Was ten before #370 retired the
+    // create wizard (−6); plan 2026-07-20-003 removed the last legacy site. A higher count is fine
+    // (new features insert content); a lower one means the scanner broke and the per-site assertion
+    // below became vacuous.
     expect(sites.length).toBeGreaterThanOrEqual(3)
   })
 
@@ -96,100 +96,4 @@ describe('content_outputs inserts bind the client workspace (U1)', () => {
       }
     },
   )
-})
-
-// ─── Behavioural: the automation call site no longer drops the workspace ───
-
-const prepareRunMock = vi.fn()
-const routeByFormatMock = vi.fn()
-
-vi.mock('@/lib/automation/orchestrator', () => ({
-  prepareRun: (...args: unknown[]) => prepareRunMock(...args),
-  routeByFormat: (...args: unknown[]) => routeByFormatMock(...args),
-}))
-
-// executeAutomation's own dependencies, stubbed to keep the test on the call site.
-vi.mock('@/lib/ai/openrouter', () => ({
-  callOpenRouter: vi.fn(),
-  parseAIResponse: vi.fn(),
-  callOpenRouterImageGen: vi.fn(),
-}))
-
-import { executeAutomation } from '@/lib/automation/pipeline'
-
-const WORKSPACE_ID = 'ws-1111'
-
-/** Chainable no-op Supabase mock — executeAutomation only writes stats/notifications. */
-function makeClient() {
-  const builder: Record<string, unknown> = {}
-  const chain = () => builder
-  builder.select = chain
-  builder.insert = chain
-  builder.update = chain
-  builder.eq = chain
-  builder.lt = chain
-  builder.gte = chain
-  builder.neq = chain
-  builder.is = chain
-  builder.order = chain
-  builder.limit = chain
-  builder.single = () => Promise.resolve({ data: null, error: null })
-  builder.maybeSingle = () => Promise.resolve({ data: null, error: null })
-  builder.then = undefined
-  return { from: () => builder } as never
-}
-
-beforeEach(() => {
-  vi.clearAllMocks()
-  routeByFormatMock.mockResolvedValue({
-    format: 'text',
-    isCarousel: false,
-    isAudio: false,
-    contentData: {},
-    storyboardData: {},
-    gatedForApproval: false,
-  })
-})
-
-describe('executeAutomation → prepareRun (U1)', () => {
-  it('passes the automation client_workspace_id through to the run', async () => {
-    prepareRunMock.mockResolvedValue({ skipped: true, reason: 'no matching articles' })
-
-    await executeAutomation(
-      {
-        id: 'auto-1',
-        name: 'Daily',
-        publisher_id: 'pub-1',
-        lens_id: 'lens-1',
-        format_spec_id: 'fmt-1',
-        client_workspace_id: WORKSPACE_ID,
-        selection_criteria: { topic_description: 'x' },
-      },
-      makeClient(),
-    )
-
-    expect(prepareRunMock).toHaveBeenCalledTimes(1)
-    expect(prepareRunMock.mock.calls[0][0]).toMatchObject({
-      clientWorkspaceId: WORKSPACE_ID,
-    })
-  })
-
-  it('leaves a self-serve automation unbound rather than inventing a workspace', async () => {
-    prepareRunMock.mockResolvedValue({ skipped: true, reason: 'no matching articles' })
-
-    await executeAutomation(
-      {
-        id: 'auto-2',
-        name: 'Self-serve',
-        publisher_id: 'pub-2',
-        lens_id: 'lens-2',
-        format_spec_id: 'fmt-2',
-        client_workspace_id: null,
-        selection_criteria: {},
-      },
-      makeClient(),
-    )
-
-    expect(prepareRunMock.mock.calls[0][0].clientWorkspaceId).toBeUndefined()
-  })
 })

@@ -1,0 +1,405 @@
+/**
+ * ENG-68 (plan 2026-07-22-001, U1+U2) — the content feed is workspace-scoped through the
+ * AUTHORIZED actor client, not the caller's RLS client, and each item carries its creator.
+ *
+ * Before U1 the primary query ran on the RLS-bound user client, so
+ * `content_outputs_select_own` (runs.publisher_id = auth.uid()) silently AND-ed the
+ * workspace filter: a staff co-viewer saw only content whose run THEY triggered. These
+ * tests pin the fix: the primary query goes through `actor.client` (the RLS client's
+ * `.from` is never touched), the workspace id is the real boundary, and a colleague's
+ * content is returned to an authorized co-viewer — hub feed and chat-scoped alike.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+let currentUser: { id: string } | null = { id: 'staff-b' }
+const rlsFrom = vi.fn()
+
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: async () => ({
+    auth: { getUser: async () => ({ data: { user: currentUser } }) },
+    from: rlsFrom,
+  }),
+}))
+vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
+  const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
+  return { ...actual, resolveWorkspaceActor: vi.fn() }
+})
+vi.mock('@/lib/compliance/regulated', () => ({
+  isRegulatedWorkspace: vi.fn(async () => false),
+}))
+
+import { GET } from './route'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+
+const WS = 'ws-1'
+const CONV_A = '11111111-2222-3333-4444-555555555555'
+
+// ─── Fluent-thenable query mock ────────────────────────────────────────────────
+// The route awaits the built query directly, so the chain must be thenable. Every
+// filter method records its call so tests can assert the real boundary was applied.
+
+type RecordedQuery = {
+  table: string
+  eq: Array<[string, unknown]>
+  in: Array<[string, unknown[]]>
+  lt: Array<[string, unknown]>
+  limit: number[]
+  /** Set when the route actually awaits the query — a built-but-never-awaited builder
+   *  (e.g. the automation short-circuit's abandoned primary query) never hits the DB. */
+  awaited: boolean
+}
+
+function makeQuery(data: unknown[], recorded: RecordedQuery, error: { message: string } | null = null) {
+  const q: Record<string, unknown> = {}
+  q.select = () => q
+  q.eq = (k: string, v: unknown) => {
+    recorded.eq.push([k, v])
+    return q
+  }
+  q.in = (k: string, v: unknown[]) => {
+    recorded.in.push([k, v])
+    return q
+  }
+  q.lt = (k: string, v: unknown) => {
+    recorded.lt.push([k, v])
+    return q
+  }
+  q.not = () => q
+  q.order = () => q
+  q.limit = (n: number) => {
+    recorded.limit.push(n)
+    return q
+  }
+  q.then = (resolve: (v: unknown) => unknown) => {
+    recorded.awaited = true
+    // PostgREST shape: an errored query resolves { data: null, error } — never rejects.
+    return Promise.resolve(error ? { data: null, error } : { data, error: null }).then(resolve)
+  }
+  return q
+}
+
+function makeActorClient(fixtures: {
+  contentOutputs?: unknown[]
+  agentTasks?: unknown[]
+  publishers?: unknown[]
+  /** When set, the content_outputs / publishers queries resolve with this postgrest error. */
+  contentOutputsError?: { message: string }
+  publishersError?: { message: string }
+}) {
+  const queries: RecordedQuery[] = []
+  const client = {
+    from: (table: string) => {
+      const data =
+        table === 'content_outputs'
+          ? (fixtures.contentOutputs ?? [])
+          : table === 'agent_tasks'
+            ? (fixtures.agentTasks ?? [])
+            : table === 'publishers'
+              ? (fixtures.publishers ?? [])
+              : []
+      const error =
+        table === 'content_outputs'
+          ? (fixtures.contentOutputsError ?? null)
+          : table === 'publishers'
+            ? (fixtures.publishersError ?? null)
+            : null
+      const recorded: RecordedQuery = { table, eq: [], in: [], lt: [], limit: [], awaited: false }
+      queries.push(recorded)
+      return makeQuery(data, recorded, error)
+    },
+  }
+  return { client: client as never, queries }
+}
+
+function authorize(client: never, actorUserId = 'staff-b') {
+  vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+    ok: true,
+    client,
+    actorUserId,
+    workspaceId: WS,
+    via: 'staff',
+  } as never)
+}
+
+// ─── Fixtures ──────────────────────────────────────────────────────────────────
+
+function coItem(over: Record<string, unknown> = {}) {
+  return {
+    id: 'co-1',
+    run_id: 'run-1',
+    content: { title: 'Colleague piece' },
+    version_number: 1,
+    is_current: true,
+    created_at: '2026-07-22T00:00:00Z',
+    status: 'final',
+    review_status: 'pending_review',
+    confidence_score: null,
+    reviewed_by: null,
+    reviewed_at: null,
+    rejection_reason: null,
+    carousel_structure: null,
+    carousel_copy: null,
+    generated_image_urls: null,
+    infographic_image: null,
+    audio_file: null,
+    video_url: null,
+    video_status: null,
+    hero_image: null,
+    runs: {
+      id: 'run-1',
+      format_spec_id: 'fs-1',
+      news_id: null,
+      publisher_id: 'staff-a',
+      conversation_id: CONV_A,
+      format_specs: { id: 'fs-1', spec_name: 'Social Post', format: 'text' },
+      news: null,
+    },
+    ...over,
+  }
+}
+
+function publisher(id: string, over: Record<string, unknown> = {}) {
+  return { id, display_name: 'Alice A', name: 'Alice Fallback', avatar_url: null, ...over }
+}
+
+function req(params: Record<string, string> = {}) {
+  const search = new URLSearchParams({ workspace_id: WS, ...params })
+  return { url: `http://localhost/api/content-feed?${search}` } as never
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  currentUser = { id: 'staff-b' }
+})
+
+describe('GET /api/content-feed — auth + boundary (U1)', () => {
+  it('401 when unauthenticated', async () => {
+    currentUser = null
+    expect((await GET(req())).status).toBe(401)
+  })
+
+  it('400 when workspace_id is missing', async () => {
+    const r = { url: 'http://localhost/api/content-feed' } as never
+    expect((await GET(r)).status).toBe(400)
+  })
+
+  it('403 when the actor is not authorized for the workspace (R5 isolation)', async () => {
+    // An account authorized only for W asks for workspace X: the resolver denies, the
+    // response is the same non-enumerating 403, and no query ever runs.
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: false,
+      reason: 'not_authorized',
+    } as never)
+    const res = await GET(req())
+    expect(res.status).toBe(403)
+    expect(rlsFrom).not.toHaveBeenCalled()
+  })
+
+  it('queries content_outputs through the actor client, never the RLS client, with the workspace as boundary', async () => {
+    const { client, queries } = makeActorClient({ contentOutputs: [coItem()] })
+    authorize(client)
+
+    const res = await GET(req())
+    expect(res.status).toBe(200)
+
+    const primary = queries.find((q) => q.table === 'content_outputs')
+    expect(primary).toBeDefined()
+    expect(primary!.eq).toContainEqual(['client_workspace_id', WS])
+    expect(primary!.eq).toContainEqual(['is_current', true])
+    // THE bug: this used to run on the RLS-bound user client.
+    expect(rlsFrom).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET /api/content-feed — cross-staff visibility (U1)', () => {
+  it("R1: a staff co-viewer sees content whose run a colleague triggered", async () => {
+    const { client } = makeActorClient({ contentOutputs: [coItem()] })
+    authorize(client)
+
+    const res = await GET(req())
+    const body = await res.json()
+    expect(body.items).toHaveLength(1)
+    expect(body.items[0].title).toBe('Colleague piece')
+  })
+
+  it("R2: chat-scoped — the co-viewer sees a colleague's content in the colleague's thread", async () => {
+    const { client, queries } = makeActorClient({ contentOutputs: [coItem()] })
+    authorize(client)
+
+    const res = await GET(req({ conversation_id: CONV_A }))
+    const body = await res.json()
+    expect(body.items).toHaveLength(1)
+    const primary = queries.find((q) => q.table === 'content_outputs')!
+    expect(primary.eq).toContainEqual(['runs.conversation_id', CONV_A])
+  })
+
+  it('solo preserved: the viewer still sees their own content exactly as before', async () => {
+    const own = coItem({
+      id: 'co-own',
+      runs: { ...coItem().runs, publisher_id: 'staff-b' },
+    })
+    const { client } = makeActorClient({ contentOutputs: [own] })
+    authorize(client)
+
+    const res = await GET(req())
+    const body = await res.json()
+    expect(body.items).toHaveLength(1)
+    expect(body.items[0].id).toBe('co-own')
+  })
+
+  it('ignores a malformed conversation_id rather than filtering on it (injection guard stays)', async () => {
+    const { client, queries } = makeActorClient({ contentOutputs: [coItem()] })
+    authorize(client)
+
+    const res = await GET(req({ conversation_id: 'not-a-uuid' }))
+    expect(res.status).toBe(200)
+    const primary = queries.find((q) => q.table === 'content_outputs')!
+    expect(primary.eq.find(([k]) => k === 'runs.conversation_id')).toBeUndefined()
+  })
+
+  it('source=automation still short-circuits on the actor client when no automation tasks exist', async () => {
+    const { client, queries } = makeActorClient({ agentTasks: [] })
+    authorize(client)
+
+    const res = await GET(req({ source: 'automation' }))
+    const body = await res.json()
+    expect(body.items).toEqual([])
+    // The automation id-set lookup ran on the actor client; the primary content query was
+    // built but abandoned before execution — it never hit the DB.
+    expect(queries.some((q) => q.table === 'agent_tasks')).toBe(true)
+    expect(queries.some((q) => q.table === 'content_outputs' && q.awaited)).toBe(false)
+  })
+
+  it('source=automation WITH a matching task: item carries fromAutomation AND creator, with no second agent_tasks query', async () => {
+    const { client, queries } = makeActorClient({
+      agentTasks: [{ conversation_id: CONV_A, trigger_type: 'automation' }],
+      contentOutputs: [coItem()],
+      publishers: [publisher('staff-a')],
+    })
+    authorize(client)
+
+    const body = await (await GET(req({ source: 'automation' }))).json()
+    expect(body.items).toHaveLength(1)
+    expect(body.items[0].fromAutomation).toBe(true)
+    expect(body.items[0].creator.name).toBe('Alice A')
+    // The automation id-set lookup ran once (early); the parallel enrichment block reuses it.
+    expect(queries.filter((q) => q.table === 'agent_tasks')).toHaveLength(1)
+    expect(queries.filter((q) => q.table === 'publishers')).toHaveLength(1)
+  })
+})
+
+describe('GET /api/content-feed — creator attribution (U2)', () => {
+  it("R4: an item produced by staff A carries creator.name = A's display name", async () => {
+    const { client } = makeActorClient({
+      contentOutputs: [coItem()],
+      publishers: [publisher('staff-a', { avatar_url: 'https://cdn.example/alice.png' })],
+    })
+    authorize(client)
+
+    const body = await (await GET(req())).json()
+    expect(body.items[0].creator).toEqual({
+      id: 'staff-a',
+      name: 'Alice A',
+      avatarUrl: 'https://cdn.example/alice.png',
+    })
+  })
+
+  it('resolves multiple creators for the page in ONE batch publishers query (no N+1)', async () => {
+    const itemA = coItem()
+    const itemB = coItem({
+      id: 'co-2',
+      run_id: 'run-2',
+      runs: { ...coItem().runs, id: 'run-2', publisher_id: 'staff-c' },
+    })
+    const { client, queries } = makeActorClient({
+      contentOutputs: [itemA, itemB],
+      publishers: [
+        publisher('staff-a'),
+        publisher('staff-c', { display_name: 'Carol C' }),
+      ],
+    })
+    authorize(client)
+
+    const body = await (await GET(req())).json()
+    expect(body.items[0].creator.name).toBe('Alice A')
+    expect(body.items[1].creator.name).toBe('Carol C')
+
+    const pubQueries = queries.filter((q) => q.table === 'publishers')
+    expect(pubQueries).toHaveLength(1)
+    const inCall = pubQueries[0].in.find(([k]) => k === 'id')
+    expect(inCall).toBeDefined()
+    expect(new Set(inCall![1] as string[])).toEqual(new Set(['staff-a', 'staff-c']))
+  })
+
+  it('falls back to `name` when display_name is null', async () => {
+    const { client } = makeActorClient({
+      contentOutputs: [coItem()],
+      publishers: [publisher('staff-a', { display_name: null, name: 'Alice Fallback' })],
+    })
+    authorize(client)
+
+    const body = await (await GET(req())).json()
+    expect(body.items[0].creator).toEqual({
+      id: 'staff-a',
+      name: 'Alice Fallback',
+      avatarUrl: null,
+    })
+  })
+
+  it('missing/unresolvable publisher → creator is null, no crash', async () => {
+    const { client } = makeActorClient({
+      contentOutputs: [coItem()],
+      publishers: [], // deleted account / legacy row
+    })
+    authorize(client)
+
+    const body = await (await GET(req())).json()
+    expect(body.items[0].creator).toBeNull()
+  })
+
+  it('null publisher_id (legacy run) → creator is null and no publishers query runs', async () => {
+    const legacy = coItem({
+      runs: { ...coItem().runs, publisher_id: null },
+    })
+    const { client, queries } = makeActorClient({ contentOutputs: [legacy] })
+    authorize(client)
+
+    const body = await (await GET(req())).json()
+    expect(body.items[0].creator).toBeNull()
+    expect(queries.some((q) => q.table === 'publishers')).toBe(false)
+  })
+
+  it("falls back to 'Unknown' when BOTH display_name and name are null", async () => {
+    const { client } = makeActorClient({
+      contentOutputs: [coItem()],
+      publishers: [publisher('staff-a', { display_name: null, name: null })],
+    })
+    authorize(client)
+
+    const body = await (await GET(req())).json()
+    expect(body.items[0].creator.name).toBe('Unknown')
+  })
+})
+
+describe('GET /api/content-feed — error contract', () => {
+  it('500s when the primary content_outputs query errors', async () => {
+    const { client } = makeActorClient({ contentOutputsError: { message: 'relation dropped' } })
+    authorize(client)
+
+    const res = await GET(req())
+    expect(res.status).toBe(500)
+  })
+
+  it('degrades to creator:null (never a 500) when the publishers attribution lookup errors', async () => {
+    const { client } = makeActorClient({
+      contentOutputs: [coItem()],
+      publishersError: { message: 'postgrest down' },
+    })
+    authorize(client)
+
+    const res = await GET(req())
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.items[0].creator).toBeNull()
+  })
+})

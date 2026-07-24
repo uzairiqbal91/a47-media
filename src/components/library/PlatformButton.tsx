@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button'
-import { Youtube, Facebook, Twitter, Instagram, Linkedin, Loader2 } from 'lucide-react'
+import { Youtube, Facebook, Twitter, Instagram, Linkedin, Globe, Loader2 } from 'lucide-react'
 import type { SocialPlatform } from '@/lib/social/posting-registry'
 
 interface PlatformButtonProps {
@@ -34,6 +34,8 @@ function getPlatformIcon(platform: SocialPlatform) {
       return <Instagram className="w-4 h-4 text-[#E4405F]" />
     case 'linkedin':
       return <Linkedin className="w-4 h-4 text-[#0A66C2]" />
+    case 'wordpress':
+      return <Globe className="w-4 h-4 text-[#21759B]" />
     default:
       return null
   }
@@ -53,6 +55,8 @@ function getPlatformName(platform: SocialPlatform): string {
       return 'Instagram'
     case 'linkedin':
       return 'LinkedIn'
+    case 'wordpress':
+      return 'WordPress'
     default:
       return platform
   }

@@ -17,5 +17,8 @@ export const TOOL_LABELS: Record<AgentToolName, string> = {
   list_avatars: 'Listing avatars',
   delete_avatar: 'Deleting the avatar',
   resolve_partial_video: 'Resolving the partial video',
+  reframe_as_opinion: 'Reframing as opinion',
+  read_image_url: 'Reading the image',
+  watch_video: 'Watching the video',
   complete_task: 'Wrapping up',
 }

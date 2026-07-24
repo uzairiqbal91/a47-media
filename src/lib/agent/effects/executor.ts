@@ -109,6 +109,7 @@ export type AgentEffectTask = Readonly<{
   runtime: string | null
   status: string
   cancelRequestedAt: string | null
+  forbiddenTools?: readonly string[]
 }>
 
 export type AgentEffectApproval = Readonly<{
@@ -150,6 +151,16 @@ export type AgentEffectHandlerContext = Readonly<{
   }>
   effects: AgentEffectHandlerEffects
 }>
+
+const EFFECT_HANDLER_CLIENTS = new WeakMap<object, SupabaseClient>()
+
+export function clientForAgentEffectHandler(
+  context: AgentEffectHandlerContext,
+): SupabaseClient {
+  const client = EFFECT_HANDLER_CLIENTS.get(context)
+  if (!client) throw new Error('Effect executor client is unavailable.')
+  return client
+}
 
 export type AgentEffectHandlerEffects = Readonly<{
   beginSubmission: () => Promise<void>
@@ -218,7 +229,7 @@ async function loadTaskFromDatabase(
   const { data, error } = await client
     .from('agent_tasks')
     .select(
-      'id, workspace_id, triggered_by, conversation_id, runtime, status, cancel_requested_at',
+      'id, workspace_id, triggered_by, conversation_id, runtime, status, cancel_requested_at, input',
     )
     .eq('id', taskId)
     .single()
@@ -235,6 +246,10 @@ async function loadTaskFromDatabase(
     runtime: data.runtime,
     status: data.status,
     cancelRequestedAt: data.cancel_requested_at,
+    forbiddenTools: Array.isArray((data.input as { forbiddenTools?: unknown } | null)?.forbiddenTools)
+      ? ((data.input as { forbiddenTools: unknown[] }).forbiddenTools)
+          .filter((value): value is string => typeof value === 'string')
+      : [],
   }
 }
 
@@ -548,6 +563,9 @@ export async function executeAgentEffectCommand(
   if (task.status !== 'running') {
     throw new AgentEffectExecutorError('TASK_NOT_EXECUTABLE', 409)
   }
+  if (task.forbiddenTools?.includes(command.toolName)) {
+    throw new AgentEffectExecutorError('TOOL_DISABLED', 403)
+  }
 
   let authorization: WorkspaceActorResult
   try {
@@ -815,7 +833,7 @@ export async function executeAgentEffectCommand(
     },
   })
   try {
-    outcome = await handler({
+    const handlerContext: AgentEffectHandlerContext = {
       command: { ...command, args },
       task,
       workspaceId: task.workspaceId,
@@ -835,7 +853,9 @@ export async function executeAgentEffectCommand(
         externalId: claim.operation.externalId,
       }),
       effects,
-    })
+    }
+    EFFECT_HANDLER_CLIENTS.set(handlerContext, client)
+    outcome = await handler(handlerContext)
   } catch (error) {
     throw asExecutorError(
       error,

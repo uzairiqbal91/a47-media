@@ -56,8 +56,8 @@ Key files and migrations:
 - `src/app/api/cron/poll-postforme-posts/route.ts` — per-minute reconciler (the correctness guarantee).
 - `src/lib/social/postforme-client.ts` — thin API client.
 - `src/lib/social/post-helpers.ts` — shared helpers, including `tryClaimPostUpload`.
-- `supabase/migrations/20260416_postforme_migration_prep.sql` — adds `postforme_account_id` column + bulk disconnects legacy rows.
-- `supabase/migrations/20260417_social_post_upload_cas.sql` — `try_claim_post_upload` Postgres function.
+- `supabase/migrations-archive/20260416_postforme_migration_prep.sql` — adds `postforme_account_id` column + bulk disconnects legacy rows.
+- `supabase/migrations-archive/20260417_social_post_upload_cas.sql` — `try_claim_post_upload` Postgres function.
 
 Scope: Facebook, Instagram, TikTok, YouTube go through Post for Me. LinkedIn and X keep their **direct** integrations under `src/app/api/linkedin/*` and `src/app/api/x/*` — LinkedIn because PFM's LinkedIn OAuth is broken, X because we need multi-tweet thread support that PFM doesn't provide.
 
@@ -85,7 +85,7 @@ Our original handler was comparing the secret string against `Authorization: Bea
 
 Post for Me's `GET /v1/social-accounts` returns every account connected under the API key — and the API key is tenant-wide (one key for the whole A47 tenant). Without filtering, our callback upserted *other users'* accounts into the current user's `social_connections` row, letting User B post to User A's YouTube channel.
 
-Fix: `listAccounts()` returns an `external_id` field that is whatever we passed at `auth-url` creation (we pass `user.id`). Filter client-side after fetching: `accounts.filter(a => a.external_id === user.id)`. See commit `f7f349b` and [#196 PR description](https://github.com/andreteow/a47-newsroom-platform-andre/pull/196).
+Fix: `listAccounts()` returns an `external_id` field that is whatever we passed at `auth-url` creation (we pass `user.id`). Filter client-side after fetching: `accounts.filter(a => a.external_id === user.id)`. See [#196 PR description](https://github.com/A47-AI/a47-newsroom-platform-andre/pull/196).
 
 ### 3. Race between `isPostAlreadyInProgress` and `markPostUploading`
 
@@ -112,7 +112,7 @@ Five real YouTube posts published successfully with zero webhook deliveries reac
 
 Each of these cost 10–30 minutes to chase down. Future-you: read these first if something "should work but isn't".
 
-- **Apex vs `www` redirect**: `a47media.com` 307-redirects to `www.a47media.com`. Webhook senders do not follow POST redirects. Always register the webhook URL against the same host the app serves on (check with `curl -sIL https://<host>/api/path`).
+- **Apex vs `www` redirect**: the canonical direction flipped on 2026-07-22 (ENG-28 / PR #420) — `www.a47media.com` now 308-redirects to the apex `a47media.com` (this note predates the flip; apex used to 307 to www). The principle is unchanged: webhook senders do not follow POST redirects. Always register the webhook URL against the canonical host (check with `curl -sIL https://<host>/api/path`).
 - **`rm -rf` does not stage deletions**: deleting directories under `src/` with `rm -rf` leaves them as unstaged deletions. If you then `git add <specific-file>` for your intentional changes, the deletions don't ship. Vercel pulls the *tracked* tree and the old files still compile. Use `git rm -rf` for directory removals, or `git add -A` if you're confident the whole working tree should go.
 - **Vercel env vars are injected at deploy time**: rotating `POSTFORME_WEBHOOK_SECRET` via `vercel env rm/add` does not affect running functions. You must trigger a new deploy (an empty commit is the fastest way) for the function to see the new value.
 - **Vercel 0ms build errors**: the first post-merge deployment errored with `state: ERROR` but `duration: 0ms` and empty build logs. That's a Vercel-side transient — not a code bug. An empty commit retriggered and built cleanly. Don't debug code for 0ms build errors; just retrigger.
@@ -383,8 +383,8 @@ Symptoms: zero hits on `/api/social/webhook` in `vercel logs`, while `social-pos
 
 ## References
 
-- PR #196: [andreteow/a47-newsroom-platform-andre#196](https://github.com/andreteow/a47-newsroom-platform-andre/pull/196)
-- Commits of interest: `f7f349b` (P1/P2/P3 fixes), `292a4f9b` (Svix signature verification), `14587b30` (poller cron)
+- PR #196: [A47-AI/a47-newsroom-platform-andre#196](https://github.com/A47-AI/a47-newsroom-platform-andre/pull/196)
+- Commits of interest: PR #196 (P1/P2/P3 fixes — the original commit was rebased away, cite the PR), `292a4f9b` (Svix signature verification), `14587b30` (poller cron)
 - Svix signature verification algorithm: <https://docs.svix.com/receiving/verifying-payloads/how-manual>
 - Post for Me API reference: <https://api.postforme.dev/docs>
 - CAS pattern used elsewhere in codebase: [byteplus-webhook-polling-race-condition-cas-idempotency.md](byteplus-webhook-polling-race-condition-cas-idempotency.md)

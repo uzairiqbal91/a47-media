@@ -1,0 +1,70 @@
+'use client'
+
+import { useState } from 'react'
+import { AlertCircle, FileDown, Loader2 } from 'lucide-react'
+import { articleDocxFilename, buildArticleDocx, DOCX_MIME_TYPE } from '@/lib/export/docx'
+
+/**
+ * Per-article "Download as .docx" (ENG-31, R5/R6). Builds the Word document client-side (the
+ * `docx` dep dynamic-imports on first use, so a slow first click is a real state, not a hang),
+ * then hands it to the browser via a blob anchor — mirroring `downloadText`'s mechanics.
+ */
+export function DownloadDocxButton({
+  markdown,
+  title,
+  className = '',
+}: {
+  markdown: string
+  title?: string
+  className?: string
+}) {
+  const [state, setState] = useState<'idle' | 'working' | 'failed'>('idle')
+
+  async function handleDownload() {
+    if (state === 'working') return
+    setState('working')
+    try {
+      const blob = await buildArticleDocx(markdown)
+      const file = new Blob([blob], { type: DOCX_MIME_TYPE })
+      const url = URL.createObjectURL(file)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = articleDocxFilename(title)
+      link.click()
+      // Defer the revoke: some browsers (notably Firefox) start the download fetch asynchronously
+      // after click(), and revoking synchronously can cancel it. A short delay lets it start.
+      setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      setState('idle')
+    } catch (error) {
+      console.error('Failed to build .docx:', error)
+      setState('failed')
+      setTimeout(() => setState('idle'), 3000)
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={handleDownload}
+      disabled={state === 'working'}
+      className={`inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground transition-colors disabled:opacity-60 ${className}`}
+    >
+      {state === 'working' ? (
+        <>
+          <Loader2 className="h-4 w-4 animate-spin" />
+          Preparing…
+        </>
+      ) : state === 'failed' ? (
+        <>
+          <AlertCircle className="h-4 w-4" />
+          Export failed
+        </>
+      ) : (
+        <>
+          <FileDown className="h-4 w-4" />
+          Download .docx
+        </>
+      )}
+    </button>
+  )
+}

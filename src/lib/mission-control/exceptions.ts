@@ -21,6 +21,7 @@ export type ExceptionKind =
   | 'compliance_approval'
   | 'content_review'
   | 'failed_run'
+  | 'failed_task'
   | 'agent_dispatch_stuck'
   | 'agent_wait_stuck'
   | 'agent_effect_indeterminate'
@@ -45,6 +46,7 @@ const KIND_PRIORITY: Record<ExceptionKind, number> = {
   compliance_approval: 0,
   content_review: 1,
   failed_run: 2,
+  failed_task: 3,
   agent_dispatch_stuck: 3,
   agent_wait_stuck: 0,
   agent_effect_indeterminate: 0,
@@ -165,7 +167,7 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
 
   // `count: 'exact'` gives the TRUE size of each lane even though we only fetch LANE_LIMIT of it.
   // That is what lets the cap be honest instead of silent.
-  const [approvals, reviews, failures, agentTasks] = await Promise.all([
+  const [approvals, reviews, failures, failedTasks, agentTasks] = await Promise.all([
     service
       .from('compliance_pieces')
       .select('id, client_workspace_id, created_at, language', { count: 'exact' })
@@ -188,6 +190,15 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
       .select('id, client_workspace_id, created_at, skip_reason', { count: 'exact' })
       .in('client_workspace_id', workspaceIds)
       .eq('status', 'failed')
+      .order('created_at', { ascending: true })
+      .limit(LANE_LIMIT),
+
+    service
+      .from('agent_tasks')
+      .select('id, workspace_id, created_at, error', { count: 'exact' })
+      .in('workspace_id', workspaceIds)
+      .eq('status', 'failed')
+      .in('trigger_type', ['automation', 'cron'])
       .order('created_at', { ascending: true })
       .limit(LANE_LIMIT),
 
@@ -268,6 +279,26 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
     })
   }
 
+  for (const task of (failedTasks.data ?? []) as Array<{
+    id: string
+    workspace_id: string
+    created_at: string
+    error: string | null
+  }>) {
+    const name = workspaces.get(task.workspace_id)
+    if (!name) continue
+    exceptions.push({
+      id: `task:${task.id}`,
+      kind: 'failed_task',
+      workspaceId: task.workspace_id,
+      workspaceName: name,
+      title: 'Automation run failed',
+      detail: task.error || 'The automated run failed without a reason.',
+      href: `/w/${task.workspace_id}`,
+      createdAt: task.created_at,
+    })
+  }
+
   for (const task of (agentTasks.data ?? []) as Array<{
     id: string
     workspace_id: string
@@ -296,7 +327,12 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
   }
 
   // The true size of every lane, BEFORE the cap — so a truncated queue can say so.
-  const total = (approvals.count ?? 0) + (reviews.count ?? 0) + (failures.count ?? 0) + (agentTasks.count ?? 0)
+  const total =
+    (approvals.count ?? 0) +
+    (reviews.count ?? 0) +
+    (failures.count ?? 0) +
+    (failedTasks.count ?? 0) +
+    (agentTasks.count ?? 0)
 
   return { exceptions: sortExceptions(exceptions), total }
 }
