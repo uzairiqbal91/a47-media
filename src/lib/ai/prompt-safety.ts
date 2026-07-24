@@ -32,12 +32,22 @@
  *       transcript
  *   - ingest/visual-identity.ts:
  *       scraped_content
+ *   - grounded-judge.ts (source verifier U2 / claim check U8):
+ *       source_body  — wrapped with a per-call nonce SUFFIX, e.g.
+ *       `<source_body_a3f19c>…`. The BASE name is registered below so the
+ *       compile-once `<source_body[^>]*>` regex strips any nonce-variant an
+ *       attacker embeds in the page body (the `_<nonce>` is soaked up by the
+ *       trailing `[^>]*`), while `wrapUserContent` adds the genuine nonce
+ *       wrapper AFTER inner sanitisation. This is the sec-03 v2 tier layered
+ *       on top of the v1 allowlist (see below).
  *
- * Future-proofing: nonce-wrapping (sec-03 v2 alternative) would replace
- * the static strip list with a per-call random nonce in each wrap (e.g.
- * `<transcript-abc12345>...`), letting the model rely on the nonce for
- * boundary detection. v1 ships the simpler allowlist; v2 can layer
- * nonce-wrap on top without breaking existing prompts.
+ * Nonce-wrapping (sec-03 v2, the stronger tier) uses a per-call random
+ * nonce SUFFIX on the wrap tag (e.g. `<source_body_a3f19c>...`), giving the
+ * model an unguessable closing boundary. It layers ON TOP OF the static
+ * allowlist rather than replacing it: register the BASE tag name here and the
+ * regex strips every nonce-variant an attacker embeds, so a page cannot close
+ * the wrap even by guessing the suffix. `grounded-judge.ts` is the first
+ * call site on this tier; v1 call sites above keep the plain allowlist.
  */
 
 /** Maximum length for user-provided text embedded in prompts */
@@ -56,7 +66,7 @@ const MAX_PROMPT_INPUT_LENGTH = 10_000
  * variants like `<transcript foo="bar">` are matched by the trailing
  * `[^>]*` pattern in the regex below.
  */
-const STRIPPED_TAG_NAMES = [
+export const STRIPPED_TAG_NAMES = [
   // Role + injection keywords
   'system',
   'user',
@@ -79,6 +89,13 @@ const STRIPPED_TAG_NAMES = [
   // is loaded into the agent's system prompt as ground truth. A wrapper whose tag is NOT
   // stripped can simply be closed and escaped from.
   'scraped_content',
+  // Grounded-judge base tag (U11 / grounded-judge.ts). The judge wraps an arbitrary
+  // attacker-controlled web page whose verdict gates publication — the single most
+  // hostile text-vs-boundary contest in the system. Wrapped with a per-call nonce
+  // SUFFIX (`<source_body_<nonce>>`), so this BASE name plus the trailing `[^>]*` in
+  // STRIPPED_TAG_REGEX strips every nonce-variant the page embeds. Belt (unguessable
+  // nonce) and braces (this registration) — see module JSDoc.
+  'source_body',
 ]
 
 /**
