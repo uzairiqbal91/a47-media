@@ -362,8 +362,8 @@ describe('WordPress publish route — source gate', () => {
     // The source-existence gate passes (research_derived + real sources), but the shipping body
     // over-claims / misattributes an outlet → checkClaims returns !ok. The route must refuse with a
     // 422 BEFORE the CAS claim (rpc) and the WordPress publish, mirroring the agent's own claim gate.
-    // `content` is a wrapper string so resolveArticleBody resolves a non-null body (a { text } shape
-    // resolves to null and would skip the check — this proves the check actually runs on a real body).
+    // The claim check judges `wpContent.markdown` (the text that actually ships) — here a plain-string
+    // body — so the guard runs on the real published content, not a resolver-picked fragment.
     vi.mocked(checkClaims).mockResolvedValueOnce({ ok: false, reason: 'misattributed to the wrong outlet' })
     const output = { id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: SOURCES, content: 'The mayor credited CBS News for the scoop.' }
     const svc = wpService(output, true)
@@ -377,16 +377,72 @@ describe('WordPress publish route — source gate', () => {
     expect(publishToWordPress).not.toHaveBeenCalled()
   })
 
-  it('skips the claim check for a non-text output (no resolvable body → checkClaims not called)', async () => {
-    // A carousel/image row carries a format sentinel, not an article body → resolveArticleBody null →
-    // there is nothing to claim-check, so checkClaims must NOT be called and publishing proceeds.
-    const output = { id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: SOURCES, content: 'CAROUSEL_FORMAT' }
+  it('claim-checks the FULL reconstructed blog body (intro + sections + conclusion), not just the conclusion — AE7 blog fix', async () => {
+    // resolveArticleBody (BODY_KEYS = body|full_text|conclusion) would surface ONLY the conclusion of a
+    // blog-post shape, but extractWordPressContent SHIPS introduction + every section + conclusion. The
+    // claim check must see the WHOLE shipping body, so a misattribution in the INTRODUCTION or a
+    // SECTION (the CBS/NY-Post AE7 bug) is caught — not silently skipped because it isn't in the tail.
+    const output = {
+      id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: SOURCES,
+      content: {
+        generation_meta: {}, quality_checks: {},
+        content: {
+          title: 'T',
+          introduction: 'INTRO: according to CBS News the mayor resigned.',
+          sections: [{ heading: 'Sec', body: 'SECTION-BODY paragraph.' }],
+          conclusion: 'CONCLUSION closing paragraph.',
+          meta_description: '', tags: [],
+        },
+      },
+    }
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
+
+    await wpPublish(wpReq('co'))
+
+    expect(checkClaims).toHaveBeenCalledTimes(1)
+    const passedBody = (vi.mocked(checkClaims).mock.calls[0][0] as { body: string }).body
+    expect(passedBody).toContain('INTRO: according to CBS News') // the introduction is checked…
+    expect(passedBody).toContain('SECTION-BODY paragraph.') // …and the sections…
+    expect(passedBody).toContain('CONCLUSION closing paragraph.') // …and the conclusion
+  })
+
+  it('claim-checks a newsletter body that resolveArticleBody would have SKIPPED entirely (null → no check)', async () => {
+    // A newsletter's inner keys are greeting/introduction/sections/sign_off — none in BODY_KEYS — so
+    // resolveArticleBody returns null and the OLD code skipped the claim check, shipping the whole
+    // newsletter unchecked. extractWordPressContent DOES assemble it, so checking `wpContent.markdown`
+    // now runs the guard on the real newsletter body.
+    const output = {
+      id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: SOURCES,
+      content: {
+        generation_meta: {}, quality_checks: {},
+        content: {
+          subject_line: 'S', preview_text: 'P', greeting: 'Hi',
+          introduction: 'NEWSLETTER-INTRO per Reuters.',
+          sections: [{ heading: 'H', body: 'NL-SECTION body.' }],
+          cta: { text: 't', button_text: 'b' }, sign_off: 'Bye',
+        },
+      },
+    }
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
+
+    await wpPublish(wpReq('co'))
+
+    expect(checkClaims).toHaveBeenCalledTimes(1)
+    const passedBody = (vi.mocked(checkClaims).mock.calls[0][0] as { body: string }).body
+    expect(passedBody).toContain('NEWSLETTER-INTRO per Reuters.')
+    expect(passedBody).toContain('NL-SECTION body.')
+  })
+
+  it('a non-text output with no publishable body is rejected (400) before the claim check', async () => {
+    // extractWordPressContent returns null for a content shape carrying no blog/newsletter/linkedin
+    // /body text → the route 400s "no text content" BEFORE the claim check, so checkClaims is not run.
+    const output = { id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: SOURCES, content: { carousel: { slides: 3 } } }
     vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
 
     const res = await wpPublish(wpReq('co'))
 
+    expect(res.status).toBe(400)
     expect(checkClaims).not.toHaveBeenCalled()
-    expect(res.status).toBe(200)
   })
 })
 

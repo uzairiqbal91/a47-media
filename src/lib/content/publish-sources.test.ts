@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   applyCaptionSources,
   sourcesGateReason,
@@ -180,5 +180,37 @@ describe('sourcesGateReason', () => {
   it('NULL with missing/unparseable created_at → reason (fail closed)', () => {
     expect(sourcesGateReason({ content_class: null, research_derived: false })).toBeTruthy()
     expect(sourcesGateReason({ content_class: null, research_derived: false, created_at: 'nope' })).toBeTruthy()
+  })
+})
+
+// ─── Unparseable boundary env → fail CLOSED (no NaN grandfather) ───
+// A typo'd CONTENT_CLASS_MIGRATION_TS makes Date.parse → NaN. A NaN right-hand side would make the
+// gate's `rowTs >= NaN` comparison ALWAYS false, silently grandfathering EVERY NULL-class row
+// (fail-open). The gate must instead fail CLOSED on a non-finite boundary — block every NULL-class
+// row, even one with an ancient created_at — and log loudly. Re-imported with a stubbed env.
+describe('unparseable CONTENT_CLASS_MIGRATION_TS → fail closed', () => {
+  it('blocks a NULL-class row (even with an old, otherwise-grandfatherable created_at) when the boundary env is garbage', async () => {
+    vi.resetModules()
+    vi.stubEnv('CONTENT_CLASS_MIGRATION_TS', 'not-a-real-timestamp')
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const mod = await import('./publish-sources')
+      // Loud misconfig signal fired at module load.
+      expect(errSpy).toHaveBeenCalled()
+      // A NULL-class row that, under a VALID boundary + this pre-migration created_at, would publish
+      // freely. With an unparseable boundary it must be REFUSED (fail closed), not grandfathered.
+      const out = {
+        content_class: null,
+        research_derived: false,
+        sources: SOURCES,
+        created_at: '2020-01-01T00:00:00Z',
+      }
+      expect(mod.applyCaptionSources(out, 'sneaky caption', 'x').blocked).toBe(true)
+      expect(mod.sourcesGateReason(out)).toBeTruthy()
+    } finally {
+      errSpy.mockRestore()
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
   })
 })

@@ -62,6 +62,25 @@ import type { ContentClass } from './content-class'
 export const CONTENT_CLASS_MIGRATION_TS =
   process.env.CONTENT_CLASS_MIGRATION_TS ?? '2026-07-24T10:32:31Z'
 
+/**
+ * The grandfather boundary as epoch-ms, parsed ONCE. `CONTENT_CLASS_MIGRATION_TS` is an operator-set
+ * env string; a typo (`2026-07-24 10:32 UTC`, an epoch, a placeholder) makes `Date.parse` return NaN.
+ * A NaN right-hand side would make the gate's `rowTs >= NaN` comparison ALWAYS false, silently
+ * grandfathering every post-migration NULL-class row — a fail-OPEN of the exact bypass this gate
+ * exists to close. So a non-finite boundary is treated as fail-CLOSED in {@link classifyDisposition}
+ * (every NULL-class row is refused), and we log loudly at module load so the misconfiguration is not
+ * silent. The valid fallback default keeps this finite in normal operation.
+ */
+const CONTENT_CLASS_MIGRATION_TS_MS = Date.parse(CONTENT_CLASS_MIGRATION_TS)
+if (!Number.isFinite(CONTENT_CLASS_MIGRATION_TS_MS)) {
+  console.error(
+    `[publish-sources] CONTENT_CLASS_MIGRATION_TS is not a parseable timestamp (${JSON.stringify(
+      CONTENT_CLASS_MIGRATION_TS,
+    )}); the NULL-class grandfather now fails CLOSED — every NULL-class row is blocked. ` +
+      'Set CONTENT_CLASS_MIGRATION_TS to the U5 code-deploy instant (an ISO-8601 timestamp).',
+  )
+}
+
 export interface SourcedOutput {
   sources?: unknown
   research_derived?: boolean | null
@@ -122,9 +141,15 @@ function classifyDisposition(output: SourcedOutput): PublishDisposition {
     default: {
       // NULL class → the time-bounded grandfather (KTD6).
       const ts = output.created_at ? Date.parse(output.created_at) : NaN
-      // Missing / unparseable created_at, OR created at/after the migration ⇒ fail CLOSED: a
-      // post-migration NULL is client-mintable via PostgREST and must not be read as permissive.
-      if (!Number.isFinite(ts) || ts >= Date.parse(CONTENT_CLASS_MIGRATION_TS)) {
+      // Fail CLOSED on ANY of: a missing/unparseable row created_at; an unparseable boundary constant
+      // (NaN would make `ts >= NaN` always false → grandfather everything, the fail-open we guard
+      // against); OR a row created at/after the migration — a post-migration NULL is client-mintable
+      // via PostgREST and must not be read as permissive. Only a genuine pre-migration row falls back.
+      if (
+        !Number.isFinite(ts) ||
+        !Number.isFinite(CONTENT_CLASS_MIGRATION_TS_MS) ||
+        ts >= CONTENT_CLASS_MIGRATION_TS_MS
+      ) {
         return { kind: 'blocked', reason: BLOCKED_POST_MIGRATION_NULL_REASON }
       }
       // A genuine pre-feature row → fall back to the OLD `research_derived`-based behavior.

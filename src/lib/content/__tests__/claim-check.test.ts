@@ -150,15 +150,18 @@ describe('checkClaims', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
-  it('puts the verified excerpts + outlet in the UNTRUSTED slot and the body in the question', async () => {
+  it('puts excerpts+outlet in the UNTRUSTED slot, the body in the WRAPPED checkedText slot (NOT the question), and marks outlets meaningful', async () => {
     judgeMock.mockResolvedValue(SUPPORTED)
     await checkClaims({ body: 'THE BODY TEXT', sources: NYPOST_SOURCES, contentClass: 'factual' })
     const arg = judgeMock.mock.calls[0][0]
     // Excerpt + outlet ride the wrapped/untrusted slot (attacker-influenced page text).
     expect(arg.untrustedText).toContain('New York Post')
     expect(arg.untrustedText).toContain('The hospital confirmed the incident occurred on Tuesday.')
-    // The semi-trusted body rides the question.
-    expect(arg.question).toContain('THE BODY TEXT')
+    // The semi-trusted body rides its OWN nonce-wrapped slot (injection isolation), NOT the question.
+    expect(arg.checkedText).toBe('THE BODY TEXT')
+    expect(String(arg.question ?? '')).not.toContain('THE BODY TEXT')
+    // Outlet labels are declared MEANINGFUL so the judge is not told "outlets none matter" (AE7 fix).
+    expect(arg.considerSourceLabels).toBe(true)
     // Default model is the stronger Sonnet (KTD10).
     expect(arg.model).toBe(CLAIM_CHECK_MODEL)
     expect(CLAIM_CHECK_MODEL).toBe('anthropic/claude-sonnet-4.5')

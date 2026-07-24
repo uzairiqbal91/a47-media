@@ -6,7 +6,6 @@ import { publishToWordPress, type WordPressFeaturedImage } from '@/lib/social/wo
 import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { checkClaims } from '@/lib/content/claim-check'
-import { resolveArticleBody } from '@/lib/content/article-body'
 import { formatSourceFootnote, normalizeSources, STRUCTURAL_SOURCES_MARKER } from '@/lib/content/sources'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
@@ -137,11 +136,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'This output has no text content to publish.' }, { status: 400 })
     }
 
-    // Research-source provenance gate (#provenance / AE9): a research-derived article must carry its
-    // sources into the published body. Refuse a derived piece with no attachable sources BEFORE the
-    // claim / any WordPress call; otherwise append a full `Sources` footnote to the markdown body.
-    // sourcesGateReason keys off research_derived + a non-empty source array, so a body that already
-    // contains the literal "Sources:" cannot satisfy it — an empty-sources piece is still refused.
+    // Source-verification gate (U7 / #provenance / AE9): keyed off the server-managed `content_class`
+    // (with the NULL grandfather), NOT research_derived + source-array length. A `factual` piece must
+    // carry attachable sources or it is refused BEFORE the claim check / any WordPress call;
+    // `factual_unverified` and a post-migration NULL are blocked outright. A fabricated "Sources:" line
+    // in the body cannot satisfy the gate — the check is on the class + persisted sources, not text.
     const gateReason = sourcesGateReason(details)
     if (gateReason) {
       return NextResponse.json(
@@ -152,23 +151,25 @@ export async function POST(req: NextRequest) {
 
     // Publish-time claim check (U8 / AE7): this route ships the FULL article body to a live blog, so
     // the same wrong-outlet / over-claim guard the agent's executePublishContent runs must gate it
-    // here too — not only the source-existence check above. Resolve the shipping body; a non-text
-    // output (resolveArticleBody → null) has no claims to check, so skip. checkClaims itself no-ops
-    // for non-`factual` classes, the kill switch, and empty verified excerpts, so this is safe to call
-    // unconditionally on a resolved body. Uses ONLY persisted excerpts — no re-fetch (KTD15).
-    const resolvedBody = resolveArticleBody(details.content)
-    if (resolvedBody) {
-      const claim = await checkClaims({
-        body: resolvedBody.body,
-        sources: details.sources,
-        contentClass: details.content_class,
-      })
-      if (!claim.ok) {
-        return NextResponse.json(
-          { error: claim.reason ?? 'the piece failed the publish-time claim check', code: 'claim_check_failed' },
-          { status: 422 },
-        )
-      }
+    // here too — not only the source-existence check above. CHECK THE EXACT TEXT THAT SHIPS:
+    // `wpContent.markdown` is the fully reconstructed body (blog: introduction + every section +
+    // conclusion; newsletter: greeting + introduction + sections + sign_off; LinkedIn: full_text).
+    // We deliberately do NOT feed `resolveArticleBody(details.content)` here — for structured
+    // long-form it returns only a FRAGMENT (a blog's conclusion) or NULL (a newsletter has no
+    // body/full_text/conclusion key), so it would judge a much smaller body than ships and let an
+    // intro/section misattribution (the CBS/NY-Post AE7 bug) past the check. `wpContent.markdown` is
+    // guaranteed non-empty (checked above). checkClaims itself no-ops for non-`factual` classes, the
+    // kill switch, and empty verified excerpts. Uses ONLY persisted excerpts — no re-fetch (KTD15).
+    const claim = await checkClaims({
+      body: wpContent.markdown,
+      sources: details.sources,
+      contentClass: details.content_class,
+    })
+    if (!claim.ok) {
+      return NextResponse.json(
+        { error: claim.reason ?? 'the piece failed the publish-time claim check', code: 'claim_check_failed' },
+        { status: 422 },
+      )
     }
     // A research_derived body ALWAYS gets the verified footnote — the gate above already guaranteed
     // real sources exist (empty → 422). Dedupe ONLY against the formatter's OWN structural marker
