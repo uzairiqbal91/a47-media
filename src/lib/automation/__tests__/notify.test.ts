@@ -59,6 +59,25 @@ describe('notifyAutomationOutcome', () => {
     expect(inserts[0]).toMatchObject({ type: 'automation_failed' })
   })
 
+  it('U6: surfaces the task failure reason in the automation_failed message (e.g. no-survivors)', async () => {
+    const { client, inserts } = stubClient()
+    await notifyAutomationOutcome(client, {
+      automationId: 'a1',
+      ownerUserId: 'owner1',
+      automationName: 'Daily roundup',
+      outcome: {
+        ok: true,
+        status: 'incomplete',
+        draftProduced: false,
+        failureReason: 'Could not verify any sources for the topic.',
+        ...okBase,
+      } as AgentTurnOutcome,
+    })
+    expect(inserts).toHaveLength(1)
+    expect(inserts[0]).toMatchObject({ type: 'automation_failed', publisher_id: 'owner1' })
+    expect(inserts[0].message).toContain('Could not verify any sources for the topic.')
+  })
+
   it('does NOT notify on benign non-runs (expected/transient)', async () => {
     for (const reason of ['not_onboarded', 'concurrency_limit', 'no_instruction', 'workspace_not_found'] as const) {
       const { client, inserts } = stubClient()

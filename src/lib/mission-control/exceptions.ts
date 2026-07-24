@@ -17,7 +17,7 @@ import { createServiceClient } from '@/lib/supabase/server'
  * so an item that appears here always opens.
  */
 
-export type ExceptionKind = 'compliance_approval' | 'content_review' | 'failed_run'
+export type ExceptionKind = 'compliance_approval' | 'content_review' | 'failed_run' | 'failed_task'
 
 export interface WorkspaceException {
   id: string
@@ -31,11 +31,13 @@ export interface WorkspaceException {
   createdAt: string
 }
 
-/** Most urgent first: a blocked publish beats an unreviewed draft beats a dead run. */
+/** Most urgent first: a blocked publish beats an unreviewed draft beats a dead run (production run or
+ *  unattended agent task — both are dead runs the operator must look at). */
 const KIND_PRIORITY: Record<ExceptionKind, number> = {
   compliance_approval: 0,
   content_review: 1,
   failed_run: 2,
+  failed_task: 3,
 }
 
 /**
@@ -97,7 +99,7 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
 
   // `count: 'exact'` gives the TRUE size of each lane even though we only fetch LANE_LIMIT of it.
   // That is what lets the cap be honest instead of silent.
-  const [approvals, reviews, failures] = await Promise.all([
+  const [approvals, reviews, failures, failedTasks] = await Promise.all([
     service
       .from('compliance_pieces')
       .select('id, client_workspace_id, created_at, language', { count: 'exact' })
@@ -120,6 +122,20 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
       .select('id, client_workspace_id, created_at, skip_reason', { count: 'exact' })
       .in('client_workspace_id', workspaceIds)
       .eq('status', 'failed')
+      .order('created_at', { ascending: true })
+      .limit(LANE_LIMIT),
+
+    // SIBLING lane to failed `runs` (KTD11): an UNATTENDED agent turn that failed has no `runs` row —
+    // `runWorkspaceAgentTurn` never creates one, and `runs` requires columns that never resolve on the
+    // F3 path — so the failure lives on `agent_tasks`. Its `workspace_id` IS the client workspace id.
+    // Scoped to unattended triggers (automation/cron): an interactive chat failure is watched live and
+    // must not clutter the exception queue. Same shape as the runs lane — oldest first, bounded.
+    service
+      .from('agent_tasks')
+      .select('id, workspace_id, created_at, error', { count: 'exact' })
+      .in('workspace_id', workspaceIds)
+      .eq('status', 'failed')
+      .in('trigger_type', ['automation', 'cron'])
       .order('created_at', { ascending: true })
       .limit(LANE_LIMIT),
   ])
@@ -189,8 +205,29 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
     })
   }
 
+  for (const t of (failedTasks.data ?? []) as Array<{
+    id: string
+    workspace_id: string
+    created_at: string
+    error: string | null
+  }>) {
+    const name = workspaces.get(t.workspace_id)
+    if (!name) continue
+    exceptions.push({
+      id: `task:${t.id}`,
+      kind: 'failed_task',
+      workspaceId: t.workspace_id,
+      workspaceName: name,
+      title: 'Automation run failed',
+      detail: t.error || 'The automated run failed without a reason.',
+      href: `/w/${t.workspace_id}`,
+      createdAt: t.created_at,
+    })
+  }
+
   // The true size of every lane, BEFORE the cap — so a truncated queue can say so.
-  const total = (approvals.count ?? 0) + (reviews.count ?? 0) + (failures.count ?? 0)
+  const total =
+    (approvals.count ?? 0) + (reviews.count ?? 0) + (failures.count ?? 0) + (failedTasks.count ?? 0)
 
   return { exceptions: sortExceptions(exceptions), total }
 }
