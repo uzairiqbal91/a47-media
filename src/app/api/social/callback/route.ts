@@ -6,37 +6,14 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-
-const WORKSPACE_COOKIE = 'pfm_workspace_connect'
-
-interface WorkspaceConnectContext {
-  workspaceId: string
-  platform: string
-  createdAt: number
-}
-
-function readWorkspaceContext(req: NextRequest): WorkspaceConnectContext | null {
-  const value = req.cookies.get(WORKSPACE_COOKIE)?.value
-  if (!value) return null
-  try {
-    const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as WorkspaceConnectContext
-    if (
-      !parsed.workspaceId ||
-      !parsed.platform ||
-      !Number.isFinite(parsed.createdAt) ||
-      Date.now() - parsed.createdAt > 10 * 60 * 1000
-    ) {
-      return null
-    }
-    return parsed
-  } catch {
-    return null
-  }
-}
+import {
+  clearWorkspaceConnectContext,
+  readWorkspaceConnectContext,
+} from '@/lib/social/workspace-connect-context'
 
 function redirectAndClear(url: URL) {
   const response = NextResponse.redirect(url)
-  response.cookies.delete(WORKSPACE_COOKIE)
+  clearWorkspaceConnectContext(response)
   return response
 }
 
@@ -52,7 +29,7 @@ function redirectAndClear(url: URL) {
  * and store the postforme_account_id.
  */
 export async function GET(req: NextRequest) {
-  const workspaceContext = readWorkspaceContext(req)
+  const workspaceContext = readWorkspaceConnectContext(req)
   const settingsUrl = new URL(
     workspaceContext ? `/w/${workspaceContext.workspaceId}/connectors` : '/dashboard/settings',
     req.url,

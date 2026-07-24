@@ -76,10 +76,13 @@ export function SocialConnectModal({
     setIsLoading(true)
     setError(null)
     try {
-      const res = await fetch('/api/social/connect', {
+      const endpoint = workspaceId
+        ? `/api/w/${workspaceId}/connectors/social/connect`
+        : '/api/social/connect'
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ platform: platformId, workspaceId }),
+        body: JSON.stringify({ platform: platformId }),
       })
       const data = await res.json()
       if (!res.ok || !data.auth_url) {

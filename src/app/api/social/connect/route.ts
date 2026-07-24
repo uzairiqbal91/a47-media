@@ -5,6 +5,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { setWorkspaceConnectContext } from '@/lib/social/workspace-connect-context'
 
 const VALID_PLATFORMS = new Set(['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'])
 
@@ -63,17 +64,7 @@ export async function POST(req: NextRequest) {
 
     const response = NextResponse.json({ auth_url: result.url, platform: result.platform })
     if (workspaceId) {
-      response.cookies.set(
-        'pfm_workspace_connect',
-        Buffer.from(JSON.stringify({ workspaceId, platform, createdAt: Date.now() })).toString('base64url'),
-        {
-          httpOnly: true,
-          sameSite: 'lax',
-          secure: process.env.NODE_ENV === 'production',
-          maxAge: 10 * 60,
-          path: '/',
-        },
-      )
+      setWorkspaceConnectContext(response, { workspaceId, platform })
     }
     return response
   } catch (error) {
