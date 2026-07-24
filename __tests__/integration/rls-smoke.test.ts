@@ -1740,3 +1740,122 @@ describe('publishers privileged-column guards cover INSERT (P0 — ENG-40 securi
     })
   })
 })
+
+// U4 — content_outputs.content_class is a server-managed column recording what a produced piece
+// expects of itself (creative / factual / factual_unverified). It shares the existing
+// content_outputs_block_sources_writes() guard (20260721 extended by 20260724) rather than adding a
+// second trigger, so these tests ALSO re-prove the pre-existing sources/research_derived arms still
+// reject forged writes after the CREATE OR REPLACE. The forge threat is the run's own publisher: the
+// content_outputs_{insert,update}_own policies let them write their own rows via PostgREST, so the
+// owner acts as `authenticated` with an OWNING userId (a run they own) — otherwise RLS filters the
+// row out and a BEFORE trigger that never fires reads as a false "guard permits" (db.ts SET-ROLE
+// note). NULL is deliberately client-writable at the DB layer (KTD6): the grandfather that makes a
+// legacy NULL safe is time-bounded in the U7 gate code, not in this DDL.
+describe('content_outputs content_class — server-managed (U4)', () => {
+  /** A content_outputs row on a run the returned user OWNS, so RLS matches their PostgREST writes. */
+  async function seedOwnedOutput(over: { contentClass?: string | null } = {}) {
+    return asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      const { runId } = await seedRun(db, owner)
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, content_class)
+           VALUES ($1, '"draft"'::jsonb, 1, true, 'final', $2) RETURNING id`,
+        [runId, over.contentClass ?? null],
+      )
+      return { owner, runId, outputId: rows[0].id }
+    })
+  }
+
+  it('lets the service role WRITE content_class — the real generation-pipeline path', async () => {
+    // Both verbs, service-role: INSERT a classified row, then re-classify it.
+    const runId = await asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      return (await seedRun(db, owner)).runId
+    })
+    const res = await asRole('service_role', null, async (db) => {
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, content_class)
+           VALUES ($1, '"draft"'::jsonb, 1, true, 'final', 'factual') RETURNING id`,
+        [runId],
+      )
+      return db.query(`UPDATE content_outputs SET content_class = 'factual_unverified' WHERE id = $1`, [
+        rows[0].id,
+      ])
+    })
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('blocks a client UPDATE changing content_class (42501)', async () => {
+    const { owner, outputId } = await seedOwnedOutput({ contentClass: 'factual' })
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET content_class = 'creative' WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('blocks a client UPDATE clearing content_class to NULL (the re-grandfather bypass)', async () => {
+    // IS DISTINCT FROM is NULL-safe, so clearing an assigned class is caught where a plain <> would
+    // wave it through — this is the door a client would use to make a post-migration row look legacy.
+    const { owner, outputId } = await seedOwnedOutput({ contentClass: 'factual_unverified' })
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET content_class = NULL WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('blocks a client INSERT carrying a non-NULL content_class (42501)', async () => {
+    const { owner, runId } = await seedOwnedOutput()
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(
+          `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, content_class)
+             VALUES ($1, '"forged"'::jsonb, 2, false, 'final', 'creative')`,
+          [runId],
+        )),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('ALLOWS a client INSERT with a NULL content_class at the DB layer — the gate time-bounds it (AE13)', async () => {
+    // The guard only stops a client MINTING a class; a NULL-class client row is legal DDL-side. The
+    // U7 gate is what refuses a post-migration NULL — this migration must NOT block it here, or a
+    // legitimate fresh client insert 500s.
+    const { owner, runId } = await seedOwnedOutput()
+    const res = await asRole('authenticated', owner, (db) =>
+      db.query(
+        `INSERT INTO content_outputs (run_id, content, version_number, is_current, status)
+           VALUES ($1, '"legit"'::jsonb, 2, false, 'final')`,
+        [runId],
+      ))
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('STILL rejects a forged sources / research_derived write after the function was replaced', async () => {
+    // The pre-existing 20260721 arms must survive the CREATE OR REPLACE. Prove both verbs.
+    const { owner, runId, outputId } = await seedOwnedOutput()
+    // UPDATE arm: flip research_derived / tamper sources.
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET research_derived = true WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET sources = '[{"url":"x"}]'::jsonb WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    // INSERT arm: supply provenance on a fresh client row.
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(
+          `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, research_derived)
+             VALUES ($1, '"forged"'::jsonb, 3, false, 'final', true)`,
+          [runId],
+        )),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('still lets a client write a NON-guarded column — not a blanket block', async () => {
+    const { owner, outputId } = await seedOwnedOutput()
+    const res = await asRole('authenticated', owner, (db) =>
+      db.query(`UPDATE content_outputs SET status = 'reviewed' WHERE id = $1`, [outputId]))
+    expect(res.rowCount).toBe(1)
+  })
+})
