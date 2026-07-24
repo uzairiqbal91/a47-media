@@ -37,6 +37,8 @@ import { scoreContent, determineReviewStatus } from './confidence-scorer'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
+import { checkClaims } from '@/lib/content/claim-check'
+import { resolveArticleBody } from '@/lib/content/article-body'
 import { submitAvatarGeneration, AvatarSubmitError } from '@/lib/ai/avatar-submit'
 import { getPresetById } from '@/lib/ai/ai-avatar-models'
 import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
@@ -837,7 +839,7 @@ async function executePublishContent(
   // Verify content belongs to workspace and is approved
   const { data: contentOutput } = await scoped.client
     .from('content_outputs')
-    .select('id, review_status, client_workspace_id, sources, research_derived, content_class, created_at')
+    .select('id, review_status, client_workspace_id, content, sources, research_derived, content_class, created_at')
     .eq('id', contentOutputId)
     .eq('client_workspace_id', scoped.workspaceId)
     .single()
@@ -852,6 +854,23 @@ async function executePublishContent(
   const gateReason = sourcesGateReason(contentOutput)
   if (gateReason) {
     return { success: false, error: gateReason }
+  }
+
+  // Publish-time claim check (U8): once the piece is known to CARRY its sources, judge the shipping
+  // body against those verified excerpts so a factual piece whose writer over-claimed or misattributed
+  // (e.g. crediting a claim to the wrong outlet — AE7) is refused before it ships. Class-skip + kill
+  // switch live inside checkClaims; it no-ops for non-text bodies (resolveArticleBody → null) and any
+  // non-`factual` class. Uses ONLY the persisted excerpts — no re-fetch (KTD15). Fails closed (KTD7).
+  const resolvedBody = resolveArticleBody((contentOutput as { content?: unknown }).content)
+  if (resolvedBody) {
+    const claim = await checkClaims({
+      body: resolvedBody.body,
+      sources: contentOutput.sources,
+      contentClass: contentOutput.content_class,
+    })
+    if (!claim.ok) {
+      return { success: false, error: claim.reason ?? 'the piece failed the publish-time claim check' }
+    }
   }
 
   // Route regulated content through the SAME publish chokepoint as the HTTP routes (U6/KTD7): a
