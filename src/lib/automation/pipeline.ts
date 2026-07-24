@@ -25,7 +25,8 @@ import {
   buildHeroImagePrompt,
 } from '@/lib/ai'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
-import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL, watermarkConfigFor } from '@/lib/content/hero-image'
+import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL } from '@/lib/content/hero-image'
+import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
 import { normalizeSources, appendFootnoteToTextContent } from '@/lib/content/sources'
 import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
@@ -975,11 +976,18 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
 
       // Paint the client's branded credit bar on EVERY hero — source photo AND AI illustration —
-      // using the masthead name + per-client colour/opacity overrides. No-op when disabled.
-      const brand = await loadBrandIdentity(run.client_workspace_id ?? null, client)
-      const overrides = await loadWatermarkOverrides(run.client_workspace_id ?? null, client)
-      const watermark = watermarkConfigFor(brand.name, overrides)
-      imageBytes = await applyHeroWatermark(imageBytes, watermark)
+      // using the masthead name + per-client colour/opacity overrides. Load the (cheap) overrides
+      // first and skip the heavier brand-identity load + compositing entirely when the watermark is
+      // disabled, so a client that opted out pays no extra round trips on the timeout-sensitive hero
+      // step.
+      const wsId = run.client_workspace_id ?? null
+      const overrides = await loadWatermarkOverrides(wsId, client)
+      const watermarkEnabled = overrides?.enabled ?? DEFAULT_WATERMARK.enabled
+      if (watermarkEnabled) {
+        const brand = await loadBrandIdentity(wsId, client)
+        const watermark = watermarkConfigFor(brand.name, overrides)
+        imageBytes = await applyHeroWatermark(imageBytes, watermark)
+      }
 
       const storagePath = `${runId}/hero-v1.png`
 

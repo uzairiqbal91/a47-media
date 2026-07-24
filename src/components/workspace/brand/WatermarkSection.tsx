@@ -7,13 +7,14 @@ import { Label } from '@/components/ui/label'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { DEFAULT_WATERMARK } from '@/lib/brand/watermark-defaults'
 
 /**
- * Brand tab · Source-image watermark — the A47 port of NewsroomOS's "Show watermark on source
- * images" client setting. When the agent uses a real photo from a cited source as the story hero,
- * this paints a branded bar (colour · opacity · text colour) with the masthead name/URL along the
- * bottom. Persisted to `brand_kits.watermark` via the workspace brand-kit route and read by the
- * source-photo hero path. AI-generated heroes (the fallback) are unaffected.
+ * Brand tab · Story-image watermark — the A47 port of NewsroomOS's "Show watermark on source
+ * images" client setting. Paints a branded bar (colour · opacity · text colour) with the masthead
+ * name/URL along the bottom of EVERY story hero — both real source photos and AI-generated images.
+ * Persisted to `brand_kits.watermark` via the workspace brand-kit route and applied centrally in the
+ * content pipeline (`applyHeroWatermark`).
  */
 
 interface WatermarkForm {
@@ -24,13 +25,10 @@ interface WatermarkForm {
   textColor: string
 }
 
-const DEFAULTS: WatermarkForm = {
-  enabled: true,
-  text: '',
-  barColor: '#FFFFFF',
-  barOpacity: 0.85,
-  textColor: '#626060',
-}
+// Form defaults derive from the single source of truth (server-side DEFAULT_WATERMARK) so the tab's
+// initial state can't drift from what the hero pipeline actually applies; `text` starts blank so the
+// hero falls back to the masthead name until the operator types a custom label.
+const DEFAULTS: WatermarkForm = { ...DEFAULT_WATERMARK, text: '' }
 
 const HEX = /^#[0-9a-fA-F]{6}$/
 

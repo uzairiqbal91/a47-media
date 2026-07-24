@@ -1,12 +1,13 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { WatermarkConfig } from '@/lib/content/hero-image'
+import { DEFAULT_WATERMARK, type WatermarkConfig } from '@/lib/brand/watermark-defaults'
 
 /**
  * Per-client watermark settings — the A47 port of NewsroomOS's "Show watermark on source images"
  * (client settings). Persisted on `brand_kits.watermark` (jsonb) and referenced by the workspace via
- * `client_workspaces.brand_kit_id`, exactly like `brand_kits.video_config`. The source-photo hero
- * (`renderSourceHeroBytes`) layers these over the masthead name so a client controls its own credit
- * bar (colour, opacity, text colour, and whether the bar shows at all).
+ * `client_workspaces.brand_kit_id`, exactly like `brand_kits.video_config`. The pipeline reads these
+ * (via `loadWatermarkOverrides`) and `applyHeroWatermark` layers them over the masthead name on EVERY
+ * hero (source photo AND AI illustration), so a client controls its own credit bar (colour, opacity,
+ * text colour, and whether the bar shows at all).
  *
  * Shape stored in the jsonb column (all optional — a partial override of `DEFAULT_WATERMARK`):
  *   { enabled?: boolean, text?: string, barColor?: string, barOpacity?: number, textColor?: string }
@@ -28,7 +29,7 @@ export function parseWatermarkSettings(value: unknown): Partial<WatermarkConfig>
   const v = value as Record<string, unknown>
   const out: Partial<WatermarkConfig> = {}
   if (typeof v.enabled === 'boolean') out.enabled = v.enabled
-  if (typeof v.text === 'string' && v.text.trim()) out.text = v.text.trim()
+  if (typeof v.text === 'string' && v.text.trim()) out.text = v.text.trim().slice(0, 64)
   if (typeof v.barColor === 'string' && HEX.test(v.barColor)) out.barColor = v.barColor
   if (typeof v.textColor === 'string' && HEX.test(v.textColor)) out.textColor = v.textColor
   if (typeof v.barOpacity === 'number' && v.barOpacity >= 0 && v.barOpacity <= 1) {
@@ -46,11 +47,15 @@ export function parseWatermarkSettings(value: unknown): Partial<WatermarkConfig>
 export function serializeWatermarkSettings(input: unknown): WatermarkSettings {
   const v = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
   const out: WatermarkSettings = {
-    enabled: typeof v.enabled === 'boolean' ? v.enabled : true,
-    barColor: typeof v.barColor === 'string' && HEX.test(v.barColor) ? v.barColor : '#FFFFFF',
-    textColor: typeof v.textColor === 'string' && HEX.test(v.textColor) ? v.textColor : '#626060',
+    enabled: typeof v.enabled === 'boolean' ? v.enabled : DEFAULT_WATERMARK.enabled,
+    barColor:
+      typeof v.barColor === 'string' && HEX.test(v.barColor) ? v.barColor : DEFAULT_WATERMARK.barColor,
+    textColor:
+      typeof v.textColor === 'string' && HEX.test(v.textColor) ? v.textColor : DEFAULT_WATERMARK.textColor,
     barOpacity:
-      typeof v.barOpacity === 'number' && v.barOpacity >= 0 && v.barOpacity <= 1 ? v.barOpacity : 0.85,
+      typeof v.barOpacity === 'number' && v.barOpacity >= 0 && v.barOpacity <= 1
+        ? v.barOpacity
+        : DEFAULT_WATERMARK.barOpacity,
   }
   if (typeof v.text === 'string' && v.text.trim()) out.text = v.text.trim().slice(0, 64)
   return out
