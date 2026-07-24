@@ -22,6 +22,7 @@ export async function verifyContentOutputOwnership(
       `
         id,
         run_id,
+        client_workspace_id,
         video_url,
         video_status,
         content,
@@ -33,6 +34,7 @@ export async function verifyContentOutputOwnership(
         sources,
         research_derived,
         content_class,
+        review_status,
         created_at,
         runs!inner(publisher_id)
       `
@@ -69,6 +71,7 @@ export async function verifyContentOutputWorkspace(
       `
         id,
         run_id,
+        client_workspace_id,
         video_url,
         video_status,
         content,

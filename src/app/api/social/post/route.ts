@@ -14,6 +14,7 @@ import {
 import { createPost, isTokenExpiredError, type PlatformConfigurations } from '@/lib/social/postforme-client'
 import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { applyCaptionSources } from '@/lib/content/publish-sources'
 import { beginPublishing } from '@/lib/compliance/publish-state'
 import {
@@ -88,19 +89,39 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
     }
 
-    // Editorial approval gate — workspace/Mission Control publishes ONLY.
+    // Editorial approval gate — client-workspace content ONLY.
     // `/api/content-feed/[id]/publish` already refuses anything that is not
     // 'approved' or 'published', and this route is now a live posting surface
     // for the very same client content (the workspace PublishDialog calls it),
     // so without this a staff operator could post a client's draft or an
     // explicitly REJECTED piece to that client's real social accounts.
-    // Self-serve library publishes are unaffected: that content has no review
-    // workflow, and its rows carry review_status 'draft' by default.
-    if (workspaceId && output.review_status !== 'approved' && output.review_status !== 'published') {
-      return NextResponse.json(
-        { error: 'This piece must be approved before it can be published.' },
-        { status: 400 },
-      )
+    //
+    // This keys on `output.client_workspace_id` — SERVER state — not on the
+    // request's `workspaceId`. Gating on the request field would let a caller
+    // skip the check simply by omitting it: the request would then fall to
+    // verifyContentOutputOwnership, which succeeds for the run's publisher, and
+    // a workspace owner is normally exactly that publisher.
+    //
+    // Self-serve library content is exempt: it has no review workflow and its
+    // rows carry client_workspace_id NULL with review_status 'draft'.
+    if (
+      output.client_workspace_id &&
+      output.review_status !== 'approved' &&
+      output.review_status !== 'published'
+    ) {
+      // A REGULATED workspace is exempt from this particular check, and only
+      // this one. Its approval is recorded through the compliance gate, which
+      // never writes review_status — /api/content-feed/[id]/review explicitly
+      // refuses to set it for a regulated workspace. Blocking here would make
+      // regulated publishing unreachable BEFORE assertPublishAllowed below, the
+      // chokepoint that actually authorizes it (independent approval, unchanged
+      // artifact, fresh ruleset). Checked lazily, so the common path pays nothing.
+      if (!(await isRegulatedWorkspace(serviceClient, output.client_workspace_id))) {
+        return NextResponse.json(
+          { error: 'This piece must be approved before it can be published.' },
+          { status: 400 },
+        )
+      }
     }
 
     // Enforce the same format-aware matrix server-side. Hiding a button in the
@@ -192,6 +213,18 @@ export async function POST(req: NextRequest) {
         { status: 409 }
       )
     }
+
+    // Invalidate the PREVIOUS attempt's identifiers. `try_claim_post_upload`
+    // re-claims the existing (content_output_id, platform) row on retry and does
+    // not clear these, so without this the reconciliation cron would poll the
+    // prior attempt's Post for Me id and settle this row from the wrong
+    // submission — and the webhook's completed-guard would then swallow the
+    // correct result. A stale `url` would likewise outlive a failed re-post.
+    await serviceClient
+      .from('content_output_posts')
+      .update({ external_id: null, url: null })
+      .eq('content_output_id', contentOutputId)
+      .eq('platform', platform)
 
     // Fire-and-forget: submit to Post for Me in background
     const userId = user.id

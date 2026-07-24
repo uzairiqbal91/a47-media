@@ -25,20 +25,36 @@ const POSTFORME_PLATFORMS = new Set(['youtube', 'tiktok', 'facebook', 'instagram
 /**
  * The takedown outcome for a post Post for Me owns: it exposes no per-post
  * delete API, so a human has to remove it on the platform.
- *
- * Since ENG-89 this also covers LinkedIn and X. Those two keep their direct
- * delete paths below for posts published BEFORE the cutover (which still have a
- * stored OAuth token), but a post published through Post for Me has no token,
- * so the direct path cannot possibly succeed. Reporting that as "reconnect
- * required" would be actively wrong — reconnecting now goes through Post for Me
- * and never stores a token, so the operator would retry forever instead of
- * doing the manual takedown a compliance retract actually requires.
  */
 function manualTakedown(platform: string): DeleteOutcome {
   return {
     deleted: false,
     error: `automated delete unsupported for ${platform} (post is managed by Post for Me, which exposes no delete API) — manual takedown required`,
   };
+}
+
+/**
+ * Was this post published through Post for Me rather than a retired direct
+ * integration?
+ *
+ * This MUST be decided from the post's own provenance, never from whether the
+ * owner happens to still have a stored OAuth token:
+ *
+ *   - Token absence is not a usable signal — `downloadTokenData` THROWS when the
+ *     object is missing, so a `!token` branch is unreachable.
+ *   - Token presence is actively dangerous. Since ENG-89 a linkedin/x
+ *     `content_output_posts.external_id` is a Post for Me post id (`sp_...`), not
+ *     a LinkedIn URN or a tweet id. An owner who still holds a legacy token would
+ *     take the direct path, LinkedIn would 404 on an id it never issued, and
+ *     `res.status === 404` is treated as "already gone" — so a compliance retract
+ *     would report a takedown that never happened while the post stayed live.
+ *
+ * `payload.postforme_post_id` is written by /api/social/post at submission time;
+ * the `sp_` prefix is the belt-and-braces check for rows that predate it.
+ */
+function isPostForMePost(externalId: string, payload?: Record<string, unknown> | null): boolean {
+  if (payload && typeof payload.postforme_post_id === 'string' && payload.postforme_post_id) return true;
+  return externalId.startsWith('sp_');
 }
 
 export async function deletePlatformPost(
@@ -50,6 +66,12 @@ export async function deletePlatformPost(
 ): Promise<DeleteOutcome> {
   if (!externalId) return { deleted: false, error: 'no external_id recorded for this channel — manual takedown required' };
   try {
+    // Provenance first: a Post for Me-published linkedin/x post can never be
+    // deleted through the direct APIs below, and attempting it reports a FALSE
+    // takedown (404 reads as "already gone"). See isPostForMePost.
+    if ((platform === 'linkedin' || platform === 'x') && isPostForMePost(externalId, payload)) {
+      return manualTakedown(platform);
+    }
     if (platform === 'linkedin') return await deleteLinkedIn(client, ownerUserId, externalId);
     if (platform === 'x') return await deleteX(client, ownerUserId, externalId, payload);
     if (POSTFORME_PLATFORMS.has(platform)) {
@@ -62,11 +84,12 @@ export async function deletePlatformPost(
 }
 
 async function deleteLinkedIn(client: DbClient, ownerUserId: string, urn: string): Promise<DeleteOutcome> {
+  // Reached only for a legacy direct-integration post (see the provenance gate
+  // in deletePlatformPost). A missing token THROWS out of downloadTokenData and
+  // is reported verbatim by the caller's catch.
   const token = (await downloadTokenData(client, ownerUserId, 'linkedin')) as Record<string, unknown>;
   const access_token = token?.access_token as string | undefined;
-  // No stored token => published through Post for Me (ENG-89), not the retired
-  // direct integration. Not a reconnect problem; it needs a manual takedown.
-  if (!access_token) return manualTakedown('linkedin');
+  if (!access_token) return { deleted: false, error: 'LinkedIn token missing — reconnect required for delete' };
 
   const res = await fetch(`https://api.linkedin.com/rest/posts/${encodeURIComponent(urn)}`, {
     method: 'DELETE',
@@ -87,9 +110,9 @@ async function deleteX(
   tweetId: string,
   payload?: Record<string, unknown> | null,
 ): Promise<DeleteOutcome> {
+  // Legacy direct-integration tweets only — see the provenance gate above.
   const token = (await downloadTokenData(client, ownerUserId, 'x')) as Record<string, unknown>;
-  // See deleteLinkedIn: a Post for Me-published tweet has no stored token.
-  if (!token?.access_token) return manualTakedown('x');
+  if (!token?.access_token) return { deleted: false, error: 'X token missing — reconnect required for delete' };
   const access_token = await refreshXTokenIfNeeded(client, ownerUserId, token);
 
   // A thread stores every tweet id in payload.tweet_ids — delete them all, not just the head, or

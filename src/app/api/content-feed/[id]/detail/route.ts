@@ -138,6 +138,11 @@ export async function GET(
     // the same helper the Library composer uses, so blog / newsletter / thread
     // shapes (which need their sections assembled, not a single key lookup)
     // pre-fill identically on both surfaces.
-    defaultText: outputDetails.carousel_copy?.caption ?? extractBestText(outputDetails),
+    // Truthiness, not `??`: an empty-string carousel caption must fall through to
+    // the assembled slide text, which is what the client helper this replaces did.
+    defaultText:
+      typeof outputDetails.carousel_copy?.caption === 'string' && outputDetails.carousel_copy.caption.trim()
+        ? outputDetails.carousel_copy.caption
+        : extractBestText(outputDetails),
   })
 }
