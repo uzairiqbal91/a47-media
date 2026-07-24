@@ -226,7 +226,11 @@ async function executeResearchTopic(
 
   const result = await researchTopicToArticle({ topic, userId, serviceClient })
   if (!result.ok) {
-    return { success: false, error: result.error }
+    // Carry the machine-readable failure reason (e.g. 'no_survivors' vs 'backend_unavailable')
+    // alongside the prose. The model must branch on a STABLE token, not English text: a real
+    // no_survivors verdict permits an opinion reframe, but a transient backend_unavailable outage
+    // forbids it (retry, don't reframe). `error` stays for back-compat.
+    return { success: false, error: result.error, data: { failure_reason: result.reason } }
   }
 
   return {
@@ -1253,9 +1257,12 @@ function executeReframeAsOpinion(args: Record<string, unknown>): ToolExecutionRe
       research_derived: false,
       sources: [],
       instruction:
-        'Reframe confirmed — this piece is OPINION and must carry NO sources. Produce it now with no ' +
-        'article link so it lands research_derived=false with an empty source list, and label it clearly ' +
-        'as opinion/analysis rather than reported fact.',
+        'Reframe confirmed — this piece is OPINION and must carry NO sources. Produce it through a ' +
+        'source-less MEDIA format (generate_video or generate_avatar) with NO article_id, so it lands ' +
+        'research_derived=false with an empty source list; label it clearly as opinion/analysis rather ' +
+        'than reported fact. Do NOT call generate_full_pipeline for this — that tool REQUIRES an article ' +
+        'and will throw without one; a source-less TEXT opinion reframe is not yet supported, so offer ' +
+        'the operator a video/avatar opinion piece instead.',
     },
   }
 }

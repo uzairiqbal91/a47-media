@@ -123,24 +123,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Content output not found" }, { status: 404 })
     }
 
-    // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
-    try {
-      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, String(tweet_text ?? ''))
-      if (clearance.regulated) await beginPublishing(serviceClient, String(content_output_id), user.id)
-    } catch (e) {
-      const mapped = publishBlockedToHttp(e)
-      if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
-      throw e
-    }
-
     // Research-source provenance gate (#provenance / AE9): a research-derived piece must ship its
-    // sources. Runs AFTER the compliance chokepoint and BEFORE the platform call / claim below.
-    // The X route takes CLIENT-SUPPLIED tweet text, so applyCaptionSources is the only hook that
-    // makes the sources ride the thread: it refuses a derived piece with no attachable sources, and
-    // otherwise appends a footnote/compact block. The appended tail is split into 280-char segments
-    // alongside the tweet body (structured-thread path pushes it as trailing segments). Do NOT add a
-    // hasSourcesBlock short-circuit here — a client caption containing the literal "Sources:" would
-    // be a one-line bypass; applyCaptionSources checks sources.length BEFORE its idempotency test.
+    // sources. Runs BEFORE the compliance chokepoint (matching the /api/social/post reference) so a
+    // derived piece with no attachable sources 422s here and never transitions the compliance piece
+    // to 'publishing' — and so the compliance caption pre-screen below sees the exact sourced caption
+    // that will ship. The X route takes CLIENT-SUPPLIED tweet text, so applyCaptionSources is the only
+    // hook that makes the sources ride the thread: it refuses a derived piece with no attachable
+    // sources, and otherwise appends a footnote/compact block. The appended tail is split into
+    // 280-char segments alongside the tweet body (structured-thread path pushes it as trailing
+    // segments). Do NOT add a hasSourcesBlock short-circuit here — a client caption containing the
+    // literal "Sources:" would be a one-line bypass; applyCaptionSources checks sources.length BEFORE
+    // its idempotency test.
     const baseTweet = String(tweet_text ?? "")
     const sourced = applyCaptionSources(owned, baseTweet, "x")
     if (sourced.blocked) {
@@ -152,6 +145,17 @@ export async function POST(req: NextRequest) {
     const sourcedTweet = sourced.caption
     // The portion applyCaptionSources appended (empty for non-research or already-blocked content).
     const sourcesTail = sourcedTweet.slice(baseTweet.length)
+
+    // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
+    // Pre-screens the sourced caption that will actually ship.
+    try {
+      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, sourcedTweet)
+      if (clearance.regulated) await beginPublishing(serviceClient, String(content_output_id), user.id)
+    } catch (e) {
+      const mapped = publishBlockedToHttp(e)
+      if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
+      throw e
+    }
 
     const video_url = owned.video_url ?? null
     const video_status = owned.video_status ?? null

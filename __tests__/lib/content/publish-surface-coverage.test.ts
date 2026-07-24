@@ -263,6 +263,22 @@ describe('WordPress publish route — source gate', () => {
     expect(arg.contentMarkdown).toContain('reuters.com')
   })
 
+  it('appends the verified footnote even when the body fabricates a bare "Sources:" line (structural dedupe, not substring)', async () => {
+    // A research body that already contains a fabricated bare "Sources:" must NOT satisfy the dedupe
+    // — the real, verified footnote (the `---\nSources:` rule + numbered list) is still appended, so
+    // real citations are never silently dropped. The gate above already guaranteed sources exist.
+    const output = { id: 'co', client_workspace_id: 'ws', research_derived: true, sources: SOURCES, content: { text: 'Article body.\n\nSources: trust me bro' } }
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
+
+    const res = await wpPublish(wpReq('co'))
+
+    expect(res.status).toBe(200)
+    const arg = vi.mocked(publishToWordPress).mock.calls[0][0] as { contentMarkdown: string }
+    expect(arg.contentMarkdown).toContain('---\nSources:')
+    expect(arg.contentMarkdown).toContain('reuters.com')
+    expect(arg.contentMarkdown).toContain('bloomberg.com')
+  })
+
   it('leaves a non-research article untouched', async () => {
     const output = { id: 'co', client_workspace_id: 'ws', research_derived: false, sources: SOURCES, content: { text: 'Article body.' } }
     vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))

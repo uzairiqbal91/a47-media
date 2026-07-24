@@ -119,20 +119,12 @@ export async function POST(req: NextRequest) {
     const owned = await verifyContentOutputOwnership(serviceClient, String(content_output_id), user.id)
     if (!owned) return NextResponse.json({ error: "Content output not found" }, { status: 404 })
 
-    // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
-    try {
-      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, String(text ?? ''))
-      if (clearance.regulated) await beginPublishing(serviceClient, String(content_output_id), user.id)
-    } catch (e) {
-      const mapped = publishBlockedToHttp(e)
-      if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
-      throw e
-    }
-
     // Research-source provenance gate (#provenance / AE9): the LinkedIn routes take CLIENT-SUPPLIED
-    // text, so the sources are appended here (not to the stored caption). Refuse a research-derived
-    // piece with no attachable sources before the claim/platform call, and post the returned caption.
-    // No hasSourcesBlock short-circuit — a client caption containing "Sources:" must not satisfy the
+    // text, so the sources are appended here (not to the stored caption). Runs BEFORE the compliance
+    // chokepoint (matching the /api/social/post reference) so a derived piece with no attachable
+    // sources 422s here and never transitions the compliance piece to 'publishing' — and so the
+    // compliance caption pre-screen below sees the exact sourced caption that will ship. No
+    // hasSourcesBlock short-circuit — a client caption containing "Sources:" must not satisfy the
     // gate; applyCaptionSources tests sources.length first, so an empty-sources piece is still refused.
     const sourced = applyCaptionSources(owned, String(text), "linkedin")
     if (sourced.blocked) {
@@ -142,6 +134,17 @@ export async function POST(req: NextRequest) {
       )
     }
     const captionToPublish = sourced.caption
+
+    // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
+    // Pre-screens the sourced caption that will actually ship.
+    try {
+      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, captionToPublish)
+      if (clearance.regulated) await beginPublishing(serviceClient, String(content_output_id), user.id)
+    } catch (e) {
+      const mapped = publishBlockedToHttp(e)
+      if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
+      throw e
+    }
 
     const claimed = await tryClaimPostUpload(serviceClient, {
       publisherId: user.id,

@@ -29,8 +29,9 @@
  *
  *   3. The judge sees the BODY ONLY and FAILS CLOSED (KTD7/KTD14). The URL and outlet name are
  *      attacker-chosen and never reach the judge (that is `judgeGrounded`'s contract). A judge
- *      failure DROPS the source. After the pool, `isDegenerateBatch` distinguishes a judge OUTAGE
- *      (every verdict identical) from N genuine "does-not-support" verdicts.
+ *      failure DROPS the source. After the pool, an OUTAGE is declared only when EVERY judged item
+ *      returned the fail-closed sentinel (`failed: true`) — a genuinely unanimous verdict (all
+ *      'supports' or all 'does_not_support') at temperature:0 is a real result, not an outage.
  *
  * Plan: docs/plans/2026-07-23-001-feat-source-verification-plan.md (U2).
  * Patterns followed: `src/lib/ingest/score-brand-asset.ts` (shared-cursor pool),
@@ -42,7 +43,6 @@ import { createHash } from 'node:crypto'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import {
   judgeGrounded,
-  isDegenerateBatch,
   type VerdictSchema,
   type GroundedVerdict,
 } from '@/lib/ai/grounded-judge'
@@ -263,6 +263,16 @@ async function fetchAndExtract(
 
   const httpStatus = res.status
 
+  // FINAL-port revalidation (SSRF defence-in-depth). The pre-connect port allowlist (80/443) only
+  // saw the ORIGINAL candidate URL; safeFetch follows up to 8 redirects and never re-checks the port
+  // per hop, so a candidate can 302 to `http://host:6379/` (Redis) etc. Re-validate the port on the
+  // FINAL resolved URL — reject any non-empty port that isn't 80/443 — BEFORE reading the body.
+  const finalPort = (() => { try { return new URL(finalUrl).port } catch { return '' } })()
+  if (finalPort && finalPort !== '80' && finalPort !== '443') {
+    cancelBody(res)
+    throw new SourceRejection('invalid_url', finalUrl, httpStatus)
+  }
+
   // FINAL-host social denylist (KTD12 belt-and-braces) — BEFORE reading any body, so a redirect to a
   // social host never reaches extraction or the judge.
   if (isSocialHost(finalUrl)) {
@@ -450,10 +460,17 @@ export async function verifySources(args: VerifySourcesArgs): Promise<VerifySour
   }
   await Promise.all(Array.from({ length: Math.min(VERIFY_CONCURRENCY, candidates.length) }, worker))
 
-  // Outage canary: if EVERY verdict that actually ran is identical, the judge is degenerate — treat
-  // the whole judged batch as an OUTAGE, not as N real "does-not-support" verdicts. Needs ≥2 verdicts.
+  // Outage canary: an outage is when EVERY judged item returned the FAIL-CLOSED SENTINEL
+  // (`failed: true`), not merely when the verdicts are identical. At temperature:0 a unanimous
+  // GENUINE verdict is EXPECTED and is a real result — all 'supports' → those pages verify; all
+  // 'does_not_support' → a real no_survivors verdict the U3 caller reframes on. Only a unanimous
+  // fail-closed sentinel (judge threw / timed out / returned closed) means the judge never actually
+  // ran — that is the transient outage the U3 caller must retry, NOT reframe. Using identical
+  // verdicts here would misread genuine unanimity as an outage, permanently blocking valid research
+  // and making the no_survivors→reframe path unreachable. `isDegenerateBatch` stays exported for
+  // other callers; it is just not the signal for THIS decision. Needs ≥2 judged items.
   const judged = results.filter((r): r is ItemResult & { verdict: GroundedVerdict } => !!r.verdict).map((r) => r.verdict)
-  const outage = judged.length >= 2 && isDegenerateBatch(judged)
+  const outage = judged.length >= 2 && judged.every((v) => v.failed)
 
   const verified: VerifiedSource[] = []
   const rejected: RejectedSource[] = []

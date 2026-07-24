@@ -340,11 +340,16 @@ Topic: ${topic}
 ${survivors
     .map((sv, i) => {
       const s = sv.candidate
-      const block = `Source: ${s.source_name || 'Unknown'}
+      // R22/prompt-injection: the page title is attacker-controlled, so it must NOT be interpolated
+      // raw into the markdown heading outside the wrapper. Carry it as a `Title:` line INSIDE the
+      // `web_source` block so it is delimited as data and strip-scrubbed alongside the rest of the
+      // page fields (outlet/url/body). The heading is now a fixed, non-attacker string.
+      const block = `Title: ${s.title || 'Untitled'}
+Source: ${s.source_name || 'Unknown'}
 URL: ${sv.finalUrl || s.url || 'N/A'}
 Summary: ${s.summary || ''}
 Key facts: ${Array.isArray(s.key_facts) ? s.key_facts.join('; ') : 'N/A'}`
-      return `### Source ${i + 1}: ${s.title || 'Untitled'}
+      return `### Source ${i + 1}
 ${wrapUserContent('web_source', block, 4000)}`
     })
     .join('\n\n')}
@@ -355,6 +360,10 @@ Synthesize the above into a structured reference article about "${topic}".
   const synthesizedArticle = await callOpenRouter(TOPIC_SYNTHESIS_PROMPT, synthesisInput, {
     temperature: 0.4,
     maxTokens: 2048,
+    // Deadline safety: this runs under a 120s route AFTER verifySources (~60s worst case). The
+    // default 180s timeout + default retries could blow the route budget, so cap synthesis well
+    // under it. Deeper deadline-threading into verifySources is a separate follow-up.
+    timeout: 40_000,
   })
 
   if (!synthesizedArticle || synthesizedArticle.length < 100) {

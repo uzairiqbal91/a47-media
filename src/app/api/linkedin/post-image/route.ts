@@ -196,19 +196,11 @@ export async function POST(req: NextRequest) {
     const owned = await verifyContentOutputOwnership(serviceClient, String(content_output_id), user.id)
     if (!owned) return NextResponse.json({ error: "Content output not found" }, { status: 404 })
 
-    // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
-    try {
-      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, typeof text === 'string' ? text : '')
-      if (clearance.regulated) await beginPublishing(serviceClient, String(content_output_id), user.id)
-    } catch (e) {
-      const mapped = publishBlockedToHttp(e)
-      if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
-      throw e
-    }
-
     // Research-source provenance gate (#provenance / AE9): client-supplied caption, so the sources
-    // (a compact block sized to LinkedIn's limit for an image output) are appended here. Refuse a
-    // research-derived piece with no attachable sources before the claim/platform call. No
+    // (a compact block sized to LinkedIn's limit for an image output) are appended here. Runs BEFORE
+    // the compliance chokepoint (matching the /api/social/post reference) so a derived piece with no
+    // attachable sources 422s here and never transitions the compliance piece to 'publishing' — and so
+    // the compliance caption pre-screen below sees the exact sourced caption that will ship. No
     // hasSourcesBlock short-circuit — applyCaptionSources checks sources.length first.
     const sourced = applyCaptionSources(owned, typeof text === "string" ? text : "", "linkedin")
     if (sourced.blocked) {
@@ -218,6 +210,17 @@ export async function POST(req: NextRequest) {
       )
     }
     const captionToPublish = sourced.caption
+
+    // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
+    // Pre-screens the sourced caption that will actually ship.
+    try {
+      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, captionToPublish)
+      if (clearance.regulated) await beginPublishing(serviceClient, String(content_output_id), user.id)
+    } catch (e) {
+      const mapped = publishBlockedToHttp(e)
+      if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
+      throw e
+    }
 
     // Select image from owned data (infographic, hero_image for text formats, or first generated)
     const urls: string[] = []

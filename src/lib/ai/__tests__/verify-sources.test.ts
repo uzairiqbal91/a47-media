@@ -4,10 +4,10 @@
  * The verifier fetches ATTACKER-CONTROLLED pages server-side and feeds them to a judge whose verdict
  * gates publication, so these tests exercise the security-critical branches: the model-memory
  * extraction path is never reached for social/non-HTML URLs, the streaming byte cap rejects (never
- * silently judges) an over-cap body, the judge sees the body only and fails closed, the degenerate-
- * batch canary distinguishes an outage from N real rejections, and no page-derived text leaks into a
- * rejection log. `safeFetch` and `judgeGrounded` are mocked; `isDegenerateBatch` stays REAL so the
- * outage canary is genuinely exercised. Responses are REAL streamable `Response` objects.
+ * silently judges) an over-cap body, the judge sees the body only and fails closed, the outage canary
+ * distinguishes a unanimous FAIL-CLOSED sentinel batch (a real judge outage) from genuinely unanimous
+ * verdicts (a real result), and no page-derived text leaks into a rejection log. `safeFetch` and
+ * `judgeGrounded` are mocked. Responses are REAL streamable `Response` objects.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { WebSource } from '@/lib/ai/research-topic'
@@ -164,6 +164,20 @@ describe('KTD12 — extraction path is ours; social + non-HTML never judged', ()
     expect(judgeMock).toHaveBeenCalledTimes(1)
   })
 
+  it('a candidate that redirects to a non-80/443 port on a public host is rejected (SSRF defence-in-depth); the judge is never reached', async () => {
+    // safeFetch follows redirects; the pre-connect port allowlist only saw the ORIGINAL URL. A 302
+    // to a Redis port on a public host must be re-checked on the FINAL resolved URL and rejected.
+    route({ 'https://bit.ly/redir': { finalUrl: 'http://public-host.example:6379/', response: makeResponse(html('anything')) } })
+
+    const res = await verifySources({ candidates: [cand('https://bit.ly/redir')], topic: 't', model: MODEL })
+
+    expect(res.verified).toHaveLength(0)
+    expect(res.rejected).toEqual([
+      { url: 'https://bit.ly/redir', finalUrl: 'http://public-host.example:6379/', reason: 'invalid_url', httpStatus: 200 },
+    ])
+    expect(judgeMock).not.toHaveBeenCalled()
+  })
+
   it('non-HTML content types (pdf/png/json) are rejected without judging', async () => {
     route({
       'https://a.com/f.pdf': { response: makeResponse('%PDF-1.7', { contentType: 'application/pdf' }) },
@@ -249,15 +263,16 @@ describe('timeouts and fail-closed judging', () => {
   })
 })
 
-describe('degenerate-batch canary (outage vs N rejections)', () => {
-  it('identical verdicts across the batch trip the canary → outage, not real verdicts', async () => {
+describe('outage canary (unanimous fail-closed sentinel vs genuine unanimity)', () => {
+  it('a batch where EVERY judged item is the fail-closed sentinel → outage', async () => {
     route({
       'https://a.example/1': { response: makeResponse(html('one')) },
       'https://b.example/2': { response: makeResponse(html('two')) },
       'https://c.example/3': { response: makeResponse(html('three')) },
     })
-    // Every judge answer is identical — the house hallucination signature.
-    judgeMock.mockResolvedValue({ verdict: 'supports', score: 5, failed: false })
+    // Every judge call FAILS CLOSED (failed:true) — the judge never actually ran on any page. This,
+    // not mere verdict unanimity, is the outage signal (a deterministic retry can't clear it).
+    judgeMock.mockResolvedValue(CLOSED)
 
     const res = await verifySources({
       candidates: [cand('https://a.example/1'), cand('https://b.example/2'), cand('https://c.example/3')],
@@ -269,6 +284,49 @@ describe('degenerate-batch canary (outage vs N rejections)', () => {
     expect(res.verified).toHaveLength(0)
     expect(res.rejected).toHaveLength(3)
     expect(res.rejected.every((r) => r.reason === 'judge_failed')).toBe(true)
+  })
+
+  it('identical GENUINE "supports" verdicts do NOT trip the canary — they verify', async () => {
+    route({
+      'https://a.example/1': { response: makeResponse(html('one on topic')) },
+      'https://b.example/2': { response: makeResponse(html('two on topic')) },
+      'https://c.example/3': { response: makeResponse(html('three on topic')) },
+    })
+    // At temperature:0, genuinely-supporting pages returning identical verdicts is EXPECTED — a real
+    // result, not an outage. They must verify, not be misread as a judge outage.
+    judgeMock.mockResolvedValue({ verdict: 'supports', score: 8, failed: false })
+
+    const res = await verifySources({
+      candidates: [cand('https://a.example/1'), cand('https://b.example/2'), cand('https://c.example/3')],
+      topic: 't',
+      model: MODEL,
+    })
+
+    expect(res.outage).toBe(false)
+    expect(res.verified).toHaveLength(3)
+    expect(res.rejected).toHaveLength(0)
+  })
+
+  it('identical GENUINE "does_not_support" verdicts do NOT trip the canary — they become rejections (outage:false)', async () => {
+    route({
+      'https://a.example/1': { response: makeResponse(html('off topic one')) },
+      'https://b.example/2': { response: makeResponse(html('off topic two')) },
+      'https://c.example/3': { response: makeResponse(html('off topic three')) },
+    })
+    // A batch of genuinely off-topic pages all answering does_not_support is a real no_survivors
+    // verdict (the U3 caller reframes on it), NOT a judge outage.
+    judgeMock.mockResolvedValue(OFF_TOPIC)
+
+    const res = await verifySources({
+      candidates: [cand('https://a.example/1'), cand('https://b.example/2'), cand('https://c.example/3')],
+      topic: 't',
+      model: MODEL,
+    })
+
+    expect(res.outage).toBe(false)
+    expect(res.verified).toHaveLength(0)
+    expect(res.rejected).toHaveLength(3)
+    expect(res.rejected.every((r) => r.reason === 'off_topic')).toBe(true)
   })
 })
 

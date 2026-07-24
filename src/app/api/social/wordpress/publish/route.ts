@@ -5,7 +5,7 @@ import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connec
 import { publishToWordPress, type WordPressFeaturedImage } from '@/lib/social/wordpress/wordpress-client'
 import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
-import { formatSourceFootnote, hasSourcesBlock, normalizeSources } from '@/lib/content/sources'
+import { formatSourceFootnote, normalizeSources, SOURCES_MARKER } from '@/lib/content/sources'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
 import type { ContentOutputDetails } from '@/types/content-output'
@@ -147,8 +147,15 @@ export async function POST(req: NextRequest) {
         { status: 422 },
       )
     }
+    // A research_derived body ALWAYS gets the verified footnote — the gate above already guaranteed
+    // real sources exist (empty → 422). Dedupe ONLY against the formatter's OWN structural marker
+    // (the `---\nSources:` rule + label it emits), NOT a bare `Sources:` substring: a generated body
+    // that fabricates the word "Sources:" must not satisfy the check and silently drop the real,
+    // verified citations. `hasSourcesBlock`'s shared bare-substring semantics stay untouched for the
+    // other routes; the WordPress dedupe is structural and local.
+    const STRUCTURAL_SOURCES_MARKER = `---\n${SOURCES_MARKER}`
     const contentMarkdown =
-      details.research_derived && !hasSourcesBlock(wpContent.markdown)
+      details.research_derived && !wpContent.markdown.includes(STRUCTURAL_SOURCES_MARKER)
         ? wpContent.markdown + formatSourceFootnote(normalizeSources(details.sources))
         : wpContent.markdown
 
