@@ -91,7 +91,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
     }
 
-
     // Enforce the same format-aware matrix server-side. Hiding a button in the
     // UI is not an authorization/content-validity boundary; a crafted request
     // must not send a text-only output to YouTube or Instagram.
@@ -120,8 +119,7 @@ export async function POST(req: NextRequest) {
     // Compliance chokepoint (U6/KTD7): a regulated piece cannot publish without a valid
     // independent approval, an unchanged artifact, and a fresh ruleset. The caption that will
     // actually ship is pre-screened for prohibited phrases here (it is NOT covered by the approved
-    // artifact hash). No-op for non-regulated. LinkedIn/X re-run the chokepoint with their own
-    // caption inside the delegated routes below.
+    // artifact hash). No-op for non-regulated.
     // Research-source provenance gate (#provenance): a research-derived piece must ship its sources
     // with it — a full `Sources` footnote for text, a compact `Sources:` caption block (sized to the
     // platform limit) for video/graphic/audio. Refuse the publish if a derived piece has no

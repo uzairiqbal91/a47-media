@@ -676,11 +676,17 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
 
   // The editorial approval gate has the same "one unguarded surface defeats it"
   // property as the source gate: the run publisher is normally the workspace
-  // owner, so an operator refused on one route can simply use another. A pure
-  // unit test of blockedByApprovalGate cannot catch a route that never calls it
-  // (proven: deleting the call from a route left every behavioral test green),
-  // so assert the WIRING structurally, exactly as the source gate does.
-  const APPROVAL_GATE_MARKER = /blockedByApprovalGate/
+  // owner, so an operator refused on one route can simply use another.
+  //
+  // This is a BACKSTOP for discovery only — the binding proof that each route
+  // actually refuses an unapproved piece lives in approval-gate-wiring.test.ts,
+  // which drives every handler with a rejected piece and asserts a 400. The
+  // marker's job here is to fail loudly when a NEW submitting route appears
+  // without the gate.
+  //
+  // It must match the CALL, not the import: `/blockedByApprovalGate/` alone is
+  // satisfied by the import line, so deleting the call would still pass.
+  const APPROVAL_GATE_MARKER = /blockedByApprovalGate\s*\([\s\S]{0,400}?\.blocked/
 
   it('every platform-submitting route wires the editorial approval gate', () => {
     const offenders = platformRoutes.filter((f) => !APPROVAL_GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
