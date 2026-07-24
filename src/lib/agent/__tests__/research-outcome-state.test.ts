@@ -1,0 +1,272 @@
+/**
+ * U10 (plan 2026-07-23-001, R21 / AE11) — the content-class decision must derive from SERVER-SIDE
+ * turn state, never from a model-supplied tool argument.
+ *
+ * `research_topic` records the verified outcome on a mutable per-turn holder the loop owns; the media
+ * executors read that holder to decide WHETHER a piece expects sources. `article_id` only selects
+ * WHICH sources attach. The security point (AE11): a page that persuades the model to omit `article_id`
+ * in the SAME turn research ran cannot force a source-less "creative" classification — because WHETHER
+ * comes from the recorded research outcome, not from the arguments.
+ *
+ * Coverage: the six U10 scenarios, culminating in AE11.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+// Keep the executeAgentTool preamble (resolveWorkspaceActor + assertToolEnabled) out of the way — the
+// unit under test is the OUTCOME derivation, not the authorization gate (covered elsewhere).
+vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
+  const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
+  return { ...actual, resolveWorkspaceActor: vi.fn() }
+})
+vi.mock('@/lib/agent/tool-policy', async (orig) => {
+  const actual = await orig<typeof import('@/lib/agent/tool-policy')>()
+  return { ...actual, assertToolEnabled: vi.fn(async () => {}) }
+})
+const researchTopicMock = vi.fn()
+vi.mock('@/lib/ai/research-topic', () => ({
+  researchTopicToArticle: (...a: unknown[]) => researchTopicMock(...a),
+}))
+// The fan-out limiter always allows here — U12 owns its own tests.
+vi.mock('@/lib/api/rate-limit', () => ({
+  checkRateLimit: vi.fn(() => ({ allowed: true, retryAfterSec: 0 })),
+}))
+
+import {
+  executeAgentTool,
+  resolveArticleSources,
+  createTurnResearchState,
+  type TurnResearchState,
+} from '@/lib/agent/agent-tools'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+
+const WS = '11111111-1111-1111-1111-111111111111'
+const USER = 'user-1'
+const ARTICLE_ID = 'news-abc'
+
+/** A `news` row lookup that returns `sources` for any article_id. `from` is exposed so a test can
+ *  assert the WHICH lookup was (or was NOT) performed. */
+function makeNewsClient(sources: unknown) {
+  const maybeSingle = vi.fn(async () => ({ data: sources == null ? null : { sources } }))
+  const or = vi.fn(() => ({ maybeSingle }))
+  const eq = vi.fn(() => ({ or }))
+  const select = vi.fn(() => ({ eq }))
+  const from = vi.fn(() => ({ select }))
+  return { client: { from } as unknown as SupabaseClient, from }
+}
+
+const LIVE_SOURCE = { url: 'https://reuters.com/world/story', title: 'Story', source_name: 'Reuters' }
+
+/** Drive `research_topic` through the real dispatcher with a shared turn-state holder, returning it so
+ *  the test can inspect what the SERVER recorded. `serviceClient` is only forwarded to the mocked
+ *  research call, so a bare stub suffices. */
+async function runResearch(turn: TurnResearchState, args: Record<string, unknown> = { topic: 'lim guan eng graft trial' }) {
+  return executeAgentTool(
+    'research_topic',
+    args,
+    WS,
+    USER,
+    {} as unknown as SupabaseClient,
+    null,
+    { research: turn },
+  )
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  ;(resolveWorkspaceActor as ReturnType<typeof vi.fn>).mockResolvedValue({
+    ok: true,
+    workspaceId: WS,
+    userId: USER,
+    isStaff: false,
+    workspace: { id: WS, content_language: 'en' },
+  })
+})
+
+describe('U10 — research_topic records the outcome from server state', () => {
+  it('records the factual outcome when research ran and returned survivors', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: true,
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE] },
+    })
+    const turn = createTurnResearchState()
+    expect(turn.outcome).toBeNull()
+
+    const res = await runResearch(turn)
+
+    expect(res.success).toBe(true)
+    expect(turn.outcome).toBe('factual')
+  })
+
+  it('records the unverified outcome when research ran and nothing survived', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: false,
+      reason: 'no_survivors',
+      error: 'Could not verify any sources for this topic.',
+      status: 422,
+    })
+    const turn = createTurnResearchState()
+
+    const res = await runResearch(turn)
+
+    expect(res.success).toBe(false)
+    expect(turn.outcome).toBe('unverified')
+  })
+
+  it('records NO outcome on a backend outage (must not read as a no-sources verdict)', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: false,
+      reason: 'backend_unavailable',
+      error: 'Research is temporarily unavailable.',
+      status: 503,
+    })
+    const turn = createTurnResearchState()
+
+    await runResearch(turn)
+
+    expect(turn.outcome).toBeNull()
+  })
+
+  it('records NO outcome when no research_topic ran in the turn', () => {
+    // A turn with no research call never touches the holder — it stays null (→ creative downstream).
+    const turn = createTurnResearchState()
+    expect(turn.outcome).toBeNull()
+  })
+
+  it("'factual' is STICKY: a LATER no_survivors does NOT overwrite an earlier verified outcome", async () => {
+    // Two research calls in one turn: topic A verifies (factual), topic B finds no survivors. The turn
+    // holder is a single scalar; a naive no_survivors write would clobber it to 'unverified' and then
+    // wrongly gate a media write that reuses topic A's article_id (→ factual_unverified, blocked). The
+    // earlier verified article's media write must NOT be blocked by a later unrelated failed research.
+    const turn = createTurnResearchState()
+
+    researchTopicMock.mockResolvedValueOnce({
+      ok: true,
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE] },
+    })
+    await runResearch(turn, { topic: 'verified topic A' })
+    expect(turn.outcome).toBe('factual')
+
+    researchTopicMock.mockResolvedValueOnce({
+      ok: false,
+      reason: 'no_survivors',
+      error: 'Could not verify any sources for this topic.',
+      status: 422,
+    })
+    await runResearch(turn, { topic: 'unrelated topic B' })
+
+    // Stays 'factual' — factual content IS available this turn from topic A.
+    expect(turn.outcome).toBe('factual')
+  })
+})
+
+describe('U10 — media writes derive WHETHER from turn state, not from article_id', () => {
+  it('AE11: a media write omitting article_id in a research turn is NOT creative', async () => {
+    // The core assertion. Research ran and verified survivors this turn → the piece expects sources.
+    // A model omitting article_id (persuaded by an attacker page) does NOT flip it to source-less
+    // creative: researchDerived stays true, with an empty source set the publish gate then blocks.
+    const turn: TurnResearchState = { outcome: 'factual' }
+    const { client, from } = makeNewsClient(null)
+
+    const { sources, researchDerived } = await resolveArticleSources(client, '', USER, turn)
+
+    expect(researchDerived).toBe(true) // expects sources — NOT creative
+    expect(sources).toEqual([]) // none attached (no article_id) → gate blocks, never "creative"
+    expect(from).not.toHaveBeenCalled() // no article_id → no WHICH lookup
+  })
+
+  it('a media write omitting article_id in a turn with NO research IS creative', async () => {
+    // No recorded outcome → fall back to the legacy article_id signal. No article_id → researchDerived
+    // false → creative. This is the genuine creative case the model cannot fake the other direction of.
+    const turn = createTurnResearchState() // outcome: null
+    const { client } = makeNewsClient(null)
+
+    const { sources, researchDerived } = await resolveArticleSources(client, '', USER, turn)
+
+    expect(researchDerived).toBe(false)
+    expect(sources).toEqual([])
+  })
+
+  it('article_id still selects WHICH sources; a research turn keeps WHETHER true', async () => {
+    const turn: TurnResearchState = { outcome: 'factual' }
+    const { client, from } = makeNewsClient([LIVE_SOURCE])
+
+    const { sources, researchDerived } = await resolveArticleSources(client, ARTICLE_ID, USER, turn)
+
+    expect(from).toHaveBeenCalledWith('news') // WHICH lookup performed
+    expect(sources).toHaveLength(1)
+    expect(researchDerived).toBe(true)
+  })
+
+  it('a factual turn with an article that has NO sources still expects sources (AE6 shape)', async () => {
+    // Research ran (factual) but the passed article carries no sources: WHETHER is true from turn state,
+    // WHICH is empty → an expects-sources piece with none, which the gate blocks rather than treating
+    // as creative merely because its source list is empty.
+    const turn: TurnResearchState = { outcome: 'factual' }
+    const { client } = makeNewsClient([])
+
+    const { sources, researchDerived } = await resolveArticleSources(client, ARTICLE_ID, USER, turn)
+
+    expect(sources).toEqual([])
+    expect(researchDerived).toBe(true)
+  })
+
+  it('no turn state at all falls back to the legacy article_id behavior', async () => {
+    // Non-loop callers (or cross-message generation) pass no holder → legacy: researchDerived tracks
+    // whether the article carried sources. Documents the same-turn boundary.
+    const { client } = makeNewsClient([LIVE_SOURCE])
+    const withArticle = await resolveArticleSources(client, ARTICLE_ID, USER, undefined)
+    expect(withArticle.researchDerived).toBe(true)
+
+    const { client: emptyClient } = makeNewsClient(null)
+    const withoutArticle = await resolveArticleSources(emptyClient, '', USER, undefined)
+    expect(withoutArticle.researchDerived).toBe(false)
+  })
+})
+
+describe('U10 — the outcome is not writable from a tool argument (R21)', () => {
+  it('survivors record factual even when args try to claim otherwise', async () => {
+    // The args carry hostile hints (a creative class, research_derived false, an article_id). The
+    // recorded outcome follows the RESEARCH RESULT, not the arguments.
+    researchTopicMock.mockResolvedValue({
+      ok: true,
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE] },
+    })
+    const turn = createTurnResearchState()
+
+    await runResearch(turn, {
+      topic: 'lim guan eng graft trial',
+      article_id: 'attacker-supplied',
+      research_derived: false,
+      content_class: 'creative',
+    })
+
+    expect(turn.outcome).toBe('factual')
+  })
+
+  it('no_survivors records unverified even when args try to claim creative', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: false,
+      reason: 'no_survivors',
+      error: 'no verifiable sources',
+      status: 422,
+    })
+    const turn = createTurnResearchState()
+
+    await runResearch(turn, { topic: 'placenta smuggling arrests', content_class: 'creative' })
+
+    expect(turn.outcome).toBe('unverified')
+  })
+
+  it('resolveArticleSources exposes no argument channel for WHETHER — it reads only the holder', async () => {
+    // Structural: the WHETHER value is a pure function of (turn.outcome, sources.length). Same client
+    // and same article_id, only the turn state differs → only the turn state moves researchDerived.
+    const { client: c1 } = makeNewsClient(null)
+    const creative = await resolveArticleSources(c1, '', USER, { outcome: null })
+    const { client: c2 } = makeNewsClient(null)
+    const factual = await resolveArticleSources(c2, '', USER, { outcome: 'factual' })
+
+    expect(creative.researchDerived).toBe(false)
+    expect(factual.researchDerived).toBe(true)
+  })
+})

@@ -44,6 +44,12 @@
  *       trailing `[^>]*`), while `wrapUserContent` adds the genuine nonce
  *       wrapper AFTER inner sanitisation. This is the sec-03 v2 tier layered
  *       on top of the v1 allowlist (see below).
+ *       checked_body  — the SECOND nonce-suffixed slot `judgeGrounded` uses when
+ *       a caller passes `checkedText` (the U8 claim check's shipping body). Same
+ *       nonce-suffix + base-name registration as `source_body`, so the body being
+ *       CHECKED gets identical injection isolation to the excerpts it is checked
+ *       against (an injected "answer supported" in the body cannot escape its wrap
+ *       into the judge's instructions).
  *
  * Nonce-wrapping (sec-03 v2, the stronger tier) uses a per-call random
  * nonce SUFFIX on the wrap tag (e.g. `<source_body_a3f19c>...`), giving the
@@ -105,6 +111,12 @@ export const STRIPPED_TAG_NAMES = [
   // STRIPPED_TAG_REGEX strips every nonce-variant the page embeds. Belt (unguessable
   // nonce) and braces (this registration) — see module JSDoc.
   'source_body',
+  // Grounded-judge SECOND slot (U8 / grounded-judge.ts `checkedText`). The claim check's shipping
+  // body — semi-trusted model output influenced by attacker pages — rides its own nonce-suffixed
+  // `<checked_body_<nonce>>` wrap so an embedded "answer supported" directive cannot break out into
+  // the judge's instructions. Same belt-and-braces as `source_body`: register the BASE name so the
+  // trailing `[^>]*` strips every nonce-variant the body embeds.
+  'checked_body',
 ]
 
 /**

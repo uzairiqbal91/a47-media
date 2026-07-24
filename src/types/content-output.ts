@@ -1,3 +1,5 @@
+import type { ContentClass } from '@/lib/content/content-class'
+
 /**
  * Canonical shape for a content_output row used across social posting,
  * the publish modal, and ownership verification.
@@ -21,4 +23,17 @@ export interface ContentOutputDetails {
   sources?: Array<{ url: string; title?: string; source_name?: string; published_date?: string }> | null
   /** True when the piece is backed by cited research → publish gate requires sources in the caption. */
   research_derived?: boolean | null
+  /**
+   * Internal content classification (U5 / R14, R21) — what the piece EXPECTS, from server-side state.
+   * Read by the Phase-2 publish gate; NEVER rendered to the reader (R15). A missing field on a
+   * gate-read select arrives as `undefined` and reads as NULL → the gate must not fail open, so every
+   * gate-read select MUST include `content_class`.
+   */
+  content_class?: ContentClass | null
+  /**
+   * Row creation time — the Phase-2 publish gate's NULL-class grandfather (KTD6) reads it: a NULL
+   * class before the migration ts keeps old behavior, at/after it (or a missing `created_at`) fails
+   * closed. Every gate-read select MUST include `created_at` so the grandfather never fails open.
+   */
+  created_at?: string | null
 }

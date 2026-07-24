@@ -52,6 +52,10 @@ vi.mock('@/lib/social/postforme-client', () => ({
 }))
 vi.mock('@/lib/social/prepare-media', () => ({ prepareMediaForPostForMe: vi.fn() }))
 vi.mock('@/lib/compliance/publish-state', () => ({ beginPublishing: vi.fn(), rollupFromPosts: vi.fn() }))
+// The publish-time claim check (U8) is a NEW judge on the body-publish path. Mock it so the branch is
+// deterministic (no real judge/network); it defaults to ok so the existing source-gate tests are
+// unaffected, and individual claim-check tests override it. resolveArticleBody stays REAL.
+vi.mock('@/lib/content/claim-check', () => ({ checkClaims: vi.fn(async () => ({ ok: true })) }))
 
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { verifyContentOutputOwnership } from '@/lib/social/verify-ownership'
@@ -60,6 +64,7 @@ import { tryClaimPostUpload } from '@/lib/social/post-helpers'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connection-store'
 import { publishToWordPress } from '@/lib/social/wordpress/wordpress-client'
+import { checkClaims } from '@/lib/content/claim-check'
 
 import { POST as xPost } from '@/app/api/x/post/route'
 import { POST as liText } from '@/app/api/linkedin/post-text/route'
@@ -67,6 +72,7 @@ import { POST as liImage } from '@/app/api/linkedin/post-image/route'
 import { POST as liMulti } from '@/app/api/linkedin/post-multi-image/route'
 import { POST as wpPublish } from '@/app/api/social/wordpress/publish/route'
 import { POST as socialPost } from '@/app/api/social/post/route'
+import { POST as contentFeedPublish } from '@/app/api/content-feed/[id]/publish/route'
 import { createPost } from '@/lib/social/postforme-client'
 
 const SOURCES = [
@@ -145,7 +151,7 @@ describe('client-text publish routes — source gate (X + LinkedIn)', () => {
   for (const r of CLIENT_TEXT_ROUTES) {
     it(`${r.name} refuses a research-derived piece with no sources (422, before the claim)`, async () => {
       vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-        id: 'co', research_derived: true, sources: [], ...r.media,
+        id: 'co', content_class: 'factual', research_derived: true, sources: [], ...r.media,
       } as never)
 
       const res = await r.handler(r.build({ id: 'co', text: 'A perfectly innocent caption.' }))
@@ -158,7 +164,7 @@ describe('client-text publish routes — source gate (X + LinkedIn)', () => {
 
     it(`${r.name} still refuses when the client caption contains the literal "Sources:" (no hasSourcesBlock bypass)`, async () => {
       vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-        id: 'co', research_derived: true, sources: [], ...r.media,
+        id: 'co', content_class: 'factual', research_derived: true, sources: [], ...r.media,
       } as never)
 
       const res = await r.handler(r.build({ id: 'co', text: 'Read more. Sources: trust me bro' }))
@@ -170,7 +176,7 @@ describe('client-text publish routes — source gate (X + LinkedIn)', () => {
 
     it(`${r.name} appends the piece's sources to the shipping text`, async () => {
       vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-        id: 'co', research_derived: true, sources: SOURCES, ...r.media,
+        id: 'co', content_class: 'factual', research_derived: true, sources: SOURCES, ...r.media,
       } as never)
 
       await r.handler(r.build({ id: 'co', text: 'Body text.' }))
@@ -190,7 +196,7 @@ describe('client-text publish routes — source gate (X + LinkedIn)', () => {
       // substring — so the verified reuters/bloomberg URLs still ship. (A bare-substring dedupe here
       // let the piece publish with the fabricated line and none of the real sources.)
       vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-        id: 'co', research_derived: true, sources: SOURCES, ...r.media,
+        id: 'co', content_class: 'factual', research_derived: true, sources: SOURCES, ...r.media,
       } as never)
 
       await r.handler(r.build({ id: 'co', text: 'Big news today. Sources: link in bio' }))
@@ -206,7 +212,7 @@ describe('client-text publish routes — source gate (X + LinkedIn)', () => {
 
     it(`${r.name} leaves a non-research piece untouched (no append, no block)`, async () => {
       vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-        id: 'co', research_derived: false, sources: SOURCES, ...r.media,
+        id: 'co', content_class: 'creative', research_derived: false, sources: SOURCES, ...r.media,
       } as never)
 
       await r.handler(r.build({ id: 'co', text: 'Just a normal caption.' }))
@@ -215,6 +221,34 @@ describe('client-text publish routes — source gate (X + LinkedIn)', () => {
       const shipped = String(claimPayload()[r.field] ?? '')
       expect(shipped).toBe('Just a normal caption.')
       expect(shipped).not.toContain('Sources:')
+    })
+
+    it(`${r.name} refuses a factual_unverified piece even WITH sources (422, before the claim)`, async () => {
+      // research ran and nothing verified → always blocked, regardless of any sources on the row.
+      vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
+        id: 'co', content_class: 'factual_unverified', research_derived: true, sources: SOURCES, ...r.media,
+      } as never)
+
+      const res = await r.handler(r.build({ id: 'co', text: 'Looks legit.' }))
+
+      expect(res.status).toBe(422)
+      await expect(res.json()).resolves.toMatchObject({ code: 'sources_required' })
+      expect(tryClaimPostUpload).not.toHaveBeenCalled()
+    })
+
+    it(`${r.name} refuses a post-migration NULL-class row (AE13, 422, before the claim)`, async () => {
+      // A NULL class on a row created AT/AFTER the migration is client-mintable via PostgREST → must
+      // NOT be grandfathered; refuse (fail closed).
+      vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
+        id: 'co', content_class: null, research_derived: false, sources: SOURCES,
+        created_at: '2026-08-01T00:00:00Z', ...r.media,
+      } as never)
+
+      const res = await r.handler(r.build({ id: 'co', text: 'Sneaky publish.' }))
+
+      expect(res.status).toBe(422)
+      await expect(res.json()).resolves.toMatchObject({ code: 'sources_required' })
+      expect(tryClaimPostUpload).not.toHaveBeenCalled()
     })
   }
 })
@@ -260,7 +294,7 @@ describe('WordPress publish route — source gate', () => {
   })
 
   it('refuses a research-derived article with no sources (422, before the claim & publish)', async () => {
-    const output = { id: 'co', client_workspace_id: 'ws', research_derived: true, sources: [], content: { text: 'Article body.' } }
+    const output = { id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: [], content: { text: 'Article body.' } }
     const svc = wpService(output, true)
     vi.mocked(createServiceClient).mockResolvedValue(svc)
 
@@ -273,7 +307,7 @@ describe('WordPress publish route — source gate', () => {
   })
 
   it('still refuses when the body contains the literal "Sources:" (no bypass)', async () => {
-    const output = { id: 'co', client_workspace_id: 'ws', research_derived: true, sources: [], content: { text: 'Body. Sources: none really' } }
+    const output = { id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: [], content: { text: 'Body. Sources: none really' } }
     vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
 
     const res = await wpPublish(wpReq('co'))
@@ -283,7 +317,7 @@ describe('WordPress publish route — source gate', () => {
   })
 
   it('appends a Sources footnote to the published body', async () => {
-    const output = { id: 'co', client_workspace_id: 'ws', research_derived: true, sources: SOURCES, content: { text: 'Article body.' } }
+    const output = { id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: SOURCES, content: { text: 'Article body.' } }
     vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
 
     const res = await wpPublish(wpReq('co'))
@@ -300,7 +334,7 @@ describe('WordPress publish route — source gate', () => {
     // A research body that already contains a fabricated bare "Sources:" must NOT satisfy the dedupe
     // — the real, verified footnote (the `---\nSources:` rule + numbered list) is still appended, so
     // real citations are never silently dropped. The gate above already guaranteed sources exist.
-    const output = { id: 'co', client_workspace_id: 'ws', research_derived: true, sources: SOURCES, content: { text: 'Article body.\n\nSources: trust me bro' } }
+    const output = { id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: SOURCES, content: { text: 'Article body.\n\nSources: trust me bro' } }
     vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
 
     const res = await wpPublish(wpReq('co'))
@@ -313,7 +347,7 @@ describe('WordPress publish route — source gate', () => {
   })
 
   it('leaves a non-research article untouched', async () => {
-    const output = { id: 'co', client_workspace_id: 'ws', research_derived: false, sources: SOURCES, content: { text: 'Article body.' } }
+    const output = { id: 'co', client_workspace_id: 'ws', content_class: 'creative', research_derived: false, sources: SOURCES, content: { text: 'Article body.' } }
     vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
 
     const res = await wpPublish(wpReq('co'))
@@ -322,6 +356,93 @@ describe('WordPress publish route — source gate', () => {
     const arg = vi.mocked(publishToWordPress).mock.calls[0][0] as { contentMarkdown: string }
     expect(arg.contentMarkdown).toBe('Article body.')
     expect(arg.contentMarkdown).not.toContain('Sources:')
+  })
+
+  it('refuses a piece whose BODY fails the claim check (422, before the claim & publish) — AE7', async () => {
+    // The source-existence gate passes (research_derived + real sources), but the shipping body
+    // over-claims / misattributes an outlet → checkClaims returns !ok. The route must refuse with a
+    // 422 BEFORE the CAS claim (rpc) and the WordPress publish, mirroring the agent's own claim gate.
+    // The claim check judges `wpContent.markdown` (the text that actually ships) — here a plain-string
+    // body — so the guard runs on the real published content, not a resolver-picked fragment.
+    vi.mocked(checkClaims).mockResolvedValueOnce({ ok: false, reason: 'misattributed to the wrong outlet' })
+    const output = { id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: SOURCES, content: 'The mayor credited CBS News for the scoop.' }
+    const svc = wpService(output, true)
+    vi.mocked(createServiceClient).mockResolvedValue(svc)
+
+    const res = await wpPublish(wpReq('co'))
+
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({ code: 'claim_check_failed' })
+    expect((svc as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc).not.toHaveBeenCalled()
+    expect(publishToWordPress).not.toHaveBeenCalled()
+  })
+
+  it('claim-checks the FULL reconstructed blog body (intro + sections + conclusion), not just the conclusion — AE7 blog fix', async () => {
+    // resolveArticleBody (BODY_KEYS = body|full_text|conclusion) would surface ONLY the conclusion of a
+    // blog-post shape, but extractWordPressContent SHIPS introduction + every section + conclusion. The
+    // claim check must see the WHOLE shipping body, so a misattribution in the INTRODUCTION or a
+    // SECTION (the CBS/NY-Post AE7 bug) is caught — not silently skipped because it isn't in the tail.
+    const output = {
+      id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: SOURCES,
+      content: {
+        generation_meta: {}, quality_checks: {},
+        content: {
+          title: 'T',
+          introduction: 'INTRO: according to CBS News the mayor resigned.',
+          sections: [{ heading: 'Sec', body: 'SECTION-BODY paragraph.' }],
+          conclusion: 'CONCLUSION closing paragraph.',
+          meta_description: '', tags: [],
+        },
+      },
+    }
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
+
+    await wpPublish(wpReq('co'))
+
+    expect(checkClaims).toHaveBeenCalledTimes(1)
+    const passedBody = (vi.mocked(checkClaims).mock.calls[0][0] as { body: string }).body
+    expect(passedBody).toContain('INTRO: according to CBS News') // the introduction is checked…
+    expect(passedBody).toContain('SECTION-BODY paragraph.') // …and the sections…
+    expect(passedBody).toContain('CONCLUSION closing paragraph.') // …and the conclusion
+  })
+
+  it('claim-checks a newsletter body that resolveArticleBody would have SKIPPED entirely (null → no check)', async () => {
+    // A newsletter's inner keys are greeting/introduction/sections/sign_off — none in BODY_KEYS — so
+    // resolveArticleBody returns null and the OLD code skipped the claim check, shipping the whole
+    // newsletter unchecked. extractWordPressContent DOES assemble it, so checking `wpContent.markdown`
+    // now runs the guard on the real newsletter body.
+    const output = {
+      id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: SOURCES,
+      content: {
+        generation_meta: {}, quality_checks: {},
+        content: {
+          subject_line: 'S', preview_text: 'P', greeting: 'Hi',
+          introduction: 'NEWSLETTER-INTRO per Reuters.',
+          sections: [{ heading: 'H', body: 'NL-SECTION body.' }],
+          cta: { text: 't', button_text: 'b' }, sign_off: 'Bye',
+        },
+      },
+    }
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
+
+    await wpPublish(wpReq('co'))
+
+    expect(checkClaims).toHaveBeenCalledTimes(1)
+    const passedBody = (vi.mocked(checkClaims).mock.calls[0][0] as { body: string }).body
+    expect(passedBody).toContain('NEWSLETTER-INTRO per Reuters.')
+    expect(passedBody).toContain('NL-SECTION body.')
+  })
+
+  it('a non-text output with no publishable body is rejected (400) before the claim check', async () => {
+    // extractWordPressContent returns null for a content shape carrying no blog/newsletter/linkedin
+    // /body text → the route 400s "no text content" BEFORE the claim check, so checkClaims is not run.
+    const output = { id: 'co', client_workspace_id: 'ws', content_class: 'factual', research_derived: true, sources: SOURCES, content: { carousel: { slides: 3 } } }
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
+
+    const res = await wpPublish(wpReq('co'))
+
+    expect(res.status).toBe(400)
+    expect(checkClaims).not.toHaveBeenCalled()
   })
 })
 
@@ -341,7 +462,7 @@ describe('social/post aggregator route — source gate (Instagram / non-delegate
 
   it('refuses a research-derived piece with no sources (422, before createPost + claim)', async () => {
     vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-      id: 'co', research_derived: true, sources: [], generated_image_urls: ['https://cdn.example/a.png'],
+      id: 'co', content_class: 'factual', research_derived: true, sources: [], generated_image_urls: ['https://cdn.example/a.png'],
     } as never)
 
     const res = await socialPost(socialReq('instagram', 'co', 'A caption.'))
@@ -355,7 +476,7 @@ describe('social/post aggregator route — source gate (Instagram / non-delegate
 
   it('lets a properly-sourced research piece past the gate (not 422; stops later at the connection lookup)', async () => {
     vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-      id: 'co', research_derived: true, sources: SOURCES, generated_image_urls: ['https://cdn.example/a.png'],
+      id: 'co', content_class: 'factual', research_derived: true, sources: SOURCES, generated_image_urls: ['https://cdn.example/a.png'],
     } as never)
     // No social_connections row → the route 400s at "not connected", AFTER the gate passed. That
     // non-422 outcome proves a properly-sourced piece is not wrongly blocked by the gate.
@@ -374,6 +495,93 @@ describe('social/post aggregator route — source gate (Instagram / non-delegate
 
     expect(res.status).not.toBe(422)
     expect(createPost).not.toHaveBeenCalled() // stopped at the connection lookup; the gate had already passed
+  })
+})
+
+// ── content-feed/[id]/publish (8th surface): internal dry-run publish that flips review_status ──
+// Not a platform-submitting route (so it sits outside the structural discovery set below), but it
+// writes review_status='published'. A factual_unverified / post-migration-NULL piece must be refused
+// here too, BEFORE that write. The gate (sourcesGateReason) is REAL; the write is observable via the
+// mock so a regression that drops the gate fails a test instead of silently recording a false publish.
+describe('content-feed/[id]/publish — source gate (internal publish)', () => {
+  function cfService(output: Record<string, unknown> | null) {
+    const updateEq = vi.fn(async () => ({ data: null, error: null }))
+    const from = () => {
+      const b: Record<string, unknown> = {}
+      b.select = () => b
+      b.eq = () => b
+      b.single = async () => ({ data: output, error: output ? null : { message: 'no rows' } })
+      b.update = () => ({ eq: updateEq })
+      return b
+    }
+    return { svc: { from } as never, updateEq }
+  }
+
+  const cfReq = () => new NextRequest('http://localhost/api/content-feed/co/publish', { method: 'POST' })
+  const params = { params: Promise.resolve({ id: 'co' }) }
+
+  beforeEach(() => {
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: true, workspaceId: 'ws', workspace: { onboarding_status: 'onboarded' },
+    } as never)
+  })
+
+  it('refuses a factual_unverified piece BEFORE the review_status write (422)', async () => {
+    const { svc, updateEq } = cfService({
+      id: 'co', review_status: 'approved', client_workspace_id: 'ws',
+      content_class: 'factual_unverified', research_derived: true, sources: SOURCES, created_at: '2026-08-01T00:00:00Z',
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(svc)
+
+    const res = await contentFeedPublish(cfReq(), params)
+
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({ code: 'sources_required' })
+    expect(updateEq).not.toHaveBeenCalled() // no review_status write happened
+  })
+
+  it('refuses a post-migration NULL-class row (AE13) BEFORE the write', async () => {
+    const { svc, updateEq } = cfService({
+      id: 'co', review_status: 'approved', client_workspace_id: 'ws',
+      content_class: null, research_derived: false, sources: SOURCES, created_at: '2026-08-01T00:00:00Z',
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(svc)
+
+    const res = await contentFeedPublish(cfReq(), params)
+
+    expect(res.status).toBe(422)
+    expect(updateEq).not.toHaveBeenCalled()
+  })
+
+  it('lets a creative piece through to the internal publish (200, write happens)', async () => {
+    const { svc, updateEq } = cfService({
+      id: 'co', review_status: 'approved', client_workspace_id: 'ws',
+      content_class: 'creative', research_derived: false, sources: [],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(svc)
+
+    const res = await contentFeedPublish(cfReq(), params)
+
+    expect(res.status).toBe(200)
+    expect(updateEq).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a factual BODY that fails the claim check BEFORE the review_status write (422) — AE7', async () => {
+    // Source gate passes (factual + real sources); the shipping body over-claims → checkClaims !ok.
+    // The review_status='published' write must NOT happen. `content` is a wrapper string so
+    // resolveArticleBody resolves a real body (a bare-null content would skip the check).
+    vi.mocked(checkClaims).mockResolvedValueOnce({ ok: false, reason: 'unsupported claim' })
+    const { svc, updateEq } = cfService({
+      id: 'co', review_status: 'approved', client_workspace_id: 'ws',
+      content_class: 'factual', research_derived: true, sources: SOURCES, content: 'The report credited CBS News.',
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(svc)
+
+    const res = await contentFeedPublish(cfReq(), params)
+
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({ code: 'claim_check_failed' })
+    expect(updateEq).not.toHaveBeenCalled()
   })
 })
 
@@ -433,5 +641,28 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
   it('every platform-submitting route references the source gate', () => {
     const offenders = platformRoutes.filter((f) => !GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
     expect(offenders.map((f) => path.relative(API_ROOT, f))).toEqual([])
+  })
+})
+
+// ── Structural discovery: every BODY-publish surface must run the publish-time claim check (U8) ──
+// Distinct from the source gate above (which every platform-submitting route needs): the claim check
+// (checkClaims — AE7 wrong-outlet / over-claim) applies to surfaces that ship the ARTICLE BODY. The
+// caption-only routes (social/post, x, linkedin) ship a short caption, not the body, and are correctly
+// OUT of scope. This asserts the three body-publish surfaces each reference checkClaims, so a body
+// surface that skips it fails here instead of shipping an unchecked body.
+describe('body-publish coverage — every article-body surface runs the claim check (U8 / AE7)', () => {
+  const REPO_ROOT = process.cwd()
+  const BODY_PUBLISH_SURFACES = [
+    'src/app/api/social/wordpress/publish/route.ts',
+    'src/app/api/content-feed/[id]/publish/route.ts',
+    'src/lib/agent/agent-tools.ts', // executePublishContent
+  ]
+  const CLAIM_CHECK_MARKER = /@\/lib\/content\/claim-check|\bcheckClaims\s*\(/
+
+  it('the three body-publish surfaces each reference checkClaims', () => {
+    const offenders = BODY_PUBLISH_SURFACES.filter(
+      (rel) => !CLAIM_CHECK_MARKER.test(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')),
+    )
+    expect(offenders).toEqual([])
   })
 })
