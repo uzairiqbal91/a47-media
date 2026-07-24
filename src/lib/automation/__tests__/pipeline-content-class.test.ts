@@ -151,11 +151,19 @@ describe('every gate-read select includes content_class', () => {
     }
   })
 
-  it('the agent publish-gate select explicitly lists content_class alongside the other gate fields', () => {
+  it('the agent publish-gate select carries the load-bearing gate columns', () => {
+    // The publish-gate select in agent-tools.ts must name both class-gate columns the U7 gate needs:
+    // content_class (the predicate) AND created_at (the time-bounded grandfather). Assert their
+    // presence in an executePublishContent-context select rather than pinning the exact field list —
+    // other units legitimately add fields (U8 added `content` for the claim check), and a rigid
+    // exact-string match would break on a benign addition while a real dropped column is what matters.
     const src = read('src/lib/agent/agent-tools.ts')
-    expect(src).toContain(
-      ".select('id, review_status, client_workspace_id, sources, research_derived, content_class')",
-    )
+    const gateSelect = src
+      .split('\n')
+      .find((l) => l.includes('.select(') && l.includes('research_derived') && l.includes('client_workspace_id'))
+    expect(gateSelect, 'no executePublishContent gate select found in agent-tools.ts').toBeTruthy()
+    expect(gateSelect, 'publish-gate select must name content_class (the U7 predicate)').toContain('content_class')
+    expect(gateSelect, 'publish-gate select must name created_at (the grandfather boundary)').toContain('created_at')
   })
 
   it('verify-ownership (the 5-surface shared select) names content_class', () => {
