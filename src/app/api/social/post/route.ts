@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
+  APPROVAL_REQUIRED_MESSAGE,
   blockedByApprovalGate,
   verifyContentOutputOwnership,
   verifyContentOutputWorkspace,
@@ -90,13 +91,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
     }
 
-    // Whether the approval gate below will wave this piece through only because
-    // its workspace is regulated (compliance owns its approval instead).
-    const exemptedAsRegulated = Boolean(
-      output.client_workspace_id &&
-        output.review_status !== 'approved' &&
-        output.review_status !== 'published',
-    )
 
     // Enforce the same format-aware matrix server-side. Hiding a button in the
     // UI is not an authorization/content-validity boundary; a crafted request
@@ -142,6 +136,30 @@ export async function POST(req: NextRequest) {
       )
     }
     const captionToPublish = sourced.caption
+    // Editorial approval gate — client-workspace content ONLY.
+    // `/api/content-feed/[id]/publish` already refuses anything not 'approved'
+    // or 'published', and this route is now a live posting surface for the very
+    // same client content (the workspace PublishDialog calls it), so without
+    // this a staff operator could post a client's draft or an explicitly
+    // REJECTED piece to their real social accounts.
+    //
+    // Keys on `output.client_workspace_id` — SERVER state — not the request's
+    // `workspaceId`. Gating on the request field would let a caller skip the
+    // check by omitting it: the request then falls to
+    // verifyContentOutputOwnership, which succeeds for the run's publisher, and
+    // a workspace owner is normally exactly that publisher.
+    //
+    // Placed AFTER the source-provenance 422 (never shadows it) but BEFORE the
+    // compliance chokepoint, whose beginPublishing would otherwise strand a
+    // refused regulated piece in the 'publishing' state.
+    // Self-serve content (NULL workspace) has no review workflow and is exempt.
+    const approval = await blockedByApprovalGate(output, (wsId) =>
+      isRegulatedWorkspace(serviceClient, wsId),
+    )
+    if (approval.blocked) {
+      return NextResponse.json({ error: approval.blocked }, { status: 400 })
+    }
+
     let clearance
     try {
       clearance = await assertPublishAllowed(serviceClient, contentOutputId, user.id, captionToPublish)
@@ -152,22 +170,16 @@ export async function POST(req: NextRequest) {
       throw e
     }
 
-    // Fail closed on a disagreement between the two gates. The approval gate
-    // reads content_outputs.client_workspace_id; assertPublishAllowed derives its
-    // workspace from runs.client_workspace_id. Nothing in the schema enforces
-    // that those match (convention only). If they ever diverge, an unapproved
-    // piece could be waved through here as "regulated" and then treated as
-    // non-regulated by the compliance guard — passing both gates while approved
-    // by neither. Refuse instead.
-    if (exemptedAsRegulated && !clearance.regulated) {
+    // Fail closed when the approval gate exempted this piece as regulated but the
+    // compliance guard does not treat it as regulated -- the two resolve the
+    // workspace from different columns, so a divergence would pass a piece that
+    // neither gate approved.
+    if (approval.exemptedAsRegulated && !clearance.regulated) {
       console.error('[social-post] Approval gate exempted a piece the compliance guard does not treat as regulated', {
         contentOutputId,
         workspaceId: output.client_workspace_id,
       })
-      return NextResponse.json(
-        { error: 'This piece must be approved in the client workspace before it can be published.' },
-        { status: 400 },
-      )
+      return NextResponse.json({ error: APPROVAL_REQUIRED_MESSAGE }, { status: 400 })
     }
 
     // Look up Post for Me account ID for this platform
@@ -192,28 +204,6 @@ export async function POST(req: NextRequest) {
 
     // Atomically claim the "uploading" slot. Returns false if another
     // concurrent request is already in flight for this (output, platform).
-    // Editorial approval gate — client-workspace content ONLY, and the last
-    // check before we ship. `/api/content-feed/[id]/publish` already refuses
-    // anything not 'approved' or 'published', and this route is now a live
-    // posting surface for the very same client content (the workspace
-    // PublishDialog calls it), so without this a staff operator could post a
-    // client's draft or an explicitly REJECTED piece to their real accounts.
-    //
-    // Keys on `output.client_workspace_id` — SERVER state — not the request's
-    // `workspaceId`. Gating on the request field would let a caller skip the
-    // check by omitting it: the request then falls to
-    // verifyContentOutputOwnership, which succeeds for the run's publisher, and
-    // a workspace owner is normally exactly that publisher.
-    //
-    // Placed after the source and compliance refusals so it never shadows them.
-    // Self-serve content (NULL workspace) has no review workflow and is exempt.
-    const approvalBlock = await blockedByApprovalGate(serviceClient, output, (wsId) =>
-      isRegulatedWorkspace(serviceClient, wsId),
-    )
-    if (approvalBlock) {
-      return NextResponse.json({ error: approvalBlock }, { status: 400 })
-    }
-
     const claimed = await tryClaimPostUpload(serviceClient, {
       publisherId: user.id,
       contentOutputId,

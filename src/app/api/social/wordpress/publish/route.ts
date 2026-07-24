@@ -5,6 +5,7 @@ import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connec
 import { publishToWordPress, type WordPressFeaturedImage } from '@/lib/social/wordpress/wordpress-client'
 import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
+import { blockedByApprovalGate } from '@/lib/social/verify-ownership'
 import { checkClaims } from '@/lib/content/claim-check'
 import { formatSourceFootnote, normalizeSources, STRUCTURAL_SOURCES_MARKER } from '@/lib/content/sources'
 import { safeFetch } from '@/lib/net/safe-fetch'
@@ -187,6 +188,21 @@ export async function POST(req: NextRequest) {
     // content_outputs has no publisher_id (ownership is via runs.publisher_id);
     // the social posting flow records the acting user, so match that here.
     const publisherId = user.id
+
+    // Editorial approval gate. This route is workspace-EXCLUSIVE (it refuses NULL
+    // client_workspace_id above) and publishes the article body to the CLIENT's own
+    // live site, from the same PublishDialog that offers the social buttons — so of
+    // all the publishing surfaces it is the one that most needs the check.
+    //
+    // No regulated exemption here, unlike the social routes: this route has no
+    // compliance chokepoint (`assertPublishAllowed` is never called), so exempting a
+    // regulated workspace would leave the piece governed by nothing at all. Requiring
+    // approval is the safe direction; wiring the compliance gate here is the follow-up
+    // that would let regulated clients publish to WordPress.
+    const approval = await blockedByApprovalGate(output as ContentOutputDetails, async () => false)
+    if (approval.blocked) {
+      return NextResponse.json({ error: approval.blocked }, { status: 400 })
+    }
 
     // Atomically CLAIM the upload slot BEFORE doing any work — race-safe via the
     // try_claim_post_upload CAS (INSERT ... ON CONFLICT DO UPDATE ... WHERE status NOT

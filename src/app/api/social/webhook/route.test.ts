@@ -200,6 +200,67 @@ describe('Post for Me webhook — post identity resolution and idempotency', () 
     expect(updates).toEqual([])
   })
 
+  it('ignores a result belonging to a SUPERSEDED attempt', async () => {
+    // Cross-attempt guard. The primary path correlates on our contentOutputId,
+    // which is stable across retries, so a late result for attempt #1 would
+    // otherwise settle the row currently in flight for attempt #2 -- writing the
+    // old post's id and permalink over the live attempt.
+    const updates: Record<string, unknown>[] = []
+    vi.mocked(createServiceClient).mockResolvedValue(
+      service(
+        {
+          content_output_id: 'co-6',
+          publisher_id: 'pub-6',
+          platform: 'linkedin',
+          status: 'uploading',
+          external_id: 'sp_ATTEMPT_TWO',
+        },
+        updates,
+      ) as never,
+    )
+
+    const res = await POST(
+      resultEvent({
+        external_id: 'co-6',
+        platform: 'linkedin',
+        social_post_id: 'sp_ATTEMPT_ONE',
+        success: true,
+        details: { url: 'https://www.linkedin.com/feed/update/urn:li:share:OLD' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(markPostCompleted).not.toHaveBeenCalled()
+    expect(notifyPublisher).not.toHaveBeenCalled()
+    expect(updates).toEqual([])
+  })
+
+  it('settles normally when the result matches the row current attempt', async () => {
+    // The equality case must NOT be dropped by the guard above.
+    vi.mocked(createServiceClient).mockResolvedValue(
+      service({
+        content_output_id: 'co-7',
+        publisher_id: 'pub-7',
+        platform: 'linkedin',
+        status: 'uploading',
+        external_id: 'sp_CURRENT',
+      }) as never,
+    )
+
+    const res = await POST(
+      resultEvent({
+        external_id: 'co-7',
+        platform: 'linkedin',
+        social_post_id: 'sp_CURRENT',
+        success: true,
+        details: { url: 'https://www.linkedin.com/feed/update/urn:li:share:7' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(markPostCompleted).toHaveBeenCalledTimes(1)
+  })
+
   it('backfills only the URL when an already-completed row gets a later result carrying one', async () => {
     const updates: Record<string, unknown>[] = []
     vi.mocked(createServiceClient).mockResolvedValue(

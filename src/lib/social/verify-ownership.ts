@@ -31,16 +31,34 @@ export type { ContentOutputDetails }
  *
  * Returns null when publishing is allowed, or a reason string to refuse with.
  */
+export const APPROVAL_REQUIRED_MESSAGE =
+  'This piece must be approved in the client workspace before it can be published.'
+
+export interface ApprovalGateResult {
+  /** Refusal message, or null when publishing may proceed. */
+  blocked: string | null
+  /**
+   * True only when the piece was let through SOLELY because its workspace is
+   * regulated. The caller must then confirm the compliance chokepoint agrees
+   * (`clearance.regulated`) and refuse if it does not — the two read the
+   * workspace id from different columns (`content_outputs` vs `runs`) and
+   * nothing in the schema enforces that they match, so a divergence would
+   * otherwise pass a piece that neither gate approved.
+   */
+  exemptedAsRegulated: boolean
+}
+
 export async function blockedByApprovalGate(
-  supabase: SupabaseClient,
   output: Pick<ContentOutputDetails, 'client_workspace_id' | 'review_status'>,
   isRegulated: (workspaceId: string) => Promise<boolean>,
-): Promise<string | null> {
+): Promise<ApprovalGateResult> {
   const workspaceId = output.client_workspace_id
-  if (!workspaceId) return null
-  if (output.review_status === 'approved' || output.review_status === 'published') return null
-  if (await isRegulated(workspaceId)) return null
-  return 'This piece must be approved in the client workspace before it can be published.'
+  if (!workspaceId) return { blocked: null, exemptedAsRegulated: false }
+  if (output.review_status === 'approved' || output.review_status === 'published') {
+    return { blocked: null, exemptedAsRegulated: false }
+  }
+  if (await isRegulated(workspaceId)) return { blocked: null, exemptedAsRegulated: true }
+  return { blocked: APPROVAL_REQUIRED_MESSAGE, exemptedAsRegulated: false }
 }
 
 export async function verifyContentOutputOwnership(

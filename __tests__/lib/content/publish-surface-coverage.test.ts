@@ -31,7 +31,8 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceCl
 // which would make the routes call `undefined(...)` and 500 before their real gate runs.
 vi.mock('@/lib/social/verify-ownership', () => ({
   verifyContentOutputOwnership: vi.fn(),
-  blockedByApprovalGate: vi.fn(async () => null),
+  blockedByApprovalGate: vi.fn(async () => ({ blocked: null, exemptedAsRegulated: false })),
+  APPROVAL_REQUIRED_MESSAGE: 'This piece must be approved in the client workspace before it can be published.',
 }))
 vi.mock('@/lib/compliance/publish-guard', async (io) => ({
   ...(await io<typeof import('@/lib/compliance/publish-guard')>()),
@@ -670,6 +671,19 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
 
   it('every platform-submitting route references the source gate', () => {
     const offenders = platformRoutes.filter((f) => !GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
+    expect(offenders.map((f) => path.relative(API_ROOT, f))).toEqual([])
+  })
+
+  // The editorial approval gate has the same "one unguarded surface defeats it"
+  // property as the source gate: the run publisher is normally the workspace
+  // owner, so an operator refused on one route can simply use another. A pure
+  // unit test of blockedByApprovalGate cannot catch a route that never calls it
+  // (proven: deleting the call from a route left every behavioral test green),
+  // so assert the WIRING structurally, exactly as the source gate does.
+  const APPROVAL_GATE_MARKER = /blockedByApprovalGate/
+
+  it('every platform-submitting route wires the editorial approval gate', () => {
+    const offenders = platformRoutes.filter((f) => !APPROVAL_GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
     expect(offenders.map((f) => path.relative(API_ROOT, f))).toEqual([])
   })
 })

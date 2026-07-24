@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { OAUTH_TOKENS_BUCKET, downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
-import { blockedByApprovalGate, verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
+import { APPROVAL_REQUIRED_MESSAGE, blockedByApprovalGate, verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { isRegulatedWorkspace } from "@/lib/compliance/regulated"
 import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/publish-guard"
 import { beginPublishing } from "@/lib/compliance/publish-state"
@@ -149,13 +149,40 @@ export async function POST(req: NextRequest) {
 
     // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
     // Pre-screens the sourced caption that will actually ship.
+    // Editorial approval gate (shared with /api/social/post). This legacy route
+    // reaches the SAME content_output, so without it an operator blocked on the
+    // unified route could publish an unapproved client piece here instead.
+    //
+    // Placed AFTER the source-provenance 422 (so it never shadows it) but BEFORE
+    // the compliance chokepoint: assertPublishAllowed's `beginPublishing` moves a
+    // regulated piece to 'publishing', and refusing after that would strand it
+    // in flight with no channels to settle it.
+    const approval = await blockedByApprovalGate(owned, (wsId) =>
+      isRegulatedWorkspace(serviceClient, wsId),
+    )
+    if (approval.blocked) return NextResponse.json({ error: approval.blocked }, { status: 400 })
+
+    let clearanceRegulated = false
     try {
       const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, sourcedTweet)
+      clearanceRegulated = clearance.regulated
       if (clearance.regulated) await beginPublishing(serviceClient, String(content_output_id), user.id)
     } catch (e) {
       const mapped = publishBlockedToHttp(e)
       if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
       throw e
+    }
+
+    // Fail closed when the approval gate exempted this piece as regulated but the
+    // compliance guard does not treat it as regulated -- the two resolve the
+    // workspace from different columns, so a divergence would pass a piece that
+    // neither gate approved.
+    if (approval.exemptedAsRegulated && !clearanceRegulated) {
+      console.error('[publish] Approval gate exempted a piece the compliance guard does not treat as regulated', {
+        contentOutputId: String(content_output_id),
+        workspaceId: owned.client_workspace_id,
+      })
+      return NextResponse.json({ error: APPROVAL_REQUIRED_MESSAGE }, { status: 400 })
     }
 
     const video_url = owned.video_url ?? null
@@ -176,16 +203,6 @@ export async function POST(req: NextRequest) {
     }
 
     const uniqueImageUrls = Array.from(new Set(imageUrls)).slice(0, 4)
-
-    // Editorial approval gate (shared with /api/social/post). This legacy route
-    // reaches the SAME content_output, so without it an operator blocked on the
-    // unified route could publish an unapproved client piece here instead.
-    // Placed immediately before the claim so it never shadows the source-provenance
-    // (422) or compliance refusals above -- it is the last check before we ship.
-    const approvalBlock = await blockedByApprovalGate(serviceClient, owned, (wsId) =>
-      isRegulatedWorkspace(serviceClient, wsId),
-    )
-    if (approvalBlock) return NextResponse.json({ error: approvalBlock }, { status: 400 })
 
     // Atomically claim the uploading slot.
     const claimed = await tryClaimPostUpload(serviceClient, {
