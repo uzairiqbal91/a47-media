@@ -17,6 +17,17 @@ export interface Source {
   title?: string
   source_name?: string
   published_date?: string
+  /**
+   * Verification carriage (source-verification U2/U3). Written onto `news.sources` by
+   * researchTopicToArticle for each VERIFIED survivor and preserved through this normalizer so the
+   * publish-time claim check (U8) can read what was verified WITHOUT re-fetching. `normalizeSources`
+   * runs on the exact `news.sources → content_outputs.sources` copy hop, and a whitelist that dropped
+   * these would make R23 inert (and U8, being fail-closed, would then block every factual publish).
+   * Free-form jsonb — no migration. Absent on legacy/citation-only entries.
+   */
+  excerpt?: string
+  excerpt_hash?: string
+  final_url?: string
 }
 
 /** news.sources caps at 5 upstream; we re-cap here so any consumer path is bounded. */
@@ -74,6 +85,11 @@ export function normalizeSources(raw: unknown): Source[] {
       title: typeof e.title === 'string' ? e.title : undefined,
       source_name: typeof e.source_name === 'string' ? e.source_name : undefined,
       published_date: typeof e.published_date === 'string' ? e.published_date : undefined,
+      // Preserve the verification carriage (U2/U3 → U8). This normalizer is the one hop that copies
+      // news.sources into content_outputs.sources; a whitelist that dropped these would make R23 inert.
+      excerpt: typeof e.excerpt === 'string' ? e.excerpt : undefined,
+      excerpt_hash: typeof e.excerpt_hash === 'string' ? e.excerpt_hash : undefined,
+      final_url: typeof e.final_url === 'string' ? e.final_url : undefined,
     })
     if (out.length >= MAX_SOURCES) break
   }

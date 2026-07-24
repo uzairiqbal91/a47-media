@@ -36,7 +36,13 @@ export async function POST(request: NextRequest) {
     })
 
     if (!result.ok) {
-      return NextResponse.json({ error: result.error }, { status: result.status })
+      // `result.error` is already an operator-renderable message per reason (an outage says "try
+      // again", a no-survivors says "couldn't verify sources"). Surface `reason` too so the wizard can
+      // branch (e.g. offer a retry on `backend_unavailable`) without string-matching the message.
+      return NextResponse.json(
+        { error: result.error, reason: result.reason },
+        { status: result.status },
+      )
     }
 
     return NextResponse.json({

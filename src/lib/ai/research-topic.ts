@@ -4,9 +4,12 @@ import {
   parseAIResponse,
   sanitizeForPrompt,
   GROK_SEARCH_MODEL,
+  HAIKU_MODEL,
   TOPIC_RESEARCH_SYSTEM_PROMPT,
   TOPIC_SYNTHESIS_PROMPT,
 } from '@/lib/ai'
+import { wrapUserContent } from '@/lib/ai/prompt-safety'
+import { verifySources } from '@/lib/ai/verify-sources'
 
 /**
  * Research a topic with LIVE web search and persist a synthesized source article.
@@ -64,12 +67,37 @@ export interface ResearchedArticle {
   title: string
   summary: string
   deep_research_article: string
+  /**
+   * CITATION-ONLY (R22/R23 split). What crosses back to the model's next turn and the chat citation
+   * chips — url/title/outlet/date, NEVER the fetched page excerpt or its hash. The full survivor
+   * shape (with excerpt + hash + final_url) is persisted to `news.sources` for U8; only this bounded
+   * projection returns, so attacker-controlled page text never re-enters the model context.
+   */
   sources: Array<{ url: string; title: string; source_name: string; published_date?: string }>
 }
 
+/**
+ * The typed failure discriminant on the `!ok` arm (KTD8). REQUIRED so tsc enumerates every return
+ * site, and so the three research outcomes stay machine-distinguishable at the callers:
+ *   - `invalid_input`      — the topic itself was rejected (too short) before any network call.
+ *   - `backend_unavailable`— an OUTAGE: retrieval returned nothing from BOTH backends, OR the judge
+ *                            was degenerate across the batch. Transient — "try again", not "no story".
+ *   - `no_survivors`       — candidates existed but NONE substantiated the topic. A real verdict.
+ *   - `synthesis_failed`   — the writer step returned nothing usable.
+ *   - `persist_failed`     — the `news` insert failed.
+ * `ok` stays a BOOLEAN — widening it to a string would make the consumers' `if (!result.ok)` checks
+ * always-false and let an outage read as success (crash on `result.article`).
+ */
+export type ResearchFailureReason =
+  | 'invalid_input'
+  | 'backend_unavailable'
+  | 'no_survivors'
+  | 'synthesis_failed'
+  | 'persist_failed'
+
 export type ResearchTopicResult =
   | { ok: true; article: ResearchedArticle }
-  | { ok: false; error: string; status: number }
+  | { ok: false; reason: ResearchFailureReason; error: string; status: number }
 
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
 
@@ -242,8 +270,23 @@ export async function researchTopicToArticle(params: {
 }): Promise<ResearchTopicResult> {
   const topic = sanitizeForPrompt(params.topic, 200)
   if (topic.length < 3) {
-    return { ok: false, error: 'Topic must be at least 3 characters', status: 400 }
+    return {
+      ok: false,
+      reason: 'invalid_input',
+      error: 'Topic must be at least 3 characters',
+      status: 400,
+    }
   }
+
+  // The shared outage result — retrieval came up empty on BOTH backends, or the judge was degenerate.
+  // Transient by nature, so the message says "try again", NOT "no story for this topic" (KTD8). Kept
+  // distinct from `no_survivors` so callers never conflate an outage with a real "nothing verified".
+  const outageResult = (): ResearchTopicResult => ({
+    ok: false,
+    reason: 'backend_unavailable',
+    error: 'Research is temporarily unavailable. Please try again in a moment.',
+    status: 503,
+  })
 
   // ── Step 1: live web research — Tavily primary (news topic → dated results), Grok :online fallback ──
   // Research-only knobs: prefilter by relevance score and pull raw page bodies. Both are scoped to
@@ -253,30 +296,58 @@ export async function researchTopicToArticle(params: {
       includeRawContent: true,
       scoreFloor: RESEARCH_SCORE_FLOOR,
     })) ?? (await grokSearch(topic))
+  // Retrieval-empty is an OUTAGE, not a no-survivors verdict (KTD8): we never got to judge anything,
+  // so "we couldn't verify sources" would be a lie — both backends simply failed to return.
   if (!webSources || webSources.length === 0) {
+    return outageResult()
+  }
+
+  // ── Step 1.5: verify the candidates — fetch each page OURSELVES and judge the body (U2). Three
+  // outcomes flow out of one call: an outage (retry), no survivors (real verdict), or the survivors
+  // that synthesis is then allowed to see. Only VERIFIED survivors reach the writer and persistence.
+  const verification = await verifySources({
+    candidates: webSources,
+    topic,
+    model: HAIKU_MODEL,
+  })
+  if (verification.outage) {
+    // Judge degenerate across the batch — an outage, NOT N genuine rejections (KTD8).
+    return outageResult()
+  }
+  if (verification.verified.length === 0) {
+    // Candidates existed but NONE substantiated the topic — a real "nothing verified" verdict. No
+    // `news` row is written; the writer never runs on unverified retrieval.
     return {
       ok: false,
-      error: 'Limited information found about this topic. Try a more specific description.',
-      status: 400,
+      reason: 'no_survivors',
+      error: "We couldn't verify reliable sources for this topic. Try a more specific description.",
+      status: 422,
     }
   }
 
-  // ── Step 2: synthesize a structured reference article ──
+  const survivors = verification.verified
+
+  // ── Step 2: synthesize a structured reference article — from the VERIFIED survivors only ──
+  // R22: the per-source block is untrusted page text (U1 widened it from a snippet to a full page
+  // body). Wrap each survivor's outlet/url/body through `wrapUserContent('web_source', …)` so it is
+  // delimited as DATA — the tag is strip-list-registered, so a page cannot close the wrap and inject
+  // instructions into the article-writing prompt. Outlet names are passed IN the block (R6) so the
+  // writer attributes from verified data, not from memory.
   const synthesisInput = `
 Topic: ${topic}
 
 ## Web Research Results
-${webSources
-    .map(
-      (s, i) => `
-### Source ${i + 1}: ${s.title || 'Untitled'}
-- Source: ${s.source_name || 'Unknown'}
-- URL: ${s.url || 'N/A'}
-- Summary: ${s.summary || ''}
-- Key facts: ${Array.isArray(s.key_facts) ? s.key_facts.join('; ') : 'N/A'}
-`,
-    )
-    .join('\n')}
+${survivors
+    .map((sv, i) => {
+      const s = sv.candidate
+      const block = `Source: ${s.source_name || 'Unknown'}
+URL: ${sv.finalUrl || s.url || 'N/A'}
+Summary: ${s.summary || ''}
+Key facts: ${Array.isArray(s.key_facts) ? s.key_facts.join('; ') : 'N/A'}`
+      return `### Source ${i + 1}: ${s.title || 'Untitled'}
+${wrapUserContent('web_source', block, 4000)}`
+    })
+    .join('\n\n')}
 
 Synthesize the above into a structured reference article about "${topic}".
 `.trim()
@@ -287,7 +358,12 @@ Synthesize the above into a structured reference article about "${topic}".
   })
 
   if (!synthesizedArticle || synthesizedArticle.length < 100) {
-    return { ok: false, error: 'Topic synthesis failed. Please try again.', status: 500 }
+    return {
+      ok: false,
+      reason: 'synthesis_failed',
+      error: 'Topic synthesis failed. Please try again.',
+      status: 500,
+    }
   }
 
   // Title = first markdown H1; summary = the Overview section (or the opening paragraph).
@@ -297,16 +373,38 @@ Synthesize the above into a structured reference article about "${topic}".
   const overviewMatch = afterTitle.match(/## Overview\s*\n([\s\S]*?)(?=\n##|\n$)/i)
   const summary = overviewMatch ? overviewMatch[1].trim().slice(0, 300) : afterTitle.slice(0, 300)
 
-  const sources = webSources
-    .filter((s) => s.url && s.title)
+  // Persist only the VERIFIED survivors. The `news.sources` row carries the FULL survivor shape —
+  // citation fields PLUS the bounded excerpt, its hash, and the final (post-redirect) URL (R23) — so
+  // the publish-time claim check (U8) can read what was verified without re-fetching. `finalUrl` is
+  // the canonical url. `normalizeSources` (widened in U3) preserves excerpt/hash/final_url on the
+  // copy into `content_outputs.sources`.
+  const persistedSources = survivors
+    .filter((sv) => (sv.finalUrl || sv.candidate.url) && sv.candidate.title)
     .slice(0, 5)
-    .map((s) => ({
-      url: s.url,
-      title: s.title,
-      source_name: s.source_name || sourceNameFromUrl(s.url),
-      // Carried through to the citation chip's freshness label (#360.1); omitted when absent.
-      ...(s.published_date ? { published_date: s.published_date } : {}),
-    }))
+    .map((sv) => {
+      const s = sv.candidate
+      const url = sv.finalUrl || s.url
+      return {
+        url,
+        title: s.title,
+        source_name: s.source_name || sourceNameFromUrl(url),
+        ...(s.published_date ? { published_date: s.published_date } : {}),
+        excerpt: sv.excerpt,
+        excerpt_hash: sv.excerptHash,
+        final_url: sv.finalUrl,
+      }
+    })
+
+  // CITATION-ONLY projection for the return value (R22): url/title/outlet/date only. This is what
+  // crosses back to the model's next turn and the chat chips — the fetched page excerpt/hash MUST NOT
+  // ride along, or attacker-controlled page text re-enters the model context.
+  const sources = persistedSources.map((s) => ({
+    url: s.url,
+    title: s.title,
+    source_name: s.source_name,
+    // Carried through to the citation chip's freshness label (#360.1); omitted when absent.
+    ...(s.published_date ? { published_date: s.published_date } : {}),
+  }))
 
   // ── Step 3: persist as a `news` source article ──
   const newsId = crypto.randomUUID()
@@ -320,7 +418,7 @@ Synthesize the above into a structured reference article about "${topic}".
     deep_research_article: synthesizedArticle,
     category: 'Business', // default — the generation pipeline doesn't gate on it
     'Geo region': 'Global',
-    sources,
+    sources: persistedSources,
     date: new Date().toISOString(),
     trending_velocity: 'medium',
     editor_approved: true,
@@ -330,7 +428,12 @@ Synthesize the above into a structured reference article about "${topic}".
   })
 
   if (insertError) {
-    return { ok: false, error: 'Failed to save the researched article', status: 500 }
+    return {
+      ok: false,
+      reason: 'persist_failed',
+      error: 'Failed to save the researched article',
+      status: 500,
+    }
   }
 
   return {

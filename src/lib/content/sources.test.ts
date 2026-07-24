@@ -51,6 +51,32 @@ describe('normalizeSources', () => {
     expect(normalizeSources(null)).toEqual([])
     expect(normalizeSources({})).toEqual([])
   })
+  it('preserves the verification carriage (excerpt/hash/final_url) through the copy hop (U3/R23)', () => {
+    // news.sources → content_outputs.sources runs through this normalizer; if it dropped these,
+    // R23 would be inert and the fail-closed U8 claim check would block every factual publish.
+    const out = normalizeSources([
+      {
+        url: 'https://reuters.com/a',
+        title: 'T',
+        source_name: 'Reuters',
+        excerpt: 'The verified sentence.',
+        excerpt_hash: 'sha-123',
+        final_url: 'https://reuters.com/a-canonical',
+      },
+    ])
+    expect(out).toHaveLength(1)
+    expect(out[0]).toMatchObject({
+      excerpt: 'The verified sentence.',
+      excerpt_hash: 'sha-123',
+      final_url: 'https://reuters.com/a-canonical',
+    })
+  })
+  it('leaves the new fields undefined on a legacy citation-only entry (no error)', () => {
+    const out = normalizeSources([{ url: 'https://reuters.com/a', source_name: 'Reuters' }])
+    expect(out[0].excerpt).toBeUndefined()
+    expect(out[0].excerpt_hash).toBeUndefined()
+    expect(out[0].final_url).toBeUndefined()
+  })
 })
 
 describe('formatSourceFootnote', () => {

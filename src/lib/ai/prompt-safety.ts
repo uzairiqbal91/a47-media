@@ -32,6 +32,10 @@
  *       transcript
  *   - ingest/visual-identity.ts:
  *       scraped_content
+ *   - research-topic.ts (topic synthesis sink, source-verification U3):
+ *       web_source  — each verified survivor's title/outlet/url/page-body block is
+ *       wrapped so the (post-U1) full page text feeding the synthesis prompt is
+ *       delimited as data, not instructions. Plain-allowlist tier (v1).
  *   - grounded-judge.ts (source verifier U2 / claim check U8):
  *       source_body  — wrapped with a per-call nonce SUFFIX, e.g.
  *       `<source_body_a3f19c>…`. The BASE name is registered below so the
@@ -89,6 +93,11 @@ export const STRIPPED_TAG_NAMES = [
   // is loaded into the agent's system prompt as ground truth. A wrapper whose tag is NOT
   // stripped can simply be closed and escaped from.
   'scraped_content',
+  // Topic-synthesis source block (U3 / research-topic.ts). Each verified survivor's outlet/url/page
+  // body is wrapped in `<web_source>` before it enters TOPIC_SYNTHESIS_PROMPT; U1 widened that sink
+  // from a snippet to a full attacker-controlled page body, so an unregistered tag could be closed
+  // and escaped from to inject instructions into the article-writing prompt.
+  'web_source',
   // Grounded-judge base tag (U11 / grounded-judge.ts). The judge wraps an arbitrary
   // attacker-controlled web page whose verdict gates publication — the single most
   // hostile text-vs-boundary contest in the system. Wrapped with a per-call nonce
