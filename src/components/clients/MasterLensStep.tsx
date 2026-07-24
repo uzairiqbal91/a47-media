@@ -16,7 +16,7 @@ import { MasterLensCards } from './MasterLensCards'
 import { DefinitiveConfirmDialog } from './DefinitiveConfirmDialog'
 import { LensVersionHistoryList } from './LensVersionHistoryList'
 import { buildMasterLensFilename } from '@/lib/clients/master-lens-filename'
-import type { LensVersionLite } from './ClientDetailLayout'
+import type { LensVersionLite } from '@/lib/clients/lens-types'
 import type { HouseLensGenerationState } from './PipelineStepper'
 
 /**

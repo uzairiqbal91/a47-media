@@ -12,7 +12,7 @@ import type {
   ClientInterview,
   EditorialGuidelineVersion,
 } from '@/types/database'
-import type { LensVersionLite } from './ClientDetailLayout'
+import type { LensVersionLite } from '@/lib/clients/lens-types'
 
 /**
  * House Lens pipeline stepper.

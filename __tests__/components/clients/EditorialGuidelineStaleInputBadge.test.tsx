@@ -6,7 +6,7 @@
  *   - Both stale → renders the both-changed copy.
  *   - Neither stale → returns null.
  *   - Dismiss via X → component returns null.
- *   - Dismiss survives parent re-render (useRef pattern, mirrors IntakeBanner).
+ *   - Dismiss survives parent re-render (useRef pattern).
  *   - isRegenerating=true → regenerate button disabled + spinner visible.
  */
 import { describe, it, expect, vi } from 'vitest'

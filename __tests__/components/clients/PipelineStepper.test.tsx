@@ -135,7 +135,7 @@ import {
   computeMaxStepReached,
 } from '@/components/clients/PipelineStepper'
 import type { ClientInterview } from '@/types/database'
-import type { LensVersionLite } from '@/components/clients/ClientDetailLayout'
+import type { LensVersionLite } from '@/lib/clients/lens-types'
 
 function makeLens(): LensVersionLite {
   return {
