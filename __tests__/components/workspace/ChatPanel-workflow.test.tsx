@@ -162,6 +162,29 @@ describe('ChatPanel durable workflow integration', () => {
     )
   })
 
+  it('promotes a dispatching task to running when agent text starts streaming', async () => {
+    mocks.sendMessages.mockImplementation(async () => {
+      const options = mocks.createTransport.mock.calls.at(-1)?.[0] as {
+        onTaskId?: (taskId: string) => void
+      }
+      options.onTaskId?.('task-streaming')
+      return chunkStream([
+        { type: 'text-start', id: 'text-streaming' },
+        { type: 'text-delta', id: 'text-streaming', delta: 'Work has started' },
+      ])
+    })
+
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Start the work' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    expect(await screen.findByText('Work has started')).toBeInTheDocument()
+    expect(screen.getByText('running')).toBeInTheDocument()
+    expect(screen.queryByText('dispatching')).not.toBeInTheDocument()
+  })
+
   it('starts a new chat while the previous durable task keeps running', async () => {
     const firstStream: {
       controller?: ReadableStreamDefaultController<unknown>
@@ -244,6 +267,36 @@ describe('ChatPanel durable workflow integration', () => {
     } finally {
       runningStream.controller?.close()
     }
+  })
+
+  it('renders one tool row when start and available chunks share a tool call id', async () => {
+    mocks.sendMessages.mockResolvedValue(chunkStream([
+      {
+        type: 'tool-input-start',
+        toolCallId: 'tool-call-1',
+        toolName: 'research_topic',
+      },
+      {
+        type: 'tool-input-available',
+        toolCallId: 'tool-call-1',
+        toolName: 'research_topic',
+        input: { topic: 'markets' },
+      },
+      {
+        type: 'tool-output-available',
+        toolCallId: 'tool-call-1',
+        output: { sources: [] },
+      },
+    ]))
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Research markets' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Researching the topic')).toHaveLength(1)
+    })
   })
 
   it('submits approvals without hook tokens and Stop immediately aborts the browser stream', async () => {

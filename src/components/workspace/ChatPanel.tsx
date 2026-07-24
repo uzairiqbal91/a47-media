@@ -91,6 +91,17 @@ export function stripTrailingStatus(msgs: ChatMessageData[]): ChatMessageData[] 
   return end === msgs.length ? msgs : msgs.slice(0, end)
 }
 
+function promoteDispatchingTask(
+  task: ActiveAgentTaskSnapshot | null,
+): ActiveAgentTaskSnapshot | null {
+  if (task?.status !== 'dispatching') return task
+  return {
+    ...task,
+    status: 'running',
+    currentStage: task.currentStage === 'dispatching' ? 'running' : task.currentStage,
+  }
+}
+
 function formatRelativeTime(dateStr: string): string {
   const diff = Date.now() - new Date(dateStr).getTime()
   const mins = Math.floor(diff / 60000)
@@ -246,10 +257,12 @@ export function ChatPanel() {
         const chunk = value as UIMessageChunk
         switch (chunk.type) {
           case 'text-start':
+            setActiveTask(promoteDispatchingTask)
             currentTextId = `agent-${chunk.id}`
             setMessages((prev) => stripTrailingStatus(prev))
             break
           case 'text-delta': {
+            setActiveTask(promoteDispatchingTask)
             const messageId = `agent-${chunk.id || currentTextId || crypto.randomUUID()}`
             setMessages((prevRaw) => {
               const prev = stripTrailingStatus(prevRaw)
@@ -268,17 +281,23 @@ export function ChatPanel() {
           }
           case 'tool-input-available':
           case 'tool-input-start':
+            setActiveTask(promoteDispatchingTask)
             if (CONTENT_PRODUCING_TOOLS.has(chunk.toolName)) setPendingGeneration(true)
-            setMessages((prev) => [
-              ...stripTrailingStatus(prev),
-              {
-                id: `tool-${chunk.toolCallId}`,
-                role: 'agent',
-                messageType: 'tool_call',
-                content: `Calling ${chunk.toolName}`,
-                metadata: { toolName: chunk.toolName, toolCallId: chunk.toolCallId },
-              },
-            ])
+            setMessages((prevRaw) => {
+              const prev = stripTrailingStatus(prevRaw)
+              const messageId = `tool-${chunk.toolCallId}`
+              if (prev.some((message) => message.id === messageId)) return prev
+              return [
+                ...prev,
+                {
+                  id: messageId,
+                  role: 'agent',
+                  messageType: 'tool_call',
+                  content: `Calling ${chunk.toolName}`,
+                  metadata: { toolName: chunk.toolName, toolCallId: chunk.toolCallId },
+                },
+              ]
+            })
             break
           case 'tool-output-available':
           case 'tool-output-error': {
