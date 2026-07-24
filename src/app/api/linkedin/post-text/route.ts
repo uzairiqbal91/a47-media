@@ -5,6 +5,7 @@ import { downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/publish-guard"
 import { beginPublishing } from "@/lib/compliance/publish-state"
+import { applyCaptionSources } from "@/lib/content/publish-sources"
 import {
   getErrorMessage,
   tryClaimPostUpload,
@@ -118,9 +119,26 @@ export async function POST(req: NextRequest) {
     const owned = await verifyContentOutputOwnership(serviceClient, String(content_output_id), user.id)
     if (!owned) return NextResponse.json({ error: "Content output not found" }, { status: 404 })
 
+    // Research-source provenance gate (#provenance / AE9): the LinkedIn routes take CLIENT-SUPPLIED
+    // text, so the sources are appended here (not to the stored caption). Runs BEFORE the compliance
+    // chokepoint (matching the /api/social/post reference) so a derived piece with no attachable
+    // sources 422s here and never transitions the compliance piece to 'publishing' — and so the
+    // compliance caption pre-screen below sees the exact sourced caption that will ship. No
+    // hasSourcesBlock short-circuit — a client caption containing "Sources:" must not satisfy the
+    // gate; applyCaptionSources tests sources.length first, so an empty-sources piece is still refused.
+    const sourced = applyCaptionSources(owned, String(text), "linkedin")
+    if (sourced.blocked) {
+      return NextResponse.json(
+        { error: `Cannot publish: ${sourced.reason}.`, code: "sources_required" },
+        { status: 422 }
+      )
+    }
+    const captionToPublish = sourced.caption
+
     // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
+    // Pre-screens the sourced caption that will actually ship.
     try {
-      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, String(text ?? ''))
+      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, captionToPublish)
       if (clearance.regulated) await beginPublishing(serviceClient, String(content_output_id), user.id)
     } catch (e) {
       const mapped = publishBlockedToHttp(e)
@@ -133,7 +151,7 @@ export async function POST(req: NextRequest) {
       contentOutputId: String(content_output_id),
       platform: "linkedin",
       postType: "text",
-      payload: { text: String(text), visibility: visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC" },
+      payload: { text: captionToPublish, visibility: visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC" },
     })
     if (!claimed) {
       return NextResponse.json(
@@ -146,7 +164,7 @@ export async function POST(req: NextRequest) {
       postToLinkedInPostsApi(
         user.id,
         String(content_output_id),
-        String(text),
+        captionToPublish,
         visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC"
       )
     )

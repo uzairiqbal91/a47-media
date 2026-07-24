@@ -31,6 +31,7 @@ import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-def
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
 import { normalizeSources, appendFootnoteToTextContent, type Source } from '@/lib/content/sources'
 import { generateBodyImages } from '@/lib/content/body-images'
+import { derivePipelineContentClass } from '@/lib/content/content-class'
 import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
@@ -395,7 +396,7 @@ export async function generateContentForRun(
         id, spec_name, format, spec_details
       ),
       news!runs_news_id_fkey (
-        id, title, summary, deep_research_article, image_scrape_url, sources
+        id, title, summary, deep_research_article, image_scrape_url, sources, source_type
       )
     `)
     .eq('id', runId)
@@ -900,6 +901,14 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // = sources present; the publish gate requires these to ride the caption/body for a derived piece.
   insertPayload.sources = provenanceSources
   insertPayload.research_derived = provenanceSources.length > 0
+  // Content class (U5 / R14, R21) — the internal Phase-2 gate signal, from the run's research LINKAGE
+  // (the backing article's source_type), NEVER from a model argument. A research run (user_topic /
+  // user_search) with NO surviving sources lands `factual_unverified` (blocks at publish, AE6) rather
+  // than creative; the editorial feed with no sources stays creative (publishes freely, as today).
+  insertPayload.content_class = derivePipelineContentClass(
+    (news as { source_type?: string | null } | null)?.source_type,
+    provenanceSources.length > 0,
+  )
 
   // Insert content output
   const { data: insertedRow, error: contentError } = await client

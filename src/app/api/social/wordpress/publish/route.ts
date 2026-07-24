@@ -4,6 +4,9 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connection-store'
 import { publishToWordPress, type WordPressFeaturedImage } from '@/lib/social/wordpress/wordpress-client'
 import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
+import { sourcesGateReason } from '@/lib/content/publish-sources'
+import { checkClaims } from '@/lib/content/claim-check'
+import { formatSourceFootnote, normalizeSources, STRUCTURAL_SOURCES_MARKER } from '@/lib/content/sources'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
 import type { ContentOutputDetails } from '@/types/content-output'
@@ -133,6 +136,52 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'This output has no text content to publish.' }, { status: 400 })
     }
 
+    // Source-verification gate (U7 / #provenance / AE9): keyed off the server-managed `content_class`
+    // (with the NULL grandfather), NOT research_derived + source-array length. A `factual` piece must
+    // carry attachable sources or it is refused BEFORE the claim check / any WordPress call;
+    // `factual_unverified` and a post-migration NULL are blocked outright. A fabricated "Sources:" line
+    // in the body cannot satisfy the gate — the check is on the class + persisted sources, not text.
+    const gateReason = sourcesGateReason(details)
+    if (gateReason) {
+      return NextResponse.json(
+        { error: `Cannot publish: ${gateReason}.`, code: 'sources_required' },
+        { status: 422 },
+      )
+    }
+
+    // Publish-time claim check (U8 / AE7): this route ships the FULL article body to a live blog, so
+    // the same wrong-outlet / over-claim guard the agent's executePublishContent runs must gate it
+    // here too — not only the source-existence check above. CHECK THE EXACT TEXT THAT SHIPS:
+    // `wpContent.markdown` is the fully reconstructed body (blog: introduction + every section +
+    // conclusion; newsletter: greeting + introduction + sections + sign_off; LinkedIn: full_text).
+    // We deliberately do NOT feed `resolveArticleBody(details.content)` here — for structured
+    // long-form it returns only a FRAGMENT (a blog's conclusion) or NULL (a newsletter has no
+    // body/full_text/conclusion key), so it would judge a much smaller body than ships and let an
+    // intro/section misattribution (the CBS/NY-Post AE7 bug) past the check. `wpContent.markdown` is
+    // guaranteed non-empty (checked above). checkClaims itself no-ops for non-`factual` classes, the
+    // kill switch, and empty verified excerpts. Uses ONLY persisted excerpts — no re-fetch (KTD15).
+    const claim = await checkClaims({
+      body: wpContent.markdown,
+      sources: details.sources,
+      contentClass: details.content_class,
+    })
+    if (!claim.ok) {
+      return NextResponse.json(
+        { error: claim.reason ?? 'the piece failed the publish-time claim check', code: 'claim_check_failed' },
+        { status: 422 },
+      )
+    }
+    // A research_derived body ALWAYS gets the verified footnote — the gate above already guaranteed
+    // real sources exist (empty → 422). Dedupe ONLY against the formatter's OWN structural marker
+    // (`STRUCTURAL_SOURCES_MARKER` = the `---\nSources:` rule it emits), NOT a bare `Sources:`
+    // substring: a generated body that fabricates the word "Sources:" must not satisfy the check and
+    // silently drop the real, verified citations. The marker is shared from `@/lib/content/sources`
+    // and `applyCaptionSources` (the X/LinkedIn caption path) now dedupes structurally too.
+    const contentMarkdown =
+      details.research_derived && !wpContent.markdown.includes(STRUCTURAL_SOURCES_MARKER)
+        ? wpContent.markdown + formatSourceFootnote(normalizeSources(details.sources))
+        : wpContent.markdown
+
     const postStatus = postStatusOverride ?? creds.config.postStatus ?? 'draft'
     const category = categoryOverride ?? creds.config.category
     // content_outputs has no publisher_id (ownership is via runs.publisher_id);
@@ -194,7 +243,7 @@ export async function POST(req: NextRequest) {
         username: creds.username,
         appPassword: creds.appPassword,
         title: titleOverride ?? wpContent.title,
-        contentMarkdown: wpContent.markdown,
+        contentMarkdown,
         postStatus,
         excerpt: wpContent.excerpt,
         category,
