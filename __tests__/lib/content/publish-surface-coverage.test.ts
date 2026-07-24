@@ -1,0 +1,329 @@
+/**
+ * U13 — the source-gate must cover every surface that can reach a destination platform.
+ *
+ * Two kinds of assertion live here:
+ *
+ *  1. BEHAVIORAL, per route. Each of the five ungated surfaces (X, three LinkedIn routes, WordPress)
+ *     must (a) refuse a research-derived piece with no attachable sources with a 422 BEFORE any
+ *     claim/platform call, (b) append the piece's sources to the text that actually ships, and
+ *     (c) leave a non-research piece untouched. These drive the REAL `applyCaptionSources` /
+ *     `sourcesGateReason` gate — they are NOT mocked, because a test that stubs the very function
+ *     whose no-op is the bug goes green exactly when the bypass is live. The client-text routes are
+ *     short-circuited at `tryClaimPostUpload` (returns false → 409) so the captured claim payload
+ *     proves the append happened on the shipping text without running the background poster.
+ *
+ *  2. STRUCTURAL discovery. We enumerate every `src/app/api/**​/route.ts` that submits content to a
+ *     real platform (an X tweet, a LinkedIn post, a WordPress publish, or a Post-for-Me create) and
+ *     assert each one references the source gate. A ninth surface added later that posts through any
+ *     of those clients without wiring the gate fails this test instead of silently shipping a bypass.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextRequest } from 'next/server'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+
+// ── Mocks. The gate itself (applyCaptionSources / sourcesGateReason) is intentionally REAL. ──
+vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceClient: vi.fn() }))
+vi.mock('@/lib/social/verify-ownership', () => ({ verifyContentOutputOwnership: vi.fn() }))
+vi.mock('@/lib/compliance/publish-guard', async (io) => ({
+  ...(await io<typeof import('@/lib/compliance/publish-guard')>()),
+  assertPublishAllowed: vi.fn(),
+}))
+vi.mock('@/lib/social/post-helpers', async (io) => ({
+  ...(await io<typeof import('@/lib/social/post-helpers')>()),
+  tryClaimPostUpload: vi.fn(),
+}))
+// WordPress-only deps.
+vi.mock('@/lib/workspace/resolve-workspace-actor', async (io) => ({
+  ...(await io<typeof import('@/lib/workspace/resolve-workspace-actor')>()),
+  resolveWorkspaceActor: vi.fn(),
+}))
+vi.mock('@/lib/social/wordpress/wordpress-connection-store', () => ({ getWordPressCredentials: vi.fn() }))
+vi.mock('@/lib/social/wordpress/wordpress-client', () => ({ publishToWordPress: vi.fn() }))
+// sharp is a heavy native import at the top of the WordPress route; it is never invoked here
+// (no featured image), so a bare stub keeps the module importable.
+vi.mock('sharp', () => ({ default: vi.fn() }))
+
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { verifyContentOutputOwnership } from '@/lib/social/verify-ownership'
+import { assertPublishAllowed } from '@/lib/compliance/publish-guard'
+import { tryClaimPostUpload } from '@/lib/social/post-helpers'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connection-store'
+import { publishToWordPress } from '@/lib/social/wordpress/wordpress-client'
+
+import { POST as xPost } from '@/app/api/x/post/route'
+import { POST as liText } from '@/app/api/linkedin/post-text/route'
+import { POST as liImage } from '@/app/api/linkedin/post-image/route'
+import { POST as liMulti } from '@/app/api/linkedin/post-multi-image/route'
+import { POST as wpPublish } from '@/app/api/social/wordpress/publish/route'
+
+const SOURCES = [
+  { url: 'https://reuters.com/a', source_name: 'Reuters' },
+  { url: 'https://bloomberg.com/b', source_name: 'Bloomberg' },
+]
+
+const getUser = vi.fn()
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+function claimPayload() {
+  return (vi.mocked(tryClaimPostUpload).mock.calls[0]?.[1] as any)?.payload as Record<string, unknown>
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  getUser.mockResolvedValue({ data: { user: { id: 'u1' } } })
+  vi.mocked(createClient).mockResolvedValue({ auth: { getUser } } as never)
+  vi.mocked(createServiceClient).mockResolvedValue({} as never)
+  vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: false } as never)
+  // Short-circuit AFTER the synchronous gate + append, BEFORE the background poster runs — the
+  // claim payload we capture is the exact text that would have shipped.
+  vi.mocked(tryClaimPostUpload).mockResolvedValue(false as never)
+})
+
+// ── The four client-text routes: X + three LinkedIn variants ──
+// `owned` carries the media fields that steer applyCaptionSources (image outputs → compact block).
+const CLIENT_TEXT_ROUTES = [
+  {
+    name: 'X (api/x/post)',
+    handler: xPost,
+    build: (b: { id: string; text: string }) =>
+      new NextRequest('http://localhost/api/x/post', {
+        method: 'POST',
+        body: JSON.stringify({ content_output_id: b.id, tweet_text: b.text }),
+      }),
+    field: 'tweet_text',
+    media: {} as Record<string, unknown>,
+  },
+  {
+    name: 'LinkedIn text (api/linkedin/post-text)',
+    handler: liText,
+    build: (b: { id: string; text: string }) =>
+      new NextRequest('http://localhost/api/linkedin/post-text', {
+        method: 'POST',
+        body: JSON.stringify({ content_output_id: b.id, text: b.text }),
+      }),
+    field: 'text',
+    media: {} as Record<string, unknown>,
+  },
+  {
+    name: 'LinkedIn image (api/linkedin/post-image)',
+    handler: liImage,
+    build: (b: { id: string; text: string }) =>
+      new NextRequest('http://localhost/api/linkedin/post-image', {
+        method: 'POST',
+        body: JSON.stringify({ content_output_id: b.id, text: b.text }),
+      }),
+    field: 'text',
+    media: { generated_image_urls: ['https://cdn.example/a.png'] } as Record<string, unknown>,
+  },
+  {
+    name: 'LinkedIn multi-image (api/linkedin/post-multi-image)',
+    handler: liMulti,
+    build: (b: { id: string; text: string }) =>
+      new NextRequest('http://localhost/api/linkedin/post-multi-image', {
+        method: 'POST',
+        body: JSON.stringify({ content_output_id: b.id, text: b.text }),
+      }),
+    field: 'text',
+    media: { generated_image_urls: ['https://cdn.example/a.png', 'https://cdn.example/b.png'] } as Record<string, unknown>,
+  },
+] as const
+
+describe('client-text publish routes — source gate (X + LinkedIn)', () => {
+  for (const r of CLIENT_TEXT_ROUTES) {
+    it(`${r.name} refuses a research-derived piece with no sources (422, before the claim)`, async () => {
+      vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
+        id: 'co', research_derived: true, sources: [], ...r.media,
+      } as never)
+
+      const res = await r.handler(r.build({ id: 'co', text: 'A perfectly innocent caption.' }))
+
+      expect(res.status).toBe(422)
+      await expect(res.json()).resolves.toMatchObject({ code: 'sources_required' })
+      // The refusal is BEFORE any platform call or claim.
+      expect(tryClaimPostUpload).not.toHaveBeenCalled()
+    })
+
+    it(`${r.name} still refuses when the client caption contains the literal "Sources:" (no hasSourcesBlock bypass)`, async () => {
+      vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
+        id: 'co', research_derived: true, sources: [], ...r.media,
+      } as never)
+
+      const res = await r.handler(r.build({ id: 'co', text: 'Read more. Sources: trust me bro' }))
+
+      expect(res.status).toBe(422)
+      await expect(res.json()).resolves.toMatchObject({ code: 'sources_required' })
+      expect(tryClaimPostUpload).not.toHaveBeenCalled()
+    })
+
+    it(`${r.name} appends the piece's sources to the shipping text`, async () => {
+      vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
+        id: 'co', research_derived: true, sources: SOURCES, ...r.media,
+      } as never)
+
+      await r.handler(r.build({ id: 'co', text: 'Body text.' }))
+
+      expect(tryClaimPostUpload).toHaveBeenCalledTimes(1)
+      const shipped = String(claimPayload()[r.field] ?? '')
+      expect(shipped.startsWith('Body text.')).toBe(true)
+      expect(shipped).toContain('Sources:')
+      expect(shipped).toContain('reuters.com')
+    })
+
+    it(`${r.name} leaves a non-research piece untouched (no append, no block)`, async () => {
+      vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
+        id: 'co', research_derived: false, sources: SOURCES, ...r.media,
+      } as never)
+
+      await r.handler(r.build({ id: 'co', text: 'Just a normal caption.' }))
+
+      expect(tryClaimPostUpload).toHaveBeenCalledTimes(1)
+      const shipped = String(claimPayload()[r.field] ?? '')
+      expect(shipped).toBe('Just a normal caption.')
+      expect(shipped).not.toContain('Sources:')
+    })
+  }
+})
+
+// ── WordPress: its own auth + claim shape, so its own harness ──
+function wpService(output: Record<string, unknown> | null, claim: boolean) {
+  const rpc = vi.fn(async () => ({ data: claim, error: null }))
+  const from = (table: string) => {
+    const b: Record<string, unknown> = {}
+    b.select = () => b
+    b.eq = () => b
+    b.single = async () =>
+      table === 'content_outputs'
+        ? { data: output, error: output ? null : { message: 'no rows' } }
+        : { data: null, error: null }
+    b.maybeSingle = async () => ({ data: null, error: null })
+    b.update = () => b
+    // update().eq().eq() is awaited directly.
+    b.then = (resolve: (v: { data: unknown; error: null }) => void) => resolve({ data: null, error: null })
+    return b
+  }
+  return { from, rpc } as never
+}
+
+function wpReq(id: string) {
+  return new NextRequest('http://localhost/api/social/wordpress/publish', {
+    method: 'POST',
+    body: JSON.stringify({ contentOutputId: id }),
+  })
+}
+
+const WP_CREDS = { siteId: 's', username: 'u', appPassword: 'p', config: { postStatus: 'draft' } }
+
+describe('WordPress publish route — source gate', () => {
+  beforeEach(() => {
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: true, workspaceId: 'ws', workspace: { onboarding_status: 'onboarded' },
+    } as never)
+    vi.mocked(getWordPressCredentials).mockResolvedValue(WP_CREDS as never)
+    vi.mocked(publishToWordPress).mockResolvedValue({
+      mode: 'rest', status: 'draft', wordpressPostId: 123, wordpressLink: 'http://site/p', featuredMediaId: null,
+    } as never)
+  })
+
+  it('refuses a research-derived article with no sources (422, before the claim & publish)', async () => {
+    const output = { id: 'co', client_workspace_id: 'ws', research_derived: true, sources: [], content: { text: 'Article body.' } }
+    const svc = wpService(output, true)
+    vi.mocked(createServiceClient).mockResolvedValue(svc)
+
+    const res = await wpPublish(wpReq('co'))
+
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({ code: 'sources_required' })
+    expect((svc as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc).not.toHaveBeenCalled()
+    expect(publishToWordPress).not.toHaveBeenCalled()
+  })
+
+  it('still refuses when the body contains the literal "Sources:" (no bypass)', async () => {
+    const output = { id: 'co', client_workspace_id: 'ws', research_derived: true, sources: [], content: { text: 'Body. Sources: none really' } }
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
+
+    const res = await wpPublish(wpReq('co'))
+
+    expect(res.status).toBe(422)
+    expect(publishToWordPress).not.toHaveBeenCalled()
+  })
+
+  it('appends a Sources footnote to the published body', async () => {
+    const output = { id: 'co', client_workspace_id: 'ws', research_derived: true, sources: SOURCES, content: { text: 'Article body.' } }
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
+
+    const res = await wpPublish(wpReq('co'))
+
+    expect(res.status).toBe(200)
+    expect(publishToWordPress).toHaveBeenCalledTimes(1)
+    const arg = vi.mocked(publishToWordPress).mock.calls[0][0] as { contentMarkdown: string }
+    expect(arg.contentMarkdown).toContain('Article body.')
+    expect(arg.contentMarkdown).toContain('Sources:')
+    expect(arg.contentMarkdown).toContain('reuters.com')
+  })
+
+  it('leaves a non-research article untouched', async () => {
+    const output = { id: 'co', client_workspace_id: 'ws', research_derived: false, sources: SOURCES, content: { text: 'Article body.' } }
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
+
+    const res = await wpPublish(wpReq('co'))
+
+    expect(res.status).toBe(200)
+    const arg = vi.mocked(publishToWordPress).mock.calls[0][0] as { contentMarkdown: string }
+    expect(arg.contentMarkdown).toBe('Article body.')
+    expect(arg.contentMarkdown).not.toContain('Sources:')
+  })
+})
+
+// ── Structural discovery: no platform-submitting route may skip the gate ──
+describe('publish-surface coverage — no platform-reaching route bypasses the source gate', () => {
+  const API_ROOT = path.join(process.cwd(), 'src', 'app', 'api')
+
+  // A route "reaches a platform" when it submits content through one of these clients/endpoints.
+  // Auth/callback/webhook/disconnect/status-poll routes touch platform hosts but never post content,
+  // so they are deliberately not matched.
+  const PLATFORM_SUBMIT_MARKERS: Array<{ label: string; re: RegExp }> = [
+    { label: 'X tweet create', re: /api\.(twitter|x)\.com\/2\/tweets/ },
+    { label: 'LinkedIn post create', re: /rest\/posts/ },
+    { label: 'WordPress publish', re: /publishToWordPress\s*\(/ },
+    { label: 'Post-for-Me create', re: /\bcreatePost\s*\(/ },
+  ]
+  // The gate is present when the route pulls in the publish-sources helpers.
+  const GATE_MARKER = /@\/lib\/content\/publish-sources|applyCaptionSources|sourcesGateReason/
+
+  function walkRoutes(dir: string): string[] {
+    const out: string[] = []
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) out.push(...walkRoutes(full))
+      else if (entry.name === 'route.ts' || entry.name === 'route.tsx') out.push(full)
+    }
+    return out
+  }
+
+  const routeFiles = walkRoutes(API_ROOT)
+  const platformRoutes = routeFiles.filter((f) => {
+    const src = fs.readFileSync(f, 'utf8')
+    return PLATFORM_SUBMIT_MARKERS.some((m) => m.re.test(src))
+  })
+
+  it('discovers the known platform-submitting surfaces (guards against the discovery silently matching nothing)', () => {
+    const rel = platformRoutes.map((f) => path.relative(API_ROOT, f).replace(/\\/g, '/')).sort()
+    expect(rel).toEqual(
+      [
+        'linkedin/post-image/route.ts',
+        'linkedin/post-multi-image/route.ts',
+        'linkedin/post-text/route.ts',
+        'social/post/route.ts',
+        'social/wordpress/publish/route.ts',
+        'x/post/route.ts',
+      ].sort(),
+    )
+  })
+
+  it('every platform-submitting route references the source gate', () => {
+    const offenders = platformRoutes.filter((f) => !GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
+    expect(offenders.map((f) => path.relative(API_ROOT, f))).toEqual([])
+  })
+})

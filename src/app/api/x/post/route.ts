@@ -5,6 +5,7 @@ import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/publish-guard"
 import { beginPublishing } from "@/lib/compliance/publish-state"
+import { applyCaptionSources } from "@/lib/content/publish-sources"
 import { isTweetThreadOutput, TweetThreadOutput } from "@/types/text-content"
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
@@ -132,6 +133,26 @@ export async function POST(req: NextRequest) {
       throw e
     }
 
+    // Research-source provenance gate (#provenance / AE9): a research-derived piece must ship its
+    // sources. Runs AFTER the compliance chokepoint and BEFORE the platform call / claim below.
+    // The X route takes CLIENT-SUPPLIED tweet text, so applyCaptionSources is the only hook that
+    // makes the sources ride the thread: it refuses a derived piece with no attachable sources, and
+    // otherwise appends a footnote/compact block. The appended tail is split into 280-char segments
+    // alongside the tweet body (structured-thread path pushes it as trailing segments). Do NOT add a
+    // hasSourcesBlock short-circuit here — a client caption containing the literal "Sources:" would
+    // be a one-line bypass; applyCaptionSources checks sources.length BEFORE its idempotency test.
+    const baseTweet = String(tweet_text ?? "")
+    const sourced = applyCaptionSources(owned, baseTweet, "x")
+    if (sourced.blocked) {
+      return NextResponse.json(
+        { error: `Cannot publish: ${sourced.reason}.`, code: "sources_required" },
+        { status: 422 }
+      )
+    }
+    const sourcedTweet = sourced.caption
+    // The portion applyCaptionSources appended (empty for non-research or already-blocked content).
+    const sourcesTail = sourcedTweet.slice(baseTweet.length)
+
     const video_url = owned.video_url ?? null
     const video_status = owned.video_status ?? null
 
@@ -156,7 +177,7 @@ export async function POST(req: NextRequest) {
       publisherId: user.id,
       contentOutputId: String(content_output_id),
       platform: "x",
-      payload: { tweet_text: tweet_text ?? "" },
+      payload: { tweet_text: sourcedTweet },
     })
     if (!claimed) {
       return NextResponse.json(
@@ -165,7 +186,7 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    after(postToX(user.id, content_output_id, tweet_text ?? "", video_url, uniqueImageUrls))
+    after(postToX(user.id, content_output_id, sourcedTweet, video_url, uniqueImageUrls, sourcesTail))
 
     return NextResponse.json({ message: "X post started." })
   } catch (err) {
@@ -195,7 +216,11 @@ async function postToX(
   contentOutputId: string,
   tweetText: string,
   videoUrl: string | null,
-  imageUrls: string[]
+  imageUrls: string[],
+  // Research-sources footnote/compact block already appended to `tweetText` (used by the video +
+  // fallback-split paths). The structured-thread path ignores tweetText, so it appends this tail as
+  // its own trailing thread segments — the sources ride the thread either way (#provenance / AE9).
+  sourcesTail = ""
 ): Promise<void> {
   const serviceClient = await createServiceClient()
   // Note: the uploading slot was already claimed by the synchronous handler
@@ -436,8 +461,11 @@ async function postToX(
     } else {
       // New behavior: text-only post (thread support).
       // Prefer structured Tweet Thread segments when available; otherwise fall back to 280-char splitting.
+      // Structured segments come straight from the DB and ignore `tweetText`, so the research-sources
+      // tail (already baked into `tweetText` for the fallback path) is appended here as its own
+      // segment(s), split to the 280-char budget — the sources ride the thread tail (#provenance).
       const segments = structuredSegments && structuredSegments.length > 0
-        ? structuredSegments
+        ? [...structuredSegments, ...(sourcesTail.trim() ? splitIntoTweetSegments(sourcesTail) : [])]
         : splitIntoTweetSegments(tweetText)
       if (!segments.length) throw new Error("Tweet text is empty")
 

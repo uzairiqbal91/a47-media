@@ -4,6 +4,8 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connection-store'
 import { publishToWordPress, type WordPressFeaturedImage } from '@/lib/social/wordpress/wordpress-client'
 import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
+import { sourcesGateReason } from '@/lib/content/publish-sources'
+import { formatSourceFootnote, hasSourcesBlock, normalizeSources } from '@/lib/content/sources'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
 import type { ContentOutputDetails } from '@/types/content-output'
@@ -133,6 +135,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'This output has no text content to publish.' }, { status: 400 })
     }
 
+    // Research-source provenance gate (#provenance / AE9): a research-derived article must carry its
+    // sources into the published body. Refuse a derived piece with no attachable sources BEFORE the
+    // claim / any WordPress call; otherwise append a full `Sources` footnote to the markdown body.
+    // sourcesGateReason keys off research_derived + a non-empty source array, so a body that already
+    // contains the literal "Sources:" cannot satisfy it — an empty-sources piece is still refused.
+    const gateReason = sourcesGateReason(details)
+    if (gateReason) {
+      return NextResponse.json(
+        { error: `Cannot publish: ${gateReason}`, code: 'sources_required' },
+        { status: 422 },
+      )
+    }
+    const contentMarkdown =
+      details.research_derived && !hasSourcesBlock(wpContent.markdown)
+        ? wpContent.markdown + formatSourceFootnote(normalizeSources(details.sources))
+        : wpContent.markdown
+
     const postStatus = postStatusOverride ?? creds.config.postStatus ?? 'draft'
     const category = categoryOverride ?? creds.config.category
     // content_outputs has no publisher_id (ownership is via runs.publisher_id);
@@ -194,7 +213,7 @@ export async function POST(req: NextRequest) {
         username: creds.username,
         appPassword: creds.appPassword,
         title: titleOverride ?? wpContent.title,
-        contentMarkdown: wpContent.markdown,
+        contentMarkdown,
         postStatus,
         excerpt: wpContent.excerpt,
         category,

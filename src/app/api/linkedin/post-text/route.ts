@@ -5,6 +5,7 @@ import { downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/publish-guard"
 import { beginPublishing } from "@/lib/compliance/publish-state"
+import { applyCaptionSources } from "@/lib/content/publish-sources"
 import {
   getErrorMessage,
   tryClaimPostUpload,
@@ -128,12 +129,26 @@ export async function POST(req: NextRequest) {
       throw e
     }
 
+    // Research-source provenance gate (#provenance / AE9): the LinkedIn routes take CLIENT-SUPPLIED
+    // text, so the sources are appended here (not to the stored caption). Refuse a research-derived
+    // piece with no attachable sources before the claim/platform call, and post the returned caption.
+    // No hasSourcesBlock short-circuit — a client caption containing "Sources:" must not satisfy the
+    // gate; applyCaptionSources tests sources.length first, so an empty-sources piece is still refused.
+    const sourced = applyCaptionSources(owned, String(text), "linkedin")
+    if (sourced.blocked) {
+      return NextResponse.json(
+        { error: `Cannot publish: ${sourced.reason}.`, code: "sources_required" },
+        { status: 422 }
+      )
+    }
+    const captionToPublish = sourced.caption
+
     const claimed = await tryClaimPostUpload(serviceClient, {
       publisherId: user.id,
       contentOutputId: String(content_output_id),
       platform: "linkedin",
       postType: "text",
-      payload: { text: String(text), visibility: visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC" },
+      payload: { text: captionToPublish, visibility: visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC" },
     })
     if (!claimed) {
       return NextResponse.json(
@@ -146,7 +161,7 @@ export async function POST(req: NextRequest) {
       postToLinkedInPostsApi(
         user.id,
         String(content_output_id),
-        String(text),
+        captionToPublish,
         visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC"
       )
     )

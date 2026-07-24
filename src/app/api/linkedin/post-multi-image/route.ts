@@ -5,6 +5,7 @@ import { downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/publish-guard"
 import { beginPublishing } from "@/lib/compliance/publish-state"
+import { applyCaptionSources } from "@/lib/content/publish-sources"
 import { downloadImageBuffer } from "@/lib/social/image-utils"
 import {
   getErrorMessage,
@@ -211,6 +212,19 @@ export async function POST(req: NextRequest) {
       throw e
     }
 
+    // Research-source provenance gate (#provenance / AE9): client-supplied caption, so the sources
+    // (a compact block sized to LinkedIn's limit for a multi-image output) are appended here. Refuse a
+    // research-derived piece with no attachable sources before the claim/platform call. No
+    // hasSourcesBlock short-circuit — applyCaptionSources checks sources.length first.
+    const sourced = applyCaptionSources(owned, typeof text === "string" ? text : "", "linkedin")
+    if (sourced.blocked) {
+      return NextResponse.json(
+        { error: `Cannot publish: ${sourced.reason}.`, code: "sources_required" },
+        { status: 422 }
+      )
+    }
+    const captionToPublish = sourced.caption
+
     // Extract image URLs from owned data (no re-query needed in background function)
     const urls: string[] = []
     if (Array.isArray(owned.generated_image_urls)) {
@@ -230,7 +244,7 @@ export async function POST(req: NextRequest) {
       platform: "linkedin",
       postType: "multi_image_li",
       payload: {
-        text: typeof text === "string" ? text : "",
+        text: captionToPublish,
         visibility: visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC",
         kind: "multi_image",
       },
@@ -246,7 +260,7 @@ export async function POST(req: NextRequest) {
       postMultiImageToLinkedIn(
         user.id,
         String(content_output_id),
-        typeof text === "string" ? text : "",
+        captionToPublish,
         visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC",
         limitedUrls
       )
