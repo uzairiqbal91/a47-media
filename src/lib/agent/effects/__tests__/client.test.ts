@@ -12,6 +12,7 @@ import {
   AgentEffectClientError,
   sendAgentEffectCommand,
 } from '../client'
+import { AgentEffectExecutorError } from '../executor'
 import {
   AGENT_EFFECT_PROTOCOL_VERSION,
   agentEffectCommandSchema,
@@ -92,6 +93,67 @@ describe('agent effect command contract', () => {
 })
 
 describe('control-plane effect client', () => {
+  it.each([
+    ['an unset role', {}],
+    ['the control-plane role', { A47_DEPLOYMENT_ROLE: 'control-plane' }],
+  ])('executes effects in-process with %s when no executor URL is configured', async (
+    _name,
+    env,
+  ) => {
+    const fetchImpl = vi.fn()
+    const localExecute = vi.fn(async () => successResponse)
+
+    await expect(sendAgentEffectCommand(command, {
+      env,
+      fetchImpl,
+      localExecute,
+    })).resolves.toEqual(successResponse)
+
+    expect(localExecute).toHaveBeenCalledWith(command)
+    expect(oidc.getVercelOidcToken).not.toHaveBeenCalled()
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('does not allow an executor-role deployment to invoke embedded effects', async () => {
+    const localExecute = vi.fn(async () => successResponse)
+
+    await expect(sendAgentEffectCommand(command, {
+      env: { A47_DEPLOYMENT_ROLE: 'agent-effect-executor' },
+      localExecute,
+    })).rejects.toMatchObject({ code: 'CLIENT_MISCONFIGURED' })
+
+    expect(localExecute).not.toHaveBeenCalled()
+  })
+
+  it('does not downgrade partial remote configuration to embedded execution', async () => {
+    const localExecute = vi.fn(async () => successResponse)
+
+    await expect(sendAgentEffectCommand(command, {
+      env: {
+        A47_DEPLOYMENT_ROLE: 'control-plane',
+        AGENT_EFFECT_EXECUTOR_URL: 'https://agent-effects.example',
+      },
+      localExecute,
+    })).rejects.toMatchObject({ code: 'CLIENT_MISCONFIGURED' })
+
+    expect(localExecute).not.toHaveBeenCalled()
+  })
+
+  it('preserves embedded executor error metadata and retryability', async () => {
+    const localExecute = vi.fn(async () => {
+      throw new AgentEffectExecutorError('DATABASE_UNAVAILABLE', 503)
+    })
+
+    await expect(sendAgentEffectCommand(command, {
+      env: {},
+      localExecute,
+    })).rejects.toMatchObject({
+      code: 'DATABASE_UNAVAILABLE',
+      status: 503,
+      retryable: true,
+    })
+  })
+
   it('sends one short-lived audience token in both headers with no redirects', async () => {
     const fetchImpl = vi.fn(async () => Response.json(successResponse))
 

@@ -12,6 +12,9 @@ import {
 } from './command-contracts'
 
 type ClientEnvironment = Record<string, string | undefined>
+type LocalEffectExecutor = (
+  input: AgentEffectCommand,
+) => Promise<AgentEffectSuccessResponse>
 
 export type AgentEffectClientErrorCode =
   | 'CLIENT_MISCONFIGURED'
@@ -125,11 +128,36 @@ async function readBoundedText(response: Response): Promise<string> {
   return text + decoder.decode()
 }
 
+function validateSuccessResponse(
+  raw: unknown,
+  registration: {
+    safeOutputSchema: {
+      safeParse(value: unknown):
+        | { success: true; data: unknown }
+        | { success: false }
+    }
+  },
+): AgentEffectSuccessResponse {
+  const parsed = agentEffectResponseSchema.safeParse(raw)
+  if (!parsed.success || !parsed.data.ok) {
+    throw new AgentEffectClientError('INVALID_EXECUTOR_RESPONSE')
+  }
+  if (parsed.data.state === 'succeeded') {
+    const output = registration.safeOutputSchema.safeParse(parsed.data.result)
+    if (!output.success) {
+      throw new AgentEffectClientError('INVALID_EXECUTOR_RESPONSE')
+    }
+    return { ...parsed.data, result: output.data }
+  }
+  return parsed.data
+}
+
 export async function sendAgentEffectCommand(
   input: AgentEffectCommand,
   options: {
     env?: ClientEnvironment
     fetchImpl?: typeof fetch
+    localExecute?: LocalEffectExecutor
     timeoutMs?: number
   } = {},
 ): Promise<AgentEffectSuccessResponse> {
@@ -138,7 +166,39 @@ export async function sendAgentEffectCommand(
   const registration = getAgentToolRegistration(command.data.toolName)
   if (!registration) throw new AgentEffectClientError('CLIENT_MISCONFIGURED')
 
-  const config = clientConfig(options.env ?? process.env)
+  const env = options.env ?? process.env
+  if (!env.AGENT_EFFECT_EXECUTOR_URL?.trim()) {
+    if (
+      env.A47_DEPLOYMENT_ROLE
+      && env.A47_DEPLOYMENT_ROLE !== 'control-plane'
+    ) {
+      throw new AgentEffectClientError('CLIENT_MISCONFIGURED')
+    }
+    try {
+      const execute = options.localExecute
+        ?? (await import('./default-executor')).executeDefaultAgentEffectCommand
+      return validateSuccessResponse(
+        await execute(command.data),
+        registration,
+      )
+    } catch (error) {
+      if (error instanceof AgentEffectClientError) throw error
+      const { AgentEffectExecutorError } = await import('./executor')
+      if (error instanceof AgentEffectExecutorError) {
+        throw new AgentEffectClientError(
+          error.code,
+          error.status,
+          error.errorId,
+          error.status === 429
+            || error.status >= 500
+            || error.code === 'EFFECT_BUSY',
+        )
+      }
+      throw new AgentEffectClientError('EXECUTOR_REJECTED')
+    }
+  }
+
+  const config = clientConfig(env)
   let token: string
   try {
     token = await getVercelOidcToken({ audience: config.audience })
@@ -215,20 +275,5 @@ export async function sendAgentEffectCommand(
     if (error instanceof AgentEffectClientError) throw error
     throw new AgentEffectClientError('INVALID_EXECUTOR_RESPONSE')
   }
-  const parsed = agentEffectResponseSchema.safeParse(raw)
-  if (!parsed.success) throw new AgentEffectClientError('INVALID_EXECUTOR_RESPONSE')
-  if (!parsed.data.ok) {
-    throw new AgentEffectClientError(
-      parsed.data.error.code,
-      response.status,
-      parsed.data.error.errorId,
-      parsed.data.error.retryable,
-    )
-  }
-  if (parsed.data.state === 'succeeded') {
-    const output = registration.safeOutputSchema.safeParse(parsed.data.result)
-    if (!output.success) throw new AgentEffectClientError('INVALID_EXECUTOR_RESPONSE')
-    return { ...parsed.data, result: output.data }
-  }
-  return parsed.data
+  return validateSuccessResponse(raw, registration)
 }
