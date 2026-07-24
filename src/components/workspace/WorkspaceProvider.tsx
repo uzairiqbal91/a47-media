@@ -16,6 +16,18 @@ export interface WorkspaceContextValue {
   /** True while the agent is producing content — the feed shows a "generating…" placeholder. */
   pendingGeneration: boolean
   setPendingGeneration: (v: boolean) => void
+  /**
+   * Which conversation the pending generation belongs to (ENG-117 R5). `pendingGeneration` alone is
+   * workspace-level, so without this a generation started in chat A painted its placeholder into
+   * chat B's freshly-scoped feed — and suppressed B's "No content yet" empty state. A chat-scoped
+   * feed renders the placeholder only when this matches its own conversation; the unscoped Content
+   * Library shows it regardless (a workspace-wide generation SHOULD be visible there).
+   *
+   * Null means "not attributable to a conversation": either nothing is pending, or a send from a
+   * fresh chat whose row has not been minted yet (re-keyed by the first SSE `status` event).
+   */
+  pendingGenerationConversationId: string | null
+  setPendingGenerationConversationId: (id: string | null) => void
   /** The open chat conversation — the Chat+Feed panel scopes to it; null until one exists. */
   activeConversationId: string | null
   setActiveConversationId: (id: string | null) => void
@@ -40,6 +52,7 @@ export function WorkspaceProvider({
 }) {
   const [feedRefreshKey, setFeedRefreshKey] = useState(0)
   const [pendingGeneration, setPendingGeneration] = useState(false)
+  const [pendingGenerationConversationId, setPendingGenerationConversationId] = useState<string | null>(null)
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
   const bumpFeedRefresh = useCallback(() => setFeedRefreshKey((k) => k + 1), [])
   const supabase = useMemo(() => createClient(), [])
@@ -117,6 +130,8 @@ export function WorkspaceProvider({
         bumpFeedRefresh,
         pendingGeneration,
         setPendingGeneration,
+        pendingGenerationConversationId,
+        setPendingGenerationConversationId,
         activeConversationId,
         setActiveConversationId,
       }}

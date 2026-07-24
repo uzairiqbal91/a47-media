@@ -126,7 +126,14 @@ function revokeBlobPreview(a: PendingAttachment) {
 }
 
 export function ChatPanel() {
-  const { workspace, viewerName, bumpFeedRefresh, setPendingGeneration, setActiveConversationId } = useWorkspace()
+  const {
+    workspace,
+    viewerName,
+    bumpFeedRefresh,
+    setPendingGeneration,
+    setPendingGenerationConversationId,
+    setActiveConversationId,
+  } = useWorkspace()
   const [messages, setMessages] = useState<ChatMessageData[]>([])
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
@@ -137,7 +144,13 @@ export function ChatPanel() {
   const [canReply, setCanReply] = useState(true)
   const [conversations, setConversations] = useState<ConversationSummary[]>([])
   const [dropdownOpen, setDropdownOpen] = useState(false)
-  const [loadingHistory, setLoadingHistory] = useState(true)
+  // ENG-118 — two separate loading states, deliberately. The mount fetch loads the switcher LIST, not
+  // the message area, so gating the message area on it (as one `loadingHistory` flag used to) flashes
+  // a spinner over an empty chat on every single workspace entry. `loadingList` stays quiet inside the
+  // switcher; `loadingMessages` covers the only case where the message area really is waiting on a
+  // fetch — switching into an existing conversation.
+  const [loadingList, setLoadingList] = useState(true)
+  const [loadingMessages, setLoadingMessages] = useState(false)
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   const [dragOver, setDragOver] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
@@ -180,44 +193,33 @@ export function ChatPanel() {
     }
   }, [dropdownOpen])
 
-  // Load most recent conversation on mount
+  // ENG-118 — entering a workspace lands in a FRESH, EMPTY chat. This effect loads the conversation
+  // LIST for the switcher and stops there; it deliberately does not select `conversations[0]` and
+  // pull its messages, which used to drop the operator mid-thread into whatever chat happened to be
+  // most recent. Prior chats stay one switcher-click away (`switchConversation`), which is also what
+  // archive (U8) and search (U11) select into.
+  //
+  // No row is minted here: the `agent_conversations` row is still created by the chat route on the
+  // first send (R8), so an entry that never sends leaves no trace.
   useEffect(() => {
     let cancelled = false
 
-    async function loadRecentConversation() {
+    async function loadConversationList() {
       try {
-        // Fetch conversation list
         const listRes = await fetch(`/api/agent/${workspace.id}/conversations?limit=20`)
         if (!listRes.ok) throw new Error('Failed to fetch conversations')
         const listData: { conversations: ConversationSummary[] } = await listRes.json()
 
         if (cancelled) return
         setConversations(listData.conversations)
-
-        // Load most recent conversation's messages
-        if (listData.conversations.length > 0) {
-          const recent = listData.conversations[0]
-          const msgsRes = await fetch(
-            `/api/agent/${workspace.id}/conversations/${recent.id}/messages`
-          )
-          if (!msgsRes.ok) throw new Error('Failed to fetch messages')
-          const msgsData = await msgsRes.json()
-
-          if (cancelled) return
-
-          setMessages((msgsData.messages || []).map(mapDbMessage))
-          setConversationId(recent.id)
-          setConversationTitle(recent.title)
-          setCanReply(recent.canReply ?? true)
-        }
       } catch (err) {
         console.error('Error loading chat history:', err)
       } finally {
-        if (!cancelled) setLoadingHistory(false)
+        if (!cancelled) setLoadingList(false)
       }
     }
 
-    loadRecentConversation()
+    loadConversationList()
     return () => { cancelled = true }
   }, [workspace.id])
 
@@ -239,6 +241,7 @@ export function ChatPanel() {
     setConversationTitle(conv.title)
     setCanReply(conv.canReply ?? true)
     setMessages([]) // Clear while loading
+    setLoadingMessages(true)
     // Staged (unsent) attachments belong to the chat you staged them in — never let them ride into a
     // different conversation on switch.
     setAttachments((prev) => {
@@ -256,6 +259,8 @@ export function ChatPanel() {
       setMessages((data.messages || []).map(mapDbMessage))
     } catch (err) {
       console.error('Error loading conversation:', err)
+    } finally {
+      setLoadingMessages(false)
     }
   }, [workspace.id])
 
@@ -504,6 +509,12 @@ export function ChatPanel() {
                 if (meta.conversationId) {
                   streamConversationId = meta.conversationId
                   setConversationId(meta.conversationId)
+                  // R5 — this is the first moment a fresh chat's minted id is known, so re-key the
+                  // pending generation onto it. Safe to assign unconditionally: a panel runs one
+                  // stream at a time (`handleSend` returns early while `streaming`), so the only
+                  // thing this can overwrite is an unattributed (null-keyed) pending — e.g. one
+                  // adopted at mount by useInFlightRunWatcher — which belongs here anyway.
+                  setPendingGenerationConversationId(meta.conversationId)
                   break
                 }
               } catch {
@@ -528,9 +539,13 @@ export function ChatPanel() {
               // answer) renders as distinct messages instead of concatenating into one bubble.
               currentAgentText = ''
               currentAgentMsgId = `agent-${crypto.randomUUID()}`
-              // Show a "generating…" placeholder in the feed the moment a content-producing tool starts.
+              // Show a "generating…" placeholder in the feed the moment a content-producing tool starts
+              // — keyed to THIS conversation (R5) so it can't paint into another chat's feed. For a
+              // send from a fresh chat the id is null until the first `status` event mints the row,
+              // which the case below re-keys.
               if (CONTENT_PRODUCING_TOOLS.has(event.toolName)) {
                 setPendingGeneration(true)
+                setPendingGenerationConversationId(streamConversationId)
                 contentToolIdsRef.current.add(event.toolCallId)
               }
               // U8: a tool call is real output starting — clear the trailing "Thinking…" status too.
@@ -563,6 +578,9 @@ export function ChatPanel() {
               if (contentToolIdsRef.current.has(event.toolCallId)) {
                 contentToolIdsRef.current.delete(event.toolCallId)
                 setPendingGeneration(false)
+                // Hygiene only — the boolean is what gates the placeholder, but leaving a stale id
+                // behind makes the next reader think a generation is still attributed somewhere.
+                setPendingGenerationConversationId(null)
                 setMessages((prev) => [
                   ...prev,
                   {
@@ -603,6 +621,7 @@ export function ChatPanel() {
               // The turn is done — refetch the feed so any content the agent produced appears
               // without a page refresh, and clear the "generating…" placeholder.
               setPendingGeneration(false)
+              setPendingGenerationConversationId(null)
               bumpFeedRefresh()
               // Reconcile against the persisted messages. The agent loop writes every message
               // (user/agent/tool_call) to the DB before `done`; re-reading them replaces the
@@ -642,10 +661,11 @@ export function ChatPanel() {
     } finally {
       setStreaming(false)
       setPendingGeneration(false) // never leave a stuck "generating…" placeholder on error/abort
+      setPendingGenerationConversationId(null)
       contentToolIdsRef.current.clear()
       abortRef.current = null
     }
-  }, [input, attachments, streaming, canReply, viewerName, workspace.id, conversationId, refreshConversations, setPendingGeneration, bumpFeedRefresh])
+  }, [input, attachments, streaming, canReply, viewerName, workspace.id, conversationId, refreshConversations, setPendingGeneration, setPendingGenerationConversationId, bumpFeedRefresh])
 
   const handleStop = useCallback(() => {
     abortRef.current?.abort()
@@ -696,7 +716,19 @@ export function ChatPanel() {
           {/* Dropdown */}
           {dropdownOpen && (
             <div className="absolute top-full left-0 right-0 mt-1 bg-card border rounded-lg shadow-lg z-50 max-h-[300px] overflow-y-auto">
-              {conversations.length > 0 && (
+              {/* The switcher carries its own quiet loading state (ENG-118) — the message area no
+                  longer waits on this fetch, so a slow list must say so HERE rather than as a
+                  full-panel spinner over an empty chat. */}
+              {loadingList && conversations.length === 0 ? (
+                <div className="flex items-center gap-2 px-3 py-3 text-[11px] text-muted-foreground">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Loading chats…
+                </div>
+              ) : conversations.length === 0 ? (
+                <div className="px-3 py-3 text-[11px] text-muted-foreground">
+                  No previous chats yet.
+                </div>
+              ) : (
                 <div className="p-1.5">
                     {conversations.map((conv) => (
                       <button
@@ -738,7 +770,7 @@ export function ChatPanel() {
 
       {/* Messages */}
       <div className="flex-1 overflow-y-auto px-5 py-4 bg-background space-y-3">
-        {loadingHistory ? (
+        {loadingMessages ? (
           <div className="flex items-center justify-center h-full">
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           </div>

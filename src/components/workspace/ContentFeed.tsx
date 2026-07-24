@@ -25,7 +25,7 @@ interface ContentFeedProps {
 }
 
 export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, viewMode = 'list' }: ContentFeedProps) {
-  const { workspace, feedRefreshKey, pendingGeneration } = useWorkspace()
+  const { workspace, feedRefreshKey, pendingGeneration, pendingGenerationConversationId } = useWorkspace()
   const scoped = conversationId !== undefined
   const [items, setItems] = useState<FeedItem[]>([])
   // #399: regulated workspaces decide content through the compliance gate — the review route 403s
@@ -151,6 +151,21 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     }
   }, [feedRefreshKey])
 
+  // ENG-121 — close the opened piece whenever the SCOPED conversation changes. `openId` short-circuits
+  // the whole render below (the `if (openId)` early return), so without this a New Chat or a
+  // history-dropdown switch left the previous conversation's piece painted over an already-empty feed.
+  //
+  // Deps are [conversationId] ONLY, and `feedRefreshKey` is deliberately ABSENT — that omission IS the
+  // R4 guarantee: a colleague's or a cron's INSERT bumps the refresh key many times a session, and each
+  // bump must leave a reader's open detail exactly where it was. Adding the key here "for consistency"
+  // silently turns every live arrival into a panel that slams shut (the R4 test fails if you do).
+  //
+  // In the Content Library tab the prop is omitted entirely, so `conversationId` is `undefined` and
+  // never changes: this fires once at mount against an already-null `openId` — a no-op (R3).
+  useEffect(() => {
+    setOpenId(null)
+  }, [conversationId])
+
   const loadMore = useCallback(async () => {
     if (!nextCursor || loadingMore) return
     const gen = fetchGeneration.current
@@ -268,6 +283,19 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     [rejectingId]
   )
 
+  // ENG-117 R5 — whether THIS feed should paint the "Creating content…" placeholder.
+  //
+  // `pendingGeneration` is workspace-level, so on its own it leaked across sessions: a generation
+  // started in chat A painted its placeholder into chat B's (or a fresh chat's) feed, and — because
+  // the empty-state branch below reads the same flag — it also suppressed B's "No content yet".
+  // A chat-scoped feed therefore shows it only for its OWN conversation; the unscoped Content
+  // Library keeps today's behavior, where a workspace-wide generation SHOULD be visible.
+  //
+  // One boolean, two call sites (placeholder + empty state) on purpose — they were the same
+  // condition before and drifting apart is exactly what produced the suppressed empty state.
+  const showPending =
+    pendingGeneration && (!scoped || pendingGenerationConversationId === conversationId)
+
   // Inline click-to-view: a selected card opens the piece wholesale in its own container, right here
   // in the feed area — no navigation to a separate library/history route.
   if (openId) {
@@ -282,7 +310,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     )
   }
 
-  if (items.length === 0 && !pendingGeneration) {
+  if (items.length === 0 && !showPending) {
     return (
       <div className="flex-1 flex items-center justify-center p-8">
         <div className="text-center max-w-[280px]">
@@ -301,7 +329,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   return (
     <>
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
-        {pendingGeneration && (
+        {showPending && (
           <div className="bg-card rounded-2xl border border-black/10 p-4 flex gap-4 items-center mb-3">
             <div className="w-20 h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center">
               <Loader2 className="h-5 w-5 animate-spin text-primary" />
