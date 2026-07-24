@@ -13,7 +13,12 @@ const nextConfig = {
     NEXT_PUBLIC_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
     NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
   },
-  serverExternalPackages: ['jszip', 'mammoth', '@volcengine/tos-sdk'],
+  serverExternalPackages: [
+    'jszip',
+    'mammoth',
+    '@volcengine/tos-sdk',
+    '@vercel/oidc',
+  ],
   experimental: {
     serverActions: {
       bodySizeLimit: '100mb',

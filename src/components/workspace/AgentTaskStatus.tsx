@@ -15,7 +15,7 @@ export function AgentTaskStatus({
       <div className="flex items-center gap-2">
         <Icon className={`h-3.5 w-3.5 ${needsAttention ? 'text-destructive' : 'text-primary animate-spin'}`} />
         <span className="font-medium text-foreground">{task.status}</span>
-        {task.currentStage && <span>{task.currentStage}</span>}
+        {task.currentStage && task.currentStage !== task.status && <span>{task.currentStage}</span>}
         {task.statusReason && <span>({task.statusReason})</span>}
       </div>
     </div>

@@ -8,6 +8,7 @@ vi.mock('workflow', () => ({
 
 import {
   bindAndLoadTask,
+  createProductionAgentRuntime,
   runProductionAgent,
   type WorkflowAgentStep,
   type ProductionAgentRuntime,
@@ -141,6 +142,39 @@ function approvalClient() {
 }
 
 describe('production agent turn', () => {
+  it('exposes production I/O steps through receiver-free delegators', () => {
+    const production = createProductionAgentRuntime()
+    const ioAdapters = [
+      [production.bindWorkflowRun, 'bindWorkflowRunFromStep'],
+      [production.loadTask, 'loadTaskFromDatabase'],
+      [production.resolveActor, 'resolveActorFromDatabase'],
+      [production.buildSystemPrompt, 'buildSystemPromptFromDatabase'],
+      [production.loadHistory, 'loadHistoryFromDatabase'],
+      [production.generateConversationTitle, 'generateConversationTitleFromDatabase'],
+      [production.upsertMessage, 'upsertTaskMessageFromStep'],
+      [production.appendEvent, 'appendTaskEventFromStep'],
+      [production.markTaskTerminal, 'markTaskTerminalFromStep'],
+      [production.beginWait, 'beginWaitFromStep'],
+      [production.createApprovalRequest, 'createApprovalRequestFromStep'],
+      [production.loadApprovalRequest, 'loadApprovalRequestFromDatabase'],
+      [production.acquireComputeSlot, 'acquireComputeSlotFromStep'],
+      [production.releaseComputeSlot, 'releaseComputeSlotFromStep'],
+      [production.executeLocalTool, 'executeLocalWorkflowToolFromStep'],
+      [production.sendEffectCommand, 'sendWorkflowEffectCommandFromStep'],
+    ] as const
+
+    for (const [adapter, stepName] of ioAdapters) {
+      expect(adapter.toString()).not.toMatch(/['"]use step['"]/)
+      expect(adapter.toString()).toContain(stepName)
+    }
+
+    expect(production.waitForApprovalDecision.toString()).not.toMatch(/['"]use step['"]/)
+    expect(production.waitForApprovalDecision.toString()).toContain(
+      'deriveApprovalWaitTokenFromStep',
+    )
+    expect(production.runAgentStream.toString()).not.toMatch(/['"]use step['"]/)
+  })
+
   it('binds by task id only and returns duplicate_start before loading context', async () => {
     const deps = runtime({
       bindWorkflowRun: vi.fn(async () => ({ won: false, runId: 'winner' })),

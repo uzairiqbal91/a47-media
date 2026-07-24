@@ -100,4 +100,54 @@ describe('A47 WorkflowChatTransport wrapper', () => {
     )
     expect(sessionStorage.getItem(keys.streamTailIndex)).toBe('77')
   })
+
+  it('does not log an intentional reconnect body abort as an error', async () => {
+    const keys = a47AgentTaskStorageKeys(workspaceId)
+    sessionStorage.setItem(keys.taskId, taskId)
+    const controller = new AbortController()
+    const encoder = new TextEncoder()
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.signal?.aborted) throw init.signal.reason
+      return new Response(new ReadableStream<Uint8Array>({
+        start(streamController) {
+          streamController.enqueue(encoder.encode(
+            `data: ${JSON.stringify({ type: 'text-start', id: 'text-1' })}\n\n`,
+          ))
+          init?.signal?.addEventListener('abort', () => {
+            streamController.error(new DOMException(
+              'BodyStreamBuffer was aborted',
+              'AbortError',
+            ))
+          }, { once: true })
+        },
+      }), {
+        headers: {
+          'x-workflow-run-id': taskId,
+          'x-workflow-stream-tail-index': '0',
+        },
+      })
+    })
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const transport = createA47WorkflowChatTransport({ workspaceId, fetch: fetchImpl })
+
+    try {
+      const stream = await transport.reconnectToStream({
+        chatId: taskId,
+        abortSignal: controller.signal,
+      })
+      const reader = stream!.getReader()
+      await expect(reader.read()).resolves.toMatchObject({
+        done: false,
+        value: { type: 'text-start', id: 'text-1' },
+      })
+
+      const pendingRead = reader.read()
+      controller.abort()
+
+      await expect(pendingRead).rejects.toMatchObject({ name: 'AbortError' })
+      expect(consoleError).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
 })

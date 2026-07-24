@@ -233,8 +233,6 @@ async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
           'reconciliation_reason',
           'current_stage',
           'wait_sequence',
-          'compute_claim_owner',
-          'compute_lease_expires_at',
           'cancel_requested_at',
           'updated_at',
           'created_at',
@@ -243,7 +241,31 @@ async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
         .order('updated_at', { ascending: true })
         .limit(batchSize)
       if (error) throw new Error(`load reconciliation candidates: ${error.message}`)
-      return ((data ?? []) as unknown as Record<string, unknown>[]).map(mapTaskRow)
+      const rows = (data ?? []) as unknown as Record<string, unknown>[]
+      if (rows.length === 0) return []
+
+      const taskIds = Array.from(new Set(rows.map((row) => String(row.id))))
+      const { data: slots, error: slotsError } = await service
+        .from('agent_workspace_compute_slots')
+        .select('task_id, claim_owner, lease_expires_at')
+        .in('task_id', taskIds)
+      if (slotsError) throw new Error(`load reconciliation capacity slots: ${slotsError.message}`)
+      const slotsByTask = new Map(
+        ((slots ?? []) as Array<{
+          task_id: string
+          claim_owner: string
+          lease_expires_at: string
+        }>).map((slot) => [slot.task_id, slot]),
+      )
+
+      return rows.map((row) => {
+        const slot = slotsByTask.get(String(row.id))
+        return mapTaskRow({
+          ...row,
+          compute_claim_owner: slot?.claim_owner ?? null,
+          compute_lease_expires_at: slot?.lease_expires_at ?? null,
+        })
+      })
     },
     dispatchTask: dispatchAgentTask,
     async repairBinding(taskId) {
@@ -273,18 +295,19 @@ async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
     },
     async mirrorWorkflowTerminal(taskId, status) {
       const patch = status.status === 'completed'
-        ? { status: 'completed', output: status.output ?? {}, completed_at: new Date().toISOString() }
+        ? { status: 'completed', output: status.output ?? {}, finished_at: new Date().toISOString() }
         : status.status === 'cancelled'
-          ? { status: 'cancelled', completed_at: new Date().toISOString() }
+          ? { status: 'cancelled', finished_at: new Date().toISOString() }
           : status.status === 'failed'
             ? {
                 status: 'failed',
                 last_error_code: status.errorCode ?? 'workflow_failed',
                 last_error_message: status.errorMessage ?? 'Workflow failed',
-                completed_at: new Date().toISOString(),
+                finished_at: new Date().toISOString(),
               }
             : { last_reconciled_at: new Date().toISOString() }
-      await service.from('agent_tasks').update(patch).eq('id', taskId)
+      const { error } = await service.from('agent_tasks').update(patch).eq('id', taskId)
+      if (error) throw new Error(`mirror workflow terminal: ${error.message}`)
     },
     async resumeWait(taskId, reason, waitSequence) {
       await service.from('agent_tasks').update({

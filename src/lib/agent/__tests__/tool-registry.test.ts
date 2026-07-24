@@ -186,6 +186,13 @@ describe('production agent tool registry', () => {
     })
   })
 
+  it('keeps workflow tool inputs free of unsupported JSON Schema formats', () => {
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      const jsonSchema = z.toJSONSchema(tool.inputSchema, { target: 'draft-7' })
+      expect(JSON.stringify(jsonSchema)).not.toMatch(/"format":"[^"]+"/)
+    }
+  })
+
   it('looks up only registered names and strips sensitive result fields', () => {
     expect(getAgentToolRegistration('not_a_tool')).toBeUndefined()
     const research = getAgentToolRegistration('research_topic')

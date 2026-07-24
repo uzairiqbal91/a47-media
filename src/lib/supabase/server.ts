@@ -1,6 +1,8 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr'
 import { cookies } from 'next/headers'
 
+export { createServiceClient } from './service'
+
 export async function createClient() {
   const cookieStore = await cookies()
 
@@ -30,20 +32,6 @@ export async function createClient() {
             // user sessions.
           }
         },
-      },
-    }
-  )
-}
-
-export async function createServiceClient() {
-  return createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    {
-      cookies: {
-        get() { return null },
-        set() {},
-        remove() {},
       },
     }
   )

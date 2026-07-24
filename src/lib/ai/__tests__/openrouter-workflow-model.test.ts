@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from '@ai-sdk/provider-utils'
 import { createOpenRouterWorkflowModel } from '../openrouter-workflow-model'
 
 const prompt = [
@@ -6,6 +7,26 @@ const prompt = [
 ]
 
 describe('createOpenRouterWorkflowModel', () => {
+  it('reconstructs provider functions after a durable workflow boundary', () => {
+    const model = createOpenRouterWorkflowModel('anthropic/claude-sonnet-4.5', {
+      apiKey: 'test-key',
+      referer: 'https://a47.test',
+    })
+    const modelClass = model.constructor as typeof model.constructor & {
+      [WORKFLOW_SERIALIZE]: (value: typeof model) => unknown
+      [WORKFLOW_DESERIALIZE]: (value: unknown) => typeof model
+    }
+
+    const serialized = modelClass[WORKFLOW_SERIALIZE](model)
+    const restored = modelClass[WORKFLOW_DESERIALIZE](serialized)
+    const providerConfig = (restored as unknown as {
+      delegate?: { config?: { url?: unknown } }
+      config?: { url?: unknown }
+    }).delegate?.config ?? (restored as unknown as { config?: { url?: unknown } }).config
+
+    expect(providerConfig?.url).toBeTypeOf('function')
+  })
+
   it('keeps WorkflowAgent model traffic behind the central OpenRouter configuration', async () => {
     const baseFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const headers = new Headers(init?.headers)

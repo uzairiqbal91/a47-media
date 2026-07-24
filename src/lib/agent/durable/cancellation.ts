@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { getRun } from 'workflow/api'
 
 import { createServiceClient } from '@/lib/supabase/server'
@@ -18,6 +17,7 @@ export type CancelAgentTaskInput = Readonly<{
 
 export type CancelAgentTaskResult = Readonly<{
   taskId: string
+  status: 'cancelling' | 'cancelled' | 'failed' | 'needs_reconciliation'
   cancellationRequested: boolean
   workflowRunId: string | null
   workflowCancelDelivered: boolean | null
@@ -29,6 +29,8 @@ type CancellationTask = Readonly<{
   cancelRequestedAt: string | null
 }>
 
+const WORKFLOW_CANCEL_TIMEOUT_MS = 2_000
+
 function safeErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
   return message.slice(0, 1000)
@@ -37,6 +39,20 @@ function safeErrorMessage(error: unknown): string {
 function assertUuid(value: string, field: string): void {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
     throw new Error(`${field} must be a UUID`)
+  }
+}
+
+async function withTimeout<T>(promise: PromiseLike<T>, message: string): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      Promise.resolve(promise),
+      new Promise<T>((_resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error(message)), WORKFLOW_CANCEL_TIMEOUT_MS)
+      }),
+    ])
+  } finally {
+    if (timeout) clearTimeout(timeout)
   }
 }
 
@@ -58,24 +74,6 @@ async function loadExternalRunId(taskId: string): Promise<string | null> {
   return data.external_run_id ?? null
 }
 
-async function markNeedsReconciliation(taskId: string, effectIds: string[]): Promise<string> {
-  const errorId = randomUUID()
-  const service = await createServiceClient()
-  await service
-    .from('agent_tasks')
-    .update({
-      status: 'needs_reconciliation',
-      reconciliation_reason: 'cancellation_unresolved_effects',
-      last_error_code: 'cancellation_unresolved_effects',
-      last_error_message: `Cancellation requires reconciliation for effects: ${effectIds.join(', ')}`.slice(0, 1000),
-      error_id: errorId,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', taskId)
-    .eq('status', 'cancelling')
-  return errorId
-}
-
 export async function cancelAgentTask(input: CancelAgentTaskInput): Promise<CancelAgentTaskResult> {
   assertUuid(input.taskId, 'taskId')
   assertUuid(input.requestedBy, 'requestedBy')
@@ -90,16 +88,48 @@ export async function cancelAgentTask(input: CancelAgentTaskInput): Promise<Canc
   if (!cancellationRequested || !workflowRunId) {
     return {
       taskId: input.taskId,
+      status: 'cancelling',
       cancellationRequested,
       workflowRunId,
       workflowCancelDelivered: cancellationRequested && !workflowRunId ? null : null,
     }
   }
 
-  try {
-    await (getRun(workflowRunId) as { cancel?: () => Promise<void> | void }).cancel?.()
+  const run = getRun(workflowRunId) as {
+    status?: Promise<string> | (() => Promise<string>)
+    cancel?: () => Promise<void> | void
+  }
+  const statusValue = typeof run.status === 'function' ? run.status() : run.status
+  const workflowStatus = statusValue
+    ? await withTimeout(statusValue, 'Workflow status check timed out').catch(() => 'running')
+    : 'running'
+  if (workflowStatus === 'failed') {
+    await markTaskTerminal({
+      taskId: input.taskId,
+      status: 'failed',
+      errorCode: 'workflow_failed',
+      errorMessage: 'Workflow failed before cancellation completed',
+    })
     return {
       taskId: input.taskId,
+      status: 'failed',
+      cancellationRequested,
+      workflowRunId,
+      workflowCancelDelivered: null,
+    }
+  }
+
+  try {
+    if (run.cancel) {
+      await withTimeout(
+        Promise.resolve(run.cancel()),
+        'Workflow cancellation timed out',
+      )
+    }
+    const settlement = await settleTaskCancellation(input.taskId).catch(() => null)
+    return {
+      taskId: input.taskId,
+      status: settlement?.status ?? 'cancelling',
       cancellationRequested,
       workflowRunId,
       workflowCancelDelivered: true,
@@ -107,6 +137,7 @@ export async function cancelAgentTask(input: CancelAgentTaskInput): Promise<Canc
   } catch (error) {
     return {
       taskId: input.taskId,
+      status: 'cancelling',
       cancellationRequested,
       workflowRunId,
       workflowCancelDelivered: false,
@@ -119,56 +150,16 @@ export async function settleTaskCancellation(taskId: string): Promise<Cancellati
   assertUuid(taskId, 'taskId')
 
   const service = await createServiceClient()
-  const { data: task, error } = await service
-    .from('agent_tasks')
-    .select('id, status')
-    .eq('id', taskId)
-    .maybeSingle()
-  if (error) throw new Error(`load cancellation task: ${error.message}`)
-  if (!task) throw new Error('Agent task not found')
-  if (task.status === 'cancelled') return { status: 'cancelled', refundedCredits: 0 }
-  if (task.status !== 'cancelling') {
-    throw new Error(`task is not cancelling from status ${task.status}`)
-  }
-
-  const effectsResult = await (service as any)
-    .schema('agent_runtime')
-    .from('effects')
-    .select('id, state, refunded_credits')
-    .eq('task_id', taskId)
-  if (effectsResult.error) {
-    throw new Error(`load cancellation effects: ${effectsResult.error.message}`)
-  }
-
-  const effects = (effectsResult.data ?? []) as Array<{
-    id: string
-    state: string
-    refunded_credits: number
-  }>
-  const pending = effects
-    .filter((effect) => ['pending', 'claimed', 'submitted', 'cancel_requested'].includes(effect.state))
-    .map((effect) => effect.id)
-  if (pending.length > 0) return { status: 'cancelling', pendingEffectIds: pending }
-
-  const unresolved = effects
-    .filter((effect) => effect.state === 'indeterminate' || effect.state === 'succeeded')
-    .map((effect) => effect.id)
-  if (unresolved.length > 0) {
-    return {
-      status: 'needs_reconciliation',
-      effectIds: unresolved,
-      errorId: await markNeedsReconciliation(taskId, unresolved),
-    }
-  }
-
-  const refundedCredits = effects.reduce((sum, effect) => {
-    const value = Number(effect.refunded_credits ?? 0)
-    return sum + (Number.isFinite(value) ? value : 0)
-  }, 0)
-  await markTaskTerminal({
-    taskId,
-    status: 'cancelled',
-    output: { refundedCredits },
+  const { data, error } = await service.rpc('settle_agent_task_cancellation', {
+    p_task_id: taskId,
   })
-  return { status: 'cancelled', refundedCredits }
+  if (error) throw new Error(`settle task cancellation: ${error.message}`)
+  if (!data || typeof data !== 'object') {
+    throw new Error('settle task cancellation: no result returned')
+  }
+  const result = data as unknown as CancellationSettlement
+  if (!['cancelling', 'cancelled', 'needs_reconciliation'].includes(result.status)) {
+    throw new Error('settle task cancellation: invalid status')
+  }
+  return result
 }

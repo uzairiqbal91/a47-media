@@ -26,6 +26,7 @@ vi.mock('@/lib/agent/client/a47-workflow-chat-transport', () => ({
 import { ChatPanel } from '@/components/workspace/ChatPanel'
 
 let activeTaskPayload: unknown
+let cancelStatus: 'cancelling' | 'failed'
 
 function chunkStream(chunks: unknown[]): ReadableStream<unknown> {
   return new ReadableStream({
@@ -46,6 +47,7 @@ function jsonResponse(body: unknown, init?: ResponseInit): Response {
 describe('ChatPanel durable workflow integration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    cancelStatus = 'cancelling'
     activeTaskPayload = {
       task: {
         id: 'task-1',
@@ -114,7 +116,11 @@ describe('ChatPanel durable workflow integration', () => {
         return jsonResponse({ success: true })
       }
       if (url.endsWith('/tasks/task-1/cancel')) {
-        return jsonResponse({ taskId: 'task-1', status: 'cancelling' }, { status: 202 })
+        return jsonResponse({
+          taskId: 'task-1',
+          status: cancelStatus,
+          workflowCancelDelivered: true,
+        }, { status: 202 })
       }
       return jsonResponse({ error: `Unhandled ${url}` }, { status: 404 })
     }) as never
@@ -150,7 +156,13 @@ describe('ChatPanel durable workflow integration', () => {
     )
   })
 
-  it('submits approvals without hook tokens and Stop calls the cancellation API', async () => {
+  it('submits approvals without hook tokens and Stop immediately aborts the browser stream', async () => {
+    mocks.reconnectToStream.mockResolvedValue(new ReadableStream({
+      start(controller) {
+        controller.enqueue({ type: 'text-start', id: 'text-resume' })
+        controller.enqueue({ type: 'text-delta', id: 'text-resume', delta: 'Still streaming' })
+      },
+    }))
     render(<ChatPanel />)
     fireEvent.click(await screen.findByRole('button', { name: /approve/i }))
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(
@@ -163,6 +175,11 @@ describe('ChatPanel durable workflow integration', () => {
       '/api/agent/workspace-1/tasks/task-1/cancel',
       expect.objectContaining({ method: 'POST' }),
     ))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const reconnectOptions = mocks.reconnectToStream.mock.calls[0]?.[0] as {
+      abortSignal?: AbortSignal
+    }
+    expect(reconnectOptions.abortSignal?.aborted).toBe(true)
   })
 
   it('continues user-input waits with a client request id and wait sequence only', async () => {
@@ -188,5 +205,20 @@ describe('ChatPanel durable workflow integration', () => {
       '/api/agent/workspace-1/tasks/task-1/input',
       expect.objectContaining({ method: 'POST' }),
     ))
+  })
+
+  it('clears a task when Stop discovers that its workflow already failed', async () => {
+    cancelStatus = 'failed'
+    mocks.reconnectToStream.mockResolvedValue(new ReadableStream({
+      start(controller) {
+        controller.enqueue({ type: 'text-start', id: 'text-resume' })
+      },
+    }))
+    render(<ChatPanel />)
+
+    fireEvent.click(await screen.findByTitle('Stop'))
+
+    await waitFor(() => expect(screen.queryByTitle('Stop')).not.toBeInTheDocument())
+    expect(screen.getByTitle('Send')).toBeInTheDocument()
   })
 })

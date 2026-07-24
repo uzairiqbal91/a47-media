@@ -41,7 +41,7 @@ import {
 } from '@/lib/agent/durable/workflow-messages'
 import { callOpenRouter } from '@/lib/ai'
 import { createOpenRouterWorkflowModel } from '@/lib/ai/openrouter-workflow-model'
-import { createServiceClient } from '@/lib/supabase/server'
+import { createServiceClient } from '@/lib/supabase/service'
 import {
   resolveWorkspaceActor,
   type WorkspaceActorResult,
@@ -172,7 +172,16 @@ function toolResultIdentity(result: unknown): { toolCallId?: string; toolName?: 
   }
 }
 
+async function bindWorkflowRunFromStep(
+  taskId: string,
+  workflowRunId: string,
+): Promise<BindWorkflowRunResult> {
+  'use step'
+  return await bindWorkflowRun(taskId, workflowRunId)
+}
+
 async function loadTaskFromDatabase(taskId: string): Promise<ProductionTaskRow | null> {
+  'use step'
   const service = await createServiceClient()
   const { data, error } = await service
     .from('agent_tasks')
@@ -194,11 +203,13 @@ async function loadTaskFromDatabase(taskId: string): Promise<ProductionTaskRow |
 async function resolveActorFromDatabase(
   workspaceId: string,
   actorUserId: string,
-): Promise<WorkspaceActorResult> {
+): Promise<WorkspaceActorResult | { ok: true }> {
+  'use step'
   const service = await createServiceClient()
-  return await resolveWorkspaceActor(workspaceId, actorUserId, service, {
+  const result = await resolveWorkspaceActor(workspaceId, actorUserId, service, {
     requireOnboarded: true,
   })
+  return result.ok ? { ok: true } : result
 }
 
 async function buildSystemPromptFromDatabase(
@@ -212,6 +223,7 @@ async function buildSystemPromptFromDatabase(
 }
 
 async function loadHistoryFromDatabase(conversationId: string | null): Promise<AgentHistoryRow[]> {
+  'use step'
   if (!conversationId) return []
   const service = await createServiceClient()
   const { data, error } = await service
@@ -228,6 +240,7 @@ async function generateConversationTitleFromDatabase(
   conversationId: string,
   userInstruction: string,
 ): Promise<string | null> {
+  'use step'
   const service = await createServiceClient()
   const { data: conversation, error } = await service
     .from('agent_conversations')
@@ -292,6 +305,7 @@ async function runWorkflowAgentStream(
 }
 
 async function loadApprovalRequestFromDatabase(approvalId: string): Promise<ApprovalRequestRow | null> {
+  'use step'
   const service = await createServiceClient()
   const { data, error } = await service
     .from('agent_approval_requests')
@@ -302,18 +316,75 @@ async function loadApprovalRequestFromDatabase(approvalId: string): Promise<Appr
   return data as ApprovalRequestRow | null
 }
 
-async function waitForApprovalDecisionFromHook(input: {
+async function deriveApprovalWaitTokenFromStep(input: {
   taskId: string
   waitSequence: number
-}): Promise<AgentApprovalWakeResult> {
+}): Promise<string> {
   'use step'
   const { deriveWaitToken } = await import('@/lib/agent/durable/wait-tokens')
-  const token = deriveWaitToken({
+  return deriveWaitToken({
     taskId: input.taskId,
     waitType: 'approval',
     waitSequence: input.waitSequence,
   })
+}
+
+async function waitForApprovalDecisionFromHook(input: {
+  taskId: string
+  waitSequence: number
+}): Promise<AgentApprovalWakeResult> {
+  const token = await deriveApprovalWaitTokenFromStep(input)
   return await createApprovalWaitHook(token)
+}
+
+async function upsertTaskMessageFromStep(
+  input: UpsertTaskMessageInput,
+): Promise<unknown> {
+  'use step'
+  return await upsertTaskMessage(input)
+}
+
+async function appendTaskEventFromStep(
+  input: AppendTaskEventInput,
+): Promise<unknown> {
+  'use step'
+  return await appendTaskEvent(input)
+}
+
+async function markTaskTerminalFromStep(
+  input: MarkTaskTerminalInput,
+): Promise<boolean> {
+  'use step'
+  return await markTaskTerminal(input)
+}
+
+async function beginWaitFromStep(input: BeginWaitInput): Promise<number> {
+  'use step'
+  return await beginWait(input)
+}
+
+async function createApprovalRequestFromStep(
+  input: CreateApprovalInput,
+): Promise<ApprovalRequestRow> {
+  'use step'
+  return await createApprovalStore().createApproval(input) as ApprovalRequestRow
+}
+
+async function acquireComputeSlotFromStep(
+  taskId: string,
+  claimOwner: string,
+  leaseSeconds?: number,
+): Promise<boolean> {
+  'use step'
+  return await acquireComputeSlot(taskId, claimOwner, leaseSeconds)
+}
+
+async function releaseComputeSlotFromStep(
+  taskId: string,
+  claimOwner: string,
+): Promise<boolean> {
+  'use step'
+  return await releaseComputeSlot(taskId, claimOwner)
 }
 
 async function executeLocalWorkflowToolFromStep(
@@ -466,23 +537,30 @@ async function persistWorkflowStep(input: {
 
 export function createProductionAgentRuntime(): ProductionAgentRuntime {
   return {
-    bindWorkflowRun,
-    loadTask: loadTaskFromDatabase,
-    resolveActor: resolveActorFromDatabase,
-    buildSystemPrompt: buildSystemPromptFromDatabase,
-    loadHistory: loadHistoryFromDatabase,
-    generateConversationTitle: generateConversationTitleFromDatabase,
-    upsertMessage: upsertTaskMessage,
-    appendEvent: appendTaskEvent,
-    markTaskTerminal,
-    beginWait,
-    createApprovalRequest: (approval) => createApprovalStore().createApproval(approval) as Promise<ApprovalRequestRow>,
-    loadApprovalRequest: loadApprovalRequestFromDatabase,
+    bindWorkflowRun: (taskId, workflowRunId) =>
+      bindWorkflowRunFromStep(taskId, workflowRunId),
+    loadTask: (taskId) => loadTaskFromDatabase(taskId),
+    resolveActor: (workspaceId, actorUserId) =>
+      resolveActorFromDatabase(workspaceId, actorUserId),
+    buildSystemPrompt: (workspaceId, actorUserId) =>
+      buildSystemPromptFromDatabase(workspaceId, actorUserId),
+    loadHistory: (conversationId) => loadHistoryFromDatabase(conversationId),
+    generateConversationTitle: (conversationId, userInstruction) =>
+      generateConversationTitleFromDatabase(conversationId, userInstruction),
+    upsertMessage: (input) => upsertTaskMessageFromStep(input),
+    appendEvent: (input) => appendTaskEventFromStep(input),
+    markTaskTerminal: (input) => markTaskTerminalFromStep(input),
+    beginWait: (input) => beginWaitFromStep(input),
+    createApprovalRequest: (input) => createApprovalRequestFromStep(input),
+    loadApprovalRequest: (approvalId) =>
+      loadApprovalRequestFromDatabase(approvalId),
     waitForApprovalDecision: waitForApprovalDecisionFromHook,
-    acquireComputeSlot,
-    releaseComputeSlot,
-    executeLocalTool: executeLocalWorkflowToolFromStep,
-    sendEffectCommand: sendWorkflowEffectCommandFromStep,
+    acquireComputeSlot: (taskId, claimOwner, leaseSeconds) =>
+      acquireComputeSlotFromStep(taskId, claimOwner, leaseSeconds),
+    releaseComputeSlot: (taskId, claimOwner) =>
+      releaseComputeSlotFromStep(taskId, claimOwner),
+    executeLocalTool: (input) => executeLocalWorkflowToolFromStep(input),
+    sendEffectCommand: (input) => sendWorkflowEffectCommandFromStep(input),
     prepareApproval: async (input) => {
       throw new Error(`prepareApproval requires loaded task context for ${input.toolName}`)
     },

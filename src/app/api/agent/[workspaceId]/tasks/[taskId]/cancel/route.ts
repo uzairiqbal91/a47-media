@@ -51,12 +51,13 @@ export async function POST(
       requestedBy: user.id,
       reason: parsed.data.reason,
     })
+    const terminal = result.status === 'cancelled' || result.status === 'failed'
     return Response.json({
       taskId: result.taskId,
-      status: 'cancelling',
+      status: result.status,
       cancellationRequested: result.cancellationRequested,
       workflowCancelDelivered: result.workflowCancelDelivered,
-    }, { status: 202 })
+    }, { status: terminal ? 200 : 202 })
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Cancellation failed'
     return Response.json({ error: message }, { status: errorStatus(error) })

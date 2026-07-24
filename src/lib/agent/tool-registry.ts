@@ -62,6 +62,17 @@ export interface AgentToolRegistration<I, O> {
 }
 
 const id = (description: string) => z.string().trim().min(1).max(500).describe(description)
+// @ai-sdk/workflow's AJV instance rejects unregistered JSON Schema formats.
+// Keep equivalent validation while emitting only portable `pattern` rules.
+const UUID_PATTERN = /^([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/i
+const workflowUuid = (description?: string) => {
+  const schema = z.string().regex(UUID_PATTERN)
+  return description ? schema.describe(description) : schema
+}
+const workflowHttpUrl = (description?: string) => {
+  const schema = z.string().regex(/^https?:\/\/[^\s]+$/i)
+  return description ? schema.describe(description) : schema
+}
 const checkpointId = z.string().trim().min(1).max(500)
 const checkpointIdList = z.array(checkpointId).max(100)
 
@@ -882,9 +893,9 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
     version: 2,
     description: 'Reorder all scenes in a video using the stable scene IDs and assembly version returned by get_video_assembly.',
     inputSchema: z.object({
-      assemblyId: z.string().uuid().describe('The assembly/content output ID returned by get_video_assembly'),
+      assemblyId: workflowUuid('The assembly/content output ID returned by get_video_assembly'),
       expectedVersion: z.number().int().min(1).describe('The current assembly version returned by get_video_assembly'),
-      orderedSceneIds: z.array(z.string().uuid()).min(1).max(100)
+      orderedSceneIds: z.array(workflowUuid()).min(1).max(100)
         .refine((values) => new Set(values).size === values.length, 'orderedSceneIds must contain unique scene IDs')
         .describe('Every scene ID exactly once, in the desired order'),
     }),
@@ -925,7 +936,7 @@ export const AGENT_TOOL_REGISTRY = Object.freeze([
     inputSchema: z.object({
       avatar_source: z.enum(['preset', 'generated']).describe('Avatar face source.'),
       preset_id: id('Required for a curated preset avatar').optional(),
-      portrait_url: z.string().url().max(2_000).optional().describe('Required for an AI-generated portrait'),
+      portrait_url: workflowHttpUrl('Required for an AI-generated portrait').max(2_000).optional(),
       script: z.string().min(1).max(MAX_SCRIPT_CHARS)
         .describe(`The spoken script (≤${MAX_SCRIPT_CHARS} characters).`),
       voice_slug: z.string().trim().min(1).max(200).describe('An active video voice slug.'),

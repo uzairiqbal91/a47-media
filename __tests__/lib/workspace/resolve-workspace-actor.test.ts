@@ -12,11 +12,11 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-vi.mock('@/lib/supabase/server', () => ({
+vi.mock('@/lib/supabase/service', () => ({
   createServiceClient: vi.fn(),
 }))
 
-import { createServiceClient } from '@/lib/supabase/server'
+import { createServiceClient } from '@/lib/supabase/service'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,

@@ -59,6 +59,50 @@ function latestText(messages: UIMessage[]): string {
     .join('')
 }
 
+function isExpectedAbort(error: unknown, signal?: AbortSignal | null): boolean {
+  return signal?.aborted === true
+    || (
+      typeof error === 'object'
+      && error !== null
+      && 'name' in error
+      && error.name === 'AbortError'
+    )
+}
+
+function closeResponseBodyOnAbort(
+  response: Response,
+  signal?: AbortSignal | null,
+): Response {
+  if (!response.body) return response
+
+  const reader = response.body.getReader()
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) controller.close()
+        else controller.enqueue(value)
+      } catch (error) {
+        if (isExpectedAbort(error, signal)) controller.close()
+        else controller.error(error)
+      }
+    },
+    async cancel(reason) {
+      try {
+        await reader.cancel(reason)
+      } catch (error) {
+        if (!isExpectedAbort(error, signal)) throw error
+      }
+    },
+  })
+
+  return new Response(body, {
+    headers: response.headers,
+    status: response.status,
+    statusText: response.statusText,
+  })
+}
+
 export function createA47WorkflowChatTransport(
   options: A47WorkflowChatTransportOptions,
 ): WorkflowChatTransport<UIMessage> {
@@ -84,7 +128,7 @@ export function createA47WorkflowChatTransport(
       sessionStorage.setItem(keys.streamTailIndex, String(streamTailIndex))
       options.onStreamTailIndex?.(streamTailIndex)
     }
-    return response
+    return closeResponseBodyOnAbort(response, init?.signal)
   }
 
   const storedTail = Number(sessionStorage.getItem(keys.streamTailIndex))

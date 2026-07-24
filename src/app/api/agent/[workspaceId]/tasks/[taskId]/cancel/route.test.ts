@@ -30,6 +30,7 @@ describe('agent task cancel route', () => {
     mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, via: 'owner' })
     mocks.cancelAgentTask.mockResolvedValue({
       taskId,
+      status: 'cancelling',
       cancellationRequested: true,
       workflowRunId: 'vendor-run-1',
       workflowCancelDelivered: true,
@@ -73,6 +74,7 @@ describe('agent task cancel route', () => {
   it('is idempotent for duplicate Stop requests', async () => {
     mocks.cancelAgentTask.mockResolvedValue({
       taskId,
+      status: 'cancelling',
       cancellationRequested: false,
       workflowRunId: 'vendor-run-1',
       workflowCancelDelivered: null,
@@ -90,6 +92,27 @@ describe('agent task cancel route', () => {
       status: 'cancelling',
       cancellationRequested: false,
       workflowCancelDelivered: null,
+    })
+  })
+
+  it('returns the actual terminal workflow state instead of perpetual cancelling', async () => {
+    mocks.cancelAgentTask.mockResolvedValue({
+      taskId,
+      status: 'failed',
+      cancellationRequested: true,
+      workflowRunId: 'vendor-run-1',
+      workflowCancelDelivered: null,
+    })
+
+    const response = await POST(
+      new Request('http://localhost/api', { method: 'POST', body: JSON.stringify({}) }),
+      { params: Promise.resolve({ workspaceId, taskId }) },
+    )
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toMatchObject({
+      taskId,
+      status: 'failed',
     })
   })
 })

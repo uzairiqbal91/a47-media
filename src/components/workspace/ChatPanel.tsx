@@ -545,13 +545,22 @@ export function ChatPanel() {
     const taskId = activeTask?.taskId
     if (taskId) {
       setActiveTask((current) => current ? { ...current, status: 'cancelling', currentStage: 'cancelling' } : current)
-      await fetch(`/api/agent/${workspace.id}/tasks/${taskId}/cancel`, {
+      abortRef.current?.abort()
+      const response = await fetch(`/api/agent/${workspace.id}/tasks/${taskId}/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
-      }).catch(() => undefined)
+      }).catch(() => null)
+      if (response?.ok) {
+        const result = await response.json().catch(() => null) as {
+          status?: string
+        } | null
+        if (result?.status === 'cancelled' || result?.status === 'failed') {
+          setActiveTask(null)
+        }
+      }
     }
-    abortRef.current?.abort()
+    if (!taskId) abortRef.current?.abort()
     setStreaming(false)
   }, [activeTask?.taskId, workspace.id])
 
