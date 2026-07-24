@@ -62,10 +62,12 @@ vi.mock('@/components/clients/MasterLensStep', () => ({
     houseLensGenerationState,
     houseLensError,
     onRetryHouseLens,
+    onDefinitivePromoted,
   }: {
     houseLensGenerationState?: string
     houseLensError?: string | null
     onRetryHouseLens?: () => void
+    onDefinitivePromoted?: () => void
   }) => (
     <div
       data-testid="master-step-stub"
@@ -81,14 +83,48 @@ vi.mock('@/components/clients/MasterLensStep', () => ({
           retry
         </button>
       )}
+      {/* Stands in for the dialog's success edge. The real component fires this only
+          after a 2xx — pinned in MasterLensStep.test.tsx against the real dialog. */}
+      <button
+        type="button"
+        data-testid="master-definitive-promoted"
+        onClick={onDefinitivePromoted}
+      >
+        promoted
+      </button>
     </div>
   ),
 }))
-vi.mock('@/components/clients/EditorialGuidelineStep', () => ({
-  EditorialGuidelineStep: ({ workspaceId }: { workspaceId: string }) => (
-    <div data-testid="guideline-step-stub">{workspaceId}</div>
-  ),
-}))
+
+/**
+ * Stubbed by default; the ENG-122 block below flips `useRealGuideline` so the
+ * locked-vs-CTA assertion runs against the component that actually owns that branch.
+ * Advancing to step 4 on a stale `masterLensDefinitiveSet` would land the AM on the
+ * "Editorial guideline locked" panel — worse than not advancing — so a stub that
+ * reproduced the branch itself would be asserting the wrong thing.
+ */
+const { useRealGuideline } = vi.hoisted(() => ({ useRealGuideline: { current: false } }))
+vi.mock('@/components/clients/EditorialGuidelineStep', async () => {
+  const actual = await vi.importActual<
+    typeof import('@/components/clients/EditorialGuidelineStep')
+  >('@/components/clients/EditorialGuidelineStep')
+  return {
+    EditorialGuidelineStep: (
+      props: Parameters<typeof actual.EditorialGuidelineStep>[0]
+    ) =>
+      useRealGuideline.current ? (
+        <actual.EditorialGuidelineStep {...props} />
+      ) : (
+        <div
+          data-testid="guideline-step-stub"
+          data-definitive-set={String(props.masterLensDefinitiveSet)}
+          data-definitive-at={props.masterLensDefinitiveAt ?? ''}
+        >
+          {props.workspaceId}
+        </div>
+      ),
+  }
+})
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
@@ -444,5 +480,200 @@ describe('<PipelineStepper>', () => {
     await waitFor(() =>
       expect(toastSpy.error).toHaveBeenCalledWith('cleanup')
     )
+  })
+})
+
+/**
+ * ENG-122 — auto-advance to the Editorial Guideline after a Definitive promotion.
+ *
+ * Advancing alone would be a regression: `masterLensDefinitiveSet` is a server prop that
+ * does not update until the RSC refetch lands, so the AM would arrive on the "Editorial
+ * guideline locked" panel — told to go do the thing they just did. So the unlock and the
+ * advance move together, and both are pinned here.
+ */
+describe('<PipelineStepper> — Definitive promotion advances to the guideline (ENG-122)', () => {
+  function renderPromotable(overrides: { masterLensDefinitiveSet?: boolean } = {}) {
+    return render(
+      <PipelineStepper
+        workspaceId="workspace-1"
+        workspaceName="Acme Newsroom"
+        amName="Jamie Lee"
+        sampleLens={makeLens()}
+        qaLens={makeLens()}
+        masterLens={makeLens()}
+        interview={makeInterview()}
+        initialSampleInputs={[]}
+        currentGuidelineVersion={null}
+        guidelineVersions={[]}
+        masterLensDefinitiveSet={overrides.masterLensDefinitiveSet ?? false}
+        masterLensDefinitiveAt={null}
+        sampleInputsUpdatedAt={null}
+        currentUserId="user-1"
+        currentUserDisplayName="Andre"
+      />
+    )
+  }
+
+  /** Open the Master step and fire the promotion callback the real step fires on 2xx. */
+  function promoteFromMasterStep() {
+    fireEvent.click(
+      screen.getAllByRole('button', { name: /master lens/i }).find(
+        (btn) => !(btn as HTMLButtonElement).disabled
+      )!
+    )
+    fireEvent.click(screen.getByTestId('master-definitive-promoted'))
+  }
+
+  it('advances to the guideline step and unlocks it, with the server prop still false (AE3)', () => {
+    useRealGuideline.current = true
+    try {
+      renderPromotable({ masterLensDefinitiveSet: false })
+      promoteFromMasterStep()
+
+      // The generate CTA, not the locked panel — this is the whole point of coupling the
+      // unlock to the advance.
+      expect(
+        screen.getByRole('button', { name: /generate draft editorial guideline/i })
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByText(/editorial guideline locked/i)
+      ).not.toBeInTheDocument()
+    } finally {
+      useRealGuideline.current = false
+    }
+  })
+
+  it('passes the OR-ed flag down, leaving masterLensDefinitiveAt null on purpose', () => {
+    renderPromotable({ masterLensDefinitiveSet: false })
+    promoteFromMasterStep()
+
+    const stub = screen.getByTestId('guideline-step-stub')
+    expect(stub.getAttribute('data-definitive-set')).toBe('true')
+    // Deliberately NOT optimistic: it feeds only the stale-input badge, which renders
+    // inside the `version` branch — unreachable right after promotion. The real value
+    // arrives with the refresh.
+    expect(stub.getAttribute('data-definitive-at')).toBe('')
+  })
+
+  it('does not advance or unlock when no promotion happened (AE4)', () => {
+    useRealGuideline.current = true
+    try {
+      renderPromotable({ masterLensDefinitiveSet: false })
+      // A failed promotion never reaches onDefinitivePromoted (pinned in
+      // MasterLensStep.test.tsx against the real dialog), so the stepper sees nothing and
+      // the guideline stays locked — the optimistic flag is not set by merely rendering.
+      expect(screen.getByText(/editorial guideline locked/i)).toBeInTheDocument()
+      expect(
+        screen.queryByRole('button', { name: /generate draft editorial guideline/i })
+      ).not.toBeInTheDocument()
+
+      // Navigating away to Master and back does not set it either.
+      fireEvent.click(
+        screen.getAllByRole('button', { name: /master lens/i }).find(
+          (btn) => !(btn as HTMLButtonElement).disabled
+        )!
+      )
+      expect(screen.getByTestId('master-step-stub')).toBeInTheDocument()
+      fireEvent.click(
+        screen.getAllByRole('button', { name: /editorial guideline/i }).find(
+          (btn) => !(btn as HTMLButtonElement).disabled
+        )!
+      )
+      expect(screen.getByText(/editorial guideline locked/i)).toBeInTheDocument()
+    } finally {
+      useRealGuideline.current = false
+    }
+  })
+
+  it('behaves identically once the server prop arrives true — no double-advance, no flicker back', () => {
+    useRealGuideline.current = true
+    try {
+      const { rerender } = renderPromotable({ masterLensDefinitiveSet: false })
+      promoteFromMasterStep()
+      expect(
+        screen.getByRole('button', { name: /generate draft editorial guideline/i })
+      ).toBeInTheDocument()
+
+      // The RSC refetch lands. The OR keeps reading true; the step does not move again.
+      rerender(
+        <PipelineStepper
+          workspaceId="workspace-1"
+          workspaceName="Acme Newsroom"
+          amName="Jamie Lee"
+          sampleLens={makeLens()}
+          qaLens={makeLens()}
+          masterLens={makeLens()}
+          interview={makeInterview()}
+          initialSampleInputs={[]}
+          currentGuidelineVersion={null}
+          guidelineVersions={[]}
+          masterLensDefinitiveSet
+          masterLensDefinitiveAt="2026-07-25T00:00:00Z"
+          sampleInputsUpdatedAt={null}
+          currentUserId="user-1"
+          currentUserDisplayName="Andre"
+        />
+      )
+      expect(
+        screen.getByRole('button', { name: /generate draft editorial guideline/i })
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByText(/editorial guideline locked/i)
+      ).not.toBeInTheDocument()
+    } finally {
+      useRealGuideline.current = false
+    }
+  })
+
+  it('leaves the Master step navigable afterwards — maxStepReached is untouched', () => {
+    renderPromotable({ masterLensDefinitiveSet: false })
+    promoteFromMasterStep()
+
+    const masterBtn = screen
+      .getAllByRole('button', { name: /master lens/i })
+      .find((btn) => !(btn as HTMLButtonElement).disabled)
+    expect(masterBtn).toBeDefined()
+    fireEvent.click(masterBtn!)
+    expect(screen.getByTestId('master-step-stub')).toBeInTheDocument()
+  })
+
+  it('coexists with the chained-generation optimistic flag without interfering', async () => {
+    vi.mocked(global.fetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({}),
+    } as Response)
+
+    // Start from a client with no qa lens, so the chained generation is the only thing
+    // that can reach the master step — then promote from there.
+    render(
+      <PipelineStepper
+        workspaceId="workspace-1"
+        workspaceName="Acme Newsroom"
+        amName="Jamie Lee"
+        sampleLens={makeLens()}
+        qaLens={null}
+        masterLens={null}
+        interview={makeInterview({ brand_voice: 'a' })}
+        initialSampleInputs={[]}
+        currentGuidelineVersion={null}
+        guidelineVersions={[]}
+        masterLensDefinitiveSet={false}
+        masterLensDefinitiveAt={null}
+        sampleInputsUpdatedAt={null}
+        currentUserId="user-1"
+        currentUserDisplayName="Andre"
+      />
+    )
+
+    fireEvent.click(screen.getByTestId('interview-generate'))
+    await waitFor(() =>
+      expect(screen.getByTestId('master-step-stub')).toBeInTheDocument()
+    )
+
+    fireEvent.click(screen.getByTestId('master-definitive-promoted'))
+    expect(
+      screen.getByTestId('guideline-step-stub').getAttribute('data-definitive-set')
+    ).toBe('true')
   })
 })

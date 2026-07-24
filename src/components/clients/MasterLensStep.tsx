@@ -47,6 +47,15 @@ export interface MasterLensStepProps {
   masterLens: LensVersionLite | null
   onMasterUpdated: () => void
   /**
+   * Fired once, after a promotion the server confirmed (HTTP 2xx). Lets the
+   * stepper unlock and advance to the Editorial Guideline step without waiting
+   * for the RSC refetch — see the note on `onConfirmed` below.
+   *
+   * Deliberately NOT fired on 409 or any other failure: the dialog returns
+   * early on those, so this is the same success-only edge as `onConfirmed`.
+   */
+  onDefinitivePromoted?: () => void
+  /**
    * State of the parent-orchestrated chained generation (qa → master).
    * Drives the single-label progress UI and disables the (now removed)
    * manual Generate button.
@@ -113,6 +122,7 @@ export function MasterLensStep({
   qaLens,
   masterLens,
   onMasterUpdated,
+  onDefinitivePromoted,
   houseLensGenerationState = 'idle',
   houseLensError = null,
   onRetryHouseLens,
@@ -518,8 +528,34 @@ export function MasterLensStep({
         versionId={displayed.versionId}
         workspaceName={workspaceName}
         amName={amName}
+        /**
+         * Runs only after the route answered 2xx — the dialog returns early on
+         * 409 and on every other `!res.ok`, so a failed promotion never reaches
+         * here and never flips state optimistically (R6).
+         *
+         * The write has already persisted by this point, but nothing the AM can
+         * see says so: the badge, the `MasterLensCards` prop and the
+         * checkbox+Submit block all derive from `displayed.jsonPayload`, which
+         * only changes when the RSC refetch lands. That gap is what produced the
+         * second click — and the second click is what produced the 500 (ENG-122).
+         * Writing `is_definitive` locally closes it: one state write drives all
+         * three renders at once, and `onMasterUpdated()` still fires so the
+         * refresh reconciles the optimistic value against server truth.
+         */
         onConfirmed={() => {
           setDefinitiveChecked(false)
+          setDisplayed(prev =>
+            prev
+              ? {
+                  ...prev,
+                  jsonPayload: {
+                    ...prev.jsonPayload,
+                    is_definitive: true,
+                  },
+                }
+              : prev
+          )
+          onDefinitivePromoted?.()
           onMasterUpdated()
         }}
       />

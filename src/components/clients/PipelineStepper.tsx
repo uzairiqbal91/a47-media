@@ -134,6 +134,22 @@ export function PipelineStepper(props: PipelineStepperProps) {
     optimisticMasterReached ? 2 : 0
   )
 
+  /**
+   * Same shape, one step later: the Definitive promotion persists server-side
+   * before the route answers, but `masterLensDefinitiveSet` is a server prop and
+   * does not update until the RSC refetch lands. Advancing to the guideline step
+   * on that stale prop would drop the AM on the "Editorial guideline locked"
+   * panel — strictly worse than not advancing at all — so the unlock and the
+   * advance move together, and the OR below lets the real prop supersede this
+   * flag without a flicker back to locked.
+   *
+   * `maxStepReached` deliberately needs no companion change: `computeMaxStepReached`
+   * already returns 3 once a master lens exists (reachability keys off existence,
+   * not promotion — see its doc comment), so step 4 is navigable either way. Only
+   * the CURRENT index and the LOCK state move here.
+   */
+  const [optimisticDefinitiveSet, setOptimisticDefinitiveSet] = useState(false)
+
   const [currentStepIndex, setCurrentStepIndex] = useState(maxStepReached)
   const [houseLensGenerationState, setHouseLensGenerationState] =
     useState<HouseLensGenerationState>('idle')
@@ -292,6 +308,10 @@ export function PipelineStepper(props: PipelineStepperProps) {
           qaLens={props.qaLens}
           masterLens={props.masterLens}
           onMasterUpdated={refresh}
+          onDefinitivePromoted={() => {
+            setOptimisticDefinitiveSet(true)
+            setCurrentStepIndex(stepIndexById('guideline'))
+          }}
           houseLensGenerationState={houseLensGenerationState}
           houseLensError={houseLensError}
           onRetryHouseLens={handleRetryHouseLens}
@@ -304,7 +324,15 @@ export function PipelineStepper(props: PipelineStepperProps) {
           workspaceId={props.workspaceId}
           currentGuidelineVersion={props.currentGuidelineVersion}
           guidelineVersions={props.guidelineVersions}
-          masterLensDefinitiveSet={props.masterLensDefinitiveSet}
+          masterLensDefinitiveSet={
+            props.masterLensDefinitiveSet || optimisticDefinitiveSet
+          }
+          /**
+           * NOT optimistically supplied. It feeds only `EditorialGuidelineStaleInputBadge`,
+           * which renders inside the `version` branch — unreachable in the moment right
+           * after promotion, when no guideline version exists yet. The real value arrives
+           * with the refresh; leaving it null here is correct, not a gap.
+           */
           masterLensDefinitiveAt={props.masterLensDefinitiveAt}
           sampleInputsUpdatedAt={props.sampleInputsUpdatedAt}
           currentUserId={props.currentUserId}
