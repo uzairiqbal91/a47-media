@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -135,6 +135,10 @@ describe('ChatPanel durable workflow integration', () => {
       chatId: 'task-1',
       startIndex: 12,
     })))
+    expect(mocks.createTransport).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: 'conversation-1',
+      initialStreamTailIndex: 12,
+    }))
     expect(await screen.findByText(/Resumed text/)).toBeInTheDocument()
   })
 
@@ -154,6 +158,90 @@ describe('ChatPanel durable workflow integration', () => {
       '/api/agent/workspace-1/chat',
       expect.anything(),
     )
+  })
+
+  it('starts a new chat while the previous durable task keeps running', async () => {
+    const firstStream: {
+      controller?: ReadableStreamDefaultController<unknown>
+    } = {}
+    mocks.reconnectToStream.mockResolvedValue(new ReadableStream({
+      start(controller) {
+        firstStream.controller = controller
+        controller.enqueue({ type: 'text-start', id: 'first' })
+        controller.enqueue({ type: 'text-delta', id: 'first', delta: 'First task output' })
+      },
+    }))
+
+    render(<ChatPanel />)
+    expect(await screen.findByText('First task output')).toBeInTheDocument()
+
+    try {
+      fireEvent.click(screen.getByTitle('New Chat'))
+      const input = await screen.findByPlaceholderText(/Message Acme agent/)
+      expect(input).toBeEnabled()
+
+      await act(async () => {
+        firstStream.controller?.enqueue({
+          type: 'text-delta',
+          id: 'first',
+          delta: 'stale background output',
+        })
+        await Promise.resolve()
+      })
+      expect(screen.queryByText(/stale background output/)).not.toBeInTheDocument()
+
+      fireEvent.change(input, { target: { value: 'Run a second task' } })
+      fireEvent.click(screen.getByTitle('Send'))
+
+      await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalled())
+      expect(vi.mocked(fetch)).not.toHaveBeenCalledWith(
+        '/api/agent/workspace-1/tasks/task-1/cancel',
+        expect.anything(),
+      )
+    } finally {
+      firstStream.controller?.close()
+    }
+  })
+
+  it('refreshes the conversation list as soon as a new running chat is bound', async () => {
+    const runningStream: {
+      controller?: ReadableStreamDefaultController<unknown>
+    } = {}
+    mocks.sendMessages.mockImplementation(async () => {
+      const options = mocks.createTransport.mock.calls.at(-1)?.[0] as {
+        onConversationId?: (conversationId: string) => void
+      }
+      options.onConversationId?.('conversation-new')
+      return new ReadableStream({
+        start(controller) {
+          runningStream.controller = controller
+          controller.enqueue({ type: 'text-start', id: 'new-running' })
+          controller.enqueue({
+            type: 'text-delta',
+            id: 'new-running',
+            delta: 'Still working in the new chat',
+          })
+        },
+      })
+    })
+
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Start background work' } })
+    fireEvent.click(screen.getByTitle('Send'))
+    expect(await screen.findByText('Still working in the new chat')).toBeInTheDocument()
+
+    try {
+      await waitFor(() => {
+        const listCalls = vi.mocked(fetch).mock.calls.filter(([request]) => (
+          String(request).endsWith('/conversations?limit=20')
+        ))
+        expect(listCalls).toHaveLength(2)
+      })
+    } finally {
+      runningStream.controller?.close()
+    }
   })
 
   it('submits approvals without hook tokens and Stop immediately aborts the browser stream', async () => {

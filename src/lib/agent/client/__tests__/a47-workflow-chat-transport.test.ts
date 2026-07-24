@@ -130,6 +130,30 @@ describe('A47 WorkflowChatTransport wrapper', () => {
     expect(sessionStorage.getItem(keys.streamTailIndex)).toBe('77')
   })
 
+  it('prefers the active task tail index over another conversation stored in the workspace', async () => {
+    const keys = a47AgentTaskStorageKeys(workspaceId)
+    sessionStorage.setItem(keys.taskId, taskId)
+    sessionStorage.setItem(keys.streamTailIndex, '42')
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(
+      sseStream([{ type: 'finish', finishReason: 'stop' }]),
+      { headers: { 'x-workflow-run-id': taskId } },
+    ))
+    const transport = createA47WorkflowChatTransport({
+      workspaceId,
+      initialStreamTailIndex: 7,
+      fetch: fetchImpl,
+    })
+
+    await readAll(await transport.reconnectToStream({
+      chatId: taskId,
+      abortSignal: undefined,
+    }))
+
+    expect(String(fetchImpl.mock.calls[0][0])).toBe(
+      `/api/agent/${workspaceId}/tasks/${taskId}/stream?startIndex=7`,
+    )
+  })
+
   it('does not log an intentional reconnect body abort as an error', async () => {
     const keys = a47AgentTaskStorageKeys(workspaceId)
     sessionStorage.setItem(keys.taskId, taskId)

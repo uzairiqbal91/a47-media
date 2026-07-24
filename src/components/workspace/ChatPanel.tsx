@@ -154,6 +154,8 @@ export function ChatPanel() {
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const conversationIdRef = useRef<string | null>(conversationId)
+  const recoveredConversationRef = useRef<string | null>(null)
+  const streamScopeRef = useRef(0)
 
   // Share the open conversation with the workspace so the Chat+Feed panel scopes to this session.
   useEffect(() => {
@@ -174,14 +176,32 @@ export function ChatPanel() {
 
   // Cleanup AbortController on unmount
   useEffect(() => {
-    return () => { abortRef.current?.abort() }
+    return () => {
+      streamScopeRef.current += 1
+      abortRef.current?.abort()
+    }
   }, [])
 
-  const createTransport = useCallback((conversation: string | null = conversationId) => (
+  const detachCurrentStream = useCallback(() => {
+    streamScopeRef.current += 1
+    abortRef.current?.abort()
+    abortRef.current = null
+    setStreaming(false)
+    setActiveTask(null)
+    setPendingGeneration(false)
+  }, [setPendingGeneration])
+
+  const createTransport = useCallback((
+    conversation: string | null = conversationId,
+    scope = streamScopeRef.current,
+    initialStreamTailIndex?: number | null,
+  ) => (
     createA47WorkflowChatTransport({
       workspaceId: workspace.id,
       conversationId: conversation,
+      initialStreamTailIndex,
       onTaskId: (taskId) => {
+        if (streamScopeRef.current !== scope) return
         setActiveTask((current) => current
           ? { ...current, taskId }
           : {
@@ -195,19 +215,25 @@ export function ChatPanel() {
             })
       },
       onConversationId: (nextConversationId) => {
+        if (streamScopeRef.current !== scope) return
+        conversationIdRef.current = nextConversationId
+        recoveredConversationRef.current = nextConversationId
         setConversationId(nextConversationId)
         setActiveConversationId(nextConversationId)
       },
       onStreamTailIndex: (streamTailIndex) => {
+        if (streamScopeRef.current !== scope) return
         setActiveTask((current) => current ? { ...current, streamTailIndex } : current)
       },
-      onChatEnd: () => setActiveTask(null),
+      onChatEnd: () => {
+        if (streamScopeRef.current === scope) setActiveTask(null)
+      },
     })
   ), [conversationId, setActiveConversationId, workspace.id])
 
   const consumeWorkflowStream = useCallback(async (
     stream: ReadableStream<UIMessageChunk> | null,
-    options: { conversationId: string | null; clearOnFinish?: boolean },
+    options: { conversationId: string | null; scope: number; clearOnFinish?: boolean },
   ) => {
     if (!stream) return
     const reader = stream.getReader()
@@ -216,6 +242,7 @@ export function ChatPanel() {
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
+        if (streamScopeRef.current !== options.scope) break
         const chunk = value as UIMessageChunk
         switch (chunk.type) {
           case 'text-start':
@@ -292,6 +319,7 @@ export function ChatPanel() {
               fetch(`/api/agent/${workspace.id}/conversations/${options.conversationId}/messages`)
                 .then((response) => (response.ok ? response.json() : null))
                 .then((data) => {
+                  if (streamScopeRef.current !== options.scope) return
                   if (data?.messages) {
                     setMessages((prev) => reconcileMessages(prev, data.messages.map(mapDbMessage)))
                   }
@@ -377,29 +405,41 @@ export function ChatPanel() {
   }, [workspace.id])
 
   const loadActiveTask = useCallback(async (nextConversationId: string) => {
+    const scope = ++streamScopeRef.current
     try {
       const response = await fetch(
         `/api/agent/${workspace.id}/conversations/${nextConversationId}/active-task`,
       )
       if (!response.ok) return
       const snapshot = snapshotFromActiveTask(await response.json())
-      if (conversationIdRef.current !== nextConversationId) return
+      if (
+        conversationIdRef.current !== nextConversationId
+        || streamScopeRef.current !== scope
+      ) return
       setActiveTask(snapshot)
       if (!snapshot) return
 
       setStreaming(true)
       const controller = new AbortController()
       abortRef.current = controller
-      const stream = await createTransport(nextConversationId).reconnectToStream({
+      const stream = await createTransport(
+        nextConversationId,
+        scope,
+        snapshot.streamTailIndex,
+      ).reconnectToStream({
         chatId: snapshot.taskId,
         startIndex: snapshot.streamTailIndex ?? -50,
         abortSignal: controller.signal,
       } as never)
       void consumeWorkflowStream(stream as ReadableStream<UIMessageChunk> | null, {
         conversationId: nextConversationId,
+        scope,
         clearOnFinish: true,
       }).catch((error) => {
-        if ((error as Error).name !== 'AbortError') {
+        if (
+          streamScopeRef.current === scope
+          && (error as Error).name !== 'AbortError'
+        ) {
           setMessages((prev) => [
             ...prev,
             {
@@ -411,15 +451,20 @@ export function ChatPanel() {
           ])
         }
       }).finally(() => {
-        setStreaming(false)
-        abortRef.current = null
+        if (streamScopeRef.current === scope) {
+          setStreaming(false)
+          abortRef.current = null
+        }
       })
     } catch {
       // Active-task recovery is best effort; persisted messages remain visible.
+      if (streamScopeRef.current === scope) {
+        setStreaming(false)
+        abortRef.current = null
+      }
     }
   }, [consumeWorkflowStream, createTransport, workspace.id])
 
-  const recoveredConversationRef = useRef<string | null>(null)
   useEffect(() => {
     if (loadingHistory || !conversationId || recoveredConversationRef.current === conversationId) return
     recoveredConversationRef.current = conversationId
@@ -428,7 +473,10 @@ export function ChatPanel() {
 
   // Switch to a different conversation
   const switchConversation = useCallback(async (conv: ConversationSummary) => {
+    detachCurrentStream()
     setDropdownOpen(false)
+    conversationIdRef.current = conv.id
+    recoveredConversationRef.current = conv.id
     setConversationId(conv.id)
     setConversationTitle(conv.title)
     setCanReply(conv.canReply ?? true)
@@ -440,17 +488,20 @@ export function ChatPanel() {
       )
       if (!res.ok) throw new Error('Failed to fetch messages')
       const data = await res.json()
+      if (conversationIdRef.current !== conv.id) return
 
       setMessages((data.messages || []).map(mapDbMessage))
       void loadActiveTask(conv.id)
     } catch (err) {
       console.error('Error loading conversation:', err)
     }
-  }, [loadActiveTask, workspace.id])
+  }, [detachCurrentStream, loadActiveTask, workspace.id])
 
   // Start a new chat
   const handleNewChat = useCallback(() => {
+    detachCurrentStream()
     conversationIdRef.current = null
+    recoveredConversationRef.current = null
     setConversationId(null)
     setConversationTitle(null)
     setCanReply(true) // a fresh chat is always yours to type in
@@ -458,12 +509,13 @@ export function ChatPanel() {
     setMessages([])
     setDropdownOpen(false)
     inputRef.current?.focus()
-  }, [])
+  }, [detachCurrentStream])
 
   const handleSend = useCallback(async () => {
     const text = input.trim()
     if (!text || streaming || !canReply) return
 
+    const scope = ++streamScopeRef.current
     setInput('')
     setStreaming(true)
     setActiveTask(null)
@@ -492,24 +544,34 @@ export function ChatPanel() {
       const stream = await createA47WorkflowChatTransport({
         workspaceId: workspace.id,
         conversationId,
+        initialStreamTailIndex: null,
         clientRequestId: () => clientRequestId,
-        onTaskId: (taskId) => setActiveTask((current) => current
-          ? { ...current, taskId }
-          : {
-              taskId,
-              status: 'dispatching',
-              currentStage: 'dispatching',
-              statusReason: null,
-              waitSequence: 0,
-              streamTailIndex: null,
-              approvals: [],
-            }),
+        onTaskId: (taskId) => {
+          if (streamScopeRef.current !== scope) return
+          setActiveTask((current) => current
+            ? { ...current, taskId }
+            : {
+                taskId,
+                status: 'dispatching',
+                currentStage: 'dispatching',
+                statusReason: null,
+                waitSequence: 0,
+                streamTailIndex: null,
+                approvals: [],
+              })
+        },
         onConversationId: (nextConversationId) => {
+          if (streamScopeRef.current !== scope) return
           streamConversationId = nextConversationId
+          conversationIdRef.current = nextConversationId
+          recoveredConversationRef.current = nextConversationId
           setConversationId(nextConversationId)
           setActiveConversationId(nextConversationId)
+          void refreshConversations()
         },
-        onChatEnd: () => setActiveTask(null),
+        onChatEnd: () => {
+          if (streamScopeRef.current === scope) setActiveTask(null)
+        },
       }).sendMessages({
         chatId,
         messages: [uiMessage],
@@ -519,11 +581,15 @@ export function ChatPanel() {
       })
       await consumeWorkflowStream(stream, {
         conversationId: streamConversationId,
+        scope,
         clearOnFinish: true,
       })
       refreshConversations()
     } catch (error) {
-      if ((error as Error).name !== 'AbortError') {
+      if (
+        streamScopeRef.current === scope
+        && (error as Error).name !== 'AbortError'
+      ) {
         setMessages((prev) => [
           ...prev,
           {
@@ -535,14 +601,17 @@ export function ChatPanel() {
         ])
       }
     } finally {
-      setStreaming(false)
-      setPendingGeneration(false)
-      abortRef.current = null
+      if (streamScopeRef.current === scope) {
+        setStreaming(false)
+        setPendingGeneration(false)
+        abortRef.current = null
+      }
     }
   }, [canReply, consumeWorkflowStream, conversationId, input, refreshConversations, setActiveConversationId, setPendingGeneration, streaming, viewerName, workspace.id])
 
   const handleStop = useCallback(async () => {
     const taskId = activeTask?.taskId
+    streamScopeRef.current += 1
     if (taskId) {
       setActiveTask((current) => current ? { ...current, status: 'cancelling', currentStage: 'cancelling' } : current)
       abortRef.current?.abort()
