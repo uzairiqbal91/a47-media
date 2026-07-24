@@ -1,4 +1,5 @@
-import { promises as dns } from 'node:dns'
+import { promises as dns, lookup as dnsLookupCb, type LookupAddress, type LookupOptions } from 'node:dns'
+import { Agent } from 'undici'
 
 /**
  * SSRF defence: never fetch a URL that resolves somewhere private.
@@ -125,6 +126,74 @@ export async function assertUrlSafeToFetch(url: string): Promise<void> {
 const MAX_SAFE_REDIRECTS = 8
 
 /**
+ * Opt-in extras for {@link safeFetch}. Every field is optional and OFF by default, so every
+ * pre-existing caller — which passes no third argument at all — behaves byte-for-byte as before.
+ */
+export interface SafeFetchOptions {
+  /**
+   * Close the DNS-rebinding window this module documents as out of scope (KTD13). The per-hop
+   * `assertUrlSafeToFetch` resolves the hostname and rejects a private IP, but between that check
+   * and the socket connect `fetch` RE-resolves the name — an attacker who controls the domain, its
+   * TTL, and the retry cadence can answer "public" for the check and "127.0.0.1" for the connect.
+   *
+   * When true, a shared `undici` Agent is installed whose connector `lookup` runs
+   * `isPrivateIpAddress` at CONNECT time and refuses a private resolved address. undici still
+   * connects to the resolved IP with the original hostname as SNI/Host, so TLS is unaffected and
+   * there is no IP-pinning breakage. Only callers fetching attacker-CONTROLLED domains (the source
+   * verifier) need this; operator-typed URLs do not, so it stays opt-in.
+   */
+  connectTimeIpCheck?: boolean
+  /**
+   * Sink for the FINAL resolved URL after every redirect hop has been followed and SSRF-checked.
+   * A constructed `Response` cannot carry a `url`, and this function follows redirects MANUALLY, so
+   * the final hop is otherwise invisible to the caller. The source verifier needs it for the
+   * final-host social denylist and for persistence (R23). Called exactly once, just before return.
+   */
+  onFinalUrl?: (finalUrl: string) => void
+}
+
+/**
+ * Connector-level lookup that rejects a hostname resolving to a private/reserved IP AT CONNECT
+ * time. undici's connector calls this with node:dns.lookup's contract; it may hand back a single
+ * address (`callback(err, address, family)`) or an array when `options.all` is set — handle both.
+ */
+function connectTimeLookup(
+  hostname: string,
+  options: LookupOptions,
+  callback: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family: number) => void,
+): void {
+  dnsLookupCb(hostname, options, (err, address, family) => {
+    if (err) return callback(err, address as string, family)
+    const addrs = Array.isArray(address)
+      ? (address as LookupAddress[]).map((a) => a.address)
+      : [address as string]
+    if (addrs.length === 0 || addrs.some((a) => isPrivateIpAddress(a))) {
+      return callback(
+        new Error('Blocked: hostname resolved to a private address at connect time'),
+        [] as LookupAddress[],
+        0,
+      )
+    }
+    callback(null, address as string | LookupAddress[], family)
+  })
+}
+
+/**
+ * A single shared Agent for connect-time-checked fetches. The lookup is pure (it only reads the
+ * resolved IPs), so one process-wide Agent is correct AND leak-free — a per-call Agent would linger
+ * un-closed because the caller reads the Response body after `safeFetch` returns.
+ */
+let connectCheckDispatcher: Agent | undefined
+function getConnectCheckDispatcher(): Agent {
+  if (!connectCheckDispatcher) {
+    // Cast: undici's LookupFunction type is stricter than the wrapper we can express cleanly here;
+    // the runtime contract (node:dns.lookup shape) is honoured by connectTimeLookup above.
+    connectCheckDispatcher = new Agent({ connect: { lookup: connectTimeLookup as never } })
+  }
+  return connectCheckDispatcher
+}
+
+/**
  * SSRF-safe replacement for a redirect-following `fetch` of a user-supplied URL. The default
  * `fetch` follows redirects transparently, so a public URL that 302s to `http://169.254.169.254/…`
  * defeats a validate-then-fetch guard (TOCTOU). This follows redirects MANUALLY, re-running the
@@ -133,19 +202,34 @@ const MAX_SAFE_REDIRECTS = 8
  * Residual (documented): between the DNS check and the socket connect, `fetch` re-resolves the
  * hostname, leaving a narrow DNS-rebinding window. Fully closing it needs IP-pinned connections
  * (breaks TLS SNI with plain fetch) and is out of scope here — this closes the redirect + resolved-
- * IP bypasses, which are the reachable ones.
+ * IP bypasses, which are the reachable ones. The optional `connectTimeIpCheck` (KTD13) closes the
+ * remaining window for callers fetching attacker-controlled domains.
  */
-export async function safeFetch(url: string, init: RequestInit): Promise<Response> {
+export async function safeFetch(
+  url: string,
+  init: RequestInit,
+  options?: SafeFetchOptions,
+): Promise<Response> {
+  // `dispatcher` is an undici-only field absent from the DOM RequestInit type; attach it through a
+  // Record cast so it passes through at runtime without widening the public signature.
+  const dispatcher = options?.connectTimeIpCheck ? getConnectCheckDispatcher() : undefined
+
   let current = url
   for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop++) {
     await assertUrlSafeToFetch(current)
-    const res = await fetch(current, { ...init, redirect: 'manual' })
+    const fetchInit: Record<string, unknown> = { ...init, redirect: 'manual' }
+    if (dispatcher) fetchInit.dispatcher = dispatcher
+    const res = await fetch(current, fetchInit as RequestInit)
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location')
-      if (!location) return res
+      if (!location) {
+        options?.onFinalUrl?.(current)
+        return res
+      }
       current = new URL(location, current).toString() // resolve relative redirects against the current URL
       continue
     }
+    options?.onFinalUrl?.(current)
     return res
   }
   throw new Error('Too many redirects')
