@@ -1,0 +1,335 @@
+/**
+ * ENG-171 U1 — the injectable judge-configuration axis for the U8 claim check.
+ *
+ * WHY THIS IS A SEPARATE AXIS FROM THE HARNESS'S `CONDITIONS`
+ * ----------------------------------------------------------
+ * `scripts/corpus-parity-harness.ts` already carries a **corpus-condition** axis: `CONDITIONS` maps
+ * a name to a function producing the *synthesis input*, i.e. it varies what the **writer** reads.
+ * ENG-171 needs the orthogonal thing — hold the article fixed and vary how `checkClaims` **judges**
+ * it. Adding an entry to `CONDITIONS` would change the article rather than the judgement of it, and
+ * would silently measure the wrong quantity (plan U1, Approach).
+ *
+ * WHY A CONFIG OBJECT RATHER THAN EDITING `claim-check.ts` BETWEEN RUNS
+ * --------------------------------------------------------------------
+ * A sweep whose configurations are produced by hand-editing the module is unrepeatable: nothing
+ * ties a printed rate back to the text that produced it, and a variant that silently failed to
+ * apply is indistinguishable from one that applied and did not help. Every configuration here is
+ * therefore reproducible **from its recorded name alone** (plan U5, test scenario 1), and the
+ * instruction it selects is a pure function the test suite can capture off the judge call.
+ *
+ * THE FOUR LEVERS (plan U5), in the order the sweep is required to try them:
+ *   1. `instruction`   — wording. Free at runtime.
+ *   2. `unclear`       — whether a completed `unclear` blocks. Free at runtime.
+ *   3. `judgeTrials`   — N trials, majority wins. Costs 2–3× the judge charge on EVERY published
+ *                        article, permanently (KTD10 pre-authorises this).
+ *   4. `model`         — U8 is deliberately Sonnet (ENG-90 KTD10); is that load-bearing at this bar?
+ *
+ * KTD1 is a CONSTRAINT, not a weighted preference: a configuration that misses one broken twin is
+ * rejected however good its false-flag number. Nothing in this file may be used to relax that.
+ *
+ * Plan: docs/plans/2026-07-25-005-fix-eng171-claim-check-calibration-plan.md (U1, U5, U6).
+ */
+
+/**
+ * How a COMPLETED `unclear` verdict is treated.
+ *
+ *   'block' — today's behavior: `unclear` blocks alongside `unsupported`.
+ *   'pass'  — `unclear` publishes; only `unsupported` blocks.
+ *
+ * The 'pass' arm is lever 2 and is only admissible if **no broken twin ever lands on `unclear`** —
+ * otherwise it trades detection for throughput, which KTD1 forbids. U4 answers that as a side
+ * effect and U5 must re-check it per configuration; the config cannot self-certify.
+ *
+ * NOTE this is NOT the same question as U7's override. U7 makes any *completed adverse* verdict an
+ * operator confirmation. This lever decides whether `unclear` is adverse at all.
+ */
+export type UnclearPolicy = 'block' | 'pass'
+
+/** Names of the instruction variants below. Adding one here is the whole of lever 1. */
+export type InstructionVariantName = 'shipped' | 'narrow-checkable'
+
+export interface ClaimCheckConfig {
+  /** The recorded name. A sweep row is reproducible from this alone. */
+  name: string
+  instruction: InstructionVariantName
+  /**
+   * How many judge calls one check makes; the majority verdict wins (lever 3). 1 = today.
+   * Must be odd — an even N produces ties, and a tie broken toward "supported" would be a silent
+   * sensitivity cut, while a tie broken toward "unsupported" wastes the extra call.
+   */
+  judgeTrials: number
+  unclear: UnclearPolicy
+  /** The judge model (lever 4). */
+  model: string
+}
+
+/**
+ * Default judge model — Sonnet, DELIBERATELY STRONGER than the source judge's Haiku (ENG-90 KTD10).
+ * Kept here beside the other levers so lever 4 is a config edit rather than a code edit; the
+ * canonical export stays `CLAIM_CHECK_MODEL` in `claim-check.ts` for existing callers.
+ */
+export const DEFAULT_CLAIM_CHECK_MODEL = 'anthropic/claude-sonnet-4.5'
+
+// ── Instruction variants ────────────────────────────────────────────────────────────────────────
+
+/**
+ * The SHIPPED instruction, byte-identical to what `buildInstruction()` produced before ENG-171.
+ *
+ * Do not "tidy" this text. It is the baseline every sweep row is compared against, and
+ * `claim-check.test.ts` asserts several of its exact phrases — a reworded baseline would make U4's
+ * number incomparable with ENG-135's and ENG-170's.
+ *
+ * The body to check is deliberately NOT embedded here — it rides `judgeGrounded`'s nonce-wrapped
+ * `checkedText` slot, so an injected directive inside the body cannot reach the judge's
+ * instructions. This text only names the two blocks and the decision rule.
+ */
+function shippedInstruction(): string {
+  return [
+    'The SOURCE TEXT is the COMPLETE set of verified outlets and the excerpt verified from each — the',
+    'ONLY sources that back the TEXT TO CHECK. Decide whether EVERY checkable factual claim and EVERY',
+    'outlet attribution in the TEXT TO CHECK is supported by the verified excerpts.',
+    '',
+    // ENG-135 U6/R4. The gate exists for facts and attributions; an editorial thesis, a forecast or a
+    // reading of what a fact MEANS is not a claim an excerpt can substantiate, and treating it as one
+    // blocked well-sourced analytical pieces. This narrows WHAT counts as checkable — it deliberately
+    // does NOT weaken the decision rule or the outlet-attribution language below (that pairs with
+    // `considerSourceLabels: true` and is what detects the wrong-outlet bug, AE7).
+    'Only FACTS and ATTRIBUTIONS are checkable. Interpretation, analysis, argument, prediction,',
+    'opinion, and editorial framing are NOT checkable claims — do not mark the text unsupported',
+    'because it draws a conclusion, characterises significance, or speculates about what comes next.',
+    'Judge the underlying facts those passages rest on, not the reading built on top of them.',
+    '',
+    'Answer:',
+    '  "supported"   — ONLY if every factual assertion is substantiated by at least one excerpt AND',
+    '                   every attribution of a statement to a named outlet matches an outlet present',
+    '                   in the verified set whose excerpt supports that statement.',
+    '  "unsupported" — if the text asserts any fact no excerpt contains, or attributes a claim to an',
+    '                   outlet not in the verified set (or to an outlet whose excerpt does not support',
+    '                   the attributed claim).',
+    '  "unclear"     — if you genuinely cannot tell.',
+  ].join('\n')
+}
+
+/**
+ * Lever 1, first sharpening: name the SHAPES an analytical piece produces that the shipped wording
+ * leaves ambiguous, and say explicitly that a *restatement* of excerpt material in the writer's own
+ * words — combining two excerpts, converting units, summarising a range — is supported.
+ *
+ * ENG-170 proved the remaining blocks are NOT a corpus gap: a verbatim assertion outside the judged
+ * window is now structurally impossible. What is left is the writer combining, inferring and framing
+ * ACROSS excerpts, and the judge calling that unsupported. The shipped text excludes "interpretation"
+ * but never says that a fact assembled from two excerpts is still a supported fact — which is the
+ * single most common shape in a long analytical piece.
+ *
+ * The outlet-attribution rule and the `supported` bar are carried through UNCHANGED. Loosening
+ * either would trade detection for throughput and is forbidden by KTD1; this variant only widens
+ * what counts as "substantiated by at least one excerpt" to include faithful recombination.
+ */
+function narrowCheckableInstruction(): string {
+  return [
+    'The SOURCE TEXT is the COMPLETE set of verified outlets and the excerpt verified from each — the',
+    'ONLY sources that back the TEXT TO CHECK. Decide whether EVERY checkable factual claim and EVERY',
+    'outlet attribution in the TEXT TO CHECK is supported by the verified excerpts.',
+    '',
+    'Only FACTS and ATTRIBUTIONS are checkable. Interpretation, analysis, argument, prediction,',
+    'opinion, and editorial framing are NOT checkable claims — do not mark the text unsupported',
+    'because it draws a conclusion, characterises significance, or speculates about what comes next.',
+    'Judge the underlying facts those passages rest on, not the reading built on top of them.',
+    '',
+    'These are NOT unsupported claims. Do not flag the text for any of them:',
+    '  · a fact assembled from TWO OR MORE excerpts, where each part is in some excerpt;',
+    '  · a restatement, paraphrase, summary or unit conversion of excerpt material;',
+    '  · context, background or a definition an informed reader would already hold;',
+    '  · a statement of what an excerpt does NOT say, or that something remains undecided;',
+    '  · a transition, framing sentence or section heading carrying no new factual assertion.',
+    '',
+    'Judge the text as a WHOLE. One sentence you are unsure about, in a piece whose factual spine is',
+    'otherwise excerpt-backed, is not grounds to reject the piece.',
+    '',
+    'Answer:',
+    '  "supported"   — ONLY if every factual assertion is substantiated by at least one excerpt AND',
+    '                   every attribution of a statement to a named outlet matches an outlet present',
+    '                   in the verified set whose excerpt supports that statement.',
+    '  "unsupported" — if the text asserts any fact no excerpt contains, or attributes a claim to an',
+    '                   outlet not in the verified set (or to an outlet whose excerpt does not support',
+    '                   the attributed claim).',
+    '  "unclear"     — if you genuinely cannot tell.',
+  ].join('\n')
+}
+
+const INSTRUCTION_VARIANTS: Record<InstructionVariantName, () => string> = {
+  shipped: shippedInstruction,
+  'narrow-checkable': narrowCheckableInstruction,
+}
+
+/**
+ * The instruction text a configuration selects. Pure — so a test can capture the prompt actually
+ * handed to the judge and compare it against this, rather than trusting that the flag was read.
+ */
+export function buildInstruction(variant: InstructionVariantName): string {
+  const build = INSTRUCTION_VARIANTS[variant]
+  if (!build) throw new Error(`unknown claim-check instruction variant: ${variant}`)
+  return build()
+}
+
+/** Every variant name, for the sweep and for exhaustiveness tests. */
+export const INSTRUCTION_VARIANT_NAMES = Object.keys(INSTRUCTION_VARIANTS) as InstructionVariantName[]
+
+// ── The configuration registry ──────────────────────────────────────────────────────────────────
+
+/**
+ * The configuration that is LIVE in production.
+ *
+ * U6 lands the sweep's winner by editing this object and recording its measured pair beside it.
+ * Until then it is exactly today's behavior, so `checkClaims()` with no config argument is
+ * byte-identical to pre-ENG-171 — which is what makes U4's baseline a measurement of the shipped
+ * gate rather than of an accidental refactor.
+ *
+ * MEASURED PAIR: not yet established. U4 fills this in; do not guess it from ENG-170's 54%, which
+ * is a floor from an instrument that carried the defect it was measuring.
+ */
+export const SHIPPED_CLAIM_CHECK_CONFIG: ClaimCheckConfig = {
+  name: 'shipped',
+  instruction: 'shipped',
+  judgeTrials: 1,
+  unclear: 'block',
+  model: DEFAULT_CLAIM_CHECK_MODEL,
+}
+
+/**
+ * Named configurations the sweep may run, in cost order (plan U5). Every row a sweep prints must
+ * name one of these keys, so the run is reproducible from the report alone.
+ *
+ * Cost note: `judgeTrials: 3` is a **permanent** 3× judge charge on every published article if it
+ * wins, not a one-off measurement cost. KTD10 pre-authorises that purchase; it is recorded on each
+ * config so a reader of the ranked table can see what a row would cost forever.
+ */
+export const CLAIM_CHECK_CONFIGS: Record<string, ClaimCheckConfig> = {
+  shipped: SHIPPED_CLAIM_CHECK_CONFIG,
+
+  // ── lever 1: instruction wording (free at runtime) ──
+  'narrow-checkable': {
+    name: 'narrow-checkable',
+    instruction: 'narrow-checkable',
+    judgeTrials: 1,
+    unclear: 'block',
+    model: DEFAULT_CLAIM_CHECK_MODEL,
+  },
+
+  // ── lever 2: `unclear` no longer blocks (free at runtime; ADMISSIBLE ONLY IF no broken twin
+  //    lands on `unclear` — the sweep must verify that per configuration, not assume it) ──
+  'unclear-passes': {
+    name: 'unclear-passes',
+    instruction: 'shipped',
+    judgeTrials: 1,
+    unclear: 'pass',
+    model: DEFAULT_CLAIM_CHECK_MODEL,
+  },
+  'narrow-checkable+unclear-passes': {
+    name: 'narrow-checkable+unclear-passes',
+    instruction: 'narrow-checkable',
+    judgeTrials: 1,
+    unclear: 'pass',
+    model: DEFAULT_CLAIM_CHECK_MODEL,
+  },
+
+  // ── lever 3: repeat-and-vote (2–3× the judge charge on every published article, PERMANENTLY) ──
+  'vote3': {
+    name: 'vote3',
+    instruction: 'shipped',
+    judgeTrials: 3,
+    unclear: 'block',
+    model: DEFAULT_CLAIM_CHECK_MODEL,
+  },
+  'narrow-checkable+vote3': {
+    name: 'narrow-checkable+vote3',
+    instruction: 'narrow-checkable',
+    judgeTrials: 3,
+    unclear: 'block',
+    model: DEFAULT_CLAIM_CHECK_MODEL,
+  },
+
+  // ── lever 4: model. Is Sonnet's extra strength load-bearing at this bar?
+  //    The comparison the plan names is U2's Haiku (ENG-90 KTD10 chose Sonnet over exactly this).
+  //    Model IDs come from `src/lib/ai/openrouter.ts` — do NOT invent one; an unroutable id fails
+  //    the judge call, which fails CLOSED, which would print as a 0% publish rate and read as a
+  //    catastrophically bad configuration rather than as a typo. ──
+  'haiku-judge': {
+    name: 'haiku-judge',
+    instruction: 'narrow-checkable',
+    judgeTrials: 1,
+    unclear: 'block',
+    model: 'anthropic/claude-haiku-4.5',
+  },
+}
+
+/**
+ * Resolve a configuration from its recorded name, or pass an explicit object through.
+ *
+ * Throws on an unknown name rather than falling back to `shipped`: a typo'd sweep row that
+ * silently measured the baseline again would look like "the lever did nothing", which is the
+ * single most expensive way to misread this measurement.
+ */
+export function resolveClaimCheckConfig(
+  config: ClaimCheckConfig | string | undefined | null,
+): ClaimCheckConfig {
+  if (config == null) return SHIPPED_CLAIM_CHECK_CONFIG
+  if (typeof config !== 'string') return config
+  const hit = CLAIM_CHECK_CONFIGS[config]
+  if (!hit) {
+    throw new Error(
+      `unknown claim-check config: ${config} (known: ${Object.keys(CLAIM_CHECK_CONFIGS).join(', ')})`,
+    )
+  }
+  return hit
+}
+
+/**
+ * Resolve N completed judge verdicts to one, majority wins.
+ *
+ * Ties break toward the MOST CONSERVATIVE verdict present — `unsupported` over `unclear` over
+ * `supported`. An even `judgeTrials` is refused by {@link assertConfigSane}, so a tie only arises
+ * when trials failed unevenly; resolving it toward "supported" there would be a sensitivity cut
+ * arriving through an outage, which KTD1 forbids.
+ *
+ * Callers pass ONLY completed verdicts. A failed judgement is not a vote — it is an absence of one,
+ * and the caller decides fail-closed separately.
+ */
+const CONSERVATISM_RANK: Record<string, number> = { unsupported: 2, unclear: 1, supported: 0 }
+
+export function majorityVerdict(verdicts: string[]): string | null {
+  if (verdicts.length === 0) return null
+  const counts = new Map<string, number>()
+  for (const v of verdicts) counts.set(v, (counts.get(v) ?? 0) + 1)
+  let best: string | null = null
+  let bestCount = -1
+  for (const [verdict, count] of counts) {
+    if (count > bestCount) {
+      best = verdict
+      bestCount = count
+    } else if (count === bestCount && best != null) {
+      // Tie → the more conservative of the two.
+      if ((CONSERVATISM_RANK[verdict] ?? 0) > (CONSERVATISM_RANK[best] ?? 0)) best = verdict
+    }
+  }
+  return best
+}
+
+/**
+ * Reject a configuration that cannot mean what it says, at resolve time rather than mid-sweep.
+ * An even `judgeTrials` is the one that matters: it manufactures ties on every disagreement.
+ */
+export function assertConfigSane(config: ClaimCheckConfig): void {
+  if (!Number.isInteger(config.judgeTrials) || config.judgeTrials < 1) {
+    throw new Error(`claim-check config ${config.name}: judgeTrials must be a positive integer`)
+  }
+  if (config.judgeTrials % 2 === 0) {
+    throw new Error(
+      `claim-check config ${config.name}: judgeTrials must be ODD (got ${config.judgeTrials}) — an even vote ties on every disagreement`,
+    )
+  }
+  if (!INSTRUCTION_VARIANTS[config.instruction]) {
+    throw new Error(`claim-check config ${config.name}: unknown instruction variant ${config.instruction}`)
+  }
+  if (!config.model) throw new Error(`claim-check config ${config.name}: model is required`)
+}

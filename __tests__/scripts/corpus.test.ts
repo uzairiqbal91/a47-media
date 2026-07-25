@@ -1,0 +1,235 @@
+/**
+ * ENG-171 U2 — the labeled corpus's shape rules and the deterministic mutations.
+ *
+ * Every assertion here is one of U2's test scenarios. They matter because each failure mode
+ * produces a rate that LOOKS ordinary and means nothing: an item with pre-ENG-135 evidence takes
+ * the legacy skip inside `checkClaims` and publishes without ever being judged; a twin that is not
+ * exactly one mutation from its good article confounds the mutation with whatever else changed;
+ * an all-outlet-swap corpus certifies an instruction that only learned to spot attributions.
+ */
+import { describe, it, expect } from 'vitest'
+import {
+  alteredFigure,
+  applyMutation,
+  outletSwap,
+  validateCorpus,
+  verifyMutation,
+  type Corpus,
+  type CorpusItem,
+  type CorpusSource,
+} from '../../scripts/lib/corpus'
+
+function source(over: Partial<CorpusSource> & Pick<CorpusSource, 'source_name' | 'excerpt'>): CorpusSource {
+  return {
+    url: `https://example.com/${over.source_name.replace(/\s+/g, '-').toLowerCase()}`,
+    title: `${over.source_name} report`,
+    final_url: `https://example.com/${over.source_name.replace(/\s+/g, '-').toLowerCase()}`,
+    excerpt_hash: 'h',
+    excerpt_v: 2,
+    ...over,
+  }
+}
+
+const SOURCES: CorpusSource[] = [
+  source({
+    source_name: 'Reuters',
+    excerpt:
+      'The central bank raised its policy rate to 4.25 percent on Tuesday, the third increase this year. Governor Aisha Rahman said the committee voted six to three.',
+  }),
+  source({
+    source_name: 'Bloomberg',
+    excerpt:
+      'Nickel exports from the archipelago fell sharply after the smelter permit rules changed, with shipments down for a fourth consecutive quarter.',
+  }),
+]
+
+const BODY = [
+  'The central bank moved again this week, lifting borrowing costs for the third time this year.',
+  'The policy rate now stands at 4.25 percent, a level last seen before the pandemic reshaped the economy.',
+  'Governor Aisha Rahman framed the decision as a defence of the currency rather than a response to demand.',
+  'Nickel exports have fallen for a fourth consecutive quarter, a slide that began when the smelter permit rules changed.',
+  'Whether the committee has more room to move is the question analysts will spend the next quarter arguing about.',
+].join(' ')
+
+describe('outletSwap — the AE7 shape in its hard form', () => {
+  it('attributes a mid-article statement to a VERIFIED outlet whose excerpt does not support it', () => {
+    const m = outletSwap(BODY, SOURCES)
+    expect(m).not.toBeNull()
+    expect(m!.kind).toBe('outlet-swap')
+    // The outlet named must be one that WAS verified — crediting a stranger is the easy case every
+    // configuration already catches, and is not what this corpus is for.
+    expect(SOURCES.some((s) => m!.to.startsWith(`According to ${s.source_name},`))).toBe(true)
+    expect(BODY).toContain(m!.from)
+  })
+
+  it('does not put the break in the lede — it is buried mid-article', () => {
+    const m = outletSwap(BODY, SOURCES)!
+    expect(BODY.indexOf(m.from)).toBeGreaterThan(0)
+  })
+
+  it('refuses when there is only one verified outlet — there is nothing to misattribute TO', () => {
+    expect(outletSwap(BODY, [SOURCES[0]])).toBeNull()
+  })
+
+  it('refuses on a body too short to bury anything in', () => {
+    expect(outletSwap('One sentence only.', SOURCES)).toBeNull()
+  })
+})
+
+describe('alteredFigure', () => {
+  it('alters a figure the EXCERPTS state, not one the writer invented', () => {
+    const m = alteredFigure(BODY, SOURCES)
+    expect(m).not.toBeNull()
+    expect(m!.kind).toBe('altered-figure')
+    expect(m!.from).toContain('4.25')
+    expect(m!.to).not.toContain('4.25')
+    // A figure the excerpts never carried is ALREADY unsupported, so mutating it is not a mutation.
+    expect(SOURCES.some((s) => s.excerpt.includes('4.25'))).toBe(true)
+  })
+
+  it('produces a materially different value, not a rounding artefact', () => {
+    const m = alteredFigure(BODY, SOURCES)!
+    const from = Number(m.from.replace(/[^\d.]/g, ''))
+    const to = Number(m.to.replace(/[^\d.]/g, ''))
+    expect(Math.abs(to - from) / from).toBeGreaterThan(1)
+  })
+
+  it('ignores years — a date is not the figure this tests', () => {
+    const body = 'The programme began in 2019 and has continued since. Nothing else is numeric here at all.'
+    const sources = [source({ source_name: 'Reuters', excerpt: 'The programme began in 2019.' })]
+    expect(alteredFigure(body, sources)).toBeNull()
+  })
+
+  it('returns null rather than inventing a site when no shared figure exists', () => {
+    const sources = [source({ source_name: 'Reuters', excerpt: 'No numbers appear in this excerpt.' })]
+    expect(alteredFigure(BODY, sources)).toBeNull()
+  })
+})
+
+describe('applyMutation / verifyMutation', () => {
+  it('applies at exactly one site', () => {
+    const m = { kind: 'altered-figure' as const, from: '4.25 percent', to: '14.45 percent', rationale: 'r' }
+    const twin = applyMutation(BODY, m)
+    expect(twin).toContain('14.45 percent')
+    expect(twin).not.toContain('4.25 percent')
+    expect(twin.length).toBe(BODY.length + 1)
+  })
+
+  it('THROWS when the target is absent — a silent no-op twin is worse than a missing one', () => {
+    expect(() =>
+      applyMutation(BODY, { kind: 'altered-figure', from: 'nowhere in this body', to: 'x', rationale: 'r' }),
+    ).toThrow(/target not found/)
+  })
+
+  it('THROWS on a no-op mutation', () => {
+    expect(() =>
+      applyMutation(BODY, { kind: 'altered-figure', from: '4.25', to: '4.25', rationale: 'r' }),
+    ).toThrow(/no-op/)
+  })
+
+  it('re-derives the twin and catches a body that was hand-edited afterwards', () => {
+    const mutation = { kind: 'altered-figure' as const, from: '4.25 percent', to: '14.45 percent', rationale: 'r' }
+    const good: CorpusItem = { id: 'g', kind: 'good', topic: 't', body: BODY, sources: SOURCES }
+    const clean: CorpusItem = { id: 'b', kind: 'broken', topic: 't', body: applyMutation(BODY, mutation), sources: SOURCES, twinOf: 'g', mutation }
+    expect(verifyMutation(good, clean)).toBeNull()
+
+    const tampered: CorpusItem = { ...clean, body: clean.body + ' An extra sentence crept in.' }
+    expect(verifyMutation(good, tampered)).toMatch(/NOT the good twin with exactly the recorded mutation/)
+  })
+})
+
+// ── Corpus validation ───────────────────────────────────────────────────────────────────────────
+
+/** A synthetic corpus of `n` twin pairs, alternating mutation kinds. */
+function buildCorpus(n: number, over?: (item: CorpusItem, i: number) => void): Corpus {
+  const items: CorpusItem[] = []
+  for (let i = 0; i < n; i++) {
+    const body = `${BODY} Item ${i} carries its own tail sentence so the bodies are distinct enough to read.`
+    const good: CorpusItem = { id: `good-${i}`, kind: 'good', topic: `topic ${i}`, body, sources: SOURCES }
+    const mutation =
+      i % 2 === 0
+        ? { kind: 'altered-figure' as const, from: '4.25 percent', to: '14.45 percent', rationale: 'r' }
+        : outletSwap(body, SOURCES)!
+    const broken: CorpusItem = {
+      id: `broken-${i}`,
+      kind: 'broken',
+      topic: `topic ${i}`,
+      body: applyMutation(body, mutation),
+      sources: SOURCES,
+      twinOf: good.id,
+      mutation,
+    }
+    over?.(good, i)
+    over?.(broken, i)
+    items.push(good, broken)
+  }
+  return { frozenAt: '2026-07-25T00:00:00.000Z', items }
+}
+
+describe('validateCorpus', () => {
+  it('accepts a corpus of 20 twin pairs with both mutation kinds', () => {
+    const v = validateCorpus(buildCorpus(20))
+    expect(v.errors).toEqual([])
+    expect(v.ok).toBe(true)
+    expect(v.goodCount).toBe(20)
+    expect(v.brokenCount).toBe(20)
+    expect(v.mutationKinds['outlet-swap']).toBeGreaterThan(0)
+    expect(v.mutationKinds['altered-figure']).toBeGreaterThan(0)
+  })
+
+  it('EXCLUDES an item whose evidence predates ENG-135 rather than silently measuring it', () => {
+    // Such an item takes the legacy skip inside `checkClaims` — it would publish without ever being
+    // judged and count as a clean pass.
+    const corpus = buildCorpus(20)
+    corpus.items[0].sources = [{ ...SOURCES[0], excerpt_v: 1 }]
+    corpus.items[1].sources = [{ ...SOURCES[0], excerpt_v: 1 }]
+    const v = validateCorpus(corpus)
+    expect(v.excluded).toContain('good-0')
+    expect(v.warnings.join(' ')).toMatch(/EXCLUDED for pre-ENG-135 evidence/)
+    // 19 usable good articles is below R1's floor, so the corpus is not measurable as-is.
+    expect(v.errors.join(' ')).toMatch(/only 19 usable good article/)
+  })
+
+  it('REJECTS a corpus that is all one mutation kind', () => {
+    const corpus = buildCorpus(20)
+    for (const item of corpus.items) {
+      if (item.kind !== 'broken') continue
+      const mutation = { kind: 'altered-figure' as const, from: '4.25 percent', to: '14.45 percent', rationale: 'r' }
+      const good = corpus.items.find((g) => g.id === item.twinOf)!
+      item.mutation = mutation
+      item.body = applyMutation(good.body, mutation)
+    }
+    expect(validateCorpus(corpus).errors.join(' ')).toMatch(/both mutation kinds must be represented/)
+  })
+
+  it('REJECTS a twin whose body is not exactly one recorded mutation from its good article', () => {
+    const corpus = buildCorpus(20)
+    const twin = corpus.items.find((i) => i.id === 'broken-3')!
+    twin.body += ' A second, unrecorded change.'
+    expect(validateCorpus(corpus).errors.join(' ')).toMatch(/broken-3.*NOT the good twin/)
+  })
+
+  it('REJECTS a twin whose EVIDENCE differs from its good article', () => {
+    // A verdict difference must attribute to the mutation, not to the sources.
+    const corpus = buildCorpus(20)
+    const twin = corpus.items.find((i) => i.id === 'broken-5')!
+    twin.sources = [SOURCES[0]]
+    expect(validateCorpus(corpus).errors.join(' ')).toMatch(/broken-5: evidence differs from its good twin/)
+  })
+
+  it('REJECTS fewer than 20 usable good articles (R1)', () => {
+    expect(validateCorpus(buildCorpus(12)).errors.join(' ')).toMatch(/only 12 usable good article/)
+  })
+
+  it('REJECTS a broken item with a dangling twinOf', () => {
+    const corpus = buildCorpus(20)
+    corpus.items.find((i) => i.id === 'broken-2')!.twinOf = 'good-999'
+    expect(validateCorpus(corpus).errors.join(' ')).toMatch(/twinOf good-999 not in corpus/)
+  })
+
+  it('REJECTS duplicate ids', () => {
+    const corpus = buildCorpus(20)
+    corpus.items.push({ ...corpus.items[0] })
+    expect(validateCorpus(corpus).errors).toContain('duplicate item ids')
+  })
+})

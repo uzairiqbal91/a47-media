@@ -1,5 +1,22 @@
 /**
- * ENG-170 U1 — the corpus-parity measurement harness.
+ * ENG-170 U1 / ENG-171 U1 — the shared judge-measurement harness.
+ *
+ * ONE HARNESS, THREE CONSUMERS (ENG-171 KTD9): ENG-170's corpus-parity measurement, ENG-171's
+ * claim-check calibration sweep, and (later) ENG-142's operator-plan reviewer backtest. Two
+ * independently-written measurement harnesses would disagree, and reconciling them would cost more
+ * than sharing one.
+ *
+ * THREE MODES, selected by flag:
+ *   (default)         PARITY     — ENG-170: vary what the WRITER reads, hold the judge fixed.
+ *   --build-corpus    BUILD      — ENG-171 U2: generate good articles + broken twins and FREEZE
+ *                                  them to a committed file.
+ *   --corpus=PATH     CALIBRATE  — ENG-171 U4/U5: hold the ARTICLE fixed and vary how the judge
+ *                                  behaves, across named configurations.
+ *
+ * The two ENG-171 modes are a genuinely ORTHOGONAL axis to `CONDITIONS`. `CONDITIONS` varies the
+ * synthesis input — the article. Calibration varies `checkClaims`'s configuration — the judgement of
+ * it. Adding a calibration entry to `CONDITIONS` would change the article rather than the judgement
+ * and would silently measure the wrong quantity.
  *
  * WHY THIS FILE LIVES IN `scripts/` AND IS NOT NAMED `*.test.ts`
  * -------------------------------------------------------------
@@ -31,8 +48,18 @@
  *
  * USAGE
  *   npx tsx scripts/corpus-parity-harness.ts --refresh-evidence --limit=4      # gather evidence
- *   npx tsx scripts/corpus-parity-harness.ts --trials=4 --limit=4              # U1 baseline (n≥4)
- *   npx tsx scripts/corpus-parity-harness.ts --trials=3                        # U6 acceptance (all topics)
+ *   npx tsx scripts/corpus-parity-harness.ts --trials=4 --limit=4              # ENG-170 U1 baseline (n≥4)
+ *   npx tsx scripts/corpus-parity-harness.ts --trials=3                        # ENG-170 U6 acceptance
+ *
+ *   # ENG-171 U2 — build and FREEZE the labeled corpus (writes scripts/corpus/corpus.json)
+ *   npx tsx scripts/corpus-parity-harness.ts --build-corpus --limit=30
+ *
+ *   # ENG-171 U4 — today's bar on the frozen corpus, ≥3 trials per item
+ *   npx tsx scripts/corpus-parity-harness.ts --corpus --trials=3 --judge-configs=shipped
+ *
+ *   # ENG-171 U5 — the sweep, in cost order
+ *   npx tsx scripts/corpus-parity-harness.ts --corpus --trials=3 \
+ *     --judge-configs=shipped,narrow-checkable,unclear-passes,narrow-checkable+unclear-passes,vote3
  *
  * FLAGS
  *   --trials=N            trials per condition per topic (default 3; the harness refuses n<2 rates)
@@ -47,6 +74,17 @@
  *                         so this is the wall-clock knob; raise it until the provider pushes back
  *                         (a judge outage is EXCLUDED from the rate, not counted as a block, so
  *                         over-driving degrades sample size rather than corrupting the number).
+ *
+ * ENG-171 FLAGS
+ *   --build-corpus        generate good articles + broken twins and freeze them to `--corpus-path`
+ *   --corpus[=PATH]       CALIBRATE against the frozen corpus (default scripts/corpus/corpus.json)
+ *   --corpus-path=PATH    where --build-corpus writes (default scripts/corpus/corpus.json)
+ *   --judge-configs=a,b   named configurations to measure (default `shipped`); see
+ *                         `src/lib/content/claim-check-config.ts` — a row is reproducible from its
+ *                         name alone, and an unknown name THROWS rather than silently re-measuring
+ *                         the baseline
+ *   --items=id,id         restrict calibration to specific corpus item ids
+ *   --min-trials=N        the floor below which a rate is REFUSED (default 3, plan R3)
  */
 
 import { config } from 'dotenv'
@@ -69,6 +107,23 @@ import type { WebSource } from '../src/lib/ai/research-topic'
 import { verifySources } from '../src/lib/ai/verify-sources'
 import type { VerifiedSource } from '../src/lib/ai/verify-sources'
 import { checkClaims } from '../src/lib/content/claim-check'
+import { resolveClaimCheckConfig, assertConfigSane } from '../src/lib/content/claim-check-config'
+import {
+  alteredFigure,
+  applyMutation,
+  outletSwap,
+  validateCorpus,
+  type Corpus,
+  type CorpusItem,
+  type CorpusSource,
+  type Mutation,
+} from './lib/corpus'
+import {
+  formatSummary,
+  MIN_TRIALS_FOR_RATE,
+  summarizeCalibration,
+  type CalibrationTrial,
+} from './lib/claim-check-measure'
 
 // ── Topics ──────────────────────────────────────────────────────────────────────────────────────
 // DoD #4 requires ≥20 correctly-sourced ARTICLES, so the list is deliberately ~2× that: a topic only
@@ -124,6 +179,40 @@ const DEFAULT_TOPICS = [
   'Oman economic diversification plan',
   'Kuwait sovereign fund investment strategy',
   'Nepal hydropower export to India',
+  // ── ENG-171 U2 top-up ──────────────────────────────────────────────────────────────────────────
+  // Measured attrition on the list above was worse than ENG-170's: 22 of 47 topics produced usable
+  // evidence (retrieval empty, 401 paywalls, no survivors). 22 good articles is a margin of TWO over
+  // R1's >=20 floor, and a corpus that lands at 19 after synthesis or mutation failures is three
+  // people's half-days spent on an unmeasurable set. These are added for headroom.
+  //
+  // Weighted toward topics that produce LONG ANALYTICAL prose — a central-bank decision, a
+  // geopolitical negotiation, a structural-reform programme — because that is the shape the actual
+  // complaint is about (U2 execution note). A corpus of short factual summaries would tune the bar
+  // for the easy case and leave the hard one unmeasured.
+  'Federal Reserve balance sheet runoff debate',
+  'European Union fiscal rules reform negotiation',
+  'China stimulus package consumer demand',
+  'India central bank digital rupee pilot',
+  'Gulf states sovereign wealth fund AI investment',
+  'Japan wage negotiations and inflation target',
+  'US dollar reserve currency share debate',
+  'Global shipping rates and Red Sea disruption',
+  'Saudi Aramco dividend and capital spending',
+  'Emerging market debt distress IMF warnings',
+  'Semiconductor export controls and retaliation',
+  'European gas storage and winter supply',
+  'African Continental Free Trade Area implementation',
+  'Bank capital rules Basel endgame',
+  'Commercial real estate refinancing wall',
+  'Critical minerals supply chain diversification',
+  'Carbon border adjustment mechanism trade impact',
+  'Private credit market growth and systemic risk',
+  'Indonesia sovereign wealth fund Danantara',
+  'Turkey inflation and lira stabilisation programme',
+  'Egypt currency float and remittances',
+  'Vietnam trade surplus and tariff exposure',
+  'Malaysia semiconductor investment and tariffs',
+  'Pakistan IMF programme and energy tariffs',
 ]
 
 // ── The FROZEN production replica ───────────────────────────────────────────────────────────────
@@ -166,17 +255,13 @@ const CONDITIONS: Record<ConditionName, (topic: string, survivors: VerifiedSourc
 
 // ── Evidence set ────────────────────────────────────────────────────────────────────────────────
 
-/** The persisted `content_outputs.sources` shape — mirrors `research-topic.ts`'s `persistedSources`. */
-interface PersistedSource {
-  url: string
-  title: string
-  source_name: string
-  published_date?: string
-  excerpt: string
-  excerpt_hash: string
-  excerpt_v: number
-  final_url: string
-}
+/**
+ * The persisted `content_outputs.sources` shape — mirrors `research-topic.ts`'s `persistedSources`.
+ * Aliased to the frozen corpus's source type rather than re-declared: a twin pair's evidence must be
+ * byte-identical to what the parity run judged, and two structurally-identical local interfaces are
+ * exactly how that quietly drifts.
+ */
+type PersistedSource = CorpusSource
 
 interface TopicEvidence {
   topic: string
@@ -309,15 +394,16 @@ interface TrialRecord {
 /**
  * `checkClaims` fails CLOSED on a judge outage — correct for production (never publish an unjudged
  * piece) and WRONG for a measurement: a transient `fetch failed` would land in the block column and
- * silently understate whatever the code change bought. The refusal message is the only signal
- * distinguishing "the judge said no" from "the judge never answered", so match on it and EXCLUDE
- * those trials from the rate. Keep in sync with `BLOCKED_JUDGE_FAILED_REASON` in
- * `src/lib/content/claim-check.ts`.
+ * silently understate whatever the code change bought. Those trials are EXCLUDED from the rate.
+ *
+ * ENG-171 U1 replaced the old substring match on the refusal message with the structured
+ * `diagnostics.judgeFailed` flag. The string match worked but coupled a measurement to a
+ * user-facing sentence — a copy edit to the refusal would have silently started counting every
+ * outage as a block. The fallback is kept for the no-diagnostics case (a skip path), where `ok` is
+ * true anyway.
  */
-const JUDGE_FAILED_MARKER = 'claim check could not complete'
-
-function judgeFailed(r: { ok: boolean; reason?: string }): boolean {
-  return !r.ok && (r.reason ?? '').includes(JUDGE_FAILED_MARKER)
+function judgeFailed(r: { ok: boolean; diagnostics?: { judgeFailed: boolean } }): boolean {
+  return !r.ok && r.diagnostics?.judgeFailed === true
 }
 
 /** Production synthesis parameters, copied from `researchTopicToArticle` — do not "improve" them. */
@@ -473,6 +559,179 @@ function reportParseQuality(evidence: TopicEvidence[]): void {
   console.log('')
 }
 
+// ── ENG-171 U2: build and FREEZE the labeled corpus ─────────────────────────────────────────────
+
+/**
+ * Generate one good article per topic from the FIXED evidence, then derive its broken twin by a
+ * single recorded mutation.
+ *
+ * Mutation kinds ALTERNATE deliberately. Letting each article take whichever mutation happens to
+ * apply would produce a corpus dominated by outlet swaps (almost every article can carry one, while
+ * altered-figure needs a figure shared between body and excerpt), and an all-one-kind corpus
+ * certifies an instruction that only learned that kind. Where the preferred kind does not apply the
+ * other is tried, and the shortfall is reported rather than hidden — `validateCorpus` refuses a
+ * single-kind corpus outright.
+ *
+ * The good body is generated ONCE, not per trial. Every later measurement judges this exact string:
+ * three people label it, so it cannot move. That is the whole point of freezing.
+ */
+async function buildCorpus(evidence: TopicEvidence[]): Promise<Corpus> {
+  const items: CorpusItem[] = []
+  let index = 0
+
+  const built = await pool(evidence, 4, async (ev) => {
+    const input = buildSynthesisInput(ev.topic, ev.survivors)
+    let body: string | null = null
+    try {
+      body = await synthesize(input)
+    } catch (err) {
+      console.warn(`  [corpus] ${ev.topic} — synthesis threw: ${(err as Error).message}`)
+      return null
+    }
+    if (!body) {
+      console.warn(`  [corpus] ${ev.topic} — synthesis returned nothing usable`)
+      return null
+    }
+    return { ev, body }
+  })
+
+  for (const row of built) {
+    if (!row) continue
+    const { ev, body } = row
+    const id = String(++index).padStart(3, '0')
+    const good: CorpusItem = {
+      id: `good-${id}`,
+      kind: 'good',
+      topic: ev.topic,
+      body,
+      sources: ev.persisted,
+    }
+
+    // Alternate the PREFERRED kind, fall back to the other, record which was actually applied.
+    const preferred: Array<(b: string, s: CorpusSource[]) => Mutation | null> =
+      index % 2 === 0 ? [alteredFigure, outletSwap] : [outletSwap, alteredFigure]
+    let mutation: Mutation | null = null
+    for (const build of preferred) {
+      mutation = build(body, ev.persisted)
+      if (mutation) break
+    }
+    if (!mutation) {
+      // No twin is better than a fabricated one: a "broken" article that is not actually broken
+      // would count as a detection MISS and reject every configuration for a corpus defect.
+      console.warn(`  [corpus] ${ev.topic} — no mutation applies; good article kept WITHOUT a twin`)
+      items.push(good)
+      continue
+    }
+
+    items.push(good, {
+      id: `broken-${id}`,
+      kind: 'broken',
+      topic: ev.topic,
+      body: applyMutation(body, mutation),
+      // The SAME array object's contents — a twin pair must differ only in the body.
+      sources: ev.persisted,
+      twinOf: good.id,
+      mutation,
+    })
+  }
+
+  return {
+    frozenAt: new Date().toISOString(),
+    ...(process.env.CORPUS_COMMIT ? { generatedAtCommit: process.env.CORPUS_COMMIT } : {}),
+    items,
+  }
+}
+
+function reportCorpus(corpus: Corpus): void {
+  const v = validateCorpus(corpus)
+  console.log('\n══════════════════════════════════════════════════════════════════════')
+  console.log('  ENG-171 U2 — labeled corpus')
+  console.log('══════════════════════════════════════════════════════════════════════')
+  console.log(`  good articles     ${v.goodCount}`)
+  console.log(`  broken twins      ${v.brokenCount}  (outlet-swap ${v.mutationKinds['outlet-swap']} · altered-figure ${v.mutationKinds['altered-figure']})`)
+  console.log(`  excluded          ${v.excluded.length} item(s) for pre-ENG-135 evidence`)
+  for (const w of v.warnings) console.log(`  ⚠️  ${w}`)
+  for (const e of v.errors) console.log(`  ❌ ${e}`)
+  console.log(v.ok ? '\n  CORPUS VALID — safe to freeze and label.' : '\n  CORPUS INVALID — do NOT label this.')
+  console.log('══════════════════════════════════════════════════════════════════════\n')
+}
+
+// ── ENG-171 U4 / U5: calibrate the judge against the frozen corpus ───────────────────────────────
+
+/**
+ * One item, one configuration, one trial. The article is FIXED — the only thing varying across a
+ * calibration run is how `checkClaims` judges it.
+ *
+ * There is no per-trial synthesis here, and that is the point: ENG-170's parity harness had to
+ * generate a body per trial because the body was the variable. Here it is the constant, so the
+ * measurement isolates the judge instead of convolving it with writer non-determinism.
+ */
+async function runCalibrationTrial(
+  item: CorpusItem,
+  configName: string,
+  trial: number,
+): Promise<CalibrationTrial> {
+  const base: CalibrationTrial = { itemId: item.id, kind: item.kind, configName, trial, blocked: null }
+  let result
+  try {
+    result = await checkClaims({
+      body: item.body,
+      sources: item.sources,
+      contentClass: 'factual',
+      config: configName,
+    })
+  } catch (err) {
+    return { ...base, note: `checkClaims threw: ${(err as Error).message}` }
+  }
+
+  if (!result.diagnostics) {
+    // No diagnostics means the judge never ran — a skip path (legacy evidence, empty body). That is
+    // an unjudged item, NOT a pass: counting it as one would inflate the publish rate with articles
+    // the gate never looked at. `validateCorpus` should have caught it upstream.
+    return { ...base, note: 'no judgement — item took a skip path inside checkClaims' }
+  }
+  if (result.diagnostics.judgeFailed) {
+    return { ...base, note: 'judge outage — excluded, NOT counted as a block' }
+  }
+
+  return {
+    ...base,
+    blocked: !result.ok,
+    verdict: result.diagnostics.verdict,
+    trialVerdicts: result.diagnostics.trialVerdicts,
+  }
+}
+
+/**
+ * The ranked sweep table (U5's verification artefact).
+ *
+ * Rows are printed in the order they were RUN, not sorted by throughput. A table sorted by
+ * false-flag rate invites reading the top row as the winner, and the top row may be a rejected
+ * configuration that missed a twin — KTD1 is a constraint, and a report that has to be read
+ * carefully to notice a rejection is a report that will eventually be read carelessly.
+ */
+function reportSweep(summaries: ReturnType<typeof summarizeCalibration>[]): void {
+  console.log('\n══════════════════════════════════════════════════════════════════════')
+  console.log('  ENG-171 — claim-check calibration')
+  console.log('══════════════════════════════════════════════════════════════════════\n')
+  for (const s of summaries) console.log(formatSummary(s) + '\n')
+
+  const accepted = summaries.filter((s) => s.accepted)
+  console.log('── outcome ──')
+  if (accepted.length === 0) {
+    console.log('  NO configuration cleared the target with detection intact.')
+    console.log('  KTD11: this is a REPORTABLE STOP, not a licence to relax KTD1. Bring the measured')
+    console.log('  floor, the cost of each configuration tried, and the residual — the user chooses.')
+  } else {
+    // Cheapest acceptable wins: the sweep is ordered by cost, so the FIRST acceptance is the one to
+    // ship. Picking the best false-flag number instead would buy KTD10's permanent per-article
+    // charge to improve a number that already cleared the bar.
+    console.log(`  ${accepted.length} configuration(s) cleared the target with detection intact.`)
+    console.log(`  cheapest acceptable: ${accepted[0].configName} — ship this one (U6).`)
+  }
+  console.log('')
+}
+
 // ── Main ────────────────────────────────────────────────────────────────────────────────────────
 
 function flag(name: string): string | undefined {
@@ -494,7 +753,92 @@ async function pool<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>)
   return out
 }
 
+const DEFAULT_CORPUS_PATH = 'scripts/corpus/corpus.json'
+
+/**
+ * ENG-171 CALIBRATE mode — read the FROZEN corpus, sweep the named configurations over it.
+ *
+ * Never touches the evidence cache and never re-synthesises. The corpus file is the instrument's
+ * ground; regenerating any part of it between labelling and sweeping invalidates three people's
+ * labels, which is the single most expensive mistake available in this plan.
+ */
+async function runCalibration(): Promise<void> {
+  const corpusPath = flag('corpus') || DEFAULT_CORPUS_PATH
+  const trials = Number(flag('trials') ?? 3)
+  const minTrials = Number(flag('min-trials') ?? MIN_TRIALS_FOR_RATE)
+  const configNames = (flag('judge-configs') ?? 'shipped').split(',').map((c) => c.trim()).filter(Boolean)
+  const itemFilter = flag('items')?.split(',').map((s) => s.trim()).filter(Boolean)
+
+  if (!existsSync(corpusPath)) {
+    console.error(`No frozen corpus at ${corpusPath}. Build it first:`)
+    console.error('  npx tsx scripts/corpus-parity-harness.ts --build-corpus --limit=30')
+    process.exit(1)
+  }
+  // Resolve EVERY configuration up front. A sweep that discovers a typo'd name three hours in has
+  // already spent the corpus's wall clock, and the row it prints for the remaining configs is not
+  // comparable with the ones that ran before the crash.
+  for (const name of configNames) assertConfigSane(resolveClaimCheckConfig(name))
+
+  const corpus = JSON.parse(readFileSync(corpusPath, 'utf8')) as Corpus
+  const validation = validateCorpus(corpus)
+  reportCorpus(corpus)
+  if (!validation.ok) {
+    console.error('Refusing to measure an invalid corpus — every rate it produced would be meaningless.')
+    process.exit(1)
+  }
+
+  let items = corpus.items.filter((i) => !validation.excluded.includes(i.id))
+  if (itemFilter) items = items.filter((i) => itemFilter.includes(i.id))
+  if (items.length === 0) {
+    console.error('No items to measure.')
+    process.exit(1)
+  }
+  if (trials < minTrials) {
+    console.error(`--trials=${trials} is below the --min-trials=${minTrials} floor; every rate would be REFUSED.`)
+    process.exit(1)
+  }
+
+  // One flat, interleaved work list — same discipline as the parity mode. A run that finished all of
+  // one configuration before starting the next would confound the comparison with provider drift
+  // across the run's wall clock, and a sweep is long.
+  const work: Array<{ item: CorpusItem; configName: string; trial: number }> = []
+  for (let t = 1; t <= trials; t++) {
+    for (const configName of configNames) {
+      for (const item of items) work.push({ item, configName, trial: t })
+    }
+  }
+  console.log(
+    `Running ${work.length} judgement(s): ${items.length} item(s) × ${configNames.length} config(s) × ${trials} trial(s)\n`,
+  )
+
+  let done = 0
+  const records = await pool(work, Number(flag('concurrency') ?? 4), async (w) => {
+    const r = await runCalibrationTrial(w.item, w.configName, w.trial)
+    done++
+    const mark = r.blocked === null ? '—' : r.blocked ? 'BLOCK' : 'pass'
+    console.log(
+      `  [${done}/${work.length}] ${w.configName.padEnd(30)} t${w.trial} ${mark.padEnd(5)} ${(r.verdict ?? '').padEnd(11)} ${w.item.id}`,
+    )
+    return r
+  })
+
+  reportSweep(
+    configNames.map((name) =>
+      summarizeCalibration(records.filter((r) => r.configName === name), { minTrials }),
+    ),
+  )
+
+  const outPath = flag('out')
+  if (outPath) {
+    mkdirSync(dirname(outPath), { recursive: true })
+    writeFileSync(outPath, JSON.stringify({ corpusPath, trials, configNames, records }, null, 2))
+    console.log(`Per-trial record written to ${outPath}\n`)
+  }
+}
+
 async function main() {
+  if (flag('corpus') !== undefined) return runCalibration()
+
   const trials = Number(flag('trials') ?? 3)
   const limit = flag('limit') ? Number(flag('limit')) : undefined
   const evidencePath = flag('evidence') ?? '.corpus-parity/evidence.json'
@@ -571,6 +915,26 @@ async function main() {
 
   reportParseQuality(evidence)
   if (evidenceOnly) return
+
+  // ── ENG-171 U2 BUILD mode. Generates the good bodies from this evidence, derives the twins, and
+  // FREEZES both to a committed file. It exits here: a build run must not also print a rate, or the
+  // corpus would be measured in the same breath it was created, before anyone had labelled it.
+  if (flag('build-corpus') !== undefined) {
+    const corpusPath = flag('corpus-path') ?? DEFAULT_CORPUS_PATH
+    if (existsSync(corpusPath)) {
+      console.error(`\n${corpusPath} already exists. REFUSING to overwrite it.`)
+      console.error('The corpus is frozen on purpose: three people label these exact articles, and a')
+      console.error('regeneration silently invalidates every label. Delete it deliberately if you mean to.')
+      process.exit(1)
+    }
+    console.log(`\n── building corpus from ${evidence.length} topic(s) ──`)
+    const corpus = await buildCorpus(evidence)
+    mkdirSync(dirname(corpusPath), { recursive: true })
+    writeFileSync(corpusPath, JSON.stringify(corpus, null, 2))
+    console.log(`  ${corpus.items.length} item(s) written to ${corpusPath}`)
+    reportCorpus(corpus)
+    return
+  }
 
   if (trials < 2) {
     console.error(`--trials=${trials} would produce an unreportable rate. Use ≥2 (≥3 recommended).`)

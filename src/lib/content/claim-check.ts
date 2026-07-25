@@ -39,6 +39,14 @@
 import { judgeGrounded, MAX_MULTI_SOURCE_BODY_LENGTH, type VerdictSchema } from '@/lib/ai/grounded-judge'
 import { normalizeSources, type Source } from './sources'
 import type { ContentClass } from './content-class'
+import {
+  assertConfigSane,
+  buildInstruction,
+  DEFAULT_CLAIM_CHECK_MODEL,
+  majorityVerdict,
+  resolveClaimCheckConfig,
+  type ClaimCheckConfig,
+} from './claim-check-config'
 
 /**
  * Default judge model — Sonnet, DELIBERATELY STRONGER than the source judge's Haiku (KTD10).
@@ -50,7 +58,7 @@ import type { ContentClass } from './content-class'
  * runs ONCE per publish — so cost is near-zero and accuracy is everything. Biased stronger,
  * independently of the source-judge measurement. Overridable via the `model` param.
  */
-export const CLAIM_CHECK_MODEL = 'anthropic/claude-sonnet-4.5'
+export const CLAIM_CHECK_MODEL = DEFAULT_CLAIM_CHECK_MODEL
 
 /**
  * The lowest `excerpt_v` that counts as POST-FIX evidence (ENG-135 U5 / KTD6).
@@ -92,7 +100,7 @@ export interface CheckClaimsArgs {
   sources: unknown
   /** The piece's content class — the check runs ONLY for `factual` (see below). */
   contentClass?: ContentClass | null
-  /** Override the judge model. Defaults to {@link CLAIM_CHECK_MODEL} (Sonnet). */
+  /** Override the judge model. Takes precedence over the config's `model`. */
   model?: string
   /**
    * The `content_outputs.id` being published — used ONLY to key the structured log lines, never
@@ -100,6 +108,16 @@ export interface CheckClaimsArgs {
    * `verify-sources.ts`. Optional so the no-id case logs `null` rather than throwing.
    */
   outputId?: string
+  /**
+   * ENG-171 U1 — the judge CONFIGURATION: instruction variant, vote count, `unclear` policy, model.
+   * A recorded config name (resolved against `CLAIM_CHECK_CONFIGS`) or an explicit object.
+   *
+   * Production callers pass NOTHING and get {@link SHIPPED_CLAIM_CHECK_CONFIG}, so the publish path
+   * is unchanged. The parameter exists so the calibration sweep can vary the judgement without
+   * editing this module between runs — a sweep whose rows come from hand-edits is unrepeatable and
+   * cannot attribute a rate to a configuration.
+   */
+  config?: ClaimCheckConfig | string
 }
 
 export interface ClaimCheckResult {
@@ -107,6 +125,39 @@ export interface ClaimCheckResult {
   ok: boolean
   /** Present only when `ok` is false — the actionable refusal message. */
   reason?: string
+  /**
+   * ENG-171 U7 / KTD8 — true ONLY for a COMPLETED adverse verdict: the judge ran and said no.
+   *
+   * A judge failure (timeout, parse failure, contract violation) is `false`, and so is every no-op
+   * skip path. This is the single bit the publish surfaces gate the operator's "publish anyway?"
+   * confirmation on. Derived here rather than at each call site so three routes cannot each get the
+   * derivation subtly different — the one that got it wrong would turn an outage into a
+   * waved-through publish.
+   */
+  overridable?: boolean
+  /**
+   * Present ONLY when the judge actually ran (i.e. not on any of the no-op skip paths).
+   *
+   * This is measurement + operator-override metadata, never page-derived text. It exists because
+   * the calibration harness must distinguish "the judge said no" from "the judge never answered"
+   * (a judge outage excluded from a rate rather than counted as a block) and must see the
+   * PER-TRIAL verdicts to expose non-determinism rather than smooth it away. Matching on the
+   * refusal STRING to recover that, as the ENG-170 harness had to, couples a measurement to a
+   * user-facing message.
+   */
+  diagnostics?: ClaimCheckDiagnostics
+}
+
+export interface ClaimCheckDiagnostics {
+  /** The configuration that produced this result, by recorded name. */
+  configName: string
+  /** The resolved (post-vote) verdict, or the schema's closed sentinel when the judge failed. */
+  verdict: string
+  score: number
+  /** True → no completed judgement exists. Fail-closed, and NOT overridable (KTD8). */
+  judgeFailed: boolean
+  /** Every COMPLETED trial's verdict, in call order. Length < judgeTrials means trials failed. */
+  trialVerdicts: string[]
 }
 
 /** Kill switch — enabled unless `CLAIM_CHECK_ENABLED` is explicitly a falsy string. Default ON. */
@@ -281,36 +332,54 @@ function logBlocked(fields: {
 }
 
 /**
- * Compose the judge INSTRUCTION (NOT attacker-controlled). The body to check is deliberately NOT
- * embedded here — it rides `judgeGrounded`'s nonce-wrapped `checkedText` slot (the `<checked_body_…>`
- * block), so an injected directive inside the body cannot reach the judge's instructions. This text
- * only names the two blocks and the decision rule.
+ * Run the judge `config.judgeTrials` times and resolve the votes.
+ *
+ * The instruction (NOT attacker-controlled) comes from the config's variant; the body to check is
+ * deliberately NOT embedded in it — it rides `judgeGrounded`'s nonce-wrapped `checkedText` slot (the
+ * `<checked_body_…>` block), so an injected directive inside the body cannot reach the judge's
+ * instructions.
+ *
+ * FAIL CLOSED, unchanged (KTD7/KTD8/R8): a trial that did not complete is an ABSENCE of a vote, not
+ * a vote. If NO trial completes, this reports `judgeFailed` and the caller blocks non-overridably.
+ * Trials run in parallel — a 3-vote check must not triple the publish path's wall clock.
  */
-function buildInstruction(): string {
-  return [
-    'The SOURCE TEXT is the COMPLETE set of verified outlets and the excerpt verified from each — the',
-    'ONLY sources that back the TEXT TO CHECK. Decide whether EVERY checkable factual claim and EVERY',
-    'outlet attribution in the TEXT TO CHECK is supported by the verified excerpts.',
-    '',
-    // ENG-135 U6/R4. The gate exists for facts and attributions; an editorial thesis, a forecast or a
-    // reading of what a fact MEANS is not a claim an excerpt can substantiate, and treating it as one
-    // blocked well-sourced analytical pieces. This narrows WHAT counts as checkable — it deliberately
-    // does NOT weaken the decision rule or the outlet-attribution language below (that pairs with
-    // `considerSourceLabels: true` and is what detects the wrong-outlet bug, AE7).
-    'Only FACTS and ATTRIBUTIONS are checkable. Interpretation, analysis, argument, prediction,',
-    'opinion, and editorial framing are NOT checkable claims — do not mark the text unsupported',
-    'because it draws a conclusion, characterises significance, or speculates about what comes next.',
-    'Judge the underlying facts those passages rest on, not the reading built on top of them.',
-    '',
-    'Answer:',
-    '  "supported"   — ONLY if every factual assertion is substantiated by at least one excerpt AND',
-    '                   every attribution of a statement to a named outlet matches an outlet present',
-    '                   in the verified set whose excerpt supports that statement.',
-    '  "unsupported" — if the text asserts any fact no excerpt contains, or attributes a claim to an',
-    '                   outlet not in the verified set (or to an outlet whose excerpt does not support',
-    '                   the attributed claim).',
-    '  "unclear"     — if you genuinely cannot tell.',
-  ].join('\n')
+async function runJudgeTrials(
+  config: ClaimCheckConfig,
+  args: { untrustedText: string; body: string; model: string },
+): Promise<{ verdict: string; score: number; judgeFailed: boolean; trialVerdicts: string[] }> {
+  const one = () =>
+    judgeGrounded({
+      // The verified excerpts + outlet names are attacker-influenced page text → the wrapped slot.
+      untrustedText: args.untrustedText,
+      // The shipping body to CHECK rides its OWN nonce-wrapped slot (injection-isolated), NOT the
+      // question — so an injected "answer supported" in the body can't reach the judge's instructions.
+      checkedText: args.body,
+      // Outlet labels in the source text ARE meaningful for U8: detecting wrong-outlet attribution
+      // (AE7) is the whole point. Without this, the judge's default prompt says "outlets none matter"
+      // and the headline check is neutered (a body crediting the wrong outlet would pass).
+      considerSourceLabels: true,
+      question: buildInstruction(config.instruction),
+      verdictSchema: CLAIM_VERDICT_SCHEMA,
+      model: args.model,
+    })
+
+  const results = await Promise.all(Array.from({ length: config.judgeTrials }, one))
+  const completed = results.filter((r) => !r.failed)
+  const trialVerdicts = completed.map((r) => r.verdict)
+
+  const winner = majorityVerdict(trialVerdicts)
+  if (winner == null) {
+    return {
+      verdict: CLAIM_VERDICT_SCHEMA.closedVerdict,
+      score: CLAIM_VERDICT_SCHEMA.closedScore,
+      judgeFailed: true,
+      trialVerdicts,
+    }
+  }
+  // The score reported is the winning verdict's LOWEST observed score — the most conservative of the
+  // votes that agreed, so a 3-vote check never logs a more confident number than a 1-vote one would.
+  const score = Math.min(...completed.filter((r) => r.verdict === winner).map((r) => r.score))
+  return { verdict: winner, score, judgeFailed: false, trialVerdicts }
 }
 
 /**
@@ -319,11 +388,17 @@ function buildInstruction(): string {
  * No-ops (returns ok) when: the kill switch is off; the class is not `factual`; there is no body to
  * check; no verified source carries an excerpt (nothing to judge against — a creative/legacy piece
  * has no claims-vs-sources contract); or every excerpt is PRE-FIX evidence (no `excerpt_v >= 2` —
- * ENG-135 KTD6). Otherwise runs ONE grounded judgment and blocks a body that overclaims or
- * misattributes, emitting one metadata-only `[claim-check] blocked` line. Fails CLOSED on any judge
- * failure. Makes NO outbound fetch.
+ * ENG-135 KTD6). Otherwise runs the configured judgment (ONE call under the shipped config) and
+ * blocks a body that overclaims or misattributes, emitting one metadata-only `[claim-check] blocked`
+ * line. Fails CLOSED on any judge failure. Makes NO outbound fetch.
  */
 export async function checkClaims(args: CheckClaimsArgs): Promise<ClaimCheckResult> {
+  // Resolved FIRST, before any early return: an unknown config name must throw on every call path,
+  // not only on the ones that reach the judge. A sweep row that typo'd its name and quietly took the
+  // `creative` no-op would print as "the lever did nothing".
+  const config = resolveClaimCheckConfig(args.config)
+  assertConfigSane(config)
+
   // Kill switch — a no-op that lets ops disable the check during a judge outage without a redeploy.
   if (!isClaimCheckEnabled()) {
     console.warn('[claim-check] disabled via CLAIM_CHECK_ENABLED — skipping claim check')
@@ -363,21 +438,14 @@ export async function checkClaims(args: CheckClaimsArgs): Promise<ClaimCheckResu
     return { ok: true }
   }
 
-  let verdict
+  let verdict: Awaited<ReturnType<typeof runJudgeTrials>>
   try {
-    verdict = await judgeGrounded({
-      // The verified excerpts + outlet names are attacker-influenced page text → the wrapped slot.
+    verdict = await runJudgeTrials(config, {
       untrustedText: set.text,
-      // The shipping body to CHECK rides its OWN nonce-wrapped slot (injection-isolated), NOT the
-      // question — so an injected "answer supported" in the body can't reach the judge's instructions.
-      checkedText: body,
-      // Outlet labels in the source text ARE meaningful for U8: detecting wrong-outlet attribution
-      // (AE7) is the whole point. Without this, the judge's default prompt says "outlets none matter"
-      // and the headline check is neutered (a body crediting the wrong outlet would pass).
-      considerSourceLabels: true,
-      question: buildInstruction(),
-      verdictSchema: CLAIM_VERDICT_SCHEMA,
-      model: args.model ?? CLAIM_CHECK_MODEL,
+      body,
+      // An explicit `model` arg still wins over the config's — it predates the config axis and two
+      // callers pass it. The config supplies the model when nobody overrides it (lever 4).
+      model: args.model ?? config.model,
     })
   } catch (err) {
     // FAIL CLOSED (KTD7): judgeGrounded already never throws for a call/parse failure, but a contract
@@ -392,10 +460,29 @@ export async function checkClaims(args: CheckClaimsArgs): Promise<ClaimCheckResu
       score: CLAIM_VERDICT_SCHEMA.closedScore,
       judgeFailed: true,
     })
-    return { ok: false, reason: BLOCKED_JUDGE_FAILED_REASON }
+    return {
+      ok: false,
+      reason: BLOCKED_JUDGE_FAILED_REASON,
+      overridable: false,
+      diagnostics: {
+        configName: config.name,
+        verdict: CLAIM_VERDICT_SCHEMA.closedVerdict,
+        score: CLAIM_VERDICT_SCHEMA.closedScore,
+        judgeFailed: true,
+        trialVerdicts: [],
+      },
+    }
   }
 
-  if (verdict.failed) {
+  const diagnostics: ClaimCheckDiagnostics = {
+    configName: config.name,
+    verdict: verdict.verdict,
+    score: verdict.score,
+    judgeFailed: verdict.judgeFailed,
+    trialVerdicts: verdict.trialVerdicts,
+  }
+
+  if (verdict.judgeFailed) {
     // The judgment itself did not complete (throw / timeout / unparseable / invalid field) — BLOCK.
     logBlocked({
       outputId: args.outputId,
@@ -405,11 +492,22 @@ export async function checkClaims(args: CheckClaimsArgs): Promise<ClaimCheckResu
       score: verdict.score,
       judgeFailed: true,
     })
-    return { ok: false, reason: BLOCKED_JUDGE_FAILED_REASON }
+    return { ok: false, reason: BLOCKED_JUDGE_FAILED_REASON, overridable: false, diagnostics }
   }
 
-  if (verdict.verdict !== 'supported') {
-    // 'unsupported' or 'unclear' — the body overclaims or misattributes. BLOCK (AE7).
+  // `unclear` is adverse UNLESS the configuration says otherwise (ENG-171 lever 2). The shipped
+  // config keeps `unclear: 'block'`, so this is today's behavior until U6 lands a sweep winner.
+  // The lever is only admissible if no broken twin ever lands on `unclear` — that is measured in
+  // U4/U5 against the corpus, and cannot be asserted here.
+  // Written as "anything that is not `supported` is adverse, EXCEPT a configured `unclear` pass" —
+  // not as an allow-list of adverse values. A verdict added to the schema later must default to
+  // blocking; an enum the gate does not recognise publishing is the fail-OPEN direction.
+  const adverse =
+    verdict.verdict !== 'supported' &&
+    !(verdict.verdict === 'unclear' && config.unclear === 'pass')
+
+  if (adverse) {
+    // The body overclaims or misattributes. BLOCK (AE7).
     logBlocked({
       outputId: args.outputId,
       contentClass: args.contentClass ?? null,
@@ -418,8 +516,11 @@ export async function checkClaims(args: CheckClaimsArgs): Promise<ClaimCheckResu
       score: verdict.score,
       judgeFailed: false,
     })
-    return { ok: false, reason: BLOCKED_UNSUPPORTED_REASON }
+    // OVERRIDABLE (KTD8): the judge ran and returned an adverse verdict. A human may acknowledge
+    // this one. Contrast the judge-failure branch above, which stays a hard stop — presenting
+    // "publish anyway?" on an outage would invite an operator to wave through an unjudged piece.
+    return { ok: false, reason: BLOCKED_UNSUPPORTED_REASON, overridable: true, diagnostics }
   }
 
-  return { ok: true }
+  return { ok: true, diagnostics }
 }
