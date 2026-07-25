@@ -57,12 +57,6 @@ describe('DashboardHeader — no lens count (ENG-123)', () => {
     const { container } = render(<DashboardHeader user={user} isStaff />)
     expect(container.textContent).not.toMatch(/lens/i)
   })
-
-  it('renders without a lensCount prop in scope — no stray runtime reference', () => {
-    // The prop is gone at the type level; this asserts nothing throws at render time when the
-    // caller (dashboard/layout.tsx) stops passing it.
-    expect(() => render(<DashboardHeader user={user} />)).not.toThrow()
-  })
 })
 
 describe('DashboardHeader — Credits pill is unaffected', () => {
