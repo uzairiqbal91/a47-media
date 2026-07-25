@@ -361,7 +361,8 @@ The House Lens is the brand-voice filter that turns generic news into masthead-s
 
 ### Storage & versioning
 
-- JSON-first in `lens_versions.json_payload`; bidirectional markdown ↔ JSON conversion for AI compatibility; `is_definitive` flag; draft → test → refine → definitive workflow. Always filter `.is('archived_at', null)` (soft delete).
+- JSON-first in `lens_versions.json_payload`; bidirectional markdown ↔ JSON conversion for AI compatibility; draft → test → refine → definitive workflow. Always filter `.is('archived_at', null)` (soft delete).
+- **`is_definitive` is a COLUMN on `lens_versions`, never a payload key.** It used to be duplicated into `json_payload` at generate time; nothing kept the copy in sync (both writers that move the column — `promote_master_to_definitive` and `master-lens-saver`'s sibling-demote — are column-only), so it drifted in both directions on prod, including rows where an unapproved Draft rendered as Definitive. ENG-173 deleted the copy; do not reintroduce it.
 
 ### Where lenses live now (Jul 2026)
 

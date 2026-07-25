@@ -73,7 +73,13 @@ export async function saveSampleLens(
   // Preserve the prior payload's extraction metadata (sample_count,
   // total_words_analyzed, etc.) and only overwrite `sample_lens_md` plus the
   // `extracted_at` timestamp.
-  const priorPayload = (current.json_payload ?? {}) as Record<string, unknown>
+  const priorPayload = { ...((current.json_payload ?? {}) as Record<string, unknown>) }
+  // This is a WHOLESALE spread, so it would faithfully carry a legacy
+  // `is_definitive` copy forward on every save and resurrect the key ENG-173
+  // deleted. `lens_versions.is_definitive` is the column and the only source of
+  // truth; sample lenses never have one at all. Drop it here rather than trusting
+  // the one-shot data migration to have caught every row.
+  delete priorPayload.is_definitive
   const jsonPayload: Record<string, unknown> = {
     ...priorPayload,
     sample_lens_md: params.sampleLensMd,
