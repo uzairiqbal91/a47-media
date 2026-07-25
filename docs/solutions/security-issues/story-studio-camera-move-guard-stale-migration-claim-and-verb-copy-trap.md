@@ -308,7 +308,9 @@ BEGIN
     ELSIF ...
 $function$;
 
--- CREATE OR REPLACE re-triggers ALTER DEFAULT PRIVILEGES, so re-assert this EVERY time.
+-- Re-assert this EVERY time. (A plain CREATE OR REPLACE does NOT re-trigger
+-- ALTER DEFAULT PRIVILEGES — corrected 2026-07-25 — but a signature change is a
+-- DROP + CREATE, which does, and the footer is idempotent either way.)
 REVOKE EXECUTE ON FUNCTION public.story_studio_block_client_writes() FROM PUBLIC, anon, authenticated;
 GRANT  EXECUTE ON FUNCTION public.story_studio_block_client_writes() TO service_role;
 ```
@@ -327,8 +329,11 @@ the function by name, so replacing the body is the whole change and the verb sco
 correctly.
 
 **The `REVOKE`/`GRANT` footer is re-asserted.** Not decoration: on this Supabase project
-`ALTER DEFAULT PRIVILEGES` re-grants `anon`/`authenticated` at CREATE time, and `CREATE OR REPLACE`
-re-runs that. See [`supabase-default-privileges-revoke-public-insufficient.md`](supabase-default-privileges-revoke-public-insufficient.md).
+`ALTER DEFAULT PRIVILEGES` re-grants `anon`/`authenticated` at CREATE time. *(Corrected
+2026-07-25: a plain `CREATE OR REPLACE` does **not** re-run that — it preserves the existing
+function's ACL. The re-open cases are a fresh `CREATE` and a `DROP`+`CREATE`, which is what a
+signature change is. Keep the footer regardless; it is idempotent and covers both.)*
+See [`supabase-default-privileges-revoke-public-insufficient.md`](supabase-default-privileges-revoke-public-insufficient.md).
 
 **The new body is a clause-by-clause superset of the live one.** This was checked explicitly, not
 assumed — a real risk when you replace an entire function to add one clause.

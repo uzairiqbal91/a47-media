@@ -63,16 +63,19 @@ vi.mock('@/components/clients/MasterLensStep', () => ({
     houseLensError,
     onRetryHouseLens,
     onDefinitivePromoted,
+    masterLensDefinitiveSet,
   }: {
     houseLensGenerationState?: string
     houseLensError?: string | null
     onRetryHouseLens?: () => void
-    onDefinitivePromoted?: () => void
+    onDefinitivePromoted?: (versionId: string) => void
+    masterLensDefinitiveSet?: boolean
   }) => (
     <div
       data-testid="master-step-stub"
       data-state={houseLensGenerationState ?? 'idle'}
       data-error={houseLensError ?? ''}
+      data-definitive-set={String(masterLensDefinitiveSet)}
     >
       {onRetryHouseLens && (
         <button
@@ -84,11 +87,13 @@ vi.mock('@/components/clients/MasterLensStep', () => ({
         </button>
       )}
       {/* Stands in for the dialog's success edge. The real component fires this only
-          after a 2xx — pinned in MasterLensStep.test.tsx against the real dialog. */}
+          after a 2xx, passing the version it promoted (which it knows from its own
+          `displayed` state even when the parent's prop is still null) — pinned in
+          MasterLensStep.test.tsx against the real dialog. */}
       <button
         type="button"
         data-testid="master-definitive-promoted"
-        onClick={onDefinitivePromoted}
+        onClick={() => onDefinitivePromoted?.('version-1')}
       >
         promoted
       </button>
@@ -137,12 +142,13 @@ import {
 import type { ClientInterview } from '@/types/database'
 import type { LensVersionLite } from '@/lib/clients/lens-types'
 
-function makeLens(): LensVersionLite {
+function makeLens(overrides: Partial<LensVersionLite> = {}): LensVersionLite {
   return {
     lensId: 'lens-1',
     versionId: 'version-1',
     versionNumber: 1,
     jsonPayload: {},
+    ...overrides,
   }
 }
 
@@ -492,35 +498,45 @@ describe('<PipelineStepper>', () => {
  * advance move together, and both are pinned here.
  */
 describe('<PipelineStepper> — Definitive promotion advances to the guideline (ENG-122)', () => {
-  function renderPromotable(overrides: { masterLensDefinitiveSet?: boolean } = {}) {
-    return render(
-      <PipelineStepper
-        workspaceId="workspace-1"
-        workspaceName="Acme Newsroom"
-        amName="Jamie Lee"
-        sampleLens={makeLens()}
-        qaLens={makeLens()}
-        masterLens={makeLens()}
-        interview={makeInterview()}
-        initialSampleInputs={[]}
-        currentGuidelineVersion={null}
-        guidelineVersions={[]}
-        masterLensDefinitiveSet={overrides.masterLensDefinitiveSet ?? false}
-        masterLensDefinitiveAt={null}
-        sampleInputsUpdatedAt={null}
-        currentUserId="user-1"
-        currentUserDisplayName="Andre"
-      />
-    )
+  function promotableProps(
+    overrides: { masterLensDefinitiveSet?: boolean; masterLens?: LensVersionLite } = {}
+  ) {
+    return {
+      workspaceId: 'workspace-1',
+      workspaceName: 'Acme Newsroom',
+      amName: 'Jamie Lee',
+      sampleLens: makeLens(),
+      qaLens: makeLens(),
+      masterLens: overrides.masterLens ?? makeLens(),
+      interview: makeInterview(),
+      initialSampleInputs: [],
+      currentGuidelineVersion: null,
+      guidelineVersions: [],
+      masterLensDefinitiveSet: overrides.masterLensDefinitiveSet ?? false,
+      masterLensDefinitiveAt: null,
+      sampleInputsUpdatedAt: null,
+      currentUserId: 'user-1',
+      currentUserDisplayName: 'Andre',
+    }
   }
 
-  /** Open the Master step and fire the promotion callback the real step fires on 2xx. */
-  function promoteFromMasterStep() {
+  function renderPromotable(
+    overrides: { masterLensDefinitiveSet?: boolean; masterLens?: LensVersionLite } = {}
+  ) {
+    return render(<PipelineStepper {...promotableProps(overrides)} />)
+  }
+
+  function openMasterStep() {
     fireEvent.click(
       screen.getAllByRole('button', { name: /master lens/i }).find(
         (btn) => !(btn as HTMLButtonElement).disabled
       )!
     )
+  }
+
+  /** Open the Master step and fire the promotion callback the real step fires on 2xx. */
+  function promoteFromMasterStep() {
+    openMasterStep()
     fireEvent.click(screen.getByTestId('master-definitive-promoted'))
   }
 
@@ -541,6 +557,77 @@ describe('<PipelineStepper> — Definitive promotion advances to the guideline (
     } finally {
       useRealGuideline.current = false
     }
+  })
+
+  /**
+   * The optimistic flag latches the promoted VERSION ID, not a bare boolean.
+   *
+   * A bare boolean is never cleared. So after promote -> "Re-generate Master Lens",
+   * the new draft is genuinely NOT Definitive (the server prop goes back to false)
+   * while the stale `true` keeps step 4 unlocked — and the guideline generate route
+   * then hard-fails that request, because it re-checks `is_definitive` server side.
+   * Comparing the latch against the current versionId self-clears on exactly that
+   * transition.
+   */
+  /**
+   * Step 3 reads Definitive-ness from this prop, not from `jsonPayload.is_definitive`.
+   * The promotion RPC writes only the `lens_versions.is_definitive` COLUMN and
+   * `getCurrentLensVersion` never selects it, so the payload says `false` for every
+   * Definitive lens in the database — which is why the Submit block used to stay
+   * rendered on an already-Definitive lens and let an AM submit a second time.
+   */
+  it('feeds the same flag to the Master step, so its badge and Submit block follow server truth', () => {
+    const { rerender } = renderPromotable({ masterLensDefinitiveSet: false })
+    openMasterStep()
+    expect(
+      screen.getByTestId('master-step-stub').getAttribute('data-definitive-set')
+    ).toBe('false')
+
+    rerender(<PipelineStepper {...promotableProps({ masterLensDefinitiveSet: true })} />)
+    expect(
+      screen.getByTestId('master-step-stub').getAttribute('data-definitive-set')
+    ).toBe('true')
+  })
+
+  it('re-locks the guideline once a re-generate supersedes the promoted version', () => {
+    const { rerender } = renderPromotable({ masterLensDefinitiveSet: false })
+    promoteFromMasterStep()
+    expect(
+      screen.getByTestId('guideline-step-stub').getAttribute('data-definitive-set')
+    ).toBe('true')
+
+    // Re-generate: a NEW current version, and the server correctly reports it is
+    // not Definitive. The stale latch must not keep the gate open.
+    rerender(
+      <PipelineStepper
+        {...promotableProps({
+          masterLensDefinitiveSet: false,
+          masterLens: makeLens({ versionId: 'version-2', versionNumber: 2 }),
+        })}
+      />
+    )
+    expect(
+      screen.getByTestId('guideline-step-stub').getAttribute('data-definitive-set')
+    ).toBe('false')
+  })
+
+  it('keeps the gate open across the RSC refetch for the SAME version', () => {
+    const { rerender } = renderPromotable({ masterLensDefinitiveSet: false })
+    promoteFromMasterStep()
+
+    // The refetch hands back a new object for the same version. The latch compares
+    // versionId, not identity, so this must not flicker back to locked.
+    rerender(
+      <PipelineStepper
+        {...promotableProps({
+          masterLensDefinitiveSet: false,
+          masterLens: makeLens(),
+        })}
+      />
+    )
+    expect(
+      screen.getByTestId('guideline-step-stub').getAttribute('data-definitive-set')
+    ).toBe('true')
   })
 
   it('passes the OR-ed flag down, leaving masterLensDefinitiveAt null on purpose', () => {

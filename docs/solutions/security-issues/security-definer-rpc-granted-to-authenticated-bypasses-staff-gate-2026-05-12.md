@@ -65,11 +65,27 @@ That's the entire fix. The legitimate path — route verifies staff via `createS
 
 The `p_user_id` parameter stays in the signature. It's still needed: when the route calls the function via the service-role client, `auth.uid()` returns NULL inside the function (service_role contexts have no JWT subject), so the route must pass the end-user's identity explicitly for audit attribution. The fix is at the GRANT layer, not the signature.
 
-> ⚠️ **Update (2026-06-19):** the durable rule revokes `anon` too — `REVOKE EXECUTE ... FROM PUBLIC, anon, authenticated`. On Supabase, `ALTER DEFAULT PRIVILEGES` auto-grants `anon`+`authenticated` on every `CREATE FUNCTION`, so `REVOKE FROM PUBLIC` (or even `FROM PUBLIC, authenticated`) is insufficient, and **a later `CREATE OR REPLACE` re-applies those default grants** — re-apply the revoke after any re-create. See [`./supabase-default-privileges-revoke-public-insufficient.md`](./supabase-default-privileges-revoke-public-insufficient.md).
+> ⚠️ **Update (2026-06-19):** the durable rule revokes `anon` too — `REVOKE EXECUTE ... FROM PUBLIC, anon, authenticated`. On Supabase, `ALTER DEFAULT PRIVILEGES` auto-grants `anon`+`authenticated` on every `CREATE FUNCTION`, so `REVOKE FROM PUBLIC` (or even `FROM PUBLIC, authenticated`) is insufficient. See [`./supabase-default-privileges-revoke-public-insufficient.md`](./supabase-default-privileges-revoke-public-insufficient.md).
 >
-> A 2026-06-19 blanket probe found `promote_master_to_definitive` had become `authenticated`+`anon`-executable **again** on prod — a live demonstration of the `CREATE OR REPLACE` regression above.
+> A 2026-06-19 blanket probe found `promote_master_to_definitive` had become `authenticated`+`anon`-executable **again** on prod. See the mechanism correction below for what did and did not cause that.
 >
-> ✅ **Resolved (2026-06-23, issue #270).** Re-verified 2026-07-14: `promote_master_to_definitive` is `service_role`-only, and **all 19 `SECURITY DEFINER` functions in `public` are clean** — zero executable by `anon` or `authenticated`. **The regression vector has not gone away**, though: any `CREATE OR REPLACE` of this function silently re-opens it, which is exactly how it regressed the first time.
+> ✅ **Resolved (2026-06-23, issue #270).** Re-verified 2026-07-14: `promote_master_to_definitive` is `service_role`-only, and **all 19 `SECURITY DEFINER` functions in `public` are clean** — zero executable by `anon` or `authenticated`.
+>
+> 🔬 **Mechanism corrected (2026-07-25, PR #442).** This entry previously blamed the 2026-06-19 regression on `CREATE OR REPLACE` re-applying the default grants, and warned that "any `CREATE OR REPLACE` of this function silently re-opens it." **That attribution was wrong**, and it pointed at the wrong hazard. Measured on PG17 and confirmed against prod `proacl`:
+>
+> | redefinition | `anon` afterwards |
+> |---|---|
+> | `CREATE FUNCTION` (new object) | **true** — default privileges attach |
+> | `CREATE OR REPLACE` of an EXISTING function | **false** — the existing ACL is preserved |
+> | `DROP` + `CREATE` (i.e. a signature change) | **true** — a new object, so they attach again |
+>
+> `ALTER DEFAULT PRIVILEGES` fires on object *creation*, and a replace does not create an object (same OID). So a footerless `CREATE OR REPLACE` does not re-open anything by itself, and the mechanism this entry used to blame could not have produced the 2026-06-19 regression.
+>
+> What the migrations *do* carry is a much more ordinary hazard: both [`20260511_create_promote_master_to_definitive_fn.sql:156`](../../../supabase/migrations-archive/20260511_create_promote_master_to_definitive_fn.sql) and [`20260512_promote_master_to_definitive_require_am.sql:164`](../../../supabase/migrations-archive/20260512_promote_master_to_definitive_require_am.sql) end with an **explicit** `GRANT EXECUTE ON FUNCTION promote_master_to_definitive(uuid, uuid, uuid) TO authenticated;` — `20260512` copied `20260511`'s body forward, grant included. Re-running either file after `20260513`'s revoke re-grants it directly.
+>
+> **Be careful how much that explains.** It is a live re-open hazard whenever either file runs again; it is *not* a demonstrated account of 2026-06-19, because normal ordered once-only migration application would not have re-run them, and no record of the actual trigger survives. A `proacl` snapshot proves today's ACL, not the history. Treat the trigger as unrecovered.
+>
+> **The rule does not change — but the thing to look for does.** Keep writing the revoke footer (it is idempotent, it covers the signature-change row above, and it makes a file safe against a database where the function does not yet exist). When auditing, grep the migration body for a literal `GRANT ... TO authenticated` carried forward in a copy, rather than treating the `CREATE OR REPLACE` above it as the hazard — and probe `proacl` instead of assuming. `20260725_fix_promote_master_definitive_already_branch.sql` is the first in this chain to drop the explicit grant entirely in favour of the revoke footer.
 
 ## Why This Works
 

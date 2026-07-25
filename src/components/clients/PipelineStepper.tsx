@@ -143,12 +143,48 @@ export function PipelineStepper(props: PipelineStepperProps) {
    * advance move together, and the OR below lets the real prop supersede this
    * flag without a flicker back to locked.
    *
+   * We latch the promoted VERSION ID rather than a boolean so the flag expires on
+   * its own. A bare boolean is never cleared, so after promote → "Re-generate
+   * Master Lens" the new draft is genuinely not Definitive (the server prop goes
+   * back to false) while the stale `true` keeps step 4 unlocked — and the generate
+   * route then hard-fails that request, because it re-checks `is_definitive` server
+   * side (`editorial-guideline/generate/route.ts`). Comparing against the current
+   * `versionId` self-clears on exactly that transition, while surviving the RSC
+   * refetch after a promotion (same version, new object).
+   *
+   * This is also the single source of truth for step 3's own badge: it lives here,
+   * on a component that does NOT unmount when the stepper advances, rather than
+   * inside `MasterLensStep`, which does.
+   *
    * `maxStepReached` deliberately needs no companion change: `computeMaxStepReached`
    * already returns 3 once a master lens exists (reachability keys off existence,
    * not promotion — see its doc comment), so step 4 is navigable either way. Only
    * the CURRENT index and the LOCK state move here.
    */
-  const [optimisticDefinitiveSet, setOptimisticDefinitiveSet] = useState(false)
+  const [optimisticDefinitive, setOptimisticDefinitive] = useState<{
+    /** The version the AM actually promoted, as reported by the master step. */
+    promotedVersionId: string
+    /** What `props.masterLens` said at that moment — which may already be stale. */
+    propVersionIdAtPromotion: string | null
+  } | null>(null)
+
+  // The latch clears only on POSITIVE evidence that a different version is now
+  // current. Both escape hatches below matter, and both are lag, not staleness we
+  // can ignore:
+  //   - `masterLens == null`: the window after a chained generation, where the
+  //     server has not told us about the version we just promoted.
+  //   - `propVersionIdAtPromotion`: the master step's local `displayed` can LEAD the
+  //     props (re-generate, then promote before the refetch lands). Seeing that same
+  //     old id come back is not evidence of supersession — it is the lag we already
+  //     knew about. Clearing on it would drop the AM on the "guideline locked" panel
+  //     at the exact moment we advance them there.
+  const definitiveSet =
+    props.masterLensDefinitiveSet ||
+    (optimisticDefinitive !== null &&
+      (props.masterLens == null ||
+        props.masterLens.versionId === optimisticDefinitive.promotedVersionId ||
+        props.masterLens.versionId ===
+          optimisticDefinitive.propVersionIdAtPromotion))
 
   const [currentStepIndex, setCurrentStepIndex] = useState(maxStepReached)
   const [houseLensGenerationState, setHouseLensGenerationState] =
@@ -307,9 +343,13 @@ export function PipelineStepper(props: PipelineStepperProps) {
           amName={props.amName}
           qaLens={props.qaLens}
           masterLens={props.masterLens}
+          masterLensDefinitiveSet={definitiveSet}
           onMasterUpdated={refresh}
-          onDefinitivePromoted={() => {
-            setOptimisticDefinitiveSet(true)
+          onDefinitivePromoted={versionId => {
+            setOptimisticDefinitive({
+              promotedVersionId: versionId,
+              propVersionIdAtPromotion: props.masterLens?.versionId ?? null,
+            })
             setCurrentStepIndex(stepIndexById('guideline'))
           }}
           houseLensGenerationState={houseLensGenerationState}
@@ -324,9 +364,7 @@ export function PipelineStepper(props: PipelineStepperProps) {
           workspaceId={props.workspaceId}
           currentGuidelineVersion={props.currentGuidelineVersion}
           guidelineVersions={props.guidelineVersions}
-          masterLensDefinitiveSet={
-            props.masterLensDefinitiveSet || optimisticDefinitiveSet
-          }
+          masterLensDefinitiveSet={definitiveSet}
           /**
            * NOT optimistically supplied. It feeds only `EditorialGuidelineStaleInputBadge`,
            * which renders inside the `version` branch — unreachable in the moment right
