@@ -1509,6 +1509,24 @@ async function executePublishContent(
   const contentOutputId = String(args.content_output_id)
   const platforms = args.platforms as string[] | undefined
 
+  // ENG-171 U7 — THE AGENT CANNOT SELF-ACKNOWLEDGE (R5/R7).
+  //
+  // On the two human surfaces a completed adverse claim-check verdict becomes a "publish anyway?"
+  // confirmation. There is nobody at the keyboard mid-agent-run, so here an adverse verdict returns
+  // as a refusal the agent must SURFACE — never as something it may wave through on its own behalf.
+  // A model that learned to append this field would retire the gate for every autonomous publish,
+  // and it would look like the gate was working right up until it wasn't.
+  //
+  // Refused here, at the top, rather than ignored: silently dropping the field would leave the model
+  // believing it had overridden the check, and the refusal it got back would read as a bug.
+  if (args.claim_check_override != null) {
+    return {
+      success: false,
+      error:
+        'A claim-check override cannot be issued by the agent. Report the refusal to the operator — only a person can publish a piece over a failed claim check.',
+    }
+  }
+
   if (!Array.isArray(platforms) || platforms.length === 0) {
     return { success: false, error: 'platforms array is required' }
   }
@@ -1554,6 +1572,8 @@ async function executePublishContent(
       outputId: contentOutputId,
     })
     if (!claim.ok) {
+      // No override branch here BY DESIGN (see the top-of-function refusal). The verdict — whether
+      // the judge said no or never answered — comes back as a refusal for the agent to surface.
       return { success: false, error: claim.reason ?? 'the piece failed the publish-time claim check' }
     }
   }
