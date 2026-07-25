@@ -822,16 +822,45 @@ async function runCalibration(): Promise<void> {
     return r
   })
 
-  reportSweep(
-    configNames.map((name) =>
-      summarizeCalibration(records.filter((r) => r.configName === name), { minTrials }),
-    ),
+  // ── TOP-UP. A judge outage is excluded from the rate rather than counted as a block — correct, and
+  // by itself not enough: the excluded trial also drops that item below the `minTrials` floor, and a
+  // single item below the floor REFUSES the rate for the whole configuration. On a 44-item sweep a
+  // couple of transient ETIMEDOUTs would therefore void hours of billed work and print nothing.
+  // Measured: a 12-judgement smoke run lost 2 trials to a network timeout and refused both rates.
+  //
+  // So re-run the missing trials, up to a bounded number of rounds. This does NOT retry a completed
+  // adverse verdict — only a trial where the judge never answered, which has no verdict to re-roll.
+  // Re-rolling a real verdict would be sampling until the answer improved.
+  const all = [...records]
+  for (let round = 1; round <= 3; round++) {
+    const missing: Array<{ item: CorpusItem; configName: string; trial: number }> = []
+    for (const configName of configNames) {
+      for (const item of items) {
+        const done = all.filter(
+          (r) => r.configName === configName && r.itemId === item.id && r.blocked !== null,
+        ).length
+        for (let k = 0; k < minTrials - done; k++) {
+          missing.push({ item, configName, trial: trials + round * 100 + k })
+        }
+      }
+    }
+    if (missing.length === 0) break
+    console.log(`\n  top-up round ${round}: re-running ${missing.length} trial(s) the judge never answered\n`)
+    const extra = await pool(missing, Number(flag('concurrency') ?? 4), (w) =>
+      runCalibrationTrial(w.item, w.configName, w.trial),
+    )
+    all.push(...extra)
+  }
+
+  const summaries = configNames.map((name) =>
+    summarizeCalibration(all.filter((r) => r.configName === name), { minTrials }),
   )
+  reportSweep(summaries)
 
   const outPath = flag('out')
   if (outPath) {
     mkdirSync(dirname(outPath), { recursive: true })
-    writeFileSync(outPath, JSON.stringify({ corpusPath, trials, configNames, records }, null, 2))
+    writeFileSync(outPath, JSON.stringify({ corpusPath, trials, configNames, records: all }, null, 2))
     console.log(`Per-trial record written to ${outPath}\n`)
   }
 }

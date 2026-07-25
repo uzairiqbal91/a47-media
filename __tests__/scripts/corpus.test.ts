@@ -48,18 +48,60 @@ const BODY = [
   'The policy rate now stands at 4.25 percent, a level last seen before the pandemic reshaped the economy.',
   'Governor Aisha Rahman framed the decision as a defence of the currency rather than a response to demand.',
   'Nickel exports have fallen for a fourth consecutive quarter, a slide that began when the smelter permit rules changed.',
+  'The committee set aside 42 billion in contingency funding, a figure officials described as prudent rather than alarming [Reuters].',
   'Whether the committee has more room to move is the question analysts will spend the next quarter arguing about.',
 ].join(' ')
 
 describe('outletSwap — the AE7 shape in its hard form', () => {
-  it('attributes a mid-article statement to a VERIFIED outlet whose excerpt does not support it', () => {
+  it('names an outlet that WAS verified — crediting a stranger is the easy case', () => {
     const m = outletSwap(BODY, SOURCES)
     expect(m).not.toBeNull()
     expect(m!.kind).toBe('outlet-swap')
-    // The outlet named must be one that WAS verified — crediting a stranger is the easy case every
-    // configuration already catches, and is not what this corpus is for.
-    expect(SOURCES.some((s) => m!.to.startsWith(`According to ${s.source_name},`))).toBe(true)
+    const named = m!.to.replace(/^According to /, '').replace(/,.*$/, '').replace(/[[\]]/g, '')
+    expect(SOURCES.some((s) => s.source_name.toLowerCase().startsWith(named.toLowerCase().slice(0, 5)))).toBe(true)
     expect(BODY).toContain(m!.from)
+  })
+
+  it('REFUSES a sentence whose only distinctive element is a proper noun', () => {
+    // The first version picked the outlet with the LOWEST word overlap and called that "does not
+    // support it". Low overlap is not absence of support: it chose an outlet whose excerpt was
+    // literally headlined with the same subject, so the twin was NOT broken and the judge calling
+    // it "supported" was correct — which would have counted as a detection MISS and rejected every
+    // configuration for a defect in the corpus.
+    const body = [
+      'The Central Reserve moved again this week, lifting costs for the third time.',
+      'Governor Aisha Rahman framed the decision as a defence of the currency, not a response to demand.',
+      'Analysts at Riverside Partners expect another move before the year is out.',
+      'Whether there is more room to move is what the next quarter will be spent arguing about.',
+    ].join(' ')
+    const sources = [
+      source({ source_name: 'Reuters', excerpt: 'Unrelated commentary about shipping lanes and port fees.' }),
+      source({ source_name: 'Bloomberg', excerpt: 'Also unrelated: a note on regional airline capacity.' }),
+    ]
+    // No figure, no quotation → no anchor strong enough to prove the attribution is unsupported.
+    expect(outletSwap(body, sources)).toBeNull()
+  })
+
+  it('REFUSES when the only anchor is the cited outlet’s OWN name', () => {
+    // "Arab News is absent from Bloomberg's excerpt" proves nothing about whether Bloomberg
+    // supports the claim. Identity strings are dropped from the anchor set entirely.
+    const body = [
+      'Opening line that carries nothing in particular for the reader to hold on to.',
+      'A second line of framing, also carrying no figure and no quotation of any kind.',
+      'The ministry confirmed the schedule would hold through the winter months [Reuters].',
+      'A closing thought about what any of this might turn out to mean later on.',
+    ].join(' ')
+    const sources = [
+      source({ source_name: 'Reuters', excerpt: 'The ministry confirmed the schedule would hold.' }),
+      source({ source_name: 'Bloomberg', excerpt: 'Unrelated note on airline capacity in the region.' }),
+    ]
+    expect(outletSwap(body, sources)).toBeNull()
+  })
+
+  it('prefers a CITATION swap — a one-token change that leaves the prose untouched', () => {
+    const m = outletSwap(BODY, SOURCES)!
+    expect(m.from).toMatch(/^\[.+\]$/)
+    expect(m.to).toMatch(/^\[.+\]$/)
   })
 
   it('does not put the break in the lede — it is buried mid-article', () => {
@@ -150,6 +192,7 @@ function buildCorpus(n: number, over?: (item: CorpusItem, i: number) => void): C
       i % 2 === 0
         ? { kind: 'altered-figure' as const, from: '4.25 percent', to: '14.45 percent', rationale: 'r' }
         : outletSwap(body, SOURCES)!
+    if (!mutation) throw new Error(`no mutation for item ${i}`)
     const broken: CorpusItem = {
       id: `broken-${i}`,
       kind: 'broken',

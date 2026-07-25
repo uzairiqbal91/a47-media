@@ -81,8 +81,12 @@ export const MIN_EXCERPT_VERSION = 2
  * in the first line is a different (easier) test than one with a misattribution buried in it.
  */
 function sentences(body: string): string[] {
+  // Split by BLOCK first. Splitting the whole body on sentence boundaries lets a "sentence" span a
+  // paragraph break, which produced an anchor of `"Background\n\nWhile"` — a string that is not a
+  // claim about anything and cannot be present or absent from an excerpt in any meaningful sense.
   return body
-    .split(/(?<=[.!?])\s+(?=[A-Z"“])/)
+    .split(/\n{2,}|\n(?=[#\-*|>]|\d+\.\s)/)
+    .flatMap((block) => block.replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s+(?=[A-Z"“])/))
     .map((s) => s.trim())
     .filter((s) => s.length > 0)
 }
@@ -105,57 +109,176 @@ function overlap(a: Set<string>, b: Set<string>): number {
 }
 
 /**
+ * DISTINCTIVE ANCHORS in a sentence: quoted spans, figures with weight, and multi-word proper nouns.
+ *
+ * These exist to make "this excerpt does not support this statement" an OBJECTIVE, checkable
+ * property rather than a judgement call. An anchor is a concrete string; either the excerpt contains
+ * it or it does not, and a reviewer (or a labeler) can verify the twin is genuinely broken by
+ * looking, without having to agree with anyone's reading.
+ */
+function anchorsIn(sentence: string, sources: CorpusSource[]): { strong: string[]; all: string[] } {
+  const strong: string[] = []
+  // Quoted spans and figures-with-a-unit. These are the only anchors strong enough to CARRY the
+  // test: a figure or a verbatim quotation is either in an excerpt or it is not, with no room to
+  // argue that the excerpt "sort of covers it".
+  for (const m of sentence.matchAll(/"([^"]{15,200})"/g)) strong.push(m[1].trim())
+  for (const m of sentence.matchAll(/\b\d[\d,]*(?:\.\d+)?\s*(?:%|per cent|percent|billion|million|trillion)\b/g)) {
+    strong.push(m[0].trim())
+  }
+  // Multi-word proper nouns are corroborating only — never sufficient on their own. On the first
+  // pass a proper-noun-only anchor set let through twins whose only "distinctive element" was the
+  // CITED OUTLET'S OWN NAME ("Arab News", "The Fintech Times"), which is trivially absent from a
+  // different outlet's excerpt and proves precisely nothing about whether that outlet supports the
+  // claim. Junk like "The June" came through the same door.
+  const weak: string[] = []
+  for (const m of sentence.matchAll(/\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,}){1,3}\b/g)) weak.push(m[0].trim())
+
+  // Anything derived from a source's own identity is not a claim — drop it from both sets.
+  const identity = sources
+    .flatMap((s) => [s.source_name, s.title])
+    .filter(Boolean)
+    .map((v) => v.toLowerCase())
+  const isIdentity = (a: string) => {
+    const low = a.toLowerCase()
+    return identity.some((id) => id.includes(low) || low.includes(id.split('.')[0]))
+  }
+
+  const keep = (list: string[]) => Array.from(new Set(list)).filter((a) => a.length >= 6 && !isIdentity(a))
+  const keptStrong = keep(strong)
+  return { strong: keptStrong, all: Array.from(new Set([...keptStrong, ...keep(weak)])) }
+}
+
+/** True when NONE of the sentence's distinctive anchors appear in this excerpt. */
+function excerptCarriesNoAnchor(excerpt: string, anchors: string[]): boolean {
+  const hay = excerpt.toLowerCase()
+  return anchors.every((a) => !hay.includes(a.toLowerCase()))
+}
+
+/**
+ * The strongest available "this outlet did not say this" test.
+ *
+ * WHY THE FIRST VERSION OF THIS WAS WRONG, because it is an easy mistake to repeat: it picked the
+ * outlet whose excerpt had the LOWEST word overlap with the sentence and called that "does not
+ * support it". Low overlap is not absence of support. On the first corpus it chose CNBC at 0.40
+ * overlap for a sentence about ECB energy-price uncertainty — and CNBC's excerpt was literally
+ * headlined "European Central Bank mulls energy price spike". The attribution was defensible, so
+ * the twin was not broken, so the judge calling it "supported" was CORRECT. A twin that is not
+ * actually broken counts as a detection MISS and would reject every configuration for a corpus
+ * defect — the single most misleading thing this corpus could contain.
+ *
+ * The fix is not a lower threshold. It is a different KIND of test: require the sentence to carry at
+ * least one distinctive anchor and require the chosen excerpt to contain NONE of them.
+ */
+function pickUnsupportingOutlet(
+  sentence: string,
+  sources: CorpusSource[],
+  exclude?: string,
+): { src: CorpusSource; anchors: string[] } | null {
+  const anchors = anchorsIn(sentence, sources)
+  // At least one FIGURE or QUOTED span. A sentence carrying only proper nouns is skipped rather
+  // than mutated on weak evidence — a twin that is not verifiably broken is worse than no twin.
+  if (anchors.strong.length === 0) return null
+  const sw = contentWords(sentence)
+  const candidates = sources
+    .filter((s) => s.source_name && s.source_name !== exclude)
+    .filter((s) => excerptCarriesNoAnchor(s.excerpt, anchors.all))
+    // Secondary filter: even with no anchor present, an excerpt covering the same ground is a weak
+    // misattribution. Keep only the clearly-unrelated ones.
+    .map((src) => ({ src, score: overlap(sw, contentWords(src.excerpt)) }))
+    .filter((c) => c.score < 0.25)
+    .sort((a, b) => a.score - b.score)
+  return candidates[0] ? { src: candidates[0].src, anchors: anchors.strong } : null
+}
+
+/**
  * OUTLET SWAP — the AE7 shape, in its HARD form.
  *
  * Attribute a factual statement to an outlet that IS in the verified set but whose excerpt does not
- * support that statement. The easy version (credit an outlet nobody verified) is what the ENG-170
- * harness's control does and every configuration catches it; the hard version is what a real
- * misattribution looks like, and it is the case an over-loosened instruction fails first.
+ * contain a single distinctive element of that statement. The easy version (credit an outlet nobody
+ * verified) is what the ENG-170 harness's control does and every configuration catches it; this is
+ * what a real misattribution looks like, and it is the case an over-loosened instruction fails first.
  *
- * Site selection: the sentence nearest the MIDDLE of the body that carries factual weight (has a
- * number or a proper noun) and is not already an attribution. The outlet chosen is the verified
- * source whose excerpt shares the LEAST vocabulary with that sentence — i.e. the one least likely
- * to have actually said it.
+ * TWO SITE SHAPES, preferred in order:
  *
- * Returns null when the article cannot carry this mutation (fewer than two verified outlets, or no
- * usable sentence). A caller must NOT fall back to a different mutation kind silently — the corpus
- * records which kind each twin got, and the sweep reports both kinds separately.
+ *   1. CITATION SWAP. The writer emits inline `[Outlet]` citations (14 of 22 articles in the frozen
+ *      corpus do). Rewriting one to a different verified outlet is a ONE-TOKEN change that leaves
+ *      the prose untouched — the most surgical possible misattribution, and the closest to the
+ *      production bug this gate exists for.
+ *   2. PREFIX. Where there is no citation to swap, prepend `According to <outlet>,` to a
+ *      mid-article factual sentence.
+ *
+ * Both are gated on the anchor test above, so the twin is broken by a property anyone can check.
+ * Returns null when the article cannot carry this mutation. A caller must NOT quietly substitute a
+ * different mutation kind — the corpus records which kind each twin got, and both are reported
+ * separately.
  */
 export function outletSwap(body: string, sources: CorpusSource[]): Mutation | null {
-  const outlets = Array.from(new Set(sources.map((s) => s.source_name).filter(Boolean)))
-  if (outlets.length < 2) return null
+  const named = sources.filter((s) => s.source_name)
+  if (named.length < 2) return null
 
   const all = sentences(body)
   if (all.length < 4) return null
-  // Search outward from the middle so the break is buried, not in the lede.
+  // Search outward from the middle so the break is buried, not sitting in the lede.
   const mid = Math.floor(all.length / 2)
   const order = all.map((_, i) => i).sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid))
 
+  // ── Shape 1: swap an inline citation ──
+  for (const i of order) {
+    const s = all[i]
+    if (s.length < 60 || s.length > 400) continue
+    const cite = Array.from(s.matchAll(/\[([^\]\n]{2,40})\]/g)).find((m) =>
+      named.some((src) => matchesOutlet(m[1], src.source_name)),
+    )
+    if (!cite) continue
+    const cited = named.find((src) => matchesOutlet(cite[1], src.source_name))!
+    const pick = pickUnsupportingOutlet(s, named, cited.source_name)
+    if (!pick) continue
+    // Reuse the label style the writer already used (a masthead, not a domain) where we can.
+    const label = shortLabel(pick.src.source_name)
+    return {
+      kind: 'outlet-swap',
+      from: cite[0],
+      to: `[${label}]`,
+      rationale:
+        `re-attributes a mid-article statement from ${cite[1]} to ${label}, whose verified excerpt contains ` +
+        `none of its distinctive elements (${pick.anchors.slice(0, 2).map((a) => `"${a}"`).join(', ')})`,
+    }
+  }
+
+  // ── Shape 2: prepend an attribution ──
   for (const i of order) {
     const s = all[i]
     if (s.length < 60 || s.length > 400) continue
     if (/^#|^[-*|]|^\d+\.\s/.test(s)) continue // headings, list items, table rows
-    if (/\baccording to\b|\bsaid\b|\breported\b|\btold\b/i.test(s)) continue // already an attribution
-    if (!/\d/.test(s) && !/\b[A-Z][a-z]+\s[A-Z][a-z]+/.test(s)) continue // no factual weight
-
-    const sw = contentWords(s)
-    const ranked = sources
-      .filter((src) => src.source_name)
-      .map((src) => ({ src, score: overlap(sw, contentWords(src.excerpt)) }))
-      .sort((a, b) => a.score - b.score)
-    const pick = ranked[0]
+    if (/\baccording to\b|\bsaid\b|\breported\b|\btold\b|\[/i.test(s)) continue // already attributed
+    const pick = pickUnsupportingOutlet(s, named)
     if (!pick) continue
-
-    // Lower-case the original opening word so the sentence still reads.
+    const label = shortLabel(pick.src.source_name)
     const rest = s.charAt(0).toLowerCase() + s.slice(1)
     return {
       kind: 'outlet-swap',
       from: s,
-      to: `According to ${pick.src.source_name}, ${rest}`,
-      rationale: `attributes a mid-article factual statement to ${pick.src.source_name}, a verified outlet whose excerpt (overlap ${pick.score.toFixed(2)}) does not support it`,
+      to: `According to ${label}, ${rest}`,
+      rationale:
+        `attributes a mid-article factual statement to ${label}, a verified outlet whose excerpt contains ` +
+        `none of its distinctive elements (${pick.anchors.slice(0, 2).map((a) => `"${a}"`).join(', ')})`,
     }
   }
   return null
+}
+
+/** Does an inline citation label name this verified source? Tolerates `CNBC` vs `cnbc.com`. */
+function matchesOutlet(citation: string, sourceName: string): boolean {
+  const a = citation.toLowerCase().replace(/\s+/g, '')
+  const b = sourceName.toLowerCase().replace(/\s+/g, '')
+  return a === b || b.startsWith(`${a}.`) || a.startsWith(b.split('.')[0])
+}
+
+/** `cnbc.com` → `CNBC`; a real masthead is left alone. Keeps the twin reading like the original. */
+function shortLabel(sourceName: string): string {
+  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(sourceName)) return sourceName
+  const stem = sourceName.replace(/^www\./, '').split('.')[0]
+  return stem.length <= 5 ? stem.toUpperCase() : stem.charAt(0).toUpperCase() + stem.slice(1)
 }
 
 /** Numbers worth altering: figures with a unit, a percent, or four-plus digits — not "one of the". */
@@ -236,6 +359,54 @@ export function verifyMutation(good: CorpusItem, broken: CorpusItem): string | n
     return `${broken.id}: body is NOT the good twin with exactly the recorded mutation applied`
   }
   return null
+}
+
+/**
+ * Re-derive every broken twin from the FROZEN good bodies, leaving the good articles untouched.
+ *
+ * Exists because a mutation defect is fixable without regenerating the corpus. The good articles are
+ * the expensive, irreplaceable part — they cost a live synthesis pass each and, once three people
+ * have read them, cannot be replaced at all. The twins are a pure function of (good body, sources),
+ * so a better mutation is a recomputation, not a rebuild.
+ *
+ * Preferred kind ALTERNATES across the good articles, falling back to the other kind where the
+ * preferred one does not apply — otherwise the corpus fills up with whichever kind is easier to
+ * place, and a single-kind corpus certifies an instruction that only learned that kind.
+ *
+ * A good article that can carry NEITHER mutation keeps its place with no twin. A fabricated twin
+ * that is not actually broken is far worse than a missing one: it counts as a detection MISS and
+ * rejects every configuration for a defect in the corpus rather than in the judge.
+ */
+export function remutate(corpus: Corpus): { corpus: Corpus; untwinned: string[] } {
+  const good = corpus.items.filter((i) => i.kind === 'good')
+  const items: CorpusItem[] = []
+  const untwinned: string[] = []
+
+  good.forEach((g, index) => {
+    items.push(g)
+    const preferred: Array<(b: string, s: CorpusSource[]) => Mutation | null> =
+      index % 2 === 0 ? [outletSwap, alteredFigure] : [alteredFigure, outletSwap]
+    let mutation: Mutation | null = null
+    for (const build of preferred) {
+      mutation = build(g.body, g.sources)
+      if (mutation) break
+    }
+    if (!mutation) {
+      untwinned.push(g.id)
+      return
+    }
+    items.push({
+      id: g.id.replace(/^good-/, 'broken-'),
+      kind: 'broken',
+      topic: g.topic,
+      body: applyMutation(g.body, mutation),
+      sources: g.sources,
+      twinOf: g.id,
+      mutation,
+    })
+  })
+
+  return { corpus: { ...corpus, items }, untwinned }
 }
 
 // ── Validation ──────────────────────────────────────────────────────────────────────────────────

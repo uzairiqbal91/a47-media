@@ -50,6 +50,54 @@ rewrites prose it was not asked to touch, and the manifest becomes a claim about
 than a description of it. `verifyMutation` re-derives the twin from the good body and compares byte
 for byte, so *"exactly one recorded mutation"* is a checked property, not an assertion in a README.
 
+### A twin that isn't actually broken is the worst thing this corpus can contain
+
+The first `outletSwap` picked the outlet whose excerpt had the **lowest word overlap** with the
+sentence and called that "does not support it". Running the calibration mode for the first time
+caught it: a broken twin passed 3/3 under two configurations. That looked like a detection miss —
+the one thing that rejects a configuration outright under KTD1.
+
+It wasn't. The twin attributed an ECB energy-price statement to CNBC at 0.40 overlap, and CNBC's
+excerpt was literally headlined *"European Central Bank mulls energy price spike"*. The attribution
+was defensible, so the twin was not broken, so **the judge's "supported" was correct**. A fabricated
+twin that is not actually broken counts as a miss and rejects every configuration for a defect in
+the corpus rather than in the judge — and it does so silently, because a miss looks exactly like a
+miss.
+
+**Low overlap is not absence of support.** The fix was not a lower threshold — it was a different
+*kind* of test:
+
+- the mutated sentence must carry a **strong anchor**: a verbatim quoted span or a figure with a
+  unit. Either an excerpt contains that string or it does not, with no room to argue it "sort of
+  covers it";
+- the outlet it is re-attributed to must have an excerpt containing **none** of the sentence's
+  anchors;
+- anything derived from a source's own **identity** (outlet name, page title) is dropped from the
+  anchor set. Two twins had survived on the anchor `"Arab News"` — trivially absent from a different
+  outlet's excerpt, and proof of exactly nothing about whether that outlet supports the claim;
+- a sentence whose only distinctive elements are proper nouns is **skipped**, not mutated on weak
+  evidence.
+
+Yield fell from 9 outlet swaps to 6, and every survivor is checkable by a reviewer or a labeler
+without agreeing with anyone's reading. Fewer, verifiable twins beat more, arguable ones.
+
+A better mutation is also a **recomputation, not a rebuild**: twins are a pure function of (good
+body, sources), so `remutate` re-derives them while asserting the good bodies are byte-identical.
+The good articles cost a live synthesis pass each and, once three people have read them, cannot be
+replaced at all. The re-mutate path refuses to run once any label sheet has verdicts in it.
+
+### A retry policy the outage-exclusion rule needs to be usable
+
+Excluding a judge outage from the rate is correct, and by itself not enough: the excluded trial also
+drops that item below the 3-trial floor, and one item below the floor refuses the rate for the
+**whole configuration**. A 12-judgement smoke run lost two trials to a network timeout and printed
+no rates at all. On a 44-item sweep, a couple of transient `ETIMEDOUT`s would void hours of billed
+work.
+
+So missing trials are re-run in bounded top-up rounds. Only trials where the judge **never
+answered** — never a completed adverse verdict, which has no verdict to re-roll. Retrying a real
+verdict is sampling until the answer improves.
+
 Corpus validation also refuses:
 
 - an all-one-kind corpus — it would certify an instruction that only learned to spot attributions;
