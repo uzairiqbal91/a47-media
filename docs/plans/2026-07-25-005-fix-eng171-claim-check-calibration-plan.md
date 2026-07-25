@@ -19,13 +19,21 @@ depth: deep
 - **Objective:** Stop the publish-time claim check refusing good articles, without letting a
   single bad one through. Stated as a constrained optimisation: **minimise the false-flag rate
   on correctly-sourced articles, subject to 100% detection on deliberately-broken ones.**
-- **Target:** false flags below **1 in 7 (~15%)** of good articles, down from today's ~50%.
-  Detection of broken articles stays at **100%** — not a target, a constraint.
+- **Target:** false flags below **1 in 7 (~15%)** of good articles — equivalently, a publish rate
+  above **85%** on a corpus that is entirely correctly-sourced. Detection of broken articles
+  stays at **100%** — not a target, a constraint.
+- **Starting point: not yet known.** ENG-170 measured **54%** publish on the aligned condition,
+  but recorded it explicitly as a **FLOOR, not a ceiling** — the harness carried the same
+  survivor-set divergence it was measuring, which depressed every absolute rate it printed. Both
+  conditions carried the artefact equally so ENG-170's 38%→54% *delta* stands, but the true
+  aligned rate is ≥54% and unmeasured. **U4 establishes the real baseline on the corrected
+  instrument before any lever moves** — the gap to 85% may be materially smaller than 31 points.
 - **Residual handling:** whatever false flags remain become an operator *publish anyway?*
   confirmation carrying the reason, recorded in the audit log — not a dead end.
 - **Not this plan's job:** the corpus gap between what the writer reads and what the gate
-  judges. That is ENG-170, in flight now.
-- **Open blockers:** ENG-170 must ship before the corpus can be generated (see Dependencies).
+  judges. **ENG-170 shipped** (PR #458, merged `d95b3b3c`), including the survivor-set half —
+  the writer and the gate now see the same sources *and* the same text.
+- **Open blockers:** none. ENG-170's merge cleared the only one.
 
 ---
 
@@ -39,6 +47,28 @@ as a checkable claim. **That was an instruction edit, never a measurement.** Nob
 established where the Sonnet judge's bar actually sits on a long analytical piece.
 
 Two findings from reading the code and the database reshape the ticket.
+
+### What ENG-170 settled, and the instrument artefact it left behind
+
+ENG-170 merged as PR #458 (`d95b3b3c`). The writer now drafts from the same verified excerpt
+U8 judges, `Key facts:` is gone, the wrap cap is computed against measured framing, and a
+review-hardening commit (`6411e507`) closed the half nobody had noticed: parity is a property
+of the **set**, not just the text. Synthesis had been taking the whole survivor array while
+persistence took `filter(citable).slice(0, 5)`, so with 6+ survivors the writer drafted from
+excerpts living in no persisted row — the same false block, arriving through the survivor list
+instead of through `raw_content`.
+
+That commit matters here for a second reason: **the harness carried the identical divergence**,
+feeding the writer the uncapped list while judging the persisted one. It therefore reproduced
+the defect inside the instrument and depressed every rate it printed. Both acceptance conditions
+carried it equally, so the 38%→54% delta survives — but 54% is a floor. **Do not treat it as
+this plan's baseline.** U4 re-measures on the corrected instrument.
+
+The residual ENG-170 handed over is real regardless: 32 of 69 aligned trials still blocked, with
+9 of 23 topics never publishing under either condition. Those blocks are now provably not a
+corpus gap — a verbatim factual assertion outside the judged window is structurally impossible.
+What remains is the writer combining, inferring and framing across excerpts, and U8 calling that
+unsupported. That is calibration, and it is this plan.
 
 ### There is no corpus to sample
 
@@ -226,23 +256,33 @@ configuration, repeat it N times, and report rates with trial counts.
 
 **Requirements:** R3. **KTD9.**
 
-**Dependencies:** ENG-170's U1 harness (`scripts/corpus-parity-harness.ts`) must exist.
+**Dependencies:** none — `scripts/corpus-parity-harness.ts` shipped with ENG-170 and is on `main`.
 
 **Files:**
-- `scripts/judge-measurement-harness.ts` (extend or rename ENG-170's runner — **must stay
-  outside any `__tests__` tree and not be named `*.test.ts`**, because it makes real paid judge
-  calls and a file vitest collects would put billed traffic inside `npm run test:run`)
+- `scripts/corpus-parity-harness.ts` (extend in place — **it must stay outside any `__tests__`
+  tree and keep a non-`*.test.ts` name**, because it makes real `safeFetch` and real billed judge
+  calls, and a file vitest collects would put live traffic inside `npm run test:run`)
 - `src/lib/content/__tests__/claim-check-config.test.ts` (for the config plumbing only)
 
-**Approach:** Take a named configuration (instruction variant, trial count, `unclear` handling,
-model) and an item set; run `checkClaims` per item per trial; emit a per-configuration record of
-false-flag rate on good items, detection rate on broken items, and trial counts. The
-configuration must be injectable without editing `claim-check.ts` between runs — otherwise the
-sweep is unrepeatable and results cannot be attributed to a configuration.
+**Approach:** The harness already carries a **corpus-condition** axis — `CONDITIONS` maps a name
+(`production`, `live`) to a function producing the *synthesis input*, i.e. varying what the
+**writer** reads. This plan needs a second, **orthogonal judge-configuration axis**: hold the
+synthesis input fixed at `live` and vary how `checkClaims` behaves (instruction variant, trial
+count, `unclear` handling, model). Adding an entry to `CONDITIONS` is the wrong shape and will
+silently measure the wrong thing — it would change the article rather than the judgement of it.
 
-**Execution note:** Reproduce ENG-135's documented ~50% baseline on the current configuration
-before trusting any other number the harness prints. A harness that cannot reproduce a known
-result is measuring something else, and every later figure inherits the error.
+Reuse everything else as-is: cached evidence so only one variable moves, control judged every
+trial, `n<2` rates refused, judge outages excluded rather than counted as blocks, and the flat
+interleaved work list that stops a condition from occupying one contiguous batch. The judge
+configuration must be injectable without editing `claim-check.ts` between runs, or the sweep is
+unrepeatable and results cannot be attributed to a configuration.
+
+**Execution note:** Before trusting any number, re-run ENG-170's acceptance shape
+(`--trials=3`, all topics, `live` condition) on the corrected harness and compare against its
+recorded 54% floor. The rate should come out **at or above** 54%; if it comes out below, the
+extension broke something and every later figure inherits the error. This replaces the usual
+"reproduce the documented baseline" check, because the documented baseline is known to be
+depressed — the point here is to confirm the direction of the correction, not to match a number.
 
 **Test scenarios:**
 - Refuses to report a rate derived from fewer than the configured minimum trials.
@@ -262,18 +302,34 @@ result is measuring something else, and every later figure inherits the error.
 
 **Requirements:** R1, R2. **KTD5.**
 
-**Dependencies:** ENG-170 shipped (so generated articles carry post-fix evidence); U1.
+**Dependencies:** U1. (ENG-170 has shipped, so generated articles carry post-fix evidence.)
 
 **Files:**
-- `scripts/corpus/` (generated article records + mutation manifest)
+- `scripts/corpus/` (**committed** — frozen article records + mutation manifest)
 - `docs/solutions/` writeup on completion
 
-**Approach:** Run the real research-and-write path on ~20 genuine, currently-live topics —
-stale topics return the day's feed rather than matching sources, which ENG-135 hit. Then produce
-one broken twin per article by a single, recorded mutation of one of two kinds: **outlet swap**
-(attribute a statement to a verified outlet whose excerpt does not support it — the AE7 shape)
-or **altered figure** (change a number the excerpt states). One mutation per twin, recorded in
-the manifest, so a verdict difference attributes to that mutation alone.
+**Approach:** ENG-170 left a head start: **23 topics already exist** with cached evidence, and
+**9 of them never publish under either condition** — known-good, correctly-sourced pieces the
+gate refuses. Those 9 are the highest-value corpus seed available and should anchor the set;
+top up to ~20 with the mixed and always-pass topics plus fresh ones if needed.
+
+**Freeze the corpus; do not run it off the harness's cache.** `.corpus-parity/` is gitignored
+and the harness re-cuts a stale cache on load and re-gathers on `--refresh-evidence`, because
+live pages move. That is correct for ENG-170's purpose and *wrong* for this one: three people
+will label these exact articles, and any regeneration between labelling and sweeping silently
+invalidates every label — three half-days, unrecoverable. Snapshot the evidence and the
+generated bodies into a committed fixture before U3 begins, and run the whole plan off that.
+
+Produce one broken twin per article by a single recorded mutation of one of two kinds: **outlet
+swap** (attribute a statement to a verified outlet whose excerpt does not support it — the AE7
+shape) or **altered figure** (change a number the excerpt states). One mutation per twin, so a
+verdict difference attributes to that mutation alone.
+
+**The twin design is what covers the hard class.** A corpus of clean-pass and clean-block cases
+will happily certify an instruction that has learned "long and analytical → pass". A twin is a
+*grounded analytical piece with one real misattribution buried in it* — the case that must still
+block, and the one an over-loosened instruction fails first. That is why twins are mutations of
+good articles rather than separately-written bad ones (carried from ENG-169, absorbed here).
 
 **Execution note:** Generate the good articles across a spread of lengths and analytical density
 — a corpus of short factual summaries would tune the bar for the easy case and leave the long
@@ -338,8 +394,11 @@ where labelers split.
 flags on human-labeled-good, detection on human-labeled-broken, and — separately — how often the
 judge and the human majority disagree on the boundary items U3 identified.
 
-**Execution note:** Do this before touching any lever. Without a same-corpus baseline every later
-improvement is measured against ENG-135's number, which came from a different corpus.
+**Execution note:** Do this before touching any lever, and treat the number it produces as the
+plan's real starting point. ENG-170's 54% is a **floor measured on an instrument that carried
+the defect it was measuring** — the true aligned rate is ≥54% and unknown. If the corrected
+baseline lands materially closer to 85% than 54% suggested, say so loudly: the sweep may need
+only the free levers, and KTD10's pre-authorised ongoing cost may not have to be spent at all.
 
 **Test scenarios:** *Test expectation: none — measurement unit; assertions live in U1's harness.*
 
@@ -496,14 +555,16 @@ it, and refuses every malformed or replayed acknowledgement.
 
 Sequence **U1 → U2 → U3 → U4 → U5 → U6**, with **U7 built alongside but landed after U6**.
 
-Two gates worth naming because they are easy to walk past:
+Three gates worth naming because they are easy to walk past:
 
-- **U2 cannot start until ENG-170 ships.** Articles generated before it carry evidence in the
-  old shape, and tuning against them would calibrate a code path that no longer exists. Note
-  this is about *evidence shape*, not about ENG-170's pass rate — generation is not gated by the
-  publish check, so a 50%-passing ENG-170 still produces a usable corpus.
-- **U3 is the expensive irreversible step.** Three people's half-days, void if anyone sees a
-  machine verdict first. Brief all three before the batch goes out, not while it is in flight.
+- **Freeze the corpus before U3.** The harness's evidence cache is gitignored and self-refreshing
+  by design. Labelling articles that can regenerate underneath you is the single most expensive
+  mistake in this plan.
+- **U3 is the irreversible step.** Three people's half-days, void if anyone sees a machine verdict
+  first. Brief all three before the batch goes out, not while it is in flight.
+- **U4's number, not ENG-170's, is the baseline.** 54% is a floor from a since-corrected
+  instrument. Anchoring the sweep to it would overstate the work remaining and could buy
+  KTD10's permanent per-article cost to close a gap that is already smaller than it looks.
 
 ---
 
@@ -600,7 +661,16 @@ Two gates worth naming because they are easy to walk past:
 - `docs/plans/2026-07-25-002-fix-u8-claim-check-evidence-plan.md` — origin; ENG-135's ~50%
   own-evidence block rate and the never-conclude-from-one-trial rule.
 - `docs/plans/2026-07-25-004-fix-eng170-writer-verifier-corpus-alignment-plan.md` — the harness
-  KTD9 extends, and the dependency U2 waits on.
+  KTD9 extends. **Shipped** as PR #458, merged `d95b3b3c`.
+- Commit `6411e507` (ENG-170 R2 hardening) — the survivor-set half of parity, and the disclosure
+  that the harness carried the same divergence, making 54% a floor rather than a ceiling.
+- `docs/solutions/architecture-issues/writer-and-verifier-must-read-one-corpus.md` — ENG-170's
+  writeup: the 38%→54% table, the three caveats, and the measurement protocol U1 inherits.
+- `docs/solutions/conventions/llm-judge-verdicts-are-not-deterministic-measure-rates.md` — the
+  non-determinism convention every measurement in this plan is bound by.
+- ENG-171 Linear comments — the ENG-170 handoff (new baseline, the 9 always-block topics,
+  what to reuse) and the absorbed ENG-169 detail (the mixed-case requirement, the enum-only
+  verdict contract KTD14 that corpus fixtures must not breach).
 - `docs/plans/2026-07-25-001-chore-operator-backlog-sequencing.md` — records ENG-142 as the
   harness's third consumer.
 
