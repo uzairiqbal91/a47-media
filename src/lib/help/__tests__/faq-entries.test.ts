@@ -65,7 +65,12 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
       .filter((m) => 'hidden' in m && m.hidden === true)
       .map((m) => m.label)
     expect(hidden.length).toBeGreaterThan(0)
-    for (const label of hidden) {
+    // Skip a hidden label that is a proper substring of a visible one ("Seedance 2.0" would be
+    // found inside a legitimate "Seedance 2.0 Fast" roster line). Without this the guard reds on
+    // correct output the moment the registry hides the shorter of a pair, and the obvious "fix"
+    // is to weaken it back to the shape check it just replaced.
+    const visible = visibleVideoModels().map((m) => m.label)
+    for (const label of hidden.filter((h) => !visible.some((v) => v.includes(h)))) {
       // Match the whole label anywhere, not `${label} (` — the trailing " (" was a roster-line
       // shape, so a hidden model named in ordinary prose ("Seedance 1.5 is still available")
       // slipped past this guard entirely.
@@ -92,10 +97,11 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     expect(imageEntry).toBeDefined()
 
     expect(videoEntry!.bullets).toEqual(bulletsFrom(renderVideoModels()))
-    expect(imageEntry!.bullets).toEqual([
-      ...bulletsFrom(renderImageModels('studio')),
-      ...bulletsFrom(renderImageCosts()),
-    ])
+    expect(imageEntry!.bullets).toEqual(bulletsFrom(renderImageModels('studio')))
+
+    const costEntry = FAQ_ENTRIES.find((e) => e.question.startsWith('How much do'))
+    expect(costEntry).toBeDefined()
+    expect(costEntry!.bullets).toEqual(expect.arrayContaining(bulletsFrom(renderImageCosts())))
   })
 
   it('mention neither the hackathon nor Figma', () => {

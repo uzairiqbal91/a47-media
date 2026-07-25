@@ -125,11 +125,19 @@ describe('AE7 — privilege is never client-asserted', () => {
     expect(rpcCalls[0].args).toEqual({ uid: 'real-user' })
   })
 
-  it('degrades to self-serve — never up — when the tier read errors', async () => {
+  it('degrades to self-serve — never up — when the tier read errors, and says so in the log', async () => {
+    // The log is the whole point of not swallowing the error: during a systemic RPC outage every
+    // staff user silently drops to self-serve, and without this line nothing would show why.
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     isStaffError = { code: 'PGRST301' }
+
     const res = await POST(req({ message: 'hi' }))
+
     expect(res.status).toBe(200)
     expect(systemMessage()).not.toContain('STAFF SURFACES')
+    expect(errorLog).toHaveBeenCalledTimes(1)
+    expect(errorLog.mock.calls[0]).toContainEqual(isStaffError)
+    errorLog.mockRestore()
   })
 
   it('degrades to self-serve — never up — when is_staff comes back null', async () => {

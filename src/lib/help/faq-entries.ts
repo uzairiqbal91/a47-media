@@ -79,7 +79,9 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     // and let the rendered cost bullet carry the per-model exceptions, so this answer cannot
     // promise a batch size the route refuses.
     answer: `Go to AI Images from the sidebar. Enter a prompt, choose a model and an image size, and generate — up to ${MAX_BATCH_SIZE} images per batch, though some models return a single image per request. Upload or select reference images to guide the style. A generated image can be reused as a reference for video generation.`,
-    bullets: [...bulletsFrom(renderImageModels('studio')), ...bulletsFrom(renderImageCosts())],
+    // Model roster only. The cost line belongs to the "How much do videos and images cost?" entry;
+    // repeating it here would print the same bullet twice on one page.
+    bullets: bulletsFrom(renderImageModels('studio')),
   },
   {
     question: 'What are credits and how do they work?',

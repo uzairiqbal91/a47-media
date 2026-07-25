@@ -124,7 +124,7 @@ describe('U7 family 2 — derivation, not transcription', () => {
   // which is the position the previous single-string prompt gave it and the assembly took away.
   it('ends with the role-lock reminder, after the fact blocks', () => {
     for (const prompt of [selfServe, staff]) {
-      expect(prompt.trimEnd().endsWith('these rules.')).toBe(true)
+      expect(prompt.trimEnd().endsWith(HELP_PROMPT_REMINDER)).toBe(true)
       expect(prompt.lastIndexOf('REMINDER:')).toBeGreaterThan(prompt.lastIndexOf('CREDIT PACKAGES'))
     }
   })
