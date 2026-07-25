@@ -52,18 +52,28 @@ import type { ContentClass } from './content-class'
  * grandfathered. Reading it from the env means the exact deploy instant is set at release without a
  * code edit.
  *
- * Fallback when the env is unset = the actual PROD MIGRATION APPLY INSTANT
- * (2026-07-24T10:32:31Z — the migration was hand-applied to prod at this time). This fails CLOSED:
- * with no env set, a NULL-class row created after the migration is refused. The only cost is
- * over-blocking a legit row created in the migration→deploy gap (recoverable by regeneration), which
- * is the safe direction versus letting a client-minted NULL publish. Set the env at deploy to
- * grandfather those gap rows precisely.
+ * Fallback when the env is unset = PROD'S MEASURED DEPLOY-READY INSTANT (2026-07-24T13:45:00.000Z),
+ * which is also the value set in the env on Vercel Production. Deliberately NOT the migration-apply
+ * instant (2026-07-24T10:32:31Z), which this constant used to carry: that was 3h13m before the
+ * classifier went live, so an unset/cleared env silently re-created ENG-175 — it blocked the 4
+ * legitimately-NULL prod rows created in the migration→deploy gap, including the one ENG-175 exists
+ * to unblock. Enumerated on prod 2026-07-25: `content_class IS NULL AND created_at >= 10:32:31Z`
+ * returns 4 rows; `>= 13:45Z` returns 0.
+ *
+ * That is NOT a fail-open. Every row this widens the grandfather over predates the classifier
+ * deploy, and the DDL trigger (20260724_add_content_output_class.sql) forces `created_at := now()`
+ * on every non-service INSERT — so a client cannot mint a NULL-class row with a backdated timestamp
+ * to land inside the window. Anything a client creates today is stamped far after the boundary and
+ * still refused. The env stays the mechanism for setting the boundary per environment; the default
+ * just no longer disagrees with the value prod actually runs.
  *
  * SET IT FROM THE DEPLOYMENT'S READY INSTANT, NOT THE MERGE COMMIT'S. ENG-175: this env was
- * stamped at 12:51:12.800Z, ~66s after PR #435 merged — but the build still had to finish, and the
- * classifier did not begin writing `content_class` until ~13:50Z. One legitimately-NULL row created
- * at 13:07Z fell in that 43-minute gap and became permanently unpublishable. Read the boundary off
- * the deployment that went live, or off the first row that actually shows the new behavior.
+ * stamped at 12:51:12.800Z, ~66s after PR #435 merged — but the build still had to finish. The
+ * deployed classifier's first output lands at 13:50Z, and the last NULL-class row at 13:07Z, so the
+ * live boundary is somewhere in between and 13:45Z sits inside it. (A single `factual` row exists at
+ * 10:53Z, before #435 merged at all — a local dev run against prod, not the deployed path; don't
+ * read it as the classifier going live early.) Read the boundary off the deployment that went live,
+ * or off the first row the DEPLOYED path actually classified.
  *
  * `.trim()` is load-bearing, not cosmetic. `Date.parse` returns NaN for a value with a trailing
  * newline or space — and a `printf`-less `vercel env add`, or a dashboard paste, produces exactly
@@ -74,12 +84,13 @@ import type { ContentClass } from './content-class'
  * `||` rather than `??` is deliberate: an env set to the empty string (a cleared dashboard field, a
  * botched `vercel env add`) is indistinguishable in intent from unset, so it takes the documented
  * unset fallback instead of parsing to NaN and blocking EVERY NULL-class row. That is not a
- * fail-open — the fallback is the conservative migration-apply instant. A genuinely malformed value
+ * fail-open — the fallback is prod's measured deploy-ready instant, and the trigger-forced
+ * `created_at` means no row a client creates now can reach it. A genuinely malformed value
  * (`"yesterday"`, an epoch int, a placeholder) is still non-empty, still parses to NaN, and still
  * fails closed loudly below, which is the case that check exists for.
  */
 export const CONTENT_CLASS_MIGRATION_TS =
-  process.env.CONTENT_CLASS_MIGRATION_TS?.trim() || '2026-07-24T10:32:31Z'
+  process.env.CONTENT_CLASS_MIGRATION_TS?.trim() || '2026-07-24T13:45:00.000Z'
 
 /**
  * The grandfather boundary as epoch-ms, parsed ONCE. `CONTENT_CLASS_MIGRATION_TS` is an operator-set

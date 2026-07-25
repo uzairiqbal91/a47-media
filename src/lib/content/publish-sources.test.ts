@@ -263,7 +263,7 @@ describe('CONTENT_CLASS_MIGRATION_TS whitespace tolerance (ENG-175)', () => {
     try {
       const mod = await import('./publish-sources')
       expect(errSpy).not.toHaveBeenCalled()
-      expect(mod.CONTENT_CLASS_MIGRATION_TS).toBe('2026-07-24T10:32:31Z')
+      expect(mod.CONTENT_CLASS_MIGRATION_TS).toBe('2026-07-24T13:45:00.000Z')
       // Still fail-CLOSED in the direction that matters: a POST-migration NULL is refused.
       expect(
         mod.sourcesGateReason({
@@ -271,6 +271,55 @@ describe('CONTENT_CLASS_MIGRATION_TS whitespace tolerance (ENG-175)', () => {
           research_derived: false,
           sources: SOURCES,
           created_at: '2026-07-25T00:00:00Z',
+        }),
+      ).toBeTruthy()
+    } finally {
+      errSpy.mockRestore()
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
+  })
+
+  /**
+   * The default is the OTHER half of ENG-175. The `||` branch above exists precisely for a cleared
+   * dashboard field or a botched `vercel env add` — so whatever the default is, it is what the gate
+   * runs on the day someone clears the env. It used to be the migration-APPLY instant
+   * (2026-07-24T10:32:31Z), 3h13m before the classifier deployed, which silently re-created the
+   * exact outage this ticket is about: enumerated on prod, `content_class IS NULL AND created_at >=
+   * 10:32:31Z` returns 4 legitimately-NULL gap rows, including `cfa295c6` (13:07:21.885Z) — the row
+   * ENG-175 exists to unblock. It is now prod's measured deploy-ready instant, matching the env
+   * actually set on Vercel Production.
+   *
+   * Both directions are asserted, because "grandfather more" is only safe if the fail-closed arm
+   * still holds: a client-minted NULL cannot reach the widened window, since the DDL trigger forces
+   * `created_at := now()` on every non-service INSERT.
+   */
+  it('with NO env at all, grandfathers the ENG-175 gap row and still refuses a post-deploy NULL', async () => {
+    vi.resetModules()
+    vi.stubEnv('CONTENT_CLASS_MIGRATION_TS', undefined as unknown as string)
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const mod = await import('./publish-sources')
+      expect(errSpy).not.toHaveBeenCalled()
+
+      // The real blocked row: NULL class, created inside the migration→deploy gap.
+      expect(
+        mod.sourcesGateReason({
+          content_class: null,
+          research_derived: true,
+          sources: SOURCES,
+          created_at: '2026-07-24T13:07:21.885Z',
+        }),
+      ).toBeNull()
+
+      // ...and the fail-closed arm is untouched: anything created after the boundary is refused,
+      // which is every row a client can mint today (trigger-forced `created_at := now()`).
+      expect(
+        mod.sourcesGateReason({
+          content_class: null,
+          research_derived: true,
+          sources: SOURCES,
+          created_at: '2026-07-24T13:45:00.001Z',
         }),
       ).toBeTruthy()
     } finally {
