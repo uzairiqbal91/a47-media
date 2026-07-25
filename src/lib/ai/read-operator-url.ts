@@ -189,7 +189,7 @@ function hostLabel(url: string): string {
  * Shared with the U2 adapter path (a post's text arrives here as `page.text` with the author as the
  * subject line), so there is one place where a pinned excerpt is decided, hashed and version-stamped.
  */
-export function pinnedSurvivorFromPage(
+function pinnedSurvivorFromPage(
   originalUrl: string,
   page: FetchedSourcePage,
   opts: {
