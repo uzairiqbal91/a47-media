@@ -2,21 +2,21 @@
 title: Operator Backlog — Next-Batch Sequencing
 type: chore
 date: 2026-07-25
+revised: 2026-07-25 (evening — after the 17-PR day)
 topic: operator-backlog-sequencing
-supersedes: none
 source_plan: docs/plans/2026-07-24-001-feat-operator-platform-backlog-plan.md
 horizon: next 1–2 weeks (next PR batch)
 ---
 
 # Operator Backlog — Next-Batch Sequencing
 
-Dependency-ordered execution order for the 58 open Engineering issues assigned to
-Andre, plus the two in-flight PRs. Scope decisions were taken 2026-07-25:
+Dependency-ordered execution order for the open Engineering issues, revised against
+merged `main` and Linear as of 2026-07-25 evening.
 
-| Decision | Value |
+| Decision (2026-07-25) | Value |
 |---|---|
 | Horizon | Next 1–2 weeks / next PR batch |
-| Bug scope | Linear bugs only (not CLAUDE.md "Active Issues") |
+| Bug scope | Linear bugs only |
 | Bugs-first | Top-of-list, parallel tracks allowed |
 | Client pull | None — order on general operator leverage |
 | ENG-126 vs ENG-143 | **Fold** the slop epic into the four-lens reviewer |
@@ -26,196 +26,123 @@ Andre, plus the two in-flight PRs. Scope decisions were taken 2026-07-25:
 
 ---
 
-## 0. In-flight — everything publishing sits behind these
+## 0. What changed since the first revision
 
-| PR | Issue | Author | State | Note |
-|---|---|---|---|---|
-| **#438** | ENG-89 | Uzair | **In Review** (not merged) | Post for Me, 6 platforms, `client_workspace_id` scoping |
-| #439 | — | Shi Wei | Open, 100 files | Durable WorkflowAgent runtime — commits Shi Wei's capacity |
+**Merged 2026-07-25 (17 PRs):**
 
-`ENG-89` already carries `blocks → ENG-144, ENG-154` in Linear. That edge is correct
-and is the spine of the whole publishing tier.
-
-**#438 CI note:** all three checks (`rpc-trycatch-guard`, `vitest`, `vitest (real
-Postgres)`) fail in 1–2s with empty steps — that is the org GitHub Actions **billing
-block**, not code. Vercel passes. Validate locally (`npx tsc --noEmit` +
-`npm run test:run`) before merging.
-
----
-
-## 1. Post-#438 residual — audited 2026-07-25
-
-Read of `main` + the #438 diff, against plan requirements R1/R2/R29:
-
-| Requirement | Status after #438 lands | Residual |
+| PR | Issue | What |
 |---|---|---|
-| R1 — one gated publish path | **Partial** | `src/app/api/content-feed/[id]/publish/route.ts` is **untouched** by #438 and is still the 160-line deliberate dry run (`published: 'internal'`). R1 says the dry run is *replaced*. Needs a decision: rewire onto `/api/social/post`, or formally retire the button. **No Linear issue exists for this.** |
-| R1 — WordPress unified | **Not done** | `api/social/wordpress/publish` (299 lines) remains a separate route from `api/social/post` (343 lines). Two publish paths, two gate call sites. |
-| R2 — connection health visible/alertable | **Partial** | Expiry *detection* exists (`post-helpers.ts` `TOKEN_EXPIRY_PATTERNS` per platform, `postforme-client.ts` token-expired check) and fires on post failure. No proactive surfacing or alerting — that is ENG-146/ENG-148 territory. |
-| R3 — scheduling | **Not started** | `scheduled_at` appears exactly once in the codebase — `postforme-client.ts:221`, a type field **no caller sets**. ENG-144 is fully net-new. |
-| R29 — credential custody | **Partial** | #438 does the hard part well: `resolveWorkspaceActor` on every side-effecting call, `client_workspace_id` binding on connect/disconnect/list/post. Not done: encryption at rest (`platform-delete.ts` reads `token.access_token` as plaintext), scope minimisation, offboarding revoke. That is ENG-145's real content. |
-| R26 — retraction per-platform delete | **Partial** | `src/lib/social/platform-delete.ts` implements **linkedin and x only**. The four aggregator platforms (facebook, instagram, youtube, tiktok) have no delete — retracting records them as still-live. Called from `compliance/publish-state.ts:152`. That is ENG-147, and it **depends on #438** for the Post for Me delete API. |
+| #438 | ENG-89 | Social publishing, 6 platforms, `client_workspace_id` scoping — **the spine landed** |
+| #440 | ENG-123 | Header pill removed |
+| #441 | ENG-135 | Claim-check evidence — code shipped, **outcome did not** (see §2) |
+| #442 | ENG-122 | Master Lens "Mark Definitive" 500 |
+| #443 | ENG-124 | Help Assistant knowledge |
+| #444/#445/#446 | ENG-118/119/120 | Whole workspace-chat epic (ENG-117 closed) |
+| #450–#453 | — | Chat follow-ons; `story_studio` FK guard fix |
+| #447–#455 | — | Docs, CI tuning |
 
-**Action:** file one new issue — *"publishing: retire the content-feed dry run onto
-the real gated path (R1)"* — and add `blockedBy: ENG-89`.
+Track A (bugs) is **cleared** except ENG-135, which Andre reopened for the right
+reason. Track B's blocker (#438) is **gone** — the whole publishing tier is unblocked.
+
+**Still open:**
+
+| PR | Issue | Author | Note |
+|---|---|---|---|
+| #439 | ENG-19 | Shi Wei | Durable WorkflowAgent runtime, 100 files, `mergeable: UNKNOWN`. Commits Shi Wei's capacity until it lands. |
+
+**CI:** ENG-174 records that A47-AI's GitHub Actions spend limit is reached and every
+job has failed since 2026-07-22. This is **accepted permanently** — red Actions checks
+are expected and are not a signal. Gates are local `vitest` + `tsc` + Vercel only.
 
 ---
 
-## 2. Dependency graph
+## 1. Post-#438 residual — re-audited
 
-```mermaid
-flowchart TB
-  subgraph BUGS["Bugs — no dependencies"]
-    E135[ENG-135 · U8 over-blocks]
-    E122[ENG-122 · Mark Definitive 500]
-    E121[ENG-121 · stale content panel]
-    E124[ENG-124 · stale Help Assistant]
-    E123[ENG-123 · vestigial Lenses pill]
-  end
-
-  PR438[#438 · ENG-89 social publishing]
-  subgraph PUB["Publishing spine"]
-    R1R[NEW · retire content-feed dry run]
-    E145[ENG-145 · credential custody]
-    E144[ENG-144 · scheduling]
-    E146[ENG-146 · coverage gaps]
-    E147[ENG-147 · retraction delete]
-    E163[ENG-163 · content calendar]
-  end
-
-  subgraph REV["Reviewer — independent of #438"]
-    E142[ENG-142 · offline backtest]
-    E143[ENG-143 · four-lens reviewer]
-    E161[ENG-161 · one-shot rewrite]
-    E162[ENG-162 · router graduation]
-  end
-
-  subgraph CON["Console"]
-    E148[ENG-148 · operator home]
-    E150[ENG-150 · authz + audit]
-    E164[ENG-164 · batch actions]
-    E149[ENG-149 · notifications]
-    E151[ENG-151 · queue timestamps]
-  end
-
-  subgraph LNK["Client links"]
-    E152[ENG-152 · sensitivity rules]
-    E153[ENG-153 · link security]
-    E165[ENG-165 · review page]
-  end
-
-  subgraph ANA["Analytics"]
-    E154[ENG-154 · engagement ingest]
-    E155[ENG-155 · audience growth]
-    E156[ENG-156 · site traffic]
-    E166[ENG-166 · report pack]
-  end
-
-  subgraph AUTO["Autopilot"]
-    E167[ENG-167 · coverage plans]
-    E159[ENG-159 · kill switch]
-    E160[ENG-160 · sponsored]
-  end
-
-  E158[ENG-158 · agent format parity]
-  E157[ENG-157 · client-site ingest]
-
-  PR438 --> R1R --> E163
-  PR438 --> E145
-  PR438 --> E144 --> E163
-  PR438 --> E146
-  PR438 --> E147
-  PR438 --> E154 --> E155 --> E166
-  E154 --> E156 --> E166
-
-  E142 --> E143 --> E161 --> E162
-  E144 --> E162
-  E162 --> E167 --> E159 --> E160
-
-  E143 --> E148
-  E144 --> E148
-  E148 --> E164 & E149 & E151
-  E150 -.cross-cutting.-> E148 & E164 & E165 & E166
-
-  E152 --> E165 --> E153
-  E143 --> E152
-  E153 --> E166
-  E165 --> E162
-```
-
-### Hard edges (A must land before B)
-
-| Blocker | Blocked | Why |
+| Requirement | Status | Residual |
 |---|---|---|
-| #438 / ENG-89 | ENG-144, ENG-154 | Already recorded in Linear |
-| #438 / ENG-89 | NEW R1-residual, ENG-145, ENG-146, ENG-147 | All operate on the connector + aggregator surface #438 introduces |
-| ENG-142 | ENG-143 | Plan R30 is explicit: backtest *before* reviewer machinery is built |
-| ENG-143 | ENG-161 | Rewrite loop needs a critique to rewrite from |
-| ENG-161 | ENG-162 | Router graduation needs the rewrite-recovered precision class |
-| ENG-144 | ENG-162 | Auto-ship means *auto-schedule* — nothing to graduate into without a scheduler |
-| ENG-143 + ENG-144 | ENG-148 | Console home streams needs-review (reviewer) and scheduled-today (scheduler) |
-| ENG-148 | ENG-164, ENG-149, ENG-151 | All three attach to the queue |
-| ENG-152 | ENG-165 | The page only exists for pieces sensitivity rules flag |
-| ENG-165 | ENG-153 | Security layer hardens a page that must exist first |
-| ENG-154 | ENG-155, ENG-156, ENG-166 | Metrics schema is the substrate |
-| ENG-162 | ENG-167, ENG-159, ENG-160 | Autopilot presupposes a graduated client |
-
-### Soft edges (buildable out of order, cheaper in order)
-
-- **ENG-150** (authz + audit) is cross-cutting. Doing it *as* each surface is built is
-  far cheaper than retrofitting — treat it as a checklist item on ENG-148/164/165/166,
-  not a standalone ticket.
-- **ENG-158** (agent format parity) and **ENG-157** (client-site ingest) have **zero**
-  dependencies on anything above. They are the best filler for a spare worktree.
-- **ENG-163** (calendar) technically renders with only `content_output_posts`, but is
-  mostly empty until ENG-144 puts scheduled rows in it.
+| R1 — one gated publish path | **Mostly** | The workspace `PublishDialog` now fires the real `/api/social/post`. Content-feed "Mark as Published" is still a deliberate INTERNAL dry run, and `social/wordpress/publish` remains a separate route. Two paths, not one. **No Linear issue filed for the dry-run retirement.** |
+| R2 — connection health | **Partial** | Expiry *detection* fires on post failure. No proactive surfacing — ENG-146/ENG-148. |
+| R3 — scheduling | **Not started** | `scheduled_at` still a dead type field. **ENG-144, now unblocked.** |
+| R29 — credential custody | **Partial** | #438 did the binding half (`resolveWorkspaceActor` + `client_workspace_id` on every side-effecting call). Encryption at rest, scope minimisation, offboarding revoke remain — **ENG-145, now unblocked.** |
+| R26 — retraction delete | **Partial** | `platform-delete.ts` still linkedin + x only. **ENG-147, now unblocked.** |
+| Compliance on the live-site route | **Gap, triaged** | `social/wordpress/publish` calls `blockedByApprovalGate` and `checkClaims` but **never** `assertPublishAllowed` — the one route that writes the client's own site has no compliance chokepoint. **ENG-172**, correctly P4: `compliance_workspace_config` is empty in prod (zero regulated workspaces) and the sole connection is draft-only. **The mitigation is operator-flippable** — `postStatus` can be switched to `publish` in the Connectors tab. Re-raise the moment a regulated client or a non-draft connection appears. |
 
 ---
 
-## 3. The next batch — 3 tracks
+## 2. The headline: the factual publish path is at ~37%
 
-### Track A · Bugs → unblock the publish happy path
-**Owner: Andre.** Touches `src/lib/ai/*`, migrations, chat panel.
+This reorders the whole ladder, and it is the single most important fact on the board.
 
-| # | Issue | P | Migration | Why here |
+PR #441 merged and ENG-135's code is correct. The **outcome** did not ship. Measured on
+live sources with the real Sonnet judge, repeated to control for judge non-determinism:
+
+| Writer reads | Evidence the gate judges | Pass rate |
+|---|---|---|
+| Tavily `raw_content` — **production today** | post-fix 4k | **0/4** |
+| our verified excerpt (ENG-170) | pre-fix head-500 | **0/4** |
+| our verified excerpt (ENG-170) | post-fix 4k (ENG-135) | **3/8 ≈ 37%** |
+| any of the above, misattributed | either | **blocked 8/8** |
+
+Two separate causes remain:
+
+- **ENG-170** — corpus divergence. The writer drafts from Tavily `raw_content`; U8 judges
+  our cheerio extract. A perfect window over the wrong corpus still false-blocks. Also:
+  the window is scored against the *research topic* while U8 judges the *body's claims*,
+  so a body zooming into a sub-angle gets a window that omits it.
+- **ENG-171** — U8 calibration. Even reading its own evidence, U8 blocks ~50% of pieces.
+  Needs a labeled corpus (grounded-but-analytical → pass; genuinely misattributed → block).
+
+**Why this outranks scheduling.** At the plan's target of 6–10 clients × 5–10 pieces/day,
+a 37% pass rate means an operator hand-triages ~60 wrongly-blocked pieces a day. That is
+the exact inverse of the backlog's objective. And ENG-144 would convert today's visible,
+synchronous blocks into *overnight unattended exceptions* — automating a broken gate makes
+it harder to see, not better. AE7 detection is intact at 8/8, so this is purely a
+false-positive problem; nothing unsafe ships either way.
+
+**Measurement rule, learned the expensive way:** judge verdicts are **not** deterministic
+at temperature 0. Never conclude from one trial — repeat ≥3–4× on a fixed evidence set
+with the control judged every trial. This cost two public corrections already.
+
+---
+
+## 3. The next batch — revised
+
+### Track A · Close the factual path
+**Owner: Andre.** The gate is his surface (#434/#435/#441).
+
+| # | Issue | P | Note |
+|---|---|---|---|
+| A1 | **ENG-170** — writer/verifier corpus alignment | P3 → treat as P2 | Smaller and more concrete of the two. Take the writer off Tavily `raw_content` onto the verified excerpt, and score the window against the body's claims rather than the research topic. |
+| A2 | **ENG-171** — calibrate U8 against a labeled corpus | P3 → treat as P2 | The residual after A1. Build the corpus + harness first; the ~37% / 8-of-8 baseline is the control. |
+| A3 | **ENG-135** — re-measure and close | P2 | Its AC1 was re-scoped onto A1+A2. Close it against the shared measure: *N correctly-sourced articles publish at ≥X%, misattributed controls block 100%.* **Pick X before starting** — it is the batch's definition of done. |
+
+**Efficiency worth taking:** A2's labeled-corpus + judge-measurement harness is the *same
+machinery* ENG-142 (reviewer offline backtest) needs. Build it once, with two consumers.
+That collapses Track C's first unit into Track A and is the strongest argument for doing
+A2 properly rather than quickly.
+
+### Track B · Publishing spine — fully unblocked
+**Owner: Uzair.** Every item below is currently assigned to Andre in Linear and should
+be reassigned.
+
+| # | Issue | P | Migration | Note |
 |---|---|---|---|---|
-| A1 | **ENG-135** — U8 claim check over-blocks | P2 | No | Highest-value single fix in the list. Per the issue, *essentially every real multi-source article* trips it, making the `factual` publish path unusable. Publishing work is pointless while the gate refuses good content. |
-| A2 | **ENG-122** — Master Lens "Mark Definitive" 500 | P2 | Yes (one-line `CREATE OR REPLACE`) | Blocks new-client onboarding at step 3→4. Cheapest fix on the board. Also plan R25. |
-| A3 | **ENG-121** — content panel keeps old content on New Chat | P2 | No | ~~Reported bug; the rest of its epic stays parked.~~ **Superseded 2026-07-25:** scope was widened at plan time to the full ENG-117 epic and it is now in flight as three stacked PRs — see `docs/plans/2026-07-25-002-feat-workspace-chat-sessions-archive-search-plan.md`. ENG-121 ships in PR1 with ENG-118; ENG-119 and ENG-120 follow (two hand-run migrations). |
+| B1 | **ENG-145** — credential custody + binding | P2 | Likely | Residual after #438: encryption at rest, scope minimisation, offboarding revoke. |
+| B2 | **ENG-144** — scheduling | P2 | Yes | Largest unit in the batch. Platform-side runner re-running the full gate chain at fire time. **Do not start before Track A has a number** — see §2. |
+| B3 | **NEW** — retire the content-feed dry run (R1) | — | Unlikely | Still unfiled. Small; makes "one gated publish path" true. |
+| B4 | **ENG-147** — retraction per-platform delete | P3 | Maybe | Four aggregator platforms have no delete; retracted pieces record as still-live. |
 
-Deferred within Track A: ENG-124 (stale Help Assistant, P4) and ENG-123 (vestigial
-pill, P4) — real but cosmetic/internal; batch them into a single chore PR when
-convenient.
+**Split note:** hand ENG-144's *runner* half to Shi Wei once #439 lands — the durable
+runtime is exactly the machinery an unattended fire-time job wants, and ENG-89's own notes
+name Shi Wei as the Post for Me owner.
 
-**ENG-135 sizing note:** it is not a one-liner. The issue specifies the excerpt-window
-selector *plus* two mandatory companion changes — sharper chrome stripping in
-`extractHtmlText()`, and a judge-budget fix so N × 2k excerpts don't silently truncate
-past `MAX_JUDGE_BODY_LENGTH = 12_000` and drop later sources. Ship all three or you
-trade one silent failure for another.
+### Track C · Reviewer
+**Owner: Andre (2nd worktree) or Shi Wei after #439.**
 
-### Track B · Publishing spine
-**Owner: Uzair** (built #426 WordPress, #433 heroes, #438 Post for Me — this is his
-surface). Touches `src/lib/social/*`, `src/app/api/social/*`, content-feed publish.
-
-| # | Issue | Blocked by | Migration | Note |
-|---|---|---|---|---|
-| B0 | **Land #438** | — | No (author says fields exist) | Verify locally, ignore the billing-block CI reds. Deploy tail: `POSTFORME_API_KEY`, `POSTFORME_WEBHOOK_SECRET` on Vercel + the redirect URL. |
-| B1 | **NEW** — retire the content-feed dry run (R1) | #438 | Unlikely | File it. Small, and it's what makes "one gated publish path" true. |
-| B2 | **ENG-145** — credential custody + destination binding | #438 | Likely | #438 already did the binding half. Residual: encryption at rest, scope minimisation, offboarding revoke. |
-| B3 | **ENG-144** — scheduling | #438 | Yes | Largest unit in the batch. `scheduled_at` is a dead type field today; needs runner, fire-time gates, per-destination state, idempotent retry. |
-
-**Split note:** if B3 lands in the same window, hand the *runner* half to Shi Wei —
-PR #439's durable runtime is exactly the machinery an unattended fire-time job wants,
-and Shi Wei owns the Postforme implementation per ENG-89's own notes.
-
-### Track C · Reviewer foundation
-**Owner: Andre** (second worktree) **or Shi Wei** once #439 lands. Touches new
-`src/lib/reviewer/*` — no file overlap with A or B.
-
-| # | Issue | Blocked by | Migration | Note |
-|---|---|---|---|---|
-| C1 | **ENG-142** — offline backtest, four lenses vs historical verdicts | — | No | Plan R30 gates the reviewer on this. Cheap, no product surface, and it tells you whether ENG-143 is even viable before you build it. |
-| C2 | **ENG-143** — four-lens verdict (review-assist mode) | ENG-142 | Yes | **Absorbs ENG-127 + ENG-128** per the fold decision. Close or re-parent ENG-129–134 under it. |
+| # | Issue | P | Note |
+|---|---|---|---|
+| C1 | **ENG-142** — offline backtest | P2 | **Merge its harness with A2.** Same corpus infrastructure, same non-determinism discipline. |
+| C2 | **ENG-143** — four-lens verdict (review-assist) | P2 | Absorbs ENG-127 + ENG-128. Re-parent or close ENG-129–134. |
 
 ---
 
@@ -223,53 +150,53 @@ and Shi Wei owns the Postforme implementation per ENG-89's own notes.
 
 | Pair | Safe? | Note |
 |---|---|---|
-| A ∥ B | **Yes** | Disjoint file sets — `src/lib/ai/*` vs `src/lib/social/*`. |
-| A ∥ C | **Watch** | A1 (ENG-135) edits `verify-sources.ts`, `grounded-judge.ts`, `claim-check.ts`. C2's reviewer will want the same judge infra. **Land A1 first**, then branch C2 off it. |
-| B ∥ C | **Yes** | Fully disjoint. |
-| A ∥ B ∥ C | Yes, with the A1→C2 ordering above | This is the 3-worktree configuration. |
+| A ∥ B | **Yes** | `src/lib/ai/*` vs `src/lib/social/*`. |
+| A ∥ C | **No longer just "watch"** | A2 and C1 now share a harness by design — run them as one track, not two. |
+| B ∥ C | **Yes** | Disjoint. |
+
+Realistic configuration: **A (Andre) ∥ B (Uzair)**, with C folded into A's second half.
 
 Worktree gotcha: `node_modules/node_modules` is an **absolute** symlink into the main
 checkout. Copied into a worktree it dual-instances React and crashes Radix. Fix with
-`ln -sfn . node_modules/node_modules` in each new worktree.
+`ln -sfn . node_modules/node_modules` per worktree.
 
 ---
 
-## 5. Suggested owners
+## 5. Owners — revised
 
-Inferred from demonstrated ownership in git history and Linear notes — **confirm with
-each person, this is a suggestion, not an assignment.**
-
-| Person | Evidence | Natural surface |
+| Person | Availability | Surface |
 |---|---|---|
-| **Andre** (`andreteow`) | 106/120 recent commits; owns #434/#435 source verification, compliance gates, security hardening | Gates, AI correctness, security. **Track A + C.** |
-| **Uzair** (`uzair-a47`) | #426 WordPress connector, #433 heroes, #437 in-body images, #438 Post for Me | Publishing, connectors, destinations. **Track B.** |
-| **Shi Wei** (`S-W-Leong`) | #439 durable runtime (in flight); ENG-89 names them as the Postforme owner | Runtime, scheduling runner, agent internals. **ENG-144's runner half, ENG-158.** Capacity committed to #439 until it lands. |
-| **Ken** (`kenooimh`) | #410 Seedream 5.0 Pro | AI images/media. **ENG-158's infographic leg**, or the ENG-123/124 chore PR. |
+| **Andre** (`andreteow`) | Lead, highest throughput | Gates, AI correctness, security. **Track A (+C).** |
+| **Uzair** (`uzair-a47`) | Free — #438 landed | Publishing, connectors, destinations. **Track B.** |
+| **Shi Wei** (`S-W-Leong`) | **Committed to #439 / ENG-19** | Runtime, scheduling runner. Available for ENG-144's runner half after #439. |
+| **Ken** (`kenooimh`) | **Unavailable** — owns the ENG-107 epic (website-native article-to-video, FIN VID1) with ENG-110 In Progress | Do not plan Ken into this backlog. |
 
 Non-engineering Linear members (Amna, Asad, Fahad, Shahmeer, Zorays, Saqib, Haris) are
-BD/content-ops — the ~60 BD Pipeline issues assigned to Andre are theirs by
-`owner:` label and are out of scope here.
+BD/content-ops; the BD Pipeline issues are theirs by `owner:` label.
 
 ---
 
-## 6. Explicitly parked
+## 6. Parked
 
-| Group | Issues | Why |
+| Group | Issues | Blocked on |
 |---|---|---|
-| Console | ENG-148, 164, 149, 151, 150, 137 | Blocked on ENG-143 + ENG-144 |
-| Client links | ENG-152, 165, 153, 138 | Blocked on ENG-143 (sensitivity rules ride the reviewer) |
-| Analytics | ENG-154, 155, 156, 166, 139 | Blocked on #438 + real published posts |
-| Autopilot | ENG-167, 159, 160, 141 | Blocked on ENG-162 |
-| Publishing tail | ENG-146, 147, 163 | Blocked on #438; ENG-147 also needs the aggregator delete API |
-| Front ends | ENG-157, 158, 140 | Unblocked but lower leverage — good spare-worktree filler |
-| ~~Chat epic~~ | ~~ENG-117, 118, 119, 120~~ | **No longer parked (2026-07-25).** Planned and in flight as three stacked PRs under plan `2026-07-25-002`: PR1 = ENG-121 + ENG-118 (no migration), PR2 = ENG-119 (archive columns + guard), PR3 = ENG-120 (FTS + tenant-scoped RPC). |
-| Off-plan | ENG-24, 29, 36 | Off-plan |
-| Slop epic | ENG-127–134, 126 | Folded into ENG-143 |
+| Console | ENG-148, 164, 149, 151, 150, 137 | ENG-143 + ENG-144 |
+| Client links | ENG-152, 165, 153, 138 | ENG-143 |
+| Analytics | ENG-154, 155, 156, 166, 139 | Real published posts |
+| Autopilot | ENG-167, 159, 160, 141 | ENG-162 |
+| Publishing tail | ENG-146, 163 | ENG-144 |
+| Compliance | ENG-172 | Nothing — correctly deferred while prod has zero regulated workspaces |
+| Front ends | ENG-157, 158, 140 | Nothing — spare-worktree filler |
+| Slop epic | ENG-126–134 | Folded into ENG-143 |
+| Lens hygiene | ENG-173 | Nothing — P3 bug, 5 prod rows render an unapproved Draft as Definitive |
+| Off-plan | ENG-24, 29, 36 | — |
 
-### Stale "In Progress" — needs a status sweep
+### Housekeeping
 
-- **ENG-73** (video analysis) and **ENG-38** (agent tooling) — U1/U3 shipped (#423,
-  #429); the remaining legs ENG-81/ENG-83 are Backlog P4. The parents read
-  "In Progress" but nothing is moving. Move to Backlog or close.
-- **ENG-41** (Visual Inspiration → design references) — marked In Progress with no
-  branch or commits found. Confirm whether it is actually started.
+- **ENG-175** (P4) — one approved output permanently unpublishable because
+  `CONTENT_CLASS_MIGRATION_TS` was stamped at merge, not deploy-ready. One row;
+  regenerate it and close.
+- **ENG-73 / ENG-38** — still "In Progress" with nothing moving; remaining legs
+  (ENG-81/83) are Backlog P4. Move to Backlog or close.
+- **ENG-41** — "In Progress" with no branch or commits. Confirm whether it is started.
+- **ENG-168 / ENG-169** — already resolved as duplicates of ENG-170 / ENG-171.
