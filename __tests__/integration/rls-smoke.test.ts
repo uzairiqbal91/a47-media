@@ -1957,3 +1957,96 @@ describe('content_outputs content_class — server-managed (U4)', () => {
     ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
   })
 })
+
+/**
+ * `story_studio_block_client_writes` vs. `story_shots.video_generation_id`'s ON DELETE SET NULL.
+ *
+ * Same defect as the chat-attribution guards above: the column is in the guard's server-managed set
+ * AND carries an `ON DELETE SET NULL` FK to `ai_video_generations`, so Postgres runs the referential
+ * action as a real `UPDATE ONLY story_shots SET video_generation_id = NULL`, the BEFORE UPDATE guard
+ * sees it like any other UPDATE, and the parent DELETE aborts with 42501. Reproduced on prod before
+ * the fix; `ai_video_generations` grants DELETE to `authenticated` with an `auth.uid() = publisher_id`
+ * policy, so PostgREST reaches it without going through any app route.
+ *
+ * Fixed by supabase/migrations/20260725_extend_story_block_client_writes_ri_detach.sql (an
+ * `is_ri_detach` carve-out admitting the NULL-ing only when the referenced generation is already gone).
+ *
+ * Only the first test fails when that migration is reverted. The second is not redundant, though: it
+ * fails under the plausible WRONG fix — dropping `video_generation_id` out of the guarded set
+ * altogether — which the first test cannot distinguish from the correct one.
+ */
+describe('story_shots video_generation_id — guard vs. its own FK referential action', () => {
+  async function seedShot() {
+    return asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      const { rows: proj } = await db.query<{ id: string }>(
+        `INSERT INTO story_projects (publisher_id, name, genre, idea_text)
+           VALUES ($1, 'P', 'brand_story', 'an idea long enough') RETURNING id`,
+        [owner],
+      )
+      const { rows: ep } = await db.query<{ id: string }>(
+        `INSERT INTO story_episodes (project_id, publisher_id) VALUES ($1, $2) RETURNING id`,
+        [proj[0].id, owner],
+      )
+      const { rows: scene } = await db.query<{ id: string }>(
+        `INSERT INTO story_scenes (episode_id, publisher_id, scene_number) VALUES ($1, $2, 1) RETURNING id`,
+        [ep[0].id, owner],
+      )
+      const { rows: gen } = await db.query<{ id: string }>(
+        `INSERT INTO ai_video_generations (publisher_id, prompt, model)
+           VALUES ($1, 'a prompt', 'seedance-2-0') RETURNING id`,
+        [owner],
+      )
+      const { rows: otherGen } = await db.query<{ id: string }>(
+        `INSERT INTO ai_video_generations (publisher_id, prompt, model)
+           VALUES ($1, 'another prompt', 'seedance-2-0') RETURNING id`,
+        [owner],
+      )
+      const { rows: shot } = await db.query<{ id: string }>(
+        `INSERT INTO story_shots (scene_id, episode_id, publisher_id, shot_number, video_generation_id)
+           VALUES ($1, $2, $3, 1, $4) RETURNING id`,
+        [scene[0].id, ep[0].id, owner, gen[0].id],
+      )
+      return { owner, genId: gen[0].id, otherGenId: otherGen[0].id, shotId: shot[0].id }
+    })
+  }
+
+  it('lets the owner delete their own generation, nulling the referencing shot (RI action not blocked)', async () => {
+    const { owner, genId, shotId } = await seedShot()
+
+    const res = await asRole('authenticated', owner, async (db) => {
+      const del = await db.query(`DELETE FROM ai_video_generations WHERE id = $1`, [genId])
+      const { rows } = await db.query<{ video_generation_id: string | null }>(
+        `SELECT video_generation_id FROM story_shots WHERE id = $1`,
+        [shotId],
+      )
+      return { rowCount: del.rowCount, videoGenerationId: rows[0].video_generation_id }
+    })
+
+    expect(res.rowCount).toBe(1)
+    expect(res.videoGenerationId).toBeNull()
+  })
+
+  it('still blocks the owner forging a DIFFERENT live generation id onto a shot', async () => {
+    const { owner, otherGenId, shotId } = await seedShot()
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE story_shots SET video_generation_id = $1 WHERE id = $2`, [otherGenId, shotId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('still blocks the owner nulling video_generation_id while the generation is alive', async () => {
+    const { owner, shotId } = await seedShot()
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE story_shots SET video_generation_id = NULL WHERE id = $1`, [shotId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('still lets the owner write an UNGUARDED shot column (not a blanket block)', async () => {
+    const { owner, shotId } = await seedShot()
+    const res = await asRole('authenticated', owner, (db) =>
+      db.query(`UPDATE story_shots SET video_prompt = 'still writable' WHERE id = $1`, [shotId]))
+    expect(res.rowCount).toBe(1)
+  })
+})

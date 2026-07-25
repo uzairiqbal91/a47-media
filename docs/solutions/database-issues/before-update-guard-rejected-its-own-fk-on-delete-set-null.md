@@ -18,6 +18,7 @@ related_components:
   - database
   - "supabase/migrations/20260725_agent_conversations_archive.sql"
   - "supabase/migrations/20260719_agent_chat_attribution_block_writes.sql"
+  - "supabase/migrations/20260725_extend_story_block_client_writes_ri_detach.sql"
 tags:
   - postgres
   - before-update-trigger
@@ -383,13 +384,21 @@ whether it actually guards *that* column. Two things the query catches that a gr
    `pg_trigger_depth() > 0` exemption"). Not fixed here; deliberately left as-is with the note as the
    guard.
 2. `story_shots.video_generation_id` is `REFERENCES ai_video_generations(id) ON DELETE SET NULL` **and**
-   is in `story_studio_block_client_writes`'s guarded set (verified against the live function body). So
-   the identical defect is latent there: deleting an `ai_video_generations` row under an authenticated
-   session aborts if any shot references it. `ai_video_generations` grants `DELETE` to `authenticated` and
-   has a `Users can delete own ai videos` policy (`auth.uid() = publisher_id`), so PostgREST can reach it —
-   but the app's own delete route uses the service client
-   (`src/app/api/ai-videos/[id]/route.ts:250-254`), which takes the exempt arm. Latent, not currently
-   user-visible. Not fixed here.
+   is in `story_studio_block_client_writes`'s guarded set (verified against the live function body) — the
+   identical defect. **FIXED**: `supabase/migrations/20260725_extend_story_block_client_writes_ri_detach.sql`,
+   applied to prod 2026-07-25 and verified in both directions.
+
+   This one is worth reading as a correction of process. It was first written up here as "latent, not
+   currently user-visible", on the reasoning that the app's own delete route uses the service client
+   (`src/app/api/ai-videos/[id]/route.ts:250-254`) and so takes the exempt arm. That reasoning was about
+   the route, not about the capability. Actually reproducing it — same rolled-back forged-claims block as
+   above — returned `42501 column is server-managed` on a real own-generation DELETE, with **137
+   `story_shots` rows** referencing a generation at the time. `ai_video_generations` grants `DELETE` to
+   `anon` and `authenticated` and carries a `Users can delete own ai videos` policy
+   (`auth.uid() = publisher_id`), so PostgREST reaches it directly, no app route involved. **"The
+   application's code path avoids it" is not the same claim as "it is unreachable", and only the second
+   one makes a defect latent.** Whenever the grant and the policy are both open, run the probe rather
+   than reasoning from the route.
 
 **Why a mocked test cannot catch this class, and what can.** The mechanism lives entirely inside Postgres:
 a referential action synthesised by the engine, a trigger firing on it, an RLS policy deciding whether the
@@ -435,7 +444,7 @@ Extending the house-idiom table both sibling docs maintain, with the third axis 
 | Instance | Verb scope | Admits FK-cascade UPDATEs? | Where |
 |---|---|---|---|
 | `prevent_self_update_is_staff` — only `service_role` may flip `publishers.is_staff` | BEFORE **INSERT OR** UPDATE — extended from UPDATE-only precisely to close the DELETE + re-INSERT chain quoted above | n/a — `is_staff` is a boolean with no FK | created `supabase/baseline/0001_public_schema.sql:667` (fn) / `:5707` (trigger), extended by `supabase/migrations/20260722_publishers_privileged_columns_block_insert.sql:101-104` |
-| `story_studio_block_client_writes` — server-managed `story_*` output columns | BEFORE UPDATE only — an INSERT arm would break every storyboard generation | **No — latent defect** via `story_shots.video_generation_id` (`SET NULL` → `ai_video_generations`); dormant only because the app's delete route uses the service client | created in `supabase/migrations-archive/20260612_create_story_studio_tables.sql` (archived), extended by `supabase/migrations-archive/20260623_extend_story_block_client_writes.sql`, then `supabase/migrations/20260716_extend_story_block_client_writes_camera_move.sql` and `supabase/migrations/20260720_extend_story_block_client_writes_motion_board_status.sql` |
+| `story_studio_block_client_writes` — server-managed `story_*` output columns | BEFORE UPDATE only — an INSERT arm would break every storyboard generation | **Yes** — `is_ri_detach` carve-out on `story_shots.video_generation_id` (`SET NULL` → `ai_video_generations`). Was a live 42501, reproduced on prod, not the "latent" this doc first called it | created in `supabase/migrations-archive/20260612_create_story_studio_tables.sql` (archived), extended by `supabase/migrations-archive/20260623_extend_story_block_client_writes.sql`, then `supabase/migrations/20260716_extend_story_block_client_writes_camera_move.sql` and `supabase/migrations/20260720_extend_story_block_client_writes_motion_board_status.sql`, fixed in `supabase/migrations/20260725_extend_story_block_client_writes_ri_detach.sql` |
 | `client_workspaces_block_client_writes` — the onboarding gate columns | BEFORE INSERT OR UPDATE | **No, but documented and dormant** — `onboarded_by` is `SET NULL` → `auth.users`; GoTrue deletes as `supabase_auth_admin` with no JWT so the escape hatch admits it | `supabase/migrations/20260716_client_onboarding_status_block_writes.sql` |
 | `agent_conversations_block_attribution_writes` / `agent_messages_block_attribution_writes` — chat attribution (this doc) | BEFORE INSERT OR UPDATE | **Yes** — `is_ri_detach` carve-out on `started_by`, `archived_by`, `sender_id` | `supabase/migrations/20260719_agent_chat_attribution_block_writes.sql`, fixed in `20260725_agent_conversations_archive.sql` |
 
@@ -443,4 +452,7 @@ Also related: [supabase-before-update-guard-verification-set-role-false-negative
 — the probe technique these guards are verified with, and the RLS false-negative that makes a naive probe
 report a working guard as broken.
 
-Shipped in PR #445 (ENG-119), the second of the three stacked PRs in the ENG-117 workspace-chat epic.
+Shipped in PR #445 (ENG-119), the second of the three stacked PRs in the ENG-117 workspace-chat epic. The
+`story_shots.video_generation_id` instance this doc's enumeration turned up was fixed separately —
+`supabase/migrations/20260725_extend_story_block_client_writes_ri_detach.sql`, applied to prod and verified
+in both directions the same day.
