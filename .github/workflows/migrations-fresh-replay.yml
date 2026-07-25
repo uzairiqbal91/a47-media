@@ -39,6 +39,15 @@ on:
       - "scripts/compliance/**"
       - ".github/workflows/migrations-fresh-replay.yml"
 
+concurrency:
+  # One in-flight run per workflow per ref. A new push to a PR supersedes the previous run's
+  # answer, so cancelling it saves minutes without losing signal.
+  #
+  # main is deliberately exempt: a main run is the record of whether main is green, and a
+  # cancelled one leaves that question permanently unanswered.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   fresh-replay:
     runs-on: ubuntu-latest

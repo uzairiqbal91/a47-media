@@ -25,10 +25,46 @@
 
 name: integration
 
+# ═══ Why this workflow is path-filtered, and why `src/**` is NOT in the list ═══
+#
+# This suite is self-contained schema testing. It imports nothing from `src/` — its only
+# imports are `./db`, node builtins, `pg` and `vitest` — and at runtime it reads exactly
+# three things: `supabase/baseline/0000_supabase_prelude.sql`,
+# `supabase/baseline/0001_public_schema.sql`, and every file in `supabase/migrations`.
+# It replays that schema into a scratch database and asserts against the result.
+#
+# So a change under `src/**` cannot alter what this suite observes, and running it there
+# spins up a pgvector service container to prove nothing. Omitting `src/**` is therefore a
+# real narrowing, not a guess — but it IS the dangerous direction to be wrong in, because a
+# filter that is too narrow turns a gate into a silent skip. If this suite ever grows an
+# import from `src/`, add `src/**` here in the same commit.
 on:
   pull_request:
+    paths:
+      - "supabase/**"
+      - "__tests__/integration/**"
+      - "package.json"
+      - "package-lock.json"
+      - "vitest.integration.config.ts"
+      - ".github/workflows/integration.yml"
   push:
     branches: [main]
+    paths:
+      - "supabase/**"
+      - "__tests__/integration/**"
+      - "package.json"
+      - "package-lock.json"
+      - "vitest.integration.config.ts"
+      - ".github/workflows/integration.yml"
+
+concurrency:
+  # One in-flight run per workflow per ref. A new push to a PR supersedes the previous run's
+  # answer, so cancelling it saves minutes without losing signal.
+  #
+  # main is deliberately exempt: a main run is the record of whether main is green, and a
+  # cancelled one leaves that question permanently unanswered.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   integration:
