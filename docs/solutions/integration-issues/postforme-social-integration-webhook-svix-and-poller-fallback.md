@@ -1,6 +1,7 @@
 ---
 title: Post for Me social posting — webhook Svix verification and poller fallback
 date: 2026-04-18
+last_updated: 2026-07-25
 category: integration-issues
 tags:
   - post-for-me
@@ -59,7 +60,9 @@ Key files and migrations:
 - `supabase/migrations-archive/20260416_postforme_migration_prep.sql` — adds `postforme_account_id` column + bulk disconnects legacy rows.
 - `supabase/migrations-archive/20260417_social_post_upload_cas.sql` — `try_claim_post_upload` Postgres function.
 
-Scope: Facebook, Instagram, TikTok, YouTube go through Post for Me. LinkedIn and X keep their **direct** integrations under `src/app/api/linkedin/*` and `src/app/api/x/*` — LinkedIn because PFM's LinkedIn OAuth is broken, X because we need multi-tweet thread support that PFM doesn't provide.
+Scope (as of this doc's original writing, #196): Facebook, Instagram, TikTok, YouTube go through Post for Me. LinkedIn and X kept their **direct** integrations under `src/app/api/linkedin/*` and `src/app/api/x/*` — LinkedIn because PFM's LinkedIn OAuth was broken, X because we needed multi-tweet thread support PFM doesn't provide.
+
+> **Superseded 2026-07-25 (ENG-89 / PR #438):** all six platforms now go through Post for Me, including LinkedIn and X. The direct routes remain deployed and callable for legacy rollback but no unified flow dispatches to them. X thread support was the accepted trade — PFM posts a single X post, so the composer enforces a 280-character limit. This changes who depends on the poller cron below: everyone.
 
 ## Root causes that cost us time
 
@@ -296,14 +299,20 @@ if (accounts.length === 0) {
 
 ### Poller cron (the correctness guarantee)
 
+> **Updated 2026-07-25 (ENG-89 / PR #438).** Two of this query's predicates were wrong
+> and are corrected below — see "Two ways this poller silently stopped covering rows"
+> immediately after the snippet. The scope note above ("LinkedIn and X keep their
+> direct integrations") no longer holds either: all six platforms now go through
+> Post for Me, so all six depend on this cron.
+
 ```ts
 // src/app/api/cron/poll-postforme-posts/route.ts
 const { data: rows } = await serviceClient
   .from('content_output_posts')
   .select('content_output_id, publisher_id, platform, external_id')
   .eq('status', 'uploading')
-  .in('platform', ['youtube', 'tiktok', 'facebook', 'instagram'])   // NOT linkedin/x — those are direct
-  .gte('created_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
+  .in('platform', ['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'])  // ALL six since ENG-89
+  .gte('updated_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())      // updated_at, NOT created_at
   .not('external_id', 'is', null)
   .limit(50)
 
@@ -330,6 +339,24 @@ for (const row of rows ?? []) {
 ```
 
 Registered at `"* * * * *"` in `vercel.json`. Idempotent with the webhook via `markPostCompleted`'s own guard.
+
+### Two ways this poller silently stopped covering rows (ENG-89 / PR #438)
+
+Both were found in review, three months after the poller shipped. Neither would ever fail a test or raise an error — the cron kept running and reporting success, it just quietly scanned fewer rows than anyone believed.
+
+**1. The platform allowlist outlived its rationale.** The original `NOT linkedin/x — those are direct` comment was correct when written: those two settled `content_output_posts` synchronously in-request, so polling them was pointless. ENG-89 moved both onto Post for Me's fire-and-forget path, which made this cron their **only** settlement mechanism — so at the exact moment they needed the fallback most, they were the two platforms excluded from it. The comment justifying the exclusion survived the change that falsified it, which is what made it read as deliberate.
+
+The general lesson: **a hardcoded allowlist carrying a rationale is a claim about the rest of the system.** When you migrate a platform across an architectural boundary, grep for every place the old boundary was encoded — the comment explaining *why* something is excluded is the thing that stops the next reader from questioning it.
+
+**2. Freshness keyed on `created_at`, which never advances.** `try_claim_post_upload` is `INSERT ... ON CONFLICT DO UPDATE` — a retry **re-claims the existing row** rather than inserting a new one, so `created_at` keeps the first-ever attempt's timestamp. A re-post of any output older than 24h therefore fell outside `.gte('created_at', ...)` and got no poll coverage at all.
+
+`updated_at` is maintained by a `BEFORE UPDATE` trigger (`trg_set_content_output_posts_updated_at`), which the CAS re-claim fires, so it tracks the actual attempt. `cleanup-stale-posts.ts` already keyed on `updated_at`; the two are now consistent.
+
+The general lesson: **`created_at` is the wrong freshness key for any row a CAS upsert re-claims.** Ask whether the row is inserted once and mutated, or inserted-or-updated — only the former makes `created_at` meaningful as "when this attempt started."
+
+**Confirmed live.** A LinkedIn post submitted 2026-07-24 15:23 sat at `uploading` for ~16 hours because no poller covered LinkedIn. On the first cron run after PR #438 deployed it settled itself to `completed` with a real permalink. The 16-hour age is the point: on `created_at` it was inside the window only by luck of the merge timing, and any older re-post would have been skipped entirely.
+
+Worth noting for anyone triaging a similar stuck row: **do not assume a long-stuck `uploading` row failed.** This one had published successfully to LinkedIn the whole time; marking it `failed` — which is what `cleanup-stale-posts.ts` does at 30 minutes, and what a human would reasonably do by hand — would have recorded something false. Ask the provider before writing a terminal state.
 
 ## Prevention checklist
 

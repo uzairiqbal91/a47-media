@@ -420,6 +420,11 @@ Synthesize the above into a structured reference article about "${topic}".
         ...(s.published_date ? { published_date: s.published_date } : {}),
         excerpt: sv.excerpt,
         excerpt_hash: sv.excerptHash,
+        // Evidence-contract marker (ENG-135 U3). `checkClaims` SKIPS the claim check when no source
+        // carries `excerpt_v >= 2`, so a pre-fix row (head-500 page chrome) is not blocked forever.
+        // It must survive `normalizeSources` — a dropped marker would route every NEW row down that
+        // legacy skip and silently disable U8 entirely.
+        excerpt_v: sv.excerptVersion,
         final_url: sv.finalUrl,
       }
     })
