@@ -243,6 +243,37 @@ The record of the external sources an agent consulted to produce a piece, surfac
 ### Internal publish
 The client-workspace publish action that runs the entire publish gate chain and flips a piece's Review status to published without posting to any external account — a deliberate dry run of everything except the outward call. It now sits alongside real external posting on the same client-workspace surface rather than standing in for it: the two are separate actions, and marking a piece published internally still posts nothing outward. An audit that reads the internal publish as proof no real publishing exists is misreading a gate as an absence.
 
+## Source grounding
+
+### Grounded judge
+The single primitive that asks a model whether one block of untrusted text answers a question, used by every gate that has to decide whether writing is supported by evidence. It returns an enum verdict plus a bounded score and nothing else — deliberately no free-text field a fetched page could populate and a downstream consumer would read — and it never sees a URL or outlet name unless the caller explicitly declares those labels meaningful. A judgment that does not complete resolves to a distinguishable closed sentinel rather than a verdict, so a caller can tell a provider outage from a genuine rejection.
+
+Its verdicts are **not reproducible run to run**, even at zero temperature. Any claim that a change improved or regressed a grounded-judge outcome has to be a rate measured over repeated trials on a fixed evidence set, never a single observation.
+
+### Source verification
+The gate that decides whether a retrieved source is allowed to inform a piece at all: the platform fetches each candidate page itself, extracts the article body, and asks a Grounded judge the weak question — does this page substantiate the topic. Only survivors reach the writer, and each survivor's Verified excerpt is persisted as the record of what was actually checked. It fetches through the audited outbound chokepoint and refuses anything that is not real markup, because a link the retrieval layer supplied is attacker-influenced and its verdict gates publication.
+
+### Verified excerpt
+The bounded slice of a source page kept as evidence after Source verification passes — the topic-relevant window of the article body, not the head of the page. It is deliberately not the whole page and deliberately not chrome: menus, teasers and bylines satisfy the weak verification question while carrying none of the specifics a later check will test, so an excerpt selected blindly from the top of a page silently starves every downstream gate. Each excerpt carries a version marker recording which evidence contract produced it, which lets a later gate skip material it was never calibrated for instead of refusing it forever.
+
+### Claim check
+The publish-time gate that asks a Grounded judge the strong question — is every checkable fact and every outlet attribution in the shipping body supported by this piece's Verified excerpts. It judges the text that actually ships, not a fragment of it, and it re-fetches nothing: the excerpts are the only trustworthy record of what the sources said when they were verified, and re-reading a live page at publish would reopen the window between verification and publication. It gates facts and attributions only — interpretation, analysis and prediction are not claims an excerpt can substantiate. It fails closed and carries an operator kill switch for a judge-provider outage.
+
+## Help & product knowledge
+
+### Help Assistant
+The in-product chat surface that answers questions about the platform itself — what a feature does, what it costs, where to find it. It is scoped to the product and declines everything else, and it resolves the asker's tier server-side rather than accepting any claim from the client, so a self-serve user is never told about staff-only surfaces. A route the client says it is on is a hint that only selects which surface to prefer; it is matched against the tier's own known routes and otherwise ignored.
+
+### Derived fact
+A user-facing statement rendered from the same constant that drives the behavior it describes, rather than transcribed by hand. The rule that produces one is *import the fact, never type it*: a number typed into help copy is a claim that can silently diverge from the product, while a rendered one cannot.
+
+Deriving is necessary but not sufficient. A constant whose name implies a global limit may in fact be enforced per-variant, in which case the derived sentence is sourced correctly and is still false. A derived fact is true only if the constant it reads is the value the runtime actually enforces for every variant the sentence covers — so a limit that varies by variant needs a named per-variant accessor, and the copy either calls it or enumerates the variants that differ.
+
+### Anti-rot guard
+A test whose purpose is to fail when product copy drifts away from the product, rather than to check that the copy is correct today. It asserts that content contains its renderer's exact output, so a changed price or an added model flows through with no test edit, while a reintroduced retired claim goes red.
+
+An anti-rot guard checks provenance, not truth: it cannot tell that a correctly-sourced sentence is false, because both sides of its comparison come from the same source. Guards written as pure negatives ("this retired term is absent") also pass trivially on empty content, so each needs a companion assertion that the content is substantial, and a guard that scans source text can only support negative claims — an identifier survives in an unused import long after the code stops calling it.
+
 ## Operator console & reviewer
 
 ### AI reviewer
@@ -291,3 +322,5 @@ Auth session cookies are scoped to the exact host that set them, so the www and 
 - A **Run** anchors exactly one **Format spec**; a free-form run additionally carries a **Format intent**, whose **Modality** — not the anchored spec — decides which generation machinery runs (the **Preset anchor** pattern).
 - An agent-triggered media generation is made workspace-visible by the **Feed bridge**, which anchors it to a lightweight **Run** whose status mirrors the generation's lifecycle.
 - A published piece carries its **Research provenance** across every format, gated at publish; a **Regulated workspace**'s piece must clear both that gate and the **Publish chokepoint**.
+- **Source verification** and the **Claim check** are the same **Grounded judge** asked two different questions at two different times: the weak one (does this page substantiate the topic) before the writer runs, the strong one (is every claim and attribution supported) at publish. They share evidence in one direction only — verification produces the **Verified excerpt**, and the claim check judges against nothing else.
+- **Research provenance** and the **Claim check** answer different questions about the same sources: provenance asks whether the sources are *attached*, the claim check asks whether they *support what was written*. A piece can satisfy one and fail the other.
