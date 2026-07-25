@@ -21,15 +21,48 @@ vi.mock('sonner', () => ({ toast: toastSpy }))
 
 // Stub the cards — covered by its own test file.
 vi.mock('@/components/clients/MasterLensCards', () => ({
-  MasterLensCards: ({ initialMd }: { initialMd: string }) => (
-    <div data-testid="master-lens-cards-stub" data-md={initialMd} />
+  MasterLensCards: ({
+    initialMd,
+    isDefinitive,
+  }: {
+    initialMd: string
+    isDefinitive: boolean
+  }) => (
+    <div
+      data-testid="master-lens-cards-stub"
+      data-md={initialMd}
+      data-definitive={String(isDefinitive)}
+    />
   ),
 }))
 
-vi.mock('@/components/clients/DefinitiveConfirmDialog', () => ({
-  DefinitiveConfirmDialog: ({ open }: { open: boolean }) =>
-    open ? <div data-testid="definitive-dialog-stub" /> : null,
-}))
+/**
+ * The dialog is stubbed for the bulk of this file — it has its own tests — but the
+ * ENG-122 optimistic-flip block below needs the REAL one.
+ *
+ * R6 ("a failed promotion must not optimistically flip state") is satisfied
+ * structurally: `onConfirmed` fires only after `res.ok`, and the 409 / `!res.ok`
+ * paths return early. Asserting that against a stub would assert the stub. So the
+ * promotion tests flip `useRealDialog` and drive the whole click → fetch → flip
+ * path, which is the only version of the test that can go red if a future dialog
+ * refactor starts calling `onConfirmed` on a failure.
+ */
+const { useRealDialog } = vi.hoisted(() => ({ useRealDialog: { current: false } }))
+vi.mock('@/components/clients/DefinitiveConfirmDialog', async () => {
+  const actual = await vi.importActual<
+    typeof import('@/components/clients/DefinitiveConfirmDialog')
+  >('@/components/clients/DefinitiveConfirmDialog')
+  return {
+    DefinitiveConfirmDialog: (
+      props: import('@/components/clients/DefinitiveConfirmDialog').DefinitiveConfirmDialogProps
+    ) =>
+      useRealDialog.current ? (
+        <actual.DefinitiveConfirmDialog {...props} />
+      ) : props.open ? (
+        <div data-testid="definitive-dialog-stub" />
+      ) : null,
+  }
+})
 
 vi.mock('@/components/clients/LensVersionHistoryList', () => ({
   LensVersionHistoryList: () => <div data-testid="version-history-stub" />,
@@ -486,5 +519,327 @@ describe('<MasterLensStep> — has-master branch', () => {
     )
 
     expect(anchorClicks[0].download).toBe('client-295494a3-master-lens-v1.md')
+  })
+})
+
+/**
+ * ENG-122 — the optimistic Definitive flip.
+ *
+ * The promotion has always PERSISTED on the first Submit. What it never did was look
+ * like it: the badge, the `MasterLensCards` prop and the checkbox+Submit block all read
+ * `displayed.jsonPayload`, which only changes when the RSC refetch lands. Nothing
+ * perceptible happened, so the AM clicked Submit again — and the second click hit the
+ * `already_definitive` branch, which raised, and they got a 500.
+ *
+ * The SQL fix makes that second click a benign 200. These tests close the window that
+ * produces it, and pin the failure paths so the flip can never outrun the server.
+ */
+describe('<MasterLensStep> — optimistic Definitive flip (ENG-122)', () => {
+  beforeEach(() => {
+    useRealDialog.current = true
+  })
+  afterEach(() => {
+    useRealDialog.current = false
+  })
+
+  function mockRoute(status: number) {
+    vi.mocked(global.fetch).mockResolvedValue({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => (status === 200 ? {} : { error: 'nope' }),
+    } as Response)
+  }
+
+  /** Check the box, click Submit, confirm in the dialog. Resolves once the fetch settles. */
+  async function promote() {
+    fireEvent.click(screen.getByLabelText(/mark this master lens as definitive/i))
+    fireEvent.click(screen.getByRole('button', { name: /^submit$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /confirm definitive/i }))
+    await waitFor(() => expect(global.fetch).toHaveBeenCalled())
+  }
+
+  /**
+   * AE3, as the server actually behaves.
+   *
+   * `is_definitive` is a COLUMN on `lens_versions`. The promotion RPC writes only
+   * that column, and `getCurrentLensVersion` selects `json_payload` without it — so
+   * `jsonPayload.is_definitive` is whatever `master-lens-generator` seeded at
+   * generate time (`false`) for EVERY row, Definitive or not. Measured on prod
+   * 2026-07-25: 13 master versions have the column true, ZERO have the payload key
+   * true.
+   *
+   * So the fixture below is the real post-promotion server shape — payload still
+   * `false`, `masterLensDefinitiveSet` true — and this test is what pins the badge
+   * and the Submit block to server truth rather than to the payload. Against the
+   * pre-fix source (which had no `masterLensDefinitiveSet` prop and read only the
+   * payload) it renders Draft and fails.
+   */
+  it('renders Definitive from the server flag even though the payload still says false (AE3)', () => {
+    render(
+      <MasterLensStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        amName="Jamie"
+        qaLens={qaLensRow}
+        masterLens={masterLens({ isDefinitive: false })}
+        masterLensDefinitiveSet
+        onMasterUpdated={vi.fn()}
+      />
+    )
+
+    expect(screen.getByText(/^Definitive$/)).toBeInTheDocument()
+    expect(screen.queryByText(/^Draft$/)).not.toBeInTheDocument()
+    // The Submit block staying rendered on an already-Definitive lens is what let
+    // an AM submit a second time and hit the 500 (ENG-122).
+    expect(
+      screen.queryByLabelText(/mark this master lens as definitive/i)
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /^submit$/i })
+    ).not.toBeInTheDocument()
+  })
+
+  /**
+   * The server flag only speaks for the version it describes.
+   *
+   * `displayed` can LEAD the props: a re-generate writes the new version into local
+   * state at once, while `masterLens` / `masterLensDefinitiveSet` still describe the
+   * previous (Definitive) one until the refetch lands. Applying the flag across that
+   * gap would badge a brand-new draft "Definitive" — the label that means the writer
+   * agent may publish autonomously — and hide the Submit block the AM needs to
+   * promote it, with no self-heal if the refresh fails.
+   */
+  it('drops the server flag once a re-generate moves local state past it', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    ;(fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        lens_id: 'master-lens',
+        version_id: 'master-v2',
+        version_number: 2,
+        json_payload: { master_lens_md: '# v2', is_definitive: false },
+      }),
+    })
+
+    // The workspace's CURRENT master (v1) is Definitive, so the server prop is true.
+    render(
+      <MasterLensStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        amName="Jamie"
+        qaLens={qaLensRow}
+        masterLens={masterLens({ isDefinitive: false })}
+        masterLensDefinitiveSet
+        onMasterUpdated={vi.fn()}
+      />
+    )
+    expect(screen.getByText(/^Definitive$/)).toBeInTheDocument()
+
+    // Re-generate. Local state jumps to v2; the props still describe v1 until the
+    // refetch lands. v2 has never been promoted, so it must read as a Draft that the
+    // AM can still promote — not as Definitive with the Submit block hidden.
+    fireEvent.click(
+      screen.getByRole('button', { name: /re-generate master lens/i })
+    )
+    await waitFor(() =>
+      expect(toastSpy.success).toHaveBeenCalledWith(
+        expect.stringMatching(/v2 generated/i)
+      )
+    )
+
+    expect(screen.getByText(/^Draft$/)).toBeInTheDocument()
+    expect(screen.queryByText(/^Definitive$/)).not.toBeInTheDocument()
+    expect(
+      screen.getByLabelText(/mark this master lens as definitive/i)
+    ).toBeInTheDocument()
+  })
+
+  it('still shows Draft when neither the server flag nor the payload says Definitive', () => {
+    render(
+      <MasterLensStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        amName="Jamie"
+        qaLens={qaLensRow}
+        masterLens={masterLens({ isDefinitive: false })}
+        masterLensDefinitiveSet={false}
+        onMasterUpdated={vi.fn()}
+      />
+    )
+
+    expect(screen.getByText(/^Draft$/)).toBeInTheDocument()
+    expect(
+      screen.getByLabelText(/mark this master lens as definitive/i)
+    ).toBeInTheDocument()
+  })
+
+  it('passes the server flag down to <MasterLensCards>, not just the badge', () => {
+    const { rerender } = render(
+      <MasterLensStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        amName="Jamie"
+        qaLens={qaLensRow}
+        masterLens={masterLens({ isDefinitive: false })}
+        masterLensDefinitiveSet={false}
+        onMasterUpdated={vi.fn()}
+      />
+    )
+
+    expect(screen.getByTestId('master-lens-cards-stub')).toHaveAttribute(
+      'data-definitive',
+      'false'
+    )
+
+    rerender(
+      <MasterLensStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        amName="Jamie"
+        qaLens={qaLensRow}
+        masterLens={masterLens({ isDefinitive: false })}
+        masterLensDefinitiveSet
+        onMasterUpdated={vi.fn()}
+      />
+    )
+    expect(screen.getByTestId('master-lens-cards-stub')).toHaveAttribute(
+      'data-definitive',
+      'true'
+    )
+  })
+
+  it('still calls onMasterUpdated, so the RSC refresh that reconciles state is not lost', async () => {
+    mockRoute(200)
+    const onMasterUpdated = vi.fn()
+    render(
+      <MasterLensStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        amName="Jamie"
+        qaLens={qaLensRow}
+        masterLens={masterLens({ isDefinitive: false })}
+        onMasterUpdated={onMasterUpdated}
+      />
+    )
+
+    await promote()
+    await waitFor(() => expect(onMasterUpdated).toHaveBeenCalledTimes(1))
+  })
+
+  it('fires onDefinitivePromoted exactly once on success', async () => {
+    mockRoute(200)
+    const onDefinitivePromoted = vi.fn()
+    render(
+      <MasterLensStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        amName="Jamie"
+        qaLens={qaLensRow}
+        masterLens={masterLens({ isDefinitive: false })}
+        onMasterUpdated={vi.fn()}
+        onDefinitivePromoted={onDefinitivePromoted}
+      />
+    )
+
+    await promote()
+    await waitFor(() => expect(onDefinitivePromoted).toHaveBeenCalledTimes(1))
+  })
+
+  it.each([409, 500])(
+    'does not flip, advance, or hide the control when the route answers %i (AE4)',
+    async (status) => {
+      mockRoute(status)
+      const onDefinitivePromoted = vi.fn()
+      render(
+        <MasterLensStep
+          workspaceId="w1"
+          workspaceName="Acme"
+          amName="Jamie"
+          qaLens={qaLensRow}
+          masterLens={masterLens({ isDefinitive: false })}
+          onMasterUpdated={vi.fn()}
+          onDefinitivePromoted={onDefinitivePromoted}
+        />
+      )
+
+      await promote()
+      await waitFor(() => expect(toastSpy.error).toHaveBeenCalled())
+
+      expect(screen.getByText(/^Draft$/)).toBeInTheDocument()
+      expect(screen.queryByText(/^Definitive$/)).not.toBeInTheDocument()
+      expect(
+        screen.getByLabelText(/mark this master lens as definitive/i)
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole('button', { name: /^submit$/i })
+      ).toBeInTheDocument()
+      expect(onDefinitivePromoted).not.toHaveBeenCalled()
+    }
+  )
+
+  it('reports the promotion upward and survives the RSC refetch that follows it', async () => {
+    mockRoute(200)
+    const onDefinitivePromoted = vi.fn()
+    const promoted = masterLens({ isDefinitive: false })
+    const { rerender } = render(
+      <MasterLensStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        amName="Jamie"
+        qaLens={qaLensRow}
+        masterLens={promoted}
+        masterLensDefinitiveSet={false}
+        onDefinitivePromoted={onDefinitivePromoted}
+        onMasterUpdated={vi.fn()}
+      />
+    )
+
+    // The optimistic flip is NOT this component's to make — advancing to the
+    // guideline step unmounts it, so it hands the promotion to the stepper.
+    await promote()
+    await waitFor(() =>
+      expect(onDefinitivePromoted).toHaveBeenCalledTimes(1)
+    )
+
+    // The stepper's version-latched flag comes back down. Note the payload is
+    // STILL `is_definitive: false` — that is what the server really returns, both
+    // now and after the refetch. Reading the payload alone would render Draft here.
+    rerender(
+      <MasterLensStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        amName="Jamie"
+        qaLens={qaLensRow}
+        masterLens={promoted}
+        masterLensDefinitiveSet
+        onDefinitivePromoted={onDefinitivePromoted}
+        onMasterUpdated={vi.fn()}
+      />
+    )
+    expect(screen.getByText(/^Definitive$/)).toBeInTheDocument()
+
+    // Now the RSC refetch lands: a NEW object for the SAME version, payload
+    // unchanged. This is the exact moment the prop-sync effect fires, and the
+    // regression this test exists to catch — the badge must not fall back to Draft.
+    rerender(
+      <MasterLensStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        amName="Jamie"
+        qaLens={qaLensRow}
+        masterLens={masterLens({ isDefinitive: false })}
+        masterLensDefinitiveSet
+        onDefinitivePromoted={onDefinitivePromoted}
+        onMasterUpdated={vi.fn()}
+      />
+    )
+    await waitFor(() =>
+      expect(screen.getByText(/^Definitive$/)).toBeInTheDocument()
+    )
+    expect(screen.queryByText(/^Draft$/)).not.toBeInTheDocument()
+    expect(
+      screen.queryByLabelText(/mark this master lens as definitive/i)
+    ).not.toBeInTheDocument()
   })
 })
