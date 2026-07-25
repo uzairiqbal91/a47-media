@@ -293,6 +293,12 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   //
   // One boolean, two call sites (placeholder + empty state) on purpose — they were the same
   // condition before and drifting apart is exactly what produced the suppressed empty state.
+  //
+  // The id has THREE meanings, and the difference matters: a real conversation id (a chat's own
+  // generation), `null` (a send from a fresh chat whose row is not minted yet — which SHOULD match
+  // that fresh chat's own null id), and `ADOPTED_RUN_GENERATION` (a run recovered after a reload,
+  // attributable to no chat, so it matches only the `!scoped` arm). That third case is why the
+  // watcher never keys `null`: it would be indistinguishable from the fresh-chat send.
   const showPending =
     pendingGeneration && (!scoped || pendingGenerationConversationId === conversationId)
 
