@@ -214,3 +214,69 @@ describe('unparseable CONTENT_CLASS_MIGRATION_TS → fail closed', () => {
     }
   })
 })
+
+// ─── Whitespace on the boundary env must not fail the gate closed (ENG-175) ───
+// `Date.parse('2026-07-24T13:45:00.000Z\n')` is NaN — and a trailing newline is exactly what a
+// `printf`-less `vercel env add` or a dashboard paste produces. Untrimmed, one invisible character
+// routes every NULL-class row down the fail-CLOSED path above: not a security hole, but a
+// self-inflicted outage. The env value is trimmed before parsing.
+describe('CONTENT_CLASS_MIGRATION_TS whitespace tolerance (ENG-175)', () => {
+  // Sanity anchor: proves the trim is load-bearing rather than decorative. If Date.parse ever
+  // started tolerating trailing whitespace, this test would go green for the wrong reason and the
+  // cases below would stop proving anything.
+  it('Date.parse itself rejects a trailing newline — the trim is why the gate survives one', () => {
+    expect(Number.isFinite(Date.parse('2026-07-24T13:45:00.000Z\n'))).toBe(false)
+    expect(Number.isFinite(Date.parse('2026-07-24T13:45:00.000Z'))).toBe(true)
+  })
+
+  it.each([
+    ['trailing newline', '2026-07-24T13:45:00.000Z\n'],
+    ['leading + trailing spaces', '  2026-07-24T13:45:00.000Z  '],
+  ])('parses a boundary with %s and still grandfathers a pre-boundary NULL row', async (_label, raw) => {
+    vi.resetModules()
+    vi.stubEnv('CONTENT_CLASS_MIGRATION_TS', raw)
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const mod = await import('./publish-sources')
+      // No misconfiguration log — the value is valid once trimmed.
+      expect(errSpy).not.toHaveBeenCalled()
+      expect(mod.CONTENT_CLASS_MIGRATION_TS).toBe('2026-07-24T13:45:00.000Z')
+      // A NULL-class row created BEFORE the boundary is grandfathered, not refused.
+      const out = {
+        content_class: null,
+        research_derived: false,
+        sources: SOURCES,
+        created_at: '2026-07-24T13:07:21.885Z',
+      }
+      expect(mod.sourcesGateReason(out)).toBeFalsy()
+    } finally {
+      errSpy.mockRestore()
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
+  })
+
+  it('treats an EMPTY env as unset (documented fallback) rather than parsing "" to NaN and blocking everything', async () => {
+    vi.resetModules()
+    vi.stubEnv('CONTENT_CLASS_MIGRATION_TS', '   ')
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const mod = await import('./publish-sources')
+      expect(errSpy).not.toHaveBeenCalled()
+      expect(mod.CONTENT_CLASS_MIGRATION_TS).toBe('2026-07-24T10:32:31Z')
+      // Still fail-CLOSED in the direction that matters: a POST-migration NULL is refused.
+      expect(
+        mod.sourcesGateReason({
+          content_class: null,
+          research_derived: false,
+          sources: SOURCES,
+          created_at: '2026-07-25T00:00:00Z',
+        }),
+      ).toBeTruthy()
+    } finally {
+      errSpy.mockRestore()
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
+  })
+})

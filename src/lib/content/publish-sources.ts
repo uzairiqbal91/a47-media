@@ -58,9 +58,28 @@ import type { ContentClass } from './content-class'
  * over-blocking a legit row created in the migration→deploy gap (recoverable by regeneration), which
  * is the safe direction versus letting a client-minted NULL publish. Set the env at deploy to
  * grandfather those gap rows precisely.
+ *
+ * SET IT FROM THE DEPLOYMENT'S READY INSTANT, NOT THE MERGE COMMIT'S. ENG-175: this env was
+ * stamped at 12:51:12.800Z, ~66s after PR #435 merged — but the build still had to finish, and the
+ * classifier did not begin writing `content_class` until ~13:50Z. One legitimately-NULL row created
+ * at 13:07Z fell in that 43-minute gap and became permanently unpublishable. Read the boundary off
+ * the deployment that went live, or off the first row that actually shows the new behavior.
+ *
+ * `.trim()` is load-bearing, not cosmetic. `Date.parse` returns NaN for a value with a trailing
+ * newline or space — and a `printf`-less `vercel env add`, or a dashboard paste, produces exactly
+ * that. Untrimmed, one invisible character routes every NULL-class row down the fail-CLOSED path
+ * below. Fails closed rather than open, but it is still a self-inflicted outage of the same shape
+ * ENG-175 documents.
+ *
+ * `||` rather than `??` is deliberate: an env set to the empty string (a cleared dashboard field, a
+ * botched `vercel env add`) is indistinguishable in intent from unset, so it takes the documented
+ * unset fallback instead of parsing to NaN and blocking EVERY NULL-class row. That is not a
+ * fail-open — the fallback is the conservative migration-apply instant. A genuinely malformed value
+ * (`"yesterday"`, an epoch int, a placeholder) is still non-empty, still parses to NaN, and still
+ * fails closed loudly below, which is the case that check exists for.
  */
 export const CONTENT_CLASS_MIGRATION_TS =
-  process.env.CONTENT_CLASS_MIGRATION_TS ?? '2026-07-24T10:32:31Z'
+  process.env.CONTENT_CLASS_MIGRATION_TS?.trim() || '2026-07-24T10:32:31Z'
 
 /**
  * The grandfather boundary as epoch-ms, parsed ONCE. `CONTENT_CLASS_MIGRATION_TS` is an operator-set
