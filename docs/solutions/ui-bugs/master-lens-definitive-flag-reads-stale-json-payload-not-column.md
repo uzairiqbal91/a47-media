@@ -1,6 +1,7 @@
 ---
 title: "Master Lens Definitive badge read a JSONB payload copy the promotion never writes"
 date: 2026-07-25
+last_updated: 2026-07-25
 category: ui-bugs
 module: "src/components/clients/MasterLensStep.tsx, src/components/clients/PipelineStepper.tsx"
 problem_type: ui_bug
@@ -22,6 +23,8 @@ tags: [master-lens, stale-client-state, json-payload-vs-column, prop-sync-effect
 ---
 
 # Master Lens Definitive badge read a JSONB payload copy the promotion never writes
+
+> **Sequel (ENG-173, PR #456, merged 2026-07-25).** The duplicate this doc is about **no longer exists.** PR #442 (below) kept `json_payload.is_definitive` as a documented cache; ENG-173 deleted the key from every row and from every writer, leaving `lens_versions.is_definitive` as the only source of truth. Everything below is the incident as it happened and is preserved as such — but do not copy its Solution snippets into new code, and see the marked notes for what changed. A same-day re-measurement also showed the divergence was worse than this doc's numbers suggest.
 
 ## Problem
 
@@ -131,7 +134,7 @@ NULL rather than `created_at`, because `created_at` is when the *draft* was writ
 `MasterLensStep` now takes the derived flag as a prop and **qualifies it by version**:
 
 ```tsx
-// src/components/clients/MasterLensStep.tsx
+// src/components/clients/MasterLensStep.tsx — as PR #442 shipped it (SUPERSEDED, see below)
 const serverFlagDescribesDisplayed =
   masterLens != null && masterLens.versionId === displayed.versionId
 const isDefinitive =
@@ -139,7 +142,19 @@ const isDefinitive =
   readIsDefinitive(displayed.jsonPayload)
 ```
 
-`readIsDefinitive` survives as a genuine fallback, not as a leftover: the inline card save writes the true column value back into local payload state via `onSaved`, sourced from the save route's `is_definitive` response field.
+PR #442 kept `readIsDefinitive` as a deliberate fallback rather than a leftover: the inline card save wrote the true column value back into local payload state via `onSaved`, sourced from the save route's `is_definitive` response field.
+
+> **Superseded by ENG-173.** That fallback is gone. Keeping a second field with the same name meant every future reader still had a coin-flip chance of picking the wrong one — and it fails silently in both directions, which is exactly how PR #442's own UX fix shipped inert. `readIsDefinitive` no longer exists anywhere in `src/`, and the post-save value now lives in dedicated version-pinned state instead of being written back into the blob that mirrors the row:
+>
+> ```tsx
+> // current
+> const isDefinitive =
+>   savedDefinitive != null && savedDefinitive.versionId === displayed.versionId
+>     ? savedDefinitive.value
+>     : masterLensDefinitiveSet && serverFlagDescribesDisplayed
+> ```
+>
+> Neither source matching now means Draft — the safe direction, since it shows the Submit block rather than claiming an unapproved voice is signed off.
 
 The optimistic window moved up to `PipelineStepper`, which does **not** unmount when the stepper advances, and is held as a **versionId latch** rather than a boolean:
 
@@ -164,12 +179,16 @@ const definitiveSet =
 
 **The root cause is a JSONB copy of a column, where only the column is ever updated.** Four code sites, each individually reasonable, compose into a value that is false for every Definitive lens in the database:
 
-1. `src/lib/clients/master-lens-generator.ts:139` seeds `is_definitive: false` into `json_payload` at generate time.
-2. `getCurrentLensVersion` selects only `id, version_number, json_payload` (`src/lib/clients/lens-persistence.ts:231`) — the column is never fetched into the UI's prop.
+1. `master-lens-generator.ts` seeded `is_definitive: false` into `json_payload` at generate time. *(ENG-173 removed this line; the generator no longer writes the key.)*
+2. `getCurrentLensVersion` selects only `id, version_number, json_payload` (`src/lib/clients/lens-persistence.ts:231`) — the column is never fetched into the UI's prop. *(Still true — this is why the flag has to arrive as a separate prop.)*
 3. The promotion RPC does `UPDATE lens_versions SET is_definitive = true` — the **column only**. Nothing rewrites the payload key.
-4. The UI read `payload.is_definitive`.
+4. The UI read `payload.is_definitive`. *(No longer — see the superseded note above.)*
 
-Measured on production 2026-07-25, of the 21 `lens_type='master'` rows: **13 have the COLUMN true, ZERO have `json_payload->>'is_definitive'` true**, and all 21 carry the key set to `false`. There is no ambiguity and no partial correctness here — the payload copy has been wrong for every promoted lens that has ever existed.
+Measured on production 2026-07-25, of the 21 `lens_type='master'` rows: **13 have the COLUMN true, ZERO have `json_payload->>'is_definitive'` true**, and all 21 carried the key set to `false`.
+
+> **Two corrections from later the same day.** First, "no partial correctness" was true of *master* rows at that moment but does not generalize: re-measured across all 111 `lens_versions` rows, 63 were column-true against 55 payload-true, and the divergence ran **both** ways — including 5 rows where the payload said `true` while the column said `false`, i.e. an unapproved Draft rendering as **Definitive**. That is the more dangerous direction and it is why ENG-173 deleted the key rather than re-syncing it.
+>
+> Second, **this query no longer reproduces the finding.** Re-run today it still returns `21 / 13 / 0`, but the third column is now `0` because the key is *absent*, not because it is `false`. Same numbers, different reason — do not read them as confirmation that the payload copy is merely stale.
 
 So `isDefinitive` was false for every Definitive lens, and `{!isDefinitive && (...)}` kept rendering the checkbox and Submit button on an already-promoted lens. That is what let the AM submit twice, which is what reached the broken SQL branch.
 
@@ -183,6 +202,8 @@ So `isDefinitive` was false for every Definitive lens, and `{!isDefinitive && (.
 
 **When a JSONB payload duplicates a column, one of the two is a lie — find out which by reading the writer, not the reader.** Duplicating a scalar into a JSON blob is only safe if every writer updates both. The question to answer before trusting either copy is not "what does this field mean" but "which statement actually updates it". Grep the mutation path for `SET <field>` and for the payload key; if the update path touches one and not the other, the untouched one is stale by construction — the moment it can diverge, it *has* diverged for every row that ever took that path. Then decide explicitly: promote the column to the source of truth and treat the payload key as a cache with a documented refresh point (what PR #442 did), or drop the duplicate.
 
+**Of those two, drop the duplicate.** PR #442 took the cache route and it did not hold — within a day the same field had to be deleted outright (ENG-173). A documented cache still leaves two fields with the same name, so every future reader has a coin-flip chance of reaching for the wrong one, and the wrong choice fails *silently* in both directions. The cache option is only defensible when the duplicate buys something the column cannot (a denormalized read the query genuinely cannot afford). Here it bought nothing: the fix for the read path was to pass the column down as a prop, which needed no payload copy at all.
+
 **A hand-built test fixture is an assertion about the server's response shape, so check it against the real shape.** The green-against-a-fiction test here was not sloppy — it was carefully written, and its comment even claimed the value was "the real value" from the RSC refetch. What was missing was one confirming read of the query that actually produces the prop. The cheapest form is: open the function that builds the object (`getCurrentLensVersion`), read its `select(...)` list, and confirm every key your fixture sets is in it. The next cheapest is one query against a real database. When a fixture asserts a field the select list does not contain, the test is pinning imagination.
 
 **"Does the server ever emit this?" is a one-query question — ask it before designing around the answer.** The aggregate that settles this whole bug is a single statement:
@@ -195,6 +216,8 @@ FROM lens_versions WHERE lens_type = 'master';
 ```
 
 `21 / 13 / 0`. That result kills the optimistic-write approach outright, because it proves there is no server value to reconcile *to*. Reasoning about "the refresh will agree with us" is a hypothesis about production data; production data is queryable. Ask before you build the reconciliation.
+
+The corollary, learned the same day: **one measurement is a snapshot, not the shape of the problem.** This aggregate was scoped to `lens_type='master'` and reported a one-directional failure. Widened to every lens row it showed divergence in both directions, and the reverse direction — payload `true`, column `false` — was the dangerous one that changed the remedy from "re-sync" to "delete". When a count is about to justify a design decision, check whether the filter you reached for is the one the decision covers.
 
 **Optimistic state belongs on a component that outlives the transition it optimistically triggers.** If the success callback both (a) writes optimistic state and (b) causes a navigation, an accordion collapse, a step advance, a modal close, or a route change, then the component holding that state is very likely the one being unmounted. Before writing optimistic state, name the component that will still be mounted when the server truth arrives, and put the state there. In this codebase the specific trap is `WizardAccordion`: steps not listed in `keepAliveStepIds` are genuinely unmounted on collapse (`src/components/ui/wizard-accordion.tsx:186-200`), and `PipelineStepper` lists none.
 
@@ -212,3 +235,4 @@ FROM lens_versions WHERE lens_type = 'master';
 - [`wizard-back-nav-keepalive-generation-state.md`](wizard-back-nav-keepalive-generation-state.md) — same `WizardAccordion` component, same unmount-races-state-update class. Its lesson is mechanism (1) above.
 - [`../integration-issues/mission-control-clients-definitive-lens-visibility.md`](../integration-issues/mission-control-clients-definitive-lens-visibility.md) — same `is_definitive` flag, read server-side by a list/gate query rather than client UI state. Different root cause; useful when auditing all consumers of the flag.
 - [`../security-issues/security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md`](../security-issues/security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md) — the other incident on this same RPC, a grants/privilege bug rather than a column-existence one. Also carries the corrected `CREATE OR REPLACE` ACL semantics that this PR's migration relied on.
+- [`../best-practices/structural-test-guards-that-match-the-import-not-the-call.md`](../best-practices/structural-test-guards-that-match-the-import-not-the-call.md) — the general treatment of vacuous guards. The green-against-a-fiction test above is one of its four named mechanisms; ENG-173's follow-up review found two more in the very code that replaced this doc's fix.
