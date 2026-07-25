@@ -9,11 +9,24 @@ A staff-managed container for one client's brand setup, content, and agent confi
 
 Access follows a single predicate: a workspace may be acted on by its creator or by any staff member. Reads and writes use the same rule — an earlier model that kept writes creator-only while letting reads widen to all staff was the source of a recurring bug, because a surface that lists workspaces and a surface that opens them then disagree about who is allowed in (see Cross-staff visibility).
 
+### Sample Lens
+The first brand-voice profile derived for a client workspace, extracted from a handful of the client's own existing pieces. It is the pipeline's starting point and a working draft, never the voice content is generated from — that role belongs to the Master Lens.
+
+### Q&A Lens
+The intermediate brand-voice profile produced from the client's answers to the onboarding interview, combining what the writing samples showed with what the client said about themselves. It is a step on the way to the Master Lens rather than a destination: the pipeline generates it and consumes it without surfacing it as something the account manager reviews.
+
 ### Master Lens
-The brand-voice profile bound to a client workspace that governs how its content sounds. A workspace becomes production-eligible only once its Master Lens reaches the Definitive state; until then it has no lens or only draft versions.
+The brand-voice profile bound to a client workspace that governs how its content sounds, synthesized from the Sample Lens and the Q&A Lens. A workspace becomes production-eligible only once its Master Lens reaches the Definitive state; until then it has no lens or only draft versions.
+
+### Lens version
+An immutable snapshot of a lens's content. Every generation or edit writes a new version rather than mutating the previous one, so a lens is a series of versions rather than a single mutable document, and exactly one version of each lens is *current* at a time.
+
+Status lives on the version, not on the lens: **current** means "the latest snapshot", while **Definitive** means "the one promoted into effect". The two are independent, which is what allows a Definitive version and a newer draft to coexist after a re-generation.
 
 ### Definitive
 The status of the Master Lens version promoted to a workspace's canonical, in-effect brand voice, as opposed to draft versions. A client workspace surfaces in Mission Control only when its current Master Lens version is Definitive; a lens-less or draft-only workspace is gated out and lives in the Clients CRM instead.
+
+Definitive is a property of a **version**, not of the lens, and promotion changes only that status — it never rewrites the version's content. Two consequences follow. Re-generating produces a new current version that is not Definitive, so a workspace can hold a Definitive version and a newer draft at once, and promotion is what moves the status forward rather than the act of generating. And because the content is untouched by promotion, a version's stored content is not evidence of its own status: anything deciding whether a lens is Definitive must read the status the promotion actually sets, not a copy of it embedded in the content. Promotion is also idempotent — re-promoting an already-Definitive version is a no-op that reports the existing state rather than an error.
 
 ### Mission Control
 The staff cockpit that lists every client workspace whose Master Lens has reached the Definitive state, with per-workspace production stats. It is gated to Definitive clients; the broader Clients CRM lists all client workspaces regardless of lens status.
@@ -264,6 +277,8 @@ Auth session cookies are scoped to the exact host that set them, so the www and 
 - A **Prepared migration** is graduated onto the **Schema baseline** by date; until it is — and unless the whole file is applied by hand, not just its headline statements — production and a baseline rebuild can silently diverge.
 - A **Client workspace** is single-owner for writes but visible to and openable by all staff through **Cross-staff visibility**; a **Regulated workspace** is a **Client workspace** with a compliance jurisdiction configured.
 - A **Client workspace** surfaces in **Mission Control** only when its **Master Lens** is **Definitive**; otherwise it appears only in the broader Clients CRM.
+- The three lenses are one sequence, not three independent artifacts: a **Sample Lens** is derived from the client's own writing, a **Q&A Lens** adds what the onboarding interview surfaced, and a **Master Lens** is synthesized from both. Only the Master Lens is ever promoted to **Definitive**, and only a Definitive Master Lens seeds the **Editorial guideline**.
+- Every lens is a series of **Lens versions**. *Current* and **Definitive** are separate statuses on a version, which is why re-generating a promoted lens leaves the Definitive version intact and adds a newer draft alongside it.
 - A **Compliance piece** belongs to one **Regulated workspace** and has at most one live **Approved artifact**.
 - The **Ruleset** supplies both the **Disclaimer** set and the prohibited phrases the **Advisory check** scans for.
 - The **Publish chokepoint** enforces the **Approved artifact**, the current **Ruleset**, **Separation of duties** (transitively, via the approval it requires), and a clean caption.
