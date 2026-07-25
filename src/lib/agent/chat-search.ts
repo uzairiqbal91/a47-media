@@ -38,9 +38,17 @@ export function splitSnippet(raw: string): SearchSnippetSegment[] {
   return segments
 }
 
-/** The same snippet with the sentinels removed — what a plain-text consumer wants. */
+/**
+ * The same snippet with the sentinels removed — what a plain-text consumer wants.
+ *
+ * DERIVED from `splitSnippet` rather than stripping independently, so the two can never disagree
+ * about the visible text. They did: a naive strip removes every sentinel wherever it appears, while
+ * the segmenter only consumes a `</mark>` that FOLLOWS a `<mark>`. On `a</mark>b<mark>c</mark>` the
+ * strip produced `abc` while the segments rendered `a</mark>bc` — the same row showing two different
+ * strings depending on which path the UI took.
+ */
 export function stripSnippetMarks(raw: string): string {
-  return raw.split(MARK_OPEN).join('').split(MARK_CLOSE).join('')
+  return splitSnippet(raw).map((seg) => seg.text).join('')
 }
 
 /** One chat-search result as the route returns it. Shared with the chat switcher's result list. */

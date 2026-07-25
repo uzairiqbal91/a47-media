@@ -67,6 +67,13 @@ COMMIT;
 -- Deliberately no `archived_at IS NULL` filter — the whole point of archiving is that the chat is
 -- retired from the list, not erased. It is returned WITH an `archived` flag so the UI can tag it.
 -- Copying the list route's filter in here is the single most likely way to break R21.
+-- One transaction for the function and its grant footer. On a FRESH create the default-privilege
+-- auto-grant fires (a plain CREATE OR REPLACE of an existing function preserves the ACL — measured on
+-- PG17, PR #442 — but a first CREATE and any future DROP+CREATE signature change do not), so the
+-- window between CREATE and REVOKE is a window where `authenticated` can call this cross-tenant
+-- function. Committing them together closes it.
+BEGIN;
+
 CREATE OR REPLACE FUNCTION public.search_workspace_chats(
   p_workspace_id uuid,
   p_query        text,
@@ -111,22 +118,41 @@ BEGIN
   -- query (see the cost note at the foot), and p_limit is what bounds it.
   v_limit := LEAST(GREATEST(coalesce(p_limit, 50), 1), 200);
 
+  -- ─── TWO PASSES, and the reason matters (ce-code-review, PR #446) ───
+  --
+  -- `ts_headline` is NOT index-assisted: it re-parses the matched text per row it is projected over.
+  -- With it in the arms' SELECT list, the planner projects it for EVERY row satisfying the tsquery
+  -- and only then applies the outer ORDER BY … LIMIT — so a common term pays the headline cost on
+  -- rows nobody will ever see. Measured on prod: the term "news" matched 75 of 195 searchable
+  -- messages, i.e. already past the default p_limit of 50, so this was not hypothetical.
+  --
+  -- So: pass 1 ranks and LIMITs carrying only the raw text forward, pass 2 headlines the survivors.
+  -- `ts_headline` now runs at most `v_limit` times regardless of how many rows matched. Do NOT
+  -- "simplify" this back into one pass — the cost silently becomes proportional to corpus matches.
   RETURN QUERY
-  SELECT * FROM (
+  WITH ranked AS (
     -- ── Message arm ──
     SELECT
-      m.conversation_id,
+      m.conversation_id                     AS conversation_id,
       coalesce(c.title, 'New conversation') AS title,
       m.id                                  AS message_id,
-      ts_headline('english', m.content, v_query,
-                  'StartSel=<mark>, StopSel=</mark>, MaxFragments=2, MaxWords=18, MinWords=5') AS snippet,
-      m.sender_id,
-      m.created_at,
+      m.content                             AS headline_source,
+      m.sender_id                           AS sender_id,
+      m.created_at                          AS created_at,
       (c.archived_at IS NOT NULL)           AS archived,
       ts_rank_cd(m.search_tsv, v_query)     AS rank
     FROM public.agent_messages m
     JOIN public.agent_conversations c ON c.id = m.conversation_id
     WHERE m.workspace_id = p_workspace_id
+      -- …AND the JOINED conversation's workspace too. `agent_messages.workspace_id` is a DENORMALIZED
+      -- copy: `conversation_id` and `workspace_id` are two independent FKs with no composite FK,
+      -- CHECK or trigger tying them, so filtering only the message's copy made R25 hold by
+      -- application convention rather than by construction. A row carrying workspace A's
+      -- `workspace_id` and workspace B's `conversation_id` leaked B's conversation id, title and
+      -- archived flag to a searcher in A — and the committed baseline grants `authenticated` enough
+      -- to plant one directly through PostgREST. The JOIN is already paid for; this predicate is
+      -- free. Pinned by __tests__/integration/chat-search.test.ts.
+      AND c.workspace_id = p_workspace_id
       -- Repeated VERBATIM from the partial index above — see the drift warning there.
       AND m.role IN ('user', 'agent')
       AND m.message_type = 'text'
@@ -140,18 +166,35 @@ BEGIN
       coalesce(c.title, 'New conversation') AS title,
       NULL::uuid                            AS message_id,
       -- The match WAS the title, so the title is the honest snippet.
-      ts_headline('english', coalesce(c.title, ''), v_query,
-                  'StartSel=<mark>, StopSel=</mark>, MaxFragments=1, MaxWords=18, MinWords=1') AS snippet,
+      coalesce(c.title, '')                 AS headline_source,
       NULL::uuid                            AS sender_id,
-      c.created_at,
+      c.created_at                          AS created_at,
       (c.archived_at IS NOT NULL)           AS archived,
       ts_rank_cd(to_tsvector('english', coalesce(c.title, '')), v_query) AS rank
     FROM public.agent_conversations c
     WHERE c.workspace_id = p_workspace_id
       AND to_tsvector('english', coalesce(c.title, '')) @@ v_query
-  ) hits
-  ORDER BY hits.rank DESC, hits.created_at DESC
-  LIMIT v_limit;
+
+    ORDER BY rank DESC, created_at DESC
+    LIMIT v_limit
+  )
+  SELECT
+    r.conversation_id,
+    r.title,
+    r.message_id,
+    ts_headline('english', r.headline_source, v_query,
+                CASE WHEN r.message_id IS NULL
+                     -- A title is one short line: one fragment, and MinWords=1 so a one-word title
+                     -- still produces a snippet instead of an empty string.
+                     THEN 'StartSel=<mark>, StopSel=</mark>, MaxFragments=1, MaxWords=18, MinWords=1'
+                     ELSE 'StartSel=<mark>, StopSel=</mark>, MaxFragments=2, MaxWords=18, MinWords=5'
+                END) AS snippet,
+    r.sender_id,
+    r.created_at,
+    r.archived,
+    r.rank
+  FROM ranked r
+  ORDER BY r.rank DESC, r.created_at DESC;
 END;
 $function$;
 
@@ -168,10 +211,14 @@ $function$;
 REVOKE EXECUTE ON FUNCTION public.search_workspace_chats(uuid, text, int) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.search_workspace_chats(uuid, text, int) TO service_role;
 
+COMMIT;
+
 -- ─── Cost note ───
 --
 -- `ts_headline` is the expensive part of this query: it re-parses the matched text for EVERY returned
--- row and is not index-assisted. It is bounded here only by `p_limit`. If search feels slow, look
+-- row and is not index-assisted. Since PR #446 it is bounded to AT MOST `p_limit` calls by the
+-- two-pass structure above (rank+LIMIT first, headline the survivors) — before that it ran for every
+-- row matching the tsquery, which on prod already exceeded the default limit. If search feels slow, look
 -- here FIRST — ahead of the index or the tsquery, which is where people instinctively look. Options,
 -- cheapest first: shrink the limit; tighten MaxFragments/MaxWords; or drop to a client-side snippet
 -- cut from a truncated `content`.

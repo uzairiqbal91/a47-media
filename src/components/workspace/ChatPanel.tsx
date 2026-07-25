@@ -343,13 +343,33 @@ export function ChatPanel() {
   const [searchResults, setSearchResults] = useState<ChatSearchResult[] | null>(null)
   const [searching, setSearching] = useState(false)
   /**
+   * A failed search must not render as "No matches in this workspace." — the THIRD instance of this
+   * class in this file. The conversation list got `listError` (#444) and the archived list got
+   * `archivedError` (#445) for exactly this reason; search shipped without it, which would have
+   * silently hidden the deploy-order cascade this feature's own migration warns about ("every search
+   * 500s until the migration is applied") behind a friendly empty state.
+   */
+  const [searchError, setSearchError] = useState(false)
+  /** Bumped by the search Retry control — re-fires the debounced effect for the unchanged query. */
+  const [searchNonce, setSearchNonce] = useState(0)
+  /**
    * Set when a selected result's message is NOT among the messages the route returned (it caps at
    * the last 200). Rendering an honest note beats a `scrollIntoView` that silently no-ops, which is
    * what a naive jump does and reads as a broken feature (KTD5).
    */
   const [jumpNote, setJumpNote] = useState<string | null>(null)
-  /** Message id armed by a search selection, consumed once its conversation's messages have rendered. */
-  const [pendingJumpId, setPendingJumpId] = useState<string | null>(null)
+  /**
+   * Jump armed by a search selection, consumed once its conversation's messages have rendered.
+   *
+   * Carries the CONVERSATION id, not just the message id: the arm outlives its own switch (New Chat,
+   * or clicking a different chat, while the search-triggered fetch is still in flight), and a bare
+   * message id would then be consumed against whatever conversation is on screen — painting the
+   * "older than loaded" note in a fresh or unrelated chat. The effect drops any arm whose `convId`
+   * is not the open conversation.
+   */
+  const [pendingJump, setPendingJump] = useState<{ convId: string; messageId: string } | null>(null)
+  /** Fade timer for the jump highlight — a ref, not the effect's cleanup (see the jump effect). */
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const messagesContainerRef = useRef<HTMLDivElement>(null)
   /**
    * Conversation ids with an archive/restore request in flight — disables just those rows' controls.
@@ -496,6 +516,12 @@ export function ChatPanel() {
     // the spinner up and then paints the old chat's messages into what is supposed to be an empty
     // one. That is the same stale-state class as ENG-121, so it must not survive in this file.
     const gen = ++switchGenerationRef.current
+    // Abort a streaming turn, same as handleNewChat. Without it the abandoned SSE reader keeps
+    // writing into the chat we are switching TO, and the end-of-turn reconcile — keyed to the OLD
+    // conversation's captured streamConversationId — repopulates it with that chat's history. #445
+    // closed this for the New Chat / archive paths; a switcher row and a search hit are two more
+    // entry points into the same hole.
+    abortRef.current?.abort()
     setDropdownOpen(false)
     setConversationId(conv.id)
     setConversationTitle(conv.title)
@@ -523,6 +549,10 @@ export function ChatPanel() {
     } catch (err) {
       console.error('Error loading conversation:', err)
       if (gen !== switchGenerationRef.current) return
+      // Disarm any jump for this switch. The messages never loaded, so the target is absent for a
+      // reason that has nothing to do with the 200-message window — leaving it armed would stack a
+      // false "that match is older than the messages loaded" note on top of the honest load error.
+      setPendingJump(null)
       // Say so. `conversationId` already points at this real conversation and `canReply` already
       // allows typing, so falling through to the fresh-chat welcome state would tell the operator
       // the chat is empty while a send silently appends to history they cannot see.
@@ -556,6 +586,7 @@ export function ChatPanel() {
     setLoadedArchived(false)
     setMessages([])
     setJumpNote(null)
+    setPendingJump(null)
     setLoadingMessages(false)
     setAttachments((prev) => {
       prev.forEach(revokeBlobPreview)
@@ -645,6 +676,7 @@ export function ChatPanel() {
     const q = searchQuery.trim()
     if (!dropdownOpen || !q) {
       setSearchResults(null)
+      setSearchError(false)
       setSearching(false)
       return
     }
@@ -657,9 +689,16 @@ export function ChatPanel() {
         )
         if (!res.ok) throw new Error(String(res.status))
         const data: { results: ChatSearchResult[] } = await res.json()
-        if (!cancelled) setSearchResults(data.results ?? [])
+        if (!cancelled) {
+          setSearchResults(data.results ?? [])
+          setSearchError(false)
+        }
       } catch {
-        if (!cancelled) setSearchResults([])
+        // NOT `setSearchResults([])` — that is indistinguishable from a genuine no-match.
+        if (!cancelled) {
+          setSearchResults([])
+          setSearchError(true)
+        }
       } finally {
         if (!cancelled) setSearching(false)
       }
@@ -668,7 +707,7 @@ export function ChatPanel() {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [searchQuery, dropdownOpen, workspace.id])
+  }, [searchQuery, dropdownOpen, workspace.id, searchNonce])
 
   /**
    * Open the chat a search result lives in, then try to reach the matched message (R23).
@@ -696,7 +735,13 @@ export function ChatPanel() {
       // as soon as `setMessages` is CALLED — React has not committed the new messages to the DOM
       // yet, so a querySelector at this point searches the previous (just-cleared) list and always
       // misses. The effect below runs after the commit, which is the only moment the target exists.
-      if (result.messageId) setPendingJumpId(result.messageId)
+      // Set UNCONDITIONALLY: a title-only hit (null messageId, KTD8) must CLEAR any arm left over
+      // from a previous selection, or its note would surface on a chat whose match was the title.
+      setPendingJump(
+        result.messageId
+          ? { convId: result.conversationId, messageId: result.messageId }
+          : null,
+      )
       await switchConversation({
         id: result.conversationId,
         title: result.title,
@@ -715,10 +760,17 @@ export function ChatPanel() {
   // switched conversation's messages land, effects run in declaration order, and the later scroll is
   // the one that sticks. Move this above it and every jump silently ends at the bottom of the chat.
   useEffect(() => {
-    if (!pendingJumpId || loadingMessages) return
-    setPendingJumpId(null)
+    if (!pendingJump || loadingMessages) return
+    // The arm belongs to a conversation the operator has since left (New Chat, or another chat while
+    // the switch was in flight). Drop it silently — consuming it here is what painted the "older
+    // than loaded" note into an unrelated chat.
+    if (pendingJump.convId !== conversationId) {
+      setPendingJump(null)
+      return
+    }
+    setPendingJump(null)
     const el = messagesContainerRef.current?.querySelector(
-      `[data-message-id="${CSS.escape(pendingJumpId)}"]`,
+      `[data-message-id="${CSS.escape(pendingJump.messageId)}"]`,
     )
     if (!el) {
       // Older than the last 200 the messages route returns (KTD5). Say so — a scrollIntoView on a
@@ -729,9 +781,16 @@ export function ChatPanel() {
     }
     el.scrollIntoView({ block: 'center', behavior: 'smooth' })
     el.classList.add('ring-2', 'ring-primary/50')
-    const t = setTimeout(() => el.classList.remove('ring-2', 'ring-primary/50'), 2000)
-    return () => clearTimeout(t)
-  }, [pendingJumpId, loadingMessages, messages])
+    // The fade timer lives in a REF, not this effect's cleanup. `setPendingJump(null)` above changes
+    // dep[0], so React tears this effect down on the very next commit and a cleanup-held timer was
+    // cleared within a frame — the ring was applied and then never removed. The ref also lets a
+    // second jump cancel the first one's pending fade instead of leaving two timers racing.
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+    highlightTimerRef.current = setTimeout(() => {
+      el.classList.remove('ring-2', 'ring-primary/50')
+      highlightTimerRef.current = null
+    }, 2000)
+  }, [pendingJump, conversationId, loadingMessages, messages])
 
   /** Put an archived chat back in the active list. */
   const handleUnarchive = useCallback(
@@ -1220,7 +1279,20 @@ export function ChatPanel() {
               {searchResults !== null ? (
                 /* Results occupy the SAME slot as the conversation list and share its row styling, so
                    typing reads as filtering the list rather than opening a different panel. */
-                searchResults.length === 0 ? (
+                searchError && searchResults.length === 0 ? (
+                  /* Mirrors listError / archivedError below: a failed request must never render as
+                     "No matches", which reads as "nothing was said about this" — the one answer the
+                     operator will believe and act on. */
+                  <SwitcherNote>
+                    Couldn’t search your chats.{' '}
+                    <button
+                      onClick={() => setSearchNonce((n) => n + 1)}
+                      className="text-primary underline underline-offset-2 hover:no-underline"
+                    >
+                      Retry
+                    </button>
+                  </SwitcherNote>
+                ) : searchResults.length === 0 ? (
                   <SwitcherNote>{searching ? 'Searching…' : 'No matches in this workspace.'}</SwitcherNote>
                 ) : (
                   <div className="p-1.5">

@@ -40,3 +40,47 @@ describe('stripSnippetMarks', () => {
     )
   })
 })
+
+describe('splitSnippet / stripSnippetMarks agree on the visible text', () => {
+  // REGRESSION (ce-code-review, PR #446). `stripSnippetMarks` used to strip sentinels independently,
+  // so on an OUT-OF-ORDER sentinel the two disagreed: strip removed every `</mark>` wherever it sat,
+  // while the segmenter only consumes one that FOLLOWS a `<mark>`. The same row then showed different
+  // text depending on which path the UI took. Strip is now derived from the segmentation.
+  const cases = [
+    ['plain text, no marks', 'nothing to highlight here'],
+    ['a normal match', 'the <mark>quokka</mark> report'],
+    ['an orphan close before any open', 'a</mark>b<mark>c</mark>'],
+    ['a dangling open with no close', 'dangling <mark>open'],
+    ['an empty match', '<mark></mark>'],
+    ['nested opens', '<mark>a<mark>b</mark></mark>'],
+    ['the empty string', ''],
+  ] as const
+
+  it.each(cases)('%s', (_label, raw) => {
+    expect(stripSnippetMarks(raw)).toBe(splitSnippet(raw).map((s) => s.text).join(''))
+  })
+
+  it('preserves the surrounding text verbatim on a well-formed snippet', () => {
+    // The property that matters for the UI: the highlight is the ONLY thing the segmentation removes.
+    expect(stripSnippetMarks('the <mark>quokka</mark> report')).toBe('the quokka report')
+    expect(splitSnippet('the <mark>quokka</mark> report')).toEqual([
+      { text: 'the ', match: false },
+      { text: 'quokka', match: true },
+      { text: ' report', match: false },
+    ])
+  })
+
+  it('an orphan close is kept as literal text, not silently swallowed', () => {
+    // Dropping it would rewrite what the operator actually said. It is a spurious-looking string in
+    // the snippet, which is the documented cosmetic trade-off — never a lost character.
+    expect(splitSnippet('a</mark>b<mark>c</mark>')).toEqual([
+      { text: 'a</mark>b', match: false },
+      { text: 'c', match: true },
+    ])
+  })
+
+  it('the empty snippet yields no segments, so the row falls back to the plain string', () => {
+    expect(splitSnippet('')).toEqual([])
+    expect(stripSnippetMarks('')).toBe('')
+  })
+})
