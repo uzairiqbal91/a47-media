@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
 
 /**
  * BEHAVIORAL proof that every live publishing surface enforces the editorial
@@ -89,6 +91,16 @@ import { POST as wpPublish } from '@/app/api/social/wordpress/publish/route'
  * thing under test. A single image makes it format-eligible for the
  * Post for Me route and satisfies the LinkedIn image routes.
  */
+/** Every route the behavioral cases below actually drive. */
+const COVERED_ROUTES = [
+  'social/post/route.ts',
+  'linkedin/post-text/route.ts',
+  'linkedin/post-image/route.ts',
+  'linkedin/post-multi-image/route.ts',
+  'x/post/route.ts',
+  'social/wordpress/publish/route.ts',
+]
+
 const REJECTED_CLIENT_PIECE = {
   id: 'co',
   run_id: 'run-1',
@@ -176,7 +188,8 @@ describe('every live publishing surface refuses an unapproved client piece', () 
   }
 
   it('POST /api/social/wordpress/publish (publishes to the CLIENT own live site)', async () => {
-    vi.mocked(createServiceClient).mockResolvedValue(service(REJECTED_CLIENT_PIECE) as never)
+    const svc = service(REJECTED_CLIENT_PIECE)
+    vi.mocked(createServiceClient).mockResolvedValue(svc as never)
 
     const res = await wpPublish(
       jsonReq('http://localhost/api/social/wordpress/publish', { contentOutputId: 'co' }),
@@ -187,6 +200,10 @@ describe('every live publishing surface refuses an unapproved client piece', () 
       error: expect.stringMatching(/must be approved/),
     })
     expect(publishToWordPress).not.toHaveBeenCalled()
+    // And the CAS claim was never reached, so no content_output_posts row is
+    // stranded at 'uploading' -- which would 409 every later legitimate publish
+    // of this output. The other five routes assert this via tryClaimPostUpload.
+    expect(svc.rpc).not.toHaveBeenCalled()
   })
 })
 
@@ -205,8 +222,47 @@ describe('an APPROVED client piece is not blocked by the approval gate', () => {
       }),
     )
 
-    // No social_connections row -> 400 "not connected", which proves the gate passed.
+    // Assert the EXACT downstream refusal, not merely "not the approval error":
+    // a bare negative assertion would also be satisfied by a 500 or an early 404
+    // that never reached the gate, quietly turning this into a vacuous test.
+    // "not connected" comes from the social_connections lookup, which sits after
+    // the gate -- so seeing it proves the gate let an approved piece through.
     const body = (await res.json()) as { error?: string }
-    expect(body.error ?? '').not.toMatch(/must be approved/)
+    expect(body.error).toMatch(/is not connected/)
+  })
+})
+
+/**
+ * Completeness: the six handlers driven above must BE the full set of
+ * platform-submitting routes. Without this, adding a seventh surface would only
+ * have to satisfy the structural grep in publish-surface-coverage.test.ts and
+ * could skip the behavioral proof entirely -- which is the weaker guarantee that
+ * let an ungated WordPress route ship in the first place.
+ */
+describe('the behavioral suite covers every platform-submitting route', () => {
+  it('matches the structurally discovered surface list', () => {
+    const API_ROOT = path.join(process.cwd(), 'src/app/api')
+    const MARKERS = [
+      /api\.(twitter|x)\.com\/2\/tweets/,
+      /rest\/posts|\/ugcPosts/,
+      /publishToWordPress\s*\(/,
+      /\bcreatePost\s*\(/,
+    ]
+    const walk = (dir: string): string[] =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        const full = path.join(dir, e.name)
+        if (e.isDirectory()) return walk(full)
+        return e.name === 'route.ts' ? [full] : []
+      })
+
+    const discovered = walk(API_ROOT)
+      .filter((f) => {
+        const src = fs.readFileSync(f, 'utf8')
+        return MARKERS.some((m) => m.test(src))
+      })
+      .map((f) => path.relative(API_ROOT, f).replace(/\\/g, '/'))
+      .sort()
+
+    expect(discovered).toEqual(COVERED_ROUTES.slice().sort())
   })
 })

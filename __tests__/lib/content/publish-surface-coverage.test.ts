@@ -31,6 +31,7 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceCl
 // which would make the routes call `undefined(...)` and 500 before their real gate runs.
 vi.mock('@/lib/social/verify-ownership', () => ({
   verifyContentOutputOwnership: vi.fn(),
+  verifyContentOutputWorkspace: vi.fn(),
   blockedByApprovalGate: vi.fn(async () => ({ blocked: null, exemptedAsRegulated: false })),
   APPROVAL_REQUIRED_MESSAGE: 'This piece must be approved in the client workspace before it can be published.',
 }))
@@ -684,9 +685,12 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
   // marker's job here is to fail loudly when a NEW submitting route appears
   // without the gate.
   //
-  // It must match the CALL, not the import: `/blockedByApprovalGate/` alone is
-  // satisfied by the import line, so deleting the call would still pass.
-  const APPROVAL_GATE_MARKER = /blockedByApprovalGate\s*\([\s\S]{0,400}?\.blocked/
+  // It must match the CALL and its OWN enforcement, not the import: plain
+  // `/blockedByApprovalGate/` is satisfied by the import line, and a bare
+  // `.blocked` within N chars is satisfied by the unrelated `sourced.blocked`
+  // every caption route already has in scope. Backreference the bound variable.
+  const APPROVAL_GATE_MARKER =
+    /const\s+(\w+)\s*=\s*await\s+blockedByApprovalGate\s*\([\s\S]{0,400}?if\s*\(\s*\1\.blocked\s*\)/
 
   it('every platform-submitting route wires the editorial approval gate', () => {
     const offenders = platformRoutes.filter((f) => !APPROVAL_GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
