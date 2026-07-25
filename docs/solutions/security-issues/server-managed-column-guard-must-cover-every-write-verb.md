@@ -1,7 +1,7 @@
 ---
 title: "Server-managed column guard must cover every write verb: column REVOKE no-op, then UPDATE-only trigger left INSERT wide open"
 date: 2026-07-16
-last_updated: 2026-07-17
+last_updated: 2026-07-25
 category: security-issues
 module: client-workspaces-onboarding-gate
 problem_type: security_issue
@@ -11,8 +11,8 @@ symptoms:
   - "PR #354's `REVOKE UPDATE (onboarding_status, onboarded_at, onboarded_by, content_language) ON public.client_workspaces FROM authenticated, anon;` is accepted by Postgres and changes nothing"
   - "`has_column_privilege` still returns true for all four onboarding-gate columns after that migration runs, because `authenticated` holds TABLE-level UPDATE, which implies every column, and a column-level REVOKE only removes column-specific grants"
   - "PR #356's fix (a `BEFORE UPDATE` trigger raising 42501 on a client write to the gate columns) is the correct mechanism but only guards one verb"
-  - "`client_workspaces`' only RLS policy, `owner_all FOR ALL TO authenticated USING (created_by = auth.uid() AND archived_at IS NULL) WITH CHECK (created_by = auth.uid())`, has no `is_staff` predicate, and `authenticated` holds a table-level INSERT grant"
-  - "Any signed-in non-staff user can INSERT a `client_workspaces` row directly via PostgREST already `onboarding_status = 'onboarded'` with a forged `onboarded_by`/`onboarded_at` and an unvalidated `content_language`, entirely bypassing the `is_staff` check that only exists in `POST /api/workspaces` \u2014 reproduced live against the integration database"
+  - "AS OF 2026-07-16: `client_workspaces`' only RLS policy, `owner_all FOR ALL TO authenticated USING (created_by = auth.uid() AND archived_at IS NULL) WITH CHECK (created_by = auth.uid())`, has no `is_staff` predicate, and `authenticated` holds a table-level INSERT grant (the predicate was added 2026-07-18 by PR #375 \u2014 see the 2026-07-25 update in Prevention)"
+  - "Any signed-in non-staff user can INSERT a `client_workspaces` row directly via PostgREST already `onboarding_status = 'onboarded'` with a forged `onboarded_by`/`onboarded_at` and an unvalidated `content_language`, entirely bypassing the `is_staff` check that only exists in `POST /api/workspaces` \u2014 reproduced live against the integration database (no longer reachable since PR #375; the trigger is what still blocks the forged values)"
 root_cause: missing_validation
 resolution_type: migration
 related_components:
@@ -40,12 +40,15 @@ server alone is supposed to own:
 - `onboarding_status` — the O6 hard gate. `'onboarded'` unlocks the workspace's Chat/Content/Automations tabs.
 - `onboarded_by` / `onboarded_at` — the approval audit trail. The approve route derives the approver
   from the session server-side *precisely* so it cannot be forged.
-- `content_language` — reaches the agent's system prompt verbatim. `src/lib/agent/workspace-context.ts:151`
+- `content_language` — reaches the agent's system prompt verbatim. `src/lib/agent/workspace-context.ts:153-155`
   interpolates it into `Every piece you generate for this client … MUST be written in ${langName} (${contentLanguage})`.
 
 `client_workspaces` carries exactly one RLS policy:
 
 ```sql
+-- as of 2026-07-16, when this bug was live. An `is_staff(auth.uid())` predicate was added to both
+-- clauses on 2026-07-18 by PR #375 — see the 2026-07-25 update in Prevention. The column guard below
+-- is still required either way.
 owner_all  FOR ALL  TO authenticated
   USING      (created_by = auth.uid() AND archived_at IS NULL)
   WITH CHECK (created_by = auth.uid())
@@ -101,7 +104,7 @@ half the coverage — because the reasoning stopped at UPDATE.
 
 `owner_all` is `FOR ALL`, so it covers INSERT; its `WITH CHECK` is `created_by = auth.uid()` with
 **no `is_staff` predicate**; and `authenticated`'s table GRANT includes INSERT. `is_staff` lives only
-in the route — `src/app/api/workspaces/route.ts:50` — and `/rest/v1/client_workspaces` does not go
+in the route — `src/app/api/workspaces/route.ts:51` — and `/rest/v1/client_workspaces` does not go
 through routes. So any signed-in **non-staff** user could:
 
 ```sql
@@ -122,7 +125,7 @@ and missed it on INSERT.
 ## Solution
 
 `supabase/migrations/20260716_client_onboarding_status_block_writes.sql` — trigger on
-**`BEFORE INSERT OR UPDATE`**, branching on `TG_OP`. Abridged from lines 93-134 (the file's inline
+**`BEFORE INSERT OR UPDATE`**, branching on `TG_OP`. Abridged from lines 99-140 (the file's inline
 comments are elided here; read the file for the reasoning):
 
 ```sql
@@ -162,6 +165,8 @@ CREATE TRIGGER client_workspaces_block_client_writes_trg
   FOR EACH ROW EXECUTE FUNCTION public.client_workspaces_block_client_writes();
 ```
 
+*(The guarded set has since grown to five columns: `supabase/migrations/20260720_client_workspaces_personal_flag.sql:43-73` adds an `is_personal` clause to both arms of this same function. The shape above is unchanged.)*
+
 Three details carry the design:
 
 **There is no `OLD` on an INSERT.** Referencing `OLD.col` in an INSERT trigger raises
@@ -169,7 +174,7 @@ Three details carry the design:
 comparison. It compares against the **server defaults** instead.
 
 **Compare-to-defaults, not blanket reject.** The legitimate Add Client path
-(`POST /api/workspaces`, `src/app/api/workspaces/route.ts:113-128`) inserts with a **user-scoped**
+(`POST /api/workspaces`, `src/app/api/workspaces/route.ts:113-131`, the `onboarding_status: 'onboarding'` line at `:130`) inserts with a **user-scoped**
 client and explicitly sets `onboarding_status: 'onboarding'`. A blanket "clients may not INSERT this
 table" would break it. Comparing to defaults is a no-op for the legit insert and rejects a forged row.
 
@@ -194,7 +199,7 @@ A **trigger** is the only mechanism here that is both actually enforced and colu
 |---|---|
 | Column REVOKE | Silently no-ops under a table-level grant. |
 | Drop table grant + per-column GRANT | Works, but new columns are silently un-writable forever after. |
-| Add `is_staff` to `owner_all` | The durable root-cause fix — but it is a *row*-level predicate, so it cannot distinguish `name` from `onboarding_status`, and it rewrites a pre-existing policy that also governs `name`/`slug`/`agent_config`. Deliberately deferred to its own pass with its own tests. |
+| Add `is_staff` to `owner_all` | The durable root-cause fix — but it is a *row*-level predicate, so it cannot distinguish `name` from `onboarding_status`, and it rewrites a pre-existing policy that also governs `name`/`slug`/`agent_config`. Deliberately deferred to its own pass with its own tests. **Shipped 2026-07-18 in PR #375** — see the 2026-07-25 update in Prevention. It closed the *reachability*, not the need for this trigger. |
 | BEFORE INSERT OR UPDATE trigger | Column-scoped, verb-complete, and it fires regardless of which client speaks to Postgres. |
 
 The trigger sits **below** PostgREST, so a route bypass gains nothing. RLS still confines everything
@@ -260,7 +265,7 @@ have no reachable-by-strangers INSERT; on `client_workspaces`, INSERT is the *ea
 > *record the rationale*, not just *re-derive the scope*.
 >
 > Note also that identity is **not** the discriminator, tempting as it is: both tables are created
-> through the owner's own RLS client (`src/app/api/workspaces/route.ts:44` and the storyboard route
+> through the owner's own RLS client (`src/app/api/workspaces/route.ts:45` and the storyboard route
 > both call `createClient()`). What separates them is the **value** the legitimate creation writes —
 > here a fixed default (`'onboarding'`) a guard can name, there a real server-decided value nothing
 > can. That is why *this* table's narrow INSERT arm works and why no form of one transfers.
@@ -274,24 +279,63 @@ have no reachable-by-strangers INSERT; on `client_workspaces`, INSERT is the *ea
 >
 > Full account, including the probe that proves both directions:
 > [`story-studio-camera-move-guard-stale-migration-claim-and-verb-copy-trap.md`](story-studio-camera-move-guard-stale-migration-claim-and-verb-copy-trap.md).
+>
+> **`motion_board_status` is no longer uncovered** either — `supabase/migrations/20260720_extend_story_block_client_writes_motion_board_status.sql:74-77` added it to
+> `story_studio_block_client_writes`, keeping that family's deliberate BEFORE-UPDATE-only scope.
+
+> **Update (2026-07-25) — the root cause this doc left standing is closed, and a third axis appeared.**
+>
+> **#357 is closed.** PR #375 ("fix(security): gate `client_workspaces.owner_all` on `is_staff()`")
+> merged 2026-07-17 and reached prod 2026-07-18 via
+> `supabase/migrations/20260718_harden_client_workspaces_owner_all_staff_gate.sql`. The live policy now
+> reads (verified against prod's catalog):
+>
+> ```sql
+> owner_all  FOR ALL  TO authenticated
+>   USING      (created_by = auth.uid() AND is_staff(auth.uid()) AND archived_at IS NULL)
+>   WITH CHECK (created_by = auth.uid() AND is_staff(auth.uid()))
+> ```
+>
+> So the headline reachability above — *"INSERT needs only a signup"* — **is closed at the policy
+> layer**. Everything in Problem, Symptoms and What Didn't Work is the state as of 2026-07-16 and is
+> retained as the historical record, not as current fact.
+>
+> **What did not change, and is the reason this doc still matters:** the trigger is still what makes
+> those columns server-managed. `is_staff` is a *row*-level predicate — it decides *who* may touch the
+> row, never *which columns* they may touch. A staff owner passing `owner_all` can still reach their own
+> workspace over PostgREST, and it is the trigger, not the policy, that stops them stamping a forged
+> `onboarded_by` on it. The policy narrowed the population; the column guard is unchanged in necessity.
+> Read the two as layers, and note the order they arrived in: the row-level fix was the *durable*
+> answer and still needed the column guard beside it.
+>
+> **A third axis has since been found.** Verb coverage is necessary and not sufficient — within a single
+> verb there are multiple *causes* of a write, and `IS DISTINCT FROM OLD` cannot tell them apart. On
+> `agent_conversations`/`agent_messages` this exact guard shape rejected the foreign key's own
+> `ON DELETE SET NULL` referential action (Postgres runs it as a real `UPDATE`), which aborted a
+> `publishers` self-delete that an RLS policy deliberately permits. Verb coverage there was *correct*
+> and the guard still broke a supported capability.
+> [`../database-issues/before-update-guard-rejected-its-own-fk-on-delete-set-null.md`](../database-issues/before-update-guard-rejected-its-own-fk-on-delete-set-null.md)
+> — **read it before writing or reviewing any guard in this family.** "Enumerate the verbs" (this doc)
+> and "re-derive the scope per table" (the camera-move doc) are the first two axes; that doc is the
+> third.
 
 **Guard tests must be mutation-tested — a guard test that passes proves nothing until you have shown
 it can fail.** Three traps hit in this session, all in `__tests__/integration/rls-smoke.test.ts`:
 
 1. **A post-hoc "and the row is still locked" re-read is vacuous.** `asRole` in
-   `__tests__/integration/db.ts:42` always `ROLLBACK`s (by design — a leaked row would make the next
+   `__tests__/integration/db.ts` always `ROLLBACK`s (`:66-68`) (by design — a leaked row would make the next
    run lie), so an admin re-read afterwards returns the *seeded* value whether the trigger blocked
    the write or waved it through. That assertion passed with the trigger physically disabled. The
    real assertion is the raised 42501 itself: `expect(pgErrorCode(err)).toBe('42501')`.
 2. **One test forging three columns at once means deleting any single clause from the guard leaves
-   the suite green.** One forged column per test. The `it.each` at rls-smoke:1134 pins each of the
+   the suite green.** One forged column per test. The `it.each` at rls-smoke:1135 pins each of the
    four independently — `content_language` most of all, since its only other coverage is an UPDATE.
 3. **The correct failure signature for a guard test is the exploit.** Reverting the trigger to
    `BEFORE UPDATE` made the INSERT test fail with `expected null not to be null` — i.e. *the forged
    INSERT succeeded*. That is what a load-bearing guard test looks like when it goes red. If you
    cannot make it go red that way, it is not guarding anything.
 
-**Keep the happy-path test next to the guard tests.** rls-smoke:1156 asserts a client can still
+**Keep the happy-path test next to the guard tests.** rls-smoke:1157 asserts a client can still
 INSERT a normal, locked workspace. Without it, the next person tightens the guard into a blanket
 reject and breaks Add Client.
 
@@ -315,31 +359,55 @@ reject and breaks Add Client.
   write blocked **and** the real write path still succeeding) is the generalisation of this doc's
   "keep the happy-path test next to the guard tests".
 
-**The trigger-not-grant pattern now has three instances in this repo** — worth recognising as the
-house idiom for a server-managed column:
+**The trigger-not-grant pattern is now the house idiom for a server-managed column, with nine live
+instances** (was three when this doc was written — re-counted 2026-07-25 against the live catalog).
+This table is the canonical inventory; other docs in the family point here rather than duplicating it.
 
-| Instance | Verb scope | Where |
-|---|---|---|
-| `prevent_self_update_is_staff` — only `service_role` may flip `publishers.is_staff` | BEFORE UPDATE | `supabase/baseline/0001_public_schema.sql:667` (fn) / `:5707` (trigger) |
-| `story_studio_block_client_writes` — server-managed `story_*` output columns | **BEFORE UPDATE only** — an INSERT arm would break every storyboard generation (the route inserts via the user's RLS client) | `supabase/migrations/20260612_create_story_studio_tables.sql`, extended `20260623_extend_story_block_client_writes.sql`, then `20260716_extend_story_block_client_writes_camera_move.sql` |
-| `client_workspaces_block_client_writes` — the onboarding gate columns (this doc) | BEFORE INSERT OR UPDATE — INSERT is the easier door here, and the legitimate insert writes a fixed default a narrow arm can admit | `supabase/migrations/20260716_client_onboarding_status_block_writes.sql` |
+| Instance | Verb scope | Admits FK-cascade UPDATEs? | Where |
+|---|---|---|---|
+| `prevent_self_update_is_staff` — only `service_role` may flip `publishers.is_staff` | BEFORE **INSERT OR** UPDATE — extended from UPDATE-only to close the DELETE + re-INSERT self-grant chain | n/a — boolean, no FK | `supabase/baseline/0001_public_schema.sql:667` (fn) / `:5707` (trigger), extended `supabase/migrations/20260722_publishers_privileged_columns_block_insert.sql` (fn `:45-69`, trigger `:101-104`) |
+| `prevent_self_update_full_platform_access` — same, for `publishers.full_platform_access` | BEFORE INSERT OR UPDATE | n/a — boolean, no FK | `supabase/migrations/20260722_publishers_privileged_columns_block_insert.sql` (fn `:71-91`, trigger `:106-109`) |
+| `story_studio_block_client_writes` — server-managed `story_*` output columns | **BEFORE UPDATE only** — an INSERT arm would break every storyboard generation (the route inserts via the user's RLS client) | **No — latent defect** via `story_shots.video_generation_id` (`SET NULL` → `ai_video_generations`); dormant only because the app's delete route uses the service client | `supabase/migrations-archive/20260612_create_story_studio_tables.sql`, extended `supabase/migrations-archive/20260623_extend_story_block_client_writes.sql`, then `supabase/migrations/20260716_extend_story_block_client_writes_camera_move.sql` and `supabase/migrations/20260720_extend_story_block_client_writes_motion_board_status.sql` |
+| `client_workspaces_block_client_writes` — the onboarding gate columns + `is_personal` (this doc) | BEFORE INSERT OR UPDATE — INSERT is the easier door here, and the legitimate insert writes a fixed default a narrow arm can admit | **No, but documented and dormant** — `onboarded_by` is `SET NULL` → `auth.users`; GoTrue deletes as `supabase_auth_admin` with no JWT, so the escape hatch admits the cascade | `supabase/migrations/20260716_client_onboarding_status_block_writes.sql`, extended `supabase/migrations/20260720_client_workspaces_personal_flag.sql:43-73` |
+| `agent_video_block_client_writes` — `runs.storyboard` | BEFORE UPDATE | n/a | `supabase/migrations/20260718_agent_video_block_client_writes.sql` |
+| `agent_conversations_block_attribution_writes` — `started_by`, `archived_at`, `archived_by` | BEFORE INSERT OR UPDATE | **Yes** — `is_ri_detach` carve-out | `supabase/migrations/20260719_agent_chat_attribution_block_writes.sql`, extended `supabase/migrations/20260725_agent_conversations_archive.sql:134-198` |
+| `agent_messages_block_attribution_writes` — `sender_id` | BEFORE INSERT OR UPDATE | **Yes** — `is_ri_detach` carve-out | same two files as above |
+| `runs_block_workspace_reanchor` — `runs.client_workspace_id` / `metadata` | BEFORE UPDATE | n/a | `supabase/migrations/20260723_runs_block_workspace_reanchor.sql` |
+| `content_outputs_block_sources_writes` — `sources`, `research_derived`, `content_class`, `created_at` | BEFORE INSERT OR UPDATE | n/a | `supabase/migrations/20260721_add_content_output_sources.sql`, extended `supabase/migrations/20260724_add_content_output_class.sql` |
 
-The verb-scope column is the point of the table: **it differs per instance, and every instance is
-right for its own table.** Read it before borrowing any of them.
+The two right-hand columns are the point of the table: **both differ per instance, and every instance
+is right for its own table.** Read the row before borrowing the shape. The FK column was added
+2026-07-25 after the referential-action defect (third axis, linked above) — the two "No" rows are
+known-latent, not oversights.
 
 **GitHub:**
 
 - #354 — shipped the no-op column REVOKE.
 - #356 — replaced it with the trigger; review of that PR found the INSERT gap fixed here. Merged.
-- **#357 — open.** The root cause left standing: `client_workspaces.owner_all` has no `is_staff`
-  predicate, so a non-staff signup can still create a workspace — now only a *locked, unforged* one,
-  because of this trigger. Also tracks `agent_config`/`enabledTools` exposure under the same policy.
+- **#357 — CLOSED 2026-07-17 by PR #375.** It was the root cause left standing when this doc was
+  written: `client_workspaces.owner_all` had no `is_staff` predicate, so a non-staff signup could
+  create a workspace — a *locked, unforged* one, because of this trigger. The predicate landed
+  2026-07-18 (`supabase/migrations/20260718_harden_client_workspaces_owner_all_staff_gate.sql`); see
+  the 2026-07-25 update in Prevention for why the trigger is still required alongside it. The
+  `agent_config`/`enabledTools` exposure it also tracked should be confirmed separately — closing #357
+  addressed the policy predicate, not necessarily that.
 - #315 — the migration fresh-replay CI job and its REVOKE probe self-skip green. Directly relevant:
   it is why a migration whose filename sorted **before** the migration creating the column its FK
   referenced was not caught by CI (fixed in #356 by renaming). A REVOKE probe that never runs cannot
-  catch a REVOKE that does nothing.
+  catch a REVOKE that does nothing. **Since resolved by PR #388** — the self-skipping gate was
+  deleted, the probe now enforces on a baseline-seeded replay with red/green proven, and the
+  migrations tree was split into live `supabase/migrations/`, `supabase/migrations-archive/`, and prepared (which is why several paths
+  in this doc were re-pointed on 2026-07-25).
 - #270 — revoke `authenticated` EXECUTE on legacy `SECURITY DEFINER` RPCs.
 
-**Project rules this reinforces:** CLAUDE.md's *"check `is_staff(auth.uid())` in any new RLS policy
-on a Clients-section table"* — `client_workspaces` is the one Clients-section table that does not
-(#357). See also `docs/WORKSPACE-MODEL.md`.
+**Project rules this reinforces.** Both CLAUDE.md lines this section originally quoted have since been
+rewritten, so they are paraphrased rather than quoted here (re-checked 2026-07-25):
+
+- The Clients-section `is_staff` rule now appears as the **"Workspace authorization — ONE predicate"**
+  bullet (`created_by = actor OR is_staff(actor)` via `resolveWorkspaceActor()`). `client_workspaces`
+  is no longer the exception it was when this doc was written — `owner_all` carries `is_staff` directly
+  since PR #375.
+- The trigger-gap bullet this doc pointed at is gone from CLAUDE.md; the server-managed-column rules
+  now live in this doc, the two siblings above, and the `Server-managed column` entry in `CONCEPTS.md`.
+
+See also `docs/WORKSPACE-MODEL.md`.
