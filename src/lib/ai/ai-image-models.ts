@@ -101,6 +101,13 @@ export const SEEDREAM_PRO_MAX_REFERENCE_IMAGES = 10
 /** GPT Image 2 accepts up to 10 input images. */
 export const GPT_IMAGE_2_MAX_REFERENCE_IMAGES = 10
 
+/** Per-model batch cap — single source of truth for route validation, UI gating, and help content.
+ *  GPT Image 2 returns one image per request; Seedream accepts a full batch. Help content MUST
+ *  derive from this rather than quoting `MAX_BATCH_SIZE`, which is only the Seedream ceiling. */
+export function maxBatchFor(model: ImageModelId): number {
+  return model === 'gpt-image-2' ? 1 : MAX_BATCH_SIZE
+}
+
 /** Per-model reference-image cap — single source of truth for route validation and UI gating.
  *  Seedream 5.0 accepts 14; Pro hard-errors above 10 (BytePlus contract); GPT is sliced server-side at 10. */
 export function maxReferenceImagesFor(model: ImageModelId): number {

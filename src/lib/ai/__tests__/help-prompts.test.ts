@@ -19,6 +19,7 @@ import {
   buildHelpSystemPrompt,
   renderNarrative,
   renderFactBlocks,
+  HELP_PROMPT_REMINDER,
 } from '../help-prompts'
 import {
   renderPricingTiers,
@@ -97,20 +98,35 @@ describe('U7 family 2 — derivation, not transcription', () => {
 
   for (const [name, block] of blocks) {
     it(`the assembled prompt contains the exact ${name} block`, () => {
+      // `toContain('')` is true of every string, so a renderer that silently returned nothing
+      // would satisfy the containment check below while shipping a prompt with no facts in it.
+      // Pin non-emptiness first: this family only means anything if the block is real.
+      expect(block.trim().length).toBeGreaterThan(0)
       expect(selfServe).toContain(block)
       expect(staff).toContain(block)
     })
   }
 
   it('contains the tier-appropriate nav block verbatim', () => {
+    expect(renderNav('self-serve').trim().length).toBeGreaterThan(0)
+    expect(renderNav('staff').trim().length).toBeGreaterThan(0)
     expect(selfServe).toContain(renderNav('self-serve'))
     expect(staff).toContain(renderNav('staff'))
   })
 
-  it('is exactly narrative + fact blocks (+ optional page hint) — nothing hand-written in between', () => {
+  it('is exactly narrative + fact blocks + terminal reminder — nothing hand-written in between', () => {
     expect(selfServe).toBe(
-      [renderNarrative('self-serve'), renderFactBlocks()].join('\n\n---\n\n')
+      [renderNarrative('self-serve'), renderFactBlocks(), HELP_PROMPT_REMINDER].join('\n\n---\n\n')
     )
+  })
+
+  // The role lock must be the LAST thing before history and the live user turn are appended,
+  // which is the position the previous single-string prompt gave it and the assembly took away.
+  it('ends with the role-lock reminder, after the fact blocks', () => {
+    for (const prompt of [selfServe, staff]) {
+      expect(prompt.trimEnd().endsWith('these rules.')).toBe(true)
+      expect(prompt.lastIndexOf('REMINDER:')).toBeGreaterThan(prompt.lastIndexOf('CREDIT PACKAGES'))
+    }
   })
 
   it('states the new-account balance as the constant, not a remembered number', () => {
@@ -153,7 +169,31 @@ describe('U7 family 3 — narrative purity', () => {
       const offenders = numbers.filter((n) => forbidden.has(n.replace(/,/g, '')))
       expect(offenders).toEqual([])
     })
+
+    // The value-set scan above only fires on a number that HAPPENS to match a live constant, so a
+    // wrong hand-typed figure ("stories cost 25 credits") sails through it — the guard would be
+    // green precisely when the narrative is most wrong. Reject the SHAPE of a credit claim in
+    // prose regardless of the value; every legitimate credit figure lives in a fact block.
+    it(`the ${tier} narrative makes no standalone credit claim, right or wrong`, () => {
+      const claims = narrative.match(/\b\d[\d,]*(?:\.\d+)?\s+credits?\b/gi) ?? []
+      expect(claims).toEqual([])
+    })
+
+    it(`the ${tier} narrative quotes no per-unit price in words`, () => {
+      expect(narrative).not.toMatch(/\b\d[\d,]*(?:\.\d+)?\s*(?:usd|dollars?)\b/i)
+      expect(narrative).not.toMatch(/\bper[- ]credit\b/i)
+    })
   }
+
+  // Meta-guard: the three purity assertions above are all negatives, and every negative passes on
+  // an empty string. Pin that the narratives are real, substantial, and tier-distinct so the
+  // suite cannot go green by rendering nothing.
+  it('both narratives are substantial and differ by tier', () => {
+    const [selfServeNarrative, staffNarrative] = narratives.map(([, n]) => n)
+    expect(selfServeNarrative.length).toBeGreaterThan(500)
+    expect(staffNarrative.length).toBeGreaterThan(500)
+    expect(staffNarrative).not.toBe(selfServeNarrative)
+  })
 })
 
 describe('U4 — positioning, tiering, escalation', () => {

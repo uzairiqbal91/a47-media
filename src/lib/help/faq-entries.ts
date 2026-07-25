@@ -43,7 +43,9 @@ export interface GettingStartedStep {
  * Split a rendered fact block into display bullets. Continuation lines (an indented follow-on
  * such as a worked example) fold into the bullet above them rather than becoming their own.
  */
-function bulletsFrom(block: string): string[] {
+/** Exported so tests can pin an entry's bullets to the exact renderer output rather than
+ *  re-deriving the split and drifting from it. */
+export function bulletsFrom(block: string): string[] {
   const bullets: string[] = []
   for (const line of block.split('\n')) {
     const trimmed = line.trim()
@@ -73,8 +75,11 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
   },
   {
     question: 'How do I generate an AI image?',
-    answer: `Go to AI Images from the sidebar. Enter a prompt, choose a model and an image size, and generate — up to ${MAX_BATCH_SIZE} images per batch. Upload or select reference images to guide the style. A generated image can be reused as a reference for video generation.`,
-    bullets: bulletsFrom(renderImageModels('studio')),
+    // The batch ceiling is per-model — see renderImageCosts. Keep the prose on the general case
+    // and let the rendered cost bullet carry the per-model exceptions, so this answer cannot
+    // promise a batch size the route refuses.
+    answer: `Go to AI Images from the sidebar. Enter a prompt, choose a model and an image size, and generate — up to ${MAX_BATCH_SIZE} images per batch, though some models return a single image per request. Upload or select reference images to guide the style. A generated image can be reused as a reference for video generation.`,
+    bullets: [...bulletsFrom(renderImageModels('studio')), ...bulletsFrom(renderImageCosts())],
   },
   {
     question: 'What are credits and how do they work?',

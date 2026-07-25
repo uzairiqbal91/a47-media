@@ -22,11 +22,14 @@ interface ChatMessage {
  * matching a known dashboard route. Anything else is dropped silently rather than 400'd, since a
  * bad hint should never cost the user their answer.
  */
-function sanitizePathname(raw: unknown): string | undefined {
+function sanitizePathname(raw: unknown, isStaff: boolean): string | undefined {
   if (typeof raw !== 'string') return undefined
   if (raw.length > MAX_PATHNAME_LENGTH) return undefined
   if (!raw.startsWith('/')) return undefined
-  const known = knownRoutes()
+  // Scoped to the tier's own routes: a self-serve caller posting a staff-only route is treated
+  // as posting an unknown route. `navLabelForPath` applies the same tier filter, so the two
+  // checks cannot drift apart.
+  const known = knownRoutes(isStaff ? 'staff' : 'self-serve')
   return known.some((route) => raw === route || raw.startsWith(`${route}/`)) ? raw : undefined
 }
 
@@ -76,19 +79,23 @@ export async function POST(request: NextRequest) {
         msg.content.length <= MAX_MESSAGE_LENGTH
       )
 
-    // Tier resolution. `publishers` is keyed by `id`, not `publisher_id` (that column is always
-    // NULL). A missing row (PGRST116) or any read error degrades to self-serve — the failure mode
-    // must never be the *higher* tier.
-    const { data: publisher } = await supabase
-      .from('publishers')
-      .select('is_staff')
-      .eq('id', user.id)
-      .single()
-    const isStaff = publisher?.is_staff === true
+    // Tier resolution goes through the shared `is_staff` RPC, the codified staff gate used by
+    // every other call site (docs/solutions/conventions/is-staff-rpc-staff-gate-security-model.md).
+    // Its server-side COALESCE(...,false) removes the missing-row case by construction. A read
+    // error degrades to self-serve — the failure mode must never be the *higher* tier — but it is
+    // logged rather than dropped, so a systemic outage is visible instead of silently demoting
+    // every staff user.
+    const { data: isStaffFlag, error: staffError } = await supabase.rpc('is_staff', {
+      uid: user.id,
+    })
+    if (staffError) {
+      console.error('[Help Chat] is_staff RPC failed; degrading to self-serve', staffError)
+    }
+    const isStaff = isStaffFlag === true
 
     const systemPrompt = buildHelpSystemPrompt({
       isStaff,
-      pathname: sanitizePathname(pathname),
+      pathname: sanitizePathname(pathname, isStaff),
     })
 
     const messages: OpenRouterMessage[] = [

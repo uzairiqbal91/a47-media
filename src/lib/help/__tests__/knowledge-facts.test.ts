@@ -193,18 +193,40 @@ describe('renderNav — tiering', () => {
 })
 
 describe('pathname validation helpers', () => {
-  it('knownRoutes covers every nav href plus the help page', () => {
-    const routes = knownRoutes()
-    for (const item of [...navItems, ...staffOnlyNavItems]) {
+  it('knownRoutes covers every shared nav href plus the help page', () => {
+    const routes = knownRoutes('self-serve')
+    for (const item of navItems) {
       expect(routes).toContain(item.href)
     }
     expect(routes).toContain('/dashboard/help')
   })
 
+  it('knownRoutes adds staff hrefs for staff and withholds them from self-serve', () => {
+    const staffRoutes = knownRoutes('staff')
+    const selfServeRoutes = knownRoutes('self-serve')
+    expect(staffOnlyNavItems.length).toBeGreaterThan(0)
+    for (const item of staffOnlyNavItems) {
+      expect(staffRoutes).toContain(item.href)
+      expect(selfServeRoutes).not.toContain(item.href)
+    }
+  })
+
+  it('defaults to the self-serve route set when no tier is given', () => {
+    expect(knownRoutes()).toEqual(knownRoutes('self-serve'))
+  })
+
   it('maps a known dashboard path to its nav label', () => {
     expect(navLabelForPath('/dashboard/story-studio')).toBe('Story Studio')
     expect(navLabelForPath('/dashboard/story-studio/abc-123')).toBe('Story Studio')
-    expect(navLabelForPath('/mission-control')).toBe('Mission Control')
+  })
+
+  // A nav label is the only client-influenced text that reaches the prompt, so it is scoped to
+  // the tier that can actually see that surface: a self-serve caller must not be able to name a
+  // staff-only route and have the assistant echo it back.
+  it('resolves a staff-only route only for the staff tier', () => {
+    expect(navLabelForPath('/mission-control', 'staff')).toBe('Mission Control')
+    expect(navLabelForPath('/mission-control', 'self-serve')).toBeNull()
+    expect(navLabelForPath('/mission-control')).toBeNull()
   })
 
   it('returns null for anything unrecognized, absolute-looking or not', () => {

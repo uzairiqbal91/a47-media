@@ -542,6 +542,22 @@ export const AI_VIDEO_MODELS = {
 export type ModelId = keyof typeof AI_VIDEO_MODELS
 export type Provider = (typeof AI_VIDEO_MODELS)[ModelId]['provider']
 
+/**
+ * Provider display names — single source of truth, keyed on `Provider` so that adding a provider
+ * to `AI_VIDEO_MODELS` without naming it here is a compile error rather than a blank label.
+ * Lives next to the type it is keyed on so UI and help content read the same mapping.
+ */
+export const PROVIDER_LABELS: Record<Provider, string> = {
+  byteplus: 'BytePlus',
+  google: 'Google',
+  dashscope: 'DashScope',
+}
+
+/** Tolerant lookup for callers holding an unnarrowed provider string (e.g. a historical DB row). */
+export function providerLabel(provider: string): string {
+  return PROVIDER_LABELS[provider as Provider] ?? provider
+}
+
 /** Display labels for video cards — derived from AI_VIDEO_MODELS, plus legacy entries for historical rows */
 export const MODEL_LABELS: Record<string, string> = {
   ...Object.fromEntries(Object.entries(AI_VIDEO_MODELS).map(([id, m]) => [id, m.label])),

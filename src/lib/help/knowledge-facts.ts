@@ -21,12 +21,14 @@ import { CONTENT_CREDIT_COSTS } from '@/lib/credits/content-costs'
 import {
   AI_VIDEO_MODELS,
   calculateVideoCreditCost,
+  PROVIDER_LABELS,
   type Provider,
 } from '@/lib/ai/ai-video-models'
 import {
   AI_IMAGE_MODELS,
   IMAGE_CREDITS_PER_IMAGE,
   MAX_BATCH_SIZE,
+  maxBatchFor,
   type ImageModelId,
 } from '@/lib/ai/ai-image-models'
 import {
@@ -50,16 +52,6 @@ export type ImageSurface = 'studio' | 'pipeline'
 
 /** Models the automated pipelines never select. */
 const PIPELINE_EXCLUDED_IMAGE_MODELS: readonly ImageModelId[] = ['seedream-pro']
-
-/**
- * Provider display names. Typed as `Record<Provider, string>` deliberately: adding a provider to
- * `AI_VIDEO_MODELS` without naming it here is a compile error, not a silently blank label.
- */
-const PROVIDER_LABELS: Record<Provider, string> = {
-  byteplus: 'BytePlus',
-  google: 'Google',
-  dashscope: 'DashScope',
-}
 
 const perCreditFormat = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -154,7 +146,14 @@ export function renderImageModels(surface: ImageSurface): string {
 
 export function renderImageCosts(): string {
   const unit = IMAGE_CREDITS_PER_IMAGE === 1 ? 'credit' : 'credits'
-  return `- AI Image: ${IMAGE_CREDITS_PER_IMAGE} ${unit} per image, up to ${MAX_BATCH_SIZE} images per batch`
+  // The batch ceiling is per-model, not global: MAX_BATCH_SIZE is only the Seedream cap, and the
+  // route enforces `maxBatchFor(model)`. Name every model whose cap differs rather than quoting
+  // the ceiling alone — the old wording promised 4 images from a model that returns 1.
+  const exceptions = (Object.keys(AI_IMAGE_MODELS) as ImageModelId[])
+    .filter((id) => maxBatchFor(id) !== MAX_BATCH_SIZE)
+    .map((id) => `${AI_IMAGE_MODELS[id].label}: ${maxBatchFor(id)} per request`)
+  const suffix = exceptions.length > 0 ? ` (${exceptions.join('; ')})` : ''
+  return `- AI Image: ${IMAGE_CREDITS_PER_IMAGE} ${unit} per image, up to ${MAX_BATCH_SIZE} images per batch${suffix}`
 }
 
 // ── Avatars ─────────────────────────────────────────────────────────────────
@@ -162,9 +161,13 @@ export function renderImageCosts(): string {
 /** Avatar cost is per second of AUDIO — the script's spoken length sets the video length, so
  *  there is no flat per-video price to quote and the assistant must not invent one. */
 export function renderAvatarCosts(): string {
+  // Both constants are env-overridable, so the plural has to be derived the way renderContentCosts
+  // derives it — a hardcoded "credits" reads wrong the moment a deployment sets either to 1.
+  const perSecondUnit = AVATAR_CREDITS_PER_SECOND === 1 ? 'credit' : 'credits'
+  const portraitUnit = AVATAR_PORTRAIT_CREDITS === 1 ? 'credit' : 'credits'
   return [
-    `- AI Avatar video: ${AVATAR_CREDITS_PER_SECOND} credits per second of audio — the script's spoken length sets the video length, so there is no flat per-video price`,
-    `- Generating an avatar portrait: ${AVATAR_PORTRAIT_CREDITS} credit`,
+    `- AI Avatar video: ${AVATAR_CREDITS_PER_SECOND} ${perSecondUnit} per second of audio — the script's spoken length sets the video length, so there is no flat per-video price`,
+    `- Generating an avatar portrait: ${AVATAR_PORTRAIT_CREDITS} ${portraitUnit}`,
     `- Output is always ${AVATAR_ASPECT_RATIO}; the exact charge is shown before you confirm, and a failed render is refunded automatically`,
   ].join('\n')
 }
@@ -196,8 +199,7 @@ export function renderNewAccountBalance(): string {
 // ── Navigation ──────────────────────────────────────────────────────────────
 
 export function renderNav(tier: HelpTier): string {
-  const items = tier === 'staff' ? [...navItems, ...staffOnlyNavItems] : navItems
-  return items.map((item) => `- ${item.label} — ${item.href}`).join('\n')
+  return navItemsFor(tier).map((item) => `- ${item.label} — ${item.href}`).join('\n')
 }
 
 /**
@@ -206,18 +208,30 @@ export function renderNav(tier: HelpTier): string {
  * It is matched against this list before it can reach the prompt, so it cannot become an
  * injection vector. Privilege NEVER comes from the client.
  */
-export function knownRoutes(): readonly string[] {
+export function knownRoutes(tier: HelpTier = 'self-serve'): readonly string[] {
   return [
-    ...navItems.map((i) => i.href),
-    ...staffOnlyNavItems.map((i) => i.href),
+    ...navItemsFor(tier).map((i) => i.href),
     '/dashboard/help',
   ]
 }
 
-/** The nav label for a validated pathname, or null when it matches nothing known. */
-export function navLabelForPath(pathname: string | null | undefined): string | null {
+/**
+ * Nav entries visible to a tier. Staff-only entries are withheld from self-serve everywhere,
+ * including pathname resolution: a self-serve caller who posts `pathname: '/mission-control'`
+ * must not get "The user is on Mission Control" back in their prompt. The tier is already
+ * resolved server-side by the time either helper runs, so there is no reason to be tier-blind.
+ */
+function navItemsFor(tier: HelpTier) {
+  return tier === 'staff' ? [...navItems, ...staffOnlyNavItems] : [...navItems]
+}
+
+/** The nav label for a validated pathname, or null when it matches nothing known to that tier. */
+export function navLabelForPath(
+  pathname: string | null | undefined,
+  tier: HelpTier = 'self-serve'
+): string | null {
   if (typeof pathname !== 'string' || !pathname.startsWith('/')) return null
-  const all = [...navItems, ...staffOnlyNavItems]
+  const all = navItemsFor(tier)
   // Longest href first so `/dashboard/settings` never shadows a longer sibling route.
   const match = [...all]
     .sort((a, b) => b.href.length - a.href.length)

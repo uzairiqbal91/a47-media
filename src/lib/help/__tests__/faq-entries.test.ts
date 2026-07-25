@@ -13,13 +13,21 @@ import {
   FAQ_ENTRIES,
   GETTING_STARTED_STEPS,
   faqEntryText,
+  bulletsFrom,
 } from '../faq-entries'
 import {
   renderVideoModels,
   renderPricingTiers,
   renderContentCosts,
+  renderImageModels,
+  renderImageCosts,
   visibleVideoModels,
 } from '../knowledge-facts'
+
+/** Escape a model label so it can be matched literally — labels carry `.` and other metachars. */
+function escapeForRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
 import { PRICING_TIERS } from '@/lib/credits/constants'
 import { CONTENT_CREDIT_COSTS } from '@/lib/credits/content-costs'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
@@ -58,7 +66,10 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
       .map((m) => m.label)
     expect(hidden.length).toBeGreaterThan(0)
     for (const label of hidden) {
-      expect(allText).not.toContain(`${label} (`)
+      // Match the whole label anywhere, not `${label} (` — the trailing " (" was a roster-line
+      // shape, so a hidden model named in ordinary prose ("Seedance 1.5 is still available")
+      // slipped past this guard entirely.
+      expect(allText).not.toMatch(new RegExp(escapeForRegExp(label), 'i'))
     }
     expect(allText).not.toContain('Seedance 1.5')
   })
@@ -69,6 +80,22 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
       expect(roster).toContain(model.label)
       expect(allText).toContain(model.label)
     }
+  })
+
+  // Containment alone lets a bullet list drift from the renderer while still mentioning every
+  // label. Pin the model bullets to the renderer's EXACT output so a change to the roster has to
+  // flow through, rather than being separately maintained here.
+  it('render their model bullets as the exact renderer output, not a paraphrase', () => {
+    const videoEntry = FAQ_ENTRIES.find((e) => e.question === 'How do I generate an AI video?')
+    const imageEntry = FAQ_ENTRIES.find((e) => e.question === 'How do I generate an AI image?')
+    expect(videoEntry).toBeDefined()
+    expect(imageEntry).toBeDefined()
+
+    expect(videoEntry!.bullets).toEqual(bulletsFrom(renderVideoModels()))
+    expect(imageEntry!.bullets).toEqual([
+      ...bulletsFrom(renderImageModels('studio')),
+      ...bulletsFrom(renderImageCosts()),
+    ])
   })
 
   it('mention neither the hackathon nor Figma', () => {
@@ -130,11 +157,13 @@ describe('the page is a renderer, not a third copy of the facts', () => {
     'utf8'
   )
 
-  it('imports the extracted entries', () => {
-    expect(pageSource).toContain("from '@/lib/help/faq-entries'")
-    expect(pageSource).toContain('FAQ_ENTRIES')
-    expect(pageSource).toContain('GETTING_STARTED_STEPS')
-  })
+  // NOTE ON WHAT THIS BLOCK CAN AND CANNOT PROVE. Scanning page source can only support NEGATIVE
+  // claims — "this literal is absent" is true of the shipped file no matter how it is rendered.
+  // The inverse, `toContain('FAQ_ENTRIES')`, proves nothing: an identifier stays present in a
+  // leftover import after the page reverts to a hardcoded array, so that guard would stay green
+  // through exactly the regression it exists to catch. See
+  // docs/solutions/best-practices/structural-test-guards-that-match-the-import-not-the-call.md.
+  // The two negative scans below are the real guard; a positive import check was removed.
 
   it('holds no inline pricing literal of its own', () => {
     for (const tier of PRICING_TIERS) {
