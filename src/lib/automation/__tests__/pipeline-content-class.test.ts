@@ -3,9 +3,11 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   derivePipelineContentClass,
+  hasNonSocialSource,
   deriveMediaContentClass,
   type ContentClass,
 } from '@/lib/content/content-class'
+import { SOCIAL_HOST_SUFFIXES, isSocialHost } from '@/lib/net/social-hosts'
 
 /**
  * U5 — every new content_outputs row carries an explicit content_class derived from SERVER state
@@ -63,6 +65,73 @@ describe('derivePipelineContentClass', () => {
 })
 
 // ─── 2. Agent media path: class from U10's server-side per-turn research outcome ───
+
+describe('ENG-176 U8 — a social-only cited set cannot publish as verified fact', () => {
+  const POST = { url: 'https://x.com/trq212/status/2080710971228918066' }
+  const OTHER_POST = { url: 'https://www.instagram.com/p/ABC123/' }
+  const ARTICLE = { url: 'https://www.reuters.com/world/story' }
+
+  it('Covers AE8. a social-only cited set derives factual_unverified — and NEVER creative', () => {
+    expect(hasNonSocialSource([POST])).toBe(false)
+    expect(derivePipelineContentClass('user_url', true, hasNonSocialSource([POST]))).toBe(
+      'factual_unverified',
+    )
+    // The fail-open direction, asserted explicitly: sources EXIST, they are just all posts, so
+    // dropping to creative would publish it ungated.
+    expect(derivePipelineContentClass('user_url', true, hasNonSocialSource([POST]))).not.toBe('creative')
+  })
+
+  it('two social posts from different platforms are still social-only', () => {
+    expect(hasNonSocialSource([POST, OTHER_POST])).toBe(false)
+    expect(derivePipelineContentClass('user_url', true, hasNonSocialSource([POST, OTHER_POST]))).toBe(
+      'factual_unverified',
+    )
+  })
+
+  it('Covers AE3. a post PLUS the non-social destination it linked derives factual', () => {
+    // The one-hop follow (U3) usually satisfies corroboration for free, which is why the two units
+    // land in the same PR.
+    expect(hasNonSocialSource([POST, ARTICLE])).toBe(true)
+    expect(derivePipelineContentClass('user_url', true, hasNonSocialSource([POST, ARTICLE]))).toBe('factual')
+  })
+
+  it('a social post plus a SEARCHED non-social source derives factual', () => {
+    expect(derivePipelineContentClass('user_topic', true, hasNonSocialSource([POST, ARTICLE]))).toBe('factual')
+  })
+
+  it('a pasted news article ALONE derives factual — no corroboration required for non-social pastes', () => {
+    // KTD8: a pasted news article is exactly as good a source as a searched one. Requiring
+    // corroboration for it would make "write from this Reuters piece" harder than "research this
+    // topic" — the wrong incentive, and it punishes the operator for being specific.
+    expect(derivePipelineContentClass('user_url', true, hasNonSocialSource([ARTICLE]))).toBe('factual')
+  })
+
+  it('the pre-ENG-176 two-argument call shape is unchanged — omitted means "not evaluated"', () => {
+    expect(derivePipelineContentClass('user_topic', true)).toBe('factual')
+    expect(derivePipelineContentClass('user_url', true)).toBe('factual')
+    expect(derivePipelineContentClass('editorial', false)).toBe('creative')
+  })
+
+  it('the host test and the search-path rejection read the SAME suffix list', () => {
+    // One list, two questions. A host that one side calls social and the other does not is precisely
+    // the gap either rule exists to close.
+    for (const suffix of SOCIAL_HOST_SUFFIXES) {
+      expect(hasNonSocialSource([{ url: `https://${suffix}/a` }]), suffix).toBe(false)
+      expect(isSocialHost(`https://${suffix}/a`), suffix).toBe(true)
+      // …and subdomains, via the same `.`-prefixed rule.
+      expect(hasNonSocialSource([{ url: `https://m.${suffix}/a` }]), suffix).toBe(false)
+    }
+    // The negative control: a legitimate news host is never over-blocked.
+    expect(hasNonSocialSource([{ url: 'https://reuters.com/a' }])).toBe(true)
+    expect(isSocialHost('https://reuters.com/a')).toBe(false)
+  })
+
+  it('an unparseable url is not counted as a non-social source', () => {
+    expect(hasNonSocialSource([{ url: 'not-a-url' }])).toBe(false)
+    expect(hasNonSocialSource([{ url: null }])).toBe(false)
+    expect(hasNonSocialSource([])).toBe(false)
+  })
+})
 
 describe('deriveMediaContentClass', () => {
   it("outcome 'factual' → factual", () => {

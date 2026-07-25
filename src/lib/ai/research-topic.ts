@@ -18,7 +18,7 @@ import {
 } from '@/lib/ai/verify-sources'
 // The cycle here is TYPE-ONLY in the other direction: `read-operator-url.ts` imports `WebSource` from
 // this module with `import type`, which is erased, so there is no runtime cycle.
-import { readOperatorUrls } from '@/lib/ai/read-operator-url'
+import { readOperatorUrls, type OperatorUrlRead } from '@/lib/ai/read-operator-url'
 import {
   MAX_CITED_SOURCES,
   MAX_PINNED_SOURCES,
@@ -63,6 +63,29 @@ export interface WebSource {
    *  verified counterpart, so a fact reaching the writer through it produced the same false publish
    *  block as `raw_content` did. Do not re-add it to the block — see {@link buildSourceBlock}. */
   key_facts?: string[]
+  /**
+   * TRUST MARKER — this candidate is a URL the OPERATOR pasted, not one a search returned
+   * (ENG-176 U9 / KTD9). It exempts the candidate from the social-host rejection and NOTHING else.
+   *
+   * ── Why it rides the candidate and never the call ──
+   * `verifySources` takes a flat `candidates` array. A call-level flag would exempt every entry in
+   * the batch, including searched ones — silently undoing the redirect defence ENG-90 built — and
+   * once it existed as a function parameter it would be invisible in review. Per-candidate is the
+   * only shape that survives a mixed batch, and it means the exemption travels WITH the thing whose
+   * provenance justifies it.
+   *
+   * ── What the denylist was actually defending ──
+   * ENG-90 KTD12 was defending against a SEARCH-SUPPLIED URL redirecting into a social page whose
+   * "content" would come from model memory. The hostname list was HOW it did that, not WHAT it was
+   * for. An operator who pastes a post has named that exact resource, so the same host arrives under
+   * a different trust class. Same code, two trust classes — the distinction is load-bearing and easy
+   * to lose to a "simplification" that collapses them back into one rule.
+   *
+   * A destination reached by FOLLOWING a link inside a post never carries this (KTD27): the operator
+   * named the post, not where it points, so a hostile post could otherwise launder a social URL into
+   * the exempt class through its own outbound link.
+   */
+  operator_pinned?: true
   /** Tavily's per-result relevance score (0–1). Carried through so the source verifier (U2) can
    *  prefilter cheaply before the LLM judge. Absent for Grok sources and any backend that omits it —
    *  a missing score never means "irrelevant", so it is never treated as a drop signal. */
@@ -613,6 +636,26 @@ export function canonicalizePastedUrl(raw: string): string {
   }
 }
 
+/**
+ * Flatten each read and the one destination it followed into a single ordered list (ENG-176 U3).
+ *
+ * A followed destination that FAILED still appears — as a named failure right after its post. The
+ * reader deliberately does not let a dead destination fail the post that pointed at it (so we can
+ * still say what WAS reachable), and this is where that partial result becomes the turn's decision:
+ * the failure lands in the same list as any other, so the refusal path names it and no content is
+ * produced (F3/AE4). Never a piece written from the reachable fragment while implying the whole was
+ * read.
+ */
+function flattenReads(reads: OperatorUrlRead[]): OperatorUrlRead[] {
+  const out: OperatorUrlRead[] = []
+  for (const read of reads) {
+    out.push(read)
+    if (read.ok && read.followed) out.push(...read.followed)
+  }
+  return out
+}
+
+
 export async function researchTopicToArticle(params: {
   topic: string
   userId: string
@@ -678,7 +721,15 @@ export async function researchTopicToArticle(params: {
   let pinned: VerifiedSource[] = []
   let pinnedThin: string[] = []
   if (sourceUrls.length > 0) {
-    const reads = await readOperatorUrls(sourceUrls, { budget: fetchBudget })
+    // A post's followed destination (U3) is flattened in right after the post that pointed at it, so
+    // the cited set reads in the order the operator would narrate it: "this post, and the article it
+    // links to". `followed` entries are PINNED CITATIONS with SEARCH-CLASS trust (KTD27) — the
+    // operator's paste is what put them in the set, but they did not name where the post points.
+    //
+    // The shared `fetchBudget` matters MORE on this path than on the search one: a post plus its
+    // followed destination is two fetches per pasted URL, so the call-counting rate limit sees even
+    // less of the real fan-out, and the byte cap is what actually bounds it.
+    const reads = flattenReads(await readOperatorUrls(sourceUrls, { budget: fetchBudget }))
     const failures = reads.filter((r): r is Extract<typeof r, { ok: false }> => !r.ok)
     if (failures.length > 0) {
       // TERMINAL (KTD3/R14/R16). No search substitute, no partial piece: with no excerpt there is

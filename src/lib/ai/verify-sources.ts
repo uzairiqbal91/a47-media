@@ -42,6 +42,7 @@
 import { createHash } from 'node:crypto'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { EXCERPT_MAX_CHARS } from '@/lib/content/source-budget'
+import { SOCIAL_HOST_SUFFIXES, isSocialHost } from '@/lib/net/social-hosts'
 import {
   judgeGrounded,
   type VerdictSchema,
@@ -171,24 +172,13 @@ const VERIFY_VERDICT_SCHEMA: VerdictSchema = {
 }
 
 /**
- * Social-host suffixes rejected on the FINAL resolved URL (KTD12 belt-and-braces). Suffix-matched,
- * NOT the exact-map `detectSocialPlatform` (which misses `m.facebook.com`, `fb.watch`, `instagr.am`).
- * `l.instagram.com`/`m.facebook.com`/`web.facebook.com` are covered by the `.`-subdomain rule on
- * `instagram.com`/`facebook.com`; `instagr.am`, `fb.watch`, `fb.me`, `ig.me` need their own entries.
- * Kept tight so a legitimate news host (the negative control `reuters.com`) is never over-blocked.
+ * Social-host suffixes rejected on the FINAL resolved URL (KTD12 belt-and-braces).
+ *
+ * The list and its host test MOVED to `src/lib/net/social-hosts.ts` in ENG-176 so the class
+ * derivation can read the SAME list (a host one side calls social and the other does not is the gap
+ * either rule exists to close), and are re-exported here so every existing import path is unchanged.
  */
-const SOCIAL_HOST_SUFFIXES = [
-  'facebook.com',
-  'fb.com',
-  'fb.watch',
-  'fb.me',
-  'instagram.com',
-  'instagr.am',
-  'ig.me',
-  'tiktok.com',
-  'twitter.com',
-  'x.com',
-] as const
+export { SOCIAL_HOST_SUFFIXES, isSocialHost }
 
 // ── Public types ────────────────────────────────────────────────────────────────────────────────
 
@@ -314,21 +304,19 @@ interface ByteBudget {
   used: number
 }
 
-/** Suffix-matched social-host check on a resolved URL. Non-throwing; a bad URL is "not social". */
-function isSocialHost(url: string): boolean {
-  let host: string
-  try {
-    host = new URL(url).hostname.toLowerCase().replace(/\.$/, '')
-  } catch {
-    return false
-  }
-  return SOCIAL_HOST_SUFFIXES.some((s) => host === s || host.endsWith('.' + s))
-}
 
-/** Best-effort body cancel so a rejected response does not leak its socket. */
+/**
+ * Best-effort body cancel so a rejected response does not leak its socket.
+ *
+ * BOTH failure shapes are swallowed, and they are genuinely different: `cancel()` throws
+ * SYNCHRONOUSLY on some states and returns a REJECTED PROMISE on others (a locked or already
+ * disturbed stream). A bare `try/catch` cannot catch the second — `void` on a rejecting promise is an
+ * unhandled rejection, which in a worker pool surfaces as a process-level error unrelated to the
+ * request that caused it. Hence the `.catch` as well as the `try`.
+ */
 function cancelBody(res: Response): void {
   try {
-    void res.body?.cancel()
+    void res.body?.cancel().catch(() => {})
   } catch {
     /* already consumed / cancelled */
   }
@@ -687,10 +675,18 @@ async function verifyOne(
   const url = candidate.url
 
   // Every guard — URL/port validation, the dns-covering deadline race, SSRF, the social denylist, the
-  // content-type gate, the streaming byte cap — lives in the shared path (ENG-176 KTD13). NOTE the
-  // absent `exemptSocialHost`: a SEARCH-SUPPLIED candidate is never exempt, which is what makes the
-  // trust split per-candidate rather than per-call.
-  const fetched = await fetchSourcePage(url, { signal: callerSignal, budget, timeoutMs })
+  // content-type gate, the streaming byte cap — lives in the shared path (ENG-176 KTD13).
+  //
+  // The exemption is read OFF THE CANDIDATE, never off a call argument (U9/KTD9). `candidates` is a
+  // flat array, so a call-level flag would exempt the searched entries in a mixed batch too and
+  // silently undo ENG-90's redirect defence. A search-supplied candidate never carries the marker —
+  // nothing on the retrieval path sets it — so its rejection is unchanged by construction.
+  const fetched = await fetchSourcePage(url, {
+    signal: callerSignal,
+    budget,
+    timeoutMs,
+    exemptSocialHost: candidate.operator_pinned === true,
+  })
   if (!fetched.ok) return { kind: 'rejected', rejected: fetched.rejected }
   const network = fetched.page
 
