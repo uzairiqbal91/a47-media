@@ -61,6 +61,11 @@ Two consequences that looked like separate bugs were the same cause:
 2. **There were three writer-only channels, not one.** `Summary:` was the obvious one. `Key facts:`
    came from the search provider's own summary, and `Title:` from page metadata. A fact reaching the
    writer through `key_facts` produced exactly the same false block.
+3. **And a fourth channel that is not a field at all — the survivor LIST.** Synthesis took the whole
+   `verification.verified` array while persistence took `filter(citable).slice(0, 5)`. `tavilySearch`
+   asks for `max_results: 8` and the verifier caps nothing, so with 6+ survivors the writer drafted
+   from excerpts that were in *no* persisted row. Aligning each block's text would have left this
+   untouched: parity is a property of the **set** as much as of the string.
 
 And underneath both, a silent truncation: `wrapUserContent('web_source', block, 4000)` →
 `sanitizeForPrompt` → `.slice(0, maxLength)` slices the **whole block**. `Title:` + `Source:` +
@@ -94,10 +99,13 @@ export function buildSynthesisInput(topic: string, survivors: VerifiedSource[]):
 }
 ```
 
-Four properties carry it:
+Five properties carry it:
 
 1. **One corpus.** `Summary:` is `sv.excerpt` — the same string persisted to `sources[].excerpt`. A
    *verbatim* factual assertion outside the judged window is now structurally impossible.
+   That equality is byte-exact only because `extractHtmlText` collapses `\s+` → one space before
+   excerpting, so `sanitizeForPrompt`'s `\s{3,}` rule can never fire on a persisted excerpt. Relax
+   that collapse and this quietly degrades from equality to approximation.
 2. **No fallback, no threshold.** There is deliberately no `sv.excerpt.length < N ? s.summary : …`
    escape for thin extracts. Falling back would reintroduce divergence on exactly the sources most
    likely to produce it. A source that passed verification already substantiated the topic; if its
@@ -111,6 +119,13 @@ Four properties carry it:
 4. **The wrap cap is computed.** `EXCERPT_MAX_CHARS + measured framing`, so a field added to the
    block cannot silently re-open the truncation. Labels are length-bounded and newline-scrubbed, so a
    hostile title can neither starve the corpus nor forge a second `Summary:` line.
+5. **One cut, not two.** `selectCitedSurvivors` (filter-to-citable, then cap at `MAX_CITED_SOURCES`)
+   runs **once**, before synthesis, and its result is the array handed to *both* the writer and
+   persistence — so the writer can never see a source the gate was not given. Cutting before the
+   writer rather than widening persistence is deliberate: the other direction would push
+   `content_outputs.sources` past the ≈20KB/row and 24k-judge-budget envelope `EXCERPT_MAX_CHARS` is
+   sized against. If that leaves nothing citable, the route returns `no_survivors` rather than
+   writing a factual article with an empty `sources` array.
 
 ## Why this matters
 
@@ -184,8 +199,17 @@ to ~0.5". It is nine topics that never publish under either condition, plus a se
 from never to always. The nine are the residual, and they are a judge-calibration problem (ENG-171),
 not a corpus gap — the writer literally cannot assert outside the window any more.
 
-**Three honest caveats, because the alternative is the unfalsifiable claim this whole exercise
+**Four honest caveats, because the alternative is the unfalsifiable claim this whole exercise
 exists to avoid:**
+
+0. **Both numbers were measured before the set-level fix, so 54% is a FLOOR, not the aligned rate.**
+   The harness at acceptance time fed the writer `verification.verified` while judging only
+   `toPersisted(…)` — the ≤5 cut — so on any topic with 6+ survivors it reproduced the R2 mismatch
+   *inside the instrument*, and those trials could block on evidence the judge was never shown.
+   Both conditions carried the artefact equally, so the 38% → 54% **delta** is sound; the absolute
+   aligned rate is understated by an unknown amount. The harness now cuts once (and re-cuts a stale
+   evidence cache on load), so ENG-171 re-measures on a correct instrument rather than inheriting
+   this. Do not quote 54% as the post-ENG-170 ceiling.
 
 1. **The famous "0/4 production baseline" is topic-specific.** It reproduces exactly — 0/16 at n=4 on
    the four topics that produced it — but over a broad 23-topic set the *same* production code

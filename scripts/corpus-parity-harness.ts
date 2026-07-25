@@ -59,7 +59,12 @@ config({ path: resolve(__dirname, '../.env.local') })
 
 import { callOpenRouter, HAIKU_MODEL, TOPIC_SYNTHESIS_PROMPT } from '../src/lib/ai'
 import { wrapUserContent } from '../src/lib/ai/prompt-safety'
-import { tavilySearch, buildSynthesisInput, RESEARCH_SCORE_FLOOR } from '../src/lib/ai/research-topic'
+import {
+  tavilySearch,
+  buildSynthesisInput,
+  selectCitedSurvivors,
+  RESEARCH_SCORE_FLOOR,
+} from '../src/lib/ai/research-topic'
 import type { WebSource } from '../src/lib/ai/research-topic'
 import { verifySources } from '../src/lib/ai/verify-sources'
 import type { VerifiedSource } from '../src/lib/ai/verify-sources'
@@ -184,11 +189,18 @@ interface TopicEvidence {
   parseQuality: Array<{ url: string; excerptChars: number; tavilyChars: number; ratio: number }>
 }
 
-/** Mirrors `researchTopicToArticle`'s persistence projection — same filter, same slice, same fields. */
+/**
+ * Mirrors `researchTopicToArticle`'s persistence projection — same fields.
+ *
+ * It deliberately does NOT re-apply the citable-filter or the `MAX_CITED_SOURCES` cap: it is called
+ * with the output of `selectCitedSurvivors`, the SAME array the writer is handed. An earlier draft of
+ * this harness cut here and fed the writer the uncapped list, which reproduced inside the instrument
+ * the very set-level divergence the instrument exists to measure — the judge saw ≤5 sources while the
+ * writer had drafted from up to 8, so every rate it printed was depressed by an artefact of the
+ * harness. Keep the cut upstream and singular.
+ */
 function toPersisted(survivors: VerifiedSource[]): PersistedSource[] {
   return survivors
-    .filter((sv) => (sv.finalUrl || sv.candidate.url) && sv.candidate.title)
-    .slice(0, 5)
     .map((sv) => {
       const s = sv.candidate
       const url = sv.finalUrl || s.url
@@ -221,9 +233,12 @@ async function gatherEvidence(topic: string): Promise<TopicEvidence | null> {
     )
     return null
   }
-  const survivors = verification.verified
+  // ONE cut, exactly as production does it (R2) — this array is both what the writer reads and what
+  // the judge is given. Cutting only on the persistence side would make the harness measure a
+  // writer/judge set mismatch of its own making rather than the corpus question it is asking.
+  const survivors = selectCitedSurvivors(verification.verified)
+  if (survivors.length === 0) return null
   const persisted = toPersisted(survivors)
-  if (persisted.length === 0) return null
 
   return {
     topic,
@@ -502,7 +517,16 @@ async function main() {
   let evidence: TopicEvidence[]
   if (!refresh && existsSync(evidencePath)) {
     const cached = JSON.parse(readFileSync(evidencePath, 'utf8')) as TopicEvidence[]
-    evidence = cached.filter((e) => topics.includes(e.topic))
+    // Re-apply the cut on load. A cache written before R2 stored the UNCAPPED survivor list, and
+    // replaying it would hand the writer sources the judge is never given — silently reproducing the
+    // set mismatch and depressing every rate the run prints. Idempotent on a post-R2 cache.
+    evidence = cached
+      .filter((e) => topics.includes(e.topic))
+      .map((e) => {
+        const survivors = selectCitedSurvivors(e.survivors)
+        return { ...e, survivors, persisted: toPersisted(survivors) }
+      })
+      .filter((e) => e.survivors.length > 0)
     console.log(`  evidence: ${evidence.length} topic(s) from cache ${evidencePath}`)
     const missing = topics.filter((t) => !cached.some((e) => e.topic === t))
     if (missing.length > 0) {

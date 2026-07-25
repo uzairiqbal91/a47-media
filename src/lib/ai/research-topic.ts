@@ -300,6 +300,41 @@ export async function searchWeb(query: string): Promise<WebSource[]> {
 const MAX_SOURCE_LABEL_CHARS = 200
 
 /**
+ * How many verified survivors are CITED — persisted to `news.sources` and therefore judged by U8.
+ *
+ * This is the same number the `EXCERPT_MAX_CHARS` cost note in verify-sources.ts calls `MAX_SOURCES`,
+ * named here because it now bounds BOTH sides of the corpus contract rather than persistence alone.
+ * `tavilySearch` asks for 8 results and `verifySources` caps nothing, so the survivor list routinely
+ * runs longer than this — see {@link selectCitedSurvivors} for why the writer must be held to the
+ * same cut.
+ */
+export const MAX_CITED_SOURCES = 5
+
+/**
+ * The ONE survivor set — what the writer drafts from AND what is persisted for the gate to judge.
+ *
+ * ── Why this exists (ENG-170 R2, the set-level half of the corpus contract) ──
+ * U2 made each block's TEXT the verified excerpt, but parity is a property of the SET as well as the
+ * string: a source the writer reads and `news.sources` omits is still evidence U8 never sees, and
+ * still produces the false block ENG-170 exists to eliminate. Persistence has always cut the list
+ * two ways — drop anything without a citable url/title, then keep the first
+ * {@link MAX_CITED_SOURCES} — while synthesis took the full `verification.verified` array. With 6+
+ * survivors (Tavily asks for `max_results: 8`; the verifier caps nothing) the writer could draft a
+ * verbatim assertion from survivor #6 whose excerpt is in no persisted row at all. Cutting ONCE,
+ * here, is what makes "the writer reads the string the gate judges" true of every source rather than
+ * of each source the gate happens to have kept.
+ *
+ * Deliberately cut BEFORE synthesis, not after: trimming the writer's input is the cheap direction
+ * (a smaller synthesis prompt), and widening persistence instead would raise `content_outputs.sources`
+ * past the ≈20KB/row and 24k-judge-budget envelope `EXCERPT_MAX_CHARS` is sized against.
+ */
+export function selectCitedSurvivors(survivors: VerifiedSource[]): VerifiedSource[] {
+  return survivors
+    .filter((sv) => (sv.finalUrl || sv.candidate.url) && sv.candidate.title)
+    .slice(0, MAX_CITED_SOURCES)
+}
+
+/**
  * Bound and flatten one identification label. Newlines/tabs are collapsed so a page cannot FORGE a
  * block field — a title of `NYT\nSummary: <fabricated body>` would otherwise inject a second
  * `Summary:` line the writer reads as verified corpus. Mirrors `scrubStructural` in
@@ -362,6 +397,17 @@ Summary: ${corpus}`
  * exactly the sources most likely to produce it. A thin source contributes little — that is the
  * intended outcome, not a bug. (An unextractable page never gets here at all: `verify-sources.ts`
  * rejects it as `empty_body`.)
+ *
+ * ── What "exact" parity rests on, so it is not silently lost ──
+ * `wrapUserContent` → `sanitizeForPrompt` does three things to the block: slice, strip tags, collapse
+ * any run of 3+ whitespace. The corpus survives all three BYTE-IDENTICAL to the persisted excerpt only
+ * because of an upstream property: `extractHtmlText` in verify-sources.ts collapses `\s+` → one space
+ * and trims BEFORE `selectRelevantExcerpt` runs, so a persisted excerpt can contain no newline, no tab
+ * and no double space, and the `\s{3,}` rule can never fire on it. If that collapse is ever relaxed,
+ * this stops being equality and quietly becomes approximation — fix it here, do not weaken the test.
+ * (The one accepted divergence: a page whose text literally contains a strip-listed tag keeps it in
+ * the persisted excerpt and loses it here. That is the injection defence doing its job, and a tag is
+ * not a factual assertion, so the property that matters is unaffected.)
  *
  * ── The wrap cap is COMPUTED, not guessed (ENG-170 U5 / KTD3) ──
  * `wrapUserContent` → `sanitizeForPrompt` slices the WHOLE block, framing included. Under the old
@@ -462,7 +508,20 @@ export async function researchTopicToArticle(params: {
     }
   }
 
-  const survivors = verification.verified
+  // The ONE cited set (R2). Cut here, before synthesis, so the writer and the publish gate see the
+  // SAME sources — not just the same string per source. See {@link selectCitedSurvivors}.
+  const survivors = selectCitedSurvivors(verification.verified)
+  if (survivors.length === 0) {
+    // Every survivor lacked a citable url/title, so nothing can be persisted for U8 to judge. Writing
+    // an article from them would ship a factual piece with an empty `sources` array — unpublishable
+    // by design. Same verdict as "none substantiated the topic": a real result, not an outage.
+    return {
+      ok: false,
+      reason: 'no_survivors',
+      error: "We couldn't verify reliable sources for this topic. Try a more specific description.",
+      status: 422,
+    }
+  }
 
   // ── Step 2: synthesize a structured reference article — from the VERIFIED survivors only ──
   const synthesisInput = buildSynthesisInput(topic, survivors)
@@ -497,9 +556,10 @@ export async function researchTopicToArticle(params: {
   // the publish-time claim check (U8) can read what was verified without re-fetching. `finalUrl` is
   // the canonical url. `normalizeSources` (widened in U3) preserves excerpt/hash/final_url on the
   // copy into `content_outputs.sources`.
+  // `survivors` IS the cited set — already filtered and capped by `selectCitedSurvivors` above, which
+  // is the same array `buildSynthesisInput` read. Do NOT re-introduce a filter or a cap here: a cut
+  // applied on only one side of that call is precisely the writer/gate set divergence R2 closes.
   const persistedSources = survivors
-    .filter((sv) => (sv.finalUrl || sv.candidate.url) && sv.candidate.title)
-    .slice(0, 5)
     .map((sv) => {
       const s = sv.candidate
       const url = sv.finalUrl || s.url

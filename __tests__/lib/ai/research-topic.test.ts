@@ -28,6 +28,8 @@ import {
   tavilySearch,
   searchWeb,
   buildSynthesisInput,
+  selectCitedSurvivors,
+  MAX_CITED_SOURCES,
   RESEARCH_SCORE_FLOOR,
 } from '@/lib/ai/research-topic'
 import type { WebSource } from '@/lib/ai/research-topic'
@@ -823,5 +825,123 @@ describe('ENG-170 U5 — the excerpt is budgeted against MEASURED framing, never
     expect(input).not.toContain('  '.repeat(3))
     expect(input).toContain('before')
     expect(input).toContain('gap')
+  })
+})
+
+describe('ENG-170 R2 — set parity: the writer reads the same SOURCES the gate is given, not just the same string', () => {
+  /**
+   * U2 aligned the TEXT of each block. Parity is also a property of the SET: a source the writer
+   * drafts from and `news.sources` omits is evidence U8 never sees, so a verbatim assertion taken
+   * from it is unsupportable at publish — the very false block ENG-170 exists to eliminate, arriving
+   * through the survivor LIST instead of through `raw_content`.
+   *
+   * Persistence cuts the list two ways (drop anything without a citable url/title, then cap at
+   * MAX_CITED_SOURCES). Synthesis must be handed the result of that same cut. `tavilySearch` asks for
+   * `max_results: 8` and `verifySources` caps nothing, so >5 survivors is a routine shape, not a
+   * contrived one.
+   */
+
+  /** Drive the full route with an explicit survivor list; return the writer's input + what persisted. */
+  async function runWith(survivors: VerifiedSource[]) {
+    // Reset rather than merely queue: `vi.clearAllMocks()` in `beforeEach` clears recorded CALLS but
+    // NOT a pending `mockResolvedValueOnce` queue. The no-citable-survivor case returns before
+    // synthesis, so its unconsumed SYNTH_MD would otherwise be served as the NEXT test's retrieval
+    // response — a green-looking cross-test leak.
+    vi.mocked(callOpenRouter).mockReset()
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON) // step 1: retrieval
+      .mockResolvedValueOnce(SYNTH_MD) // step 2: synthesis
+    vi.mocked(verifySources).mockResolvedValue({ verified: survivors, rejected: [], outage: false })
+    const cap: { insert?: Record<string, unknown> } = {}
+    const result = await researchTopicToArticle({
+      topic: 'yen intervention',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+    })
+    const synthesisCall = vi.mocked(callOpenRouter).mock.calls[1]
+    return {
+      result,
+      // The string the WRITER actually received, read off the production call — not rebuilt here.
+      writerInput: (synthesisCall?.[1] as string | undefined) ?? '',
+      persisted: (cap.insert?.sources ?? []) as Array<Record<string, unknown>>,
+    }
+  }
+
+  /** Eight distinct survivors — one more than `tavilySearch` can even return, all citable. */
+  function eightSurvivors(): VerifiedSource[] {
+    return Array.from({ length: 8 }, (_, i) =>
+      survivor(
+        { title: `Source ${i + 1}`, url: `https://news.example/${i + 1}`, source_name: `Outlet ${i + 1}` },
+        { excerpt: `EXCERPT_MARKER_${i + 1} the ministry confirmed an intervention on Tuesday` },
+      ),
+    )
+  }
+
+  it('with 8 survivors the writer is given exactly the 5 that persist — no 6th corpus', async () => {
+    const { result, writerInput, persisted } = await runWith(eightSurvivors())
+
+    expect(result.ok).toBe(true)
+    expect(persisted).toHaveLength(5)
+    expect(writerInput.match(/<web_source>/g)).toHaveLength(5)
+    // The absence direction is the one that matters: survivors 6–8 are the ones whose excerpts were
+    // reaching the writer while living in no persisted row at all.
+    for (const i of [6, 7, 8]) expect(writerInput).not.toContain(`EXCERPT_MARKER_${i}`)
+    for (const i of [1, 2, 3, 4, 5]) expect(writerInput).toContain(`EXCERPT_MARKER_${i}`)
+  })
+
+  it('every corpus the writer read is === a persisted excerpt, and every persisted excerpt was read', async () => {
+    const { writerInput, persisted } = await runWith(eightSurvivors())
+
+    const writerCorpora = [0, 1, 2, 3, 4].map((i) => readCorpus(writerInput, i))
+    const persistedExcerpts = persisted.map((s) => s.excerpt as string)
+    // Set equality in BOTH directions — a one-way containment assertion would pass while the writer
+    // read a superset, which is exactly the defect.
+    expect(writerCorpora).toEqual(persistedExcerpts)
+  })
+
+  it('the guard goes RED against the pre-fix wiring — proven, not assumed', () => {
+    // Reconstruct what synthesis received before the cut was shared: the FULL verified array.
+    const prefix = buildSynthesisInput('yen intervention', eightSurvivors())
+    expect(prefix.match(/<web_source>/g)).toHaveLength(8)
+    // If the assertions above could not see this, they would mean nothing.
+    expect(prefix).toContain('EXCERPT_MARKER_6')
+  })
+
+  it('a survivor with no citable title is withheld from the writer too, not just from persistence', async () => {
+    const survivors = [
+      survivor({ title: 'Citable', url: 'https://a.example/1' }, { excerpt: 'CITABLE_CORPUS text' }),
+      // Persistence has always dropped this one; synthesis used to hand its excerpt to the writer.
+      survivor({ title: '', url: 'https://b.example/2' }, { excerpt: 'UNCITABLE_CORPUS text' }),
+    ]
+    const { result, writerInput, persisted } = await runWith(survivors)
+
+    expect(result.ok).toBe(true)
+    expect(persisted).toHaveLength(1)
+    expect(writerInput).toContain('CITABLE_CORPUS')
+    expect(writerInput).not.toContain('UNCITABLE_CORPUS')
+  })
+
+  it('when NO survivor is citable it is no_survivors — never an article with an empty sources array', async () => {
+    const { result, persisted } = await runWith([
+      survivor({ title: '', url: 'https://a.example/1' }, { excerpt: 'UNCITABLE_A' }),
+      survivor({ title: '', url: 'https://b.example/2' }, { excerpt: 'UNCITABLE_B' }),
+    ])
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    // A real verdict, not an outage — the judge ran and the pages simply are not citable.
+    expect(result.reason).toBe('no_survivors')
+    expect(result.status).toBe(422)
+    // And nothing was written: a factual `news` row with no sources is unpublishable by design.
+    expect(persisted).toHaveLength(0)
+  })
+
+  it('MAX_CITED_SOURCES is the single knob — the cap is not duplicated as a literal on either side', async () => {
+    const { writerInput, persisted } = await runWith(eightSurvivors())
+    expect(MAX_CITED_SOURCES).toBe(5)
+    expect(persisted).toHaveLength(MAX_CITED_SOURCES)
+    expect(writerInput.match(/<web_source>/g)).toHaveLength(MAX_CITED_SOURCES)
+    // selectCitedSurvivors is the ONE cut both callers go through.
+    expect(selectCitedSurvivors(eightSurvivors())).toHaveLength(MAX_CITED_SOURCES)
   })
 })
