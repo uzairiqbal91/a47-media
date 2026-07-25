@@ -15,7 +15,9 @@ import {
   X,
   Archive,
   ArchiveRestore,
+  Search,
 } from 'lucide-react'
+import type { ChatSearchResult } from '@/lib/agent/chat-search'
 import { toast } from 'sonner'
 import type { AgentSSEEvent } from '@/lib/agent/agent-loop'
 import { uploadChatAttachment } from '@/app/w/[workspaceId]/actions'
@@ -229,6 +231,58 @@ function ConversationRow({
   )
 }
 
+/**
+ * One chat-search hit (ENG-120, U11). Shares the conversation row's shape so swapping the list for
+ * results reads as a filter, not a different panel.
+ *
+ * The snippet arrives as plain-text SEGMENTS, never as HTML: `ts_headline` does not escape the
+ * user-authored message it wraps, so rendering it with dangerouslySetInnerHTML would be stored XSS.
+ * React escapes each segment's text as a child.
+ */
+function SearchResultRow({
+  result,
+  onSelect,
+}: {
+  result: ChatSearchResult
+  onSelect: (result: ChatSearchResult) => void
+}) {
+  return (
+    <button
+      onClick={() => onSelect(result)}
+      className="flex w-full items-start gap-2 rounded-md px-3 py-2 text-left text-foreground transition-colors hover:bg-muted/50"
+    >
+      <MessageSquare className="h-3.5 w-3.5 mt-0.5 flex-shrink-0 text-muted-foreground" />
+      <div className="min-w-0 flex-1">
+        <p className="font-sans text-xs font-medium truncate">
+          {result.title}
+          {result.archived && (
+            <span className="ml-1.5 align-middle rounded border border-black/10 px-1 py-px text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+              Archived
+            </span>
+          )}
+        </p>
+        <p className="font-sans text-[11px] text-muted-foreground mt-0.5 line-clamp-2">
+          {result.snippetSegments.length > 0
+            ? result.snippetSegments.map((seg, i) =>
+                seg.match ? (
+                  <mark key={i} className="bg-primary/15 text-foreground rounded-sm px-0.5">
+                    {seg.text}
+                  </mark>
+                ) : (
+                  <span key={i}>{seg.text}</span>
+                ),
+              )
+            : result.snippet}
+        </p>
+        <p className="font-sans text-[10px] text-muted-foreground mt-0.5">
+          {result.senderName ? `${result.senderName} · ` : ''}
+          {formatRelativeTime(result.createdAt)}
+        </p>
+      </div>
+    </button>
+  )
+}
+
 export function ChatPanel() {
   const {
     workspace,
@@ -282,6 +336,41 @@ export function ChatPanel() {
    * dependency graph entirely — one attempt per switcher session, and reopening retries.
    */
   const archivedFetchedRef = useRef(false)
+  // ─── Chat search (ENG-120, U11) ───
+  // The field lives at the top of the switcher, above U8's tabs. While the query is empty the panel
+  // shows the conversation list; typing swaps that list for ranked results in the SAME slot.
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchResults, setSearchResults] = useState<ChatSearchResult[] | null>(null)
+  const [searching, setSearching] = useState(false)
+  /**
+   * A failed search must not render as "No matches in this workspace." — the THIRD instance of this
+   * class in this file. The conversation list got `listError` (#444) and the archived list got
+   * `archivedError` (#445) for exactly this reason; search shipped without it, which would have
+   * silently hidden the deploy-order cascade this feature's own migration warns about ("every search
+   * 500s until the migration is applied") behind a friendly empty state.
+   */
+  const [searchError, setSearchError] = useState(false)
+  /** Bumped by the search Retry control — re-fires the debounced effect for the unchanged query. */
+  const [searchNonce, setSearchNonce] = useState(0)
+  /**
+   * Set when a selected result's message is NOT among the messages the route returned (it caps at
+   * the last 200). Rendering an honest note beats a `scrollIntoView` that silently no-ops, which is
+   * what a naive jump does and reads as a broken feature (KTD5).
+   */
+  const [jumpNote, setJumpNote] = useState<string | null>(null)
+  /**
+   * Jump armed by a search selection, consumed once its conversation's messages have rendered.
+   *
+   * Carries the CONVERSATION id, not just the message id: the arm outlives its own switch (New Chat,
+   * or clicking a different chat, while the search-triggered fetch is still in flight), and a bare
+   * message id would then be consumed against whatever conversation is on screen — painting the
+   * "older than loaded" note in a fresh or unrelated chat. The effect drops any arm whose `convId`
+   * is not the open conversation.
+   */
+  const [pendingJump, setPendingJump] = useState<{ convId: string; messageId: string } | null>(null)
+  /** Fade timer for the jump highlight — a ref, not the effect's cleanup (see the jump effect). */
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const messagesContainerRef = useRef<HTMLDivElement>(null)
   /**
    * Conversation ids with an archive/restore request in flight — disables just those rows' controls.
    * A SET, not one scalar id: archiving two rows in quick succession had the second click's state
@@ -427,6 +516,12 @@ export function ChatPanel() {
     // the spinner up and then paints the old chat's messages into what is supposed to be an empty
     // one. That is the same stale-state class as ENG-121, so it must not survive in this file.
     const gen = ++switchGenerationRef.current
+    // Abort a streaming turn, same as handleNewChat. Without it the abandoned SSE reader keeps
+    // writing into the chat we are switching TO, and the end-of-turn reconcile — keyed to the OLD
+    // conversation's captured streamConversationId — repopulates it with that chat's history. #445
+    // closed this for the New Chat / archive paths; a switcher row and a search hit are two more
+    // entry points into the same hole.
+    abortRef.current?.abort()
     setDropdownOpen(false)
     setConversationId(conv.id)
     setConversationTitle(conv.title)
@@ -434,6 +529,7 @@ export function ChatPanel() {
     setLoadedArchived(Boolean(conv.archived_at))
     setMessages([]) // Clear while loading
     setLoadingMessages(true)
+    setJumpNote(null) // a note about the PREVIOUS chat's history must not follow you into this one
     // Staged (unsent) attachments belong to the chat you staged them in — never let them ride into a
     // different conversation on switch.
     setAttachments((prev) => {
@@ -453,6 +549,10 @@ export function ChatPanel() {
     } catch (err) {
       console.error('Error loading conversation:', err)
       if (gen !== switchGenerationRef.current) return
+      // Disarm any jump for this switch. The messages never loaded, so the target is absent for a
+      // reason that has nothing to do with the 200-message window — leaving it armed would stack a
+      // false "that match is older than the messages loaded" note on top of the honest load error.
+      setPendingJump(null)
       // Say so. `conversationId` already points at this real conversation and `canReply` already
       // allows typing, so falling through to the fresh-chat welcome state would tell the operator
       // the chat is empty while a send silently appends to history they cannot see.
@@ -485,6 +585,8 @@ export function ChatPanel() {
     setCanReply(true) // a fresh chat is always yours to type in
     setLoadedArchived(false)
     setMessages([])
+    setJumpNote(null)
+    setPendingJump(null)
     setLoadingMessages(false)
     setAttachments((prev) => {
       prev.forEach(revokeBlobPreview)
@@ -566,6 +668,129 @@ export function ChatPanel() {
     },
     [workspace.id, handleNewChat, refreshArchived, markArchiving],
   )
+
+  // Debounced search over the workspace's chats (ENG-120). Fires only while the switcher is open —
+  // there is nowhere to render results otherwise. An empty query clears the results and issues NO
+  // request, which is what restores U8's Active/Archived list in the same slot.
+  useEffect(() => {
+    const q = searchQuery.trim()
+    if (!dropdownOpen || !q) {
+      setSearchResults(null)
+      setSearchError(false)
+      setSearching(false)
+      return
+    }
+    let cancelled = false
+    setSearching(true)
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/agent/${workspace.id}/search?q=${encodeURIComponent(q)}`,
+        )
+        if (!res.ok) throw new Error(String(res.status))
+        const data: { results: ChatSearchResult[] } = await res.json()
+        if (!cancelled) {
+          setSearchResults(data.results ?? [])
+          setSearchError(false)
+        }
+      } catch {
+        // NOT `setSearchResults([])` — that is indistinguishable from a genuine no-match.
+        if (!cancelled) {
+          setSearchResults([])
+          setSearchError(true)
+        }
+      } finally {
+        if (!cancelled) setSearching(false)
+      }
+    }, 250)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [searchQuery, dropdownOpen, workspace.id, searchNonce])
+
+  /**
+   * Open the chat a search result lives in, then try to reach the matched message (R23).
+   *
+   * Three outcomes, and the third is the one that matters:
+   *   - no message id → a TITLE match (KTD8). The chat IS the result; open it, jump to nothing, and
+   *     say nothing — there is no missing message to explain.
+   *   - the message is in the DOM → scroll to it and flash a highlight.
+   *   - the message is NOT in the DOM → it is older than the last 200 the messages route returns.
+   *     Say so. A bare `scrollIntoView` on a missing element is a silent no-op, which reads to the
+   *     operator as "search is broken" rather than "that match is further back".
+   */
+  const handleSelectResult = useCallback(
+    async (result: ChatSearchResult) => {
+      setJumpNote(null)
+      setDropdownOpen(false)
+      // The reply gate for the target chat, when we already know it from a loaded list. Falling back
+      // to replyable matches the dropdown's existing treatment of a list that carries no flag; the
+      // chat route enforces R13 server-side regardless, so this only affects whether the composer
+      // looks available.
+      const known =
+        conversations.find((c) => c.id === result.conversationId) ??
+        archivedConversations.find((c) => c.id === result.conversationId)
+      // Arm the jump BEFORE switching: the scroll cannot happen here. `switchConversation` resolves
+      // as soon as `setMessages` is CALLED — React has not committed the new messages to the DOM
+      // yet, so a querySelector at this point searches the previous (just-cleared) list and always
+      // misses. The effect below runs after the commit, which is the only moment the target exists.
+      // Set UNCONDITIONALLY: a title-only hit (null messageId, KTD8) must CLEAR any arm left over
+      // from a previous selection, or its note would surface on a chat whose match was the title.
+      setPendingJump(
+        result.messageId
+          ? { convId: result.conversationId, messageId: result.messageId }
+          : null,
+      )
+      await switchConversation({
+        id: result.conversationId,
+        title: result.title,
+        created_at: result.createdAt,
+        canReply: known?.canReply ?? true,
+        owner: known?.owner ?? null,
+        archived_at: known?.archived_at ?? (result.archived ? result.createdAt : null),
+      })
+    },
+    [conversations, archivedConversations, switchConversation],
+  )
+
+  // The jump itself (R23), after the switched conversation's messages have rendered.
+  //
+  // Declared AFTER the auto-scroll-to-bottom effect on purpose: both fire on the same commit when a
+  // switched conversation's messages land, effects run in declaration order, and the later scroll is
+  // the one that sticks. Move this above it and every jump silently ends at the bottom of the chat.
+  useEffect(() => {
+    if (!pendingJump || loadingMessages) return
+    // The arm belongs to a conversation the operator has since left (New Chat, or another chat while
+    // the switch was in flight). Drop it silently — consuming it here is what painted the "older
+    // than loaded" note into an unrelated chat.
+    if (pendingJump.convId !== conversationId) {
+      setPendingJump(null)
+      return
+    }
+    setPendingJump(null)
+    const el = messagesContainerRef.current?.querySelector(
+      `[data-message-id="${CSS.escape(pendingJump.messageId)}"]`,
+    )
+    if (!el) {
+      // Older than the last 200 the messages route returns (KTD5). Say so — a scrollIntoView on a
+      // missing element is a silent no-op, which reads as "search is broken" rather than
+      // "that match is further back".
+      setJumpNote('That match is older than the messages loaded in this chat.')
+      return
+    }
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    el.classList.add('ring-2', 'ring-primary/50')
+    // The fade timer lives in a REF, not this effect's cleanup. `setPendingJump(null)` above changes
+    // dep[0], so React tears this effect down on the very next commit and a cleanup-held timer was
+    // cleared within a frame — the ring was applied and then never removed. The ref also lets a
+    // second jump cancel the first one's pending fade instead of leaving two timers racing.
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+    highlightTimerRef.current = setTimeout(() => {
+      el.classList.remove('ring-2', 'ring-primary/50')
+      highlightTimerRef.current = null
+    }, 2000)
+  }, [pendingJump, conversationId, loadingMessages, messages])
 
   /** Put an archived chat back in the active list. */
   const handleUnarchive = useCallback(
@@ -1037,93 +1262,140 @@ export function ChatPanel() {
               the switcher state block above for why. */}
           {dropdownOpen && (
             <div className="absolute top-full left-0 right-0 mt-1 bg-card border rounded-lg shadow-lg z-50 max-h-[340px] overflow-y-auto">
-              <div className="flex border-b border-black/10 text-[11px] font-medium">
-                {(['active', 'archived'] as const).map((tab) => (
-                  <button
-                    key={tab}
-                    onClick={() => setSwitcherTab(tab)}
-                    className={`flex-1 px-3 py-2 capitalize transition-colors ${
-                      switcherTab === tab
-                        ? 'text-primary border-b-2 border-primary -mb-px'
-                        : 'text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    {tab}
-                  </button>
-                ))}
+              {/* Search over every chat in the workspace — everyone's, archived included (R21). */}
+              <div className="flex items-center gap-2 border-b border-black/10 px-3 py-2">
+                <Search className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search chats…"
+                  aria-label="Search chats"
+                  className="w-full bg-transparent text-xs outline-none placeholder:text-muted-foreground"
+                />
+                {searching && <Loader2 className="h-3.5 w-3.5 flex-shrink-0 animate-spin text-muted-foreground" />}
               </div>
 
-              {switcherTab === 'active' ? (
-                /* The switcher carries its own quiet loading state (ENG-118) — the message area no
-                   longer waits on this fetch, so a slow list must say so HERE rather than as a
-                   full-panel spinner over an empty chat. */
-                loadingList && conversations.length === 0 ? (
+              {searchResults !== null ? (
+                /* Results occupy the SAME slot as the conversation list and share its row styling, so
+                   typing reads as filtering the list rather than opening a different panel. */
+                searchError && searchResults.length === 0 ? (
+                  /* Mirrors listError / archivedError below: a failed request must never render as
+                     "No matches", which reads as "nothing was said about this" — the one answer the
+                     operator will believe and act on. */
                   <SwitcherNote>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Loading chats…
-                  </SwitcherNote>
-                ) : listError && conversations.length === 0 ? (
-                  /* Only when there is NOTHING to show: a fetch failure must never render as
-                     "No previous chats yet.", which reads as "your history is gone". */
-                  <SwitcherNote>
-                    Couldn’t load your chats.{' '}
+                    Couldn’t search your chats.{' '}
                     <button
-                      onClick={retryLoadList}
+                      onClick={() => setSearchNonce((n) => n + 1)}
                       className="text-primary underline underline-offset-2 hover:no-underline"
                     >
                       Retry
                     </button>
                   </SwitcherNote>
-                ) : conversations.length === 0 ? (
-                  <SwitcherNote>No previous chats yet.</SwitcherNote>
+                ) : searchResults.length === 0 ? (
+                  <SwitcherNote>{searching ? 'Searching…' : 'No matches in this workspace.'}</SwitcherNote>
                 ) : (
                   <div className="p-1.5">
-                    {conversations.map((conv) => (
+                    {searchResults.map((r, i) => (
+                      <SearchResultRow
+                        key={`${r.conversationId}-${r.messageId ?? 'title'}-${i}`}
+                        result={r}
+                        onSelect={handleSelectResult}
+                      />
+                    ))}
+                  </div>
+                )
+              ) : (
+                <>
+                <div className="flex border-b border-black/10 text-[11px] font-medium">
+                  {(['active', 'archived'] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      onClick={() => setSwitcherTab(tab)}
+                      className={`flex-1 px-3 py-2 capitalize transition-colors ${
+                        switcherTab === tab
+                          ? 'text-primary border-b-2 border-primary -mb-px'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {tab}
+                    </button>
+                  ))}
+                </div>
+
+                {switcherTab === 'active' ? (
+                  /* The switcher carries its own quiet loading state (ENG-118) — the message area no
+                     longer waits on this fetch, so a slow list must say so HERE rather than as a
+                     full-panel spinner over an empty chat. */
+                  loadingList && conversations.length === 0 ? (
+                    <SwitcherNote>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Loading chats…
+                    </SwitcherNote>
+                  ) : listError && conversations.length === 0 ? (
+                    /* Only when there is NOTHING to show: a fetch failure must never render as
+                       "No previous chats yet.", which reads as "your history is gone". */
+                    <SwitcherNote>
+                      Couldn’t load your chats.{' '}
+                      <button
+                        onClick={retryLoadList}
+                        className="text-primary underline underline-offset-2 hover:no-underline"
+                      >
+                        Retry
+                      </button>
+                    </SwitcherNote>
+                  ) : conversations.length === 0 ? (
+                    <SwitcherNote>No previous chats yet.</SwitcherNote>
+                  ) : (
+                    <div className="p-1.5">
+                      {conversations.map((conv) => (
+                        <ConversationRow
+                          key={conv.id}
+                          conv={conv}
+                          isCurrent={conv.id === conversationId}
+                          onSelect={switchConversation}
+                          action="archive"
+                          onAction={handleArchive}
+                          busy={archivingIds.has(conv.id)}
+                        />
+                      ))}
+                    </div>
+                  )
+                ) : loadingArchived && archivedConversations.length === 0 ? (
+                  <SwitcherNote>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Loading archived chats…
+                  </SwitcherNote>
+                ) : archivedError && archivedConversations.length === 0 ? (
+                  /* Mirrors the active tab: a failed fetch must not claim "No archived chats.", which
+                     would read as "the chats you retired are gone". */
+                  <SwitcherNote>
+                    Couldn’t load your archived chats.{' '}
+                    <button
+                      onClick={refreshArchived}
+                      className="text-primary underline underline-offset-2 hover:no-underline"
+                    >
+                      Retry
+                    </button>
+                  </SwitcherNote>
+                ) : archivedConversations.length === 0 ? (
+                  <SwitcherNote>No archived chats.</SwitcherNote>
+                ) : (
+                  <div className="p-1.5">
+                    {archivedConversations.map((conv) => (
                       <ConversationRow
                         key={conv.id}
                         conv={conv}
                         isCurrent={conv.id === conversationId}
                         onSelect={switchConversation}
-                        action="archive"
-                        onAction={handleArchive}
+                        action="restore"
+                        onAction={handleUnarchive}
                         busy={archivingIds.has(conv.id)}
                       />
                     ))}
                   </div>
-                )
-              ) : loadingArchived && archivedConversations.length === 0 ? (
-                <SwitcherNote>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Loading archived chats…
-                </SwitcherNote>
-              ) : archivedError && archivedConversations.length === 0 ? (
-                /* Mirrors the active tab: a failed fetch must not claim "No archived chats.", which
-                   would read as "the chats you retired are gone". */
-                <SwitcherNote>
-                  Couldn’t load your archived chats.{' '}
-                  <button
-                    onClick={refreshArchived}
-                    className="text-primary underline underline-offset-2 hover:no-underline"
-                  >
-                    Retry
-                  </button>
-                </SwitcherNote>
-              ) : archivedConversations.length === 0 ? (
-                <SwitcherNote>No archived chats.</SwitcherNote>
-              ) : (
-                <div className="p-1.5">
-                  {archivedConversations.map((conv) => (
-                    <ConversationRow
-                      key={conv.id}
-                      conv={conv}
-                      isCurrent={conv.id === conversationId}
-                      onSelect={switchConversation}
-                      action="restore"
-                      onAction={handleUnarchive}
-                      busy={archivingIds.has(conv.id)}
-                    />
-                  ))}
-                </div>
+                )}
+                </>
               )}
             </div>
           )}
@@ -1140,7 +1412,23 @@ export function ChatPanel() {
       </div>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto px-5 py-4 bg-background space-y-3">
+      <div ref={messagesContainerRef} className="flex-1 overflow-y-auto px-5 py-4 bg-background space-y-3">
+        {/* R23 — the honest-failure case. The messages route caps at the last 200, so a search hit
+            older than that is not in the DOM and cannot be scrolled to. Saying so beats a silent
+            no-op, which is indistinguishable from a broken feature. */}
+        {jumpNote && (
+          <div className="flex items-start gap-2 rounded-lg border border-black/10 bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+            <span className="flex-1">{jumpNote}</span>
+            <button
+              type="button"
+              onClick={() => setJumpNote(null)}
+              aria-label="Dismiss"
+              className="flex-shrink-0 hover:text-foreground"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
         {loadingMessages ? (
           <div className="flex items-center justify-center h-full">
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
