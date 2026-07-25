@@ -30,6 +30,9 @@ const SIBLING = '22222222-2222-2222-2222-222222222222'
 const USER = 'user-1'
 const BUCKET = 'agent-chat-attachments'
 
+/** `archived_at` the conversation read should report (ENG-119). Null = active. */
+let convArchivedAt: string | null = null
+
 function makeServiceClient() {
   const insertedTasks: Array<Record<string, unknown>> = []
   const b: Record<string, unknown> = {}
@@ -45,7 +48,9 @@ function makeServiceClient() {
   b.order = () => b
   b.limit = () => b
   b.single = async () => {
-    if (table === 'agent_conversations') return { data: { id: 'conv-1', started_by: USER }, error: null }
+    if (table === 'agent_conversations') {
+      return { data: { id: 'conv-1', started_by: USER, archived_at: convArchivedAt }, error: null }
+    }
     if (table === 'agent_tasks') return { data: { id: 'task-1' }, error: null }
     return { data: null, error: null }
   }
@@ -73,6 +78,7 @@ const params = Promise.resolve({ workspaceId: WS })
 
 beforeEach(() => {
   vi.clearAllMocks()
+  convArchivedAt = null
   process.env.NEXT_PUBLIC_SUPABASE_URL = SUPABASE
   getUserMock.mockResolvedValue({ data: { user: { id: USER } } })
   const sc = makeServiceClient()
@@ -151,5 +157,35 @@ describe('POST chat — attachment guard (KTD3: AFTER authorization)', () => {
     expect(res.status).toBe(200)
     const input = runAgentLoopMock.mock.calls[0][0] as unknown as { attachments?: unknown }
     expect(input.attachments).toBeUndefined()
+  })
+})
+
+describe('POST chat — an archived conversation is read-only (ENG-119)', () => {
+  it('409s a send into an archived chat, and starts no task or loop', async () => {
+    // Archive hides a chat from the active list, so a reply posted into it would be invisible to
+    // everyone including its author — and posting does NOT auto-restore. 409 not 403: it is a state
+    // conflict, and the same actor may post the moment the chat is restored. The composer also closes
+    // client-side, but that is only an affordance; this is the enforcement.
+    convArchivedAt = '2026-07-25T02:00:00Z'
+
+    const res = await POST(
+      req({ message: 'still here?', conversation_id: 'conv-1' }),
+      { params } as never,
+    )
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'This chat is archived — restore it to reply.' })
+    expect(insertedTasks).toHaveLength(0)
+    expect(runAgentLoopMock).not.toHaveBeenCalled()
+  })
+
+  it('an ACTIVE conversation is unaffected', async () => {
+    const res = await POST(
+      req({ message: 'hello', conversation_id: 'conv-1' }),
+      { params } as never,
+    )
+
+    expect(res.status).not.toBe(409)
+    expect(runAgentLoopMock).toHaveBeenCalled()
   })
 })
