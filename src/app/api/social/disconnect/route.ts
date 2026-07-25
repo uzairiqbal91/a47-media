@@ -21,23 +21,6 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: 'Platform is required' }, { status: 400 })
     }
 
-    // LinkedIn: fall back to direct integration
-    if (platform === 'linkedin') {
-      const res = await fetch(new URL('/api/linkedin/disconnect', req.url), { method: 'DELETE' })
-      const data = await res.json()
-      return NextResponse.json(data, { status: res.status })
-    }
-
-    // X: fall back to direct integration (revokes token with Twitter, deletes from storage)
-    if (platform === 'x') {
-      const res = await fetch(new URL('/api/x/disconnect', req.url), {
-        method: 'DELETE',
-        headers: { cookie: req.headers.get('cookie') || '' },
-      })
-      const data = await res.json()
-      return NextResponse.json(data, { status: res.status })
-    }
-
     // Look up the postforme_account_id from social_connections
     const serviceClient = await createServiceClient()
     const { data: connection } = await serviceClient
@@ -45,7 +28,8 @@ export async function DELETE(req: NextRequest) {
       .select('postforme_account_id')
       .eq('publisher_id', user.id)
       .eq('platform', platform)
-      .single()
+      .is('client_workspace_id', null)
+      .maybeSingle()
 
     // Disconnect from Post for Me if we have an account ID
     if (connection?.postforme_account_id) {
@@ -67,6 +51,7 @@ export async function DELETE(req: NextRequest) {
       })
       .eq('publisher_id', user.id)
       .eq('platform', platform)
+      .is('client_workspace_id', null)
 
     return NextResponse.json({ success: true })
   } catch (error) {

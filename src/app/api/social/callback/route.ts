@@ -2,6 +2,20 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { listAccounts } from '@/lib/social/postforme-client'
 import { SOCIAL_CONNECTION_CONFLICT } from '@/lib/social/connection-scope'
+import {
+  resolveWorkspaceActor,
+  workspaceActorErrorResponse,
+} from '@/lib/workspace/resolve-workspace-actor'
+import {
+  clearWorkspaceConnectContext,
+  readWorkspaceConnectContext,
+} from '@/lib/social/workspace-connect-context'
+
+function redirectAndClear(url: URL) {
+  const response = NextResponse.redirect(url)
+  clearWorkspaceConnectContext(response)
+  return response
+}
 
 /**
  * GET /api/social/callback
@@ -15,7 +29,11 @@ import { SOCIAL_CONNECTION_CONFLICT } from '@/lib/social/connection-scope'
  * and store the postforme_account_id.
  */
 export async function GET(req: NextRequest) {
-  const settingsUrl = new URL('/dashboard/settings', req.url)
+  const workspaceContext = readWorkspaceConnectContext(req)
+  const settingsUrl = new URL(
+    workspaceContext ? `/w/${workspaceContext.workspaceId}/connectors` : '/dashboard/settings',
+    req.url,
+  )
   settingsUrl.searchParams.set('tab', 'integrations')
 
   try {
@@ -23,7 +41,30 @@ export async function GET(req: NextRequest) {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) {
       settingsUrl.searchParams.set('error', 'not_authenticated')
-      return NextResponse.redirect(settingsUrl)
+      return redirectAndClear(settingsUrl)
+    }
+
+    const callbackSucceeded = req.nextUrl.searchParams.get('isSuccess')
+    const callbackError = req.nextUrl.searchParams.get('error')
+    if (callbackSucceeded === 'false' || callbackError) {
+      settingsUrl.searchParams.set('error', callbackError || 'connection_cancelled')
+      return redirectAndClear(settingsUrl)
+    }
+
+    let workspaceOwnerId: string | null = null
+    let externalId = user.id
+    if (workspaceContext) {
+      const actor = await resolveWorkspaceActor(workspaceContext.workspaceId, user.id)
+      if (!actor.ok) {
+        // Clear the context before bailing out. Leaving it set means the very
+        // next connect this user starts is still read as workspace-scoped and
+        // gets bound to a workspace they are not authorized for.
+        const denied = workspaceActorErrorResponse(actor)
+        clearWorkspaceConnectContext(denied)
+        return denied
+      }
+      workspaceOwnerId = actor.workspace.created_by
+      externalId = `workspace:${workspaceContext.workspaceId}`
     }
 
     // Fetch accounts from Post for Me and scope to the current user.
@@ -33,12 +74,15 @@ export async function GET(req: NextRequest) {
     // we supplied at auth-url creation (user.id) — otherwise another user's
     // newly-connected account could be bound to this user's social_connections
     // row (cross-tenant account hijacking).
-    const allAccounts = await listAccounts()
-    const accounts = allAccounts.filter(a => a.external_id === user.id)
+    const accounts = (await listAccounts({ externalId })).filter((account) => {
+      if (account.external_id !== externalId) return false
+      if (!workspaceContext) return true
+      return mapPfmPlatform(account.platform) === workspaceContext.platform
+    })
 
     if (accounts.length === 0) {
       settingsUrl.searchParams.set('error', 'no_account_found')
-      return NextResponse.redirect(settingsUrl)
+      return redirectAndClear(settingsUrl)
     }
 
     // Sync the user's own connected accounts into social_connections
@@ -57,7 +101,10 @@ export async function GET(req: NextRequest) {
         .from('social_connections')
         .upsert(
           {
-            publisher_id: user.id,
+            // Workspace connections use the workspace owner as their stable DB key.
+            // This prevents a second staff operator from creating a duplicate binding.
+            publisher_id: workspaceOwnerId ?? user.id,
+            client_workspace_id: workspaceContext?.workspaceId ?? null,
             platform,
             connected: true,
             platform_user_id: account.platform_user_id || null,
@@ -73,11 +120,11 @@ export async function GET(req: NextRequest) {
       settingsUrl.searchParams.set(lastConnectedPlatform, 'connected')
     }
 
-    return NextResponse.redirect(settingsUrl)
+    return redirectAndClear(settingsUrl)
   } catch (error) {
     console.error('Social callback error:', error)
     settingsUrl.searchParams.set('error', 'callback_failed')
-    return NextResponse.redirect(settingsUrl)
+    return redirectAndClear(settingsUrl)
   }
 }
 

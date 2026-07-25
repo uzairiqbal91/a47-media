@@ -365,6 +365,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           open={!!publishingId}
           onOpenChange={(open) => !open && setPublishingId(null)}
           contentOutputId={publishingId}
+          workspaceId={workspace.id}
           onPublished={() => {
             setItems((prev) =>
               prev.map((item) =>

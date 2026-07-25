@@ -80,7 +80,11 @@ export function PublishModal({
         case 'facebook':
           return entry.postType === 'video'
         case 'x':
-          return entry.postType === 'video_tweet' || entry.postType === 'text_thread' || entry.postType === 'image_tweet'
+          return (
+            entry.postType === 'video_tweet' ||
+            entry.postType === 'text' ||
+            entry.postType === 'image_tweet'
+          )
         case 'instagram':
           return entry.postType === 'reel' || entry.postType === 'single_image' || entry.postType === 'carousel'
         case 'linkedin':
