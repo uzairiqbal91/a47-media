@@ -9,7 +9,7 @@ import {
   TOPIC_SYNTHESIS_PROMPT,
 } from '@/lib/ai'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
-import { verifySources } from '@/lib/ai/verify-sources'
+import { verifySources, EXCERPT_MAX_CHARS, type VerifiedSource } from '@/lib/ai/verify-sources'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
 
 /**
@@ -283,6 +283,119 @@ export async function searchWeb(query: string): Promise<WebSource[]> {
   }
 }
 
+/**
+ * Cap on each IDENTIFICATION label in the per-source block (ENG-170 U5).
+ *
+ * `Title:` and `URL:` are page-controlled and unbounded, and `Source:` falls back to a host we
+ * derive but a redirect chain chooses. Framing length is budget the corpus cannot spend
+ * ({@link buildSourceBlock} sizes the wrap cap as corpus + framing), so an unbounded label would
+ * either starve the corpus or inflate the synthesis prompt without limit — the `MAX_OUTLET_LABEL_CHARS`
+ * failure mode from ENG-135, in a new location. 200 is far more than any real masthead, headline or
+ * article URL needs.
+ */
+const MAX_SOURCE_LABEL_CHARS = 200
+
+/**
+ * Bound and flatten one identification label. Newlines/tabs are collapsed so a page cannot FORGE a
+ * block field — a title of `NYT\nSummary: <fabricated body>` would otherwise inject a second
+ * `Summary:` line the writer reads as verified corpus. Mirrors `scrubStructural` in
+ * `src/lib/content/claim-check.ts`, which exists for exactly this attack on the judge's side.
+ */
+function scrubLabel(value: string | undefined): string {
+  return (value ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, MAX_SOURCE_LABEL_CHARS)
+}
+
+/**
+ * The per-source synthesis block for one verified survivor — the string BEFORE
+ * `wrapUserContent` sanitises and wraps it.
+ *
+ * `corpus` is the ONLY field that may carry a factual assertion; everything else is identification
+ * metadata (KTD4). It is passed in rather than read off `sv` so {@link buildSynthesisInput} can
+ * measure the framing exactly — see the budget note there.
+ *
+ * The corpus is deliberately the LAST field: everything after the first `Summary: ` is the corpus,
+ * verbatim, which is what makes the R2 parity assertion exact rather than approximate.
+ *
+ * ── `Title:` / `Source:` / `URL:` are IDENTIFICATION, never a factual source (ENG-170 KTD4) ──
+ * They exist so the writer can tell sources apart and attribute correctly — the thing AE7 tests —
+ * and they are the ONLY named exceptions to R1. Do NOT restore symmetry by feeding page-derived
+ * SUMMARY text back through them: `Key facts:` was removed here (KTD2) precisely because it was a
+ * search-provider summary with no verified counterpart, and re-deriving one would be inventing
+ * evidence. A fourth writer-visible field sourced from anywhere but the verified extract is what
+ * the sentinel guard in `__tests__/lib/ai/research-topic.test.ts` exists to turn red.
+ */
+export function buildSourceBlock(sv: VerifiedSource, corpus: string): string {
+  const s = sv.candidate
+  // R22/prompt-injection: the page title is attacker-controlled, so it must NOT be interpolated
+  // raw into the markdown heading outside the wrapper. Carry it as a `Title:` line INSIDE the
+  // `web_source` block so it is delimited as data and strip-scrubbed alongside the rest of the
+  // page fields (outlet/url/body). The heading is now a fixed, non-attacker string.
+  return `Title: ${scrubLabel(s.title) || 'Untitled'}
+Source: ${scrubLabel(s.source_name) || 'Unknown'}
+URL: ${scrubLabel(sv.finalUrl || s.url) || 'N/A'}
+Summary: ${corpus}`
+}
+
+/**
+ * The full synthesis prompt input — topic + one wrapped block per verified survivor.
+ *
+ * R22: the per-source block is untrusted page text (U1 widened it from a snippet to a full page
+ * body). Wrap each survivor's outlet/url/body through `wrapUserContent('web_source', …)` so it is
+ * delimited as DATA — the tag is strip-list-registered, so a page cannot close the wrap and inject
+ * instructions into the article-writing prompt. Outlet names are passed IN the block (R6) so the
+ * writer attributes from verified data, not from memory.
+ *
+ * ── ONE corpus: the writer reads what the gate judges (ENG-170 U2 / KTD1) ──
+ * `Summary:` carries `sv.excerpt` — the SAME string persisted to `content_outputs.sources[].excerpt`
+ * and read at publish time by U8's claim check. It used to carry Tavily's `raw_content`: a different
+ * fetch of the same URL, so a paywalled tail or a JS-rendered section could reach the writer and not
+ * the gate, and a correctly-sourced piece was refused for evidence the gate never saw (measured 0/4
+ * publish rate). Now a *verbatim* factual assertion outside the judged window is structurally
+ * impossible. Interpretive prose that lives in no excerpt still is possible — that residual is U8's
+ * calibration (ENG-171), not a corpus gap. `verifySources` already runs BEFORE this point, so this
+ * costs no extra fetch and no added latency. There is deliberately NO fallback to `raw_content` for
+ * a thin excerpt and no thinness threshold (KTD5): falling back would reintroduce divergence on
+ * exactly the sources most likely to produce it. A thin source contributes little — that is the
+ * intended outcome, not a bug. (An unextractable page never gets here at all: `verify-sources.ts`
+ * rejects it as `empty_body`.)
+ *
+ * ── The wrap cap is COMPUTED, not guessed (ENG-170 U5 / KTD3) ──
+ * `wrapUserContent` → `sanitizeForPrompt` slices the WHOLE block, framing included. Under the old
+ * flat 4,000 cap the `Title:` / `Source:` / `URL:` lines and the field labels came straight out of
+ * the corpus's allowance, so a full-length body silently lost its tail. The cap is therefore
+ * `EXCERPT_MAX_CHARS + framing`, where framing is MEASURED as "the block with an empty corpus" —
+ * so adding a field to the block cannot silently re-open the gap, and `MAX_SOURCE_LABEL_CHARS`
+ * keeps that framing bounded from the page's side.
+ *
+ * ── Injection posture: unchanged in KIND, larger in VOLUME (ENG-170 R4) ──
+ * Raising the cap means MORE attacker-influenced page text reaches the synthesis prompt than before.
+ * That is a deliberate consequence of feeding the writer a full excerpt, not an oversight. What
+ * carries the safety is unchanged and each property still holds: the per-source text stays inside
+ * `wrapUserContent('web_source', …)`; it stays subject to the strip-list, so a page cannot close the
+ * wrapper and inject instructions; no new trust boundary appears (the text was already untrusted
+ * page content, merely from a different fetch — and it is now text WE fetched and a judge already
+ * read); and the page title stays a data field inside the block, never an interpolated heading.
+ */
+export function buildSynthesisInput(topic: string, survivors: VerifiedSource[]): string {
+  return `
+Topic: ${topic}
+
+## Web Research Results
+${survivors
+    .map((sv, i) => {
+      // ENG-170 U2 — the writer's corpus is OUR verified excerpt, the same string persisted to
+      // `sources[].excerpt`, NOT the search provider's parse of the same URL. See the note above.
+      const corpus = sv.excerpt
+      const framingChars = buildSourceBlock(sv, '').length
+      return `### Source ${i + 1}
+${wrapUserContent('web_source', buildSourceBlock(sv, corpus), EXCERPT_MAX_CHARS + framingChars)}`
+    })
+    .join('\n\n')}
+
+Synthesize the above into a structured reference article about "${topic}".
+`.trim()
+}
+
 export async function researchTopicToArticle(params: {
   topic: string
   userId: string
@@ -348,34 +461,7 @@ export async function researchTopicToArticle(params: {
   const survivors = verification.verified
 
   // ── Step 2: synthesize a structured reference article — from the VERIFIED survivors only ──
-  // R22: the per-source block is untrusted page text (U1 widened it from a snippet to a full page
-  // body). Wrap each survivor's outlet/url/body through `wrapUserContent('web_source', …)` so it is
-  // delimited as DATA — the tag is strip-list-registered, so a page cannot close the wrap and inject
-  // instructions into the article-writing prompt. Outlet names are passed IN the block (R6) so the
-  // writer attributes from verified data, not from memory.
-  const synthesisInput = `
-Topic: ${topic}
-
-## Web Research Results
-${survivors
-    .map((sv, i) => {
-      const s = sv.candidate
-      // R22/prompt-injection: the page title is attacker-controlled, so it must NOT be interpolated
-      // raw into the markdown heading outside the wrapper. Carry it as a `Title:` line INSIDE the
-      // `web_source` block so it is delimited as data and strip-scrubbed alongside the rest of the
-      // page fields (outlet/url/body). The heading is now a fixed, non-attacker string.
-      const block = `Title: ${s.title || 'Untitled'}
-Source: ${s.source_name || 'Unknown'}
-URL: ${sv.finalUrl || s.url || 'N/A'}
-Summary: ${s.summary || ''}
-Key facts: ${Array.isArray(s.key_facts) ? s.key_facts.join('; ') : 'N/A'}`
-      return `### Source ${i + 1}
-${wrapUserContent('web_source', block, 4000)}`
-    })
-    .join('\n\n')}
-
-Synthesize the above into a structured reference article about "${topic}".
-`.trim()
+  const synthesisInput = buildSynthesisInput(topic, survivors)
 
   const synthesizedArticle = await callOpenRouter(TOPIC_SYNTHESIS_PROMPT, synthesisInput, {
     temperature: 0.4,

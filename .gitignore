@@ -91,3 +91,6 @@ output/
 scripts/gen-cat-dog.mjs
 cat-dog-seedream.png
 .probe-seedream/
+
+# ENG-170 corpus-parity harness output (live evidence + per-trial records)
+.corpus-parity/
