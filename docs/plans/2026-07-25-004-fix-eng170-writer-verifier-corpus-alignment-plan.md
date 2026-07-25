@@ -85,9 +85,15 @@ asserted facts outside our window.
   equal by construction rather than by approximation.
 - **R3.** No writer-visible field is silently truncated by the prompt-block budget. The
   excerpt's allowance is computed against measured framing overhead, not assumed.
-- **R4.** The prompt-injection posture does not regress: per-source text stays untrusted,
-  stays inside `wrapUserContent('web_source', …)`, and the page title stays a data field
-  rather than an interpolated heading.
+- **R4.** The prompt-injection posture is unchanged in **kind**, and the plan says plainly that
+  it changes in **volume**: U5 raises the per-source wrap cap, so more attacker-influenced page
+  text reaches the synthesis prompt than before. That is a deliberate consequence of feeding the
+  writer a full 4,000-char excerpt, not an oversight. The properties that actually carry the
+  safety are what must hold, and each is asserted: per-source text stays inside
+  `wrapUserContent('web_source', …)`; it stays subject to the strip-list so a page cannot close
+  the wrapper and inject instructions; no new trust boundary is introduced (the text was already
+  untrusted page content, merely from a different fetch); and the page title stays a data field
+  inside the block rather than an interpolated markdown heading.
 - **R5.** The change is measured, not asserted — repeated trials on a fixed evidence set with
   the misattribution control judged every trial.
 - **R6.** AE7 detection does not regress: genuinely misattributed pieces still block.
@@ -121,12 +127,26 @@ divergence channel in the R1 sense because it carries identification, not assert
 guard treats it as an explicit, named exception so that a *fourth* channel cannot appear by
 accident under cover of this one.
 
-**KTD5 — No Tavily fallback when the excerpt is thin.** Falling back to `raw_content` for
-short excerpts would silently reintroduce divergence on exactly the sources most likely to
-produce it. A source that passed U2 verification already substantiated the topic; if its
-extract is too thin to write from, the correct outcome is that it contributes little, not
-that it smuggles in unverified text. Revisit only if U5 measurement shows thin extracts are
-common enough to hurt article quality.
+**KTD5 — No Tavily fallback when the excerpt is thin, and no thinness threshold either.**
+Falling back to `raw_content` for short excerpts would silently reintroduce divergence on
+exactly the sources most likely to produce it. A source that passed U2 verification already
+substantiated the topic; if its extract is too thin to write from, the correct outcome is that
+it contributes little, not that it smuggles in unverified text.
+
+*Empty is already handled upstream, so there is no gap to close.* `verify-sources.ts` throws
+`SourceRejection('empty_body')` at `:507` and `:525` whenever extraction yields no text, so a
+page we cannot extract never becomes a survivor and never reaches the writer at all — verified
+against the code, not assumed. What remains is only the **thin-but-non-empty** case, and that
+needs no threshold: a short excerpt is a source that contributes little, which is precisely the
+outcome this KTD wants.
+
+A minimum-excerpt rejection code was considered and rejected: it would cut source recall and
+can push a marginal run into the `no_survivors` 422, which is a worse operator outcome than a
+thin source. Omitting a thin source from the writer's block while still persisting and citing
+it was also considered and rejected outright — that produces a piece citing a source the writer
+never read, which is a provenance lie of exactly the class U8 exists to catch.
+
+Revisit only if U6 measurement shows thin extracts are common enough to hurt article quality.
 
 **KTD6 — Skip the ticket's 15-run diff study.** *(session-settled: user-directed — chosen
 over running it first.)* Its question — "is the divergence real and directional?" — is
@@ -246,6 +266,12 @@ before and still is, so R4 holds without further work.
   construction, not by resemblance. Assert it pre-wrap: `sanitizeForPrompt` strips tags and
   collapses whitespace, so a post-wrap `===` comparison is the wrong test and would fail for
   reasons unrelated to R2.
+- **Covers KTD5.** A survivor with a *thin* excerpt (~200 chars) still contributes that excerpt
+  verbatim, and its `candidate.summary` is still absent from the block. This is what makes
+  "no fallback, no threshold" an asserted property rather than a stated intention — the obvious
+  future "helpful" edit is a `sv.excerpt.length < N ? s.summary : sv.excerpt` ternary, and this
+  scenario is what turns that red. (Truly-empty needs no scenario here: `empty_body` rejects it
+  at verify time, so it never reaches this code path.)
 
 **Verification:** Writer and persisted evidence are the same string for every survivor, asserted
 at the pre-wrap block. End-to-end parity (nothing lost to the block budget) is U5's verification,
@@ -459,7 +485,9 @@ weakening the gate, which fails regardless of X.
   `:328` `verifySources` runs **before** `:380` synthesis; `:356–378` the per-source block;
   `:427` the persisted `excerpt_v` marker.
 - `src/lib/ai/verify-sources.ts` — `EXCERPT_MAX_CHARS = 4_000`, `EXCERPT_VERSION = 2`,
-  `selectRelevantExcerpt`, `extractHtmlText`, the `VerifiedSource` shape carrying `excerpt`.
+  `selectRelevantExcerpt`, `extractHtmlText`, the `VerifiedSource` shape carrying `excerpt`, and
+  the `RejectionReasonCode` taxonomy — `empty_body` thrown at `:507` / `:525` on `!text` is what
+  makes KTD5's "no threshold" position safe rather than a gap.
 - `src/lib/ai/prompt-safety.ts` — `sanitizeForPrompt` `.slice(0, maxLength)` on the whole
   block; `wrapUserContent` and the strip-list.
 - `src/lib/content/claim-check.ts` — `buildVerifiedSet`'s water-filled per-source budget, the
