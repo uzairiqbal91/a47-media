@@ -298,16 +298,48 @@ COMMIT;
 --      d. UPDATE … SET title = 'still writable'            → SUCCEEDS (not a blanket write block)
 --      e. the real service-role archive UPDATE             → SUCCEEDS
 --
--- 6. The publishers DELETE grant is gone (the RI-abort fix above), so the FKs' ON DELETE SET NULL
---    can actually run:
+-- 6. The `is_ri_detach` carve-out actually admits the FKs' ON DELETE SET NULL.
+--
+--    First confirm the grant this depends on is INTACT — `authenticated` MUST still hold DELETE on
+--    `publishers`. `publishers_delete_own` grants self-delete deliberately, and that DELETE is step 1
+--    of the documented DELETE + re-INSERT escalation chain which is supposed to survive until it dies
+--    at the INSERT guard (see the exploit test in `__tests__/integration/rls-smoke.test.ts`).
+--
+--    Revoking it was tried during review and REVERTED. It appears to fix the RI abort — a
+--    service_role-only DELETE always takes the guard's exempt arm — but it does so by removing a
+--    capability an RLS policy grants, and it turns that exploit test's step-1 pass into a 42501 for
+--    an unrelated reason, so the test stops proving the chain dies in the right place.
+--
 --    SELECT grantee, privilege_type FROM information_schema.table_privileges
 --    WHERE table_schema='public' AND table_name='publishers' AND privilege_type IN ('DELETE','TRUNCATE')
 --    ORDER BY grantee;
---    -- expect: service_role (DELETE, TRUNCATE) and postgres only — NOT anon, NOT authenticated
+--    -- expect (verified on prod 2026-07-25): anon and authenticated hold DELETE and NOT TRUNCATE;
+--    -- postgres and service_role hold both. If anon/authenticated are missing DELETE, the revoke has
+--    -- been reapplied — put it back rather than "fixing" this step.
 --
---    And the referential action itself, as a rolled-back block on a scratch/staging DB:
+--    Then the referential action itself. It MUST run under a forged `authenticated` claim set, exactly
+--    as step 5 does — this is the part that is easy to get wrong. Run as `postgres`, or from any
+--    claim-less session, the guard's `auth.role() IS NOT NULL` arm exempts the statement outright, so
+--    the DELETE succeeds whether or not the carve-out exists. That is a false pass: it certifies
+--    nothing about the fix.
+--
 --      BEGIN;
---        -- a publisher that started or archived at least one conversation
---        DELETE FROM public.publishers WHERE id = '<uuid>';
---        -- expect: SUCCEEDS, and the conversation keeps archived_at with archived_by NULL (KTD4)
+--        SELECT set_config('request.jwt.claims','{"sub":"<owner uuid>","role":"authenticated"}', true);
+--        SET LOCAL ROLE authenticated;
+--        -- a publisher that started, archived, or sent a message in at least one chat
+--        DELETE FROM public.publishers WHERE id = '<owner uuid>';
+--        -- expect: SUCCEEDS (pre-fix: ERROR 42501 'started_by is server-managed')
+--        RESET ROLE;   -- see below before reading anything back
+--        -- expect: the conversation KEEPS archived_at, with archived_by AND started_by nulled (KTD4),
+--        -- and any agent_messages.sender_id it wrote nulled too
 --      ROLLBACK;
+--
+--    The `RESET ROLE` is load-bearing, not tidiness: deleting the owner's `publishers` row makes
+--    `is_staff(auth.uid())` false, so `workspace_owner_all` now filters the conversation out and the
+--    verification READ would see zero rows — the same false negative step 5 warns about, arriving by a
+--    different route. The DELETE has already run under the guard by that point, so resetting the role
+--    only restores visibility; it does not weaken what was proven.
+--
+--    Pinned in CI by `__tests__/integration/rls-smoke.test.ts`
+--    ("a publisher who STARTED and ARCHIVED a chat can still be deleted (RI action not blocked)"), which
+--    exercises all three columns across both trigger functions in one DELETE.
