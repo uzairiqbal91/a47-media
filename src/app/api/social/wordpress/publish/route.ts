@@ -180,6 +180,8 @@ export async function POST(req: NextRequest) {
       body: wpContent.markdown,
       sources: details.sources,
       contentClass: details.content_class,
+      // Log key only (never persisted, never sent to the judge) — makes a block diagnosable.
+      outputId: contentOutputId,
     })
     if (!claim.ok) {
       return NextResponse.json(

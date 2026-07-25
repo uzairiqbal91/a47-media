@@ -27,6 +27,15 @@ export interface Source {
    */
   excerpt?: string
   excerpt_hash?: string
+  /**
+   * Evidence-contract version of `excerpt` (ENG-135 U3; written as `EXCERPT_VERSION` by the verifier).
+   * `>= 2` means the excerpt is the topic-relevant 4,000-char window of the ARTICLE BODY; absent means
+   * a pre-fix head-500 slice that on a real news template is page chrome, which U8 was never
+   * calibrated for. `checkClaims` skips the claim check when NO source carries the marker, so a
+   * pre-fix piece is not permanently unpublishable. Dropping this field from the whitelist below
+   * would route every NEW row down that skip and disable U8 entirely — see R-D in the plan.
+   */
+  excerpt_v?: number
   final_url?: string
 }
 
@@ -89,6 +98,9 @@ export function normalizeSources(raw: unknown): Source[] {
       // news.sources into content_outputs.sources; a whitelist that dropped these would make R23 inert.
       excerpt: typeof e.excerpt === 'string' ? e.excerpt : undefined,
       excerpt_hash: typeof e.excerpt_hash === 'string' ? e.excerpt_hash : undefined,
+      // ENG-135 U3: the evidence-contract marker rides the SAME hop. A non-numeric value is treated as
+      // absent (legacy), which is the fail-safe direction — it skips U8 rather than judging chrome.
+      excerpt_v: typeof e.excerpt_v === 'number' ? e.excerpt_v : undefined,
       final_url: typeof e.final_url === 'string' ? e.final_url : undefined,
     })
     if (out.length >= MAX_SOURCES) break
