@@ -221,6 +221,52 @@ describe('saveSampleLens', () => {
     expect(typeof payload.extracted_at).toBe('string')
   })
 
+  /**
+   * ENG-173. This saver spreads `priorPayload` WHOLESALE, so without an explicit
+   * strip it faithfully carries a legacy `is_definitive` copy forward on every save
+   * — quietly resurrecting, one row at a time, the key the data migration deleted.
+   * Sample lenses have no Definitive concept at all, so a `true` here is pure
+   * garbage that a future reader could still act on.
+   *
+   * The prior payload below plants exactly that legacy copy. Without this test the
+   * `delete priorPayload.is_definitive` line can be removed and the whole suite
+   * stays green — a guard nothing holds in place is not a guard.
+   */
+  it('strips a legacy is_definitive copy out of the prior payload rather than carrying it forward', async () => {
+    const { client, spies } = buildClient({
+      currentRow: {
+        id: PRIOR_VERSION_ID,
+        version_number: 1,
+        json_payload: {
+          sample_lens_md: SAMPLE_MD,
+          sample_count: 4,
+          // A row the one-shot migration missed, or one written before it ran.
+          is_definitive: true,
+        },
+        lens_type: 'sample',
+      },
+      insertedRow: { id: NEW_VERSION_ID, version_number: 2 },
+    })
+
+    const result = await saveSampleLens(client, {
+      workspaceId: WORKSPACE_ID,
+      lensId: LENS_ID,
+      expectedVersion: 1,
+      sampleLensMd: SAMPLE_MD.replace('Punchy.', 'NEW BODY'),
+      changedByUserId: USER_ID,
+    })
+    expect(result.status).toBe('ok')
+
+    const insertCall = spies.insert.mock.calls[0]?.[0] as Record<string, unknown>
+    const payload = insertCall.json_payload as Record<string, unknown>
+    expect(payload).not.toHaveProperty('is_definitive')
+    // The rest of the prior payload still rides along — this strips one key, it is
+    // not a payload reset.
+    expect(payload.sample_count).toBe(4)
+    // And the COLUMN on the new row is the usual sample default, untouched.
+    expect(insertCall.is_definitive).toBe(false)
+  })
+
   it('throws when the read fails (so the route surfaces a 500)', async () => {
     const { client } = buildClient({
       currentRow: null,

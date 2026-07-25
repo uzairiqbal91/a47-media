@@ -358,6 +358,15 @@ describe('saveMasterLens', () => {
         created_by: USER_ID,
       })
     )
+
+    // ...on the COLUMN, and NOWHERE ELSE (ENG-173). This save used to copy the
+    // column into the payload too, which is where the drift came from: the
+    // sibling-demote UPDATE below and `promote_master_to_definitive` both move the
+    // column only, so the blob went stale the moment either ran. This is the
+    // Definitive case specifically, because a `false` copy would be indistinguishable
+    // from an absent key in a truthiness check — only `true` proves the absence.
+    const insertArg = spies.insert.mock.calls[0]?.[0] as Record<string, unknown>
+    expect(insertArg.json_payload).not.toHaveProperty('is_definitive')
   })
 
   it('on a draft version: inserts new version with is_definitive=false', async () => {
