@@ -125,6 +125,12 @@ COMMIT;
 -- (auth.role()='service_role' → exempt), so they are unaffected. `auth.role() IS NOT NULL` keeps
 -- direct SQL and hand-run migrations working (no JWT → exempt).
 
+-- One transaction for the function body, the trigger binding and the grant footer. Without it, a
+-- replay that fails between `DROP TRIGGER` and `CREATE TRIGGER` leaves the table with NO guard at
+-- all — the columns silently become client-writable, which is the exact opposite of this file's
+-- purpose and would not be obvious from a half-applied migration's error output.
+BEGIN;
+
 CREATE OR REPLACE FUNCTION public.agent_conversations_block_attribution_writes()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -132,6 +138,10 @@ SECURITY DEFINER
 -- Pin search_path on every SECURITY DEFINER function (project convention).
 SET search_path = public
 AS $function$
+DECLARE
+  -- True when the OLD referent no longer exists, i.e. this UPDATE is the FK's ON DELETE SET NULL
+  -- referential action rather than a client write. See the UPDATE arm below.
+  is_ri_detach boolean;
 BEGIN
   IF auth.role() IS DISTINCT FROM 'service_role' AND auth.role() IS NOT NULL THEN
     IF TG_OP = 'INSERT' THEN
@@ -142,20 +152,82 @@ BEGIN
         RAISE EXCEPTION 'archived_at/archived_by are server-managed' USING ERRCODE = '42501';
       END IF;
     ELSE
-      -- NULL-aware: blocks setting AND clearing (NULL-clear is the R13 bypass for started_by, and
-      -- the un-audited un-archive for archived_at).
-      IF NEW.started_by IS DISTINCT FROM OLD.started_by THEN
+      -- NULL-aware: blocks setting AND clearing (NULL-clear is the R13 bypass for started_by — the
+      -- conversations route reads `canReply: … || conv.started_by == null`, so nulling it grants
+      -- reply rights on someone else's chat — and the un-audited un-archive for archived_at).
+      --
+      -- `is_ri_detach` is the ONE exception, and it is not a loophole a client can fake. Both
+      -- attribution columns are `REFERENCES publishers(id) ON DELETE SET NULL`, so deleting a
+      -- publisher makes Postgres run the referential action as a real
+      -- `UPDATE ONLY public.agent_conversations SET <col> = NULL` — which this BEFORE UPDATE trigger
+      -- sees, and used to reject, aborting the publisher DELETE with 42501. `publishers_delete_own`
+      -- deliberately allows a user to delete their own row (it is the first half of the documented
+      -- DELETE+re-INSERT exploit chain that dies at the INSERT guard), so that abort broke a
+      -- supported capability for anyone who had started or archived a chat.
+      --
+      -- The RI action is identifiable by shape: it only ever sets the column to NULL, and by the time
+      -- it fires the referenced publisher row is already gone. A client cannot reproduce that — to
+      -- null the column it would have to first delete a publisher that still exists, and then the RI
+      -- action would have nulled it anyway. So this admits exactly the cascade and nothing else.
+      is_ri_detach := NOT EXISTS (SELECT 1 FROM public.publishers p WHERE p.id = OLD.started_by);
+
+      IF NEW.started_by IS DISTINCT FROM OLD.started_by
+         AND NOT (NEW.started_by IS NULL AND OLD.started_by IS NOT NULL AND is_ri_detach) THEN
         RAISE EXCEPTION 'started_by is server-managed' USING ERRCODE = '42501';
       END IF;
-      IF NEW.archived_at IS DISTINCT FROM OLD.archived_at
-         OR NEW.archived_by IS DISTINCT FROM OLD.archived_by THEN
-        RAISE EXCEPTION 'archived_at/archived_by are server-managed' USING ERRCODE = '42501';
+
+      IF NEW.archived_at IS DISTINCT FROM OLD.archived_at THEN
+        RAISE EXCEPTION 'archived_at is server-managed' USING ERRCODE = '42501';
+      END IF;
+
+      is_ri_detach := NOT EXISTS (SELECT 1 FROM public.publishers p WHERE p.id = OLD.archived_by);
+
+      IF NEW.archived_by IS DISTINCT FROM OLD.archived_by
+         AND NOT (NEW.archived_by IS NULL AND OLD.archived_by IS NOT NULL AND is_ri_detach) THEN
+        RAISE EXCEPTION 'archived_by is server-managed' USING ERRCODE = '42501';
       END IF;
     END IF;
   END IF;
   RETURN NEW;
 END;
 $function$;
+
+-- ─── The same RI-detach carve-out for agent_messages.sender_id ───
+--
+-- `agent_messages.sender_id` is ALSO `REFERENCES publishers(id) ON DELETE SET NULL` with the same
+-- bare `IS DISTINCT FROM` guard (20260719), so it has the identical defect: deleting a publisher who
+-- ever SENT a message aborts at this trigger instead. Fixing only `agent_conversations` above just
+-- moves the 42501 one table over — the integration suite catches exactly that, which is how this was
+-- found. Same shape, same reasoning: admit only a NULL-ing whose referent is already gone.
+CREATE OR REPLACE FUNCTION public.agent_messages_block_attribution_writes()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $function$
+DECLARE
+  is_ri_detach boolean;
+BEGIN
+  IF auth.role() IS DISTINCT FROM 'service_role' AND auth.role() IS NOT NULL THEN
+    IF TG_OP = 'INSERT' THEN
+      IF NEW.sender_id IS NOT NULL THEN
+        RAISE EXCEPTION 'sender_id is server-managed' USING ERRCODE = '42501';
+      END IF;
+    ELSE
+      is_ri_detach := NOT EXISTS (SELECT 1 FROM public.publishers p WHERE p.id = OLD.sender_id);
+
+      IF NEW.sender_id IS DISTINCT FROM OLD.sender_id
+         AND NOT (NEW.sender_id IS NULL AND OLD.sender_id IS NOT NULL AND is_ri_detach) THEN
+        RAISE EXCEPTION 'sender_id is server-managed' USING ERRCODE = '42501';
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+REVOKE EXECUTE ON FUNCTION public.agent_messages_block_attribution_writes() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.agent_messages_block_attribution_writes() TO service_role;
 
 -- Re-assert the trigger by name (the function body changed, the binding did not) so a fresh replay
 -- and a re-apply both land on exactly one trigger.
@@ -165,10 +237,19 @@ CREATE TRIGGER agent_conversations_block_attribution_writes_trg
   FOR EACH ROW EXECUTE FUNCTION public.agent_conversations_block_attribution_writes();
 
 -- On this Supabase project `REVOKE … FROM PUBLIC` alone is insufficient — ALTER DEFAULT PRIVILEGES
--- re-grants anon/authenticated at CREATE time — so revoke by name and re-assert on every re-apply
--- (CREATE OR REPLACE re-triggers the default-privilege grant).
+-- re-grants anon/authenticated at CREATE time — so revoke by name.
+--
+-- Correction (measured on PG17 against prod `proacl`, 2026-07-25 / PR #442): a plain
+-- `CREATE OR REPLACE` of an EXISTING function PRESERVES its ACL — the default-privilege footgun
+-- fires on a fresh `CREATE` and on `DROP`+`CREATE` (i.e. a signature change), NOT on a replace. The
+-- footer is re-asserted unconditionally anyway because it is idempotent and it IS load-bearing on a
+-- fresh replay and on any future signature change. Do not re-copy the older, disproven claim that a
+-- replace re-triggers the grant.
 REVOKE EXECUTE ON FUNCTION public.agent_conversations_block_attribution_writes() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.agent_conversations_block_attribution_writes() TO service_role;
+
+
+COMMIT;
 
 -- ─── Verify (run after applying; BEFORE letting the PR2 code deploy) ───
 --
@@ -216,3 +297,17 @@ GRANT EXECUTE ON FUNCTION public.agent_conversations_block_attribution_writes() 
 --      c. UPDATE … SET archived_at = NULL (on an archived row) → ERROR 42501 (the un-audited unarchive)
 --      d. UPDATE … SET title = 'still writable'            → SUCCEEDS (not a blanket write block)
 --      e. the real service-role archive UPDATE             → SUCCEEDS
+--
+-- 6. The publishers DELETE grant is gone (the RI-abort fix above), so the FKs' ON DELETE SET NULL
+--    can actually run:
+--    SELECT grantee, privilege_type FROM information_schema.table_privileges
+--    WHERE table_schema='public' AND table_name='publishers' AND privilege_type IN ('DELETE','TRUNCATE')
+--    ORDER BY grantee;
+--    -- expect: service_role (DELETE, TRUNCATE) and postgres only — NOT anon, NOT authenticated
+--
+--    And the referential action itself, as a rolled-back block on a scratch/staging DB:
+--      BEGIN;
+--        -- a publisher that started or archived at least one conversation
+--        DELETE FROM public.publishers WHERE id = '<uuid>';
+--        -- expect: SUCCEEDS, and the conversation keeps archived_at with archived_by NULL (KTD4)
+--      ROLLBACK;

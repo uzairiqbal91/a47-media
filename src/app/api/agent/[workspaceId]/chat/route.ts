@@ -131,7 +131,7 @@ export async function POST(
     // Verify conversation belongs to workspace + read its owner for the staff post-guardrail (R13).
     const { data: conv } = await serviceClient
       .from('agent_conversations')
-      .select('id, started_by')
+      .select('id, started_by, archived_at')
       .eq('id', existingConversationId)
       .eq('workspace_id', workspaceId)
       .single()
@@ -150,6 +150,18 @@ export async function POST(
       return new Response(
         JSON.stringify({ error: 'This conversation was started by someone else — start a new chat to reply.' }),
         { status: 403, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    // ENG-119: an archived chat is READ-ONLY. It stays fully readable (R17) and searchable, but a new
+    // message must not land in it — the chat is hidden from the active list, so the reply would be
+    // invisible to everyone including its author, and posting does NOT auto-restore. 409 rather than
+    // 403 because this is a state conflict, not an authorization failure: the same actor may post here
+    // the moment the chat is restored. The switcher also closes the composer client-side; this is the
+    // enforcement, since the client guard is only an affordance.
+    if (conv.archived_at) {
+      return new Response(
+        JSON.stringify({ error: 'This chat is archived — restore it to reply.' }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } },
       )
     }
     conversationId = conv.id

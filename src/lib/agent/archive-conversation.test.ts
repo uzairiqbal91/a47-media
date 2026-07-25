@@ -146,6 +146,31 @@ describe('archiveConversation (U6)', () => {
   })
 })
 
+describe('a malformed conversation id is not_found, not a 500 (both helpers)', () => {
+  // PostgREST rejects a non-UUID at parse time (22P02) rather than returning zero rows, so without
+  // the guard the read-error branch turned a typo'd URL into a thrown 500 with a stack.
+  // The client stub answers the way PostgREST really does for a non-UUID: a read ERROR, not zero
+  // rows. Without the guard that lands in the throw branch, so this stub is what makes the test
+  // capable of failing — a stub that just returned `row: null` would pass either way.
+  const pgUuidError = { message: 'invalid input syntax for type uuid: "not-a-uuid"' }
+
+  it('archive', async () => {
+    const { client, updates } = makeClient({ row: null, readError: pgUuidError })
+    await expect(
+      archiveConversation(client, { workspaceId: WS, conversationId: 'not-a-uuid', actorUserId: ACTOR }),
+    ).resolves.toEqual({ status: 'not_found' })
+    expect(updates).toHaveLength(0)
+  })
+
+  it('unarchive', async () => {
+    const { client, updates } = makeClient({ row: null, readError: pgUuidError })
+    await expect(
+      unarchiveConversation(client, { workspaceId: WS, conversationId: 'not-a-uuid' }),
+    ).resolves.toEqual({ status: 'not_found' })
+    expect(updates).toHaveLength(0)
+  })
+})
+
 describe('unarchiveConversation (U6)', () => {
   it('restores an archived conversation and nulls BOTH columns', async () => {
     const { client, updates, updateFilters } = makeClient({
@@ -184,6 +209,16 @@ describe('unarchiveConversation (U6)', () => {
     const { client } = makeClient({ row: null })
     const res = await unarchiveConversation(client, { workspaceId: WS, conversationId: CONV })
     expect(res).toEqual({ status: 'not_found' })
+  })
+
+  it('throws with the conversation id on a read error (never a silent success)', async () => {
+    // The archive path pins this; the structurally identical unarchive path did not, so a regression
+    // that dropped the id from the message or swallowed the read error would only be caught on one
+    // of the two helpers.
+    const { client } = makeClient({ row: null, readError: { message: 'boom' } })
+    await expect(
+      unarchiveConversation(client, { workspaceId: WS, conversationId: CONV }),
+    ).rejects.toThrow(new RegExp(CONV))
   })
 
   it('throws with the conversation id on an update error', async () => {

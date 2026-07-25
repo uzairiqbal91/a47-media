@@ -235,7 +235,11 @@ describe('chat switcher — archive (R14/R15)', () => {
     expect(screen.getByText(/^Archived /)).not.toHaveTextContent(' by ')
   })
 
-  it('restoring from the Archived tab returns the chat to the active list', async () => {
+  it('restoring OPENS the restored chat, so the action is visible wherever it lands in the list', async () => {
+    // Restoring used to only refresh the active list and leave you on the Archived tab. The active
+    // list is the 20 newest by `created_at`, so a chat restored after a while can land outside that
+    // page — leaving a "Chat restored" toast and no restored chat visible anywhere in the switcher.
+    // It now opens the chat and shows the Active tab, which is true regardless of list position.
     archivedList = [
       convRow({ id: CONV_B, title: 'Old campaign', archived_at: '2026-07-25T02:00:00Z' }),
     ]
@@ -244,18 +248,101 @@ describe('chat switcher — archive (R14/R15)', () => {
     openArchivedTab()
     await screen.findByText('Old campaign')
 
-    // The restore lands: the active list now carries it.
-    activeList = [convRow({ id: CONV_B, title: 'Old campaign' })]
+    // Deliberately NOT added to `activeList`: this is the out-of-page case.
     const row = (await screen.findByText('Old campaign')).closest('div.group') as HTMLElement
     await act(async () => {
       fireEvent.click(row.querySelector('button[aria-label="Restore chat"]')!)
     })
 
     await waitFor(() => expect(postsTo('/unarchive')).toHaveLength(1))
-    await waitFor(() => expect(screen.queryByText('Old campaign')).toBeNull()) // gone from Archived
+    // The restored chat is now the open one — its title is in the panel header…
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Old campaign/ })).toBeInTheDocument(),
+    )
+    // …and it is open as an ACTIVE chat, so the composer is writable again (not the archived
+    // read-only state), which is the whole point of restoring it.
+    expect(screen.getByPlaceholderText(/Message Acme agent/)).not.toBeDisabled()
+  })
 
-    fireEvent.click(screen.getByRole('button', { name: 'active' }))
+  it('REGRESSION — archiving the open chat, then switching away, does not reset the chat you moved to', async () => {
+    // `handleArchive` decides the R18 reset AFTER its POST resolves. Reading the captured
+    // `conversationId` closure there meant: archive the chat you're in, switch to another one while
+    // the request is in flight, and the response still ran handleNewChat() — blowing away a chat the
+    // operator had already moved to, and (via R18 → R1) its open content detail too.
+    activeList = [convRow(), convRow({ id: CONV_B, title: 'Reel scripts' })]
+    renderWorkspace()
+
+    openSwitcher()
+    fireEvent.click(await screen.findByText('Q3 campaign'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Online/ })).toHaveTextContent('Q3 campaign'))
+
+    // Hold the archive POST open so we can switch away mid-request.
+    let releaseArchive: (() => void) | null = null
+    const archiveGate = new Promise<void>((resolve) => { releaseArchive = resolve })
+    const passthrough = fetchMock as unknown as (i: RequestInfo | URL, x?: RequestInit) => Promise<Response>
+    fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST' && String(input).includes('/archive')) await archiveGate
+      return passthrough(input, init)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    openSwitcher()
+    // 'Q3 campaign' is now BOTH the header title and a switcher row — take the row.
+    const ownRow = (await screen.findAllByText('Q3 campaign'))
+      .map((el) => el.closest('div.group'))
+      .find(Boolean) as HTMLElement
+    fireEvent.click(ownRow.querySelector('button[aria-label="Archive chat"]')!)
+
+    // Move to the other chat while the archive is still in flight. The switcher is still open — the
+    // archive control stops propagation and does not close it — so do NOT re-toggle it here.
+    fireEvent.click(await screen.findByText('Reel scripts'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Online/ })).toHaveTextContent('Reel scripts'))
+
+    // Now let the archive land.
+    releaseArchive!()
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+
+    // Still in Reel scripts — the late response reset nothing.
+    expect(screen.getByRole('button', { name: /Online/ })).toHaveTextContent('Reel scripts')
+  })
+
+  it('an archived chat opened from the switcher is READ-ONLY, not silently writable', async () => {
+    // Archive hides a chat from the active list. A reply posted into it would be invisible to
+    // everyone — including its author — and posting does not auto-restore, so the composer closes.
+    // The chat route enforces the same rule with a 409; this is the affordance.
+    archivedList = [
+      convRow({ id: CONV_B, title: 'Old campaign', archived_at: '2026-07-25T02:00:00Z' }),
+    ]
+    renderWorkspace()
+    openSwitcher()
+    openArchivedTab()
+
+    fireEvent.click(await screen.findByText('Old campaign'))
+
+    expect(await screen.findByText(/Archived — restore this chat/)).toBeInTheDocument()
+    expect(screen.getByPlaceholderText(/Archived — restore this chat to reply/)).toBeDisabled()
+    expect(screen.getByTitle('Send')).toBeDisabled()
+  })
+
+  it('a FAILED archived-list fetch says so instead of claiming "No archived chats."', async () => {
+    // The active tab was hardened against exactly this (listError + Retry); the Archived tab shipped
+    // without it, so a failed fetch read as "the chats you retired are gone".
+    archivedListStatus = 500
+    renderWorkspace()
+    openSwitcher()
+    openArchivedTab()
+
+    expect(await screen.findByText(/Couldn’t load your archived chats/)).toBeInTheDocument()
+    expect(screen.queryByText('No archived chats.')).toBeNull()
+
+    // Retry recovers.
+    archivedListStatus = 200
+    archivedList = [
+      convRow({ id: CONV_B, title: 'Old campaign', archived_at: '2026-07-25T02:00:00Z' }),
+    ]
+    fireEvent.click(screen.getByText('Retry'))
     expect(await screen.findByText('Old campaign')).toBeInTheDocument()
+    expect(screen.queryByText(/Couldn’t load your archived chats/)).toBeNull()
   })
 
   it('a FAILED archive surfaces an error toast and leaves both lists unchanged', async () => {

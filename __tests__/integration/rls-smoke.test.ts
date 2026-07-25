@@ -1359,6 +1359,73 @@ describe('agent chat attribution — server-managed (U8)', () => {
     ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
   })
 
+  // ─── ENG-119: the archive columns, and the FKs' own ON DELETE SET NULL ───
+
+  it('blocks the owner forging archived_by', async () => {
+    const { owner, other, conversationId } = await seed()
+    await asAdmin((db) =>
+      db.query(`UPDATE agent_conversations SET archived_at = now(), archived_by = $1 WHERE id = $2`,
+        [owner, conversationId]))
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE agent_conversations SET archived_by = $1 WHERE id = $2`, [other, conversationId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('blocks the owner clearing archived_at (the un-audited un-archive)', async () => {
+    const { owner, conversationId } = await seed()
+    await asAdmin((db) =>
+      db.query(`UPDATE agent_conversations SET archived_at = now(), archived_by = $1 WHERE id = $2`,
+        [owner, conversationId]))
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE agent_conversations SET archived_at = NULL WHERE id = $1`, [conversationId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  /**
+   * REGRESSION (ce-code-review, PR #445). `started_by` and `archived_by` are both
+   * `REFERENCES publishers(id) ON DELETE SET NULL`, so deleting a publisher makes Postgres run the
+   * referential action as a real `UPDATE ... SET <col> = NULL` — which this BEFORE UPDATE trigger
+   * sees. With a plain `IS DISTINCT FROM` test it REJECTED that action, aborting the publisher DELETE
+   * with 42501 and making anyone who had started or archived a chat undeletable. `publishers_delete_own`
+   * deliberately permits self-delete (it is step 1 of the exploit chain above, which dies at the
+   * INSERT), so this broke a supported capability — and it is the exact breakage KTD4 avoided in the
+   * CHECK constraint, reintroduced through the trigger.
+   *
+   * The guard now admits that one transition by shape: NULL-ing a column whose referent is already
+   * gone. A client cannot fake it — to null the column it would have to delete a publisher that still
+   * exists, and then the referential action would have nulled it anyway.
+   */
+  it('a publisher who STARTED and ARCHIVED a chat can still be deleted (RI action not blocked)', async () => {
+    const { owner, conversationId } = await seed()
+    await asAdmin((db) =>
+      db.query(`UPDATE agent_conversations SET archived_at = now(), archived_by = $1 WHERE id = $2`,
+        [owner, conversationId]))
+
+    // Self-delete, as the owner, through the same role a PostgREST request would use — this is the
+    // statement that used to raise 42501 from the BEFORE UPDATE guard via the referential action.
+    const deleted = await asRole('authenticated', owner, async (db) => {
+      const res = await db.query(`DELETE FROM publishers WHERE id = $1`, [owner])
+      // Read the cascade back in the SAME transaction (asRole rolls back on exit), but as the
+      // superuser: deleting the owner's publishers row makes `is_staff(auth.uid())` false, so
+      // `workspace_owner_all` would now filter the conversation out and the read would see nothing.
+      // RESET ROLE only affects visibility here — the DELETE above already ran under the guard.
+      await db.query('RESET ROLE')
+      const { rows } = await db.query<{ archived_at: string | null; archived_by: string | null; started_by: string | null }>(
+        `SELECT archived_at, archived_by, started_by FROM agent_conversations WHERE id = $1`,
+        [conversationId],
+      )
+      return { rowCount: res.rowCount, row: rows[0] }
+    })
+
+    expect(deleted.rowCount).toBe(1)
+    // KTD4's intended degradation: the chat stays archived, it just loses the names.
+    expect(deleted.row.archived_at).not.toBeNull()
+    expect(deleted.row.archived_by).toBeNull()
+    expect(deleted.row.started_by).toBeNull()
+  })
+
   it('blocks the owner forging a message sender_id', async () => {
     const { owner, other, messageId } = await seed()
     await expect(
