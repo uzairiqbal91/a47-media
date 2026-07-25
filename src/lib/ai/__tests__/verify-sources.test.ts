@@ -25,7 +25,25 @@ vi.mock('@/lib/ai/grounded-judge', async (orig) => {
   return { ...actual, judgeGrounded: (...a: unknown[]) => judgeMock(...a) }
 })
 
-import { verifySources, VERIFY_CONCURRENCY, MAX_SOURCE_BYTES } from '@/lib/ai/verify-sources'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  verifySources,
+  VERIFY_CONCURRENCY,
+  MAX_SOURCE_BYTES,
+  EXCERPT_MAX_CHARS,
+  EXCERPT_VERSION,
+  selectRelevantExcerpt,
+  topicTerms,
+} from '@/lib/ai/verify-sources'
+
+/**
+ * Load a committed page fixture (synthetic reconstructions — see fixtures/README.md). Resolved from
+ * the repo root: the suite runs under jsdom, where `import.meta.url` is not a file:// URL.
+ */
+function fixture(name: string): string {
+  return readFileSync(join(process.cwd(), 'src/lib/ai/__tests__/fixtures', name), 'utf8')
+}
 
 const MODEL = 'anthropic/claude-haiku-4.5'
 const SUPPORTS = { verdict: 'supports', score: 9, failed: false }
@@ -100,8 +118,10 @@ describe('happy path', () => {
     const v = res.verified[0]
     expect(v.finalUrl).toBe('https://reuters.com/a')
     expect(v.excerpt).toContain('supporting the topic')
-    expect(v.excerpt.length).toBeLessThanOrEqual(500)
+    expect(v.excerpt.length).toBeLessThanOrEqual(EXCERPT_MAX_CHARS)
     expect(v.excerptHash).toMatch(/^[0-9a-f]{64}$/)
+    // ENG-135 U3: every survivor carries the evidence-contract marker U8 reads.
+    expect(v.excerptVersion).toBe(EXCERPT_VERSION)
     expect(v.score).toBe(8)
     // Judge saw the BODY, never the URL/outlet (KTD14).
     const judgeArgs = judgeMock.mock.calls[0][0] as { untrustedText: string; question: string }
@@ -120,6 +140,255 @@ describe('happy path', () => {
       { url: 'https://site.com/x', finalUrl: 'https://site.com/x', reason: 'off_topic', httpStatus: 200 },
     ])
     expect(res.outage).toBe(false)
+  })
+})
+
+/**
+ * Run one page through the real verifier and hand back BOTH the text the judge saw (the full
+ * extraction) and the persisted excerpt (the topic window of it). `extractHtmlText` and the excerpt
+ * selection are internal to `verifyOne`, so this is how the ENG-135 extraction contract is exercised
+ * end to end rather than against a re-implementation.
+ */
+async function runPage(html: string, topic = 'the topic') {
+  route({ 'https://news.example/page': { response: makeResponse(html) } })
+  judgeMock.mockResolvedValue({ verdict: 'supports', score: 9, failed: false })
+  const res = await verifySources({ candidates: [cand('https://news.example/page')], topic, model: MODEL })
+  const judged = judgeMock.mock.calls.length
+    ? (judgeMock.mock.calls[0][0] as { untrustedText: string }).untrustedText
+    : ''
+  return { res, judged, verified: res.verified[0] }
+}
+
+/** Prose long enough to clear MIN_ARTICLE_CHARS (600) when a test needs a "real" body. */
+function longProse(marker: string, times = 8): string {
+  return Array.from(
+    { length: times },
+    (_, i) => `${marker} paragraph ${i} carries enough ordinary sentence material to look like a real article body.`,
+  ).join(' ')
+}
+
+describe('U1 — article-body extraction with a length-threshold fallback (ENG-135)', () => {
+  it('selects the <article> body on a chrome-heavy page; nav, skip link and teaser rail are gone', async () => {
+    const { judged, verified } = await runPage(fixture('espn-50-best.html'), 'Lamine Yamal World Cup ranking')
+
+    expect(verified).toBeDefined()
+    // The extraction now STARTS at the article, not at the page's skip link / nav.
+    expect(judged.startsWith('World Cup Rank: The 50 best players heading into the tournament')).toBe(true)
+    // Chrome the remove-list does NOT match (a skip link, a plain "module-rail" div) is excluded only
+    // because the POSITIVE selector won — this is the part a window-only fix could not have fixed.
+    expect(judged).not.toContain('Skip to main content')
+    expect(judged).not.toContain('Forget whether Germany need Klopp')
+    // Chrome the widened remove-list matches is gone too.
+    expect(judged).not.toContain('Stream every match live')
+    expect(judged).not.toContain('Sign up for the ESPN FC newsletter')
+    expect(judged).not.toContain('ESPN Internet Ventures')
+  })
+
+  it('falls back to whole-body text when the <article> holds less than MIN_ARTICLE_CHARS', async () => {
+    const body = longProse('FALLBACK_PROSE')
+    const html = `<html><body><article>A stub.</article><div class="page"><p>${body}</p></div></body></html>`
+
+    const { judged, verified } = await runPage(html)
+
+    expect(verified).toBeDefined()
+    // Not the stub — the whole body, exactly as before ENG-135.
+    expect(judged).toContain('FALLBACK_PROSE paragraph 0')
+    expect(judged).toContain('A stub.')
+    expect(judged.length).toBeGreaterThan(600)
+  })
+
+  it('falls back to the stripped whole-body text when no article/main/articleBody exists at all', async () => {
+    const html = '<html><body><header>NAVCHROME</header><div class="page"><p>Alpha beta.</p><p>Gamma delta.</p></div></body></html>'
+
+    const { judged } = await runPage(html)
+
+    // Byte-for-byte the pre-ENG-135 output: stripped, whitespace-collapsed whole body.
+    expect(judged).toBe('Alpha beta.Gamma delta.')
+  })
+
+  it('AE4 — the reuters negative control still extracts a non-empty body after the sharper strip', async () => {
+    const { judged, verified, res } = await runPage(fixture('reuters-control.html'), 'tournament draw host cities')
+
+    // Verified, not rejected `empty_body` — the whole-body fallback is provably reachable.
+    expect(res.rejected).toHaveLength(0)
+    expect(verified).toBeDefined()
+    expect(judged.length).toBeGreaterThan(1_000)
+    expect(judged).toContain('what the tournament draw means for the host cities')
+    // …and the widened strip still removed the surrounding chrome.
+    expect(judged).not.toContain('Reuters Plus')
+    expect(judged).not.toContain('Sign up for the Daily Briefing')
+    expect(judged).not.toContain('Read next')
+  })
+
+  it('falls back rather than returning "" when every positive selector matches only removed chrome', async () => {
+    // The one `<article>` on the page is a teaser card the remove-list deletes. Without the fallback
+    // this would extract nothing and become a spurious `empty_body` rejection of a good page.
+    const body = longProse('REAL_BODY')
+    const html = `<html><body><article class="teaser-card">Teaser headline</article><div class="page"><p>${body}</p></div></body></html>`
+
+    const { judged, res } = await runPage(html)
+
+    expect(res.rejected).toHaveLength(0)
+    expect(judged).toContain('REAL_BODY paragraph 0')
+    expect(judged).not.toContain('Teaser headline')
+  })
+
+  it('an over-matching class on <body> cannot delete the document (fallback stays reachable)', async () => {
+    // Newsroom templates routinely put state classes like `menu-open` on <body>. Removing it would
+    // wipe the page and turn a good source into `empty_body`, so html/body are excluded from removal.
+    const html = `<html><body class="menu-open promo-visible"><div class="page"><p>${longProse('BODY_CLASS_PROSE')}</p></div></body></html>`
+
+    const { judged, res } = await runPage(html)
+
+    expect(res.rejected).toHaveLength(0)
+    expect(judged).toContain('BODY_CLASS_PROSE paragraph 0')
+  })
+
+  it('carries the headline back when it lives in a stripped <header> OUTSIDE the article (R-A guard)', async () => {
+    // The measured U2 recall regression: newsroom templates put the article's <h1> in the article's
+    // own <header> — which the chrome strip removes — and outside the element the positive selector
+    // wins on. Losing it flipped the real ESPN 50-best page from supports/9 to does_not_support/1 on
+    // the identical U2 question. Re-attaching one headline restores that cue; it restores no nav text.
+    const body = longProse('ARTICLE_PROSE')
+    const html =
+      '<html><body>' +
+      '<header class="article-header"><h1>World Cup Rank: The 50 best players</h1></header>' +
+      `<article class="article-body"><p>${body}</p></article>` +
+      '</body></html>'
+
+    const { judged } = await runPage(html)
+
+    expect(judged.startsWith('World Cup Rank: The 50 best players')).toBe(true)
+    expect(judged).toContain('ARTICLE_PROSE paragraph 0')
+    // No nav/teaser text rode back in with it — only the headline.
+    expect(judged).not.toContain('article-header')
+  })
+
+  it('does NOT prepend a site-brand <h1> when the article carries its own headline', async () => {
+    // WordPress-style newsroom themes put the SITE NAME in an <h1> in the masthead, so the
+    // document-order first <h1> is the publisher, not the article. The `includes` guard cannot catch
+    // that — the brand genuinely is absent from the body — so the carry-back is gated on the winning
+    // element having no <h1> of its own.
+    const body = longProse('ARTICLE_PROSE')
+    const html =
+      '<html><body>' +
+      '<header class="site-header"><h1>The Star</h1></header>' +
+      `<article class="article-body"><h1>Malaysia announces budget 2026</h1><p>${body}</p></article>` +
+      '</body></html>'
+
+    const { judged } = await runPage(html)
+
+    expect(judged.startsWith('Malaysia announces budget 2026')).toBe(true)
+    expect(judged).not.toContain('The Star')
+  })
+
+  it('does NOT duplicate a headline the selected element already contains', async () => {
+    const body = longProse('ARTICLE_PROSE')
+    const html = `<html><body><article><h1>Unique Headline Here</h1><p>${body}</p></article></body></html>`
+
+    const { judged } = await runPage(html)
+
+    expect(judged.match(/Unique Headline Here/g)).toHaveLength(1)
+  })
+
+  it('a page that is nothing but chrome is still an empty_body rejection (contract unchanged)', async () => {
+    const html = '<html><body><nav class="nav-menu">Home About</nav><footer>© 2026</footer></body></html>'
+
+    const { res } = await runPage(html)
+
+    expect(res.verified).toHaveLength(0)
+    expect(res.rejected[0].reason).toBe('empty_body')
+  })
+
+  it('a headline with NO body is still empty_body — a title alone must never satisfy the judge', async () => {
+    // The ENG-135 bug in miniature: a keyword-matching headline with no substance behind it is
+    // exactly the thin evidence this work exists to stop, so the carry-back must not resurrect it.
+    const html = '<html><body><header><h1>World Cup Rank: The 50 best players</h1></header><nav class="nav-menu">Home</nav></body></html>'
+
+    const { res } = await runPage(html)
+
+    expect(res.verified).toHaveLength(0)
+    expect(res.rejected[0].reason).toBe('empty_body')
+  })
+})
+
+describe('U2 — topic-relevance excerpt window (ENG-135)', () => {
+  it('AE1 — the ESPN fixture persists the ranking claim, not the page chrome', async () => {
+    const { verified, judged } = await runPage(fixture('espn-50-best.html'), 'Lamine Yamal World Cup ranking')
+
+    expect(verified).toBeDefined()
+    // The claim lives past the first 4,000 chars of the article, so a HEAD slice would miss it —
+    // that is exactly the ENG-135 bug. The topic window finds it.
+    expect(judged.indexOf('Lamine Yamal comes in at No. 3')).toBeGreaterThan(EXCERPT_MAX_CHARS)
+    expect(verified.excerpt).toContain('Yamal')
+    expect(verified.excerpt).toContain('No. 3')
+    expect(verified.excerpt).toContain('18 goals and 21 assists')
+    expect(verified.excerpt.length).toBeLessThanOrEqual(EXCERPT_MAX_CHARS)
+    expect(verified.excerpt).not.toContain('Skip to main content')
+    expect(verified.excerpt).not.toContain('Forget whether Germany need Klopp')
+  })
+
+  it('the NYT fixture persists the Messi claim, not the byline/subscribe chrome', async () => {
+    const { verified } = await runPage(fixture('nyt-top-50.html'), 'Lionel Messi ranking minutes')
+
+    expect(verified.excerpt).toContain('Messi')
+    expect(verified.excerpt).toContain('No. 11')
+    expect(verified.excerpt).not.toContain('Rory Smith')
+    expect(verified.excerpt).not.toContain('Leer en español')
+    expect(verified.excerpt).not.toContain('Subscribe for unlimited access')
+  })
+
+  it('the Fox fixture persists the Yamal claim, not the "Sign In" / "my favs" chrome', async () => {
+    const { verified } = await runPage(fixture('fox-remaining.html'), 'Lamine Yamal Golden Ball shortlist')
+
+    expect(verified.excerpt).toContain('Yamal')
+    expect(verified.excerpt).toContain('39 goals')
+    expect(verified.excerpt).not.toContain('Sign In')
+    expect(verified.excerpt).not.toContain('my favs')
+  })
+
+  it('hashes the RETURNED excerpt, not the old head slice', async () => {
+    const { verified } = await runPage(fixture('espn-50-best.html'), 'Lamine Yamal World Cup ranking')
+
+    const { createHash } = await import('node:crypto')
+    expect(verified.excerptHash).toBe(createHash('sha256').update(verified.excerpt).digest('hex'))
+    // Guard against a refactor that hashes the excerpt but persists the head (or vice versa).
+    const headSlice = createHash('sha256').update(verified.excerpt.slice(0, 500)).digest('hex')
+    expect(verified.excerptHash).not.toBe(headSlice)
+  })
+})
+
+describe('selectRelevantExcerpt / topicTerms (pure helpers)', () => {
+  it('returns text shorter than maxChars verbatim, with no window scan', () => {
+    expect(selectRelevantExcerpt('short text', 'anything at all', 4_000)).toBe('short text')
+  })
+
+  it('returns the HEAD window when no topic term appears anywhere (deterministic, never empty)', () => {
+    const text = 'alpha beta gamma delta '.repeat(20)
+    const out = selectRelevantExcerpt(text, 'zzzz nomatch', 40)
+    expect(out).toBe(text.slice(0, 40).trim())
+  })
+
+  it('returns the HEAD window when the topic has no term of length >= 4 (no crash)', () => {
+    const text = 'alpha beta gamma delta '.repeat(20)
+    expect(topicTerms('a an the of')).toEqual([])
+    expect(selectRelevantExcerpt(text, 'a an the of', 40)).toBe(text.slice(0, 40).trim())
+  })
+
+  it('snaps a mid-token window start back to the start of that token', () => {
+    // The scored start (35) lands inside the 40-char run of x's that begins at index 6.
+    const text = 'alpha ' + 'x'.repeat(40) + ' needle tail'
+    const out = selectRelevantExcerpt(text, 'needle', 20)
+
+    const at = text.indexOf(out)
+    expect(at).toBeGreaterThan(0)
+    // Not a partial word: the character before the excerpt is a space.
+    expect(text[at - 1]).toBe(' ')
+    expect(at).toBe(6)
+  })
+
+  it('dedupes, lowercases and drops sub-4-char words', () => {
+    expect(topicTerms('Lamine YAMAL World Cup lamine')).toEqual(['lamine', 'yamal', 'world'])
   })
 })
 

@@ -16,7 +16,7 @@ import { MasterLensCards } from './MasterLensCards'
 import { DefinitiveConfirmDialog } from './DefinitiveConfirmDialog'
 import { LensVersionHistoryList } from './LensVersionHistoryList'
 import { buildMasterLensFilename } from '@/lib/clients/master-lens-filename'
-import type { LensVersionLite } from './ClientDetailLayout'
+import type { LensVersionLite } from '@/lib/clients/lens-types'
 import type { HouseLensGenerationState } from './PipelineStepper'
 
 /**
@@ -45,7 +45,34 @@ export interface MasterLensStepProps {
   amName: string | null
   qaLens: LensVersionLite | null
   masterLens: LensVersionLite | null
+  /**
+   * Whether the CURRENT master version is Definitive, as the server sees it —
+   * `PipelineStepper` derives this from the `lens_versions.is_definitive` COLUMN
+   * (plus its own version-latched optimistic flag for the window before the RSC
+   * refetch lands).
+   *
+   * This has to come in as a prop: `is_definitive` is a column, and the only thing
+   * `getCurrentLensVersion` returns is `json_payload`, whose `is_definitive` key is
+   * written once at generate time and never updated by the promotion. So the payload
+   * says `false` for every Definitive lens in the database, and a component reading
+   * only the payload can never render this state correctly.
+   */
+  masterLensDefinitiveSet?: boolean
   onMasterUpdated: () => void
+  /**
+   * Fired once, after a promotion the server confirmed (HTTP 2xx). Lets the
+   * stepper record the promotion and advance to the Editorial Guideline step
+   * without waiting for the RSC refetch.
+   *
+   * Carries the version that was promoted, because this component is the only one
+   * that reliably knows it: after a chained generation the parent's `masterLens`
+   * prop is still null until the refetch lands, while `displayed` here already
+   * holds the freshly generated version.
+   *
+   * Deliberately NOT fired on 409 or any other failure: the dialog returns
+   * early on those, so this is the same success-only edge as `onConfirmed`.
+   */
+  onDefinitivePromoted?: (versionId: string) => void
   /**
    * State of the parent-orchestrated chained generation (qa → master).
    * Drives the single-label progress UI and disables the (now removed)
@@ -112,7 +139,9 @@ export function MasterLensStep({
   amName,
   qaLens,
   masterLens,
+  masterLensDefinitiveSet = false,
   onMasterUpdated,
+  onDefinitivePromoted,
   houseLensGenerationState = 'idle',
   houseLensError = null,
   onRetryHouseLens,
@@ -360,7 +389,28 @@ export function MasterLensStep({
   }
 
   // ─── Has-master branch ───
-  const isDefinitive = readIsDefinitive(displayed.jsonPayload)
+  // Server truth first, payload second. `is_definitive` is a COLUMN on
+  // `lens_versions`; the promotion RPC only ever writes the column, and
+  // `getCurrentLensVersion` selects `json_payload` without it — so the payload key
+  // is whatever `master-lens-generator` seeded at generate time (`false`) for every
+  // row, Definitive or not. Reading the payload alone is why an already-Definitive
+  // lens still rendered the Draft badge AND the "Mark as Definitive" Submit block,
+  // which is what let an AM submit a second time in the first place (ENG-122).
+  // The payload read stays as a real fallback: the inline card save writes the true
+  // column value back into local payload state via `onSaved`.
+  //
+  // The server flag is only allowed to speak for the version it actually describes.
+  // `displayed` can LEAD the props: a re-generate writes the new version into local
+  // state immediately, while `masterLens` / `masterLensDefinitiveSet` still describe
+  // the previous one until the refetch lands. Applying the flag across that gap
+  // would badge a brand-new draft "Definitive" — the label that means the writer
+  // agent may publish autonomously — and hide the Submit block the AM needs to
+  // actually promote it.
+  const serverFlagDescribesDisplayed =
+    masterLens != null && masterLens.versionId === displayed.versionId
+  const isDefinitive =
+    (masterLensDefinitiveSet && serverFlagDescribesDisplayed) ||
+    readIsDefinitive(displayed.jsonPayload)
   const extractedAt = readExtractedAt(displayed.jsonPayload)
   const md =
     (displayed.jsonPayload.master_lens_md as string | undefined) ?? ''
@@ -518,8 +568,24 @@ export function MasterLensStep({
         versionId={displayed.versionId}
         workspaceName={workspaceName}
         amName={amName}
+        /**
+         * Runs only after the route answered 2xx — the dialog returns early on
+         * 409 and on every other `!res.ok`, so a failed promotion never reaches
+         * here and never flips state optimistically (R6).
+         *
+         * The write has already persisted by this point, but nothing the AM could
+         * see said so, and that gap is what produced the second click — which is
+         * what produced the 500 (ENG-122). The optimistic flip deliberately does
+         * NOT live here: `onDefinitivePromoted` hands it to `PipelineStepper`,
+         * which owns it for two reasons. Advancing to the guideline step unmounts
+         * THIS component, so any local state set here dies in the same tick; and a
+         * local `jsonPayload.is_definitive = true` write would be overwritten by
+         * the prop-sync effect as soon as `onMasterUpdated()`'s refetch lands,
+         * because the server payload always says `false`.
+         */
         onConfirmed={() => {
           setDefinitiveChecked(false)
+          onDefinitivePromoted?.(displayed.versionId)
           onMasterUpdated()
         }}
       />

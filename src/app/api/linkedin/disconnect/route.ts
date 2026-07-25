@@ -21,11 +21,16 @@ export async function DELETE() {
       // best-effort
     }
 
+    // Personal scope only. Since ENG-89 a publisher can also own per-client
+    // workspace bindings (client_workspace_id NOT NULL) whose rows share this
+    // publisher_id; without the IS NULL half, this legacy route would disconnect
+    // every client's LinkedIn account at once.
     await serviceClient
       .from("social_connections")
       .update({ connected: false, connected_at: null, expires_at: null })
       .eq("publisher_id", user.id)
       .eq("platform", "linkedin")
+      .is("client_workspace_id", null)
 
     return NextResponse.json({ message: "LinkedIn disconnected successfully" })
   } catch (err) {

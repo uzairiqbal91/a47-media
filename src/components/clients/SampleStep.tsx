@@ -22,7 +22,7 @@ import {
 } from '@/components/ui/tooltip'
 import { SampleLensCards } from './SampleLensCards'
 import { LensVersionHistoryList } from './LensVersionHistoryList'
-import type { LensVersionLite } from './ClientDetailLayout'
+import type { LensVersionLite } from '@/lib/clients/lens-types'
 
 /**
  * Pipeline step 1 — Sample Lens generation (U10).

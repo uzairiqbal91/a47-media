@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from 'react'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
-import { useSocialConnections } from '@/hooks/use-social-connections'
 import { SocialConnectModal } from '@/components/settings/SocialConnectModal'
 import { WordPressConnectModal } from '@/components/workspace/WordPressConnectModal'
 import { Badge } from '@/components/ui/badge'
@@ -30,10 +29,9 @@ import type { WordPressConnectionPublic } from '@/lib/social/wordpress/wordpress
  * by workspace. Each client can connect a different WordPress site and edit its
  * publish defaults independently.
  *
- * The social platforms (FB/IG/YT/TT via Post for Me; X/LinkedIn direct) remain
- * account-scoped for now — a follow-up threads `client_workspace_id` through the
- * OAuth round-trip. Until then those cards are a per-client view over the
- * account-wide connections.
+ * All six social platforms are workspace-scoped Post for Me connections.
+ * Provider credentials remain in Post for Me; this UI only receives public
+ * connection status and display names from our server.
  */
 
 const TikTokIcon = ({ className }: { className?: string }) => (
@@ -60,9 +58,17 @@ const SOCIAL_PLATFORMS: PlatformDef[] = [
 
 const WORDPRESS_COLOR = '#21759B'
 
+interface WorkspaceSocialConnection {
+  platform: string
+  connected: boolean
+  connected_at: string | null
+  platform_username: string | null
+}
+
 export function WorkspaceConnectors() {
   const { workspace } = useWorkspace()
-  const { connections, isConnected, loading } = useSocialConnections()
+  const [connections, setConnections] = useState<Record<string, WorkspaceSocialConnection>>({})
+  const [socialLoading, setSocialLoading] = useState(true)
 
   const [connectModal, setConnectModal] = useState<{ open: boolean; platform: PlatformDef | null }>({
     open: false,
@@ -80,14 +86,37 @@ export function WorkspaceConnectors() {
     let cancelled = false
     void (async () => {
       setWpLoading(true)
+      setSocialLoading(true)
       try {
-        const res = await fetch(`/api/w/${workspace.id}/connectors/wordpress`)
-        const data = await res.json().catch(() => ({}))
-        if (!cancelled && res.ok) setWpConnection(data.connection ?? null)
+        const [wpRes, socialRes] = await Promise.all([
+          fetch(`/api/w/${workspace.id}/connectors/wordpress`),
+          fetch(`/api/w/${workspace.id}/connectors/social`),
+        ])
+        const [wpData, socialData] = await Promise.all([
+          wpRes.json().catch(() => ({})),
+          socialRes.json().catch(() => ({})),
+        ])
+        if (!cancelled && wpRes.ok) setWpConnection(wpData.connection ?? null)
+        if (!cancelled && socialRes.ok) {
+          const map = (socialData.connections ?? []).reduce(
+            (
+              acc: Record<string, WorkspaceSocialConnection>,
+              connection: WorkspaceSocialConnection,
+            ) => {
+              acc[connection.platform] = connection
+              return acc
+            },
+            {},
+          )
+          setConnections(map)
+        }
       } catch {
         // Non-fatal — card renders as "not connected".
       } finally {
-        if (!cancelled) setWpLoading(false)
+        if (!cancelled) {
+          setWpLoading(false)
+          setSocialLoading(false)
+        }
       }
     })()
     return () => {
@@ -98,7 +127,7 @@ export function WorkspaceConnectors() {
   const handleDisconnect = async (platformId: string, platformName: string) => {
     setDisconnecting(platformId)
     try {
-      const res = await fetch('/api/social/disconnect', {
+      const res = await fetch(`/api/w/${workspace.id}/connectors/social`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ platform: platformId }),
@@ -107,8 +136,12 @@ export function WorkspaceConnectors() {
         const data = await res.json().catch(() => ({}))
         throw new Error(data.error || 'Disconnect failed')
       }
+      setConnections((current) => {
+        const next = { ...current }
+        delete next[platformId]
+        return next
+      })
       toast.success(`${platformName} disconnected`)
-      window.location.reload()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Disconnect failed')
     } finally {
@@ -220,16 +253,16 @@ export function WorkspaceConnectors() {
         </div>
       </div>
 
-      {/* Social platforms — account-scoped */}
+      {/* Social platforms — per-client Post for Me bindings */}
       <h2 className="font-sans text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">
         Social
       </h2>
       <p className="font-sans text-xs text-muted-foreground mb-3">
-        Managed at the account level for now — per-client accounts are coming.
+        Connected separately for {workspace.name} through Post for Me.
       </p>
       <div className="grid sm:grid-cols-2 gap-4">
         {SOCIAL_PLATFORMS.map((platform) => {
-          const connected = isConnected(platform.id)
+          const connected = connections[platform.id]?.connected ?? false
           const isDisconnecting = disconnecting === platform.id
           const username = connections[platform.id]?.connected
             ? connections[platform.id]?.platform_username ?? null
@@ -258,7 +291,7 @@ export function WorkspaceConnectors() {
                       ? username
                         ? `Connected · ${username}`
                         : 'Connected'
-                      : loading
+                      : socialLoading
                         ? 'Loading…'
                         : 'Not connected'}
                   </p>
@@ -311,6 +344,7 @@ export function WorkspaceConnectors() {
           platform={connectModal.platform.name}
           platformId={connectModal.platform.id}
           icon={connectModal.platform.icon}
+          workspaceId={workspace.id}
         />
       )}
 

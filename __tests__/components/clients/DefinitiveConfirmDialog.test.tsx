@@ -131,4 +131,46 @@ describe('<DefinitiveConfirmDialog>', () => {
     expect(fetch).not.toHaveBeenCalled()
     expect(onConfirmed).not.toHaveBeenCalled()
   })
+
+  /**
+   * Cancel is disabled while the request is in flight, but Escape / backdrop / the
+   * X are a separate dismissal path. Left unguarded they close the dialog without
+   * cancelling `handleConfirm`, so a late-resolving 2xx still calls `onConfirmed()`
+   * — which records the promotion and force-advances the AM to the guideline step
+   * after they believed they had backed out.
+   */
+  it('ignores Escape while the promotion is in flight', async () => {
+    let resolveFetch: (v: unknown) => void = () => {}
+    ;(fetch as ReturnType<typeof vi.fn>).mockReturnValue(
+      new Promise((res) => {
+        resolveFetch = res
+      })
+    )
+    const onClose = vi.fn()
+    renderDialog({ onClose })
+
+    fireEvent.click(screen.getByRole('button', { name: /confirm definitive/i }))
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: 'Escape',
+      code: 'Escape',
+    })
+    expect(onClose).not.toHaveBeenCalled()
+
+    resolveFetch({ ok: true, status: 200, json: async () => ({}) })
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  })
+
+  it('still allows Escape to dismiss before the request starts', () => {
+    const onClose = vi.fn()
+    renderDialog({ onClose })
+
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: 'Escape',
+      code: 'Escape',
+    })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(fetch).not.toHaveBeenCalled()
+  })
 })

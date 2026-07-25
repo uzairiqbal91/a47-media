@@ -57,6 +57,13 @@ export function DefinitiveConfirmDialog({
             confirmed: true,
             target_version_id: versionId,
           }),
+          // Bounds the in-flight window. Dismissal is blocked while submitting (see
+          // the dialog below), so without a timeout a connection that stalls rather
+          // than fails — proxy hang, sleeping laptop, dropped keep-alive — would
+          // leave `isSubmitting` true forever and trap the AM in a modal with no
+          // exit but a reload. On abort this rejects into the `catch`, which toasts
+          // and closes, and `finally` clears the flag either way.
+          signal: AbortSignal.timeout(60_000),
         }
       )
 
@@ -88,8 +95,28 @@ export function DefinitiveConfirmDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={v => (!v ? onClose() : undefined)}>
-      <DialogContent>
+    /*
+     * Dismissal is blocked while the request is in flight, matching the already-
+     * disabled Cancel button. Without this, Escape / backdrop-click / the X close
+     * the dialog but do NOT cancel `handleConfirm`, so a late-resolving 2xx still
+     * calls `onConfirmed()` — recording the promotion and force-advancing the AM
+     * to the guideline step after they believed they had backed out. The
+     * `onOpenChange` guard is what actually holds it (the dialog is controlled, so
+     * `open` only changes via `onClose`); the two `preventDefault` handlers stop
+     * Radix from animating a close it will not be granted.
+     */
+    <Dialog
+      open={open}
+      onOpenChange={v => (!v && !isSubmitting ? onClose() : undefined)}
+    >
+      <DialogContent
+        onEscapeKeyDown={e => {
+          if (isSubmitting) e.preventDefault()
+        }}
+        onPointerDownOutside={e => {
+          if (isSubmitting) e.preventDefault()
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-emerald-600" />

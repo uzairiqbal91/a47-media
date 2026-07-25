@@ -11,6 +11,8 @@ interface SocialConnectModalProps {
   platform: string
   platformId: string
   icon: React.ReactNode
+  /** When set, bind the connection to this client workspace instead of the operator account. */
+  workspaceId?: string
 }
 
 const PLATFORM_DESCRIPTIONS: Record<string, { description: string; permissions: string[] }> = {
@@ -52,7 +54,14 @@ const PLATFORM_COLORS: Record<string, string> = {
   x: '#000000',
 }
 
-export function SocialConnectModal({ open, onOpenChange, platform, platformId, icon }: SocialConnectModalProps) {
+export function SocialConnectModal({
+  open,
+  onOpenChange,
+  platform,
+  platformId,
+  icon,
+  workspaceId,
+}: SocialConnectModalProps) {
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -67,7 +76,10 @@ export function SocialConnectModal({ open, onOpenChange, platform, platformId, i
     setIsLoading(true)
     setError(null)
     try {
-      const res = await fetch('/api/social/connect', {
+      const endpoint = workspaceId
+        ? `/api/w/${workspaceId}/connectors/social/connect`
+        : '/api/social/connect'
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ platform: platformId }),
@@ -133,22 +145,20 @@ export function SocialConnectModal({ open, onOpenChange, platform, platformId, i
               ))}
             </ul>
           </div>
-          {platformId !== 'linkedin' && platformId !== 'x' && (
-            <div className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-lg p-4 flex gap-3">
-              <ShieldCheck className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-              <div>
-                <p className="text-xs font-semibold text-blue-900 dark:text-blue-200 font-sans">
-                  Secure third-party connection
-                </p>
-                <p className="text-xs text-blue-700 dark:text-blue-300 font-sans mt-1 leading-relaxed">
-                  You&apos;ll be redirected to authorize via our trusted integration
-                  partner, <strong>Post for Me</strong>. Their name will appear on the
-                  authorization screen &mdash; this is expected. A47 Media never sees or
-                  stores your social media password.
-                </p>
-              </div>
+          <div className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-lg p-4 flex gap-3">
+            <ShieldCheck className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-xs font-semibold text-blue-900 dark:text-blue-200 font-sans">
+                Secure third-party connection
+              </p>
+              <p className="text-xs text-blue-700 dark:text-blue-300 font-sans mt-1 leading-relaxed">
+                You&apos;ll be redirected to authorize via our trusted integration
+                partner, <strong>Post for Me</strong>. Their name will appear on the
+                authorization screen &mdash; this is expected. A47 Media never sees or
+                stores your social media password.
+              </p>
             </div>
-          )}
+          </div>
           {error && (
             <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-sans">
               {error}

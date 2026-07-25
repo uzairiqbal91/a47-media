@@ -122,6 +122,8 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       body: resolvedBody.body,
       sources: co.sources,
       contentClass: co.content_class,
+      // Log key only (never persisted, never sent to the judge) — makes a block diagnosable.
+      outputId: co.id,
     })
     if (!claim.ok) {
       return NextResponse.json(

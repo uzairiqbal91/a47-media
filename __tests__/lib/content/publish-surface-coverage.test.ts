@@ -24,7 +24,17 @@ import * as path from 'node:path'
 
 // ── Mocks. The gate itself (applyCaptionSources / sourcesGateReason) is intentionally REAL. ──
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceClient: vi.fn() }))
-vi.mock('@/lib/social/verify-ownership', () => ({ verifyContentOutputOwnership: vi.fn() }))
+// `blockedByApprovalGate` is stubbed open here on purpose: these suites exercise the
+// SOURCE / compliance gates, and the editorial approval gate is a separate concern
+// with its own dedicated coverage in src/lib/social/__tests__/approval-gate.test.ts.
+// It must still be listed — a whole-module factory mock drops every export it omits,
+// which would make the routes call `undefined(...)` and 500 before their real gate runs.
+vi.mock('@/lib/social/verify-ownership', () => ({
+  verifyContentOutputOwnership: vi.fn(),
+  verifyContentOutputWorkspace: vi.fn(),
+  blockedByApprovalGate: vi.fn(async () => ({ blocked: null, exemptedAsRegulated: false })),
+  APPROVAL_REQUIRED_MESSAGE: 'This piece must be approved in the client workspace before it can be published.',
+}))
 vi.mock('@/lib/compliance/publish-guard', async (io) => ({
   ...(await io<typeof import('@/lib/compliance/publish-guard')>()),
   assertPublishAllowed: vi.fn(),
@@ -460,14 +470,47 @@ describe('social/post aggregator route — source gate (Instagram / non-delegate
     })
   }
 
+  // The route re-derives the format/platform matrix server-side BEFORE the source gate
+  // (ENG-89), reading runs.format_specs. Without a runs row that resolves to an
+  // Instagram-eligible format, every request 422s on format eligibility and never reaches
+  // the ENG-90 gate these tests exist to protect. Stub `runs` as a graphic::Infographic
+  // run (-> instagram/single_image) and `social_connections` as absent, so the route stops
+  // at "not connected" only AFTER both gates have run.
+  function socialService() {
+    return {
+      from: (table: string) => {
+        const b: Record<string, unknown> = {}
+        b.select = () => b
+        b.eq = () => b
+        b.is = () => b
+        const row =
+          table === 'runs'
+            ? { format_specs: { format: 'graphic', spec_name: 'Infographic' } }
+            : null
+        b.single = async () => ({ data: row, error: null })
+        b.maybeSingle = async () => ({ data: row, error: null })
+        return b
+      },
+    }
+  }
+
+  // A single generated image -> hasSingleImage -> instagram is an eligible destination.
+  const IMAGE_OUTPUT = {
+    id: 'co',
+    run_id: 'run-1',
+    content_class: 'factual',
+    research_derived: true,
+    generated_image_urls: ['https://cdn.example/a.png'],
+  }
+
   it('refuses a research-derived piece with no sources (422, before createPost + claim)', async () => {
-    vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-      id: 'co', content_class: 'factual', research_derived: true, sources: [], generated_image_urls: ['https://cdn.example/a.png'],
-    } as never)
+    vi.mocked(verifyContentOutputOwnership).mockResolvedValue({ ...IMAGE_OUTPUT, sources: [] } as never)
+    vi.mocked(createServiceClient).mockResolvedValue(socialService() as never)
 
     const res = await socialPost(socialReq('instagram', 'co', 'A caption.'))
 
     expect(res.status).toBe(422)
+    // Specifically the SOURCE refusal, not the format-eligibility 422 that now precedes it.
     await expect(res.json()).resolves.toMatchObject({ code: 'sources_required' })
     // The refusal is BEFORE any platform submission or claim.
     expect(createPost).not.toHaveBeenCalled()
@@ -475,21 +518,10 @@ describe('social/post aggregator route — source gate (Instagram / non-delegate
   })
 
   it('lets a properly-sourced research piece past the gate (not 422; stops later at the connection lookup)', async () => {
-    vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-      id: 'co', content_class: 'factual', research_derived: true, sources: SOURCES, generated_image_urls: ['https://cdn.example/a.png'],
-    } as never)
+    vi.mocked(verifyContentOutputOwnership).mockResolvedValue({ ...IMAGE_OUTPUT, sources: SOURCES } as never)
     // No social_connections row → the route 400s at "not connected", AFTER the gate passed. That
     // non-422 outcome proves a properly-sourced piece is not wrongly blocked by the gate.
-    const svc = {
-      from: () => {
-        const b: Record<string, unknown> = {}
-        b.select = () => b
-        b.eq = () => b
-        b.single = async () => ({ data: null, error: null })
-        return b
-      },
-    }
-    vi.mocked(createServiceClient).mockResolvedValue(svc as never)
+    vi.mocked(createServiceClient).mockResolvedValue(socialService() as never)
 
     const res = await socialPost(socialReq('instagram', 'co', 'A caption.'))
 
@@ -640,6 +672,28 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
 
   it('every platform-submitting route references the source gate', () => {
     const offenders = platformRoutes.filter((f) => !GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
+    expect(offenders.map((f) => path.relative(API_ROOT, f))).toEqual([])
+  })
+
+  // The editorial approval gate has the same "one unguarded surface defeats it"
+  // property as the source gate: the run publisher is normally the workspace
+  // owner, so an operator refused on one route can simply use another.
+  //
+  // This is a BACKSTOP for discovery only — the binding proof that each route
+  // actually refuses an unapproved piece lives in approval-gate-wiring.test.ts,
+  // which drives every handler with a rejected piece and asserts a 400. The
+  // marker's job here is to fail loudly when a NEW submitting route appears
+  // without the gate.
+  //
+  // It must match the CALL and its OWN enforcement, not the import: plain
+  // `/blockedByApprovalGate/` is satisfied by the import line, and a bare
+  // `.blocked` within N chars is satisfied by the unrelated `sourced.blocked`
+  // every caption route already has in scope. Backreference the bound variable.
+  const APPROVAL_GATE_MARKER =
+    /const\s+(\w+)\s*=\s*await\s+blockedByApprovalGate\s*\([\s\S]{0,400}?if\s*\(\s*\1\.blocked\s*\)/
+
+  it('every platform-submitting route wires the editorial approval gate', () => {
+    const offenders = platformRoutes.filter((f) => !APPROVAL_GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
     expect(offenders.map((f) => path.relative(API_ROOT, f))).toEqual([])
   })
 })
