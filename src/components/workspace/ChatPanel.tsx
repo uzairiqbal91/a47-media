@@ -25,21 +25,8 @@ import {
   MAX_CHAT_ATTACHMENTS_PER_TURN,
   MAX_CHAT_ATTACHMENT_BYTES,
 } from '@/lib/agent/chat-attachments'
+import { useChatSwitcher, type ConversationSummary } from './useChatSwitcher'
 
-interface ConversationSummary {
-  id: string
-  title: string
-  created_at: string
-  /** Who started the conversation (R12). Null for legacy threads. */
-  owner?: { id: string; name: string } | null
-  /** Whether the current viewer may post here (R13). Absent (legacy list) → treated as replyable. */
-  canReply?: boolean
-  /** When the chat was retired (ENG-119). Null/absent = active. */
-  archived_at?: string | null
-  /** Who retired it. Null on an archived row means their account was deleted (KTD4) — the chat is
-   *  still archived, it just has no name on it. Never read this to decide IS-archived. */
-  archivedBy?: { id: string; name: string } | null
-}
 
 interface DbMessage {
   id: string
@@ -308,50 +295,14 @@ export function ChatPanel() {
    * whose reply nobody would ever see.
    */
   const [loadedArchived, setLoadedArchived] = useState(false)
-  const [conversations, setConversations] = useState<ConversationSummary[]>([])
+  // Owned here, not by useChatSwitcher: switchConversation and handleNewChat close the panel, and
+  // both are defined before the hook runs. The hook reads the flag to avoid fetching for a panel
+  // nobody is looking at.
   const [dropdownOpen, setDropdownOpen] = useState(false)
-  // ENG-118 — two separate loading states, deliberately. The mount fetch loads the switcher LIST, not
-  // the message area, so gating the message area on it (as one `loadingHistory` flag used to) flashes
-  // a spinner over an empty chat on every single workspace entry. `loadingList` stays quiet inside the
-  // switcher; `loadingMessages` covers the only case where the message area really is waiting on a
-  // fetch — switching into an existing conversation.
-  const [loadingList, setLoadingList] = useState(true)
+  // The MESSAGE AREA's loading state — deliberately separate from the switcher's `loadingList`
+  // (ENG-118). Only `switchConversation` sets it: a fresh chat has no messages to wait for, so gating
+  // the message area on the list fetch flashed a spinner over an empty chat on every workspace entry.
   const [loadingMessages, setLoadingMessages] = useState(false)
-  // A failed list fetch must not render as "No previous chats yet." — an empty workspace and an
-  // unreachable API look identical from that copy, and the operator would reasonably conclude their
-  // history is gone. Tracked separately so the switcher can say which one happened and offer a retry.
-  const [listError, setListError] = useState(false)
-  // ─── Chat switcher (ENG-119, KTD9) ───
-  // Session management lives in this one panel, not the chat header: the panel is w-[38%] (~450px of
-  // header at 1280), and adding tabs + a search field up there truncates the conversation title to
-  // about a dozen characters. The dropdown has the room.
-  const [switcherTab, setSwitcherTab] = useState<'active' | 'archived'>('active')
-  const [archivedConversations, setArchivedConversations] = useState<ConversationSummary[]>([])
-  const [loadingArchived, setLoadingArchived] = useState(false)
-  /**
-   * Whether the archived list has been fetched during THIS switcher session. A ref, not state, on
-   * purpose: as state it would have to sit in the lazy-load effect's dependency array alongside
-   * `loadingArchived`, and a FAILED fetch would then flip `loadingArchived` back to false, re-run
-   * the effect, and retry forever while the tab stayed open. A ref takes the guard out of the
-   * dependency graph entirely — one attempt per switcher session, and reopening retries.
-   */
-  const archivedFetchedRef = useRef(false)
-  // ─── Chat search (ENG-120, U11) ───
-  // The field lives at the top of the switcher, above U8's tabs. While the query is empty the panel
-  // shows the conversation list; typing swaps that list for ranked results in the SAME slot.
-  const [searchQuery, setSearchQuery] = useState('')
-  const [searchResults, setSearchResults] = useState<ChatSearchResult[] | null>(null)
-  const [searching, setSearching] = useState(false)
-  /**
-   * A failed search must not render as "No matches in this workspace." — the THIRD instance of this
-   * class in this file. The conversation list got `listError` (#444) and the archived list got
-   * `archivedError` (#445) for exactly this reason; search shipped without it, which would have
-   * silently hidden the deploy-order cascade this feature's own migration warns about ("every search
-   * 500s until the migration is applied") behind a friendly empty state.
-   */
-  const [searchError, setSearchError] = useState(false)
-  /** Bumped by the search Retry control — re-fires the debounced effect for the unchanged query. */
-  const [searchNonce, setSearchNonce] = useState(0)
   /**
    * Set when a selected result's message is NOT among the messages the route returned (it caps at
    * the last 200). Rendering an honest note beats a `scrollIntoView` that silently no-ops, which is
@@ -371,30 +322,6 @@ export function ChatPanel() {
   /** Fade timer for the jump highlight — a ref, not the effect's cleanup (see the jump effect). */
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const messagesContainerRef = useRef<HTMLDivElement>(null)
-  /**
-   * Conversation ids with an archive/restore request in flight — disables just those rows' controls.
-   * A SET, not one scalar id: archiving two rows in quick succession had the second click's state
-   * write clobber the first row's busy flag while its request was still going, re-enabling a control
-   * mid-flight and inviting the duplicate click.
-   */
-  const [archivingIds, setArchivingIds] = useState<Set<string>>(() => new Set())
-  const markArchiving = useCallback((id: string, busy: boolean) => {
-    setArchivingIds((prev) => {
-      const next = new Set(prev)
-      if (busy) next.add(id)
-      else next.delete(id)
-      return next
-    })
-  }, [])
-  /** Failed `?archived=1` fetch — same reasoning as `listError`, for the other tab. */
-  const [archivedError, setArchivedError] = useState(false)
-  /**
-   * Ordering guard for the archived list, mirroring `switchGenerationRef`. Closing the switcher
-   * re-arms `archivedFetchedRef` without cancelling an in-flight fetch, so reopening fires a second
-   * one; without this, out-of-order responses can overwrite a fresh list with a stale one (e.g. one
-   * that still contains a chat just restored).
-   */
-  const archivedGenerationRef = useRef(0)
   /**
    * The live conversation id, for async callbacks that must not read a stale closure. `handleArchive`
    * decides the R18 reset AFTER its request resolves; reading the captured `conversationId` there
@@ -423,6 +350,19 @@ export function ChatPanel() {
     setActiveConversationId(conversationId)
   }, [conversationId, setActiveConversationId])
 
+  // Close the switcher on an outside click.
+  useEffect(() => {
+    function handleClickOutside(e: MouseEvent) {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setDropdownOpen(false)
+      }
+    }
+    if (dropdownOpen) {
+      document.addEventListener('mousedown', handleClickOutside)
+      return () => document.removeEventListener('mousedown', handleClickOutside)
+    }
+  }, [dropdownOpen])
+
   // Auto-scroll only when new messages are added (not on content updates)
   const prevMessageCountRef = useRef(0)
   useEffect(() => {
@@ -436,77 +376,6 @@ export function ChatPanel() {
   useEffect(() => {
     return () => { abortRef.current?.abort() }
   }, [])
-
-  // Close dropdown on outside click
-  useEffect(() => {
-    function handleClickOutside(e: MouseEvent) {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setDropdownOpen(false)
-      }
-    }
-    if (dropdownOpen) {
-      document.addEventListener('mousedown', handleClickOutside)
-      return () => document.removeEventListener('mousedown', handleClickOutside)
-    }
-  }, [dropdownOpen])
-
-  // ENG-118 — entering a workspace lands in a FRESH, EMPTY chat. This effect loads the conversation
-  // LIST for the switcher and stops there; it deliberately does not select `conversations[0]` and
-  // pull its messages, which used to drop the operator mid-thread into whatever chat happened to be
-  // most recent. Prior chats stay one switcher-click away (`switchConversation`), which is also what
-  // archive (U8) and search (U11) select into.
-  //
-  // No row is minted here: the `agent_conversations` row is still created by the chat route on the
-  // first send (R8), so an entry that never sends leaves no trace.
-  useEffect(() => {
-    let cancelled = false
-
-    async function loadConversationList() {
-      try {
-        const listRes = await fetch(`/api/agent/${workspace.id}/conversations?limit=20`)
-        if (!listRes.ok) throw new Error('Failed to fetch conversations')
-        const listData: { conversations: ConversationSummary[] } = await listRes.json()
-
-        if (cancelled) return
-        setConversations(listData.conversations)
-        setListError(false)
-      } catch (err) {
-        console.error('Error loading chat history:', err)
-        if (!cancelled) setListError(true)
-      } finally {
-        if (!cancelled) setLoadingList(false)
-      }
-    }
-
-    loadConversationList()
-    return () => { cancelled = true }
-  }, [workspace.id])
-
-  // Fetch conversations list (for dropdown refresh)
-  const refreshConversations = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/agent/${workspace.id}/conversations?limit=20`)
-      if (!res.ok) throw new Error('Failed to fetch conversations')
-      const data: { conversations: ConversationSummary[] } = await res.json()
-      setConversations(data.conversations)
-      setListError(false)
-    } catch {
-      // Still best effort for the post-turn refresh — the switcher only surfaces this when it has
-      // NOTHING to show (see the render branches), so a transient failure over an already-loaded
-      // list stays invisible instead of replacing good rows with an error.
-      setListError(true)
-    }
-  }, [workspace.id])
-
-  /** Switcher retry after a failed list load — re-runs the fetch with the quiet loading state. */
-  const retryLoadList = useCallback(async () => {
-    setLoadingList(true)
-    try {
-      await refreshConversations()
-    } finally {
-      setLoadingList(false)
-    }
-  }, [refreshConversations])
 
   // Switch to a different conversation
   const switchConversation = useCallback(async (conv: ConversationSummary) => {
@@ -596,118 +465,57 @@ export function ChatPanel() {
     inputRef.current?.focus()
   }, [])
 
-  /** The Archived tab's list. Fetched lazily on first view, and re-fetched after either action. */
-  const refreshArchived = useCallback(async () => {
-    const gen = ++archivedGenerationRef.current
-    setLoadingArchived(true)
-    try {
-      const res = await fetch(`/api/agent/${workspace.id}/conversations?limit=50&archived=1`)
-      if (!res.ok) throw new Error(String(res.status))
-      const data: { conversations: ConversationSummary[] } = await res.json()
-      if (gen !== archivedGenerationRef.current) return
-      setArchivedConversations(data.conversations)
-      setArchivedError(false)
-    } catch {
-      // NOT best-effort-silent: an empty `archivedConversations` renders as "No archived chats.",
-      // which is indistinguishable from a genuinely empty archive and would tell the operator their
-      // retired chats are gone. Same reasoning as `listError` on the active tab.
-      if (gen === archivedGenerationRef.current) setArchivedError(true)
-    } finally {
-      if (gen === archivedGenerationRef.current) setLoadingArchived(false)
-    }
-  }, [workspace.id])
-
-  // Lazy first load of the Archived tab — most sessions never open it, and it is a second query
-  // against the same table. Re-armed whenever the switcher closes, so a transient failure is
-  // retried on the next open rather than leaving the tab permanently empty.
-  useEffect(() => {
-    if (!dropdownOpen) {
-      archivedFetchedRef.current = false
-      return
-    }
-    if (switcherTab !== 'archived' || archivedFetchedRef.current) return
-    archivedFetchedRef.current = true
-    refreshArchived()
-  }, [dropdownOpen, switcherTab, refreshArchived])
-
   /**
-   * Retire a chat (ENG-119). Pessimistic: the server decides first, then the lists move — a failed
-   * request must leave BOTH lists exactly as they were rather than optimistically hiding a chat that
-   * is still active.
+   * The switcher's three lists, its search, and the archive/restore actions — see `useChatSwitcher`
+   * for why that state lives in a hook rather than a `<ChatSwitcher>` component.
+   *
+   * Declared HERE, after `switchConversation` and `handleNewChat`, because both callbacks below close
+   * over them. The two callbacks are the whole coupling surface: the hook performs the writes and owns
+   * the lists, and hands back the two decisions that are about the OPEN conversation rather than the
+   * lists.
    */
-  const handleArchive = useCallback(
-    async (conv: ConversationSummary) => {
-      markArchiving(conv.id, true)
-      try {
-        const res = await fetch(
-          `/api/agent/${workspace.id}/conversations/${conv.id}/archive`,
-          { method: 'POST' },
-        )
-        if (!res.ok) throw new Error(String(res.status))
-
-        setConversations((prev) => prev.filter((c) => c.id !== conv.id))
-        // R18 → R1: archiving the chat you are IN resets the panel to a fresh empty chat, and because
-        // handleNewChat sets conversationId = null — which flows through activeConversationId to
-        // ContentFeed — it also drives U1's reset, clearing an open piece in the right-hand panel.
-        // That reuse is the whole reason the locked decision chose "reset to a fresh chat"; do not
-        // replace this with a bespoke reset that skips the context, or the right panel goes stale.
-        //
-        // Read through the REF, not the captured `conversationId`: this line runs after an await, and
-        // the operator may have switched chats in the meantime. The closure would then reset a chat
-        // they had already moved to.
-        if (conversationIdRef.current === conv.id) handleNewChat()
-        // Only if the operator has actually looked at the Archived tab — no point fetching a list
-        // nobody is looking at.
-        if (archivedFetchedRef.current) refreshArchived()
-        toast.success('Chat archived')
-      } catch {
-        toast.error('Could not archive that chat')
-      } finally {
-        markArchiving(conv.id, false)
-      }
-    },
-    [workspace.id, handleNewChat, refreshArchived, markArchiving],
-  )
-
-  // Debounced search over the workspace's chats (ENG-120). Fires only while the switcher is open —
-  // there is nowhere to render results otherwise. An empty query clears the results and issues NO
-  // request, which is what restores U8's Active/Archived list in the same slot.
-  useEffect(() => {
-    const q = searchQuery.trim()
-    if (!dropdownOpen || !q) {
-      setSearchResults(null)
-      setSearchError(false)
-      setSearching(false)
-      return
-    }
-    let cancelled = false
-    setSearching(true)
-    const timer = setTimeout(async () => {
-      try {
-        const res = await fetch(
-          `/api/agent/${workspace.id}/search?q=${encodeURIComponent(q)}`,
-        )
-        if (!res.ok) throw new Error(String(res.status))
-        const data: { results: ChatSearchResult[] } = await res.json()
-        if (!cancelled) {
-          setSearchResults(data.results ?? [])
-          setSearchError(false)
-        }
-      } catch {
-        // NOT `setSearchResults([])` — that is indistinguishable from a genuine no-match.
-        if (!cancelled) {
-          setSearchResults([])
-          setSearchError(true)
-        }
-      } finally {
-        if (!cancelled) setSearching(false)
-      }
-    }, 250)
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-    }
-  }, [searchQuery, dropdownOpen, workspace.id, searchNonce])
+  const switcher = useChatSwitcher({
+    workspaceId: workspace.id,
+    dropdownOpen,
+    // R18 → R1: archiving the chat you are IN resets the panel to a fresh empty chat, and because
+    // handleNewChat sets conversationId = null — which flows through activeConversationId to
+    // ContentFeed — it also drives U1's reset, clearing an open piece in the right-hand panel. That
+    // reuse is the whole reason the locked decision chose "reset to a fresh chat"; do not replace it
+    // with a bespoke reset that skips the context, or the right panel goes stale.
+    //
+    // Read through the REF, not the captured `conversationId`: this runs after the archive request
+    // resolves, and the operator may have switched chats in the meantime. The closure would then
+    // reset a chat they had already moved to.
+    onArchivedConversation: useCallback(
+      (archivedId: string) => {
+        if (conversationIdRef.current === archivedId) handleNewChat()
+      },
+      [handleNewChat],
+    ),
+    onRestoredConversation: switchConversation,
+  })
+  const {
+    conversations,
+    loadingList,
+    listError,
+    refreshConversations,
+    retryLoadList,
+    switcherTab,
+    setSwitcherTab,
+    archivedConversations,
+    loadingArchived,
+    archivedError,
+    refreshArchived,
+    archivingIds,
+    handleArchive,
+    handleUnarchive,
+    searchQuery,
+    setSearchQuery,
+    searchResults,
+    searching,
+    searchError,
+    retrySearch,
+  } = switcher
 
   /**
    * Open the chat a search result lives in, then try to reach the matched message (R23).
@@ -791,35 +599,6 @@ export function ChatPanel() {
       highlightTimerRef.current = null
     }, 2000)
   }, [pendingJump, conversationId, loadingMessages, messages])
-
-  /** Put an archived chat back in the active list. */
-  const handleUnarchive = useCallback(
-    async (conv: ConversationSummary) => {
-      markArchiving(conv.id, true)
-      try {
-        const res = await fetch(
-          `/api/agent/${workspace.id}/conversations/${conv.id}/unarchive`,
-          { method: 'POST' },
-        )
-        if (!res.ok) throw new Error(String(res.status))
-
-        setArchivedConversations((prev) => prev.filter((c) => c.id !== conv.id))
-        await refreshConversations()
-        // Open it and show the Active tab. The active list is only the 20 newest by `created_at`, so
-        // a chat restored after a while can land outside that page — leaving the operator with a
-        // "Chat restored" toast and no restored chat anywhere in the switcher. Opening it makes the
-        // action's result visible regardless of where it falls in the list.
-        setSwitcherTab('active')
-        await switchConversation({ ...conv, archived_at: null, archivedBy: null })
-        toast.success('Chat restored')
-      } catch {
-        toast.error('Could not restore that chat')
-      } finally {
-        markArchiving(conv.id, false)
-      }
-    },
-    [workspace.id, refreshConversations, switchConversation, markArchiving],
-  )
 
   // U4: attach images (picker / paste / drop). Each file uploads immediately via the Server
   // Action (large files must not hit the 4.5MB API-route cap); the chip shows a local preview
@@ -1286,7 +1065,7 @@ export function ChatPanel() {
                   <SwitcherNote>
                     Couldn’t search your chats.{' '}
                     <button
-                      onClick={() => setSearchNonce((n) => n + 1)}
+                      onClick={retrySearch}
                       className="text-primary underline underline-offset-2 hover:no-underline"
                     >
                       Retry
