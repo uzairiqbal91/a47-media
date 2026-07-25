@@ -75,9 +75,14 @@ const PER_SOURCE_TIMEOUT_MS = 15_000
  * claims. U8 (which judges ONLY these persisted excerpts, never a re-fetch — KTD15) therefore asked
  * "is this specific claim supported?" against navigation text and correctly answered no, blocking
  * essentially every real multi-source factual piece. 4,000 is parity with what the WRITER reads per
- * source (`wrapUserContent('web_source', block, 4000)` in research-topic.ts): the gate now judges a
- * window the same size as the material the claims were drafted from. Paired with
- * {@link selectRelevantExcerpt}, which picks the topic-relevant window rather than the head.
+ * source: the gate judges a window the same size as the material the claims were drafted from.
+ * Paired with {@link selectRelevantExcerpt}, which picks the topic-relevant window rather than the
+ * head.
+ *
+ * Since ENG-170 that parity is EXACT, not merely same-sized: `buildSynthesisInput` in
+ * research-topic.ts feeds this very string to the writer as its per-source corpus and sizes its wrap
+ * cap as `EXCERPT_MAX_CHARS + measured framing`, so changing this constant changes both sides at
+ * once and cannot re-open a writer/verifier gap. It does move U8's judge budget — see the cost note.
  *
  * Cost: ≈20KB per `content_outputs` row at MAX_SOURCES = 5, and ≈20.2k of U8's 24k two-block judge
  * budget (which is why `buildVerifiedSet` budgets per source — see claim-check.ts).

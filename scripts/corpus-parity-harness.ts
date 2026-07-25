@@ -43,6 +43,10 @@
  *   --evidence=PATH       evidence cache file (default .corpus-parity/evidence.json)
  *   --out=PATH            write the full per-trial record as JSON
  *   --evidence-only       gather/refresh evidence and exit without judging
+ *   --concurrency=N       trials in flight (default 4). Each trial is 1 synthesis + 2 judge calls,
+ *                         so this is the wall-clock knob; raise it until the provider pushes back
+ *                         (a judge outage is EXCLUDED from the rate, not counted as a block, so
+ *                         over-driving degrades sample size rather than corrupting the number).
  */
 
 import { config } from 'dotenv'
@@ -560,7 +564,7 @@ async function main() {
   console.log(`Running ${work.length} trial(s): ${evidence.length} topic(s) × ${conditions.length} condition(s) × ${trials} trial(s)\n`)
 
   let done = 0
-  const records = await pool(work, 4, async (w) => {
+  const records = await pool(work, Number(flag('concurrency') ?? 4), async (w) => {
     const r = await runTrial(w.ev, w.condition, w.trial)
     done++
     const mark = r.passed === null ? '—' : r.passed ? 'PASS' : 'block'

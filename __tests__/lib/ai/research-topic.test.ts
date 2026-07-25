@@ -731,7 +731,7 @@ describe('ENG-170 U4 — structural guard: no FOURTH writer-visible channel can 
         sentinels.push(sentinel)
       }
     }
-    return { candidate: seeded as WebSource, sentinels }
+    return { candidate: seeded as unknown as WebSource, sentinels }
   }
 
   /** A candidate carrying every field the WebSource shape can populate today. */

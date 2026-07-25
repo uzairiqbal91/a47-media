@@ -44,6 +44,10 @@ export interface WebSource {
    *  freshness chip (#360.1). Present for Tavily `news` results and Grok sources that carry a date;
    *  absent for Tavily `general` (which never returns it) — the chip then renders no suffix. */
   published_date?: string
+  /** Search-provider bullet facts. Still carried on the candidate, but NO LONGER writer-visible:
+   *  ENG-170 U3 dropped it from the synthesis block because it is a provider summary with no
+   *  verified counterpart, so a fact reaching the writer through it produced the same false publish
+   *  block as `raw_content` did. Do not re-add it to the block — see {@link buildSourceBlock}. */
   key_facts?: string[]
   /** Tavily's per-result relevance score (0–1). Carried through so the source verifier (U2) can
    *  prefilter cheaply before the LLM judge. Absent for Grok sources and any backend that omits it —
