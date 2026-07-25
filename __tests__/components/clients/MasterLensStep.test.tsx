@@ -88,14 +88,22 @@ const qaLensRow = {
   jsonPayload: { qa_lens_md: '# qa' },
 }
 
-function masterLens(opts: { isDefinitive?: boolean; v?: number } = {}) {
+/**
+ * A master lens row as the server really returns it after ENG-173: `json_payload`
+ * carries NO `is_definitive` key. Definitive-ness reaches this component only via
+ * the `masterLensDefinitiveSet` prop, which `PipelineStepper` derives from the
+ * `lens_versions.is_definitive` COLUMN.
+ *
+ * `opts.isDefinitive` is deliberately gone — a helper that could stuff the flag into
+ * the payload is how the old tests passed while the real UI showed the wrong badge.
+ */
+function masterLens(opts: { v?: number } = {}) {
   return {
     lensId: 'master-lens',
     versionId: 'master-v',
     versionNumber: opts.v ?? 1,
     jsonPayload: {
       master_lens_md: '# Master body',
-      is_definitive: opts.isDefinitive ?? false,
       extracted_at: '2026-05-11T00:00:00Z',
     },
   }
@@ -279,7 +287,7 @@ describe('<MasterLensStep> — has-master branch', () => {
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: false })}
+        masterLens={masterLens()}
         onMasterUpdated={vi.fn()}
       />
     )
@@ -287,14 +295,15 @@ describe('<MasterLensStep> — has-master branch', () => {
     expect(screen.queryByText(/^Definitive$/)).not.toBeInTheDocument()
   })
 
-  it('renders the emerald Definitive badge plus AM name when is_definitive=true', () => {
+  it('renders the emerald Definitive badge plus AM name from the COLUMN-derived prop', () => {
     render(
       <MasterLensStep
         workspaceId="w1"
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: true })}
+        masterLens={masterLens()}
+        masterLensDefinitiveSet
         onMasterUpdated={vi.fn()}
       />
     )
@@ -309,13 +318,46 @@ describe('<MasterLensStep> — has-master branch', () => {
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: true })}
+        masterLens={masterLens()}
+        masterLensDefinitiveSet
         onMasterUpdated={vi.fn()}
       />
     )
     expect(
       screen.queryByLabelText(/mark this master lens as definitive/i)
     ).not.toBeInTheDocument()
+  })
+
+  /**
+   * ENG-173 regression guard. This is the case the deleted duplicate got wrong in the
+   * dangerous direction: 5 prod rows had `json_payload.is_definitive = true` while the
+   * COLUMN said false, so an UNAPPROVED draft rendered as Definitive — the label that
+   * means the writer agent may publish in the client's voice autonomously.
+   *
+   * A payload key is planted here deliberately. With the old `readIsDefinitive`
+   * fallback this test goes red; the component must now ignore the blob entirely and
+   * report Draft, keeping the Submit block visible so the AM can actually promote it.
+   */
+  it('reports Draft from the column even when a stale payload copy claims Definitive', () => {
+    const withStalePayloadCopy = {
+      ...masterLens(),
+      jsonPayload: { ...masterLens().jsonPayload, is_definitive: true },
+    }
+    render(
+      <MasterLensStep
+        workspaceId="w1"
+        workspaceName="Acme"
+        amName="Jamie"
+        qaLens={qaLensRow}
+        masterLens={withStalePayloadCopy}
+        masterLensDefinitiveSet={false}
+        onMasterUpdated={vi.fn()}
+      />
+    )
+    expect(screen.queryByText(/^Definitive$/)).not.toBeInTheDocument()
+    expect(
+      screen.getByLabelText(/mark this master lens as definitive/i)
+    ).toBeInTheDocument()
   })
 
   it('Submit button is gated by the Definitive checkbox', () => {
@@ -325,7 +367,7 @@ describe('<MasterLensStep> — has-master branch', () => {
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: false })}
+        masterLens={masterLens()}
         onMasterUpdated={vi.fn()}
       />
     )
@@ -344,7 +386,7 @@ describe('<MasterLensStep> — has-master branch', () => {
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: false })}
+        masterLens={masterLens()}
         onMasterUpdated={vi.fn()}
       />
     )
@@ -373,7 +415,7 @@ describe('<MasterLensStep> — has-master branch', () => {
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: false })}
+        masterLens={masterLens()}
         onMasterUpdated={vi.fn()}
       />
     )
@@ -396,7 +438,7 @@ describe('<MasterLensStep> — has-master branch', () => {
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: false })}
+        masterLens={masterLens()}
         onMasterUpdated={vi.fn()}
       />
     )
@@ -581,7 +623,7 @@ describe('<MasterLensStep> — optimistic Definitive flip (ENG-122)', () => {
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: false })}
+        masterLens={masterLens()}
         masterLensDefinitiveSet
         onMasterUpdated={vi.fn()}
       />
@@ -629,7 +671,7 @@ describe('<MasterLensStep> — optimistic Definitive flip (ENG-122)', () => {
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: false })}
+        masterLens={masterLens()}
         masterLensDefinitiveSet
         onMasterUpdated={vi.fn()}
       />
@@ -662,7 +704,7 @@ describe('<MasterLensStep> — optimistic Definitive flip (ENG-122)', () => {
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: false })}
+        masterLens={masterLens()}
         masterLensDefinitiveSet={false}
         onMasterUpdated={vi.fn()}
       />
@@ -681,7 +723,7 @@ describe('<MasterLensStep> — optimistic Definitive flip (ENG-122)', () => {
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: false })}
+        masterLens={masterLens()}
         masterLensDefinitiveSet={false}
         onMasterUpdated={vi.fn()}
       />
@@ -698,7 +740,7 @@ describe('<MasterLensStep> — optimistic Definitive flip (ENG-122)', () => {
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: false })}
+        masterLens={masterLens()}
         masterLensDefinitiveSet
         onMasterUpdated={vi.fn()}
       />
@@ -718,7 +760,7 @@ describe('<MasterLensStep> — optimistic Definitive flip (ENG-122)', () => {
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: false })}
+        masterLens={masterLens()}
         onMasterUpdated={onMasterUpdated}
       />
     )
@@ -736,7 +778,7 @@ describe('<MasterLensStep> — optimistic Definitive flip (ENG-122)', () => {
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: false })}
+        masterLens={masterLens()}
         onMasterUpdated={vi.fn()}
         onDefinitivePromoted={onDefinitivePromoted}
       />
@@ -757,7 +799,7 @@ describe('<MasterLensStep> — optimistic Definitive flip (ENG-122)', () => {
           workspaceName="Acme"
           amName="Jamie"
           qaLens={qaLensRow}
-          masterLens={masterLens({ isDefinitive: false })}
+          masterLens={masterLens()}
           onMasterUpdated={vi.fn()}
           onDefinitivePromoted={onDefinitivePromoted}
         />
@@ -781,7 +823,7 @@ describe('<MasterLensStep> — optimistic Definitive flip (ENG-122)', () => {
   it('reports the promotion upward and survives the RSC refetch that follows it', async () => {
     mockRoute(200)
     const onDefinitivePromoted = vi.fn()
-    const promoted = masterLens({ isDefinitive: false })
+    const promoted = masterLens()
     const { rerender } = render(
       <MasterLensStep
         workspaceId="w1"
@@ -828,7 +870,7 @@ describe('<MasterLensStep> — optimistic Definitive flip (ENG-122)', () => {
         workspaceName="Acme"
         amName="Jamie"
         qaLens={qaLensRow}
-        masterLens={masterLens({ isDefinitive: false })}
+        masterLens={masterLens()}
         masterLensDefinitiveSet
         onDefinitivePromoted={onDefinitivePromoted}
         onMasterUpdated={vi.fn()}
