@@ -298,6 +298,20 @@ A shareable no-login magic-link page — the client's only touchpoint with the p
 ### Coverage plan
 A per-client production contract — cadence, format mix, platform mix, and sensitivity rules — that the workspace agent executes continuously in the autopilot posture, while the operator tunes the plan and clears exceptions instead of producing pieces by hand.
 
+## Testing & verification
+
+### Vacuous guard
+A test or check that passes whether or not the thing it exists to catch is present, so it reports a safety it never verified. It is worse than no guard, because it is believed — and it fails silently, since its failure mode is *not catching something* rather than asserting a wrong value.
+
+Vacuity has four distinct causes and no single reading heuristic finds them all: matching an identifier that survives in an unused import rather than binding to the call; asserting against a fixture shape the real source never produces; comparing two values that both come from the same source, which is a tautology (see **Anti-rot guard**); and simply having no test on the guard at all. The last is the one a **Mutation probe** cannot see, and two things quietly produce it — a stub that receives a callback and never fires it, and a matcher that ignores unexpected keys, so an assertion built on it can never notice one that stopped being written.
+
+### Mutation probe
+*Avoid:* red-then-green
+
+The house check that a guard is not vacuous: change exactly one thing in the source that removes the guard, run the tests that should cover it, confirm the *predicted* test goes red, then restore and re-confirm green. It is a targeted manual check scoped to the change under review, not a mutation-testing framework or a codebase-wide sweep.
+
+The bar is isolation, not redness. A probe that removes a whole mechanism and reddens several tests at once proves only that those tests touch it — one mutation per behavior is what proves each test holds a distinct one. Because the probe starts from a test and asks whether it binds, it structurally cannot see a guard that has **no** test; that gap needs the inverse sweep, which starts from the change's defensive lines and asks which test names each one.
+
 ## Platform & hosts
 
 ### Canonical host
@@ -307,6 +321,7 @@ Auth session cookies are scoped to the exact host that set them, so the www and 
 
 ## Relationships
 
+- A **Mutation probe** is how a **Vacuous guard** is detected; an **Anti-rot guard** is one guard family with its own characteristic vacuity (it checks provenance, not truth, so both sides of its comparison come from the same source).
 - A **Schema baseline** must reproduce the auto-grant behaviour that governs every **SECURITY DEFINER function**, or tests written against it are theatre.
 - A **SECURITY INVOKER function** runs as the caller and stays RLS-constrained; a **SECURITY DEFINER function** runs as its owner and does not. A read-only staff-status gate relies on the former; the classic staff-gate *bypass* is the latter mistakenly granted to signed-in callers.
 - A **Prepared migration** is graduated onto the **Schema baseline** by date; until it is — and unless the whole file is applied by hand, not just its headline statements — production and a baseline rebuild can silently diverge.
