@@ -212,18 +212,22 @@ export async function disconnectOnAuthError(
   serviceClient: SupabaseClient,
   userId: string,
   platform: SocialPlatform,
-  errorMessage: string
+  errorMessage: string,
+  workspaceId?: string,
 ): Promise<void> {
   const patterns = AUTH_ERROR_PATTERNS[platform] ?? []
   const lower = errorMessage.toLowerCase()
   const isAuthError = patterns.some((p) => lower.includes(p))
 
   if (isAuthError) {
-    await serviceClient
+    let query = serviceClient
       .from("social_connections")
       .update({ connected: false, connected_at: null })
-      .eq("publisher_id", userId)
       .eq("platform", platform)
+    query = workspaceId
+      ? query.eq("client_workspace_id", workspaceId)
+      : query.eq("publisher_id", userId).is("client_workspace_id", null)
+    await query
   }
 }
 
@@ -242,6 +246,7 @@ export async function handlePostFailure(
     notificationTitle: string
     notificationMessage: string
     logPrefix?: string
+    workspaceId?: string
   }
 ): Promise<void> {
   const rawError = getErrorMessage(opts.error)
@@ -258,7 +263,13 @@ export async function handlePostFailure(
     message: `${opts.notificationMessage} ${sanitizeErrorForUser(rawError)}`,
   })
 
-  await disconnectOnAuthError(serviceClient, opts.userId, opts.platform, rawError)
+  await disconnectOnAuthError(
+    serviceClient,
+    opts.userId,
+    opts.platform,
+    rawError,
+    opts.workspaceId,
+  )
 }
 
 /**

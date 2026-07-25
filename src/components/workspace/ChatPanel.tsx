@@ -255,6 +255,10 @@ export function ChatPanel() {
   // fetch — switching into an existing conversation.
   const [loadingList, setLoadingList] = useState(true)
   const [loadingMessages, setLoadingMessages] = useState(false)
+  // A failed list fetch must not render as "No previous chats yet." — an empty workspace and an
+  // unreachable API look identical from that copy, and the operator would reasonably conclude their
+  // history is gone. Tracked separately so the switcher can say which one happened and offer a retry.
+  const [listError, setListError] = useState(false)
   // ─── Chat switcher (ENG-119, KTD9) ───
   // Session management lives in this one panel, not the chat header: the panel is w-[38%] (~450px of
   // header at 1280), and adding tabs + a search field up there truncates the conversation title to
@@ -275,6 +279,9 @@ export function ChatPanel() {
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   const [dragOver, setDragOver] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
+  // Monotonic switch counter — a message fetch only writes state if it is still the newest switch
+  // (bumped by switchConversation and handleNewChat).
+  const switchGenerationRef = useRef(0)
   // toolCallIds of in-flight content-producing tools, so we can post a clear completion note on success.
   const contentToolIdsRef = useRef<Set<string>>(new Set())
   const messagesEndRef = useRef<HTMLDivElement>(null)
@@ -333,8 +340,10 @@ export function ChatPanel() {
 
         if (cancelled) return
         setConversations(listData.conversations)
+        setListError(false)
       } catch (err) {
         console.error('Error loading chat history:', err)
+        if (!cancelled) setListError(true)
       } finally {
         if (!cancelled) setLoadingList(false)
       }
@@ -348,15 +357,36 @@ export function ChatPanel() {
   const refreshConversations = useCallback(async () => {
     try {
       const res = await fetch(`/api/agent/${workspace.id}/conversations?limit=20`)
-      if (res.ok) {
-        const data: { conversations: ConversationSummary[] } = await res.json()
-        setConversations(data.conversations)
-      }
-    } catch { /* best effort */ }
+      if (!res.ok) throw new Error('Failed to fetch conversations')
+      const data: { conversations: ConversationSummary[] } = await res.json()
+      setConversations(data.conversations)
+      setListError(false)
+    } catch {
+      // Still best effort for the post-turn refresh — the switcher only surfaces this when it has
+      // NOTHING to show (see the render branches), so a transient failure over an already-loaded
+      // list stays invisible instead of replacing good rows with an error.
+      setListError(true)
+    }
   }, [workspace.id])
+
+  /** Switcher retry after a failed list load — re-runs the fetch with the quiet loading state. */
+  const retryLoadList = useCallback(async () => {
+    setLoadingList(true)
+    try {
+      await refreshConversations()
+    } finally {
+      setLoadingList(false)
+    }
+  }, [refreshConversations])
 
   // Switch to a different conversation
   const switchConversation = useCallback(async (conv: ConversationSummary) => {
+    // Generation guard, same shape as ContentFeed's `fetchGeneration`. Without it a message fetch
+    // that lands AFTER the operator moved on writes the wrong conversation's history into the panel:
+    // switch A→B fast enough and A's slower response overwrites B's, and New Chat mid-switch leaves
+    // the spinner up and then paints the old chat's messages into what is supposed to be an empty
+    // one. That is the same stale-state class as ENG-121, so it must not survive in this file.
+    const gen = ++switchGenerationRef.current
     setDropdownOpen(false)
     setConversationId(conv.id)
     setConversationTitle(conv.title)
@@ -377,20 +407,37 @@ export function ChatPanel() {
       if (!res.ok) throw new Error('Failed to fetch messages')
       const data = await res.json()
 
+      if (gen !== switchGenerationRef.current) return
       setMessages((data.messages || []).map(mapDbMessage))
     } catch (err) {
       console.error('Error loading conversation:', err)
+      if (gen !== switchGenerationRef.current) return
+      // Say so. `conversationId` already points at this real conversation and `canReply` already
+      // allows typing, so falling through to the fresh-chat welcome state would tell the operator
+      // the chat is empty while a send silently appends to history they cannot see.
+      setMessages([
+        {
+          id: `err-load-${conv.id}`,
+          role: 'system',
+          messageType: 'error',
+          content: 'Could not load this chat’s messages. Reopen it from the switcher to retry.',
+        },
+      ])
     } finally {
-      setLoadingMessages(false)
+      if (gen === switchGenerationRef.current) setLoadingMessages(false)
     }
   }, [workspace.id])
 
   // Start a new chat
   const handleNewChat = useCallback(() => {
+    // Invalidate any in-flight switch (see switchConversation) so its response cannot land in — and
+    // its `finally` cannot un-spin — the fresh chat we are opening here.
+    switchGenerationRef.current++
     setConversationId(null)
     setConversationTitle(null)
     setCanReply(true) // a fresh chat is always yours to type in
     setMessages([])
+    setLoadingMessages(false)
     setAttachments((prev) => {
       prev.forEach(revokeBlobPreview)
       return []
@@ -950,6 +997,18 @@ export function ChatPanel() {
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     Loading chats…
                   </SwitcherNote>
+                ) : listError && conversations.length === 0 ? (
+                  /* Only when there is NOTHING to show: a fetch failure must never render as
+                     "No previous chats yet.", which reads as "your history is gone". */
+                  <SwitcherNote>
+                    Couldn’t load your chats.{' '}
+                    <button
+                      onClick={retryLoadList}
+                      className="text-primary underline underline-offset-2 hover:no-underline"
+                    >
+                      Retry
+                    </button>
+                  </SwitcherNote>
                 ) : conversations.length === 0 ? (
                   <SwitcherNote>No previous chats yet.</SwitcherNote>
                 ) : (
@@ -1110,7 +1169,12 @@ export function ChatPanel() {
             }
             className="flex-1 border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all resize-none max-h-32 disabled:bg-muted/40 disabled:cursor-not-allowed"
             rows={1}
-            disabled={streaming || !canReply}
+            // `loadingMessages` too: a send while a switch's message fetch is still in flight loses
+            // the sent bubble outright, because that fetch's landing `setMessages` REPLACES the list.
+            // Blocking the composer for the length of one fetch is the cheap correct fix — bumping
+            // the switch generation from `handleSend` instead would make the switch's `finally` skip
+            // `setLoadingMessages(false)` and strand the spinner permanently.
+            disabled={streaming || !canReply || loadingMessages}
           />
           {streaming ? (
             <button
@@ -1127,6 +1191,7 @@ export function ChatPanel() {
               disabled={
                 (!input.trim() && !attachments.some((a) => a.path && !a.uploading)) ||
                 !canReply ||
+                loadingMessages || // see the textarea — a switch fetch landing would eat the send
                 attachments.some((a) => a.uploading)
               }
               className="w-9 h-9 rounded-full bg-primary text-white flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors flex-shrink-0"

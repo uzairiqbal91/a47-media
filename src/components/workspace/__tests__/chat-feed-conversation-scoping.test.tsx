@@ -78,6 +78,10 @@ let itemsByConversation: Record<string, Array<ReturnType<typeof feedItem>>> = {}
 /** Conversation list + per-conversation messages for the ChatPanel describe. */
 let conversationList: Array<Record<string, unknown>> = []
 let messagesByConversation: Record<string, Array<Record<string, unknown>>> = {}
+/** `/active-runs` payload — drives `useInFlightRunWatcher`'s mount adoption. */
+let activeRuns: Array<Record<string, unknown>> = []
+/** URL substrings that should reject, so failure paths can be driven. */
+let failingUrls: string[] = []
 let fetchMock: ReturnType<typeof vi.fn>
 
 const callsMatching = (needle: string) =>
@@ -90,8 +94,13 @@ beforeEach(() => {
   itemsByConversation = {}
   conversationList = []
   messagesByConversation = {}
+  activeRuns = []
+  failingUrls = []
   fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input)
+    if (failingUrls.some((f) => url.includes(f))) {
+      throw new TypeError('network error')
+    }
     if (url.includes('/api/content-feed/')) {
       // The inline detail panel's own fetch.
       return new Response(
@@ -128,7 +137,7 @@ beforeEach(() => {
       )
     }
     if (url.includes('/active-runs')) {
-      return new Response(JSON.stringify({ runs: [] }), { status: 200 })
+      return new Response(JSON.stringify({ runs: activeRuns }), { status: 200 })
     }
     if (url.includes('/messages')) {
       const convId = url.split('/conversations/')[1]?.split('/')[0] ?? ''
@@ -285,6 +294,105 @@ describe('ContentFeed — the pending-generation placeholder is scoped to its co
 
     expect(await screen.findByText('Creating content…')).toBeInTheDocument()
   })
+
+  it('shows the placeholder ABOVE existing items in its own chat, and not in another chat’s', async () => {
+    // The empty-state branch and the inline-placeholder branch are two different call sites of the
+    // same `showPending`. Every test above exercises only the empty one; this covers the other.
+    itemsByConversation[CONV_A] = [feedItem()]
+    itemsByConversation[CONV_B] = [feedItem({ id: 'co-b', title: 'Chat B piece' })]
+
+    const { unmount } = render(<Harness conversationId={CONV_A} />)
+    await screen.findByText('Chat A piece')
+    generateInA()
+    expect(await screen.findByText('Creating content…')).toBeInTheDocument()
+    unmount()
+
+    render(<Harness conversationId={CONV_B} />)
+    await screen.findByText('Chat B piece')
+    generateInA()
+    expect(screen.queryByText('Creating content…')).not.toBeInTheDocument()
+  })
+})
+
+describe('ContentFeed — a generation adopted from an in-flight run is attributed to no chat', () => {
+  /**
+   * REGRESSION (ce-code-review, PR #444). `useInFlightRunWatcher` recovers a run that was already
+   * generating when the page loaded, and it used to receive the bare `setPendingGeneration` setter —
+   * flipping the boolean while `pendingGenerationConversationId` stayed at its `null` initial value.
+   * Since ENG-118 lands workspace entry on `conversationId === null`, that null key MATCHED the
+   * fresh chat via `null === null` and painted an unrelated run's placeholder into it: exactly the
+   * cross-conversation leak R5 exists to close, reintroduced through the other door.
+   *
+   * The provider now keys the watcher's pending to ADOPTED_RUN_GENERATION, which equals no
+   * conversation id and no fresh chat, so it shows only in the unscoped Content Library.
+   */
+  const adoptedRun = [{ id: 'run-1', status: 'generating', createdAt: '2026-07-25T00:00:00Z' }]
+
+  it('does NOT paint into a fresh chat (the null-id collision)', async () => {
+    activeRuns = adoptedRun
+    render(<Harness conversationId={null} />)
+    await screen.findByText('No content yet')
+
+    // Let the watcher's first poll adopt the run.
+    await waitFor(() => expect(callsMatching('/active-runs').length).toBeGreaterThan(0))
+    await waitFor(() => expect(ctx!.pendingGeneration).toBe(true))
+
+    expect(screen.queryByText('Creating content…')).not.toBeInTheDocument()
+    // …and the fresh chat's honest empty state survives.
+    expect(screen.getByText('No content yet')).toBeInTheDocument()
+  })
+
+  it('does NOT paint into a specific conversation either', async () => {
+    activeRuns = adoptedRun
+    render(<Harness conversationId={CONV_A} />)
+    await screen.findByText('No content yet')
+
+    await waitFor(() => expect(ctx!.pendingGeneration).toBe(true))
+
+    expect(screen.queryByText('Creating content…')).not.toBeInTheDocument()
+  })
+
+  it('DOES paint into the unscoped Content Library — the one feed it can land in', async () => {
+    activeRuns = adoptedRun
+    render(<Harness scoped={false} />)
+
+    // No "No content yet" pre-assertion here: adoption can win the race and replace the empty state
+    // before the first assertion runs, which is the behavior this test is for.
+    expect(await screen.findByText('Creating content…')).toBeInTheDocument()
+    await waitFor(() => expect(ctx!.pendingGeneration).toBe(true))
+  })
+
+  it('REGRESSION — the adopted run finishing does not yank a live chat’s placeholder down', async () => {
+    // The watcher gives up when its adopted run reaches a terminal state, which can land AFTER the
+    // operator has started a real chat generation. An unconditional clear would then take that live
+    // chat's placeholder with it, mid-generation. The clear is claim-checked, so it only clears the
+    // pending it owns.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      activeRuns = adoptedRun
+      render(<Harness conversationId={CONV_A} />)
+      await waitFor(() => expect(ctx!.pendingGeneration).toBe(true))
+
+      // The operator now sends in chat A — the chat takes ownership of the pending pair.
+      act(() => {
+        ctx!.setPendingGeneration(true)
+        ctx!.setPendingGenerationConversationId(CONV_A)
+      })
+      expect(await screen.findByText('Creating content…')).toBeInTheDocument()
+
+      // The adopted run reaches a terminal state; the watcher stops and tries to clear.
+      activeRuns = [{ id: 'run-1', status: 'completed', createdAt: '2026-07-25T00:00:00Z' }]
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+      expect(callsMatching('/active-runs').length).toBeGreaterThan(1)
+
+      // Chat A's own generation is still showing — the watcher cleared nothing it did not own.
+      expect(screen.getByText('Creating content…')).toBeInTheDocument()
+      expect(ctx!.pendingGeneration).toBe(true)
+      expect(ctx!.pendingGenerationConversationId).toBe(CONV_A)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('ChatPanel — workspace entry lands in a fresh, empty chat (ENG-118)', () => {
@@ -313,6 +421,10 @@ describe('ChatPanel — workspace entry lands in a fresh, empty chat (ENG-118)',
     expect(screen.queryByText('older thread message')).not.toBeInTheDocument()
     // The agent empty state renders immediately — no spinner flash gated on the list fetch.
     expect(await screen.findByText(/Find trending articles about/)).toBeInTheDocument()
+    // Re-assert AFTER that polling wait: the check above ran synchronously at mount, when it was
+    // already true, so on its own it would not outlast a regression that reintroduces a *delayed*
+    // messages fetch. This second assertion is the one with time on the clock.
+    expect(callsMatching('/messages')).toHaveLength(0)
   })
 
   it('R7 — the switcher still lists prior chats, and selecting one loads its messages', async () => {
@@ -330,5 +442,130 @@ describe('ChatPanel — workspace entry lands in a fresh, empty chat (ENG-118)',
 
     await waitFor(() => expect(callsMatching('/messages')).toHaveLength(1))
     expect(await screen.findByText('older thread message')).toBeInTheDocument()
+  })
+
+  // ─── Switcher states other than "has chats" ──────────────────────────────────────────────────
+
+  it('an empty workspace says so', async () => {
+    renderChat()
+    await waitFor(() => expect(callsMatching('/conversations?limit=20')).toHaveLength(1))
+
+    fireEvent.click(screen.getByRole('button', { name: /Online/ }))
+    expect(await screen.findByText('No previous chats yet.')).toBeInTheDocument()
+  })
+
+  it('REGRESSION — a FAILED list fetch does not claim "No previous chats yet."', async () => {
+    // Two very different situations rendered identical copy before this fix: an empty workspace and
+    // an unreachable API. The second one reads as "your chat history is gone".
+    failingUrls = ['/conversations?limit=20']
+    renderChat()
+    await waitFor(() => expect(callsMatching('/conversations?limit=20')).toHaveLength(1))
+
+    fireEvent.click(screen.getByRole('button', { name: /Online/ }))
+
+    expect(await screen.findByText(/Couldn’t load your chats/)).toBeInTheDocument()
+    expect(screen.queryByText('No previous chats yet.')).not.toBeInTheDocument()
+
+    // Retry recovers once the endpoint comes back — otherwise the operator's only move is a reload.
+    failingUrls = []
+    conversationList = [
+      { id: CONV_A, title: 'Q3 campaign', created_at: '2026-07-25T00:00:00Z', canReply: true },
+    ]
+    fireEvent.click(screen.getByText('Retry'))
+
+    expect(await screen.findByText('Q3 campaign')).toBeInTheDocument()
+    expect(screen.queryByText(/Couldn’t load your chats/)).not.toBeInTheDocument()
+  })
+
+  it('REGRESSION — a failed message fetch says so instead of showing the fresh-chat welcome', async () => {
+    // `conversationId` and `canReply` commit to the target conversation BEFORE the fetch, so falling
+    // through to the empty-chat welcome told the operator a real, non-empty chat was empty — and a
+    // send from that state silently appends to history they cannot see.
+    conversationList = [
+      { id: CONV_A, title: 'Q3 campaign', created_at: '2026-07-25T00:00:00Z', canReply: true },
+    ]
+    failingUrls = ['/messages']
+    renderChat()
+    await waitFor(() => expect(callsMatching('/conversations?limit=20')).toHaveLength(1))
+
+    fireEvent.click(screen.getByRole('button', { name: /Online/ }))
+    fireEvent.click(await screen.findByText('Q3 campaign'))
+
+    expect(await screen.findByText(/Could not load this chat’s messages/)).toBeInTheDocument()
+    expect(screen.queryByText(/Find trending articles about/)).not.toBeInTheDocument()
+  })
+
+  it('REGRESSION — New Chat during an in-flight switch does not inherit the old chat’s messages', async () => {
+    // The switch's message fetch used to land unguarded: it wrote the previous conversation's
+    // history into the fresh chat and its `finally` un-spun a spinner that belonged to nobody.
+    // Same stale-async class as ENG-121 itself, which is why it must not live in this file.
+    conversationList = [
+      { id: CONV_A, title: 'Q3 campaign', created_at: '2026-07-25T00:00:00Z', canReply: true },
+    ]
+    let releaseMessages: (() => void) | null = null
+    const messagesGate = new Promise<void>((resolve) => { releaseMessages = resolve })
+    messagesByConversation[CONV_A] = [
+      { id: 'm-1', role: 'user', message_type: 'text', content: 'older thread message', metadata: null },
+    ]
+    // `vi.fn()`'s inferred type isn't callable, so pin the shape we actually installed above.
+    const realFetch = fetchMock as unknown as (input: RequestInfo | URL) => Promise<Response>
+    fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/messages')) await messagesGate
+      return realFetch(input)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderChat()
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/conversations?limit=20'))).toBe(true))
+
+    // Start the switch…
+    fireEvent.click(screen.getByRole('button', { name: /Online/ }))
+    fireEvent.click(await screen.findByText('Q3 campaign'))
+    // …then abandon it for a New Chat while the fetch is still in flight.
+    fireEvent.click(screen.getByTitle('New Chat'))
+
+    // Now let the abandoned response land.
+    releaseMessages!()
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+
+    expect(screen.queryByText('older thread message')).not.toBeInTheDocument()
+    // The fresh chat's own empty state is showing — not a stranded spinner.
+    expect(await screen.findByText(/Find trending articles about/)).toBeInTheDocument()
+  })
+
+  it('REGRESSION — the composer is closed while a switch’s messages are still loading', async () => {
+    // A send that lands mid-switch is silently eaten: the switch's own response REPLACES the message
+    // list, taking the optimistic bubble with it. Blocking the composer for that one fetch is the
+    // cheap correct fix — bumping the switch generation from handleSend would strand the spinner.
+    conversationList = [
+      { id: CONV_A, title: 'Q3 campaign', created_at: '2026-07-25T00:00:00Z', canReply: true },
+    ]
+    let releaseMessages: (() => void) | null = null
+    const messagesGate = new Promise<void>((resolve) => { releaseMessages = resolve })
+    messagesByConversation[CONV_A] = []
+    const realFetch = fetchMock as unknown as (input: RequestInfo | URL) => Promise<Response>
+    fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/messages')) await messagesGate
+      return realFetch(input)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderChat()
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/conversations?limit=20'))).toBe(true))
+
+    fireEvent.click(screen.getByRole('button', { name: /Online/ }))
+    fireEvent.click(await screen.findByText('Q3 campaign'))
+
+    // Mid-switch: the composer must not accept a send that the landing fetch would erase.
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText(/Message Acme agent/)).toBeDisabled(),
+    )
+    expect(screen.getByTitle('Send')).toBeDisabled()
+
+    // …and it reopens once the switch settles.
+    releaseMessages!()
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText(/Message Acme agent/)).not.toBeDisabled(),
+    )
   })
 })
