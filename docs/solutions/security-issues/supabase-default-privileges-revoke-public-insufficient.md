@@ -115,7 +115,21 @@ These four followed the incomplete `FROM PUBLIC`-only pattern and *were* `authen
 | `promote_master_to_definitive` | takes `p_user_id` → audit-attribution forgery | ✅ service_role only |
 | `replace_current_editorial_guideline_version` | privilege-escalated write | ✅ service_role only |
 
-**The rule above is unchanged and still load-bearing** — this section records that the *specific* backlog it named is closed, not that the mechanism went away. `ALTER DEFAULT PRIVILEGES` still auto-grants `anon`/`authenticated` on every new function, and **`CREATE OR REPLACE` still silently re-applies those grants**, so any of these can regress the moment someone re-creates one without re-issuing the revoke. Keep `scripts/compliance/revoke-probe.sql` in CI.
+**The rule above is unchanged and still load-bearing** — this section records that the *specific* backlog it named is closed, not that the mechanism went away. `ALTER DEFAULT PRIVILEGES` still auto-grants `anon`/`authenticated` on every new function, so any of these can regress the moment someone re-creates one without re-issuing the revoke. Keep `scripts/compliance/revoke-probe.sql` in CI.
+
+> 🔬 **Correction (2026-07-25, PR #442).** This paragraph used to add that "`CREATE OR REPLACE` still silently re-applies those grants." **It does not.** Measured on PG17 and confirmed against prod `proacl`:
+>
+> | redefinition | `anon` afterwards |
+> |---|---|
+> | `CREATE FUNCTION` (new object) | **true** — default privileges attach |
+> | `CREATE OR REPLACE` of an EXISTING function | **false** — the existing ACL is preserved |
+> | `DROP` + `CREATE` (i.e. a signature change) | **true** — a new object, so they attach again |
+>
+> `ALTER DEFAULT PRIVILEGES` fires on object *creation*; a replace reuses the same OID and keeps its ACL. So the auto-grant hazard is real for a fresh `CREATE` and for the `DROP`+`CREATE` a signature change implies — but a plain replace does not re-open anything on its own.
+>
+> So whatever re-opened `promote_master_to_definitive` on 2026-06-19, it was **not** a bare replace. What those migrations do carry is an ordinary explicit grant: both `20260511_create_promote_master_to_definitive_fn.sql:156` and `20260512_promote_master_to_definitive_require_am.sql:164` end with `GRANT EXECUTE ... TO authenticated`, because `20260512` copied `20260511`'s body forward with the grant included. Re-running either after `20260513`'s revoke re-grants it outright.
+>
+> That is a live hazard, but stop short of calling it the cause: ordered once-only migration application would not re-run those files, and the actual 2026-06-19 trigger was never recovered. The durable lesson is where to look — grep a migration body for a literal `GRANT ... TO authenticated` carried along in a copy, rather than treating the `CREATE OR REPLACE` above it as the hazard. Keep writing the revoke footer regardless: it is idempotent, it covers the signature-change row, and it makes a file safe against a database where the function does not yet exist.
 
 *(Verified 2026-07-14 while building the schema baseline — see [`../database-issues/supabase-schema-baseline-postgres-integration-test-harness.md`](../database-issues/supabase-schema-baseline-postgres-integration-test-harness.md), which reproduces this footgun in a real-Postgres harness so a test can enforce the rule instead of a probe script alone.)*
 

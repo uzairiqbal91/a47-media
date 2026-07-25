@@ -46,11 +46,14 @@ export async function DELETE() {
     }
 
     // Update social_connections to mark as disconnected
+    // Personal scope only — see the note in /api/linkedin/disconnect. A missing
+    // client_workspace_id predicate would disconnect every client's X account.
     const { error: updateError } = await serviceClient
       .from("social_connections")
       .update({ connected: false, connected_at: null })
       .eq("publisher_id", user.id)
       .eq("platform", "x")
+      .is("client_workspace_id", null)
 
     if (updateError) {
       console.error("[X Disconnect] social_connections update error:", updateError.message)

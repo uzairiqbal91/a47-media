@@ -12,7 +12,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { GuideRenderer } from '@/components/handbook/GuideRenderer'
 import { LensVersionHistoryList } from './LensVersionHistoryList'
-import type { LensVersionLite } from './ClientDetailLayout'
+import type { LensVersionLite } from '@/lib/clients/lens-types'
 
 /**
  * Pipeline step 3 — Q&A Lens preview + re-generate (U10).

@@ -5,34 +5,10 @@ import { usePathname } from 'next/navigation'
 import { cn } from '@/lib/utils'
 import { A47Logo } from '@/components/brand/A47Logo'
 import { Button } from '@/components/ui/button'
-import {
-  HelpCircle,
-  Sparkles,
-  ImageIcon,
-  Clapperboard,
-  Film,
-  Settings,
-  UserSquare,
-  LayoutDashboard,
-} from 'lucide-react'
-
-/**
- * The public creator sidebar — five AI tools + Settings, shown to EVERY user
- * (staff and non-staff alike). `full_platform_access` no longer gates nav.
- */
-export const navItems = [
-  { label: 'AI Videos', href: '/dashboard/ai-videos', icon: Sparkles },
-  { label: 'AI Images', href: '/dashboard/ai-images', icon: ImageIcon },
-  { label: 'AI Avatars', href: '/dashboard/ai-avatars', icon: UserSquare },
-  { label: 'Story Studio', href: '/dashboard/story-studio', icon: Clapperboard },
-  { label: 'Reels', href: '/dashboard/reels', icon: Film },
-  { label: 'Settings', href: '/dashboard/settings', icon: Settings },
-]
-
-/** Staff-only nav entries — appended to the visible list when `isStaff` is true. */
-const staffOnlyNavItems = [
-  { label: 'Mission Control', href: '/mission-control', icon: LayoutDashboard },
-]
+import { HelpCircle } from 'lucide-react'
+// The nav arrays live in a plain data module so server-side consumers (the Help Assistant's
+// prompt assembly) can read the live nav without importing this `'use client'` component.
+import { navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
 
 /** Where the sidebar logo links — the unified landing tool for both personas. */
 const LOGO_HREF = '/dashboard/ai-videos'

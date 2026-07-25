@@ -66,9 +66,97 @@ const MAX_BATCH_BYTES = 4_000_000 // 4 MB
  *  resolve indefinitely otherwise). */
 const PER_SOURCE_TIMEOUT_MS = 15_000
 
-/** Bounded excerpt of the JUDGED text persisted for the publish-time claim check (R23). The full
- *  body is NEVER persisted. A few hundred chars is enough to tell what was verified. */
-const EXCERPT_MAX_CHARS = 500
+/**
+ * Bounded excerpt of the JUDGED text persisted for the publish-time claim check (R23). The full body
+ * is NEVER persisted.
+ *
+ * WHY 4,000 AND NOT 500 (ENG-135). The original 500 was a blind HEAD slice of the extracted page, and
+ * on a mainstream news template the first 500 chars are menus, teasers and bylines — chrome, not
+ * claims. U8 (which judges ONLY these persisted excerpts, never a re-fetch — KTD15) therefore asked
+ * "is this specific claim supported?" against navigation text and correctly answered no, blocking
+ * essentially every real multi-source factual piece. 4,000 is parity with what the WRITER reads per
+ * source (`wrapUserContent('web_source', block, 4000)` in research-topic.ts): the gate now judges a
+ * window the same size as the material the claims were drafted from. Paired with
+ * {@link selectRelevantExcerpt}, which picks the topic-relevant window rather than the head.
+ *
+ * Cost: ≈20KB per `content_outputs` row at MAX_SOURCES = 5, and ≈20.2k of U8's 24k two-block judge
+ * budget (which is why `buildVerifiedSet` budgets per source — see claim-check.ts).
+ */
+export const EXCERPT_MAX_CHARS = 4_000
+
+/**
+ * Carriage marker written onto every excerpt persisted by THIS version of the verifier (ENG-135 U3).
+ * `checkClaims` skips the claim check entirely when no source carries `excerpt_v >= 2`, because a
+ * pre-fix row's evidence is a head-500 chrome slice that U8 was never calibrated for and would block
+ * forever. Bump this only if the persisted-evidence contract changes again.
+ */
+export const EXCERPT_VERSION = 2
+
+/**
+ * Minimum cleaned-text length a positive article-body candidate must reach before it beats the
+ * whole-body fallback (ENG-135 U1). 600 ≈ three or four real paragraphs' worth of prose — high enough
+ * that a stub `<article>` wrapping a teaser card or a share widget loses, low enough that a genuinely
+ * short news brief still wins. BOTH failure directions are safe: too high and we fall back to today's
+ * whole-body text, too low and we select a shorter-but-still-article element. Neither can produce an
+ * `empty_body` rejection, because the fallback is the pre-ENG-135 output verbatim.
+ */
+const MIN_ARTICLE_CHARS = 600
+
+/**
+ * Ordered positive main-content selector chain (ENG-135 U1 / KTD1). The FIRST matched element whose
+ * cleaned text reaches {@link MIN_ARTICLE_CHARS} wins; if none does, we return the stripped whole-body
+ * text — exactly today's behavior, so no page can become unverifiable because of this chain.
+ * Ordered most-specific first: a hand-marked article body beats `<main>`, which beats nothing.
+ */
+const ARTICLE_SELECTORS = [
+  'article',
+  '[itemprop="articleBody"]',
+  '[class*="article-body"]',
+  '[class*="story-body"]',
+  'main',
+] as const
+
+/** Bound on how many elements per selector we probe — a hostile page can carry thousands of
+ *  `<article>` cards, and we only need the first one that is actually long enough. */
+const MAX_ARTICLE_CANDIDATES = 20
+
+/**
+ * Cap on the headline we carry back onto the extracted text. A headline is one line; anything longer
+ * is a template abusing `<h1>`, and we are not going to let it spend the excerpt's budget.
+ */
+const MAX_HEADLINE_CHARS = 300
+
+/**
+ * Non-content nodes stripped before any text extraction. The ENG-135 additions (`aside`,
+ * `[role="navigation"]`, and the menu/promo/teaser/related/subscribe/newsletter/paywall class
+ * patterns) target the chrome that was poisoning the persisted excerpt. Kept deliberately
+ * CONSERVATIVE — `[class*="related"]` and `[class*="promo"]` are the two most likely to over-match a
+ * real newsroom template, which is why the whole-body fallback must stay provably reachable (see the
+ * `reuters` negative control test).
+ */
+const REMOVE_SELECTOR = [
+  'script',
+  'style',
+  'noscript',
+  'iframe',
+  'svg',
+  'template',
+  '[hidden]',
+  'nav',
+  'header',
+  'footer',
+  'aside',
+  '[role="navigation"]',
+  '[class*="cookie"]',
+  '[id*="cookie"]',
+  '[class*="menu"]',
+  '[class*="promo"]',
+  '[class*="teaser"]',
+  '[class*="related"]',
+  '[class*="subscribe"]',
+  '[class*="newsletter"]',
+  '[class*="paywall"]',
+].join(', ')
 
 const VERIFY_UA =
   'Mozilla/5.0 (compatible; A47-SourceVerifier/1.0; +https://a47media.com/bot)'
@@ -141,10 +229,18 @@ export interface VerifiedSource {
   candidate: WebSource
   /** The FINAL URL after every redirect hop (R23). */
   finalUrl: string
-  /** A bounded excerpt of the text the judge actually saw (R23). Never the full body. */
+  /**
+   * A bounded, TOPIC-RELEVANT window of the text the judge saw (R23). Never the full body, and — since
+   * ENG-135 — never a blind head slice either (that persisted page chrome; see EXCERPT_MAX_CHARS).
+   */
   excerpt: string
   /** sha256 hex of `excerpt` — lets a later check tell what was verified without re-fetching. */
   excerptHash: string
+  /**
+   * {@link EXCERPT_VERSION} — the evidence-contract marker persisted alongside the excerpt so the
+   * publish-time claim check can tell post-fix evidence from a pre-ENG-135 head-500 chrome slice.
+   */
+  excerptVersion: number
   /** The judge's bounded integer support score. */
   score: number
 }
@@ -225,13 +321,124 @@ function raceWithDeadline<T>(work: Promise<T>, ms: number, url: string, onTimeou
   return Promise.race([work, deadline]).finally(() => clearTimeout(timer))
 }
 
-/** Strip non-content nodes and return the body text — mirrors `extract-text.ts`. */
+/**
+ * Strip non-content nodes and return the ARTICLE text — mirrors `extract-text.ts`' cheerio strip, then
+ * adds ENG-135's positive main-content selection.
+ *
+ * Three stages, all code-only (no model in the loop):
+ *   1. Capture the `<h1>` BEFORE anything is removed — see the headline note below.
+ *   2. Remove {@link REMOVE_SELECTOR} chrome. `html`/`body` are excluded from removal so a template
+ *      that puts e.g. `class="menu-open"` on `<body>` cannot delete the entire document and turn a
+ *      good page into an `empty_body` rejection.
+ *   3. Try {@link ARTICLE_SELECTORS} in order; the first element whose cleaned text reaches
+ *      {@link MIN_ARTICLE_CHARS} wins. Otherwise fall back to the stripped whole-body text, which is
+ *      byte-for-byte what this function returned before ENG-135.
+ *
+ * THE HEADLINE CARRY-BACK IS NOT COSMETIC — it is the fix for a measured U2 recall regression (plan
+ * risk R-A). Newsroom templates routinely put the article's `<h1>` inside the article's own
+ * `<header>` (which the chrome strip removes) and OUTSIDE the element the positive selector wins on.
+ * Both effects together silently deleted the single most topic-bearing line on the page. Measured on
+ * the ENG-135 repro pages: without the carry-back the ESPN 50-best page flipped
+ * `supports/9` → `does_not_support/1` on the same U2 question, i.e. the extraction improvement cost
+ * us the source. Re-attaching one headline restores that cue without restoring any nav/teaser text.
+ *
+ * The carry-back is applied ONLY when the text we are returning has no `<h1>` of its own. Newsroom
+ * templates — WordPress themes especially — routinely put the SITE BRAND in an `<h1>` in the
+ * masthead, so `$('h1').first()` in document order is the publisher's name, not the article's
+ * headline. Carrying that back onto an article that already has its own (different) `<h1>` prepends
+ * "The Star " to the excerpt: the `includes` guard cannot catch it, because the brand genuinely is
+ * absent from the body. Gating on "the returned text has no h1" keeps the R-A fix pointed at exactly
+ * the case it was built for — ESPN, where the article's h1 lived in a stripped `<header>` sibling
+ * OUTSIDE the winning element — and makes it inert everywhere else.
+ *
+ * The `text.includes(headline)` guard makes this a NO-OP whenever the headline already survived,
+ * and the `if (!text)` guard keeps the `empty_body` contract exactly as it was — a page with nothing
+ * but a headline must still be `empty_body`, or a keyword-matching title alone could satisfy the
+ * judge, which is the ENG-135 bug in miniature.
+ *
+ * The whitespace collapse and the `empty_body` contract (returns '' when there is nothing) are
+ * unchanged. This stays the single fetch→HTML→text branch KTD12 requires.
+ */
 async function extractHtmlText(html: string): Promise<string> {
   const cheerio = await import('cheerio')
   const $ = cheerio.load(html)
-  $('script, style, noscript, iframe, svg, template, [hidden], nav, header, footer, [class*="cookie"], [id*="cookie"]').remove()
+
+  const collapse = (t: string) => t.replace(/\s+/g, ' ').trim()
+
+  // BEFORE the strip — the headline is frequently inside a container we are about to remove.
+  const headline = collapse($('h1').first().text()).slice(0, MAX_HEADLINE_CHARS)
+
+  // `.not('html, body')` keeps the fallback reachable: an over-matching class pattern on the document
+  // root would otherwise strip everything and produce a spurious `empty_body`.
+  $(REMOVE_SELECTOR).not('html, body').remove()
+
+  /**
+   * Re-attach the headline only when the returned text has NO `<h1>` of its own — otherwise the
+   * document-order `<h1>` we captured is a different element (typically the site brand in the
+   * masthead) and we would prepend the publisher's name to an article that already has its title.
+   * Never applied to empty text, so the `empty_body` contract is untouched.
+   */
+  const withHeadline = (text: string, hasOwnHeadline: boolean) => {
+    if (hasOwnHeadline || !text || !headline || text.includes(headline)) return text
+    return `${headline} ${text}`
+  }
+
+  for (const selector of ARTICLE_SELECTORS) {
+    const matches = $(selector)
+    const limit = Math.min(matches.length, MAX_ARTICLE_CANDIDATES)
+    for (let i = 0; i < limit; i++) {
+      const candidate = matches.eq(i)
+      const text = collapse(candidate.text())
+      if (text.length >= MIN_ARTICLE_CHARS) return withHeadline(text, candidate.find('h1').length > 0)
+    }
+  }
+
   const body = $('body').length ? $('body').text() : $.root().text()
-  return body.replace(/\s+/g, ' ').trim()
+  return withHeadline(collapse(body), $('h1').length > 0)
+}
+
+/**
+ * Deduped, lowercased content words of the caller's topic, length ≥ 4 (ENG-135 U2).
+ *
+ * Short words are dropped because they are the ones that match everywhere ("the", "with", "2026") and
+ * would flatten the window score. The topic is the CALLER's question — never attacker-controlled — so
+ * there is no injection surface here; this is pure string arithmetic used to pick a slice offset.
+ * A topic with no qualifying terms (all-short words, or a script without spaces) yields `[]`, which
+ * makes {@link selectRelevantExcerpt} deterministically return the head window rather than crash.
+ */
+export function topicTerms(topic: string): string[] {
+  const seen = new Set<string>()
+  for (const raw of topic.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+    if (raw.length >= 4) seen.add(raw)
+  }
+  return Array.from(seen)
+}
+
+/**
+ * Pick the `maxChars` window of `text` with the highest topic-term overlap (ENG-135 U2 / KTD2).
+ *
+ * This is the fix for the head-500 chrome problem: a news page's claims live in the middle of the
+ * body, so a blind head slice persists menus while the window scan persists the paragraphs that
+ * actually carry the facts. Deterministic and CODE-ONLY — no model returns a span, so KTD14 (enum +
+ * bounded integer verdicts only, no page-populated free text) is untouched.
+ *
+ * Scan is `maxChars / 4` steps with a strict `>` comparison, so ties keep the EARLIEST start (head
+ * bias, which is the right default when nothing matches). The winning start is snapped back to the
+ * preceding word boundary so we never persist a mid-token fragment.
+ */
+export function selectRelevantExcerpt(text: string, topic: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  const terms = topicTerms(topic)
+  const STEP = Math.max(1, Math.floor(maxChars / 4))
+  let best = { start: 0, score: -1 }
+  for (let start = 0; start < text.length; start += STEP) {
+    const window = text.slice(start, start + maxChars).toLowerCase()
+    let score = 0
+    for (const t of terms) if (window.includes(t)) score++
+    if (score > best.score) best = { start, score }
+  }
+  const wordStart = best.start === 0 ? 0 : text.lastIndexOf(' ', best.start) + 1
+  return text.slice(wordStart, wordStart + maxChars).trim()
 }
 
 /**
@@ -329,6 +536,8 @@ type ItemResult =
 async function verifyOne(
   candidate: WebSource,
   question: string,
+  /** The RAW caller topic (not the judge question) — scores the persisted excerpt window (U2). */
+  topic: string,
   model: string,
   callerSignal: AbortSignal | undefined,
   budget: ByteBudget,
@@ -403,11 +612,20 @@ async function verifyOne(
     }
   }
 
-  const excerpt = network.text.slice(0, EXCERPT_MAX_CHARS)
+  // Persist the TOPIC-RELEVANT window, not the head (ENG-135). The hash covers the excerpt we actually
+  // return — hashing the old head slice here would make `excerpt_hash` describe text nobody stored.
+  const excerpt = selectRelevantExcerpt(network.text, topic, EXCERPT_MAX_CHARS)
   const excerptHash = createHash('sha256').update(excerpt).digest('hex')
   return {
     kind: 'verified',
-    verified: { candidate, finalUrl: network.finalUrl, excerpt, excerptHash, score: verdict.score },
+    verified: {
+      candidate,
+      finalUrl: network.finalUrl,
+      excerpt,
+      excerptHash,
+      excerptVersion: EXCERPT_VERSION,
+      score: verdict.score,
+    },
     verdict,
   }
 }
@@ -449,7 +667,7 @@ export async function verifySources(args: VerifySourcesArgs): Promise<VerifySour
     while (next < candidates.length) {
       const i = next++
       try {
-        results[i] = await verifyOne(candidates[i], question, model, signal, budget, timeoutMs)
+        results[i] = await verifyOne(candidates[i], question, topic, model, signal, budget, timeoutMs)
       } catch {
         results[i] = {
           kind: 'rejected',

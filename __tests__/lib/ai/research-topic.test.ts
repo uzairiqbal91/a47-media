@@ -37,6 +37,8 @@ function survivor(candidate: WebSource, over: Partial<VerifiedSource> = {}): Ver
     finalUrl: candidate.url,
     excerpt: `verified excerpt for ${candidate.title}`,
     excerptHash: `hash-${candidate.title}`,
+    // ENG-135 U3: the evidence-contract marker every post-fix survivor carries.
+    excerptVersion: 2,
     score: 8,
     ...over,
   }

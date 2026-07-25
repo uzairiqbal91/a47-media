@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useState, useCallback, useEffect, useMemo } from 'react'
+import { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import type { WorkspaceWithRelations, WorkspaceContentStats } from '@/lib/workspace/workspace-types'
 import { useInFlightRunWatcher } from './useInFlightRunWatcher'
@@ -38,6 +38,24 @@ const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
 /** Trailing-edge debounce on realtime INSERT bumps — a burst of content_outputs inserts
  *  (cron automation cycle) collapses to one feed refetch instead of one per event per tab. */
 const LIVE_BUMP_DEBOUNCE_MS = 400
+
+/**
+ * Pending-generation key for work adopted from an in-flight RUN rather than a chat send.
+ *
+ * `runs` carries no conversation id (see `/api/.../active-runs`), so a generation recovered by
+ * `useInFlightRunWatcher` after a reload is genuinely not attributable to any one chat. It must NOT
+ * be keyed `null`: ENG-118 lands workspace entry on `conversationId === null`, so a null key
+ * collides with a fresh chat through `null === null` and paints an unrelated run's placeholder
+ * there — the very cross-conversation leak R5 exists to close.
+ *
+ * This sentinel equals no conversation id and no fresh chat, so `ContentFeed.showPending` shows it
+ * only in the unscoped Content Library — which is also the one feed a run with no conversation can
+ * actually deliver into, so the placeholder's "it will appear here" promise stays true.
+ *
+ * Deferred follow-up: thread real attribution (`agent_tasks.conversation_id`) through the
+ * active-runs route, after which a recovered generation can key its own chat.
+ */
+export const ADOPTED_RUN_GENERATION = '__adopted_run__'
 
 export function WorkspaceProvider({
   workspace,
@@ -114,10 +132,38 @@ export function WorkspaceProvider({
   // reload mid-run kills the chat's SSE stream, which is otherwise the ONLY
   // thing that ever refreshes the feed. Lives here so both the Chat+Feed tab
   // and the Content Library tab recover; it no-ops when nothing is in flight.
+  //
+  // The watcher gets a setter that moves BOTH halves of the pending pair together. Handing it the
+  // bare `setPendingGeneration` is what let the halves drift: it flipped the boolean while the id
+  // stayed at its `null` initial value, which — since ENG-118 lands entry on a null conversation —
+  // matched a fresh chat via `null === null` and painted an unrelated run's placeholder into it.
+  // Keying it to ADOPTED_RUN_GENERATION instead matches no chat at all (see that constant).
+  //
+  // The CLEAR arm is claim-checked, and that matters: the watcher gives up when its adopted run
+  // finishes, which can happen while the operator has since started a real chat generation. An
+  // unconditional clear would then yank a live chat's placeholder down mid-generation. It only
+  // clears what it owns.
+  //
+  // The claim is read from a ref, not from `pendingGenerationConversationId` state, on purpose:
+  // putting that state in the deps changes this callback's identity, and it sits in
+  // `useInFlightRunWatcher`'s effect dependency array — so the effect would tear down and re-adopt,
+  // double-toasting and double-watching the same run.
+  const pendingIdRef = useRef<string | null>(null)
+  const setPendingGenerationConversationIdTracked = useCallback((id: string | null) => {
+    pendingIdRef.current = id
+    setPendingGenerationConversationId(id)
+  }, [])
+  const adoptRunGeneration = useCallback((v: boolean) => {
+    if (!v && pendingIdRef.current !== ADOPTED_RUN_GENERATION) return
+    setPendingGeneration(v)
+    pendingIdRef.current = v ? ADOPTED_RUN_GENERATION : null
+    setPendingGenerationConversationId(pendingIdRef.current)
+  }, [])
+
   useInFlightRunWatcher({
     workspaceId: workspace.id,
     onGenerationLanded: bumpFeedRefresh,
-    setPendingGeneration,
+    setPendingGeneration: adoptRunGeneration,
   })
 
   return (
@@ -131,7 +177,9 @@ export function WorkspaceProvider({
         pendingGeneration,
         setPendingGeneration,
         pendingGenerationConversationId,
-        setPendingGenerationConversationId,
+        // The tracked wrapper, so `pendingIdRef` sees the chat panel's writes too — the claim check
+        // in `adoptRunGeneration` is only correct if the ref reflects EVERY write to the pair.
+        setPendingGenerationConversationId: setPendingGenerationConversationIdTracked,
         activeConversationId,
         setActiveConversationId,
       }}

@@ -77,6 +77,27 @@ describe('normalizeSources', () => {
     expect(out[0].excerpt_hash).toBeUndefined()
     expect(out[0].final_url).toBeUndefined()
   })
+  it('preserves the numeric excerpt_v evidence marker through the copy hop (ENG-135 U3)', () => {
+    // R-D: this is the specific guard. If the whitelist dropped `excerpt_v`, EVERY new row would look
+    // pre-fix to `checkClaims`, which would take the legacy skip and silently disable U8 entirely.
+    const out = normalizeSources([
+      { url: 'https://reuters.com/a', source_name: 'Reuters', excerpt: 'E', excerpt_v: 2 },
+    ])
+    expect(out[0].excerpt_v).toBe(2)
+  })
+  it('leaves excerpt_v undefined for a legacy entry and for a non-numeric value', () => {
+    const legacy = normalizeSources([{ url: 'https://reuters.com/a', excerpt: 'E' }])
+    expect(legacy[0].excerpt_v).toBeUndefined()
+    // A string "2" is treated as absent — the fail-safe direction (skip U8 rather than judge chrome).
+    const bogus = normalizeSources([{ url: 'https://reuters.com/b', excerpt: 'E', excerpt_v: '2' }])
+    expect(bogus[0].excerpt_v).toBeUndefined()
+  })
+  it('drops unknown keys (whitelist, not passthrough)', () => {
+    const out = normalizeSources([
+      { url: 'https://reuters.com/a', source_name: 'Reuters', secret_field: 'nope' },
+    ])
+    expect(out[0]).not.toHaveProperty('secret_field')
+  })
 })
 
 describe('formatSourceFootnote', () => {

@@ -76,8 +76,28 @@ describe('useInFlightRunWatcher', () => {
     await vi.advanceTimersByTimeAsync(5000)
 
     await waitFor(() => expect(onGenerationLanded).toHaveBeenCalledTimes(1))
-    expect(toastSpy.success).toHaveBeenCalledWith("Content ready — it's in the feed.")
+    expect(toastSpy.success).toHaveBeenCalledWith("Content ready — it's in the Content Library.")
     expect(setPendingGeneration).toHaveBeenLastCalledWith(false)
+  })
+
+  it('REGRESSION — stops polling at the give-up bound when the endpoint keeps failing', async () => {
+    // The poll's catch rescheduled unconditionally, and its own comment claimed "the give-up bound
+    // below ends it" — but that bound sits after the success path, so an endpoint that fails for
+    // the whole page's life was polled every 5s forever with no bound and no notification.
+    const fetchSpy = vi.fn().mockRejectedValue(new TypeError('network error'))
+    vi.stubGlobal('fetch', fetchSpy)
+    render()
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled())
+    await vi.advanceTimersByTimeAsync(16 * 60 * 1000) // past GIVE_UP_MS (15 min)
+
+    expect(toastSpy.error).toHaveBeenCalledWith(
+      'Still generating after 15 minutes — reload to check on it.',
+    )
+    // And it really stopped — no further polls after the bound fired.
+    const callsAtGiveUp = fetchSpy.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60 * 1000)
+    expect(fetchSpy).toHaveBeenCalledTimes(callsAtGiveUp)
   })
 
   it('does nothing when no run is in flight at mount (the common case)', async () => {

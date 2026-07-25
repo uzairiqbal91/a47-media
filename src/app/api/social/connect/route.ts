@@ -1,17 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { getAuthUrl } from '@/lib/social/postforme-client'
-
-const VALID_PLATFORMS = new Set(['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'])
+import { clearWorkspaceConnectContext } from '@/lib/social/workspace-connect-context'
+import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
 
 /**
  * POST /api/social/connect
  *
- * Generate a Post for Me OAuth URL for connecting a social account.
- * The user is redirected to the platform's OAuth page (via Post for Me's
- * Quickstart app). After auth, Post for Me redirects to our project-level
- * redirect URL (set in the Post for Me dashboard), which should point to
- * /api/social/callback.
+ * Generate a Post for Me OAuth URL for connecting a **personal / self-serve**
+ * social account. The user is redirected to the platform's OAuth page (via Post
+ * for Me's Quickstart app). After auth, Post for Me redirects to our
+ * project-level redirect URL (set in the Post for Me dashboard), which should
+ * point to /api/social/callback.
+ *
+ * This route is personal-scope ONLY. Per-client (workspace) connections go
+ * through POST /api/w/[workspaceId]/connectors/social/connect, where the
+ * workspace id comes from the URL and is authorized server-side. Keeping the
+ * tenant boundary structural — rather than trusting a `workspaceId` in this
+ * body — is the whole point of that split.
  */
 export async function POST(req: NextRequest) {
   try {
@@ -22,50 +28,13 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json()
-    const { platform } = body
+    const { platform } = body as { platform?: string }
 
-    if (!platform || !VALID_PLATFORMS.has(platform)) {
+    if (!platform || !VALID_SOCIAL_PLATFORMS.has(platform)) {
       return NextResponse.json(
-        { error: `Invalid platform. Must be one of: ${Array.from(VALID_PLATFORMS).join(', ')}` },
+        { error: `Invalid platform. Must be one of: ${Array.from(VALID_SOCIAL_PLATFORMS).join(', ')}` },
         { status: 400 }
       )
-    }
-
-    // LinkedIn: fall back to direct integration (Post for Me's LinkedIn OAuth is broken)
-    if (platform === 'linkedin') {
-      const res = await fetch(new URL('/api/linkedin', req.url), {
-        headers: { cookie: req.headers.get('cookie') || '' },
-      })
-      const data = await res.json()
-      if (!res.ok || !data.auth_url) {
-        throw new Error(data.error || 'Failed to start LinkedIn connection')
-      }
-      // Forward Set-Cookie headers from LinkedIn route (CSRF state cookie)
-      const response = NextResponse.json({ auth_url: data.auth_url, platform: 'linkedin' })
-      const setCookies = res.headers.getSetCookie()
-      for (const cookie of setCookies) {
-        response.headers.append('Set-Cookie', cookie)
-      }
-      return response
-    }
-
-    // X (Twitter): fall back to direct integration for thread support.
-    // Post for Me posts the entire caption as a single tweet; the direct route
-    // stores OAuth tokens locally so we can use the Twitter API to post reply chains.
-    if (platform === 'x') {
-      const res = await fetch(new URL('/api/x', req.url), {
-        headers: { cookie: req.headers.get('cookie') || '' },
-      })
-      const data = await res.json()
-      if (!res.ok || !data.auth_url) {
-        throw new Error(data.error || 'Failed to start X connection')
-      }
-      const response = NextResponse.json({ auth_url: data.auth_url, platform: 'x' })
-      const setCookies = res.headers.getSetCookie()
-      for (const cookie of setCookies) {
-        response.headers.append('Set-Cookie', cookie)
-      }
-      return response
     }
 
     // Build auth URL params for Post for Me
@@ -79,10 +48,21 @@ export async function POST(req: NextRequest) {
     if (platform === 'instagram') {
       params.platform_data = { instagram: { connection_type: 'instagram' } }
     }
+    // Quickstart projects require the organization connection type even when
+    // the selected destination is a personal LinkedIn profile.
+    if (platform === 'linkedin') {
+      params.platform_data = { linkedin: { connection_type: 'organization' } }
+    }
 
     const result = await getAuthUrl(params)
 
-    return NextResponse.json({ auth_url: result.url, platform: result.platform })
+    const response = NextResponse.json({ auth_url: result.url, platform: result.platform })
+    // Actively clear any workspace-connect cookie left behind by an abandoned
+    // per-client OAuth attempt. Without this, starting a workspace connect and
+    // then completing a PERSONAL one inside the cookie's 10-minute window would
+    // bind the personal account to that stale workspace instead.
+    clearWorkspaceConnectContext(response)
+    return response
   } catch (error) {
     console.error('Social connect error:', error)
     return NextResponse.json(

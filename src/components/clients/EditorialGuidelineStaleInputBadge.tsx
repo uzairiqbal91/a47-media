@@ -13,9 +13,10 @@ import { format } from 'date-fns'
  * banner for the session or click "Regenerate from current inputs" to spawn
  * a fresh draft.
  *
- * Dismiss uses the `useRef`-backed pattern (verbatim mirror of
- * `IntakeBanner.tsx`) so it survives `router.refresh()` — a `useState` flag
- * would be reset by every parent re-render from a save callback.
+ * Dismiss uses a `useRef`-backed flag so it survives `router.refresh()` — a
+ * `useState` flag would be reset by every parent re-render from a save
+ * callback. (The pattern was originally lifted from `IntakeBanner.tsx`, which
+ * was deleted with the dead `ClientDetailLayout` tree on 2026-07-25.)
  *
  * Returns `null` when:
  *   - inputs are not stale (timestamps cleaner than the guideline);
@@ -62,7 +63,7 @@ export function EditorialGuidelineStaleInputBadge({
   onRegenerate,
 }: EditorialGuidelineStaleInputBadgeProps) {
   // useRef (not useState) so the dismiss flag survives parent re-renders
-  // (router.refresh, version-bump re-fetch). See IntakeBanner pattern.
+  // (router.refresh, version-bump re-fetch).
   const dismissedRef = useRef(false)
   const [, forceRender] = useState({})
 

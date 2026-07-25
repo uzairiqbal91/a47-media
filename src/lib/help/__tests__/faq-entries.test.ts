@@ -1,0 +1,190 @@
+/**
+ * U6 — `/dashboard/help` reads the same derived facts as the Help Assistant (R10).
+ *
+ * Asserted against the exported entries rather than the rendered page: there is no
+ * server-component page test anywhere in `src/app`, and establishing async-RSC rendering in
+ * vitest inside a help-content change would be the wrong place to do it. Extracting the data
+ * makes these plain unit tests — and upgrades R10 from a convention into a shared object.
+ */
+import { describe, it, expect } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
+import {
+  FAQ_ENTRIES,
+  GETTING_STARTED_STEPS,
+  faqEntryText,
+  bulletsFrom,
+} from '../faq-entries'
+import {
+  renderVideoModels,
+  renderPricingTiers,
+  renderContentCosts,
+  renderImageModels,
+  renderImageCosts,
+  visibleVideoModels,
+} from '../knowledge-facts'
+
+/** Escape a model label so it can be matched literally — labels carry `.` and other metachars. */
+function escapeForRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+import { PRICING_TIERS } from '@/lib/credits/constants'
+import { CONTENT_CREDIT_COSTS } from '@/lib/credits/content-costs'
+import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
+
+const allText = FAQ_ENTRIES.map(faqEntryText).join('\n')
+
+describe('FAQ entries — sourced from the constants, not hand-copied', () => {
+  it('cover every credit package: name, credit count, and price', () => {
+    for (const tier of PRICING_TIERS) {
+      expect(allText).toContain(tier.name)
+      expect(allText).toContain(`${tier.credits.toLocaleString('en-US')} credits for $${tier.price}`)
+    }
+  })
+
+  it('carry the pricing block exactly as the assistant renders it', () => {
+    const pricingBullets = renderPricingTiers().split('\n').map((l) => l.replace(/^- /, ''))
+    const entry = FAQ_ENTRIES.find((e) => /buy more credits/i.test(e.question))
+    expect(entry).toBeDefined()
+    expect(entry!.bullets).toEqual(pricingBullets)
+  })
+
+  it('carry per-format content costs matching CONTENT_CREDIT_COSTS', () => {
+    const costBullets = renderContentCosts().split('\n').map((l) => l.replace(/^- /, ''))
+    const entry = FAQ_ENTRIES.find((e) => /content workflow outputs cost/i.test(e.question))
+    expect(entry).toBeDefined()
+    expect(entry!.bullets).toEqual(costBullets)
+    for (const [format, cost] of Object.entries(CONTENT_CREDIT_COSTS)) {
+      const label = format.charAt(0).toUpperCase() + format.slice(1)
+      expect(allText).toContain(`${label} output: ${cost}`)
+    }
+  })
+
+  it('name no video model that renderVideoModels() excludes as hidden', () => {
+    const hidden = Object.values(AI_VIDEO_MODELS)
+      .filter((m) => 'hidden' in m && m.hidden === true)
+      .map((m) => m.label)
+    expect(hidden.length).toBeGreaterThan(0)
+    // Skip a hidden label that is a proper substring of a visible one ("Seedance 2.0" would be
+    // found inside a legitimate "Seedance 2.0 Fast" roster line). Without this the guard reds on
+    // correct output the moment the registry hides the shorter of a pair, and the obvious "fix"
+    // is to weaken it back to the shape check it just replaced.
+    const visible = visibleVideoModels().map((m) => m.label)
+    for (const label of hidden.filter((h) => !visible.some((v) => v.includes(h)))) {
+      // Match the whole label anywhere, not `${label} (` — the trailing " (" was a roster-line
+      // shape, so a hidden model named in ordinary prose ("Seedance 1.5 is still available")
+      // slipped past this guard entirely.
+      expect(allText).not.toMatch(new RegExp(escapeForRegExp(label), 'i'))
+    }
+    expect(allText).not.toContain('Seedance 1.5')
+  })
+
+  it('name every model a user can actually select', () => {
+    const roster = renderVideoModels()
+    for (const model of visibleVideoModels()) {
+      expect(roster).toContain(model.label)
+      expect(allText).toContain(model.label)
+    }
+  })
+
+  // Containment alone lets a bullet list drift from the renderer while still mentioning every
+  // label. Pin the model bullets to the renderer's EXACT output so a change to the roster has to
+  // flow through, rather than being separately maintained here.
+  it('render their model bullets as the exact renderer output, not a paraphrase', () => {
+    const videoEntry = FAQ_ENTRIES.find((e) => e.question === 'How do I generate an AI video?')
+    const imageEntry = FAQ_ENTRIES.find((e) => e.question === 'How do I generate an AI image?')
+    expect(videoEntry).toBeDefined()
+    expect(imageEntry).toBeDefined()
+
+    expect(videoEntry!.bullets).toEqual(bulletsFrom(renderVideoModels()))
+    expect(imageEntry!.bullets).toEqual(bulletsFrom(renderImageModels('studio')))
+
+    const costEntry = FAQ_ENTRIES.find((e) => e.question.startsWith('How much do'))
+    expect(costEntry).toBeDefined()
+    expect(costEntry!.bullets).toEqual(expect.arrayContaining(bulletsFrom(renderImageCosts())))
+  })
+
+  it('mention neither the hackathon nor Figma', () => {
+    expect(allText.toLowerCase()).not.toContain('hackathon')
+    expect(allText.toLowerCase()).not.toContain('figma')
+  })
+})
+
+describe('FAQ entries — structural integrity after the extraction', () => {
+  it('every entry has a non-empty question and answer', () => {
+    expect(FAQ_ENTRIES.length).toBeGreaterThan(0)
+    for (const entry of FAQ_ENTRIES) {
+      expect(entry.question.trim()).not.toBe('')
+      expect(entry.answer.trim()).not.toBe('')
+    }
+  })
+
+  it('every bullet is a non-empty single line — nothing collapsed during rendering', () => {
+    for (const entry of FAQ_ENTRIES) {
+      for (const bullet of entry.bullets ?? []) {
+        expect(bullet.trim()).not.toBe('')
+        expect(bullet).not.toContain('\n')
+        expect(bullet.startsWith('- ')) .toBe(false)
+      }
+    }
+  })
+
+  it('bullets are unique within an entry — they are React keys on the page', () => {
+    for (const entry of FAQ_ENTRIES) {
+      const bullets = entry.bullets ?? []
+      expect(new Set(bullets).size).toBe(bullets.length)
+    }
+  })
+
+  it('questions are unique', () => {
+    const questions = FAQ_ENTRIES.map((e) => e.question)
+    expect(new Set(questions).size).toBe(questions.length)
+  })
+
+  it('getting-started steps are numbered 1..n and every link is an app route', () => {
+    expect(GETTING_STARTED_STEPS.length).toBeGreaterThan(0)
+    GETTING_STARTED_STEPS.forEach((step, i) => {
+      expect(step.step).toBe(i + 1)
+      expect(step.title.trim()).not.toBe('')
+      expect(step.description.trim()).not.toBe('')
+      expect(step.link.startsWith('/')).toBe(true)
+    })
+  })
+
+  it('the getting-started pricing pointer tracks the cheapest tier in the constant', () => {
+    const text = GETTING_STARTED_STEPS.map((s) => s.description).join('\n')
+    expect(text).toContain(`$${PRICING_TIERS[0].price} for ${PRICING_TIERS[0].credits} credits`)
+  })
+})
+
+describe('the page is a renderer, not a third copy of the facts', () => {
+  const pageSource = fs.readFileSync(
+    path.join(process.cwd(), 'src/app/dashboard/help/page.tsx'),
+    'utf8'
+  )
+
+  // NOTE ON WHAT THIS BLOCK CAN AND CANNOT PROVE. Scanning page source can only support NEGATIVE
+  // claims — "this literal is absent" is true of the shipped file no matter how it is rendered.
+  // The inverse, `toContain('FAQ_ENTRIES')`, proves nothing: an identifier stays present in a
+  // leftover import after the page reverts to a hardcoded array, so that guard would stay green
+  // through exactly the regression it exists to catch. See
+  // docs/solutions/best-practices/structural-test-guards-that-match-the-import-not-the-call.md.
+  // The two negative scans below are the real guard; a positive import check was removed.
+
+  it('holds no inline pricing literal of its own', () => {
+    for (const tier of PRICING_TIERS) {
+      expect(pageSource).not.toContain(`$${tier.price}`)
+      expect(pageSource).not.toContain(`${tier.name} (`)
+    }
+    expect(pageSource).not.toMatch(/\d+\s+credits/i)
+  })
+
+  it('holds no inline model literal of its own', () => {
+    const labels = Object.values(AI_VIDEO_MODELS).map((m) => m.label)
+    for (const label of labels) {
+      expect(pageSource).not.toContain(label)
+    }
+    expect(pageSource).not.toContain('Seedream')
+    expect(pageSource).not.toContain('GPT Image')
+  })
+})

@@ -24,6 +24,14 @@ import type { SupabaseClient } from '@supabase/supabase-js'
  *     apart, which is also what the one-directional CHECK constraint assumes.
  */
 
+/**
+ * A conversation id that is not a UUID cannot match any row, but PostgREST rejects it at parse time
+ * (`22P02 invalid input syntax for type uuid`) rather than returning zero rows — which the read-error
+ * branch below would turn into a thrown 500. A non-existent id and a malformed id are the same
+ * outcome to the caller, so both resolve to `not_found`.
+ */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export type ArchiveConversationResult =
   | { status: 'ok'; conversationId: string; archivedAt: string }
   | { status: 'not_found' }
@@ -43,6 +51,8 @@ export async function archiveConversation(
   client: SupabaseClient,
   params: { workspaceId: string; conversationId: string; actorUserId: string },
 ): Promise<ArchiveConversationResult> {
+  if (!UUID_RE.test(params.conversationId)) return { status: 'not_found' }
+
   const { data: row, error: readErr } = await client
     .from('agent_conversations')
     .select('id, archived_at')
@@ -96,6 +106,8 @@ export async function unarchiveConversation(
   client: SupabaseClient,
   params: { workspaceId: string; conversationId: string },
 ): Promise<UnarchiveConversationResult> {
+  if (!UUID_RE.test(params.conversationId)) return { status: 'not_found' }
+
   const { data: row, error: readErr } = await client
     .from('agent_conversations')
     .select('id, archived_at')
