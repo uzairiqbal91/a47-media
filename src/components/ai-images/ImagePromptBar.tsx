@@ -8,7 +8,7 @@ import { Spinner } from '@/components/ui/spinner'
 import {
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
-  MAX_BATCH_SIZE,
+  maxBatchFor,
   MAX_REFERENCE_IMAGE_SIZE,
   GPT_IMAGE_2_QUALITIES,
   GPT_IMAGE_2_SIZES,
@@ -393,7 +393,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             <div>
               <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>
               <div className="flex gap-1.5">
-                {Array.from({ length: MAX_BATCH_SIZE }, (_, i) => i + 1).map(n => (
+                {Array.from({ length: maxBatchFor(model) }, (_, i) => i + 1).map(n => (
                   <button key={n} type="button" onClick={() => setCount(n)}
                     className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
                       count === n
