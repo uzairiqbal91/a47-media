@@ -189,8 +189,11 @@ function entryFraming(index: number, outlet: string): string {
  * The budget is computed against the PRE-SANITIZE string on purpose: `wrapUserContent` truncates to
  * its cap BEFORE collapsing whitespace, so a budget measured post-collapse would under-count.
  *
- * Exported for tests only — `normalizeSources` caps at 5 sources, so the N-source budgeting that
- * guards a future cap bump is not otherwise reachable from `checkClaims`.
+ * ENG-176 IS the cap bump this budgeting was written to guard: `normalizeSources` now admits
+ * `MAX_CITED_SET_SIZE` sources (10 at today's constants) rather than a flat 5, because an operator's
+ * pasted URLs are pinned into the cited set outside the searched cap. Nothing here needed to change —
+ * the water-filling already divides the budget across however many sources arrive — but the N that
+ * reaches it is no longer hypothetical, which is why the ten-source case is now asserted directly.
  */
 export function buildVerifiedSet(sources: Source[], budget: number): VerifiedSet {
   const entries: { outlet: string; excerpt: string; version: number }[] = []

@@ -41,6 +41,7 @@
 
 import { createHash } from 'node:crypto'
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { EXCERPT_MAX_CHARS } from '@/lib/content/source-budget'
 import {
   judgeGrounded,
   type VerdictSchema,
@@ -67,27 +68,17 @@ const MAX_BATCH_BYTES = 4_000_000 // 4 MB
 const PER_SOURCE_TIMEOUT_MS = 15_000
 
 /**
- * Bounded excerpt of the JUDGED text persisted for the publish-time claim check (R23). The full body
- * is NEVER persisted.
+ * Bounded excerpt of the JUDGED text persisted for the publish-time claim check (R23).
  *
- * WHY 4,000 AND NOT 500 (ENG-135). The original 500 was a blind HEAD slice of the extracted page, and
- * on a mainstream news template the first 500 chars are menus, teasers and bylines — chrome, not
- * claims. U8 (which judges ONLY these persisted excerpts, never a re-fetch — KTD15) therefore asked
- * "is this specific claim supported?" against navigation text and correctly answered no, blocking
- * essentially every real multi-source factual piece. 4,000 is parity with what the WRITER reads per
- * source: the gate judges a window the same size as the material the claims were drafted from.
- * Paired with {@link selectRelevantExcerpt}, which picks the topic-relevant window rather than the
- * head.
+ * The definition MOVED to `src/lib/content/source-budget.ts` in ENG-176 (with its full rationale) and
+ * is re-exported here so every existing `import { EXCERPT_MAX_CHARS } from '@/lib/ai/verify-sources'`
+ * is unchanged. It had to move because `src/lib/content/sources.ts` now derives its own cap from the
+ * same budget and is reachable from client components, which cannot import this server-only module.
  *
- * Since ENG-170 that parity is EXACT, not merely same-sized: `buildSynthesisInput` in
- * research-topic.ts feeds this very string to the writer as its per-source corpus and sizes its wrap
- * cap as `EXCERPT_MAX_CHARS + measured framing`, so changing this constant changes both sides at
- * once and cannot re-open a writer/verifier gap. It does move U8's judge budget — see the cost note.
- *
- * Cost: ≈20KB per `content_outputs` row at MAX_SOURCES = 5, and ≈20.2k of U8's 24k two-block judge
+ * Cost: ≈20KB per `content_outputs` row at the full cited set, and ≈20.2k of U8's 24k two-block judge
  * budget (which is why `buildVerifiedSet` budgets per source — see claim-check.ts).
  */
-export const EXCERPT_MAX_CHARS = 4_000
+export { EXCERPT_MAX_CHARS }
 
 /**
  * Carriage marker written onto every excerpt persisted by THIS version of the verifier (ENG-135 U3).
@@ -229,6 +220,29 @@ class SourceRejection extends Error {
   }
 }
 
+/**
+ * What `extractHtmlText` returns. `text` is the article body exactly as it was before ENG-176 —
+ * unchanged byte-for-byte, which is why the search path is provably untouched. `headline` and
+ * `docTitle` are the page's OWN statements of its subject, carried out so an operator-pinned read can
+ * score its excerpt window against them (KTD26). Both are already bounded by MAX_HEADLINE_CHARS.
+ */
+interface ExtractedPageText {
+  text: string
+  headline: string
+  docTitle: string
+}
+
+/**
+ * One successfully fetched, validated and extracted page — the output of the shared fetch path that
+ * both the search verifier and the ENG-176 operator reader consume. The two callers differ ONLY in
+ * what they do next: the verifier judges the body and scores its excerpt against the caller's topic;
+ * the operator reader skips the judge and scores against `headline`/`docTitle` (KTD26).
+ */
+export interface FetchedSourcePage extends ExtractedPageText {
+  finalUrl: string
+  httpStatus: number
+}
+
 export interface VerifiedSource {
   /** The original candidate, carried through so the caller keeps title/outlet/score. */
   candidate: WebSource
@@ -364,7 +378,7 @@ function raceWithDeadline<T>(work: Promise<T>, ms: number, url: string, onTimeou
  * The whitespace collapse and the `empty_body` contract (returns '' when there is nothing) are
  * unchanged. This stays the single fetch→HTML→text branch KTD12 requires.
  */
-async function extractHtmlText(html: string): Promise<string> {
+async function extractHtmlText(html: string): Promise<ExtractedPageText> {
   const cheerio = await import('cheerio')
   const $ = cheerio.load(html)
 
@@ -372,6 +386,10 @@ async function extractHtmlText(html: string): Promise<string> {
 
   // BEFORE the strip — the headline is frequently inside a container we are about to remove.
   const headline = collapse($('h1').first().text()).slice(0, MAX_HEADLINE_CHARS)
+  // The document `<title>`, captured for the SAME reason and bounded the same way. It is the
+  // fallback subject line ENG-176 KTD26 selects a pinned source's excerpt against when a page has no
+  // `<h1>`; it is inert on the search path, which scores against the caller's topic.
+  const docTitle = collapse($('title').first().text()).slice(0, MAX_HEADLINE_CHARS)
 
   // `.not('html, body')` keeps the fallback reachable: an over-matching class pattern on the document
   // root would otherwise strip everything and produce a spurious `empty_body`.
@@ -394,12 +412,14 @@ async function extractHtmlText(html: string): Promise<string> {
     for (let i = 0; i < limit; i++) {
       const candidate = matches.eq(i)
       const text = collapse(candidate.text())
-      if (text.length >= MIN_ARTICLE_CHARS) return withHeadline(text, candidate.find('h1').length > 0)
+      if (text.length >= MIN_ARTICLE_CHARS) {
+        return { text: withHeadline(text, candidate.find('h1').length > 0), headline, docTitle }
+      }
     }
   }
 
   const body = $('body').length ? $('body').text() : $.root().text()
-  return withHeadline(collapse(body), $('h1').length > 0)
+  return { text: withHeadline(collapse(body), $('h1').length > 0), headline, docTitle }
 }
 
 /**
@@ -455,7 +475,10 @@ async function fetchAndExtract(
   url: string,
   signal: AbortSignal,
   budget: ByteBudget,
-): Promise<{ finalUrl: string; httpStatus: number; text: string }> {
+  /** ENG-176 U9 — see {@link FetchSourcePageOptions.exemptSocialHost}. Defaults to the search-path
+   *  behaviour, so every existing caller keeps the rejection exactly as it was. */
+  exemptSocialHost = false,
+): Promise<FetchedSourcePage> {
   let finalUrl = url
 
   let res: Response
@@ -487,7 +510,14 @@ async function fetchAndExtract(
 
   // FINAL-host social denylist (KTD12 belt-and-braces) — BEFORE reading any body, so a redirect to a
   // social host never reaches extraction or the judge.
-  if (isSocialHost(finalUrl)) {
+  //
+  // ENG-176 KTD9 splits this by TRUST CLASS, not by host. What ENG-90's KTD12 was defending against is
+  // a SEARCH-SUPPLIED URL redirecting into a social page whose "content" would be a model-memory
+  // answer; the hostname list was how it did that, not what it was for. An operator who pastes a post
+  // has named that exact resource, so the same host arrives under a different trust class and the
+  // check is skipped for THAT CANDIDATE ONLY. The flag rides the individual candidate, never the
+  // batch — see {@link FetchSourcePageOptions.exemptSocialHost}.
+  if (!exemptSocialHost && isSocialHost(finalUrl)) {
     cancelBody(res)
     throw new SourceRejection('social_host', finalUrl, httpStatus)
   }
@@ -526,10 +556,106 @@ async function fetchAndExtract(
   }
 
   const raw = new TextDecoder().decode(Buffer.concat(chunks))
-  const text = mime === 'text/html' ? await extractHtmlText(raw) : raw.replace(/\s+/g, ' ').trim()
-  if (!text) throw new SourceRejection('empty_body', finalUrl, httpStatus)
+  const extracted: ExtractedPageText =
+    mime === 'text/html'
+      ? await extractHtmlText(raw)
+      : { text: raw.replace(/\s+/g, ' ').trim(), headline: '', docTitle: '' }
+  if (!extracted.text) throw new SourceRejection('empty_body', finalUrl, httpStatus)
 
-  return { finalUrl, httpStatus, text }
+  return { finalUrl, httpStatus, ...extracted }
+}
+
+// ── Shared per-candidate fetch path (ENG-176 KTD13) ───────────────────────────────────────────────
+
+export interface FetchSourcePageOptions {
+  /** Optional caller abort. Combined with the per-item deadline (it does not cover dns.lookup). */
+  signal?: AbortSignal
+  /** Shared batch byte budget. Omit for a fresh single-item budget. */
+  budget?: ByteBudget
+  /** Per-item fetch+dns timeout. Defaults to {@link PER_SOURCE_TIMEOUT_MS}. */
+  timeoutMs?: number
+  /**
+   * Skip the FINAL-host social denylist for THIS candidate (ENG-176 U9 / KTD9).
+   *
+   * The marker is deliberately PER CANDIDATE and never per call. `verifySources` takes a flat array
+   * and a mixed batch — operator-pinned URLs plus searched corroboration — is the normal case once
+   * search fills the remaining cited slots. A call-level flag would exempt the searched candidates
+   * too, silently undoing the redirect defence ENG-90 built, and it would be invisible in review once
+   * it existed as a function signature.
+   *
+   * It skips {@link isSocialHost} and NOTHING else: the SSRF boundary, per-hop redirect validation,
+   * final-port revalidation, byte cap, batch budget, timeout race and content-type gate all still
+   * apply. A followed destination (ENG-176 U3) is search-class and never carries it — the operator
+   * named the post, not where it points (KTD27).
+   */
+  exemptSocialHost?: boolean
+}
+
+export type FetchSourcePageResult =
+  | { ok: true; page: FetchedSourcePage }
+  | { ok: false; rejected: RejectedSource }
+
+/** A fresh shared byte budget for one batch of fetches. */
+export function createByteBudget(): ByteBudget {
+  return { used: 0 }
+}
+
+/**
+ * Fetch + validate + extract ONE candidate, with every guard, and NEVER throw.
+ *
+ * This is the exact path `verifyOne` has always run — URL/port validation, the deadline race that
+ * covers `dns.lookup`, `safeFetch` with connect-time IP checking, final-port revalidation, the social
+ * denylist, the content-type gate, the streaming byte cap, and cheerio extraction — lifted out
+ * verbatim so the ENG-176 operator reader can reuse it instead of growing a second reader (KTD13).
+ * Corpus parity with the claim check is a property of THIS path; a parallel reader would have to
+ * re-earn it and would drift the first time either side changed.
+ *
+ * What it deliberately does NOT do is judge. The judge is the one step the two callers disagree
+ * about, so it stays in {@link verifyOne} rather than becoming a flag here.
+ */
+export async function fetchSourcePage(
+  url: string,
+  opts: FetchSourcePageOptions = {},
+): Promise<FetchSourcePageResult> {
+  const budget = opts.budget ?? createByteBudget()
+  const timeoutMs = opts.timeoutMs ?? PER_SOURCE_TIMEOUT_MS
+
+  // URL + port validation (ports 80/443 only). Default ports (empty string) are allowed.
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return { ok: false, rejected: { url, finalUrl: url, reason: 'invalid_url', httpStatus: null } }
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, rejected: { url, finalUrl: url, reason: 'invalid_url', httpStatus: null } }
+  }
+  if (parsed.port && parsed.port !== '80' && parsed.port !== '443') {
+    return { ok: false, rejected: { url, finalUrl: url, reason: 'invalid_url', httpStatus: null } }
+  }
+
+  // Per-item deadline covering fetch AND dns.lookup (a caller signal does not cover the resolve).
+  const controller = new AbortController()
+  const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal
+
+  try {
+    const page = await raceWithDeadline(
+      fetchAndExtract(url, signal, budget, opts.exemptSocialHost === true),
+      timeoutMs,
+      url,
+      () => controller.abort(),
+    )
+    return { ok: true, page }
+  } catch (e) {
+    if (e instanceof SourceRejection) {
+      return {
+        ok: false,
+        rejected: { url, finalUrl: e.finalUrl || url, reason: e.code, httpStatus: e.httpStatus },
+      }
+    }
+    // Defensive: any non-typed throw becomes a fetch failure rather than escaping the caller's pool.
+    return { ok: false, rejected: { url, finalUrl: url, reason: 'fetch_failed', httpStatus: null } }
+  }
 }
 
 /** A per-item outcome, carrying the judge verdict when the judge ran (for the outage canary). */
@@ -550,39 +676,13 @@ async function verifyOne(
 ): Promise<ItemResult> {
   const url = candidate.url
 
-  // URL + port validation (ports 80/443 only). Default ports (empty string) are allowed.
-  let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
-    return { kind: 'rejected', rejected: { url, finalUrl: url, reason: 'invalid_url', httpStatus: null } }
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { kind: 'rejected', rejected: { url, finalUrl: url, reason: 'invalid_url', httpStatus: null } }
-  }
-  if (parsed.port && parsed.port !== '80' && parsed.port !== '443') {
-    return { kind: 'rejected', rejected: { url, finalUrl: url, reason: 'invalid_url', httpStatus: null } }
-  }
-
-  // Per-item deadline covering fetch AND dns.lookup (a caller signal does not cover the resolve).
-  const controller = new AbortController()
-  const signal = callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal
-
-  let network: { finalUrl: string; httpStatus: number; text: string }
-  try {
-    network = await raceWithDeadline(
-      fetchAndExtract(url, signal, budget),
-      timeoutMs,
-      url,
-      () => controller.abort(),
-    )
-  } catch (e) {
-    if (e instanceof SourceRejection) {
-      return { kind: 'rejected', rejected: { url, finalUrl: e.finalUrl || url, reason: e.code, httpStatus: e.httpStatus } }
-    }
-    // Defensive: any non-typed throw becomes a fetch failure rather than escaping the pool.
-    return { kind: 'rejected', rejected: { url, finalUrl: url, reason: 'fetch_failed', httpStatus: null } }
-  }
+  // Every guard — URL/port validation, the dns-covering deadline race, SSRF, the social denylist, the
+  // content-type gate, the streaming byte cap — lives in the shared path (ENG-176 KTD13). NOTE the
+  // absent `exemptSocialHost`: a SEARCH-SUPPLIED candidate is never exempt, which is what makes the
+  // trust split per-candidate rather than per-call.
+  const fetched = await fetchSourcePage(url, { signal: callerSignal, budget, timeoutMs })
+  if (!fetched.ok) return { kind: 'rejected', rejected: fetched.rejected }
+  const network = fetched.page
 
   // Judge the BODY ONLY (never the URL or outlet name — KTD14). Fail closed (KTD7). `judgeGrounded`
   // already never throws for a call/parse failure, but a throw here (a programming/contract error)

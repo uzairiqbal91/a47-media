@@ -59,7 +59,7 @@ describe('research fan-out rate limit — WIRING at the wizard route', () => {
     vi.mocked(createServiceClient).mockResolvedValue({} as never)
     vi.mocked(researchTopicToArticle).mockResolvedValue({
       ok: true,
-      article: { news_id: 'n', title: 't', summary: 's', deep_research_article: 'a'.repeat(120), sources: [] },
+      article: { news_id: 'n', title: 't', summary: 's', deep_research_article: 'a'.repeat(120), sources: [], pinned_urls: [] },
     } as never)
   })
 

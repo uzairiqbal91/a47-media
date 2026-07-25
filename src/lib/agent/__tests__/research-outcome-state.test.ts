@@ -87,7 +87,7 @@ describe('U10 — research_topic records the outcome from server state', () => {
   it('records the factual outcome when research ran and returned survivors', async () => {
     researchTopicMock.mockResolvedValue({
       ok: true,
-      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE] },
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [] },
     })
     const turn = createTurnResearchState()
     expect(turn.outcome).toBeNull()
@@ -142,7 +142,7 @@ describe('U10 — research_topic records the outcome from server state', () => {
 
     researchTopicMock.mockResolvedValueOnce({
       ok: true,
-      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE] },
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [] },
     })
     await runResearch(turn, { topic: 'verified topic A' })
     expect(turn.outcome).toBe('factual')
@@ -230,7 +230,7 @@ describe('U10 — the outcome is not writable from a tool argument (R21)', () =>
     // recorded outcome follows the RESEARCH RESULT, not the arguments.
     researchTopicMock.mockResolvedValue({
       ok: true,
-      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE] },
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [] },
     })
     const turn = createTurnResearchState()
 

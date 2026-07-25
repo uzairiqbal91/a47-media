@@ -43,6 +43,18 @@ describe('derivePipelineContentClass', () => {
     expect(derivePipelineContentClass('user_topic', false)).toBe('factual_unverified')
     expect(derivePipelineContentClass('user_search', false)).toBe('factual_unverified')
     expect(derivePipelineContentClass('user_topic', false)).not.toBe('creative')
+
+    // ENG-176 KTD19 — `user_url` (an operator pasted a link) is a research source type too. It was
+    // registered in the same change that introduced it, because an UNregistered value takes the
+    // `creative` arm below: a run whose pinned read produced nothing would publish UNGATED, which is
+    // the fail-open this plan closes rather than one it may open.
+    expect(derivePipelineContentClass('user_url', false)).toBe('factual_unverified')
+    expect(derivePipelineContentClass('user_url', false)).not.toBe('creative')
+    expect(derivePipelineContentClass('user_url', true)).toBe('factual')
+
+    // The guard is non-vacuous: an unregistered value really does fall through to creative, so the
+    // assertions above are testing registration and not merely the has-sources branch.
+    expect(derivePipelineContentClass('some_future_type', false)).toBe('creative')
   })
 
   it('an editorial feed article carrying sources is still gated (factual), never dropped', () => {

@@ -13,8 +13,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   executeAgentTool,
   createTurnResearchState,
+  createTurnUrlState,
   type AgentToolName,
   type TurnResearchState,
+  type TurnUrlState,
 } from './agent-tools'
 import { loadEnabledTools, toolDefinitionsFor } from './tool-policy'
 import { buildAgentSystemPrompt } from './workspace-context'
@@ -580,6 +582,14 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
     // model-supplied `article_id` — the outcome is recorded from the tool's result, never from args.
     const turnResearch: TurnResearchState = createTurnResearchState()
 
+    // Server-side URL-resolution state for THIS turn (ENG-176 U6 / R13). Same ownership shape as
+    // `turnResearch` and for the same reason: the loop detects the URLs in the OPERATOR's message —
+    // before the model has said anything — and passes one mutable holder by reference into every tool
+    // call, so a drafting tool cannot run while a source-intent URL is unresolved and nothing the
+    // model puts in a tool argument can clear it. Built from `userMessage`, not from history, so a
+    // link pasted in an earlier turn is not this turn's outstanding obligation.
+    const turnUrls: TurnUrlState = createTurnUrlState(userMessage)
+
     // Agent loop
     let iterations = 0
     let taskCompleted = false
@@ -780,7 +790,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
             // back to the human instruction that triggered this turn (agent_tasks.triggered_by).
             // `research` is the per-turn outcome holder (U10) — research_topic writes it, media tools
             // read it — so it must be the SAME instance across every call in this turn.
-            { agentTaskId: taskId, research: turnResearch }
+            { agentTaskId: taskId, research: turnResearch, urls: turnUrls }
           )
 
           writer.write({

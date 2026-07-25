@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   callOpenRouter,
@@ -10,6 +11,14 @@ import {
 } from '@/lib/ai'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import { verifySources, EXCERPT_MAX_CHARS, type VerifiedSource } from '@/lib/ai/verify-sources'
+// The cycle here is TYPE-ONLY in the other direction: `read-operator-url.ts` imports `WebSource` from
+// this module with `import type`, which is erased, so there is no runtime cycle.
+import { readOperatorUrls } from '@/lib/ai/read-operator-url'
+import {
+  MAX_CITED_SOURCES,
+  MAX_PINNED_SOURCES,
+  perSourceExcerptAllowance,
+} from '@/lib/content/source-budget'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
 
 /**
@@ -77,8 +86,27 @@ export interface ResearchedArticle {
    * chips — url/title/outlet/date, NEVER the fetched page excerpt or its hash. The full survivor
    * shape (with excerpt + hash + final_url) is persisted to `news.sources` for U8; only this bounded
    * projection returns, so attacker-controlled page text never re-enters the model context.
+   *
+   * ENG-176 KTD24 keeps that projection exactly as it is. `excerpt_chars` is a COUNT — metadata on
+   * KTD21's terms, so the operator can be told a pinned source read thin — and page text is still
+   * not carried. `pinned` marks a source the operator supplied rather than one retrieval found.
    */
-  sources: Array<{ url: string; title: string; source_name: string; published_date?: string }>
+  sources: Array<{
+    url: string
+    title: string
+    source_name: string
+    published_date?: string
+    excerpt_chars: number
+    pinned?: true
+  }>
+  /** URLs the operator supplied that were read and pinned, in paste order. Empty for a plain topic. */
+  pinned_urls: string[]
+  /**
+   * Pinned URLs whose page offered no headline and no title, so their excerpt is a head slice
+   * (KTD21). REPORTING ONLY — present so the operator can be told a source read thin. Nothing
+   * branches on it: ENG-170 KTD5 rejected thinness thresholds, and this does not reintroduce one.
+   */
+  thin_urls?: string[]
 }
 
 /**
@@ -99,6 +127,22 @@ export type ResearchFailureReason =
   | 'no_survivors'
   | 'synthesis_failed'
   | 'persist_failed'
+  /**
+   * ENG-176 R12 — the `topic` argument carried a URL. Refused, never searched: a URL turned into a
+   * search query is the silent substitution this whole plan exists to close, and it is invisible to
+   * the operator precisely because it looks like a successful research call.
+   */
+  | 'url_in_topic'
+  /**
+   * ENG-176 R14/KTD3 — an operator URL (or a destination one pointed at) could not be read. TERMINAL
+   * for the turn and deliberately DISTINCT from `no_survivors`: "we could not verify sources for this
+   * topic" would be a lie about a URL the operator named, and there is no degraded path. With no
+   * excerpt there is no evidence to cite, so no content is produced rather than a piece citing
+   * something we did not read.
+   */
+  | 'pinned_read_failed'
+  /** ENG-176 R17 — more URLs than the derived ceiling admits. The excess is NAMED, never dropped. */
+  | 'too_many_source_urls'
 
 export type ResearchTopicResult =
   | { ok: true; article: ResearchedArticle }
@@ -300,15 +344,13 @@ export async function searchWeb(query: string): Promise<WebSource[]> {
 const MAX_SOURCE_LABEL_CHARS = 200
 
 /**
- * How many verified survivors are CITED — persisted to `news.sources` and therefore judged by U8.
+ * How many SEARCHED verified survivors are CITED — persisted to `news.sources` and judged by U8.
  *
- * This is the same number the `EXCERPT_MAX_CHARS` cost note in verify-sources.ts calls `MAX_SOURCES`,
- * named here because it now bounds BOTH sides of the corpus contract rather than persistence alone.
- * `tavilySearch` asks for 8 results and `verifySources` caps nothing, so the survivor list routinely
- * runs longer than this — see {@link selectCitedSurvivors} for why the writer must be held to the
- * same cut.
+ * The definition MOVED to `src/lib/content/source-budget.ts` in ENG-176 (with its full rationale) and
+ * is re-exported here so every existing import path is unchanged. Since ENG-176 it bounds the
+ * SEARCHED half of the cited set only — operator-pasted URLs are pinned outside it (KTD7).
  */
-export const MAX_CITED_SOURCES = 5
+export { MAX_CITED_SOURCES }
 
 /**
  * The ONE survivor set — what the writer drafts from AND what is persisted for the gate to judge.
@@ -326,12 +368,59 @@ export const MAX_CITED_SOURCES = 5
  *
  * Deliberately cut BEFORE synthesis, not after: trimming the writer's input is the cheap direction
  * (a smaller synthesis prompt), and widening persistence instead would raise `content_outputs.sources`
- * past the ≈20KB/row and 24k-judge-budget envelope `EXCERPT_MAX_CHARS` is sized against.
+ * past the row and judge-budget envelope the evidence budget is sized against.
+ *
+ * ── ENG-176: two inputs, one cut, and an allowance the excerpts are sliced to ──
+ * `pinned` are the operator's own URLs, read by `read-operator-url.ts`. They pass through in PASTE
+ * ORDER and can never be displaced (KTD2/R7): retrieval may ADD to the cited set, never remove from
+ * it. `searched` fills whatever slots remain up to {@link MAX_CITED_SOURCES}, possibly zero — which
+ * is what makes "the operator pasted six URLs" satisfiable at all.
+ *
+ * The per-source excerpt allowance is then computed from the size of the WHOLE resulting set and
+ * every excerpt is sliced to it (KTD17). Two properties this must keep, both of which a reviewer
+ * should check before touching it:
+ *   - at 1–5 cited sources the allowance is `EXCERPT_MAX_CHARS`, so the slice is the identity and
+ *     every piece produced before ENG-176 is byte-identical;
+ *   - the slice happens HERE, once, before both synthesis and persistence read the array — a
+ *     re-slice on only one side is exactly the divergence ENG-170 R2 closed.
+ * A sliced excerpt is RE-HASHED, because `excerpt_hash` must describe the text we actually stored.
  */
-export function selectCitedSurvivors(survivors: VerifiedSource[]): VerifiedSource[] {
-  return survivors
-    .filter((sv) => (sv.finalUrl || sv.candidate.url) && sv.candidate.title)
-    .slice(0, MAX_CITED_SOURCES)
+export function selectCitedSurvivors(
+  searched: VerifiedSource[],
+  /** Operator-pinned survivors, in paste order. Defaults to none — the pre-ENG-176 call shape. */
+  pinned: VerifiedSource[] = [],
+): VerifiedSource[] {
+  const citable = (sv: VerifiedSource) => (sv.finalUrl || sv.candidate.url) && sv.candidate.title
+  const pinnedCited = pinned.filter(citable)
+  const remaining = Math.max(0, MAX_CITED_SOURCES - pinnedCited.length)
+  const searchedCited = searched.filter(citable).slice(0, remaining)
+
+  const cited = [...pinnedCited, ...searchedCited]
+  const allowance = perSourceExcerptAllowance(cited.length)
+  return cited.map((sv) => applyExcerptAllowance(sv, allowance))
+}
+
+/**
+ * Slice one survivor's excerpt to the per-source allowance, re-hashing when it actually changed.
+ *
+ * The `<=` short-circuit is not an optimisation — it is what guarantees the n ≤ 5 identity. Slicing
+ * unconditionally would still produce the same string, but returning the SAME OBJECT makes the
+ * "byte-identical to before ENG-176" claim structural rather than something re-derived per call.
+ */
+function applyExcerptAllowance(sv: VerifiedSource, allowance: number): VerifiedSource {
+  if (sv.excerpt.length <= allowance) return sv
+  // `.trim()` is load-bearing, not tidiness. `sanitizeForPrompt` TRIMS the wrapped block, so an
+  // excerpt ending in whitespace reaches the writer one character shorter than the string we persist
+  // — and ENG-170's parity is byte-for-byte equality, not "the same modulo trailing space". A raw
+  // slice at an arbitrary offset lands on a space roughly one time in six. `selectRelevantExcerpt`
+  // trims at its own cap boundary for exactly this reason; this is the same discipline at the second
+  // place an excerpt is cut.
+  const excerpt = sv.excerpt.slice(0, allowance).trim()
+  return {
+    ...sv,
+    excerpt,
+    excerptHash: createHash('sha256').update(excerpt).digest('hex'),
+  }
 }
 
 /**
@@ -446,11 +535,48 @@ Synthesize the above into a structured reference article about "${topic}".
 `.trim()
 }
 
+/**
+ * Detect a URL in a string the caller believes is a TOPIC (ENG-176 R12).
+ *
+ * Scheme-anchored on purpose. A topic that merely mentions a domain — "the Reuters report on
+ * reuters.com" — is a legitimate topic and must NOT be refused; the guard exists to catch a URL, not
+ * to be a domain-word filter. Operators paste full URLs (all 25 measured pastes carried a scheme), so
+ * this is the shape that actually occurs, and the turn gate (U6) covers the same-turn case anyway —
+ * this second guard is for a URL the model RECONSTRUCTS from an earlier turn, where turn-start
+ * detection has nothing to see (KTD16).
+ */
+export function extractUrls(text: string): string[] {
+  const found = text.match(/\bhttps?:\/\/[^\s<>"'`\])}]+/gi) ?? []
+  // Strip trailing sentence punctuation a URL almost never really ends with.
+  return Array.from(new Set(found.map((u) => u.replace(/[.,;:!?]+$/, ''))))
+}
+
 export async function researchTopicToArticle(params: {
   topic: string
   userId: string
   serviceClient: SupabaseClient
+  /**
+   * Operator-pasted source URLs (ENG-176 U5 / KTD15). Read BEFORE any search runs, pinned into the
+   * cited set in paste order, and never displaced by retrieval. Absent for a plain topic request, in
+   * which case every line below behaves exactly as it did before ENG-176.
+   */
+  sourceUrls?: string[]
 }): Promise<ResearchTopicResult> {
+  // R12 — check the RAW argument, before `sanitizeForPrompt` slices it to 200 chars and could cut a
+  // long URL's scheme out of view.
+  const topicUrls = extractUrls(params.topic ?? '')
+  if (topicUrls.length > 0) {
+    return {
+      ok: false,
+      reason: 'url_in_topic',
+      error:
+        `The topic argument carried a URL (${topicUrls[0]}). A URL is a SOURCE, not a search query — ` +
+        'pass it in `source_urls` so the page is actually read and cited. Do not describe the link or ' +
+        'turn it into a search: the piece must cite the page the operator pasted.',
+      status: 400,
+    }
+  }
+
   const topic = sanitizeForPrompt(params.topic, 200)
   if (topic.length < 3) {
     return {
@@ -459,6 +585,49 @@ export async function researchTopicToArticle(params: {
       error: 'Topic must be at least 3 characters',
       status: 400,
     }
+  }
+
+  // ── Step 0: read the operator's own URLs (ENG-176 U1/U5) ──────────────────────────────────────
+  // These come FIRST, before any search: the operator's paste outranks anything retrieval finds
+  // (KTD2), and if one cannot be read the turn produces no content at all (KTD3) — so spending a
+  // search call before knowing that would be waste.
+  const sourceUrls = Array.from(new Set((params.sourceUrls ?? []).map((u) => u.trim()).filter(Boolean)))
+
+  if (sourceUrls.length > MAX_PINNED_SOURCES) {
+    // R17 — NAME the excess. An operator who pasted eleven links and got a piece citing ten would
+    // have no way to know which one we ignored.
+    const excess = sourceUrls.slice(MAX_PINNED_SOURCES)
+    return {
+      ok: false,
+      reason: 'too_many_source_urls',
+      error:
+        `That is ${sourceUrls.length} links; ${MAX_PINNED_SOURCES} is the most one piece can be ` +
+        `sourced from while each still carries enough text to check claims against. These were NOT ` +
+        `read: ${excess.join(', ')}. Send them in a second request, or drop them and re-send.`,
+      status: 400,
+    }
+  }
+
+  let pinned: VerifiedSource[] = []
+  let pinnedThin: string[] = []
+  if (sourceUrls.length > 0) {
+    const reads = await readOperatorUrls(sourceUrls)
+    const failures = reads.filter((r): r is Extract<typeof r, { ok: false }> => !r.ok)
+    if (failures.length > 0) {
+      // TERMINAL (KTD3/R14/R16). No search substitute, no partial piece: with no excerpt there is
+      // nothing to cite, and a piece written from the sources that DID read while implying the whole
+      // set was read is the dishonesty this refusal exists to prevent.
+      const succeeded = reads.filter((r) => r.ok).map((r) => r.url)
+      return {
+        ok: false,
+        reason: 'pinned_read_failed',
+        error: describePinnedReadFailure(failures, succeeded),
+        status: 422,
+      }
+    }
+    const ok = reads.filter((r): r is Extract<typeof r, { ok: true }> => r.ok)
+    pinned = ok.map((r) => r.source)
+    pinnedThin = ok.filter((r) => r.thin).map((r) => r.url)
   }
 
   // The shared outage result — retrieval came up empty on BOTH backends, or the judge was degenerate.
@@ -474,43 +643,60 @@ export async function researchTopicToArticle(params: {
   // ── Step 1: live web research — Tavily primary (news topic → dated results), Grok :online fallback ──
   // Research-only knobs: prefilter by relevance score and pull raw page bodies. Both are scoped to
   // THIS caller — `searchWeb` (brand deep-research) passes no options, so its recall is unchanged.
-  const webSources =
-    (await tavilySearch(topic, 'news', {
-      includeRawContent: true,
-      scoreFloor: RESEARCH_SCORE_FLOOR,
-    })) ?? (await grokSearch(topic, { timeout: GROK_FALLBACK_TIMEOUT_MS, maxRetries: 1 }))
-  // Retrieval-empty is an OUTAGE, not a no-survivors verdict (KTD8): we never got to judge anything,
-  // so "we couldn't verify sources" would be a lie — both backends simply failed to return.
-  if (!webSources || webSources.length === 0) {
-    return outageResult()
-  }
+  //
+  // ENG-176: search now CORROBORATES around the pinned set rather than being the only source of
+  // evidence, and it is skipped entirely when the operator's URLs already fill the cited set. When
+  // pinned sources exist, a retrieval outage or a zero-survivor verdict is NOT fatal — we already
+  // hold evidence the operator chose, and refusing on a Tavily hiccup would be the "outage wearing
+  // the mask of a read failure" that KTD26 rejects one layer down.
+  const hasPinned = pinned.length > 0
+  const searchSlots = Math.max(0, MAX_CITED_SOURCES - pinned.length)
 
-  // ── Step 1.5: verify the candidates — fetch each page OURSELVES and judge the body (U2). Three
-  // outcomes flow out of one call: an outage (retry), no survivors (real verdict), or the survivors
-  // that synthesis is then allowed to see. Only VERIFIED survivors reach the writer and persistence.
-  const verification = await verifySources({
-    candidates: webSources,
-    topic,
-    model: HAIKU_MODEL,
-  })
-  if (verification.outage) {
-    // Judge degenerate across the batch — an outage, NOT N genuine rejections (KTD8).
-    return outageResult()
-  }
-  if (verification.verified.length === 0) {
-    // Candidates existed but NONE substantiated the topic — a real "nothing verified" verdict. No
-    // `news` row is written; the writer never runs on unverified retrieval.
-    return {
-      ok: false,
-      reason: 'no_survivors',
-      error: "We couldn't verify reliable sources for this topic. Try a more specific description.",
-      status: 422,
+  let searchedSurvivors: VerifiedSource[] = []
+  if (searchSlots > 0) {
+    const webSources =
+      (await tavilySearch(topic, 'news', {
+        includeRawContent: true,
+        scoreFloor: RESEARCH_SCORE_FLOOR,
+      })) ?? (await grokSearch(topic, { timeout: GROK_FALLBACK_TIMEOUT_MS, maxRetries: 1 }))
+    // Retrieval-empty is an OUTAGE, not a no-survivors verdict (KTD8): we never got to judge anything,
+    // so "we couldn't verify sources" would be a lie — both backends simply failed to return.
+    if (!webSources || webSources.length === 0) {
+      if (!hasPinned) return outageResult()
+    } else {
+      // ── Step 1.5: verify the candidates — fetch each page OURSELVES and judge the body (U2). Three
+      // outcomes flow out of one call: an outage (retry), no survivors (real verdict), or the
+      // survivors synthesis may see. Only VERIFIED survivors reach the writer and persistence.
+      const verification = await verifySources({
+        candidates: webSources,
+        topic,
+        model: HAIKU_MODEL,
+      })
+      if (verification.outage) {
+        // Judge degenerate across the batch — an outage, NOT N genuine rejections (KTD8).
+        if (!hasPinned) return outageResult()
+      } else if (verification.verified.length === 0) {
+        // Candidates existed but NONE substantiated the topic — a real "nothing verified" verdict. No
+        // `news` row is written; the writer never runs on unverified retrieval.
+        if (!hasPinned) {
+          return {
+            ok: false,
+            reason: 'no_survivors',
+            error:
+              "We couldn't verify reliable sources for this topic. Try a more specific description.",
+            status: 422,
+          }
+        }
+      } else {
+        searchedSurvivors = verification.verified
+      }
     }
   }
 
   // The ONE cited set (R2). Cut here, before synthesis, so the writer and the publish gate see the
-  // SAME sources — not just the same string per source. See {@link selectCitedSurvivors}.
-  const survivors = selectCitedSurvivors(verification.verified)
+  // SAME sources — not just the same string per source. Pinned sources pass through in paste order
+  // and searched ones fill what remains (ENG-176 KTD7). See {@link selectCitedSurvivors}.
+  const survivors = selectCitedSurvivors(searchedSurvivors, pinned)
   if (survivors.length === 0) {
     // Every survivor lacked a citable url/title, so nothing can be persisted for U8 to judge. Writing
     // an article from them would ship a factual piece with an empty `sources` array — unpublishable
@@ -582,12 +768,19 @@ export async function researchTopicToArticle(params: {
   // CITATION-ONLY projection for the return value (R22): url/title/outlet/date only. This is what
   // crosses back to the model's next turn and the chat chips — the fetched page excerpt/hash MUST NOT
   // ride along, or attacker-controlled page text re-enters the model context.
+  //
+  // ENG-176 KTD24 keeps that split intact. `excerpt_chars` is the LENGTH of the excerpt, not the
+  // excerpt: metadata the operator can be shown so a thin read is visible (KTD21), with nothing
+  // branching on it.
+  const pinnedUrlSet = new Set(pinned.map((sv) => sv.finalUrl || sv.candidate.url))
   const sources = persistedSources.map((s) => ({
     url: s.url,
     title: s.title,
     source_name: s.source_name,
     // Carried through to the citation chip's freshness label (#360.1); omitted when absent.
     ...(s.published_date ? { published_date: s.published_date } : {}),
+    excerpt_chars: s.excerpt.length,
+    ...(pinnedUrlSet.has(s.url) ? { pinned: true as const } : {}),
   }))
 
   // ── Step 3: persist as a `news` source article ──
@@ -610,7 +803,11 @@ export async function researchTopicToArticle(params: {
     date: new Date().toISOString(),
     trending_velocity: 'medium',
     editor_approved: true,
-    source_type: 'user_topic',
+    // ENG-176 KTD19. A distinct value makes operator-supplied provenance QUERYABLE, which is how
+    // anyone will audit this feature after it ships. It ships in the same change that registers it in
+    // `RESEARCH_SOURCE_TYPES` — an unregistered type classifies a source-less run as `creative` and
+    // publishes it ungated, which is the fail-open this plan closes, not one it may open.
+    source_type: sourceUrls.length > 0 ? 'user_url' : 'user_topic',
     publisher_id: params.userId,
     search_keyword: topic,
   })
@@ -648,6 +845,49 @@ export async function researchTopicToArticle(params: {
       summary,
       deep_research_article: synthesizedArticle,
       sources,
+      pinned_urls: pinned.map((sv) => sv.candidate.url),
+      ...(pinnedThin.length > 0 ? { thin_urls: pinnedThin } : {}),
     },
   }
+}
+
+/**
+ * The operator-facing account of a failed pinned read (R5/R15/R16).
+ *
+ * Two jobs, and both matter: NAME what was and was not reachable — a refusal that says only "I
+ * couldn't read that" leaves the operator unable to tell a dead link from a paywall — and offer the
+ * two things they can actually do about it. It never mentions searching: falling back to a search is
+ * the defect this plan closes, and a refusal that suggests it invites the model to do it anyway.
+ */
+function describePinnedReadFailure(
+  failures: Array<{ url: string; reason: string }>,
+  succeeded: string[],
+): string {
+  const lines = failures.map((f) => `- ${f.url} — ${PINNED_FAILURE_MESSAGES[f.reason] ?? PINNED_FAILURE_MESSAGES.fetch_failed}`)
+  const read = succeeded.length > 0 ? `I did read: ${succeeded.join(', ')}. ` : ''
+  return (
+    `${read}I could not read ${failures.length === 1 ? 'this link' : 'these links'}:\n${lines.join('\n')}\n` +
+    'No content was produced, because a piece must cite what we actually read. Paste the text of the ' +
+    'page, or send a screenshot, and I will work from that.'
+  )
+}
+
+/**
+ * One operator-facing sentence per typed rejection code (R15). Distinct per cause on purpose: a
+ * timeout, a paywall-shaped 403 and a host we cannot read at all call for three different next moves
+ * from the operator, and collapsing them into one message throws that away.
+ */
+const PINNED_FAILURE_MESSAGES: Record<string, string> = {
+  invalid_url: 'that is not a URL I can fetch (only http and https on the standard ports).',
+  blocked: 'that address is internal or private, so I will not fetch it.',
+  social_host: 'that social platform does not let us read posts — paste the text instead.',
+  fetch_failed: 'the site refused the request or returned an error.',
+  not_html: 'that link is not a web page (it looks like a file or a media asset).',
+  too_large: 'the page is too large to read safely.',
+  timeout: 'the site did not respond in time.',
+  empty_body: 'the page loaded but had no readable article text (it may need JavaScript or a login).',
+  off_topic: 'the page had no usable article text.',
+  judge_failed: 'the page could not be assessed.',
+  fan_out_exceeded: 'too many links in one request for it to be read.',
+  unsupported_target: 'that page is not publicly readable — paste the text or send a screenshot.',
 }

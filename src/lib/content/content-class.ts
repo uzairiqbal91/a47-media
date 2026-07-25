@@ -19,10 +19,15 @@ export type ContentClass = 'creative' | 'factual' | 'factual_unverified'
 
 /**
  * `news.source_type` values where a per-run research step was EXPECTED to produce sources (the user
- * asked a question / searched a topic), as opposed to the curated editorial feed. An empty source set
- * on one of these means research ran and found nothing verifiable → the block state.
+ * asked a question / searched a topic / pasted a URL), as opposed to the curated editorial feed. An
+ * empty source set on one of these means research ran and found nothing verifiable → the block state.
+ *
+ * `user_url` (ENG-176 KTD19) is registered in the SAME change that introduced it. An unregistered
+ * value takes the `creative` arm below — a source-less run publishing UNGATED — so the two must never
+ * be separated: adding a `source_type` without adding it here is a fail-open, and it is a quiet one,
+ * because the row looks perfectly normal.
  */
-const RESEARCH_SOURCE_TYPES: ReadonlySet<string> = new Set(['user_topic', 'user_search'])
+const RESEARCH_SOURCE_TYPES: ReadonlySet<string> = new Set(['user_topic', 'user_search', 'user_url'])
 
 /**
  * Derive the class for the AUTOMATION / cron pipeline path (`generateContentForRun`). This path is NOT

@@ -30,7 +30,7 @@ import {
   clampIntentInt,
   type FormatIntent,
 } from '@/lib/content/format-intent'
-import { researchTopicToArticle } from '@/lib/ai/research-topic'
+import { researchTopicToArticle, extractUrls } from '@/lib/ai/research-topic'
 import { normalizeSources, type Source } from '@/lib/content/sources'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
 import { scoreContent, determineReviewStatus } from './confidence-scorer'
@@ -100,6 +100,216 @@ export function createTurnResearchState(): TurnResearchState {
   return { outcome: null }
 }
 
+// ─── Per-turn URL resolution state (ENG-176 U6 / R13, R25-R27 / KTD14) ───────────────────────────
+
+/**
+ * Where one URL from the operator's message stands.
+ *
+ *  - `unresolved`       — a source-intent URL nobody has read yet. BLOCKS drafting.
+ *  - `read`             — the source reader returned an excerpt for it. Cleared.
+ *  - `refused`          — the reader could not read it. BLOCKS drafting for the rest of the turn: the
+ *                         turn must produce no content (KTD3), not content minus that source.
+ *  - `reference_routed` — a visual reference, not a source. Cleared, and cited nowhere.
+ *  - `asked`            — the operator's wording did not settle source-vs-reference. BLOCKS drafting
+ *                         until they answer (R26); the turn ends with a question.
+ */
+export type UrlResolutionState = 'unresolved' | 'read' | 'refused' | 'reference_routed' | 'asked'
+
+export interface TrackedUrl {
+  /** The URL exactly as it appeared in the operator's message — the identity both sides use. */
+  url: string
+  state: UrlResolutionState
+  /** Operator-facing cause, set when the state is `refused`. */
+  detail?: string
+}
+
+/**
+ * Mutable per-turn URL state — the carrier for the resolution gate.
+ *
+ * Deliberately the SAME shape as {@link TurnResearchState}: `runAgentLoop` owns one instance per turn
+ * and passes it by reference into every {@link executeAgentTool} call. That is what makes the gate
+ * non-steerable — the loop WRITES the detected URLs from the operator's own message, the executors
+ * mark them from their own SERVER-SIDE results, and nothing the model puts in a tool argument can
+ * mark a URL resolved. Anything the model asserts about a URL is an argument, and arguments do not
+ * clear the gate (AE13).
+ *
+ * Same-turn scope, for the same reason the research state has it: a URL pasted three messages ago is
+ * not this turn's unresolved obligation.
+ */
+export interface TurnUrlState {
+  urls: TrackedUrl[]
+}
+
+/**
+ * Raster image / non-text resources (R27). A URL whose target is image BYTES cannot be a text source
+ * at all, so routing it to the image reader is a fact about the resource — not the agent deciding
+ * what the operator meant (KTD20). No intent question is asked (AE14).
+ */
+const NON_TEXT_PATH = /\.(png|jpe?g|gif|webp|bmp|avif|tiff?|heic|svg|mp4|mov|webm|m4v)(?:$|[?#])/i
+
+/**
+ * Video hosts. A video page is not a text source either: YouTube goes to `watch_video` (unchanged by
+ * this work), and the rest are the hosts KTD22 deferred — TikTok's oEmbed returns a caption on a
+ * video post, which is `watch_video`'s shape rather than a source, and Vimeo is out of scope.
+ */
+const VIDEO_HOST_SUFFIXES = [
+  'youtube.com',
+  'youtu.be',
+  'youtube-nocookie.com',
+  'vimeo.com',
+  'tiktok.com',
+] as const
+
+/**
+ * Reference-intent cues, tuned against the phrasings measured in the 25 URL-bearing pastes
+ * ("use this template", "recreate this but", "are you able to watch and analyse").
+ */
+const REFERENCE_CUES = [
+  'template',
+  'recreate',
+  're-create',
+  'reference image',
+  'as a reference',
+  'for reference',
+  'inspiration',
+  'inspired by',
+  'same style',
+  'style of',
+  'same format',
+  'look like this',
+  'looks like this',
+  'like this one',
+  'mimic',
+  'mockup',
+  'analyse this',
+  'analyze this',
+  'watch and',
+] as const
+
+/**
+ * Source-intent cues. Their job is NOT to admit a URL — a bare paste is already source intent, which
+ * is what the measured data says (13 of 13 news pastes) — but to detect CONFLICT with a reference
+ * cue, which is the case where the operator's wording genuinely does not settle it (R26/AE12).
+ */
+const SOURCE_CUES = [
+  'source',
+  'article',
+  'story',
+  'report',
+  'cite',
+  'citation',
+  'write about this',
+  'write a piece',
+  'based on this',
+  'from this link',
+  'from this article',
+  'cover this',
+  'read this',
+  'according to',
+] as const
+
+function hasCue(haystack: string, cues: readonly string[]): boolean {
+  return cues.some((c) => haystack.includes(c))
+}
+
+function isVideoHost(url: string): boolean {
+  let host: string
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/\.$/, '')
+  } catch {
+    return false
+  }
+  return VIDEO_HOST_SUFFIXES.some((s) => host === s || host.endsWith('.' + s))
+}
+
+/**
+ * Classify ONE detected URL at turn start.
+ *
+ * The default is SOURCE INTENT, and that is the measured default rather than a guess: of the 25
+ * URL-bearing messages, every news-article paste was an operator handing us a source. Reference
+ * intent has to be SAID; conflicting wording is the only "unclear", and it asks (R25/R26). A resource
+ * that cannot be text at all short-circuits both (R27/KTD20).
+ */
+export function classifyPastedUrl(url: string, message: string): UrlResolutionState {
+  if (NON_TEXT_PATH.test(url) || isVideoHost(url)) return 'reference_routed'
+  const lower = message.toLowerCase()
+  const reference = hasCue(lower, REFERENCE_CUES)
+  const source = hasCue(lower, SOURCE_CUES)
+  if (reference && source) return 'asked'
+  if (reference) return 'reference_routed'
+  return 'unresolved'
+}
+
+/**
+ * Build this turn's URL state from the operator's message. Called once per turn by `runAgentLoop`.
+ *
+ * Detection at turn start is cheap and, crucially, happens before the model has said anything — so
+ * the obligation exists whether or not the model notices the link. Fetching stays inside the tool,
+ * where source-intent is known. Together those make "the operator's URL is always cited" STRUCTURAL
+ * rather than instructed (KTD5): the model cannot reach a drafting tool while a source URL is
+ * unresolved, and the measured failure was precisely the model electing not to read.
+ */
+export function createTurnUrlState(userMessage: string): TurnUrlState {
+  return {
+    urls: extractUrls(userMessage ?? '').map((url) => ({
+      url,
+      state: classifyPastedUrl(url, userMessage ?? ''),
+    })),
+  }
+}
+
+/** Mark a tracked URL, if this turn is tracking it. No-op for a URL the operator did not paste. */
+export function markTurnUrl(
+  state: TurnUrlState | null | undefined,
+  url: string,
+  next: UrlResolutionState,
+  detail?: string,
+): void {
+  if (!state) return
+  const tracked = state.urls.find((u) => u.url === url)
+  if (!tracked) return
+  tracked.state = next
+  if (detail !== undefined) tracked.detail = detail
+}
+
+/** The tools that PRODUCE CONTENT. None of them may run while a source URL is unresolved (R13). */
+const DRAFTING_TOOLS: ReadonlySet<AgentToolName> = new Set([
+  'generate_full_pipeline',
+  'generate_video',
+  'generate_avatar',
+])
+
+/** URLs whose state still blocks drafting. `read` and `reference_routed` are the only clear states. */
+function blockingUrls(state: TurnUrlState | null | undefined): TrackedUrl[] {
+  if (!state) return []
+  return state.urls.filter(
+    (u) => u.state === 'unresolved' || u.state === 'refused' || u.state === 'asked',
+  )
+}
+
+/** The refusal a drafting tool returns while a URL is outstanding — it NAMES which one and why. */
+function urlGateRefusal(blocked: TrackedUrl[]): string {
+  const lines = blocked.map((u) => {
+    if (u.state === 'refused') {
+      return `- ${u.url} — could not be read${u.detail ? `: ${u.detail}` : ''}`
+    }
+    if (u.state === 'asked') {
+      return `- ${u.url} — is this a SOURCE to write from, or a visual REFERENCE to copy the look of?`
+    }
+    return `- ${u.url} — not read yet`
+  })
+  const anyUnresolved = blocked.some((u) => u.state === 'unresolved')
+  const next = anyUnresolved
+    ? 'Call research_topic with that URL in `source_urls` first — it fetches and cites the page. '
+    : ''
+  return (
+    `The operator pasted a link this turn that is not resolved, so no content can be produced yet:\n` +
+    `${lines.join('\n')}\n${next}` +
+    'Do NOT research the topic instead, and do not describe the link as though you had read it — ' +
+    'tell the operator plainly what happened and what you need from them.'
+  )
+}
+
 /** Caller-supplied execution context beyond the identity triple — audit linkage for agent actions. */
 export interface AgentToolContext {
   /** The `agent_tasks.id` driving this turn — the auditable link back to the human chat instruction. */
@@ -110,6 +320,13 @@ export interface AgentToolContext {
    * media writes fall back to the `article_id` signal, exactly as before this unit).
    */
   research?: TurnResearchState
+  /**
+   * Mutable per-turn URL state (ENG-176 U6 / R13). The loop writes the URLs detected in the
+   * operator's message; the source reader and the image/video readers mark them from their own
+   * results; the drafting executors refuse while any is outstanding. Absent for non-loop callers,
+   * whose turns carry no operator message to detect a paste in.
+   */
+  urls?: TurnUrlState
 }
 
 // `isRegulatedWorkspace` moved to `@/lib/compliance/regulated` (imported above) so the human review
@@ -165,6 +382,16 @@ export async function executeAgentTool(
     // offered. Re-read per call so a tool disabled mid-turn is refused at the next call.
     await assertToolEnabled(toolName, workspaceId, serviceClient)
 
+    // The URL-resolution gate (ENG-176 U6 / R13). Placed HERE, in the shared dispatch, rather than
+    // inside each drafting executor: three executors that each remember to check is three places a
+    // fourth drafting tool can be added without one. The state is loop-owned and server-written, so
+    // nothing in `args` can get past this — including the model asserting a page URL is "just a
+    // reference" (AE13).
+    if (DRAFTING_TOOLS.has(toolName)) {
+      const blocked = blockingUrls(context?.urls)
+      if (blocked.length > 0) return { success: false, error: urlGateRefusal(blocked) }
+    }
+
     switch (toolName) {
       case 'research_topic':
         return await executeResearchTopic(args, userId, serviceClient, context)
@@ -218,10 +445,10 @@ export async function executeAgentTool(
         return executeReframeAsOpinion(args)
 
       case 'read_image_url':
-        return await executeReadImageUrl(args, scoped, serviceClient)
+        return await executeReadImageUrl(args, scoped, serviceClient, context)
 
       case 'watch_video':
-        return await executeWatchVideo(args, scoped, serviceClient)
+        return await executeWatchVideo(args, scoped, serviceClient, context)
 
       case 'complete_task':
         return { success: true, completed: true, data: { summary: args.summary } }
@@ -255,12 +482,21 @@ async function executeResearchTopic(
   context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
   const topic = String(args.topic || '').trim()
+
+  // ENG-176 U5 — the operator's own URLs, as URLs. Validated as strings here; the reader does the
+  // real URL validation, so a malformed entry becomes a NAMED refusal rather than a silent drop.
+  const sourceUrls = Array.isArray(args.source_urls)
+    ? args.source_urls.filter((u): u is string => typeof u === 'string' && u.trim().length > 0).map((u) => u.trim())
+    : []
+
   if (topic.length < 3) {
     return { success: false, error: 'Provide a topic of at least 3 characters to research.' }
   }
 
   // Cap the research fan-out per user BEFORE any outbound fetch (U12/R24). Shares the wizard route's
   // per-user key so the 8-fetch + 8-judge fan-out is bounded across BOTH entry points, not each alone.
+  // NOTE this counts CALLS, not fetches — one call carrying ten URLs plus their followed links is
+  // twenty outbound requests, which is why `readOperatorUrls` carries its own fan-out bound (KTD25).
   const rl = checkRateLimit(`research:topic:${userId}`, 5, 60_000)
   if (!rl.allowed) {
     return {
@@ -269,8 +505,14 @@ async function executeResearchTopic(
     }
   }
 
-  const result = await researchTopicToArticle({ topic, userId, serviceClient })
+  const result = await researchTopicToArticle({ topic, sourceUrls, userId, serviceClient })
   if (!result.ok) {
+    // ENG-176 U6 — a pinned read that failed leaves its URL REFUSED for the whole turn, so no
+    // drafting tool can run afterwards. Recorded from THIS call's server-side result; the model
+    // cannot mark a URL anything by argument.
+    if (result.reason === 'pinned_read_failed' || result.reason === 'too_many_source_urls') {
+      for (const url of sourceUrls) markTurnUrl(context?.urls, url, 'refused', result.error)
+    }
     // Record the SERVER-SIDE outcome for the turn (U10 / R21) from THIS verified result — never from a
     // tool argument. A real no_survivors verdict means the piece expected sources but none survived, so
     // a later media write this turn must NOT classify as creative regardless of the args the model
@@ -295,6 +537,11 @@ async function executeResearchTopic(
   // Recorded from the tool's own result so a later media write cannot be steered creative (R21 / AE11).
   if (context?.research) context.research.outcome = 'factual'
 
+  // ENG-176 U6 — only a URL this call actually READ AND PINNED is cleared, and the list comes from
+  // the reader's own result rather than from `args.source_urls`. A URL the model named but that never
+  // produced a survivor stays unresolved, which is what keeps the gate honest.
+  for (const url of result.article.pinned_urls) markTurnUrl(context?.urls, url, 'read')
+
   return {
     success: true,
     data: {
@@ -302,6 +549,10 @@ async function executeResearchTopic(
       title: result.article.title,
       summary: result.article.summary,
       source_count: result.article.sources.length,
+      // ENG-176: what the operator must be told about their own links. `pinned_urls` is what we
+      // actually read and will cite; `thin_urls` is KTD21 metadata — report it, never act on it.
+      ...(result.article.pinned_urls.length > 0 ? { pinned_urls: result.article.pinned_urls } : {}),
+      ...(result.article.thin_urls?.length ? { thin_urls: result.article.thin_urls } : {}),
       // Carry the real cited sources through — NOT just the count. Two consumers need them:
       // (1) the model's next turn, so it can cite real URLs instead of hallucinating them; and
       // (2) the chat UI, which renders them as clickable citations under the reply. Each source is
@@ -1825,6 +2076,9 @@ async function executeReadImageUrl(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession,
   serviceClient: SupabaseClient,
+  /** ENG-176 U6 — a SUCCESSFUL image read is server-side proof the target was image bytes, which is
+   *  what marks the URL reference-routed. A failed read proves nothing and marks nothing. */
+  context?: AgentToolContext,
 ): Promise<ToolExecutionResult> {
   const url = String(args.url ?? '').trim().slice(0, 2048)
   if (!url) return { success: false, error: 'url is required — the public http(s) address of the image.' }
@@ -1920,6 +2174,11 @@ async function executeReadImageUrl(
         'Describe this image for a designer: subject, setting, palette, composition, lighting, mood, any text or logos, and what to copy to recreate its look.',
       { maxTokens: 1024 },
     )
+    // The magic-byte gate in `rehostExternalImage` already proved this URL is raster bytes, so it
+    // cannot be a text source (R27). Marking here rather than at classification time is what keeps
+    // AE13 true: a model asserting a PAGE url is "just a reference" never gets this far, because the
+    // re-host refuses an HTML body with `not_an_image`.
+    markTurnUrl(context?.urls, url, 'reference_routed')
     return {
       success: true,
       data: {
@@ -1953,6 +2212,9 @@ async function executeWatchVideo(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession,
   serviceClient: SupabaseClient,
+  /** ENG-176 U6 — as in `executeReadImageUrl`: only a watch that actually succeeded, against a
+   *  host-validated YouTube URL, marks the pasted link reference-routed. */
+  context?: AgentToolContext,
 ): Promise<ToolExecutionResult> {
   const rawUrl = String(args.url ?? '').trim().slice(0, 2048)
   if (!rawUrl) return { success: false, error: 'url is required — the public YouTube link to watch.' }
@@ -1998,6 +2260,11 @@ async function executeWatchVideo(
   //    video, a vendor error, or a timeout all refund the just-charged credits.
   try {
     const analysis = await analyzeYouTubeVideo(check.url, focus)
+    // Host-validated and actually watched — a video page is not a text source (R27). `rawUrl` is the
+    // string the operator pasted, which is the identity the turn state tracks; `check.url` is the
+    // normalised form, marked too so either shape clears.
+    markTurnUrl(context?.urls, rawUrl, 'reference_routed')
+    markTurnUrl(context?.urls, check.url, 'reference_routed')
     return {
       success: true,
       data: {
