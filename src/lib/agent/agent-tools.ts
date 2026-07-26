@@ -45,6 +45,7 @@ import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
 import { linkGenerationToWorkspace, createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
 import { loadBrandIdentity, resolveWorkspaceVoiceSlug } from '@/lib/brand/brand-identity'
 import { resolveWorkspaceReferences, TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-references'
+import { resolveSocialPostMedia, isResolvableSocialPost } from '@/lib/ingest/social-post-media'
 import {
   rehostExternalImage,
   RehostError,
@@ -2179,11 +2180,26 @@ async function executeReadImageUrl(
   if (!url) return { success: false, error: 'url is required — the public http(s) address of the image.' }
   const question = String(args.question ?? '').trim().slice(0, 500)
 
+  // ENG-176 B: a social POST url is a web page, not image bytes — Instagram's public endpoint is a
+  // login wall — so re-hosting it directly fails `not_an_image` and the operator is told to take a
+  // screenshot. For a VISUAL reference we do not need the post, we need its IMAGE. Resolve it first
+  // through the Apify account this platform already pays for; a null resolve falls through to the
+  // existing behaviour unchanged, so the honest refusal is still the floor.
+  let fetchUrl = url
+  let resolvedFrom: string | null = null
+  if (isResolvableSocialPost(url)) {
+    const media = await resolveSocialPostMedia(url)
+    if (media) {
+      fetchUrl = media.imageUrl
+      resolvedFrom = url
+    }
+  }
+
   // 1. Re-host into the workspace's transient bucket (defeats hotlink 403s; SSRF-denylisted
   //    targets refuse here, BEFORE any spend).
   let rehosted: Awaited<ReturnType<typeof rehostExternalImage>>
   try {
-    rehosted = await rehostExternalImage(serviceClient, url, scoped.workspaceId)
+    rehosted = await rehostExternalImage(serviceClient, fetchUrl, scoped.workspaceId)
   } catch (e) {
     if (e instanceof RehostError) {
       // Explicit per-code messages: 'store_failed' must NOT fall through to the fetch-failure text
@@ -2198,7 +2214,11 @@ async function executeReadImageUrl(
           message = 'That is not a valid http(s) image URL.'
           break
         case 'not_an_image':
-          message = 'That URL did not return a supported image (PNG, JPEG, WebP, or GIF).'
+          // ENG-176 B2 — say WHICH thing it is. "That URL did not return a supported image" reads as
+          // "your image is broken" when the real answer is "that is a web page".
+          message = isResolvableSocialPost(url)
+            ? 'That social post could not be read — the platform blocks it. Attach the image or a screenshot instead.'
+            : 'That link is a web page, not an image file. Paste a direct image link, or attach the image.'
           break
         case 'too_large':
           message = 'That image is over 10MB.'
@@ -2278,6 +2298,9 @@ async function executeReadImageUrl(
       success: true,
       data: {
         description,
+        // Named so the agent can tell the operator we went to the post for its image rather than
+        // silently substituting a different URL for the one they pasted.
+        ...(resolvedFrom ? { resolved_from_post: resolvedFrom } : {}),
         url: signedUrl,
         path: rehosted.path,
         bytes: rehosted.bytes,
