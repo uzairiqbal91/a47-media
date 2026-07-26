@@ -361,7 +361,11 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       cancelled = true
       clearInterval(timer)
     }
-  }, [scoped, workspace.id, feedRefreshKey])
+    // `feedRefreshKey` is deliberately NOT a dependency. It changes on every realtime INSERT and
+    // every completed turn, and each change would tear down the interval and fire an immediate
+    // poll — measured 2026-07-26 as a request every 2-3 seconds instead of every 5. The interval
+    // already re-reads the server on its own cadence; a refresh signal is not new information to it.
+  }, [scoped, workspace.id])
 
   /**
    * One skeleton per piece in flight. On a chat-scoped feed the existing single placeholder is the

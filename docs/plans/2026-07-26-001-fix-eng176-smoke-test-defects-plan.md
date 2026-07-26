@@ -305,3 +305,56 @@ No migration. No new environment variable (Apify is already configured for Previ
 - The agent never reports a URL as unread when it is in `read_urls`.
 - Trust boundaries unchanged: a followed destination is still search-class, a searched candidate is
   still rejected on social hosts, and a social-only set still cannot publish as verified fact.
+
+---
+
+## Round 3 — the 2026-07-26 08:00 smoke test (operator-directed)
+
+Four symptoms, three causes. Measured, not inferred: Vercel runtime logs plus the `runs` /
+`agent_tasks` / `content_outputs` rows.
+
+### What was actually happening
+
+- **Graphics take ~3m41s inside a 300s ceiling.** GPT Image 2 RETURNED its image and the function was
+  killed holding it. Retuning timeouts (round 2) bought margin; it did not change the shape.
+- **The 429 was self-inflicted.** `MAX_CONCURRENT_TASKS = 3` counts `agent_tasks` in
+  pending/processing/executing. A killed function never writes a terminal status, so three stranded
+  tasks (15/44/47 min) had pinned the workspace at its ceiling permanently. Nothing would ever have
+  cleared them.
+- **The two views disagreed by design.** The chat feed reads `pendingGeneration` — client state from
+  THIS tab's SSE stream, cleared on stream error — while the library asks the server. When the
+  function times out the stream dies, the chat panel goes blank, and the library correctly keeps
+  showing the spinner. One surface guessing, one surface knowing.
+- **A graphic has no text at all.** `content_outputs.content` for an Infographic is the literal
+  string `'INFOGRAPHIC_FORMAT'` — a format discriminator, not copy. No caption was ever generated.
+
+### DONE (shipped this round)
+
+- **R3a. Stranded-work reaper** — `/api/cron/reap-stranded-tasks`, every 5 minutes. Releases tasks and
+  runs older than 15 minutes (3× the ceiling, so nothing legitimate is in range). Runs are swept
+  separately from tasks and a run that already produced a content output is completed, NOT failed —
+  marking it failed would record a lie about a piece sitting in the operator's feed. CAS on the
+  status so it can never overwrite a write the real path just made.
+- **R3b. The active-runs poll no longer restarts on every feed refresh.** `feedRefreshKey` was in the
+  effect's dependency array, so every realtime INSERT tore down the interval and fired an immediate
+  poll — measured at one request every 2–3 seconds instead of every 5.
+
+### NOT DONE — specified, not built
+
+- **R3c. Image generation moves to a background job (operator-directed).** Chat returns immediately;
+  a worker renders; the feed updates when it lands. This is the only fix that removes the ceiling
+  rather than negotiating with it, and it is what makes every other symptom above stop recurring.
+  Existing infrastructure to reuse rather than invent: the `ai-video-queue` cron + `runs` status
+  machine is exactly this shape already, and `useInFlightRunWatcher` + the active-runs endpoint
+  already handle "watch something that is not on this request".
+- **R3d. Every graphic carries a social caption (operator-directed).** Generated in the same copy
+  pass as the graphic structure and stored on the `infographic_image` jsonb — NOT in `content`, which
+  must stay the `'INFOGRAPHIC_FORMAT'` sentinel: `gate.ts` classifies rows on it and
+  `resolveArticleBody` rejects it so the edit-text path cannot overwrite a graphic's format signal
+  with prose. The carousel path already does this (`carousel_copy.caption`); mirror it.
+- **R3e. The chat feed should read the server too**, scoped to its conversation, so it cannot go
+  blank while work continues. Needs `conversation_id` on the active-runs response.
+
+### Sequencing (operator-directed)
+
+Hold #460 and #461. Nothing merges until graphics work end to end.
