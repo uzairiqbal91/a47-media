@@ -1,17 +1,23 @@
 /**
- * ENG-179 KTD4 — the reaper has to learn the graphics queue, and the two directions are not
+ * ENG-179 KTD4 / ENG-184 — the reaper has to learn the graphics queue, and the two directions are not
  * symmetric.
  *
- * `awaiting_image` must NEVER be swept: a queued graphic legitimately sits there for minutes waiting
- * for a cron tick, and reaping it kills work the operator is waiting for. `rendering` MUST be swept
- * on its own longer window, because a worker killed mid-render leaves exactly that state and nothing
- * else will ever move it.
+ * `awaiting_image` is swept on its OWN longer window, but ONLY when the drain looks dead: a disabled
+ * graphics cron strands rows here forever and blocks automation, while a cron that is merely working
+ * through a burst leaves the same rows sitting for the same length of time. `rendering` MUST be swept
+ * on its own window too, because a worker killed mid-render leaves exactly that state and nothing else
+ * will ever move it.
  *
- * The first test is the expensive-direction one. It asserts on the QUERIES the reaper issues rather
- * than only on the resulting rows, because "we never asked about `awaiting_image`" is the property
- * that keeps holding when someone later adds a third sweep.
+ * The expensive-direction tests assert on the QUERIES the reaper issues and on which clock each
+ * sweep measures, because "we measured `created_at`" is the property that keeps holding when
+ * someone later adds a third sweep.
+ *
+ * The double MODELS each run's current status and `queued_at` rather than rubber-stamping every write.
+ * A double whose CAS can never miss cannot exercise CAS handling at all — the failure this repo has
+ * now recorded three times (docs/solutions/conventions/a-test-double-that-cannot-fail-cannot-exercise-failure-handling.md).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { LAST_CLAIM_AT_PATH, QUEUED_AT_PATH } from '@/lib/content/graphics-queue'
 
 interface Sweep {
   table: string
@@ -22,6 +28,7 @@ interface Sweep {
 let sweeps: Sweep[] = []
 let staleGenerating: { id: string }[] = []
 let staleRendering: Record<string, unknown>[] = []
+let staleAwaiting: Record<string, unknown>[] = []
 let contentOutputCount = 0
 /**
  * The `content_outputs` row the graphics path reads back, keyed by run id.
@@ -35,14 +42,66 @@ let graphicOutputs: Record<string, Record<string, unknown>> = {}
 /** Rows written to `content_outputs`, so a test can assert the card was moved off `rendering`. */
 let outputWrites: Record<string, unknown>[] = []
 let conversationRows: Record<string, unknown>[] = []
+/**
+ * Runs carrying a `graphics_queue.last_claim_at` receipt, as the drain-liveness probe would see them.
+ *
+ * These are REAL rows with real stamps, not a pre-filtered answer: the double applies the cutoff the
+ * probe supplies, exactly as PostgREST would. Empty (the default) means the drain has never claimed
+ * anything, so it looks dead and the queue sweep is allowed to run.
+ */
+let claimRows: Record<string, unknown>[] = []
+let recentClaimsError: { message: string } | null = null
+/** Injected failure for a terminal `runs` write, so the unresolved-vs-skipped split can be exercised. */
+let terminalWriteError: { message: string } | null = null
+/**
+ * What a run ACTUALLY looks like by the time the terminal write lands, overriding the state implied
+ * by the fixtures. This is how a test says "the drain claimed and requeued this row while the reaper
+ * was still looping" — the interleaving a status-only CAS cannot see.
+ */
+let concurrentRunStates: Record<string, { status: string; queuedAt?: string }> = {}
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 const claimedAt = (iso: string) => ({ graphics_queue: { attempts: 1, rendering_started_at: iso } })
+const queuedAt = (iso: string, attempts = 0) => ({ graphics_queue: { attempts, queued_at: iso } })
 /** A run whose budget this kill exhausts — the reaper requeues while attempts remain, so a test
  *  about the TERMINAL path has to start from a spent budget. */
 const lastAttemptAt = (iso: string) => ({ graphics_queue: { attempts: 2, rendering_started_at: iso } })
 
+/** A run row carrying only a claim receipt, for the liveness probe. */
+const claimedAtReceipt = (iso: string) => ({ metadata: { graphics_queue: { attempts: 1, last_claim_at: iso } } })
+/**
+ * PostgREST's `->>` extracts ANY non-null jsonb scalar as TEXT — a number or boolean included. Modelling
+ * it as "strings only" let the double drop malformed clocks that production would keep, ordered and
+ * counted against the bounded page.
+ */
+const jsonbText = (r: Record<string, unknown>, key: 'queued_at' | 'last_claim_at'): string | null => {
+  const v = (r.metadata as { graphics_queue?: Record<string, unknown> } | null)?.graphics_queue?.[key]
+  return v === undefined || v === null ? null : String(v)
+}
+const queueClockOf = (r: Record<string, unknown>) => jsonbText(r, 'queued_at')
+const claimClockOf = (r: Record<string, unknown>) => jsonbText(r, 'last_claim_at')
+
+/**
+ * Every `eq` this double knows how to evaluate against a `runs` update.
+ *
+ * Anything else THROWS rather than being ignored. postgrest-js appends a column string verbatim, so a
+ * typo'd or unsupported jsonb path does not error in production — it matches no row and every reap
+ * becomes a silent no-op. A double that shrugs at an unmodelled predicate would report that as a pass.
+ */
+const MODELLED_RUN_UPDATE_FILTERS = new Set(['id', 'status', QUEUED_AT_PATH])
+
 function makeClient() {
+  // The modelled world: what each run's status and queue stamp are RIGHT NOW. Terminal writes are
+  // matched against this, so a CAS whose filters no longer describe the row returns no row.
+  const state: Record<string, { status: string; queuedAt?: string }> = {}
+  for (const r of staleAwaiting) {
+    const meta = r.metadata as { graphics_queue?: { queued_at?: string } } | null
+    state[String(r.id)] = { status: 'awaiting_image', queuedAt: meta?.graphics_queue?.queued_at }
+  }
+  for (const r of staleRendering) state[String(r.id)] = { status: 'rendering' }
+  for (const r of staleGenerating) state[String(r.id)] = { status: 'generating' }
+  Object.assign(state, concurrentRunStates)
+
   return {
     from(table: string) {
       const sweep: Sweep = { table, filters: [], update: null }
@@ -51,6 +110,19 @@ function makeClient() {
       const chain = (op: string) => (column: string, value?: unknown) => {
         sweep.filters.push({ op, column, value })
         return builder
+      }
+      const eqValue = (column: string) =>
+        sweep.filters.find((f) => f.op === 'eq' && f.column === column)?.value
+      /** Every `eq` on a `runs` update must be one this double actually evaluates. */
+      const assertModelledRunFilters = () => {
+        for (const f of sweep.filters) {
+          if (f.op === 'eq' && !MODELLED_RUN_UPDATE_FILTERS.has(f.column)) {
+            throw new Error(
+              `test double: unmodelled runs filter "${f.column}". PostgREST would apply it — ` +
+                "silently ignoring it here would let a typo'd predicate pass as a working CAS.",
+            )
+          }
+        }
       }
       /** The row this chain resolves to, for the single-row reads the graphics path makes. */
       const singleRow = (): Record<string, unknown> | null => {
@@ -68,12 +140,24 @@ function makeClient() {
         }
         if (sweep.table === 'agent_conversations') return conversationRows[0] ?? null
         if (sweep.table === 'runs' && sweep.update) {
-          // A terminal CAS. It "matches" when the row is one the sweep actually found, which is the
-          // only case these tests set up — returning a row is what tells the caller the write landed.
-          const idFilter = sweep.filters.find((f) => f.column === 'id')
-          return { id: idFilter?.value }
+          // A terminal CAS, matched against the row's MODELLED state. Every `eq` the caller supplied
+          // has to still describe the row; otherwise the write matched nothing and the caller must
+          // see that (`skipped`), exactly as PostgREST would report it.
+          const id = String(eqValue('id'))
+          const current = state[id]
+          if (!current) return null
+          const wantStatus = eqValue('status')
+          if (wantStatus !== undefined && current.status !== wantStatus) return null
+          const wantQueuedAt = eqValue(QUEUED_AT_PATH)
+          if (wantQueuedAt !== undefined && current.queuedAt !== wantQueuedAt) return null
+          return { id }
         }
         return null
+      }
+      /** PostgREST applies `limit` server-side; a double that records it without truncating proves nothing. */
+      const applyLimit = (rows: Record<string, unknown>[]) => {
+        const limit = sweep.filters.find((f) => f.op === 'limit')
+        return typeof limit?.value === 'number' ? rows.slice(0, limit.value) : rows
       }
 
       Object.assign(builder, {
@@ -97,15 +181,79 @@ function makeClient() {
         eq: chain('eq'),
         in: chain('in'),
         lt: chain('lt'),
-        maybeSingle: () => Promise.resolve({ data: singleRow(), error: null }),
+        lte: chain('lte'),
+        gt: chain('gt'),
+        gte: chain('gte'),
+        not: (column: string, op: string, value?: unknown) => {
+          sweep.filters.push({ op: `not.${op}`, column, value })
+          return builder
+        },
+        order: chain('order'),
+        limit: (n: number) => {
+          sweep.filters.push({ op: 'limit', column: 'limit', value: n })
+          return builder
+        },
+        maybeSingle: () => {
+          // Validate BEFORE the injected-error shortcut, or the writes a test deliberately fails are
+          // exactly the ones whose predicates never get checked.
+          if (sweep.table === 'runs' && sweep.update) assertModelledRunFilters()
+          if (sweep.table === 'runs' && sweep.update && terminalWriteError) {
+            return Promise.resolve({ data: null, error: terminalWriteError })
+          }
+          return Promise.resolve({ data: singleRow(), error: null })
+        },
         single: () => Promise.resolve({ data: singleRow(), error: null }),
         then: (onOk: (v: unknown) => unknown) => {
           const isRunSelect = sweep.table === 'runs' && sweep.update === null
           if (isRunSelect) {
+            // The drain-liveness probe is the only run read filtered on the claim receipt. The cutoff
+            // it supplies is APPLIED here as PostgREST would apply it — a text comparison on the jsonb
+            // path, nulls excluded — so a test cannot pass by handing back a pre-filtered answer.
+            const claimCutoff = sweep.filters.find((f) => f.op === 'gt' && f.column === LAST_CLAIM_AT_PATH)
+            if (claimCutoff) {
+              if (recentClaimsError) return Promise.resolve(onOk({ data: null, error: recentClaimsError }))
+              const floor = String(claimCutoff.value)
+              const ceiling = sweep.filters.find((f) => f.op === 'lte' && f.column === LAST_CLAIM_AT_PATH)
+              let matched = claimRows.filter((r) => {
+                const at = claimClockOf(r)
+                return at !== null && at > floor && (ceiling === undefined || at <= String(ceiling.value))
+              })
+              const claimOrder = sweep.filters.find((f) => f.op === 'order' && f.column === LAST_CLAIM_AT_PATH)
+              if (claimOrder) {
+                const asc = (claimOrder.value as { ascending?: boolean } | undefined)?.ascending !== false
+                matched = [...matched].sort((a, b) => {
+                  const cmp = String(claimClockOf(a) ?? '').localeCompare(String(claimClockOf(b) ?? ''))
+                  return asc ? cmp : -cmp
+                })
+              }
+              return Promise.resolve(onOk({ data: applyLimit(matched), error: null }))
+            }
             const statusFilter = sweep.filters.find((f) => f.column === 'status')
+            if (statusFilter?.value === 'awaiting_image') {
+              let rows = staleAwaiting
+              // Text comparisons on the jsonb path, as PostgREST applies them. A null extraction fails
+              // every one of them, which is how unstamped rows stop occupying the bounded window.
+              for (const f of sweep.filters) {
+                if (f.column !== QUEUED_AT_PATH) continue
+                const bound = String(f.value)
+                if (f.op === 'gte') rows = rows.filter((r) => (queueClockOf(r) ?? '') >= bound)
+                if (f.op === 'lt') rows = rows.filter((r) => queueClockOf(r) !== null && queueClockOf(r)! < bound)
+                if (f.op === 'not.is') rows = rows.filter((r) => queueClockOf(r) !== null)
+              }
+              const order = sweep.filters.find((f) => f.op === 'order')
+              if (order?.column === QUEUED_AT_PATH) {
+                const asc = (order.value as { ascending?: boolean } | undefined)?.ascending !== false
+                rows = [...rows].sort((a, b) => {
+                  const cmp = String(queueClockOf(a) ?? '').localeCompare(String(queueClockOf(b) ?? ''))
+                  return asc ? cmp : -cmp
+                })
+              }
+              return Promise.resolve(onOk({ data: applyLimit(rows), error: null }))
+            }
             const rows = statusFilter?.value === 'rendering' ? staleRendering : staleGenerating
             return Promise.resolve(onOk({ data: rows, error: null }))
           }
+          if (sweep.table === 'runs' && sweep.update) assertModelledRunFilters()
           if (sweep.table === 'content_outputs' && sweep.update) {
             const runIdFilter = sweep.filters.find((f) => f.column === 'run_id')
             outputWrites.push({
@@ -131,26 +279,523 @@ function req(authHeader: string | null) {
   return { headers: { get: (h: string) => (h === 'authorization' ? authHeader : null) } } as never
 }
 
+/** The awaiting_image read the sweep issues. */
+const awaitingSelect = () =>
+  sweeps.find(
+    (s) =>
+      s.table === 'runs' &&
+      s.update === null &&
+      s.filters.some((f) => f.column === 'status' && f.value === 'awaiting_image'),
+  )
+const queuedFailWrite = () =>
+  sweeps.find((s) => s.table === 'runs' && s.update?.status === 'failed' && String(s.update?.skip_reason ?? '').includes('queue never picked'))
+
 beforeEach(() => {
   sweeps = []
   staleGenerating = []
   staleRendering = []
+  staleAwaiting = []
   contentOutputCount = 0
   graphicOutputs = {}
   outputWrites = []
   conversationRows = []
+  claimRows = []
+  recentClaimsError = null
+  terminalWriteError = null
+  concurrentRunStates = {}
   process.env.CRON_SECRET = SECRET
 })
 afterEach(() => {
   delete process.env.CRON_SECRET
   delete process.env.STRANDED_GRAPHIC_MINUTES
+  delete process.env.STRANDED_GRAPHIC_QUEUE_MINUTES
 })
 
-describe('the reaper and the graphics queue (KTD4)', () => {
-  it('NEVER sweeps awaiting_image — a queued graphic waiting for a tick is live work', async () => {
+describe('the reaper and the graphics queue (KTD4 / ENG-184)', () => {
+  it('queries awaiting_image separately from rendering — each status gets its own sweep', async () => {
     await GET(req(`Bearer ${SECRET}`))
-    const touchedAwaiting = sweeps.some((s) => s.filters.some((f) => f.value === 'awaiting_image'))
-    expect(touchedAwaiting).toBe(false)
+    const renderingQuery = sweeps.find(
+      (s) => s.table === 'runs' && s.filters.some((f) => f.column === 'status' && f.value === 'rendering'),
+    )
+    expect(awaitingSelect()).toBeTruthy()
+    expect(renderingQuery).toBeTruthy()
+  })
+
+  /**
+   * The bound is not a micro-optimisation. `awaiting_image` is the one status that grows without limit
+   * in the exact scenario this sweep exists for, each row costs several round trips, and the function
+   * ceiling is 60s — an unbounded read gets the invocation killed before the two sweeps below it run.
+   * The ORDER matters independently: PostgREST caps a response at `db.max_rows`, so an unordered read
+   * of a deep backlog returns an arbitrary subset and one row could be skipped tick after tick.
+   */
+  it('bounds the queue window in SQL, stalest-first, in a slice of exactly 25', async () => {
+    await GET(req(`Bearer ${SECRET}`))
+    const select = awaitingSelect()!
+    // Ordered AND bounded by the same clock the staleness test uses. Ordering by `created_at` while
+    // measuring `queued_at` put the wrong rows in the window; and filtering the window's contents only
+    // AFTER the read let inert rows — unstamped, or malformed values sorting below a real timestamp —
+    // occupy every batch forever, starving the strands behind them.
+    const order = select.filters.find((f) => f.op === 'order')
+    expect(order?.column).toBe(QUEUED_AT_PATH)
+    expect((order?.value as { ascending?: boolean })?.ascending).toBe(true)
+    expect(select.filters.some((f) => f.op === 'gte' && f.column === QUEUED_AT_PATH)).toBe(true)
+    expect(select.filters.some((f) => f.op === 'lt' && f.column === QUEUED_AT_PATH)).toBe(true)
+    expect(select.filters.find((f) => f.op === 'limit')?.value).toBe(25)
+  })
+
+  /**
+   * `->>` yields text for ANY non-null scalar, and the comparison is lexicographic — so a malformed
+   * clock that sorts below a real ISO stamp would sit at the front of the stalest-first page every
+   * tick, be discarded by the parse check, and starve the genuine strands behind it.
+   */
+  it('does not let malformed queue clocks occupy the batch', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [
+      { id: 'run-bad1', created_at: minutesAgo(5), metadata: { graphics_queue: { queued_at: '0000x' } } },
+      { id: 'run-bad2', created_at: minutesAgo(5), metadata: { graphics_queue: { queued_at: 17 } } },
+      { id: 'run-bad3', created_at: minutesAgo(5), metadata: { graphics_queue: { queued_at: false } } },
+      { id: 'run-stale', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) },
+    ]
+    contentOutputCount = 1
+    graphicOutputs['run-stale'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 1 } })
+    expect(queuedFailWrite()!.filters.find((f) => f.op === 'eq' && f.column === 'id')!.value).toBe('run-stale')
+  })
+
+  /** The bound has to be an EFFECT, not a recorded intention. */
+  it('resolves at most one batch per tick, leaving the rest for the next tick', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = Array.from({ length: 40 }, (_, i) => ({
+      id: `run-q${i}`,
+      created_at: minutesAgo(5),
+      metadata: queuedAt(minutesAgo(90 + i)),
+    }))
+    contentOutputCount = 1
+    for (let i = 0; i < 40; i++) {
+      graphicOutputs[`run-q${i}`] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 25 } })
+  })
+
+  /** An unstamped row must not consume a slot in the bounded window. */
+  it('spends the batch on stamped rows even when unstamped ones would sort first', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [
+      { id: 'run-nostamp', created_at: minutesAgo(600), metadata: { graphics_queue: { attempts: 0 } } },
+      { id: 'run-stale', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) },
+    ]
+    contentOutputCount = 1
+    graphicOutputs['run-stale'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 1 } })
+    expect(queuedFailWrite()!.filters.find((f) => f.op === 'eq' && f.column === 'id')!.value).toBe('run-stale')
+  })
+
+  /**
+   * The queue sweep must come LAST. The `rendering` and `generating` sweeps are this endpoint's
+   * original purpose and are bounded by construction; a queue backlog must never spend their budget.
+   */
+  it('resolves rendering and generating strands BEFORE touching the queue', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    staleRendering = [{ id: 'run-r', created_at: minutesAgo(120), metadata: lastAttemptAt(minutesAgo(90)) }]
+    staleGenerating = [{ id: 'run-g' }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    graphicOutputs['run-r'] = { id: 'output-1', infographic_image: { status: 'rendering' } }
+
+    await GET(req(`Bearer ${SECRET}`))
+
+    const renderFailIdx = sweeps.findIndex(
+      (s) => s.table === 'runs' && s.update?.status === 'failed' && String(s.update?.skip_reason ?? '').includes('Graphic render failed'),
+    )
+    const generatingIdx = sweeps.findIndex(
+      (s) => s.table === 'runs' && s.update !== null && s.filters.some((f) => f.column === 'status' && f.value === 'generating'),
+    )
+    const queueFailIdx = sweeps.findIndex(
+      (s) => s.table === 'runs' && s.update?.status === 'failed' && String(s.update?.skip_reason ?? '').includes('queue never picked'),
+    )
+    expect(renderFailIdx).toBeGreaterThanOrEqual(0)
+    expect(generatingIdx).toBeGreaterThanOrEqual(0)
+    expect(queueFailIdx).toBeGreaterThan(renderFailIdx)
+    expect(queueFailIdx).toBeGreaterThan(generatingIdx)
+  })
+
+  it('leaves a queued graphic that is merely WAITING alone', async () => {
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(600), metadata: queuedAt(minutesAgo(5)) }]
+    const res = await GET(req(`Bearer ${SECRET}`))
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 0 } })
+  })
+
+  it('measures awaiting_image from QUEUED_AT, not from run creation — a retried old graphic is not reaped while waiting', async () => {
+    staleAwaiting = [{ id: 'run-retried', created_at: minutesAgo(600), metadata: queuedAt(minutesAgo(2)) }]
+    const res = await GET(req(`Bearer ${SECRET}`))
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 0 } })
+  })
+
+  /**
+   * No `created_at` fallback, deliberately. A row with no stamp is a row this sweep cannot date, and
+   * `created_at` is the one clock the module's own doc comments forbid — an ancient run re-queued
+   * seconds ago looks stale by it. Unstamped means "leave it for a human", exactly like an
+   * unparseable clock.
+   */
+  it('does not reap an awaiting_image row that carries no queued_at at all', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-nostamp', created_at: minutesAgo(600), metadata: { graphics_queue: { attempts: 0 } } }]
+    contentOutputCount = 1
+    graphicOutputs['run-nostamp'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    expect(queuedFailWrite()).toBeFalsy()
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 0 } })
+  })
+
+  it('does not reap an awaiting_image row whose queued_at is unparseable', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-odd', created_at: minutesAgo(600), metadata: { graphics_queue: { queued_at: 'nonsense' } } }]
+    const res = await GET(req(`Bearer ${SECRET}`))
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 0 } })
+  })
+
+  /**
+   * The load-bearing half of ENG-184's safety: age alone cannot tell a dead cron from a busy one.
+   * The drain claims one graphic per minute, so a burst deeper than the window's own minute count
+   * leaves its tail past the cutoff while the queue is draining perfectly healthily — and because the
+   * drain serves oldest-first, those are the rows about to be rendered.
+   */
+  it('leaves the queue alone when the drain claimed something recently', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    // A claim inside the window: the cron is alive, so this wait is depth, not strandedness.
+    claimRows = [claimedAtReceipt(minutesAgo(2))]
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    expect(queuedFailWrite()).toBeFalsy()
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 0 } })
+  })
+
+  /**
+   * The other half of that gate, and the one that keeps ENG-184 working: an OLD claim is not proof of
+   * life. Without this, the gate could suppress recovery forever on the strength of a stamp from days
+   * ago — the strand this cron exists to clear.
+   */
+  it('reaps when the drain last claimed something long before the window', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    claimRows = [claimedAtReceipt(minutesAgo(600))]
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 1 } })
+  })
+
+  /**
+   * A jsonb comparison is LEXICOGRAPHIC, so a far-future stamp sorts above every cutoff and would
+   * vouch for the drain forever — permanently disabling recovery. The probe parses and compares
+   * numerically instead, and treats a future value as corruption rather than proof of life.
+   */
+  it('ignores a future-dated claim receipt rather than trusting it forever', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    claimRows = [claimedAtReceipt('9999-01-01T00:00:00.000Z')]
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 1 } })
+  })
+
+  /**
+   * The candidate page is capped, so what matters is what can be pushed OUT of it. Corrupt stamps sort
+   * ABOVE every real one, so the page is taken oldest-first: a genuine receipt is then never crowded
+   * out by corruption. Unordered, a pile of future-dated rows fills the page, every candidate is
+   * rejected as corrupt, the live drain reads as dead, and a healthy backlog is failed.
+   */
+  it('finds a genuine claim even behind a page full of corrupt receipts', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    claimRows = [
+      ...Array.from({ length: 60 }, (_, i) => claimedAtReceipt(`9999-01-01T00:00:${String(i).padStart(2, '0')}.000Z`)),
+      claimedAtReceipt(minutesAgo(2)),
+    ]
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    expect(queuedFailWrite()).toBeFalsy()
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 0 } })
+  })
+
+  /**
+   * The receipt is written by a DIFFERENT serverless instance, so a few seconds of clock skew is
+   * ordinary. Reading it as corruption would declare a live drain dead and fail the very backlog it is
+   * working through.
+   */
+  it('treats a slightly-ahead claim receipt as ordinary skew, not corruption', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    claimRows = [claimedAtReceipt(new Date(Date.now() + 30_000).toISOString())]
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    expect(queuedFailWrite()).toBeFalsy()
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 0 } })
+  })
+
+  it('ignores an unparseable claim receipt rather than trusting it forever', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    claimRows = [claimedAtReceipt('nonsense-but-sorts-high')]
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 1 } })
+  })
+
+  /**
+   * A rejected write is not a lost CAS. One means another writer won the row (routine); the other means
+   * our own writes are failing, which needs a different investigation — the argument the drain's own
+   * `unresolved` counter already makes.
+   */
+  it('counts a rejected terminal write as unresolved, not skipped', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    terminalWriteError = { message: 'deadlock detected' }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({
+      reaped: { queuedGraphicsUnresolved: 1, queuedGraphicsSkipped: 0, queuedGraphicsFailed: 0 },
+    })
+  })
+
+  it('leaves the queue alone when the liveness probe itself fails — never reaps on "I could not find out"', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    recentClaimsError = { message: 'connection reset' }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    expect(queuedFailWrite()).toBeFalsy()
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 0 } })
+  })
+
+  it('fails a stranded queued graphic with a retryable terminal state', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    const failWrite = queuedFailWrite()
+    expect(failWrite).toBeTruthy()
+    expect(failWrite!.filters.some((f) => f.op === 'eq' && f.column === 'status' && f.value === 'awaiting_image')).toBe(
+      true,
+    )
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 1 } })
+  })
+
+  /** Nothing rendered, so the reason a human reads on the run must not claim a render failed. */
+  it('records a skip_reason that says the graphic never rendered', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+
+    await GET(req(`Bearer ${SECRET}`))
+
+    const reason = String(queuedFailWrite()!.update!.skip_reason)
+    expect(reason).toContain('never rendered')
+    expect(reason).not.toContain('render failed')
+  })
+
+  it('moves a stranded queued graphic CARD to failed too, so Retry is available', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+
+    await GET(req(`Bearer ${SECRET}`))
+
+    const cardWrite = outputWrites.find(
+      (w) => (w.infographic_image as { status?: string } | undefined)?.status === 'failed',
+    )
+    expect(cardWrite).toBeTruthy()
+  })
+
+  /**
+   * What the OPERATOR reads. The shared render-failure copy said "the image render failed after 0
+   * attempts" for a graphic that never entered a render, appended our internal cron diagnosis, and
+   * then repeated the retry instruction its own tail already gives.
+   */
+  it('tells the operator the queue never picked it up — no attempt count, no internal cron state, one retry instruction', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [
+      {
+        id: 'run-q',
+        created_at: minutesAgo(5),
+        metadata: queuedAt(minutesAgo(90)),
+        conversation_id: 'conv-1',
+        client_workspace_id: 'ws-1',
+      },
+    ]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    conversationRows = [{ id: 'conv-1' }]
+
+    await GET(req(`Bearer ${SECRET}`))
+
+    const notice = String(sweeps.find((s) => s.table === 'agent_messages')?.update?.content ?? '')
+    expect(notice).toContain("didn't pick it up in time")
+    expect(notice).not.toContain('0 attempts')
+    expect(notice).not.toContain('misconfigured')
+    expect(notice.match(/retry the image from the card/gi) ?? []).toHaveLength(1)
+  })
+
+  /** The cross-tenant guard: a conversation belonging to another workspace gets NO message. */
+  it('posts no notice when the run\'s conversation belongs to a different workspace', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [
+      {
+        id: 'run-q',
+        created_at: minutesAgo(5),
+        metadata: queuedAt(minutesAgo(90)),
+        conversation_id: 'conv-foreign',
+        client_workspace_id: 'ws-1',
+      },
+    ]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    conversationRows = [] // the workspace-scoped lookup finds nothing
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    expect(sweeps.some((s) => s.table === 'agent_messages')).toBe(false)
+    // Still a real terminal outcome — the run is failed, only the notice is withheld.
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 1 } })
+  })
+
+  it('completes — never fails — a stranded queued graphic whose image already landed', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    // The attach writes `image_url` and `status: 'completed'` in one payload, so this is the shape a
+    // lost completion write actually leaves behind.
+    graphicOutputs['run-q'] = {
+      id: 'output-1',
+      infographic_image: { status: 'completed', image_url: 'https://cdn.example/run-q/v1.png' },
+    }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 0, queuedGraphicsCompleted: 1 } })
+    expect(queuedFailWrite()).toBeFalsy()
+  })
+
+  /**
+   * `image_url` alone does not mean THIS attempt's picture landed. An operator Retry re-queues the run
+   * with the card set to `pending` while leaving the PREVIOUS render's `image_url` in place. Completing
+   * on the URL alone answers the retry with the old artwork, counts it a success, and — because
+   * `requeueGraphicRun` CAS's on `failed` — leaves the operator no Retry button at all.
+   */
+  it('does not complete a re-queued graphic from the PREVIOUS render\'s image', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = {
+      id: 'output-1',
+      infographic_image: { status: 'pending', image_url: 'https://cdn.example/run-q/v1.png' },
+    }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsCompleted: 0, queuedGraphicsFailed: 1 } })
+  })
+
+  /**
+   * A `pending` card with a URL is genuinely AMBIGUOUS, and this pins which way the tie breaks.
+   *
+   * It is either an operator retry carrying the previous render's URL, or a worker requeue after a
+   * successful attach. `attempts` cannot separate them — an operator retry the drain has already
+   * claimed and fast-fail-requeued arrives with `attempts` at 1, exactly like the second case. So
+   * `pending` decides, and the cost lands on the recoverable side: at worst one wasted re-render on a
+   * piece whose picture existed, rather than a silent wrong answer with the Retry path removed.
+   */
+  it('fails — not completes — any pending card carrying a URL, whatever the attempt count', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90), 1) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = {
+      id: 'output-1',
+      infographic_image: { status: 'pending', image_url: 'https://cdn.example/run-q/v1.png' },
+    }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsCompleted: 0, queuedGraphicsFailed: 1 } })
+  })
+
+  /**
+   * The interleaving a status-only CAS cannot see: the drain claims this row, fails fast, and requeues
+   * it with a FRESH `queued_at` while the reaper is still working through its batch. The row is back in
+   * `awaiting_image`, so status alone still matches — and live retry work would be failed on the
+   * strength of a clock that no longer exists.
+   */
+  it('skips — writes nothing — when the row was requeued with a fresh stamp mid-sweep', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    // By the time the terminal write lands, the drain has requeued it.
+    concurrentRunStates = { 'run-q': { status: 'awaiting_image', queuedAt: minutesAgo(1) } }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({
+      reaped: { queuedGraphicsFailed: 0, queuedGraphicsCompleted: 0, queuedGraphicsSkipped: 1 },
+    })
+    expect(outputWrites.some((w) => (w.infographic_image as { status?: string } | undefined)?.status === 'failed')).toBe(
+      false,
+    )
+  })
+
+  it('skips when the drain claimed the row into rendering mid-sweep', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    concurrentRunStates = { 'run-q': { status: 'rendering' } }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({
+      reaped: { queuedGraphicsFailed: 0, queuedGraphicsSkipped: 1 },
+    })
   })
 
   it('leaves a render that is merely SLOW alone', async () => {
@@ -187,7 +832,7 @@ describe('the reaper and the graphics queue (KTD4)', () => {
 
     const res = await GET(req(`Bearer ${SECRET}`))
 
-    const failWrite = sweeps.find((s) => s.update?.status === 'failed' && String(s.update?.skip_reason ?? '').includes('Graphic render'))
+    const failWrite = sweeps.find((s) => s.table === 'runs' && s.update?.status === 'failed' && String(s.update?.skip_reason ?? '').includes('Graphic render'))
     expect(failWrite).toBeTruthy()
     // CAS'd on `rendering`, so a worker that finishes in the same instant is never overwritten.
     expect(failWrite!.filters.some((f) => f.op === 'eq' && f.column === 'status' && f.value === 'rendering')).toBe(true)
@@ -232,12 +877,31 @@ describe('the reaper and the graphics queue (KTD4)', () => {
 
     await expect(res.json()).resolves.toMatchObject({ reaped: { graphicsRequeued: 1, graphicsFailed: 0 } })
     // Back on the queue, not terminal — and the card follows, so it reads as queued rather than dead.
-    const requeue = sweeps.find((s) => s.update?.status === 'awaiting_image')
+    const requeue = sweeps.find((s) => s.table === 'runs' && s.update?.status === 'awaiting_image')
     expect(requeue).toBeTruthy()
     expect(requeue!.filters.some((f) => f.op === 'eq' && f.column === 'status' && f.value === 'rendering')).toBe(true)
     expect(
       outputWrites.some((w) => (w.infographic_image as { status?: string } | undefined)?.status === 'pending'),
     ).toBe(true)
+  })
+
+  /**
+   * The requeue has to re-stamp the queue clock, or the row it puts back on the queue is one the
+   * stranded-queue sweep cannot date.
+   */
+  it('re-stamps queued_at when it puts a killed render back on the queue', async () => {
+    staleRendering = [
+      { id: 'run-r', created_at: minutesAgo(120), metadata: claimedAt(minutesAgo(90)), conversation_id: null },
+    ]
+    contentOutputCount = 1
+    graphicOutputs['run-r'] = { id: 'output-1', infographic_image: { status: 'rendering' } }
+
+    await GET(req(`Bearer ${SECRET}`))
+
+    const requeue = sweeps.find((s) => s.table === 'runs' && s.update?.status === 'awaiting_image')!
+    const meta = requeue.update!.metadata as { graphics_queue?: { queued_at?: string } }
+    expect(typeof meta.graphics_queue?.queued_at).toBe('string')
+    expect(Number.isFinite(Date.parse(meta.graphics_queue!.queued_at!))).toBe(true)
   })
 
   it('fails a killed render only once its budget is spent', async () => {
@@ -273,7 +937,7 @@ describe('the reaper and the graphics queue (KTD4)', () => {
     const res = await GET(req(`Bearer ${SECRET}`))
 
     await expect(res.json()).resolves.toMatchObject({ reaped: { graphicsFailed: 0, graphicsCompleted: 1 } })
-    const failWrite = sweeps.find((s) => s.update?.status === 'failed' && String(s.update?.skip_reason ?? '').includes('Graphic render'))
+    const failWrite = sweeps.find((s) => s.table === 'runs' && s.update?.status === 'failed' && String(s.update?.skip_reason ?? '').includes('Graphic render'))
     expect(failWrite).toBeFalsy()
   })
 

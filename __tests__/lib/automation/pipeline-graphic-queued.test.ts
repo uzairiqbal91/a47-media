@@ -178,6 +178,24 @@ describe('ENG-179 U1 — the graphic row lands before the image', () => {
     expect(terminal.completed_at).toBeUndefined()
   })
 
+  /**
+   * ENG-184: the flip into `awaiting_image` is the FIRST writer of the queue clock, and the
+   * stranded-queue sweep has no `created_at` fallback to fall back on. A flip that forgets the stamp
+   * produces a row the sweep can never date, which is the strand this feature exists to end.
+   */
+  it('stamps queued_at on the flip, giving the stranded-queue sweep a clock to measure', async () => {
+    const { client, recorded } = makeClient({ storyboard: STORYBOARD_WITH_CAPTION })
+    const before = Date.now()
+
+    await generateContentForRun(RUN_ID, client)
+
+    const terminal = recorded.runUpdates.at(-1)!
+    const stamp = (terminal.metadata as { graphics_queue?: { queued_at?: string } } | undefined)?.graphics_queue
+      ?.queued_at
+    expect(typeof stamp).toBe('string')
+    expect(Date.parse(stamp!)).toBeGreaterThanOrEqual(before)
+  })
+
   it('reports the queued state to its caller so the agent can say "queued"', async () => {
     const { client } = makeClient({ storyboard: STORYBOARD_WITH_CAPTION })
     const result = await generateContentForRun(RUN_ID, client)

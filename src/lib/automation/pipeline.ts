@@ -32,6 +32,7 @@ import { normalizeSources, appendFootnoteToTextContent } from '@/lib/content/sou
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { buildQueuedInfographicMetadata, resolveGraphicCaption } from '@/lib/content/infographic-image'
 import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
+import { metadataForAwaitingImage } from '@/lib/content/graphics-queue'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
@@ -929,14 +930,14 @@ Transform this storyboard into publish-ready content that matches the creator's 
   //
   // ENG-179: a graphic stops one step short. Its row is saved and its copy is publishable, but the
   // picture is still outstanding, so the run goes to `awaiting_image` — the state the graphics-queue
-  // worker claims from and the state the reaper deliberately does NOT sweep (a queued graphic
-  // legitimately sits here for minutes waiting for a tick). `completed_at` stays null until the
-  // image actually lands; stamping it now would record a completion that has not happened.
+  // worker claims from. The reaper sweeps it on its own longer window if the cron never picks it up
+  // (ENG-184). `completed_at` stays null until the image actually lands; stamping it now would record
+  // a completion that has not happened.
   const { error: completionFlipError } = await client
     .from('runs')
     .update(
       queuedForImage
-        ? { status: RUN_STATUS_AWAITING_IMAGE }
+        ? { status: RUN_STATUS_AWAITING_IMAGE, metadata: metadataForAwaitingImage(run.metadata) }
         : { status: 'completed', completed_at: new Date().toISOString() },
     )
     .eq('id', runId)

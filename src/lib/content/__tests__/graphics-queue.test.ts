@@ -281,6 +281,71 @@ describe('failure, retry budget and notification', () => {
     expect(db.agent_messages).toHaveLength(0)
   })
 
+  /**
+   * ENG-184: every writer that puts a run back into `awaiting_image` must RE-STAMP `queued_at`, because
+   * that stamp is the only clock the stranded-queue sweep will measure. Without it the sweep has nothing
+   * to date the row by, and the row waits forever — the strand this whole feature exists to end.
+   */
+  it('re-stamps queued_at when a failed attempt goes back on the queue', async () => {
+    const db = seed()
+    renderMock.mockRejectedValue(new Error('provider 503'))
+
+    await drainGraphicsQueue(makeClient(db))
+
+    const stamp = (db.runs[0].metadata as any).graphics_queue.queued_at
+    expect(typeof stamp).toBe('string')
+    expect(Number.isFinite(Date.parse(stamp))).toBe(true)
+    // The claim's clock does NOT survive the trip back to the queue: leaving it would let the
+    // stranded-RENDER sweep measure a row that is no longer rendering.
+    expect((db.runs[0].metadata as any).graphics_queue.rendering_started_at).toBeUndefined()
+  })
+
+  /**
+   * ENG-184: `last_claim_at` is the reaper's ONLY evidence that the queue is being served, and it is
+   * the one key here that must survive every transition.
+   *
+   * `rendering_started_at` cannot do this job: every write that ends a render rebuilds `graphics_queue`
+   * from its whitelist and erases it, so a probe reading it asks "is something rendering in this exact
+   * instant" — which a drain that is alive but between renders answers NO, and a render that fails fast
+   * never registers at all. The reaper would then declare a healthy backlog stranded.
+   */
+  it('stamps a claim receipt that SURVIVES the render outcome', async () => {
+    const before = Date.now()
+
+    // (a) a successful render, which completes the run
+    const okDb = seed()
+    renderMock.mockResolvedValue(OK_RENDER)
+    await drainGraphicsQueue(makeClient(okDb))
+    const afterSuccess = (okDb.runs[0].metadata as any).graphics_queue.last_claim_at
+    expect(okDb.runs[0].status).toBe('completed')
+    expect(typeof afterSuccess).toBe('string')
+    expect(Date.parse(afterSuccess)).toBeGreaterThanOrEqual(before)
+
+    // (b) a fast failure that goes back on the queue — the case that left no trace at all
+    const requeueDb = seed()
+    renderMock.mockRejectedValue(new Error('Storyboard not found'))
+    await drainGraphicsQueue(makeClient(requeueDb))
+    expect(requeueDb.runs[0].status).toBe(RUN_STATUS_AWAITING_IMAGE)
+    expect(typeof (requeueDb.runs[0].metadata as any).graphics_queue.last_claim_at).toBe('string')
+
+    // (c) a terminal failure, which rebuilds the whole object
+    const failDb = seed({ attempts: MAX_GRAPHIC_ATTEMPTS - 1 })
+    renderMock.mockRejectedValue(new Error('provider 503'))
+    await drainGraphicsQueue(makeClient(failDb))
+    expect(failDb.runs[0].status).toBe('failed')
+    expect(typeof (failDb.runs[0].metadata as any).graphics_queue.last_claim_at).toBe('string')
+  })
+
+  /** An operator Retry must not erase the receipt either — it goes through the same writer. */
+  it('keeps the claim receipt across an operator retry', async () => {
+    const db = seed({ status: 'failed', attempts: MAX_GRAPHIC_ATTEMPTS })
+    ;(db.runs[0].metadata as any).graphics_queue.last_claim_at = '2026-07-26T10:00:00.000Z'
+
+    await requeueGraphicRun(makeClient(db), RUN_A)
+
+    expect((db.runs[0].metadata as any).graphics_queue.last_claim_at).toBe('2026-07-26T10:00:00.000Z')
+  })
+
   it('AE5 — attempts exhausted fails the run with its reason, and posts ONE message to the originating conversation', async () => {
     const db = seed({ attempts: MAX_GRAPHIC_ATTEMPTS - 1 })
     renderMock.mockRejectedValue(new Error('provider 503'))
@@ -586,6 +651,23 @@ describe('retry (AE6 / R11)', () => {
     expect(graphic.status).toBe('pending')
     expect(graphic.error).toBeNull()
     expect(graphic.caption).toBe('A caption')
+  })
+
+  /**
+   * ENG-184: the operator's Retry is the writer most obviously in need of a fresh stamp — the run it
+   * re-queues may have been created hours ago, so a stranded-queue sweep measuring `created_at` would
+   * kill the retry on its very first tick. That is why the sweep has no `created_at` fallback at all,
+   * and why this stamp is load-bearing rather than decorative.
+   */
+  it('stamps queued_at on an operator retry, so the queue sweep dates the RETRY and not the run', async () => {
+    const db = seed({ status: 'failed', attempts: MAX_GRAPHIC_ATTEMPTS })
+    const before = Date.now()
+
+    await requeueGraphicRun(makeClient(db), RUN_A)
+
+    const stamp = (db.runs[0].metadata as any).graphics_queue.queued_at
+    expect(typeof stamp).toBe('string')
+    expect(Date.parse(stamp)).toBeGreaterThanOrEqual(before)
   })
 
   it('a retry produces exactly ONE new render on the next tick', async () => {
