@@ -118,6 +118,8 @@ The billing shape for a generation whose true cost is unknown until the provider
 ### Drain
 The recurring background pass that claims pending generation work and submits it to the paid provider. The drain trusts the pending state itself — it performs no charged-state check of its own — which is why work must never become drain-visible before its Credit deduction has committed (see Deduct-first). It claims each item with a compare-and-swap so a concurrent pass cannot submit the same work twice.
 
+The claim decides ownership against the store, not against a deployment, so *whichever* process reaches a pending item first owns it — including one running different code from the one that queued it. Pending work is therefore addressed to the queue rather than to whoever created it, and cannot be reserved for a particular reader.
+
 ### Deduct-first
 The mandatory ordering for paid generation work: mint the work's Dedupe id, durably link it to the parent record, commit the Credit deduction, and only then create the drain-visible pending work — so the Drain can never submit uncharged work (the Free-render window). The pre-charge link is load-bearing, not bookkeeping: it is what keeps a charge traceable if the process dies before the work record exists, letting a background heal find the landed charge by its Dedupe id and refund it exactly. A failure to persist the link aborts before any money moves; compensation errs toward the house keeping an extra charge, never toward a free render or a double refund.
 
