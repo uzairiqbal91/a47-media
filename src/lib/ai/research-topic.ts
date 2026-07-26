@@ -130,6 +130,16 @@ export interface ResearchedArticle {
   /** URLs the operator supplied that were read and pinned, in paste order. Empty for a plain topic. */
   pinned_urls: string[]
   /**
+   * Links we FOLLOWED from a pasted post and could not read (ENG-176 A2/A3).
+   *
+   * A STRUCTURED field, not a sentence, and that is the fix rather than a nicety. On 2026-07-26 the
+   * refusal string began "I did read: https://x.com/…" and the agent reported it to the operator as
+   * "I wasn't able to read that X/Twitter link directly" — the exact opposite of what happened. A
+   * model will compress a two-part result into its more familiar one-part shape; a field it has to
+   * read separately will not compress.
+   */
+  unread_urls?: string[]
+  /**
    * Pinned URLs whose page offered no headline and no title, so their excerpt is a head slice
    * (KTD21). REPORTING ONLY — present so the operator can be told a source read thin. Nothing
    * branches on it: ENG-170 KTD5 rejected thinness thresholds, and this does not reintroduce one.
@@ -604,6 +614,9 @@ export function extractUrls(text: string): string[] {
   return Array.from(new Set(found.map((u) => u.replace(/[.,;:!?]+$/, ''))))
 }
 
+/** Where a read came from. The distinction decides whether its failure is fatal — see below. */
+type ReadOrigin = 'operator' | 'followed'
+
 /**
  * The MATCHING KEY for "is this the same pasted URL?" (ENG-176 U6).
  *
@@ -637,20 +650,32 @@ export function canonicalizePastedUrl(raw: string): string {
 }
 
 /**
- * Flatten each read and the one destination it followed into a single ordered list (ENG-176 U3).
+ * Flatten each read and the one destination it followed into a single ordered list, TAGGED with
+ * where it came from (ENG-176 U3 + A2).
  *
- * A followed destination that FAILED still appears — as a named failure right after its post. The
- * reader deliberately does not let a dead destination fail the post that pointed at it (so we can
- * still say what WAS reachable), and this is where that partial result becomes the turn's decision:
- * the failure lands in the same list as any other, so the refusal path names it and no content is
- * produced (F3/AE4). Never a piece written from the reachable fragment while implying the whole was
- * read.
+ * ── Why the tag is the whole point ──
+ * The first cut of this dropped the distinction, and the smoke test found what that costs. An
+ * operator pasted `x.com/trq212/status/2080710971228918066`; the post read perfectly — 184 chars of
+ * real text, author, timestamp — and then the link it pointed at turned out to be an X Article,
+ * which is not publicly readable. Because every entry looked alike, that destination's failure was
+ * treated as fatal and the turn produced NOTHING from a post we had successfully read.
+ *
+ * R14 makes the OPERATOR's pasted URL terminal, and the operator pasted the post, not the article.
+ * Following the link was OUR initiative; its failure is ours to REPORT, not the operator's turn to
+ * lose. This also restores at the turn level the property U3 already had inside the reader: "a
+ * destination that fails to read does not fail the post that pointed at it."
+ *
+ * This deliberately overrides the ENG-176 plan's F3/AE4 outcome ("nothing is produced"). What that
+ * outcome was defending — never writing from a fragment while IMPLYING the whole was read — is
+ * defended better by stating plainly what was and was not read, which is what `unread_urls` carries.
  */
-function flattenReads(reads: OperatorUrlRead[]): OperatorUrlRead[] {
-  const out: OperatorUrlRead[] = []
+function flattenReads(reads: OperatorUrlRead[]): Array<{ origin: ReadOrigin; read: OperatorUrlRead }> {
+  const out: Array<{ origin: ReadOrigin; read: OperatorUrlRead }> = []
   for (const read of reads) {
-    out.push(read)
-    if (read.ok && read.followed) out.push(...read.followed)
+    out.push({ origin: 'operator', read })
+    if (read.ok && read.followed) {
+      for (const followed of read.followed) out.push({ origin: 'followed', read: followed })
+    }
   }
   return out
 }
@@ -720,30 +745,41 @@ export async function researchTopicToArticle(params: {
 
   let pinned: VerifiedSource[] = []
   let pinnedThin: string[] = []
+  /** Followed destinations that did not read. Reported to the operator; never fatal (A2). */
+  let unreadUrls: string[] = []
   if (sourceUrls.length > 0) {
     // A post's followed destination (U3) is flattened in right after the post that pointed at it, so
     // the cited set reads in the order the operator would narrate it: "this post, and the article it
     // links to". `followed` entries are PINNED CITATIONS with SEARCH-CLASS trust (KTD27) — the
     // operator's paste is what put them in the set, but they did not name where the post points.
     //
-    // The shared `fetchBudget` matters MORE on this path than on the search one: a post plus its
-    // followed destination is two fetches per pasted URL, so the call-counting rate limit sees even
-    // less of the real fan-out, and the byte cap is what actually bounds it.
+    // The shared `fetchBudget` matters MORE here than on the search path: a post plus the one link
+    // it points at is two fetches per pasted URL, so the call-counting rate limit sees even less of
+    // the real fan-out and the byte cap is what actually bounds it.
     const reads = flattenReads(await readOperatorUrls(sourceUrls, { budget: fetchBudget }))
-    const failures = reads.filter((r): r is Extract<typeof r, { ok: false }> => !r.ok)
-    if (failures.length > 0) {
-      // TERMINAL (KTD3/R14/R16). No search substitute, no partial piece: with no excerpt there is
-      // nothing to cite, and a piece written from the sources that DID read while implying the whole
-      // set was read is the dishonesty this refusal exists to prevent.
-      const succeeded = reads.filter((r) => r.ok).map((r) => r.url)
+
+    // TERMINAL only for a URL the OPERATOR pasted (R14/R16/KTD3). No search substitute, no partial
+    // piece: with no excerpt for a source they named, there is nothing honest to cite.
+    const operatorFailures = reads
+      .filter((r) => r.origin === 'operator' && !r.read.ok)
+      .map((r) => r.read as Extract<OperatorUrlRead, { ok: false }>)
+    if (operatorFailures.length > 0) {
+      const succeeded = reads.filter((r) => r.read.ok).map((r) => r.read.url)
       return {
         ok: false,
         reason: 'pinned_read_failed',
-        error: describePinnedReadFailure(failures, succeeded),
+        error: describePinnedReadFailure(operatorFailures, succeeded),
         status: 422,
       }
     }
-    const ok = reads.filter((r): r is Extract<typeof r, { ok: true }> => r.ok)
+
+    // A FOLLOWED destination that did not read is reported, not fatal (A2). It contributes no
+    // excerpt and is cited nowhere — it simply becomes something the operator is told about.
+    unreadUrls = reads
+      .filter((r) => r.origin === 'followed' && !r.read.ok)
+      .map((r) => r.read.url)
+
+    const ok = reads.filter((r) => r.read.ok).map((r) => r.read as Extract<OperatorUrlRead, { ok: true }>)
     pinned = ok.map((r) => r.source)
     pinnedThin = ok.filter((r) => r.thin).map((r) => r.url)
   }
@@ -967,6 +1003,7 @@ export async function researchTopicToArticle(params: {
       sources,
       pinned_urls: pinned.map((sv) => sv.candidate.url),
       ...(pinnedThin.length > 0 ? { thin_urls: pinnedThin } : {}),
+      ...(unreadUrls.length > 0 ? { unread_urls: unreadUrls } : {}),
     },
   }
 }

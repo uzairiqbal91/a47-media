@@ -662,7 +662,10 @@ describe('U3 — one hop from the post, and only one', () => {
     expect(dest?.ok).toBe(false)
     if (dest?.ok !== false) return
     expect(dest.url).toBe('http://x.com/i/article/2080703729385512960')
-    expect(dest.reason).toBe('social_host')
+    // A4: its OWN reason, not the generic host rule — an X Article is the same author's long-form
+    // body, and "that social platform does not let us read posts" tells the operator nothing useful
+    // about a post we DID read.
+    expect(dest.reason).toBe('unsupported_target')
   })
 
   it('a destination that fails to read does NOT fail the post that pointed at it', async () => {

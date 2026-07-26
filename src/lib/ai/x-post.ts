@@ -64,6 +64,24 @@ export type XPostResult =
    */
   | { ok: false; reason: 'unsupported_target' | 'fetch_failed' }
 
+/**
+ * True for an X ARTICLE — X's own long-form format, `x.com/i/article/<id>`.
+ *
+ * Not publicly readable by anyone without the app, and NOT a status: its trailing digits are an
+ * article id, so parsing them as a status id would fetch a different, unrelated post and cite it as
+ * the operator's source. Recognised explicitly so it earns its own message (ENG-176 A4) instead of
+ * the generic "that social platform does not let us read posts", which tells an operator whose post
+ * we DID read nothing useful about what to do next.
+ */
+export function isXArticle(url: string): boolean {
+  if (!isXHost(url)) return false
+  try {
+    return /^\/i\/article\//.test(new URL(url).pathname)
+  } catch {
+    return false
+  }
+}
+
 /** True for any URL on an X host, whether or not it is a status. */
 export function isXHost(url: string): boolean {
   let host: string

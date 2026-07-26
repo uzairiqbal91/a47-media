@@ -226,29 +226,33 @@ const SOURCE_CUES = [
 ] as const
 
 /**
- * Cue matching is WORD-BOUNDED, not a bare substring test.
+ * The operator's PROSE, with every URL removed.
  *
- * A plain `includes()` fires `source` on "re**source**", `story` on "**story**board" and `mimic` on
- * "**mimic**king". The reference direction is the dangerous one: a stray reference cue classifies a
- * genuine pasted source as `reference_routed`, which CLEARS the gate — so the one structural guard
- * against "the operator's URL was never read" stops covering the turn, and the run looks fine. That
- * is the ENG-176 defect itself, re-entered through the guard meant to prevent it.
- *
- * Boundaries are non-alphanumeric rather than `\b` so a cue that already contains a hyphen or a space
- * ("re-create", "reference image") still anchors on both ends. Compiled once — this runs per URL per
- * turn.
+ * A URL is a machine string the operator copied, not language they composed, so words inside it carry
+ * no intent — and scanning them for cue words produces exactly the wrong answer. Measured
+ * 2026-07-26: `Recreate this style for me https://instagram.com/p/…?utm_source=ig_web_copy_link`
+ * matched the reference cue "recreate" AND the source cue "source" (inside `utm_source=`), so a
+ * perfectly clear instruction was classified as ambiguous, the turn gate blocked the generation, and
+ * the agent asked the operator a question they had already answered. Instagram, Facebook and X all
+ * append `utm_source` to their share links, so this broke the visual-reference flow for essentially
+ * every social link — and a URL path containing `/article/` or `/story/` does the same thing.
  */
-function compileCues(cues: readonly string[]): RegExp[] {
-  return cues.map(
-    (c) => new RegExp(`(?:^|[^a-z0-9])${c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[^a-z0-9]|$)`, 'i'),
-  )
+function operatorProse(message: string): string {
+  return message.replace(/\bhttps?:\/\/[^\s<>"'`\])}]+/gi, ' ').toLowerCase()
 }
 
-const REFERENCE_CUE_PATTERNS = compileCues(REFERENCE_CUES)
-const SOURCE_CUE_PATTERNS = compileCues(SOURCE_CUES)
-
-function hasCue(haystack: string, patterns: readonly RegExp[]): boolean {
-  return patterns.some((p) => p.test(haystack))
+/**
+ * Whole-WORD cue match against the operator's prose.
+ *
+ * Substring matching was the second half of the same defect: "resource" contains "source", "reporter"
+ * contains "report". Multi-word cues ("write about this") are matched as phrases with word boundaries
+ * at each end, so they behave the same way.
+ */
+function hasCue(prose: string, cues: readonly string[]): boolean {
+  return cues.some((cue) => {
+    const escaped = cue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?:[^\\p{L}\\p{N}]|$)`, 'u').test(prose)
+  })
 }
 
 function isVideoHost(url: string): boolean {
@@ -270,15 +274,13 @@ function isVideoHost(url: string): boolean {
  * that cannot be text at all short-circuits both (R27/KTD20).
  */
 export function classifyPastedUrl(url: string, message: string): UrlResolutionState {
+  // The raster/video short-circuit reads the PATH, not the whole URL: a `?share=card.png` query
+  // parameter used to answer for the page and clear the gate with no read at all.
   if (hasNonTextPath(url) || isVideoHost(url)) return 'reference_routed'
-  // Cues are the OPERATOR'S WORDS, so the URLs come out before matching. A news URL routinely carries
-  // cue words in its own path — `/news/story/…`, `/article/…`, `/2026/07/how-to-recreate-…` — and left
-  // in the haystack the link classifies itself: `recreate` in a slug fires a reference cue, the URL is
-  // marked `reference_routed`, the gate CLEARS, and the operator's source is silently never read. That
-  // is the exact defect ENG-176 exists to close, reachable through the guard meant to close it.
-  const lower = message.replace(/\bhttps?:\/\/[^\s<>"'`\])}]+/gi, ' ').toLowerCase()
-  const reference = hasCue(lower, REFERENCE_CUE_PATTERNS)
-  const source = hasCue(lower, SOURCE_CUE_PATTERNS)
+  // Cues are read from the operator's PROSE only — never from inside a URL (see `operatorProse`).
+  const prose = operatorProse(message)
+  const reference = hasCue(prose, REFERENCE_CUES)
+  const source = hasCue(prose, SOURCE_CUES)
   if (reference && source) return 'asked'
   if (reference) return 'reference_routed'
   return 'unresolved'
@@ -642,7 +644,8 @@ async function executeResearchTopic(
       source_count: result.article.sources.length,
       // ENG-176: what the operator must be told about their own links. `pinned_urls` is what we
       // actually read and will cite; `thin_urls` is KTD21 metadata — report it, never act on it.
-      ...(result.article.pinned_urls.length > 0 ? { pinned_urls: result.article.pinned_urls } : {}),
+      ...(result.article.pinned_urls.length > 0 ? { read_urls: result.article.pinned_urls } : {}),
+      ...(result.article.unread_urls?.length ? { unread_urls: result.article.unread_urls } : {}),
       ...(result.article.thin_urls?.length ? { thin_urls: result.article.thin_urls } : {}),
       // Carry the real cited sources through — NOT just the count. Two consumers need them:
       // (1) the model's next turn, so it can cite real URLs instead of hallucinating them; and

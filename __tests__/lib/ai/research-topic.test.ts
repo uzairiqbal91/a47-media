@@ -1325,10 +1325,12 @@ describe('ENG-176 U3/U8 — a pasted post, and the destination it points at', ()
     expect(persisted[1].url).toBe(ARTICLE)
   })
 
-  it('Covers AE4. a post whose linked Article is unreachable produces NO content, and says so', async () => {
+  it('A2. a post whose linked Article is unreachable STILL produces content, and names the miss', async () => {
     // The measured status: its only outbound link is an `x.com/i/article/…` long-form body that is
-    // not publicly readable. F3 is explicit that nothing is produced — never a piece written from the
-    // reachable fragment while implying the whole was read.
+    // not publicly readable. The ENG-176 plan's F3/AE4 required NO content here; the 2026-07-26 smoke
+    // test showed what that costs — a post we read perfectly (184 chars, author, timestamp) produced
+    // nothing because a link WE chose to follow did not resolve. R14 makes the OPERATOR's pasted URL
+    // terminal, and the operator pasted the post, not the article.
     vi.mocked(readOperatorUrls).mockResolvedValue([
       {
         ok: true,
@@ -1342,21 +1344,33 @@ describe('ENG-176 U3/U8 — a pasted post, and the destination it points at', ()
             ok: false,
             url: 'http://x.com/i/article/2080703729385512960',
             finalUrl: 'http://x.com/i/article/2080703729385512960',
-            reason: 'social_host',
+            reason: 'unsupported_target',
             httpStatus: null,
           },
         ],
       },
     ])
 
+    const { result, persisted } = await run()
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    // The post is cited — the whole point.
+    expect(persisted[0].url).toBe(POST)
+    // The unreachable destination is NAMED, and cited nowhere.
+    expect(result.article.unread_urls).toEqual(['http://x.com/i/article/2080703729385512960'])
+    expect(persisted.map((s) => s.url)).not.toContain('http://x.com/i/article/2080703729385512960')
+    // read_urls and unread_urls are disjoint, so the agent cannot report one as the other.
+    expect(result.article.pinned_urls).toEqual([POST])
+  })
+
+  it('A2. the OPERATOR\'s own unreadable URL is still terminal — the R14 half is unchanged', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([
+      { ok: false, url: POST, finalUrl: POST, reason: 'timeout', httpStatus: null },
+    ])
     const { result, insert } = await run()
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.reason).toBe('pinned_read_failed')
-    // The operator is told BOTH halves: what was read, and what was not.
-    expect(result.error).toContain(`I did read: ${POST}`)
-    expect(result.error).toContain('x.com/i/article/2080703729385512960')
-    expect(result.error).toMatch(/paste the text|Paste the text/)
     expect(insert).toBeUndefined()
   })
 })

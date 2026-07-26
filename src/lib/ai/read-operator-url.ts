@@ -59,7 +59,7 @@ import {
   type FetchedSourcePage,
 } from '@/lib/ai/verify-sources'
 import { EXCERPT_MAX_CHARS, MAX_PINNED_SOURCES } from '@/lib/content/source-budget'
-import { fetchXPost, isXHost } from '@/lib/ai/x-post'
+import { fetchXPost, isXHost, isXArticle } from '@/lib/ai/x-post'
 import { isSocialHost } from '@/lib/net/social-hosts'
 import type { WebSource } from '@/lib/ai/research-topic'
 
@@ -256,6 +256,14 @@ export async function readOperatorUrl(
   // The HTML at an `x.com/…/status/…` URL is a 246 KB JavaScript shell; reading it "succeeds" with
   // chrome, which is worse than refusing. An X URL that is NOT a status (an `/i/article/…` long-form
   // body) is refused outright rather than fetched as a status.
+  // An X Article is the SAME author's own long-form body, linked from their own post. The trust rule
+  // is unchanged — it is still not exempt, and it is still not fetched — but it earns its own typed
+  // reason so the operator is told the specific thing that happened rather than a generic host rule
+  // (ENG-176 A4). Checked before the social-host rule, which would otherwise swallow it.
+  if (isXArticle(url)) {
+    return { ok: false, url, finalUrl: url, reason: 'unsupported_target', httpStatus: null }
+  }
+
   // KTD27 — a FOLLOWED destination holds SEARCH-class trust, so a social host is rejected here,
   // BEFORE any outbound request. The verifier's own check is on the FINAL resolved host and is
   // therefore necessarily post-fetch (it exists to catch a redirect); this pre-check is the cheap
