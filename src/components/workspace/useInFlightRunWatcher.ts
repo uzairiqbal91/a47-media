@@ -75,6 +75,9 @@ export function useInFlightRunWatcher({
   // would restart the effect and thus the chain.
   const watchedRef = useRef<Set<string> | null>(null)
   const landedRef = useRef(false)
+  // Was the landing a graphic handing off to the render queue, rather than a finished piece? The
+  // copy differs: "Content ready" is a lie about a graphic whose picture has not been drawn yet.
+  const queuedRef = useRef(false)
 
   useEffect(() => {
     if (!enabled) return
@@ -160,6 +163,7 @@ export function useInFlightRunWatcher({
           // Its copy IS the landing, so the feed still gets its refetch.
           watched.delete(id)
           landedRef.current = true
+          queuedRef.current = true
         } else if (FAILED.has(run.status)) {
           watched.delete(id)
           toast.error("That content didn't generate. You can ask the agent to try again.")
@@ -168,11 +172,17 @@ export function useInFlightRunWatcher({
 
       if (landedRef.current) {
         landedRef.current = false
+        const wasQueued = queuedRef.current
+        queuedRef.current = false
         onGenerationLanded()
         // A run adopted here carries no conversation attribution, so its placeholder shows in the
         // unscoped Content Library only (see ADOPTED_RUN_GENERATION) — point the operator there
         // rather than at "the feed", which they may be reading scoped to one chat.
-        toast.success("Content ready — it's in the Content Library.")
+        toast.success(
+          wasQueued
+            ? "Copy ready — it's in the Content Library. The image is queued and will appear on the card."
+            : "Content ready — it's in the Content Library.",
+        )
       }
 
       if (watched.size === 0) {

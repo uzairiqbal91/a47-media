@@ -209,6 +209,28 @@ describe('U6 — a failed graphic is retryable in the feed', () => {
     expect(retryCalls[0]).toContain('/api/content-feed/co-graphic/retry-graphic')
   })
 
+  /**
+   * Two failed graphics in one feed is ordinary — a provider outage fails every render in its
+   * window. With a single shared lock, retrying A disabled B's button and swallowed a click on B
+   * with no error, so the operator pressed a live-looking control and nothing happened.
+   */
+  it('retries two different cards independently', async () => {
+    items = [
+      graphicItem({ id: 'co-a', runId: 'run-a', graphicStatus: 'failed', graphicError: 'provider 503' }),
+      graphicItem({ id: 'co-b', runId: 'run-b', graphicStatus: 'failed', graphicError: 'provider 503' }),
+    ]
+    renderFeed()
+    const buttons = await screen.findAllByRole('button', { name: /Retry image/ })
+    expect(buttons).toHaveLength(2)
+
+    fireEvent.click(buttons[0])
+    fireEvent.click(buttons[1])
+
+    await waitFor(() => expect(retryCalls).toHaveLength(2))
+    expect(retryCalls.some((u) => u.includes('/co-a/'))).toBe(true)
+    expect(retryCalls.some((u) => u.includes('/co-b/'))).toBe(true)
+  })
+
   it('flips the card to queued once the retry lands', async () => {
     items = [graphicItem({ graphicStatus: 'failed', graphicError: 'provider 503' })]
     renderFeed()
@@ -285,6 +307,56 @@ describe('U7 — in-flight state comes from the server, scoped to this conversat
     renderFeed()
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/active-runs'))).toBe(true))
     await waitFor(() => expect(screen.queryByText(/Creating content…/)).toBeNull())
+  })
+
+  /**
+   * The card promises "it will appear here when it is rendered". Nothing was keeping that promise:
+   * the queue only ever UPDATEs the row, and the workspace realtime channel subscribes to INSERT
+   * only, so a render landing produced no event at all. The poll is now the observer.
+   */
+  it('refetches the feed when a tracked run leaves the in-flight set', async () => {
+    items = [graphicItem({ runId: 'run-1', graphicStatus: 'rendering' })]
+    activeRuns = [{ id: 'run-1', status: 'rendering', createdAt: '2026-07-26T00:00:00Z', conversationId: null }]
+
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      renderFeed()
+      await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/active-runs'))).toBe(true))
+      const feedFetches = () => fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/content-feed')).length
+
+      // A second poll with the run STILL in flight must not refetch — otherwise the assertion below
+      // would pass on any poll at all rather than on the transition.
+      await vi.advanceTimersByTimeAsync(6000)
+      const whileInFlight = feedFetches()
+
+      // The render lands: the run is no longer reported in flight.
+      activeRuns = []
+      await vi.advanceTimersByTimeAsync(6000)
+
+      await waitFor(() => expect(feedFetches()).toBeGreaterThan(whileInFlight))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does NOT refetch while the run is still in flight', async () => {
+    items = [graphicItem({ runId: 'run-1', graphicStatus: 'rendering' })]
+    activeRuns = [{ id: 'run-1', status: 'rendering', createdAt: '2026-07-26T00:00:00Z', conversationId: null }]
+
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      renderFeed()
+      await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/active-runs'))).toBe(true))
+      const before = fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/content-feed')).length
+
+      // Several more polls, same in-flight run.
+      await vi.advanceTimersByTimeAsync(20000)
+
+      const after = fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/content-feed')).length
+      expect(after).toBe(before)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a failed poll leaves the last known count rather than clearing the placeholder', async () => {

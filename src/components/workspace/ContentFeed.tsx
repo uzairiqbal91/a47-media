@@ -397,6 +397,10 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     // Filtering is the fix, NOT widening the scope. ENG-117 R5 scoped this feed because a generation
     // in chat A painted a placeholder into chat B and suppressed B's empty state; `conversationId`
     // on the active-runs response restores one source of truth without reopening that leak.
+    // A fresh scope watches fresh runs. Carrying the previous conversation's ids across a switch
+    // made the first poll see them "finished" — they are simply not this conversation's — and fire a
+    // refetch for work that had not landed.
+    trackedRunIdsRef.current = new Set()
     if (scoped && !conversationId) {
       setActiveRunCount(0)
       return

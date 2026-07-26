@@ -65,6 +65,14 @@ export interface GraphicsQueueResult {
   failed: number
   /** Rows another worker had already claimed — the CAS loser path. */
   skipped: number
+  /**
+   * Rows we claimed and rendered/failed, but whose TERMINAL write did not land.
+   *
+   * Deliberately not folded into `skipped`: that counter means "someone else owned this row and we
+   * correctly did nothing", which is healthy, while this one means the queue is losing writes. A
+   * single number covering both would trend as normal while the second cause grew.
+   */
+  unresolved: number
 }
 
 /** The queue bookkeeping we keep on `runs.metadata`. Service-role only: a BEFORE UPDATE trigger
@@ -104,7 +112,7 @@ function withQueueMeta(metadata: unknown, next: GraphicsQueueMeta): Record<strin
  * is a cron nobody notices has stopped working.
  */
 export async function drainGraphicsQueue(client: SupabaseClient): Promise<GraphicsQueueResult> {
-  const result: GraphicsQueueResult = { claimed: 0, rendered: 0, requeued: 0, failed: 0, skipped: 0 }
+  const result: GraphicsQueueResult = { claimed: 0, rendered: 0, requeued: 0, failed: 0, skipped: 0, unresolved: 0 }
 
   const { data: pending, error } = await client
     .from('runs')
@@ -162,30 +170,10 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
     }
     result.claimed++
 
+    let rendered = false
     try {
       await renderClaimedGraphic(client, row.id)
-      // The completion write is CHECKED. Unchecked, a failure here left the row at `rendering` with
-      // its picture already attached, and the stranded-render sweep 30 minutes later would then call
-      // a graphic that exists and is sitting in the operator's feed a FAILURE — telling them to pay
-      // for a re-render of work that landed. `resolveStrandedGraphicRun` now recognises that case,
-      // and this log is how it stops being invisible.
-      const { error: completionError } = await client
-        .from('runs')
-        .update({
-          status: 'completed',
-          completed_at: new Date().toISOString(),
-          metadata: withQueueMeta(row.metadata, { attempts: attempt }),
-        })
-        .eq('id', row.id)
-        .eq('status', RUN_STATUS_RENDERING)
-      if (completionError) {
-        console.error(
-          `[graphics-queue] render landed but the completion write failed for run ${row.id} — the ` +
-            `stranded-render sweep will reconcile it:`,
-          completionError.message,
-        )
-      }
-      result.rendered++
+      rendered = true
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       // A moderation refusal is a VERDICT, not an outage: the provider ladder already stopped rather
@@ -196,7 +184,7 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
         // Counted only when the write actually landed — the counter is what the cron logs and what a
         // monitor would trend, so it has to describe rows that really reached a terminal state.
         if (await failGraphicRun(client, row, message, attempt)) result.failed++
-        else result.skipped++
+        else result.unresolved++
       } else {
         await client
           .from('runs')
@@ -209,6 +197,39 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
         await patchInfographicMeta(client, row.id, { status: 'pending', attempts: attempt, error: null })
         result.requeued++
       }
+    }
+
+    if (!rendered) continue
+
+    // The completion write is OUTSIDE the render's try, and checked.
+    //
+    // Inside it, a rejecting write was caught by the render's own catch and treated as a failed
+    // RENDER — so a graphic whose picture had already been attached was put back on the queue and
+    // rendered a second time, paying twice for one piece. That is the exact double-spend the CAS
+    // claim exists to prevent, arriving through the error handler instead.
+    //
+    // A lost write is therefore not fatal here: it leaves the row at `rendering` with its image
+    // attached, and `resolveStrandedGraphicRun` recognises that state and completes it. The log is
+    // how it stops being invisible in the meantime.
+    try {
+      const { error: completionError } = await client
+        .from('runs')
+        .update({
+          status: 'completed',
+          completed_at: new Date().toISOString(),
+          metadata: withQueueMeta(row.metadata, { attempts: attempt }),
+        })
+        .eq('id', row.id)
+        .eq('status', RUN_STATUS_RENDERING)
+      if (completionError) throw new Error(completionError.message)
+      result.rendered++
+    } catch (completionError) {
+      console.error(
+        `[graphics-queue] render landed but the completion write failed for run ${row.id} — the ` +
+          `stranded-render sweep will reconcile it:`,
+        completionError instanceof Error ? completionError.message : completionError,
+      )
+      result.unresolved++
     }
   }
 
@@ -480,7 +501,7 @@ export async function resolveStrandedGraphicRun(
   client: SupabaseClient,
   row: { id: string; metadata: unknown; conversation_id?: string | null; client_workspace_id?: string | null },
   reason: string,
-): Promise<'completed' | 'failed' | 'skipped'> {
+): Promise<'completed' | 'failed' | 'requeued' | 'skipped'> {
   const { data: output } = await client
     .from('content_outputs')
     .select('id, infographic_image')
@@ -504,11 +525,47 @@ export async function resolveStrandedGraphicRun(
     if (image.status !== 'completed') {
       await patchInfographicMeta(client, row.id, { status: 'completed', error: null })
     }
+    // The worker may have died between attaching the picture and voiding a stale approval, so the
+    // void is repeated here rather than assumed. Conditional, so it is a no-op when it already ran.
+    const { error: voidError } = await client
+      .from('content_outputs')
+      .update({ review_status: 'draft' })
+      .eq('id', output!.id)
+      .in('review_status', VOIDABLE_REVIEW_STATES)
+    if (voidError) {
+      console.error(
+        `[graphics-queue] failed to void the legacy approval while reconciling run ${row.id}:`,
+        voidError.message,
+      )
+    }
     return 'completed'
   }
 
+  // A killed function is EXACTLY what the attempt budget is for — it is the only failure this sweep
+  // ever sees, and `MAX_GRAPHIC_ATTEMPTS`' own doc names it. Failing on the first kill spent all three
+  // attempts on one unlucky tick and made the operator re-enqueue by hand; the drain loop would have
+  // requeued the same failure. Same terminality test, so the two paths agree about how many tries a
+  // graphic gets.
   const meta = readGraphicsQueueMeta(row.metadata)
-  const failed = await failGraphicRun(client, row, reason, Math.max(1, meta.attempts + 1))
+  const attempt = meta.attempts + 1
+
+  if (attempt < MAX_GRAPHIC_ATTEMPTS) {
+    const { data: requeued } = await client
+      .from('runs')
+      .update({
+        status: RUN_STATUS_AWAITING_IMAGE,
+        metadata: withQueueMeta(row.metadata, { attempts: attempt, last_error: reason.slice(0, 500) }),
+      })
+      .eq('id', row.id)
+      .eq('status', RUN_STATUS_RENDERING)
+      .select('id')
+      .maybeSingle()
+    if (!requeued) return 'skipped'
+    await patchInfographicMeta(client, row.id, { status: 'pending', attempts: attempt, error: null })
+    return 'requeued'
+  }
+
+  const failed = await failGraphicRun(client, row, reason, attempt)
   return failed ? 'failed' : 'skipped'
 }
 

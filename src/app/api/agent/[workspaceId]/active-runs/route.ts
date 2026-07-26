@@ -4,6 +4,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
 
 export const maxDuration = 30
 
@@ -74,11 +75,27 @@ export async function GET(_req: NextRequest, { params }: Params) {
   // cross-staff case the workspace model exists to support. The explicit
   // `client_workspace_id` filter below is the real boundary, and the actor is
   // already authorized for it.
+  // ENG-179: `created_at` OR a queue status.
+  //
+  // The freshness window is a PROXY for "this run might still be active", and the graphics queue
+  // broke the thing it stood for. A retried graphic keeps its original `created_at` — hours old the
+  // moment it is re-enqueued — and a backlog drains at one render per minute, so a perfectly healthy
+  // queued graphic can be far outside the window. Filtered out, it is invisible to the feed's poll,
+  // which then never notices the picture landing and never refetches: the card sits on "Image queued
+  // — it will appear here when it is rendered" forever, which is the precise promise the poll exists
+  // to keep.
+  //
+  // Widening is safe because these two statuses are self-limiting, not a backlog of stranded rows:
+  // `rendering` holds at most one run per tick and the stranded-render sweep terminates it, and
+  // `awaiting_image` is work genuinely waiting its turn. The window still governs every other
+  // status, which is where it does its real job of hiding hours-old `generating` strays.
   const { data, error } = await actor.client
     .from('runs')
     .select('id, status, created_at, conversation_id')
     .eq('client_workspace_id', workspaceId)
-    .gte('created_at', since)
+    .or(
+      `created_at.gte.${since},status.in.(${RUN_STATUS_AWAITING_IMAGE},${RUN_STATUS_RENDERING})`,
+    )
     .order('created_at', { ascending: false })
     .limit(20)
 

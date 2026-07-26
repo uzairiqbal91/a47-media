@@ -172,7 +172,7 @@ describe('rendering and attaching', () => {
   it('an empty queue returns promptly and touches nothing', async () => {
     const db = emptyDb()
     const result = await drainGraphicsQueue(makeClient(db))
-    expect(result).toEqual({ claimed: 0, rendered: 0, requeued: 0, failed: 0, skipped: 0 })
+    expect(result).toEqual({ claimed: 0, rendered: 0, requeued: 0, failed: 0, skipped: 0, unresolved: 0 })
     expect(renderMock).not.toHaveBeenCalled()
   })
 

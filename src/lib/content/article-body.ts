@@ -51,7 +51,7 @@ export function isFormatSentinel(content: unknown): boolean {
 export function resolveArticleBody(content: unknown): ResolvedArticleBody | null {
   if (typeof content === 'string') {
     const body = content.trim()
-    if (!body || FORMAT_SENTINELS.has(body)) return null
+    if (!body || isFormatSentinel(body)) return null
     return { body: content, path: [] }
   }
   if (!content || typeof content !== 'object' || Array.isArray(content)) return null

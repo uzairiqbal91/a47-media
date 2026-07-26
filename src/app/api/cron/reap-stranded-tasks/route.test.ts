@@ -38,6 +38,9 @@ let conversationRows: Record<string, unknown>[] = []
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 const claimedAt = (iso: string) => ({ graphics_queue: { attempts: 1, rendering_started_at: iso } })
+/** A run whose budget this kill exhausts — the reaper requeues while attempts remain, so a test
+ *  about the TERMINAL path has to start from a spent budget. */
+const lastAttemptAt = (iso: string) => ({ graphics_queue: { attempts: 2, rendering_started_at: iso } })
 
 function makeClient() {
   return {
@@ -175,7 +178,7 @@ describe('the reaper and the graphics queue (KTD4)', () => {
   })
 
   it('fails a stranded render rather than marking it completed — its content_output exists but has no picture', async () => {
-    staleRendering = [{ id: 'run-r', created_at: minutesAgo(120), metadata: claimedAt(minutesAgo(90)) }]
+    staleRendering = [{ id: 'run-r', created_at: minutesAgo(120), metadata: lastAttemptAt(minutesAgo(90)) }]
     // A queued graphic ALWAYS has a content_output (the row lands before the image). The generic
     // `produced → completed` branch would therefore call it finished, which is a lie about a graphic
     // with no picture.
@@ -201,7 +204,7 @@ describe('the reaper and the graphics queue (KTD4)', () => {
    * exists to remove, reintroduced inside its own safety net.
    */
   it('moves the CARD to failed too, or the operator gets a permanent spinner with no Retry', async () => {
-    staleRendering = [{ id: 'run-r', created_at: minutesAgo(120), metadata: claimedAt(minutesAgo(90)) }]
+    staleRendering = [{ id: 'run-r', created_at: minutesAgo(120), metadata: lastAttemptAt(minutesAgo(90)) }]
     contentOutputCount = 1
     graphicOutputs['run-r'] = { id: 'output-1', infographic_image: { status: 'rendering' } }
 
@@ -211,6 +214,48 @@ describe('the reaper and the graphics queue (KTD4)', () => {
       (w) => (w.infographic_image as { status?: string } | undefined)?.status === 'failed',
     )
     expect(cardWrite).toBeTruthy()
+  })
+
+  /**
+   * A killed function is the ONLY failure this sweep ever sees, and it is exactly what the attempt
+   * budget's own doc says the budget is for. Spending all three on one unlucky tick made the
+   * operator re-enqueue by hand for a fault the drain loop would simply have retried.
+   */
+  it('requeues a killed render that still has attempt budget, rather than declaring it dead', async () => {
+    staleRendering = [
+      { id: 'run-r', created_at: minutesAgo(120), metadata: claimedAt(minutesAgo(90)), conversation_id: null },
+    ]
+    contentOutputCount = 1
+    graphicOutputs['run-r'] = { id: 'output-1', infographic_image: { status: 'rendering' } }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({ reaped: { graphicsRequeued: 1, graphicsFailed: 0 } })
+    // Back on the queue, not terminal — and the card follows, so it reads as queued rather than dead.
+    const requeue = sweeps.find((s) => s.update?.status === 'awaiting_image')
+    expect(requeue).toBeTruthy()
+    expect(requeue!.filters.some((f) => f.op === 'eq' && f.column === 'status' && f.value === 'rendering')).toBe(true)
+    expect(
+      outputWrites.some((w) => (w.infographic_image as { status?: string } | undefined)?.status === 'pending'),
+    ).toBe(true)
+  })
+
+  it('fails a killed render only once its budget is spent', async () => {
+    staleRendering = [
+      {
+        id: 'run-r',
+        created_at: minutesAgo(120),
+        // Two attempts already spent; this kill is the third and last.
+        metadata: { graphics_queue: { attempts: 2, rendering_started_at: minutesAgo(90) } },
+        conversation_id: null,
+      },
+    ]
+    contentOutputCount = 1
+    graphicOutputs['run-r'] = { id: 'output-1', infographic_image: { status: 'rendering' } }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({ reaped: { graphicsFailed: 1, graphicsRequeued: 0 } })
   })
 
   /**

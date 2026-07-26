@@ -152,6 +152,7 @@ export async function GET(request: NextRequest) {
   let runsFailed = 0
   let graphicsFailed = 0
   let graphicsCompleted = 0
+  let graphicsRequeued = 0
 
   for (const run of staleGraphics) {
     // The terminal write belongs to the graphics-queue module, not to this cron.
@@ -172,6 +173,7 @@ export async function GET(request: NextRequest) {
     )
     if (outcome === 'failed') graphicsFailed++
     else if (outcome === 'completed') graphicsCompleted++
+    else if (outcome === 'requeued') graphicsRequeued++
   }
 
   for (const run of staleRuns ?? []) {
@@ -192,7 +194,7 @@ export async function GET(request: NextRequest) {
   }
 
   const reapedTasks = tasks?.length ?? 0
-  if (reapedTasks || runsFailed || runsCompleted || graphicsFailed || graphicsCompleted) {
+  if (reapedTasks || runsFailed || runsCompleted || graphicsFailed || graphicsCompleted || graphicsRequeued) {
     console.warn('[reap-stranded] released', {
       tasks: reapedTasks,
       workspaces: Array.from(new Set((tasks ?? []).map((t) => t.workspace_id))).length,
@@ -203,6 +205,8 @@ export async function GET(request: NextRequest) {
       // renders are landing while their completion write is not, which is a different fault from a
       // render dying and needs a different investigation.
       graphicsCompleted,
+      // A killed render with budget left goes back on the queue rather than being declared dead.
+      graphicsRequeued,
       olderThanMinutes: STRANDED_AFTER_MS / 60_000,
       graphicsOlderThanMinutes: GRAPHIC_RENDER_STRANDED_AFTER_MS / 60_000,
     })
@@ -215,6 +219,6 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     ok: !taskError,
     ...(taskError ? { error: taskError.message } : {}),
-    reaped: { tasks: reapedTasks, runsFailed, runsCompleted, graphicsFailed, graphicsCompleted },
+    reaped: { tasks: reapedTasks, runsFailed, runsCompleted, graphicsFailed, graphicsCompleted, graphicsRequeued },
   })
 }
