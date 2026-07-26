@@ -33,6 +33,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/graphics-queue",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/reels-drain",
       "schedule": "* * * * *"
     },

@@ -76,7 +76,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   // already authorized for it.
   const { data, error } = await actor.client
     .from('runs')
-    .select('id, status, created_at')
+    .select('id, status, created_at, conversation_id')
     .eq('client_workspace_id', workspaceId)
     .gte('created_at', since)
     .order('created_at', { ascending: false })
@@ -94,6 +94,12 @@ export async function GET(_req: NextRequest, { params }: Params) {
       id: r.id as string,
       status: r.status as string,
       createdAt: r.created_at as string,
+      // ENG-179 KTD6: which chat asked for this run, so the chat-scoped feed can derive its in-flight
+      // state from the SERVER (surviving a reload that kills the SSE stream) without widening back to
+      // workspace scope. ENG-117 R5 scoped that feed deliberately — a generation in chat A used to
+      // paint a placeholder into chat B and suppress B's empty state — so the fix is filtering here,
+      // not dropping the scope. Null for an automation/cron run, which belongs to no conversation.
+      conversationId: (r.conversation_id as string | null) ?? null,
     })),
   })
 }

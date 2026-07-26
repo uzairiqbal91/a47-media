@@ -1,0 +1,281 @@
+/**
+ * ENG-179 U4/U6/U7 in the browser: the caption is VISIBLE, a failed graphic is retryable where the
+ * operator is already looking, and the in-flight state comes from the server, scoped to this chat.
+ *
+ * The caption test asserts the RENDERED surface rather than the stored value on purpose — "the row
+ * carries it and the feed ignores it" is a silent half-fix, and it is exactly the failure mode a
+ * storage-only assertion would call green.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { WorkspaceProvider } from '../WorkspaceProvider'
+import { ContentFeed } from '../ContentFeed'
+import { ContentDetailPanel } from '../ContentDetailPanel'
+
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+
+const fakeChannel = {
+  on: vi.fn(function (this: unknown) {
+    return fakeChannel
+  }),
+  subscribe: vi.fn(function (this: unknown) {
+    return fakeChannel
+  }),
+}
+vi.mock('@/lib/supabase/client', () => ({
+  createClient: () => ({
+    channel: vi.fn(() => fakeChannel),
+    removeChannel: vi.fn(),
+    realtime: { setAuth: vi.fn() },
+    auth: { onAuthStateChange: vi.fn(() => ({ data: { subscription: { unsubscribe: vi.fn() } } })) },
+  }),
+}))
+
+const WS = 'ws-1'
+const CONV_A = 'conv-a'
+const CONV_B = 'conv-b'
+
+function graphicItem(over: Record<string, unknown> = {}) {
+  return {
+    id: 'co-graphic',
+    runId: 'run-graphic',
+    title: 'Port fees reshape Gulf shipping',
+    summary: 'A summary.',
+    imageUrl: null,
+    thumbnailUrl: null,
+    format: 'Infographic',
+    formatName: 'Infographic',
+    reviewStatus: 'pending_review',
+    confidenceScore: null,
+    reviewedBy: null,
+    reviewedAt: null,
+    rejectionReason: null,
+    createdAt: '2026-07-26T00:00:00Z',
+    hasCarousel: false,
+    hasAudio: false,
+    hasVideo: false,
+    hasImages: false,
+    heroImage: null,
+    versionNumber: 1,
+    creator: null,
+    graphicStatus: 'completed',
+    graphicError: null,
+    caption: 'Gulf ports just repriced the route. #shipping #gulf',
+    ...over,
+  }
+}
+
+let items: Record<string, unknown>[] = []
+let activeRuns: { id: string; status: string; createdAt: string; conversationId: string | null }[] = []
+let retryCalls: string[] = []
+let retryResponse = { ok: true, body: { requeued: true } as Record<string, unknown> }
+let fetchMock: ReturnType<typeof vi.fn>
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  items = []
+  activeRuns = []
+  retryCalls = []
+  retryResponse = { ok: true, body: { requeued: true } }
+  fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/retry-graphic')) {
+      retryCalls.push(url)
+      expect(init?.method).toBe('POST')
+      return new Response(JSON.stringify(retryResponse.body), { status: retryResponse.ok ? 200 : 500 })
+    }
+    if (url.includes('/api/content-feed')) {
+      return new Response(JSON.stringify({ items, nextCursor: null, hasMore: false, regulated: false }), { status: 200 })
+    }
+    if (url.includes('/active-runs')) {
+      return new Response(JSON.stringify({ runs: activeRuns }), { status: 200 })
+    }
+    throw new Error(`unexpected fetch: ${url}`)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+})
+afterEach(() => vi.unstubAllGlobals())
+
+function renderFeed(conversationId?: string | null) {
+  const workspace = { id: WS } as never
+  return render(
+    <WorkspaceProvider workspace={workspace} stats={null}>
+      {conversationId === undefined ? (
+        <ContentFeed statusFilter="all" formatFilter="all" />
+      ) : (
+        <ContentFeed statusFilter="all" formatFilter="all" conversationId={conversationId} />
+      )}
+    </WorkspaceProvider>,
+  )
+}
+
+describe('U4 — the caption is visible with the piece', () => {
+  it('renders the caption on the feed card', async () => {
+    items = [graphicItem()]
+    renderFeed()
+    expect(await screen.findByText(/Gulf ports just repriced the route/)).toBeTruthy()
+  })
+
+  it('renders a caption on a graphic whose picture has NOT arrived yet', async () => {
+    items = [graphicItem({ graphicStatus: 'pending' })]
+    renderFeed()
+    expect(await screen.findByText(/Gulf ports just repriced the route/)).toBeTruthy()
+    expect(screen.getByText(/Image queued/)).toBeTruthy()
+  })
+
+  it('a legacy graphic with no caption renders without error', async () => {
+    items = [graphicItem({ caption: null, graphicStatus: 'completed' })]
+    renderFeed()
+    expect(await screen.findByText('Port fees reshape Gulf shipping')).toBeTruthy()
+    expect(screen.queryByText(/Image queued/)).toBeNull()
+    expect(screen.queryByText(/Image failed/)).toBeNull()
+  })
+})
+
+describe('U4 — the detail panel shows the caption and the render state', () => {
+  function detail(over: Record<string, unknown> = {}) {
+    return {
+      id: 'co-graphic',
+      title: 'Port fees reshape Gulf shipping',
+      summary: 'A summary.',
+      formatName: 'Infographic',
+      formatCategory: 'graphic',
+      reviewStatus: 'pending_review',
+      rejectionReason: null,
+      content: 'INFOGRAPHIC_FORMAT',
+      carouselCopy: null,
+      generatedImageUrls: [],
+      heroImage: null,
+      audioFile: null,
+      videoUrl: null,
+      videoStatus: null,
+      infographicImage: { image_url: 'https://cdn.example/v1.png', status: 'completed', caption: 'Gulf ports just repriced the route.' },
+      ...over,
+    }
+  }
+
+  function renderDetail(payload: Record<string, unknown>) {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/detail')) return new Response(JSON.stringify(payload), { status: 200 })
+      throw new Error(`unexpected fetch: ${input}`)
+    })
+    return render(<ContentDetailPanel contentOutputId="co-graphic" onClose={() => {}} />)
+  }
+
+  it('renders the caption beside the finished picture', async () => {
+    renderDetail(detail())
+    expect(await screen.findByText(/Gulf ports just repriced the route/)).toBeTruthy()
+  })
+
+  it('a QUEUED graphic shows a placeholder and its caption — not raw INFOGRAPHIC_FORMAT JSON', async () => {
+    renderDetail(detail({ infographicImage: { status: 'pending', caption: 'Gulf ports just repriced the route.' } }))
+    expect(await screen.findByText(/Image queued/)).toBeTruthy()
+    expect(screen.getByText(/Gulf ports just repriced the route/)).toBeTruthy()
+    expect(screen.queryByText(/INFOGRAPHIC_FORMAT/)).toBeNull()
+  })
+
+  it('a FAILED graphic says why, and keeps the copy', async () => {
+    renderDetail(detail({ infographicImage: { status: 'failed', error: 'provider 503', caption: 'Gulf ports just repriced the route.' } }))
+    expect(await screen.findByText(/didn’t render/)).toBeTruthy()
+    expect(screen.getByText(/provider 503/)).toBeTruthy()
+    expect(screen.getByText(/Gulf ports just repriced the route/)).toBeTruthy()
+  })
+
+  it('a legacy graphic with no caption renders its image without error', async () => {
+    renderDetail(detail({ infographicImage: { image_url: 'https://cdn.example/old.png' } }))
+    await waitFor(() => expect(screen.queryByText(/Image queued/)).toBeNull())
+    expect(screen.queryByText(/didn’t render/)).toBeNull()
+  })
+})
+
+describe('U6 — a failed graphic is retryable in the feed', () => {
+  it('shows the reason and a retry control', async () => {
+    items = [graphicItem({ graphicStatus: 'failed', graphicError: 'provider 503' })]
+    renderFeed()
+    expect(await screen.findByText(/Image failed — provider 503/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Retry image/ })).toBeTruthy()
+  })
+
+  it('AE6 — clicking retry twice sends ONE request', async () => {
+    items = [graphicItem({ graphicStatus: 'failed', graphicError: 'provider 503' })]
+    renderFeed()
+    const button = await screen.findByRole('button', { name: /Retry image/ })
+
+    fireEvent.click(button)
+    fireEvent.click(button)
+
+    await waitFor(() => expect(retryCalls.length).toBeGreaterThan(0))
+    expect(retryCalls).toHaveLength(1)
+    expect(retryCalls[0]).toContain('/api/content-feed/co-graphic/retry-graphic')
+  })
+
+  it('flips the card to queued once the retry lands', async () => {
+    items = [graphicItem({ graphicStatus: 'failed', graphicError: 'provider 503' })]
+    renderFeed()
+    fireEvent.click(await screen.findByRole('button', { name: /Retry image/ }))
+    expect(await screen.findByText(/Image queued/)).toBeTruthy()
+  })
+})
+
+describe('U7 — in-flight state comes from the server, scoped to this conversation', () => {
+  it('AE7 — a render in flight shows in BOTH surfaces with no stream (a reload)', async () => {
+    activeRuns = [{ id: 'run-1', status: 'rendering', createdAt: '2026-07-26T00:00:00Z', conversationId: CONV_A }]
+
+    const library = renderFeed()
+    expect(await screen.findByText(/Creating content…/)).toBeTruthy()
+    library.unmount()
+
+    renderFeed(CONV_A)
+    expect(await screen.findByText(/Creating content…/)).toBeTruthy()
+  })
+
+  it('AE8 — a run in ANOTHER conversation shows in the library and NOT in this chat', async () => {
+    activeRuns = [{ id: 'run-1', status: 'generating', createdAt: '2026-07-26T00:00:00Z', conversationId: CONV_A }]
+
+    const chatB = renderFeed(CONV_B)
+    // Give the poll a chance to land before asserting an absence.
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/active-runs'))).toBe(true))
+    await waitFor(() => expect(screen.queryByText(/Creating content…/)).toBeNull())
+    chatB.unmount()
+
+    renderFeed()
+    expect(await screen.findByText(/Creating content…/)).toBeTruthy()
+  })
+
+  it('counts the queued graphic states as in flight', async () => {
+    activeRuns = [
+      { id: 'r1', status: 'awaiting_image', createdAt: '2026-07-26T00:00:00Z', conversationId: null },
+      { id: 'r2', status: 'rendering', createdAt: '2026-07-26T00:00:00Z', conversationId: null },
+    ]
+    renderFeed()
+    expect(await screen.findByText(/Creating content… \(1 of 2\)/)).toBeTruthy()
+  })
+
+  it('does NOT count a completed, failed or draft run', async () => {
+    activeRuns = [
+      { id: 'r1', status: 'completed', createdAt: '2026-07-26T00:00:00Z', conversationId: null },
+      { id: 'r2', status: 'failed', createdAt: '2026-07-26T00:00:00Z', conversationId: null },
+      // `draft` is a storyboard PARKED awaiting a human — the opposite of work in flight.
+      { id: 'r3', status: 'draft', createdAt: '2026-07-26T00:00:00Z', conversationId: null },
+    ]
+    renderFeed()
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/active-runs'))).toBe(true))
+    await waitFor(() => expect(screen.queryByText(/Creating content…/)).toBeNull())
+  })
+
+  it('a failed poll leaves the last known count rather than clearing the placeholder', async () => {
+    activeRuns = [{ id: 'r1', status: 'rendering', createdAt: '2026-07-26T00:00:00Z', conversationId: null }]
+    renderFeed()
+    expect(await screen.findByText(/Creating content…/)).toBeTruthy()
+
+    // Every later poll now fails. A blip must not make in-flight work look finished.
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/active-runs')) throw new Error('network')
+      return new Response(JSON.stringify({ items, nextCursor: null, hasMore: false, regulated: false }), { status: 200 })
+    })
+
+    await new Promise((r) => setTimeout(r, 60))
+    expect(screen.queryByText(/Creating content…/)).toBeTruthy()
+  })
+})

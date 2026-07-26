@@ -37,7 +37,7 @@ import { wrapAndClampLines, ellipsizeToWidth } from '@/lib/content/text-metrics'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
 import { ASPECT_RATIO_DIMENSIONS } from '@/lib/wizard/format-config'
 import { classifyImageRenderError, isSeedreamModerationError, reportSlideRenderFailure } from '@/lib/content/image-render-telemetry'
-import type { GraphicStructure } from '@/types/database'
+import type { GraphicStructure, InfographicImageMetadata } from '@/types/database'
 
 // Re-exported for existing importers (the infographic-image test) that referenced it here before
 // #347 moved the classifier + moderation check into the shared telemetry module.
@@ -114,7 +114,7 @@ function withDeadline<T>(work: Promise<T>, ms: number, label: string): Promise<T
 export function buildInfographicImageMetadata(
   rendered: InfographicRenderSuccess,
   extra: { newsId: string; artifactId: string | null; styleGuidance?: string | null },
-): import('@/types/database').InfographicImageMetadata {
+): InfographicImageMetadata {
   return {
     image_url: rendered.imageUrl,
     storage_path: rendered.storagePath,
@@ -127,7 +127,100 @@ export function buildInfographicImageMetadata(
     news_id: extra.newsId,
     artifact_id: extra.artifactId,
     text_response: null,
+    status: 'completed',
   }
+}
+
+/* ═══════════════════ ENG-179: the row lands before the image ═══════════════════ */
+
+/** Instagram's caption ceiling, and the clamp the carousel copy pass already applies. */
+export const GRAPHIC_CAPTION_MAX_CHARS = 2200
+
+/**
+ * The `infographic_image` jsonb for a graphic whose picture has NOT been rendered yet (U1).
+ *
+ * Everything the worker needs to render later, plus the caption, which exists from the first
+ * instant — the operator can read and post the words while the picture is still queued.
+ */
+export function buildQueuedInfographicMetadata(extra: {
+  newsId: string
+  artifactId: string | null
+  styleGuidance?: string | null
+  caption: string | null
+}): InfographicImageMetadata {
+  return {
+    news_id: extra.newsId,
+    artifact_id: extra.artifactId,
+    style_guidance: extra.styleGuidance ?? null,
+    caption: extra.caption,
+    status: 'pending',
+    attempts: 0,
+  }
+}
+
+/**
+ * Merge a completed render into the queued jsonb, PRESERVING the caption and the queue bookkeeping.
+ *
+ * Spelling this out rather than overwriting the column with `buildInfographicImageMetadata` alone is
+ * the whole point: the caption was written minutes earlier by a different process, and a wholesale
+ * replace at attach time would silently delete it — R9's "a caption is written but never shown"
+ * failure, one step worse.
+ */
+export function attachRenderedInfographic(
+  existing: InfographicImageMetadata | null | undefined,
+  rendered: InfographicRenderSuccess,
+  extra: { newsId: string; artifactId: string | null; styleGuidance?: string | null },
+): InfographicImageMetadata {
+  return {
+    ...(existing ?? {}),
+    ...buildInfographicImageMetadata(rendered, extra),
+    caption: existing?.caption ?? null,
+    attempts: existing?.attempts ?? 0,
+    error: null,
+  }
+}
+
+/**
+ * The graphic's social caption (R9), from the copy that already exists.
+ *
+ * Preferred source is the storyboard's own `caption` — the graphic's copy pass produces it in the
+ * SAME structured response as `graphic_structure` (KTD5), so it costs no extra model call and no
+ * extra second on a turn this plan exists to shorten. When the model omits the field we compose one
+ * from the sections it DID return: that is the same copy the picture will letter, re-used, never
+ * new claims invented for the caption (which would be un-sourced text on a verified piece).
+ *
+ * Returns null only when there is no copy at all to work from.
+ */
+export function resolveGraphicCaption(
+  storyboard: unknown,
+  fallback?: { title?: string | null },
+): string | null {
+  const sb = (storyboard ?? {}) as Record<string, unknown>
+  const gs = (sb.graphic_structure ?? {}) as Record<string, unknown>
+
+  const modelCaption = firstNonEmptyString([gs.caption, sb.caption])
+  if (modelCaption) return clampCaption(modelCaption)
+
+  const sections = Array.isArray((gs as { slides_or_sections?: unknown }).slides_or_sections)
+    ? ((gs as { slides_or_sections: unknown[] }).slides_or_sections as Record<string, unknown>[])
+    : []
+  const lead = sections[0] ?? {}
+  const hook = firstNonEmptyString([lead.headline, lead.section_name, fallback?.title])
+  const body = firstNonEmptyString([lead.body_text, sections[1]?.body_text, sections[1]?.headline])
+
+  const composed = [hook, body].filter(Boolean).join('\n\n')
+  return composed ? clampCaption(composed) : null
+}
+
+function firstNonEmptyString(candidates: unknown[]): string | null {
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim()
+  }
+  return null
+}
+
+function clampCaption(text: string): string {
+  return text.slice(0, GRAPHIC_CAPTION_MAX_CHARS)
 }
 
 /**

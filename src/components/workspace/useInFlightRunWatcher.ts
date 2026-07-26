@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react'
 import { toast } from 'sonner'
+import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
 
 /**
  * Recovers a generation that was already running when the page loaded.
@@ -111,7 +112,12 @@ export function useInFlightRunWatcher({
       // First poll: adopt whatever is already in flight. If nothing is, this
       // hook does nothing for the rest of the page's life — the common case.
       if (watchedRef.current === null) {
-        const inFlight = runs.filter((r) => !DONE.has(r.status) && !FAILED.has(r.status))
+        // ENG-179 R12: adopt by the SAME in-flight status set the feed paints skeletons from, not
+        // "anything not terminal". Those are different sets, and the difference is `draft` — a
+        // storyboard PARKED awaiting a human. Adopting one pinned a spinner on a workspace where
+        // nothing was running and then toasted "still generating after 15 minutes", while the feed
+        // beside it correctly showed nothing. One vocabulary, one answer.
+        const inFlight = runs.filter((r) => IN_FLIGHT_RUN_STATUSES.has(r.status))
         if (inFlight.length === 0) return
         watchedRef.current = new Set(inFlight.map((r) => r.id))
         setPendingGeneration(true)

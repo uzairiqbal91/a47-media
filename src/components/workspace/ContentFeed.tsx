@@ -8,6 +8,7 @@ import { ContentDetailPanel } from './ContentDetailPanel'
 import { RejectDialog } from './RejectDialog'
 import { PublishDialog } from './PublishDialog'
 import { Loader2 } from 'lucide-react'
+import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
 
 interface ContentFeedProps {
   statusFilter: string
@@ -25,17 +26,16 @@ interface ContentFeedProps {
 }
 
 /**
- * Run statuses that mean "a piece is being produced right now".
+ * Run statuses that mean "a piece is being produced right now" — `IN_FLIGHT_RUN_STATUSES`,
+ * imported at the top of this file rather than re-declared here.
  *
- * Verified against production 2026-07-26 — `runs.status` takes exactly four values: `completed`,
- * `generating`, `failed`, `draft`. Only `generating` is work in flight. `draft` is a storyboard
- * PARKED awaiting human approval, which is the opposite of a spinner: nothing is happening and
- * nothing will until someone acts.
+ * `draft` is deliberately absent: a storyboard PARKED awaiting human approval is the opposite of a
+ * spinner — nothing is happening and nothing will until someone acts.
  *
- * A Set of one, deliberately, rather than an equality check — a status added later belongs here, and
- * this is where a reader will look for it.
+ * The vocabulary is shared with the queue worker and the stranded-work reaper on purpose (ENG-179
+ * KTD4). They have to agree about `awaiting_image` and `rendering`, and a second copy of the list is
+ * how a queued graphic ends up with no spinner here, or reaped alive over there.
  */
-const IN_FLIGHT_RUN_STATUSES = new Set(['generating'])
 
 export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, viewMode = 'list' }: ContentFeedProps) {
   const { workspace, feedRefreshKey, pendingGeneration, pendingGenerationConversationId } = useWorkspace()
@@ -259,6 +259,40 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     setPublishingId(id)
   }, [])
 
+  /**
+   * ENG-179 R7/R11 — put a failed graphic back on the queue.
+   *
+   * The card flips to "queued" optimistically so the operator sees their click land; the actual
+   * render happens on the next cron tick. Exactly-once is the SERVER's CAS on `failed`, not this
+   * guard — the local `retryingGraphicId` only stops the second HTTP request from a double-click.
+   */
+  const [retryingGraphicId, setRetryingGraphicId] = useState<string | null>(null)
+  const handleRetryGraphic = useCallback(
+    async (id: string) => {
+      if (retryingGraphicId) return
+      setRetryingGraphicId(id)
+      try {
+        const res = await fetch(`/api/content-feed/${id}/retry-graphic`, { method: 'POST' })
+        const data = (await res.json().catch(() => ({}))) as { requeued?: boolean; error?: string }
+        if (!res.ok) {
+          toast.error(data.error || 'Could not retry that graphic')
+          return
+        }
+        setItems((prev) =>
+          prev.map((item) =>
+            item.id === id ? { ...item, graphicStatus: 'pending', graphicError: null } : item,
+          ),
+        )
+        toast.success(data.requeued ? 'Retrying the image — it will appear here shortly.' : 'That graphic is already queued.')
+      } catch {
+        toast.error('Could not retry that graphic')
+      } finally {
+        setRetryingGraphicId(null)
+      }
+    },
+    [retryingGraphicId],
+  )
+
   const handleRejectConfirm = useCallback(
     async (reason: string) => {
       if (!rejectingId) return
@@ -337,7 +371,20 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    */
   const [activeRunCount, setActiveRunCount] = useState(0)
   useEffect(() => {
-    if (scoped) return
+    // ENG-179 R12/R13 — the chat-scoped feed polls too, and FILTERS on the run's conversation.
+    //
+    // It used to derive in-flight state from `pendingGeneration` alone, which is this tab's own SSE
+    // stream. Reload during a render and the stream dies with the old document: the library still
+    // showed the work and the chat feed showed nothing, so the two surfaces disagreed about whether
+    // anything was happening. Both now read the server.
+    //
+    // Filtering is the fix, NOT widening the scope. ENG-117 R5 scoped this feed because a generation
+    // in chat A painted a placeholder into chat B and suppressed B's empty state; `conversationId`
+    // on the active-runs response restores one source of truth without reopening that leak.
+    if (scoped && !conversationId) {
+      setActiveRunCount(0)
+      return
+    }
     let cancelled = false
     // `setInterval` fires on a fixed cadence regardless of whether the previous request has returned,
     // so two polls overlap whenever one is slower than ACTIVE_RUN_POLL_MS — and then the response
@@ -351,13 +398,20 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       try {
         const res = await fetch(`/api/agent/${workspace.id}/active-runs`)
         if (!res.ok) return
-        const body = (await res.json()) as { runs?: { status?: string }[] }
+        const body = (await res.json()) as { runs?: { status?: string; conversationId?: string | null }[] }
         if (seq !== latest) return // a newer poll was issued while this one was in flight
         // FILTER BY STATUS. The endpoint deliberately returns every run inside its freshness window
         // "whatever their status", so the watcher can see a run FINISH. Counting them all told the
         // operator four pieces were generating when three chats had already completed — a count that
         // is wrong in the alarming direction. Only genuinely in-flight statuses belong in a spinner.
-        const inFlight = (body.runs ?? []).filter((r) => r.status && IN_FLIGHT_RUN_STATUSES.has(r.status))
+        const inFlight = (body.runs ?? []).filter(
+          (r) =>
+            r.status &&
+            IN_FLIGHT_RUN_STATUSES.has(r.status) &&
+            // …and, on a chat-scoped feed, only THIS conversation's work (R13). A run belonging to
+            // another chat — or to an automation, which belongs to no chat — stays in the library.
+            (!scoped || r.conversationId === conversationId),
+        )
         if (!cancelled && seq === latest) setActiveRunCount(inFlight.length)
       } catch {
         // Transient. Leave the last known count rather than flashing the skeletons away — a blip
@@ -374,13 +428,17 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     // every completed turn, and each change would tear down the interval and fire an immediate
     // poll — measured 2026-07-26 as a request every 2-3 seconds instead of every 5. The interval
     // already re-reads the server on its own cadence; a refresh signal is not new information to it.
-  }, [scoped, workspace.id])
+  }, [scoped, conversationId, workspace.id])
 
   /**
-   * One skeleton per piece in flight. On a chat-scoped feed the existing single placeholder is the
-   * right answer (that chat produces one piece at a time); on the library it is a count.
+   * One skeleton per piece in flight.
+   *
+   * `showPending` is this tab's optimistic stream signal — it paints instantly, before any run row
+   * exists — and `activeRunCount` is the server's answer, which survives a reload. Taking the MAX of
+   * the two on both surfaces (ENG-179 R12) is what makes them agree: the optimistic flag covers the
+   * first seconds, the server covers everything after, and neither can clear the other's placeholder.
    */
-  const skeletonCount = scoped ? (showPending ? 1 : 0) : Math.max(activeRunCount, showPending ? 1 : 0)
+  const skeletonCount = Math.max(activeRunCount, showPending ? 1 : 0)
 
   // Inline click-to-view: a selected card opens the piece wholesale in its own container, right here
   // in the feed area — no navigation to a separate library/history route.
@@ -465,6 +523,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
               onOpen={setOpenId}
               isActioning={actioningId === item.id}
               variant={viewMode}
+              onRetryGraphic={handleRetryGraphic}
+              isRetryingGraphic={retryingGraphicId === item.id}
             />
           ))}
         </div>

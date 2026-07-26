@@ -1,0 +1,344 @@
+/**
+ * ENG-179 U2/U3/U6 — the graphics-queue worker.
+ *
+ * The claim is the single most important line in this feature: two ticks rendering one run is a
+ * double image spend on every overlapping minute. So the LOSING claim is tested first and hardest —
+ * a claim that always succeeds passes every happy-path test in this file and double-charges in
+ * production.
+ *
+ * The fake client is a real little database (`graphics-queue-db.ts`), not a chain of canned return
+ * values, precisely so the compare-and-set is exercised rather than assumed.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+const renderMock = vi.fn()
+vi.mock('@/lib/content/infographic-image', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/content/infographic-image')>()
+  return { ...actual, generateInfographicImage: (...args: unknown[]) => renderMock(...args) }
+})
+// The compliance re-check is a real module with its own DB reads; the worker only needs to be
+// observed calling it, and its own suite covers what it does.
+const onContentEditedMock = vi.fn(async () => ({ voided: false, reason: 'no_piece' }))
+vi.mock('@/lib/compliance/gate', () => ({ onContentEdited: (...a: unknown[]) => onContentEditedMock(...(a as [])) }))
+
+import { drainGraphicsQueue, requeueGraphicRun, MAX_GRAPHIC_ATTEMPTS, MAX_GRAPHICS_PER_TICK } from '@/lib/content/graphics-queue'
+import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
+import { emptyDb, makeClient, type FakeDb } from './graphics-queue-db'
+
+const RUN_A = 'run-aaaa'
+const WORKSPACE = 'ws-1'
+const CONVERSATION = 'conv-1'
+
+function seed(opts: { runs?: number; conversationId?: string | null; status?: string; attempts?: number } = {}): FakeDb {
+  const db = emptyDb()
+  const count = opts.runs ?? 1
+  for (let i = 0; i < count; i++) {
+    const id = count === 1 ? RUN_A : `run-${i}`
+    db.runs.push({
+      id,
+      status: opts.status ?? RUN_STATUS_AWAITING_IMAGE,
+      created_at: `2026-07-26T10:0${i}:00.000Z`,
+      metadata: opts.attempts ? { graphics_queue: { attempts: opts.attempts } } : {},
+      client_workspace_id: WORKSPACE,
+      automation_id: null,
+      conversation_id: opts.conversationId === undefined ? CONVERSATION : opts.conversationId,
+      news_id: 'news-1',
+      news: { id: 'news-1', title: 'Port fees', summary: 'A summary.' },
+    })
+    db.artifacts.push({
+      id: `artifact-${i}`,
+      run_id: id,
+      artifact_type: 'storyboard',
+      created_at: '2026-07-26T09:00:00.000Z',
+      content: { graphic_structure: { slides_or_sections: [{ headline: 'Fees jump 40%' }] } },
+    })
+    db.content_outputs.push({
+      id: `output-${i}`,
+      run_id: id,
+      is_current: true,
+      content: 'INFOGRAPHIC_FORMAT',
+      infographic_image: { news_id: 'news-1', artifact_id: `artifact-${i}`, caption: 'A caption', status: 'pending', attempts: 0 },
+    })
+  }
+  return db
+}
+
+const OK_RENDER = {
+  ok: true as const,
+  imageUrl: 'https://cdn.example/run/v1.png',
+  storagePath: `${RUN_A}/v1.png`,
+  model: 'gpt-image-2',
+  refTier: 'uploaded' as const,
+  promptUsed: 'prompt',
+  mimeType: 'image/png' as const,
+}
+
+beforeEach(() => {
+  renderMock.mockReset()
+  onContentEditedMock.mockClear()
+})
+
+describe('the claim (KTD2) — the line that stops a double render', () => {
+  it('AE4 — two overlapping ticks over one pending run produce exactly ONE render', async () => {
+    const db = seed()
+    const client = makeClient(db)
+
+    // A render that does not resolve until both ticks have had their chance to claim. Without the
+    // pause the first tick would finish before the second even read the queue, and the race this
+    // test exists for would never occur.
+    let release: () => void = () => {}
+    const rendering = new Promise<void>((r) => (release = r))
+    renderMock.mockImplementation(async () => {
+      await rendering
+      return OK_RENDER
+    })
+
+    const both = Promise.all([drainGraphicsQueue(client), drainGraphicsQueue(client)])
+    await Promise.resolve()
+    release()
+    const [first, second] = await both
+
+    expect(renderMock).toHaveBeenCalledTimes(1)
+    expect(first.claimed + second.claimed).toBe(1)
+    expect(first.skipped + second.skipped).toBe(1)
+    expect(first.rendered + second.rendered).toBe(1)
+  })
+
+  it('a run whose status already moved is SKIPPED — no render, no spend', async () => {
+    const db = seed()
+    const client = makeClient(db)
+    renderMock.mockResolvedValue(OK_RENDER)
+
+    // The queue read hands back a snapshot; by the time the claim runs, another worker has it.
+    const original = client.from.bind(client)
+    let firstQueueRead = true
+    client.from = (table: string) => {
+      const q = original(table)
+      if (table === 'runs' && firstQueueRead) {
+        firstQueueRead = false
+        const q2 = q as unknown as { then: unknown }
+        const realThen = (q2.then as Function).bind(q)
+        ;(q2 as { then: unknown }).then = (onOk: Function, onErr: Function) =>
+          realThen((res: { data: unknown }) => {
+            // …and the row moves out from under us between the read and the claim.
+            db.runs[0].status = RUN_STATUS_RENDERING
+            return onOk(res)
+          }, onErr)
+      }
+      return q
+    }
+
+    const result = await drainGraphicsQueue(client)
+
+    expect(renderMock).not.toHaveBeenCalled()
+    expect(result.claimed).toBe(0)
+    expect(result.skipped).toBe(1)
+  })
+})
+
+describe('rendering and attaching', () => {
+  it('AE3 — a pending run renders, the image attaches, and the run completes', async () => {
+    const db = seed()
+    renderMock.mockResolvedValue(OK_RENDER)
+
+    const result = await drainGraphicsQueue(makeClient(db))
+
+    expect(result.rendered).toBe(1)
+    const graphic = db.content_outputs[0].infographic_image as Record<string, unknown>
+    expect(graphic.image_url).toBe(OK_RENDER.imageUrl)
+    expect(graphic.status).toBe('completed')
+    expect(db.runs[0].status).toBe('completed')
+    expect(db.runs[0].completed_at).toBeTruthy()
+  })
+
+  it('PRESERVES the caption the copy pass wrote minutes earlier', async () => {
+    const db = seed()
+    renderMock.mockResolvedValue(OK_RENDER)
+    await drainGraphicsQueue(makeClient(db))
+    expect((db.content_outputs[0].infographic_image as Record<string, unknown>).caption).toBe('A caption')
+  })
+
+  it('re-checks compliance after attaching, because the picture changes the hashed artifact', async () => {
+    const db = seed()
+    renderMock.mockResolvedValue(OK_RENDER)
+    await drainGraphicsQueue(makeClient(db))
+    expect(onContentEditedMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('an empty queue returns promptly and touches nothing', async () => {
+    const db = emptyDb()
+    const result = await drainGraphicsQueue(makeClient(db))
+    expect(result).toEqual({ claimed: 0, rendered: 0, requeued: 0, failed: 0, skipped: 0 })
+    expect(renderMock).not.toHaveBeenCalled()
+  })
+
+  it('claims only up to the per-tick bound and leaves the rest pending', async () => {
+    const db = seed({ runs: 3 })
+    renderMock.mockResolvedValue(OK_RENDER)
+
+    const result = await drainGraphicsQueue(makeClient(db))
+
+    expect(result.claimed).toBe(MAX_GRAPHICS_PER_TICK)
+    const stillPending = db.runs.filter((r) => r.status === RUN_STATUS_AWAITING_IMAGE)
+    expect(stillPending).toHaveLength(3 - MAX_GRAPHICS_PER_TICK)
+  })
+})
+
+describe('failure, retry budget and notification', () => {
+  it('a failed attempt returns the run to awaiting_image with its attempt count incremented', async () => {
+    const db = seed()
+    renderMock.mockRejectedValue(new Error('provider 503'))
+
+    const result = await drainGraphicsQueue(makeClient(db))
+
+    expect(result.requeued).toBe(1)
+    expect(db.runs[0].status).toBe(RUN_STATUS_AWAITING_IMAGE)
+    expect((db.runs[0].metadata as any).graphics_queue.attempts).toBe(1)
+    expect(db.agent_messages).toHaveLength(0)
+  })
+
+  it('AE5 — attempts exhausted fails the run with its reason, and posts ONE message to the originating conversation', async () => {
+    const db = seed({ attempts: MAX_GRAPHIC_ATTEMPTS - 1 })
+    renderMock.mockRejectedValue(new Error('provider 503'))
+
+    const result = await drainGraphicsQueue(makeClient(db))
+
+    expect(result.failed).toBe(1)
+    expect(db.runs[0].status).toBe('failed')
+    expect(String(db.runs[0].skip_reason)).toContain('provider 503')
+    expect((db.content_outputs[0].infographic_image as any).status).toBe('failed')
+    expect((db.content_outputs[0].infographic_image as any).error).toContain('provider 503')
+
+    expect(db.agent_messages).toHaveLength(1)
+    expect(db.agent_messages[0].conversation_id).toBe(CONVERSATION)
+    expect(db.agent_messages[0].workspace_id).toBe(WORKSPACE)
+    expect(String(db.agent_messages[0].content)).toContain('provider 503')
+  })
+
+  it('a moderation refusal is terminal on the FIRST attempt — retrying cannot change a verdict', async () => {
+    const db = seed()
+    renderMock.mockResolvedValue({ ok: false, kind: 'moderation', message: 'declined on content-safety grounds' })
+
+    const result = await drainGraphicsQueue(makeClient(db))
+
+    expect(result.failed).toBe(1)
+    expect(result.requeued).toBe(0)
+    expect(db.runs[0].status).toBe('failed')
+  })
+
+  it('an automation run (no conversation) fails without a chat message and without throwing', async () => {
+    const db = seed({ attempts: MAX_GRAPHIC_ATTEMPTS - 1, conversationId: null })
+    renderMock.mockRejectedValue(new Error('provider 503'))
+
+    const result = await drainGraphicsQueue(makeClient(db))
+
+    expect(result.failed).toBe(1)
+    expect(db.agent_messages).toHaveLength(0)
+  })
+
+  it('one failure produces one message, not one per section of the graphic', async () => {
+    const db = seed({ attempts: MAX_GRAPHIC_ATTEMPTS - 1 })
+    db.artifacts[0].content = {
+      graphic_structure: { slides_or_sections: [{ headline: 'A' }, { headline: 'B' }, { headline: 'C' }] },
+    }
+    renderMock.mockRejectedValue(new Error('provider 503'))
+
+    await drainGraphicsQueue(makeClient(db))
+
+    expect(db.agent_messages).toHaveLength(1)
+  })
+})
+
+describe('retry (AE6 / R11)', () => {
+  it('moves a failed run back onto the queue exactly once, even when clicked twice', async () => {
+    const db = seed({ status: 'failed', attempts: MAX_GRAPHIC_ATTEMPTS })
+    const client = makeClient(db)
+
+    const first = await requeueGraphicRun(client, RUN_A)
+    const second = await requeueGraphicRun(client, RUN_A)
+
+    expect(first.requeued).toBe(true)
+    expect(second.requeued).toBe(false)
+    expect(db.runs[0].status).toBe(RUN_STATUS_AWAITING_IMAGE)
+  })
+
+  it('a retry resets the attempt budget and clears the previous error', async () => {
+    const db = seed({ status: 'failed', attempts: MAX_GRAPHIC_ATTEMPTS })
+    db.content_outputs[0].infographic_image = { caption: 'A caption', status: 'failed', error: 'provider 503' }
+
+    await requeueGraphicRun(makeClient(db), RUN_A)
+
+    expect((db.runs[0].metadata as any).graphics_queue.attempts).toBe(0)
+    const graphic = db.content_outputs[0].infographic_image as Record<string, unknown>
+    expect(graphic.status).toBe('pending')
+    expect(graphic.error).toBeNull()
+    expect(graphic.caption).toBe('A caption')
+  })
+
+  it('a retry produces exactly ONE new render on the next tick', async () => {
+    const db = seed({ status: 'failed', attempts: MAX_GRAPHIC_ATTEMPTS })
+    const client = makeClient(db)
+    renderMock.mockResolvedValue(OK_RENDER)
+
+    await requeueGraphicRun(client, RUN_A)
+    await requeueGraphicRun(client, RUN_A) // double-click
+    const result = await drainGraphicsQueue(client)
+
+    expect(renderMock).toHaveBeenCalledTimes(1)
+    expect(result.rendered).toBe(1)
+  })
+
+  it('a run that never failed is not requeued', async () => {
+    const db = seed({ status: 'completed' })
+    const { requeued } = await requeueGraphicRun(makeClient(db), RUN_A)
+    expect(requeued).toBe(false)
+    expect(db.runs[0].status).toBe('completed')
+  })
+})
+
+describe('credits (U3 / R5, R11)', () => {
+  /**
+   * MEASURED, not assumed. The plan carried this as an assumption — "graphic credits are deducted in
+   * the same place as other pipeline formats" — and the reading found the opposite: pipeline content
+   * (text, carousel, audio, image) is not charged ANYWHERE. `deduct_credits` is called only by the
+   * AI-video, avatar, story-studio, reel, ai-images and agent read/watch paths.
+   *
+   * So R5 and R11 hold by construction here, and these are the guards that keep them holding: if a
+   * charge is ever introduced on the graphics path, these turn red and whoever adds it has to write
+   * the refund in the same change rather than discovering the gap in production.
+   */
+  it('renders a graphic without charging anything', async () => {
+    const db = seed()
+    renderMock.mockResolvedValue(OK_RENDER)
+    await drainGraphicsQueue(makeClient(db))
+    expect(db.rpcCalls.filter((c) => c.fn === 'deduct_credits')).toHaveLength(0)
+  })
+
+  it('exhausts a graphic\'s attempts without charging anything — so there is nothing to refund', async () => {
+    const db = seed({ attempts: MAX_GRAPHIC_ATTEMPTS - 1 })
+    renderMock.mockRejectedValue(new Error('provider 503'))
+    await drainGraphicsQueue(makeClient(db))
+    expect(db.rpcCalls).toHaveLength(0)
+  })
+
+  it('charges nothing per ATTEMPT — a run that fails then succeeds costs the same as one that succeeds', async () => {
+    const db = seed()
+    renderMock.mockRejectedValueOnce(new Error('provider 503')).mockResolvedValue(OK_RENDER)
+
+    await drainGraphicsQueue(makeClient(db)) // attempt 1 fails, requeued
+    await drainGraphicsQueue(makeClient(db)) // attempt 2 succeeds
+
+    expect(db.runs[0].status).toBe('completed')
+    expect((db.runs[0].metadata as any).graphics_queue.attempts).toBe(2)
+    expect(db.rpcCalls).toHaveLength(0)
+  })
+
+  it('a retry adds no charge either', async () => {
+    const db = seed({ status: 'failed', attempts: MAX_GRAPHIC_ATTEMPTS })
+    const client = makeClient(db)
+    renderMock.mockResolvedValue(OK_RENDER)
+    await requeueGraphicRun(client, RUN_A)
+    await drainGraphicsQueue(client)
+    expect(db.rpcCalls).toHaveLength(0)
+  })
+})

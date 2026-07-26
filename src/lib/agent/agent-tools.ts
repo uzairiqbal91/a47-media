@@ -967,6 +967,24 @@ async function executeGenerateFullPipeline(
       // agent enter the gate through one code path. Calling it again here would return
       // `already_bound` and tell the agent its regulated piece was NOT gated when it was.
       gatedForApproval: contentResult.gatedForApproval,
+      // ENG-179 (R6): a graphic's PICTURE is rendered off the request by the graphics queue, so the
+      // turn ends here with the copy and caption saved and the image outstanding.
+      //
+      // MACHINE-READABLE, not only prose. The ENG-176 round-2 lesson was that a model compresses a
+      // two-part result into the shape it already knows — "generated a graphic" — so the honesty
+      // rule in the prompt has a field to point at rather than a sentence to interpret.
+      ...(contentResult.isGraphicQueued
+        ? {
+            queued: true,
+            queuedWork: 'graphic_image',
+            status: 'queued',
+            note:
+              'The graphic is QUEUED, not created. Its copy and caption are saved and the picture is ' +
+              'rendering in the background — it will appear in the feed on its own, usually within a ' +
+              'couple of minutes. Tell the operator it is queued and will appear in their feed. Do NOT ' +
+              'say the graphic has been created, generated, made or is ready, and do not offer to show it.',
+          }
+        : {}),
     },
   }
 }

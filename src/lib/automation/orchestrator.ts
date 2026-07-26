@@ -17,6 +17,7 @@ import {
 import { selectBestAngle } from './angle-selector'
 import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
 import { renderNativeGraphicForRun } from '@/lib/content/render-native-graphic'
+import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
 import type { FormatIntent } from '@/lib/content/format-intent'
 
 // ─── Types ───
@@ -78,6 +79,11 @@ export interface RouteByFormatResult {
   storyboardData: Record<string, unknown>
   /** True when the piece entered the compliance gate and now awaits a human approval. */
   gatedForApproval: boolean
+  /**
+   * ENG-179 (R2/R6): the copy and caption landed but the PICTURE is queued for
+   * `/api/cron/graphics-queue`. Callers must report "queued", never a finished graphic.
+   */
+  isGraphicQueued: boolean
 }
 
 // ─── prepareRun() ───
@@ -124,11 +130,17 @@ export async function prepareRun(
       .eq('status', 'generating')
       .lt('created_at', tenMinutesAgo)
 
+    // ENG-179: the queued graphic states count as in progress too.
+    //
+    // This guard is what stops a per-minute automation stacking runs on top of itself. A graphic run
+    // now ends its turn at `awaiting_image` rather than `completed`, so a `generating`-only check
+    // would see "nothing in progress" every single minute and enqueue another graphic — a runaway
+    // queue that a one-render-per-tick worker could never drain.
     const { count: inProgressCount } = await client
       .from('runs')
       .select('*', { count: 'exact', head: true })
       .eq('automation_id', automationId)
-      .eq('status', 'generating')
+      .in('status', Array.from(IN_FLIGHT_RUN_STATUSES))
 
     if (inProgressCount && inProgressCount > 0) {
       return { skipped: true, reason: 'run already in progress' }
@@ -352,5 +364,6 @@ export async function routeByFormat(
     contentData: contentResult.data,
     storyboardData: storyboardResult.data,
     gatedForApproval,
+    isGraphicQueued: contentResult.isGraphicQueued,
   }
 }

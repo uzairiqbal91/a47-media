@@ -755,20 +755,42 @@ export interface Notification {
 // INFOGRAPHIC TYPE DEFINITIONS
 // ============================================
 
+/**
+ * ENG-179: the render is no longer a precondition of the row. A graphic's `content_outputs` row is
+ * written the moment its copy exists, carrying `status: 'pending'` and NO image; the graphics-queue
+ * worker fills the render fields in later.
+ *
+ * Absent on every pre-ENG-179 row, which is why the reading rule is "an image exists iff
+ * `image_url` is set" — NEVER "the `infographic_image` object is present". The object is present
+ * from the first instant now, and every truthiness check on it would answer yes for a graphic whose
+ * picture does not exist yet.
+ */
+export type InfographicRenderStatus = 'pending' | 'rendering' | 'completed' | 'failed'
+
 export interface InfographicImageMetadata {
-  image_url: string
-  storage_path: string
-  prompt_used: string
-  model: string
+  /** Set once the render lands. Absent while queued or after a terminal failure. */
+  image_url?: string
+  storage_path?: string
+  prompt_used?: string
+  model?: string
   /** #346: which reference population conditioned the render ('uploaded' | 'scraped' | 'none'). */
   ref_tier?: 'uploaded' | 'scraped' | 'none'
   /** #346: ACCUMULATED refine instructions (each refine renders fresh from the storyboard). */
   style_guidance?: string | null
-  mime_type: string
-  generated_at: string
+  mime_type?: string
+  generated_at?: string
   news_id: string
   artifact_id: string | null
   text_response?: string | null
+  /** ENG-179 render lifecycle. Absent on a legacy row — read it as 'completed'. */
+  status?: InfographicRenderStatus
+  /** ENG-179 R9: the social caption, generated with the copy and clamped to the platform budget.
+   *  It lives HERE and never in `content`, which stays the `'INFOGRAPHIC_FORMAT'` sentinel (KD5). */
+  caption?: string | null
+  /** Why the render failed, on `status: 'failed'` — shown on the feed card and in chat. */
+  error?: string | null
+  /** Render attempts spent so far, so a retry starts from a clean budget. */
+  attempts?: number
 }
 
 // ============================================
