@@ -300,6 +300,52 @@ describe('failure, retry budget and notification', () => {
     expect((db.runs[0].metadata as any).graphics_queue.rendering_started_at).toBeUndefined()
   })
 
+  /**
+   * ENG-184: `last_claim_at` is the reaper's ONLY evidence that the queue is being served, and it is
+   * the one key here that must survive every transition.
+   *
+   * `rendering_started_at` cannot do this job: every write that ends a render rebuilds `graphics_queue`
+   * from its whitelist and erases it, so a probe reading it asks "is something rendering in this exact
+   * instant" — which a drain that is alive but between renders answers NO, and a render that fails fast
+   * never registers at all. The reaper would then declare a healthy backlog stranded.
+   */
+  it('stamps a claim receipt that SURVIVES the render outcome', async () => {
+    const before = Date.now()
+
+    // (a) a successful render, which completes the run
+    const okDb = seed()
+    renderMock.mockResolvedValue(OK_RENDER)
+    await drainGraphicsQueue(makeClient(okDb))
+    const afterSuccess = (okDb.runs[0].metadata as any).graphics_queue.last_claim_at
+    expect(okDb.runs[0].status).toBe('completed')
+    expect(typeof afterSuccess).toBe('string')
+    expect(Date.parse(afterSuccess)).toBeGreaterThanOrEqual(before)
+
+    // (b) a fast failure that goes back on the queue — the case that left no trace at all
+    const requeueDb = seed()
+    renderMock.mockRejectedValue(new Error('Storyboard not found'))
+    await drainGraphicsQueue(makeClient(requeueDb))
+    expect(requeueDb.runs[0].status).toBe(RUN_STATUS_AWAITING_IMAGE)
+    expect(typeof (requeueDb.runs[0].metadata as any).graphics_queue.last_claim_at).toBe('string')
+
+    // (c) a terminal failure, which rebuilds the whole object
+    const failDb = seed({ attempts: MAX_GRAPHIC_ATTEMPTS - 1 })
+    renderMock.mockRejectedValue(new Error('provider 503'))
+    await drainGraphicsQueue(makeClient(failDb))
+    expect(failDb.runs[0].status).toBe('failed')
+    expect(typeof (failDb.runs[0].metadata as any).graphics_queue.last_claim_at).toBe('string')
+  })
+
+  /** An operator Retry must not erase the receipt either — it goes through the same writer. */
+  it('keeps the claim receipt across an operator retry', async () => {
+    const db = seed({ status: 'failed', attempts: MAX_GRAPHIC_ATTEMPTS })
+    ;(db.runs[0].metadata as any).graphics_queue.last_claim_at = '2026-07-26T10:00:00.000Z'
+
+    await requeueGraphicRun(makeClient(db), RUN_A)
+
+    expect((db.runs[0].metadata as any).graphics_queue.last_claim_at).toBe('2026-07-26T10:00:00.000Z')
+  })
+
   it('AE5 — attempts exhausted fails the run with its reason, and posts ONE message to the originating conversation', async () => {
     const db = seed({ attempts: MAX_GRAPHIC_ATTEMPTS - 1 })
     renderMock.mockRejectedValue(new Error('provider 503'))

@@ -91,6 +91,23 @@ const GRAPHIC_QUEUE_STRANDED_AFTER_MS = envInt('STRANDED_GRAPHIC_QUEUE_MINUTES',
  */
 const STRANDED_QUEUE_BATCH = envInt('STRANDED_GRAPHIC_QUEUE_BATCH', 25)
 
+/** jsonb paths the queue sweep filters and orders on. Spelled once — a typo here reads as "no rows". */
+const QUEUED_AT_PATH = 'metadata->graphics_queue->>queued_at'
+const LAST_CLAIM_AT_PATH = 'metadata->graphics_queue->>last_claim_at'
+
+/**
+ * How many claim receipts the liveness probe examines.
+ *
+ * The probe pre-filters in the query and then validates in JS, because a jsonb comparison is
+ * LEXICOGRAPHIC: one malformed or far-future value (`'9999-...'`, a stray letter) sorts above every
+ * cutoff and would stand as proof of life forever, permanently disabling the recovery this sweep
+ * exists to perform. Parsing a bounded candidate set means no single bad row can vouch for the drain.
+ * Missing a genuine recent claim would require this many corrupt rows all sorting above the cutoff;
+ * `runs.metadata` is service-role-only and every writer uses `toISOString()`, so that is corruption,
+ * not input.
+ */
+const CLAIM_PROBE_CANDIDATES = 50
+
 /** Statuses that consume a concurrency slot — the same list the chat route counts. */
 const IN_FLIGHT_TASK_STATUSES = ['pending', 'processing', 'executing'] as const
 
@@ -163,14 +180,21 @@ export async function GET(request: NextRequest) {
     .select('id, created_at, metadata, conversation_id, client_workspace_id')
     .eq('status', RUN_STATUS_RENDERING)
 
-  // Oldest first, and only a slice. The ordering is not cosmetic: PostgREST caps a response at
-  // `db.max_rows` (1000 by default), so an unordered read of a deep backlog returns an ARBITRARY
-  // subset — one row could be skipped tick after tick while its neighbours were resolved.
+  // Stalest first, and only a slice — ordered and filtered by the SAME clock the staleness test uses.
+  //
+  // Both details are load-bearing. Ordering by `created_at` while measuring `queued_at` meant the
+  // window held the oldest-CREATED rows, which are not the stalest by queue wait; and because the
+  // unstamped-row check ran in JS AFTER the read, 25 unstamped rows at the front of that order would
+  // occupy every batch forever and no stranded row behind them would ever be examined — the strand
+  // this sweep exists to end, reintroduced by its own bound. Excluding them in the QUERY means the
+  // slice is only ever spent on rows that are actually candidates. Ordering also guards the
+  // `db.max_rows` cap (1000 by default), which would otherwise hand back an arbitrary subset.
   const { data: awaitingRuns } = await client
     .from('runs')
     .select('id, created_at, metadata, conversation_id, client_workspace_id')
     .eq('status', RUN_STATUS_AWAITING_IMAGE)
-    .order('created_at', { ascending: true })
+    .not(QUEUED_AT_PATH, 'is', null)
+    .order(QUEUED_AT_PATH, { ascending: true })
     .limit(STRANDED_QUEUE_BATCH)
 
   const staleGraphics = (renderingRuns ?? []).filter((run) => {
@@ -201,6 +225,7 @@ export async function GET(request: NextRequest) {
   let queuedGraphicsFailed = 0
   let queuedGraphicsCompleted = 0
   let queuedGraphicsSkipped = 0
+  let queuedGraphicsUnresolved = 0
 
   for (const run of staleGraphics) {
     // The terminal write belongs to the graphics-queue module, not to this cron.
@@ -249,24 +274,36 @@ export async function GET(request: NextRequest) {
    * distinguish "the cron is off" from "the cron is working through a burst", and one of those two
    * answers destroys work an operator is waiting for.
    *
-   * The evidence is a claim newer than the cutoff. Every claim stamps `rendering_started_at` in the
-   * same statement that sets `rendering`, so one recent stamp anywhere proves the drain was alive
-   * inside the window — and if it was alive, a row that has waited this long is waiting behind depth,
-   * not stranded. The comparison is a text `gt` on the jsonb path, which is exact for the
-   * `toISOString()` form every writer uses (lexicographic order over identical-format UTC strings is
-   * chronological order).
+   * The evidence is `graphics_queue.last_claim_at` — the STICKY receipt the drain's claim writes.
+   * `rendering_started_at` cannot serve: every write that ends a render rebuilds `graphics_queue` from
+   * its whitelist and erases that stamp, so probing it asks "is something rendering in this exact
+   * instant", which a drain that is alive but between renders answers NO. Renders that fail fast (a
+   * provider refusal, an oversized image, a missing storyboard) leave no trace at all, and the
+   * `rendering` sweep above erases stamps immediately before this read — so the probe would have
+   * declared a healthy backlog stranded exactly when the queue was busiest.
+   *
+   * Values are parsed and compared NUMERICALLY rather than trusted as a jsonb text comparison, and a
+   * future-dated stamp is treated as corruption rather than as proof of life.
    *
    * A probe that ERRORS counts as alive. Reaping is the irreversible direction, so the one thing this
    * must never do is treat "I could not find out" as "it is dead".
    */
   if (staleQueuedGraphics.length > 0) {
-    const { data: recentClaims, error: claimProbeError } = await client
+    const probeFloor = new Date(graphicQueueCutoffMs).toISOString()
+    const { data: claimRows, error: claimProbeError } = await client
       .from('runs')
-      .select('id')
-      .gt('metadata->graphics_queue->>rendering_started_at', new Date(graphicQueueCutoffMs).toISOString())
-      .limit(1)
+      .select('metadata')
+      .gt(LAST_CLAIM_AT_PATH, probeFloor)
+      .limit(CLAIM_PROBE_CANDIDATES)
 
-    const drainLooksDead = !claimProbeError && (recentClaims ?? []).length === 0
+    const probedAt = Date.now()
+    const drainClaimedRecently = (claimRows ?? []).some((r) => {
+      const at = readGraphicsQueueMeta(r.metadata).last_claim_at
+      const ms = at ? Date.parse(at) : NaN
+      return Number.isFinite(ms) && ms <= probedAt && ms > graphicQueueCutoffMs
+    })
+
+    const drainLooksDead = !claimProbeError && !drainClaimedRecently
     if (claimProbeError) {
       console.error(
         '[reap-stranded] graphics-drain liveness probe failed; leaving the queue alone:',
@@ -289,9 +326,11 @@ export async function GET(request: NextRequest) {
         )
         if (outcome === 'failed') queuedGraphicsFailed++
         else if (outcome === 'completed') queuedGraphicsCompleted++
-        // A lost CAS is its own outcome and gets its own counter. Folded into nothing, it was
-        // invisible: the row the drain rescued in the same instant looked identical to a row this
-        // sweep never reached, and the 200 said the tick did no work either way.
+        // A lost CAS and a rejected write are DIFFERENT faults and must not share a counter — the
+        // drain's own `unresolved` doc makes this argument. One means another writer won the row
+        // (routine); the other means our writes are failing, which is not. Folded into nothing at
+        // all, as they were, both looked identical to a tick that simply found no work.
+        else if (outcome === 'unresolved') queuedGraphicsUnresolved++
         else queuedGraphicsSkipped++
       }
     } else if (!claimProbeError) {
@@ -314,7 +353,8 @@ export async function GET(request: NextRequest) {
     graphicsRequeued ||
     queuedGraphicsFailed ||
     queuedGraphicsCompleted ||
-    queuedGraphicsSkipped
+    queuedGraphicsSkipped ||
+    queuedGraphicsUnresolved
   ) {
     console.warn('[reap-stranded] released', {
       tasks: reapedTasks,
@@ -333,6 +373,8 @@ export async function GET(request: NextRequest) {
       // Non-zero means the drain and this sweep reached for the same row. Expected occasionally;
       // a trend means the queue window is too tight for how long renders are actually taking.
       queuedGraphicsSkipped,
+      // Not routine: our own terminal write was rejected. Distinct from a lost CAS on purpose.
+      queuedGraphicsUnresolved,
       olderThanMinutes: STRANDED_AFTER_MS / 60_000,
       graphicsOlderThanMinutes: GRAPHIC_RENDER_STRANDED_AFTER_MS / 60_000,
       queuedGraphicsOlderThanMinutes: GRAPHIC_QUEUE_STRANDED_AFTER_MS / 60_000,
@@ -357,6 +399,7 @@ export async function GET(request: NextRequest) {
       queuedGraphicsFailed,
       queuedGraphicsCompleted,
       queuedGraphicsSkipped,
+      queuedGraphicsUnresolved,
     },
   })
 }

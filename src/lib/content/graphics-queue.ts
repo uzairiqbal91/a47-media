@@ -101,7 +101,31 @@ export interface GraphicsQueueMeta {
    * healthy work the moment the cron is merely slow.
    */
   queued_at?: string
+  /**
+   * When the drain last CLAIMED this run — the reaper's evidence that the queue is being served at
+   * all (ENG-184), and the ONE key here that is deliberately STICKY.
+   *
+   * It exists because `rendering_started_at` cannot answer the question. Every write that ENDS a
+   * render rebuilds `graphics_queue` from this whitelist and therefore erases that stamp — the
+   * completion write, the terminal failure, and the requeue all drop it. A liveness probe reading it
+   * is really asking "is something rendering in this exact instant", which a drain that is alive but
+   * between renders answers NO — and renders that fail fast (a provider refusal, an oversized image,
+   * a missing storyboard) leave no trace at all. The reaper would then declare a perfectly healthy
+   * backlog stranded and fail work an operator is waiting for.
+   *
+   * So this one survives every transition (see `withQueueMeta`). It records that a claim HAPPENED,
+   * not that one is in flight; freshness is the reaper's test, so an old value simply stops counting.
+   */
+  last_claim_at?: string
 }
+
+/**
+ * The jsonb filter path for the queue clock, spelled ONCE.
+ *
+ * The terminal writes CAS on it, and postgrest-js appends a column string verbatim — so a typo does
+ * not error, it silently matches no row and every reap becomes a no-op. One constant, two call sites.
+ */
+const QUEUED_AT_PATH = 'metadata->graphics_queue->>queued_at'
 
 export function readGraphicsQueueMeta(metadata: unknown): GraphicsQueueMeta {
   const m = (metadata ?? {}) as Record<string, unknown>
@@ -109,10 +133,12 @@ export function readGraphicsQueueMeta(metadata: unknown): GraphicsQueueMeta {
   const attempts = typeof q.attempts === 'number' && Number.isFinite(q.attempts) ? Math.max(0, Math.floor(q.attempts)) : 0
   const startedAt = typeof q.rendering_started_at === 'string' ? q.rendering_started_at : undefined
   const queuedAt = typeof q.queued_at === 'string' ? q.queued_at : undefined
+  const lastClaimAt = typeof q.last_claim_at === 'string' ? q.last_claim_at : undefined
   return {
     attempts,
     ...(startedAt ? { rendering_started_at: startedAt } : {}),
     ...(queuedAt ? { queued_at: queuedAt } : {}),
+    ...(lastClaimAt ? { last_claim_at: lastClaimAt } : {}),
   }
 }
 
@@ -136,9 +162,22 @@ export function metadataForAwaitingImage(
   })
 }
 
+/**
+ * Replace `metadata.graphics_queue` with `next`, carrying the sticky claim receipt forward.
+ *
+ * Everything in `GraphicsQueueMeta` is rebuilt from a whitelist here rather than merged, which is
+ * correct for the per-attempt keys — dropping `rendering_started_at` when a run leaves `rendering` is
+ * the point, and `graphics-queue.test.ts` asserts it. `last_claim_at` is the exception, and it is
+ * enforced HERE rather than at each call site because there are five of them and the next one added
+ * would silently erase the reaper's only evidence that the queue is being served.
+ */
 function withQueueMeta(metadata: unknown, next: GraphicsQueueMeta): Record<string, unknown> {
   const base = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>) : {}
-  return { ...base, graphics_queue: next }
+  const carriedClaim = next.last_claim_at ?? readGraphicsQueueMeta(metadata).last_claim_at
+  return {
+    ...base,
+    graphics_queue: { ...next, ...(carriedClaim ? { last_claim_at: carriedClaim } : {}) },
+  }
 }
 
 /**
@@ -163,9 +202,21 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
   }
   if (!pending || pending.length === 0) return result
 
-  for (const row of pending) {
-    const meta = readGraphicsQueueMeta(row.metadata)
+  for (const claimTarget of pending) {
+    const meta = readGraphicsQueueMeta(claimTarget.metadata)
     const attempt = meta.attempts + 1
+    const claimMetadata = withQueueMeta(claimTarget.metadata, {
+      ...meta,
+      rendering_started_at: new Date().toISOString(),
+      // The drain's liveness receipt, stamped by the ONE statement that proves the queue is being
+      // served. Unlike the line above it, this survives the render's outcome.
+      last_claim_at: new Date().toISOString(),
+    })
+    // Every write BELOW the claim has to build on the claimed metadata, not on the snapshot this
+    // iteration read before it. Building on the stale snapshot silently reverted the claim's own
+    // bookkeeping — the completion write reinstated a `graphics_queue` with no `last_claim_at`, which
+    // erased the reaper's only evidence that this queue is being served at all.
+    const row = { ...claimTarget, metadata: claimMetadata as typeof claimTarget.metadata }
 
     // ── THE CLAIM (KTD2). A null result means a concurrent tick already moved this run out of
     // `awaiting_image`; rendering it anyway would spend a second image on one piece.
@@ -186,7 +237,7 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
         .from('runs')
         .update({
           status: RUN_STATUS_RENDERING,
-          metadata: withQueueMeta(row.metadata, { ...meta, rendering_started_at: new Date().toISOString() }),
+          metadata: claimMetadata,
         })
         .eq('id', row.id)
         .eq('status', RUN_STATUS_AWAITING_IMAGE)
@@ -323,17 +374,6 @@ async function voidLegacyApproval(client: SupabaseClient, outputId: string, runI
 export class GraphicRefusedError extends Error {}
 
 /**
- * What the operator reads in their chat when a graphic gives up.
- *
- * The raw reason is kept on the run and the card for whoever debugs it, but it does not belong in a
- * sentence addressed to a person: the first real production failure told an operator *"The object
- * exceeded the maximum allowed size"*, which names no object, no size and no next step.
- *
- * Known causes get plain English and, where one exists, an action worth taking. Anything unrecognised
- * keeps the raw text — a vague-but-honest message beats a confident wrong one, and an unmapped cause
- * is exactly the case where the detail is worth something.
- */
-/**
  * What the operator reads when a graphic never got picked up at all (ENG-184).
  *
  * Deliberately NOT `operatorFailureNotice`: every branch of that function is written around a render
@@ -353,6 +393,17 @@ export function operatorQueueTimeoutNotice(): string {
   )
 }
 
+/**
+ * What the operator reads in their chat when a graphic gives up.
+ *
+ * The raw reason is kept on the run and the card for whoever debugs it, but it does not belong in a
+ * sentence addressed to a person: the first real production failure told an operator *"The object
+ * exceeded the maximum allowed size"*, which names no object, no size and no next step.
+ *
+ * Known causes get plain English and, where one exists, an action worth taking. Anything unrecognised
+ * keeps the raw text — a vague-but-honest message beats a confident wrong one, and an unmapped cause
+ * is exactly the case where the detail is worth something.
+ */
 export function operatorFailureNotice(reason: string, attempt: number): string {
   const tail =
     '\n\nThe copy and caption are saved in your feed. You can retry the image from the card there, ' +
@@ -736,7 +787,7 @@ export async function resolveStrandedQueuedGraphicRun(
   row: { id: string; metadata: unknown; conversation_id?: string | null; client_workspace_id?: string | null },
   observedQueuedAt: string,
   reason: string,
-): Promise<'completed' | 'failed' | 'skipped'> {
+): Promise<'completed' | 'failed' | 'skipped' | 'unresolved'> {
   const { data: output } = await client
     .from('content_outputs')
     .select('id, infographic_image')
@@ -745,23 +796,39 @@ export async function resolveStrandedQueuedGraphicRun(
     .maybeSingle()
 
   const image = (output?.infographic_image ?? null) as InfographicImageMetadata | null
+  const meta = readGraphicsQueueMeta(row.metadata)
 
-  // `image_url` alone does not mean THIS attempt's picture landed. An operator Retry re-queues the run
-  // with the card set to `pending` while leaving the PREVIOUS render's `image_url` in place, so
-  // completing on the URL alone would answer a retry with the old artwork, count it as a success, and
-  // — because `requeueGraphicRun` CAS's on `failed` — leave the operator with no Retry button at all.
-  // An ABSENT status still counts as landed: the type documents it as the legacy-completed shape.
-  const imageLanded = Boolean(image?.image_url) && image?.status !== 'pending'
+  // `image_url` alone does not mean THIS attempt's picture is the answer, and the two ways a `pending`
+  // card can carry a URL pull in opposite directions:
+  //
+  //   - an OPERATOR RETRY (`requeueGraphicRun`) sets `pending` and resets `attempts` to 0 while
+  //     leaving the previous render's URL in place. Completing on the URL alone answers a retry with
+  //     the old artwork, counts it a success, and — since the Retry CAS requires `failed` — leaves no
+  //     Retry button at all.
+  //   - a WORKER REQUEUE after a successful attach (the attach landed, a post-attach write rejected)
+  //     also shows `pending` with a URL, but that picture is real and `attempts` is non-zero. Failing
+  //     that one tells an operator to pay for a re-render of work already in their feed.
+  //
+  // `attempts === 0` is what separates them, so each direction gets the cheaper outcome. An ABSENT
+  // status still counts as landed: the type documents it as the legacy-completed shape.
+  const supersededByOperatorRetry = image?.status === 'pending' && meta.attempts === 0
+  const imageLanded = Boolean(image?.image_url) && !supersededByOperatorRetry
 
   if (imageLanded) {
-    const { data: completed } = await client
+    const { data: completed, error: completeError } = await client
       .from('runs')
       .update({ status: 'completed', completed_at: new Date().toISOString() })
       .eq('id', row.id)
       .eq('status', RUN_STATUS_AWAITING_IMAGE)
-      .eq('metadata->graphics_queue->>queued_at', observedQueuedAt)
+      .eq(QUEUED_AT_PATH, observedQueuedAt)
       .select('id')
       .maybeSingle()
+    // A rejected write and a lost CAS are different faults and must not share a counter: one means
+    // another writer won the row (routine), the other means our own write is failing (not routine).
+    if (completeError) {
+      console.error(`[graphics-queue] queued-completion write failed for run ${row.id}:`, completeError.message)
+      return 'unresolved'
+    }
     if (!completed) return 'skipped'
     if (image?.status !== 'completed') {
       await patchInfographicMeta(client, row.id, { status: 'completed', error: null })
@@ -769,9 +836,7 @@ export async function resolveStrandedQueuedGraphicRun(
     return 'completed'
   }
 
-  const meta = readGraphicsQueueMeta(row.metadata)
-  const failed = await failQueuedGraphicRun(client, row, reason, meta.attempts, observedQueuedAt)
-  return failed ? 'failed' : 'skipped'
+  return failQueuedGraphicRun(client, row, reason, meta.attempts, observedQueuedAt)
 }
 
 /** Terminal failure for a graphic stranded in `awaiting_image` — CAS'd on that status, not `rendering`. */
@@ -781,7 +846,7 @@ async function failQueuedGraphicRun(
   message: string,
   attempt: number,
   observedQueuedAt: string,
-): Promise<boolean> {
+): Promise<'failed' | 'skipped' | 'unresolved'> {
   const reason = message.slice(0, 500)
   const { data: failed, error: failError } = await client
     .from('runs')
@@ -794,15 +859,15 @@ async function failQueuedGraphicRun(
     })
     .eq('id', row.id)
     .eq('status', RUN_STATUS_AWAITING_IMAGE)
-    .eq('metadata->graphics_queue->>queued_at', observedQueuedAt)
+    .eq(QUEUED_AT_PATH, observedQueuedAt)
     .select('id')
     .maybeSingle()
 
   if (failError) {
     console.error(`[graphics-queue] queued-terminal-failure write failed for run ${row.id}:`, failError.message)
-    return false
+    return 'unresolved'
   }
-  if (!failed) return false
+  if (!failed) return 'skipped'
 
   await patchInfographicMeta(client, row.id, { status: 'failed', error: reason, attempts: attempt })
 
@@ -810,7 +875,7 @@ async function failQueuedGraphicRun(
   // Only the COPY differs here: nothing rendered, so the render-attempt framing would be a lie.
   await postGraphicFailureNotice(client, row, operatorQueueTimeoutNotice(), attempt)
 
-  return true
+  return 'failed'
 }
 
 /**
