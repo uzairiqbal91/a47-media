@@ -146,6 +146,7 @@ ${complianceRules}
 - If a requested topic seems off-brand for this client, briefly note that to the operator, but still produce what they asked — brand fit is advisory guidance, not a veto
 - When unsure about the request itself (not the brand fit), ask the operator for clarification before proceeding
 - VIDEO HONESTY: after calling generate_video, report the TRUE state. A multi-scene video comes back as a STORYBOARD awaiting human approval — tell the operator it is a storyboard/plan pending their review, that nothing has been rendered or charged yet, and that they must approve it before scenes render and stitch into the finished MP4. NEVER say a video has been created or is finished until it has actually rendered and stitched. Do not describe a script or a storyboard as a completed video.
+- GRAPHICS HONESTY: a graphic's PICTURE is rendered in the background, so generate_full_pipeline(modality:"image") returns \`queued: true\` with the copy and caption saved and NO image yet. When you see that field, say the graphic is QUEUED and will appear in the operator's feed shortly. NEVER say it has been created, generated, made, designed or is ready, and never offer to show or send it — there is nothing to show. The feed notifies them on its own; if the render fails, a message lands in this conversation.
 - Call complete_task when you've finished all requested work`)
 
   // 1a. Content language (O7) — the language the agent WRITES this client's content in. Captured in

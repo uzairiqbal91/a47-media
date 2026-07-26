@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { extractBestText } from '@/lib/social/post-capabilities'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import type { ContentOutputDetails } from '@/types/content-output'
 
 export const maxDuration = 30
@@ -114,6 +115,16 @@ export async function GET(
     console.error('[content-feed detail] content_output_posts query failed:', postsError)
   }
 
+  // The row as the PUBLISH COMPOSER may see it, which is not always the row itself — see the
+  // `defaultText` note below for why a regulated workspace's graphic caption is withheld.
+  const regulated = row.client_workspace_id
+    ? await isRegulatedWorkspace(service, row.client_workspace_id as string)
+    : false
+  const composerDetails =
+    regulated && outputDetails.infographic_image
+      ? { ...outputDetails, infographic_image: { ...outputDetails.infographic_image, caption: null } }
+      : outputDetails
+
   return NextResponse.json({
     id: row.id,
     runId: row.run_id,
@@ -138,11 +149,20 @@ export async function GET(
     // the same helper the Library composer uses, so blog / newsletter / thread
     // shapes (which need their sections assembled, not a single key lookup)
     // pre-fill identically on both surfaces.
+    //
+    // ENG-179: on a REGULATED workspace the graphic's caption is withheld (see `composerDetails`).
+    // It is the one field this change made publishable that the disclaimer machinery never sees:
+    // `loadPieceArtifact` gives a graphic `scanContent: {}` because its `content` is the
+    // `'INFOGRAPHIC_FORMAT'` string, so `requiredDisclaimers` is enforced against the empty object
+    // and never against the caption. Pre-filling it here would put un-scanned prose into a regulated
+    // post — turning a gap the plan deliberately deferred (it needs `gate.ts` and the approval hash)
+    // into a live one. Withholding costs a regulated operator a pre-fill they must type themselves;
+    // the caption is still visible on the card and in the detail panel.
     // Truthiness, not `??`: an empty-string carousel caption must fall through to
     // the assembled slide text, which is what the client helper this replaces did.
     defaultText:
       typeof outputDetails.carousel_copy?.caption === 'string' && outputDetails.carousel_copy.caption.trim()
         ? outputDetails.carousel_copy.caption
-        : extractBestText(outputDetails),
+        : extractBestText(composerDetails),
   })
 }
