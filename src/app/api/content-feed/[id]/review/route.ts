@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -46,7 +47,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const { data: contentOutput, error: fetchError } = await serviceClient
     .from('content_outputs')
     .select(`
-      id, review_status, client_workspace_id,
+      id, review_status, client_workspace_id, content,
       runs!inner (publisher_id)
     `)
     .eq('id', id)
@@ -106,6 +107,17 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   if (updateError) {
     console.error('[content-feed/review] Update error:', updateError)
     return NextResponse.json({ error: 'Failed to update review status' }, { status: 500 })
+  }
+
+  if (contentOutput.client_workspace_id && action === 'reject') {
+    void recordRejectionLearning({
+      client: serviceClient,
+      workspaceId: contentOutput.client_workspace_id as string,
+      contentOutputId: id,
+      createdBy: user.id,
+      rejectionReason: rejection_reason,
+      content: contentOutput.content,
+    })
   }
 
   return NextResponse.json({ contentOutput: updated })

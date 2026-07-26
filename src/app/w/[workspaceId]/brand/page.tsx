@@ -10,6 +10,7 @@ import { WorkspaceBrandGuideline } from '@/components/workspace/WorkspaceBrandGu
 import { VideoConfigSection } from '@/components/workspace/brand/VideoConfigSection'
 import { WorkspaceClonedVoices } from '@/components/workspace/brand/WorkspaceClonedVoices'
 import { GuideRenderer } from '@/components/handbook/GuideRenderer'
+import { LearningRulesSection } from '@/components/workspace/LearningRulesPanel'
 import type { EditorialGuidelineVersion } from '@/types/database'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 
@@ -149,6 +150,10 @@ export default function WorkspaceBrandPage() {
           </p>
         )}
       </section>
+
+      <Separator />
+
+      <LearningRulesSection workspaceId={workspace.id} />
 
       {/* ─── Visual Identity — what we learned from the client's real channels ─── */}
       {hasVisualIdentity && visualIdentity && (
