@@ -16,7 +16,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { onContentEdited } from '@/lib/compliance/gate'
 import { callOpenRouter } from '@/lib/ai/openrouter'
-import { generateSingleImage } from '@/lib/ai/seedream'
+import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import { overlaySlideText, NATIVE_SLIDE_WIDTH, NATIVE_SLIDE_HEIGHT } from '@/lib/content/overlay-slide-text'
@@ -230,10 +230,14 @@ export async function renderNativeSlide(params: {
         imagePrompt = cleanPrompt(`${headline}. ${body}. Editorial photography, high resolution, photojournalistic, no text.`)
       }
 
-      const { tempUrl } = await generateSingleImage(imagePrompt, '2K', false, undefined, refs)
-      const res = await fetch(tempUrl, { signal: AbortSignal.timeout(30_000) })
-      if (!res.ok) throw new Error(`image download failed: ${res.status}`)
-      const raw = Buffer.from(await res.arrayBuffer())
+      // ENG-176 C1 — the graphics ladder. `refs` still carries the client's brand references plus
+      // any ad-hoc style reference the run supplied.
+      const { bytes: raw } = await generateGraphicImage({
+        prompt: imagePrompt,
+        aspectRatio: '9:16',
+        seedreamSize: '2K',
+        referenceImageUrls: refs,
+      })
       const composed = await overlaySlideText(raw, {
         headline,
         body,

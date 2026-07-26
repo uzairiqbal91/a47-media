@@ -344,6 +344,13 @@ export async function callOpenRouterStream(
 const IMAGE_MODEL = 'google/gemini-3-pro-image-preview'
 export const GPT_IMAGE_2_OPENROUTER_MODEL = 'openai/gpt-5.4-image-2'
 
+/**
+ * Nano Banana Pro — the GA id, not the `-preview` one {@link IMAGE_MODEL} still pins for its existing
+ * callers. Verified present in OpenRouter's live model list on 2026-07-26. Second rung of the
+ * generated-graphics ladder (see `generate-graphic-image.ts`).
+ */
+export const NANO_BANANA_PRO_MODEL = 'google/gemini-3-pro-image'
+
 export interface ImageGenOptions {
   model?: string
   aspectRatio?: string     // Both Gemini and GPT Image 2: '9:16' | '1:1' | '16:9' etc.
@@ -374,8 +381,12 @@ export async function callOpenRouterImageGen(
   // Build message content: reference images (as base64 data URIs) + text prompt
   const contentParts: Array<{ type: string; text?: string; image_url?: { url: string } }> = []
 
-  // Add reference images for GPT Image 2 (up to 10, sent as base64 data URIs)
-  if (model === GPT_IMAGE_2_OPENROUTER_MODEL && referenceImageBase64s?.length) {
+  // Reference images, as base64 data URIs. Attached for EVERY image model that accepts image input,
+  // not just GPT Image 2 — the Gemini/Nano Banana family does too (`input_modalities: ['image',
+  // 'text']`). While this was GPT-only, a fallback from GPT to Nano Banana Pro silently dropped the
+  // operator's style reference and produced an unconditioned image that LOOKED like a successful
+  // render: the silent-drop class this repo keeps re-learning.
+  if (referenceImageBase64s?.length) {
     for (const ref of referenceImageBase64s.slice(0, 10)) {
       contentParts.push({
         type: 'image_url',

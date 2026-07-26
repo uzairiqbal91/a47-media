@@ -1,0 +1,176 @@
+/**
+ * The generated-graphics model ladder (2026-07-26, operator-directed).
+ *
+ * GPT Image 2 → Nano Banana Pro → Seedream. Three properties carry this, and each of them fails
+ * SILENTLY if it regresses, which is why they are asserted rather than assumed:
+ *
+ *  1. The recorded model is the one that ACTUALLY answered. Recording the primary would make a
+ *     fallback invisible — an unexplainable image reaching a client with the wrong provenance.
+ *  2. A moderation refusal STOPS the ladder. Falling through would shop the prompt to another vendor
+ *     until one agreed, turning a policy verdict into a latency problem.
+ *  3. The style reference reaches whichever rung runs. Before this work `callOpenRouterImageGen`
+ *     attached references for GPT Image 2 only, so a fallback to Nano Banana Pro produced an
+ *     unconditioned image that looked like a perfectly successful render.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+const imageGenMock = vi.fn()
+vi.mock('@/lib/ai/openrouter', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ai/openrouter')>()
+  return { ...actual, callOpenRouterImageGen: (...a: unknown[]) => imageGenMock(...a) }
+})
+
+const seedreamMock = vi.fn()
+vi.mock('@/lib/ai/seedream', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ai/seedream')>()
+  return { ...actual, generateSingleImage: (...a: unknown[]) => seedreamMock(...a) }
+})
+
+const safeFetchMock = vi.fn()
+vi.mock('@/lib/net/safe-fetch', async (orig) => {
+  const actual = await orig<typeof import('@/lib/net/safe-fetch')>()
+  return { ...actual, safeFetch: (...a: unknown[]) => safeFetchMock(...a) }
+})
+
+import {
+  generateGraphicImage,
+  GraphicModerationError,
+} from '@/lib/ai/generate-graphic-image'
+import { GPT_IMAGE_2_OPENROUTER_MODEL, NANO_BANANA_PRO_MODEL } from '@/lib/ai/openrouter'
+
+/** A 1x1 PNG, base64 — real bytes so the magic-byte-shaped assertions stay honest. */
+const PNG_B64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+function imageOk() {
+  return { base64Data: PNG_B64, mimeType: 'image/png' }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  imageGenMock.mockResolvedValue(imageOk())
+  seedreamMock.mockResolvedValue({ tempUrl: 'https://cdn.example/out.png' })
+  safeFetchMock.mockImplementation(async () =>
+    new Response(new Uint8Array(Buffer.from(PNG_B64, 'base64')) as unknown as BodyInit, {
+      headers: { 'content-type': 'image/png' },
+    }),
+  )
+})
+
+const modelOf = (call: unknown[]) => (call[1] as { model?: string }).model
+
+describe('the ladder picks GPT Image 2 first', () => {
+  it('uses GPT Image 2 and records it', async () => {
+    const result = await generateGraphicImage({ prompt: 'a doodle' })
+    expect(result.model).toBe('gpt-image-2')
+    expect(result.fellBackFrom).toEqual([])
+    expect(modelOf(imageGenMock.mock.calls[0])).toBe(GPT_IMAGE_2_OPENROUTER_MODEL)
+    expect(seedreamMock).not.toHaveBeenCalled()
+  })
+
+  it('returns real decoded bytes, not the base64 string', async () => {
+    const result = await generateGraphicImage({ prompt: 'a doodle' })
+    expect(Buffer.isBuffer(result.bytes)).toBe(true)
+    // PNG magic bytes.
+    expect(result.bytes[0]).toBe(0x89)
+    expect(result.bytes[1]).toBe(0x50)
+  })
+})
+
+describe('falling back', () => {
+  it('GPT failing falls to Nano Banana Pro, and RECORDS that it did', async () => {
+    imageGenMock.mockImplementation(async (_p: string, o: { model: string }) => {
+      if (o.model === GPT_IMAGE_2_OPENROUTER_MODEL) throw new Error('502 upstream')
+      return imageOk()
+    })
+    const result = await generateGraphicImage({ prompt: 'a doodle' })
+    expect(result.model).toBe('nano-banana-pro')
+    expect(modelOf(imageGenMock.mock.calls[1])).toBe(NANO_BANANA_PRO_MODEL)
+    // The failure is explainable after the fact rather than invisible.
+    expect(result.fellBackFrom).toEqual([{ model: 'gpt-image-2', error: '502 upstream' }])
+  })
+
+  it('both OpenRouter rungs failing falls to Seedream', async () => {
+    imageGenMock.mockRejectedValue(new Error('gateway down'))
+    const result = await generateGraphicImage({ prompt: 'a doodle', seedreamSize: '1024x1024' })
+    expect(result.model).toBe('seedream')
+    expect(seedreamMock).toHaveBeenCalledTimes(1)
+    expect(seedreamMock.mock.calls[0][1]).toBe('1024x1024') // its exact-pixel contract is preserved
+    expect(result.fellBackFrom.map((f) => f.model)).toEqual(['gpt-image-2', 'nano-banana-pro'])
+  })
+
+  it('all three failing raises ONE error naming all three, not a stack of unrelated messages', async () => {
+    imageGenMock.mockRejectedValue(new Error('gateway down'))
+    seedreamMock.mockRejectedValue(new Error('ark timeout'))
+    await expect(generateGraphicImage({ prompt: 'a doodle' })).rejects.toThrow(
+      /gpt-image-2[\s\S]*nano-banana-pro[\s\S]*seedream/,
+    )
+  })
+})
+
+describe('a moderation refusal is a verdict, not an outage', () => {
+  it('stops the ladder instead of shopping the prompt to the next vendor', async () => {
+    imageGenMock.mockRejectedValue(new Error('Request blocked by content policy'))
+    await expect(generateGraphicImage({ prompt: 'a doodle' })).rejects.toBeInstanceOf(
+      GraphicModerationError,
+    )
+    // Exactly one attempt: no second provider was asked to agree with a prompt the first refused.
+    expect(imageGenMock).toHaveBeenCalledTimes(1)
+    expect(seedreamMock).not.toHaveBeenCalled()
+  })
+
+  it('an ordinary transport failure is NOT read as moderation — the ladder still works', async () => {
+    // The guard is deliberately loose, so this is the control that keeps it from swallowing outages.
+    imageGenMock.mockImplementation(async (_p: string, o: { model: string }) => {
+      if (o.model === GPT_IMAGE_2_OPENROUTER_MODEL) throw new Error('fetch failed: ECONNRESET')
+      return imageOk()
+    })
+    const result = await generateGraphicImage({ prompt: 'a doodle' })
+    expect(result.model).toBe('nano-banana-pro')
+  })
+})
+
+describe('the style reference reaches whichever rung runs', () => {
+  const refs = ['https://storage.example/ref-a.png']
+
+  it('is attached to GPT Image 2', async () => {
+    await generateGraphicImage({ prompt: 'a doodle', referenceImageUrls: refs })
+    const opts = imageGenMock.mock.calls[0][1] as { referenceImageBase64s?: unknown[] }
+    expect(opts.referenceImageBase64s).toHaveLength(1)
+  })
+
+  it('is attached to the Nano Banana Pro FALLBACK too', async () => {
+    // The regression this guards: while references were GPT-only, a fallback silently produced an
+    // unconditioned image that looked like a successful render.
+    imageGenMock.mockImplementation(async (_p: string, o: { model: string }) => {
+      if (o.model === GPT_IMAGE_2_OPENROUTER_MODEL) throw new Error('502')
+      return imageOk()
+    })
+    await generateGraphicImage({ prompt: 'a doodle', referenceImageUrls: refs })
+    const opts = imageGenMock.mock.calls[1][1] as { referenceImageBase64s?: unknown[] }
+    expect(opts.referenceImageBase64s).toHaveLength(1)
+  })
+
+  it('is fetched ONCE and shared, so a fallback does not re-pay for the same bytes', async () => {
+    imageGenMock.mockImplementation(async (_p: string, o: { model: string }) => {
+      if (o.model === GPT_IMAGE_2_OPENROUTER_MODEL) throw new Error('502')
+      return imageOk()
+    })
+    await generateGraphicImage({ prompt: 'a doodle', referenceImageUrls: refs })
+    expect(safeFetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('an unreachable reference is dropped, not fatal — a render without style beats no render', async () => {
+    safeFetchMock.mockRejectedValue(new Error('404'))
+    const result = await generateGraphicImage({ prompt: 'a doodle', referenceImageUrls: refs })
+    expect(result.model).toBe('gpt-image-2')
+    const opts = imageGenMock.mock.calls[0][1] as { referenceImageBase64s?: unknown[] }
+    expect(opts.referenceImageBase64s).toBeUndefined()
+  })
+
+  it('Seedream gets reference URLs, not base64 — its own contract', async () => {
+    imageGenMock.mockRejectedValue(new Error('gateway down'))
+    await generateGraphicImage({ prompt: 'a doodle', referenceImageUrls: refs })
+    expect(seedreamMock.mock.calls[0][4]).toEqual(refs)
+  })
+})

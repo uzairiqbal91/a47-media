@@ -29,7 +29,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
 import { INFOGRAPHIC_FIELD_PROMPT, type ReservedTextZone } from '@/lib/ai/infographic-prompts'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
-import { generateSingleImage } from '@/lib/ai/seedream'
+import { generateGraphicImage, GraphicModerationError } from '@/lib/ai/generate-graphic-image'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
 import { pickAccent } from '@/lib/content/overlay-slide-text'
@@ -180,24 +180,28 @@ export async function generateInfographicImage(
       context: { storagePath, clientWorkspaceId },
     })
 
-  let tempUrl: string
+  // ENG-176 C1: GPT Image 2 -> Nano Banana Pro -> Seedream, behind one entry point that reports
+  // which model actually answered. Seedream's exact-pixel-size contract is preserved on its own rung.
+  let raw: Buffer
+  let imageModel: string
   try {
-    // Probe-proven contract: exact pixel size string; refs via `image: [urls]`.
     const result = await withDeadline(
-      generateSingleImage(
+      generateGraphicImage({
         prompt,
-        `${dims.width}x${dims.height}`,
-        false,
-        undefined,
-        brand.referenceImageUrls.length ? brand.referenceImageUrls : undefined,
-      ),
+        aspectRatio: dims.width === dims.height ? '1:1' : dims.width > dims.height ? '16:9' : '9:16',
+        seedreamSize: `${dims.width}x${dims.height}`,
+        referenceImageUrls: brand.referenceImageUrls.length ? brand.referenceImageUrls : undefined,
+      }),
       SEEDREAM_DEADLINE_MS,
-      'Seedream render',
+      'graphic render',
     )
-    tempUrl = result.tempUrl
+    raw = result.bytes
+    imageModel = result.model
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
-    if (isSeedreamModerationError(message)) {
+    // A provider REFUSED on content grounds. The ladder already stopped rather than shopping the
+    // prompt to the next vendor, so this is a verdict to report, not an outage to retry.
+    if (err instanceof GraphicModerationError || isSeedreamModerationError(message)) {
       return {
         ok: false,
         kind: 'moderation',
@@ -215,9 +219,6 @@ export async function generateInfographicImage(
   // 60s deadlines summed to 330 > 300, which let Vercel kill the function mid-upload AFTER
   // deduct_credits without any withDeadline firing (the deduct-first stranded-charge window).
   const postProcessAndUpload = async (): Promise<void> => {
-    const res = await fetch(tempUrl, { signal: AbortSignal.timeout(30_000) })
-    if (!res.ok) throw new Error(`infographic download failed: ${res.status}`)
-    const raw = Buffer.from(await res.arrayBuffer())
     const composed = await overlayInfographicText(raw, {
       graphicStructure,
       width: dims.width,
@@ -247,7 +248,8 @@ export async function generateInfographicImage(
     ok: true,
     imageUrl: urlData.publicUrl,
     storagePath,
-    model: SEEDREAM_MODEL,
+    // The model that ACTUALLY produced the image, never the one tried first (ENG-176 C1).
+    model: imageModel,
     refTier: brand.referenceTier,
     promptUsed: prompt,
     mimeType: 'image/png',
