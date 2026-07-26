@@ -120,12 +120,28 @@ export interface GraphicsQueueMeta {
 }
 
 /**
- * The jsonb filter path for the queue clock, spelled ONCE.
+ * The jsonb filter paths for the queue clocks, spelled ONCE for every module that filters on them.
  *
- * The terminal writes CAS on it, and postgrest-js appends a column string verbatim — so a typo does
- * not error, it silently matches no row and every reap becomes a no-op. One constant, two call sites.
+ * The terminal writes CAS on `QUEUED_AT_PATH` and the reaper's liveness probe filters on
+ * `LAST_CLAIM_AT_PATH`, and postgrest-js appends a column string verbatim — so a typo does not error,
+ * it silently matches no row and every reap becomes a no-op. Exported so the reaper route and the
+ * tests use the same string rather than three copies of it.
  */
-const QUEUED_AT_PATH = 'metadata->graphics_queue->>queued_at'
+export const QUEUED_AT_PATH = 'metadata->graphics_queue->>queued_at'
+export const LAST_CLAIM_AT_PATH = 'metadata->graphics_queue->>last_claim_at'
+
+/**
+ * The floor for a plausible queue clock, used as a SQL predicate.
+ *
+ * `->>` extracts ANY non-null jsonb scalar as text, and a jsonb comparison is lexicographic, so a
+ * malformed value that sorts below a real ISO stamp (`'0000x'`, a bare number, `false`) would occupy
+ * the stalest-first window every tick, be discarded by the JS parse check, and starve the genuine
+ * stranded rows behind it — the strand this machinery exists to end, arriving through its own bound.
+ * Excluding both ends in SQL means the bounded window is only ever spent on plausible candidates:
+ * values below this sort out here, and values above it (anything starting with a letter, since digits
+ * sort below letters in ASCII) fail the staleness upper bound.
+ */
+export const MIN_PLAUSIBLE_QUEUE_CLOCK = '2020-01-01T00:00:00.000Z'
 
 export function readGraphicsQueueMeta(metadata: unknown): GraphicsQueueMeta {
   const m = (metadata ?? {}) as Record<string, unknown>
@@ -798,21 +814,23 @@ export async function resolveStrandedQueuedGraphicRun(
   const image = (output?.infographic_image ?? null) as InfographicImageMetadata | null
   const meta = readGraphicsQueueMeta(row.metadata)
 
-  // `image_url` alone does not mean THIS attempt's picture is the answer, and the two ways a `pending`
-  // card can carry a URL pull in opposite directions:
+  // `image_url` alone does not mean THIS attempt's picture is the answer. A `pending` card can carry a
+  // URL two ways, and they want opposite outcomes:
   //
-  //   - an OPERATOR RETRY (`requeueGraphicRun`) sets `pending` and resets `attempts` to 0 while
-  //     leaving the previous render's URL in place. Completing on the URL alone answers a retry with
-  //     the old artwork, counts it a success, and — since the Retry CAS requires `failed` — leaves no
-  //     Retry button at all.
+  //   - an OPERATOR RETRY (`requeueGraphicRun`) sets `pending` while leaving the previous render's URL
+  //     in place. Completing on the URL alone answers a retry with the old artwork, counts it a
+  //     success, and — since the Retry CAS requires `failed` — leaves no Retry button at all.
   //   - a WORKER REQUEUE after a successful attach (the attach landed, a post-attach write rejected)
-  //     also shows `pending` with a URL, but that picture is real and `attempts` is non-zero. Failing
-  //     that one tells an operator to pay for a re-render of work already in their feed.
+  //     also shows `pending` with a URL, and that picture is real.
   //
-  // `attempts === 0` is what separates them, so each direction gets the cheaper outcome. An ABSENT
-  // status still counts as landed: the type documents it as the legacy-completed shape.
-  const supersededByOperatorRetry = image?.status === 'pending' && meta.attempts === 0
-  const imageLanded = Boolean(image?.image_url) && !supersededByOperatorRetry
+  // Nothing on the card distinguishes them: `attempts` was tried and does not, because an operator
+  // retry that the drain has already claimed and fast-fail-requeued arrives here with `attempts` at 1,
+  // exactly like the second case. So `pending` decides, and the tie breaks toward the CHEAPER mistake:
+  // failing a piece whose picture exists is visible and recoverable (the operator sees `failed`, the
+  // copy is untouched, Retry works, at worst one wasted render), while completing a superseded retry is
+  // a silent wrong answer with the recovery path removed. An ABSENT status still counts as landed — the
+  // type documents it as the legacy-completed shape.
+  const imageLanded = Boolean(image?.image_url) && image?.status !== 'pending'
 
   if (imageLanded) {
     const { data: completed, error: completeError } = await client

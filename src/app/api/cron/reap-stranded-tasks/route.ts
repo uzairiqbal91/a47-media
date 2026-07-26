@@ -32,7 +32,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
-import { readGraphicsQueueMeta, resolveStrandedGraphicRun, resolveStrandedQueuedGraphicRun } from '@/lib/content/graphics-queue'
+import {
+  LAST_CLAIM_AT_PATH,
+  MIN_PLAUSIBLE_QUEUE_CLOCK,
+  QUEUED_AT_PATH,
+  readGraphicsQueueMeta,
+  resolveStrandedGraphicRun,
+  resolveStrandedQueuedGraphicRun,
+} from '@/lib/content/graphics-queue'
 
 export const maxDuration = 60
 
@@ -91,10 +98,6 @@ const GRAPHIC_QUEUE_STRANDED_AFTER_MS = envInt('STRANDED_GRAPHIC_QUEUE_MINUTES',
  */
 const STRANDED_QUEUE_BATCH = envInt('STRANDED_GRAPHIC_QUEUE_BATCH', 25)
 
-/** jsonb paths the queue sweep filters and orders on. Spelled once — a typo here reads as "no rows". */
-const QUEUED_AT_PATH = 'metadata->graphics_queue->>queued_at'
-const LAST_CLAIM_AT_PATH = 'metadata->graphics_queue->>last_claim_at'
-
 /**
  * How many claim receipts the liveness probe examines.
  *
@@ -107,6 +110,16 @@ const LAST_CLAIM_AT_PATH = 'metadata->graphics_queue->>last_claim_at'
  * not input.
  */
 const CLAIM_PROBE_CANDIDATES = 50
+
+/**
+ * How far ahead of this function's clock a claim receipt may sit and still count.
+ *
+ * The receipt is written by a DIFFERENT serverless instance, so a few seconds of skew is ordinary and
+ * must not be read as corruption — rejecting a stamp written moments ago would declare a live drain
+ * dead and fail the backlog it is actively serving. Anything beyond this is not skew, and treating it
+ * as proof of life would suppress recovery indefinitely.
+ */
+const CLAIM_SKEW_TOLERANCE_MS = 5 * 60 * 1000
 
 /** Statuses that consume a concurrency slot — the same list the chat route counts. */
 const IN_FLIGHT_TASK_STATUSES = ['pending', 'processing', 'executing'] as const
@@ -189,13 +202,26 @@ export async function GET(request: NextRequest) {
   // this sweep exists to end, reintroduced by its own bound. Excluding them in the QUERY means the
   // slice is only ever spent on rows that are actually candidates. Ordering also guards the
   // `db.max_rows` cap (1000 by default), which would otherwise hand back an arbitrary subset.
-  const { data: awaitingRuns } = await client
+  const { data: awaitingRuns, error: awaitingError } = await client
     .from('runs')
     .select('id, created_at, metadata, conversation_id, client_workspace_id')
     .eq('status', RUN_STATUS_AWAITING_IMAGE)
-    .not(QUEUED_AT_PATH, 'is', null)
+    // BOTH ends of the staleness test live in SQL, so the bounded window can only ever hold plausible,
+    // genuinely-stale candidates. `->>` extracts any non-null scalar as text and the comparison is
+    // lexicographic: a malformed clock that sorts LOW (`'0000x'`, a bare number) would otherwise occupy
+    // the stalest-first page every tick and be thrown away by the parse check below, starving the real
+    // strands behind it. The floor drops those; the cutoff drops anything sorting high (a value
+    // starting with a letter, since digits sort below letters), and nulls fail both.
+    .gte(QUEUED_AT_PATH, MIN_PLAUSIBLE_QUEUE_CLOCK)
+    .lt(QUEUED_AT_PATH, new Date(graphicQueueCutoffMs).toISOString())
     .order(QUEUED_AT_PATH, { ascending: true })
     .limit(STRANDED_QUEUE_BATCH)
+
+  if (awaitingError) {
+    // Loud. Unreported, a rejected read looked exactly like an empty queue: the tick returned a healthy
+    // 200 with every counter at zero while stranded rows kept blocking automation.
+    console.error('[reap-stranded] graphics queue read failed:', awaitingError.message)
+  }
 
   const staleGraphics = (renderingRuns ?? []).filter((run) => {
     // Fall back to `created_at` only when the claim's stamp is somehow absent — the claim writes it
@@ -289,18 +315,27 @@ export async function GET(request: NextRequest) {
    * must never do is treat "I could not find out" as "it is dead".
    */
   if (staleQueuedGraphics.length > 0) {
+    const probedAt = Date.now()
     const probeFloor = new Date(graphicQueueCutoffMs).toISOString()
     const { data: claimRows, error: claimProbeError } = await client
       .from('runs')
       .select('metadata')
       .gt(LAST_CLAIM_AT_PATH, probeFloor)
+      // ASCENDING, and that is the load-bearing half of the bound. The page is capped, so the question
+      // is what can be pushed OUT of it: a far-future or letter-leading value sorts above every real
+      // stamp, so oldest-first puts corruption at the BACK and a genuine receipt can never be crowded
+      // out by it. Getting this wrong takes the unsafe direction — the drain looks dead and a healthy
+      // backlog is failed. An explicit upper bound would be redundant on top of this ordering, and the
+      // numeric check below is what actually refuses to treat a future stamp as proof of life.
+      .order(LAST_CLAIM_AT_PATH, { ascending: true })
       .limit(CLAIM_PROBE_CANDIDATES)
 
-    const probedAt = Date.now()
     const drainClaimedRecently = (claimRows ?? []).some((r) => {
       const at = readGraphicsQueueMeta(r.metadata).last_claim_at
       const ms = at ? Date.parse(at) : NaN
-      return Number.isFinite(ms) && ms <= probedAt && ms > graphicQueueCutoffMs
+      // Skew is ordinary — the receipt is written by a different instance — but a stamp beyond the
+      // tolerance is corruption, and treating it as proof of life would suppress recovery for good.
+      return Number.isFinite(ms) && ms <= probedAt + CLAIM_SKEW_TOLERANCE_MS && ms > graphicQueueCutoffMs
     })
 
     const drainLooksDead = !claimProbeError && !drainClaimedRecently

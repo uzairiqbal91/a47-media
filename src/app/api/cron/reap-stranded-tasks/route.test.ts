@@ -17,6 +17,7 @@
  * now recorded three times (docs/solutions/conventions/a-test-double-that-cannot-fail-cannot-exercise-failure-handling.md).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { LAST_CLAIM_AT_PATH, QUEUED_AT_PATH } from '@/lib/content/graphics-queue'
 
 interface Sweep {
   table: string
@@ -66,14 +67,19 @@ const queuedAt = (iso: string, attempts = 0) => ({ graphics_queue: { attempts, q
  *  about the TERMINAL path has to start from a spent budget. */
 const lastAttemptAt = (iso: string) => ({ graphics_queue: { attempts: 2, rendering_started_at: iso } })
 
-const QUEUED_AT_PATH = 'metadata->graphics_queue->>queued_at'
-const LAST_CLAIM_AT_PATH = 'metadata->graphics_queue->>last_claim_at'
 /** A run row carrying only a claim receipt, for the liveness probe. */
 const claimedAtReceipt = (iso: string) => ({ metadata: { graphics_queue: { attempts: 1, last_claim_at: iso } } })
-const queueClockOf = (r: Record<string, unknown>) =>
-  (r.metadata as { graphics_queue?: { queued_at?: string } } | null)?.graphics_queue?.queued_at
-const claimClockOf = (r: Record<string, unknown>) =>
-  (r.metadata as { graphics_queue?: { last_claim_at?: string } } | null)?.graphics_queue?.last_claim_at
+/**
+ * PostgREST's `->>` extracts ANY non-null jsonb scalar as TEXT — a number or boolean included. Modelling
+ * it as "strings only" let the double drop malformed clocks that production would keep, ordered and
+ * counted against the bounded page.
+ */
+const jsonbText = (r: Record<string, unknown>, key: 'queued_at' | 'last_claim_at'): string | null => {
+  const v = (r.metadata as { graphics_queue?: Record<string, unknown> } | null)?.graphics_queue?.[key]
+  return v === undefined || v === null ? null : String(v)
+}
+const queueClockOf = (r: Record<string, unknown>) => jsonbText(r, 'queued_at')
+const claimClockOf = (r: Record<string, unknown>) => jsonbText(r, 'last_claim_at')
 
 /**
  * Every `eq` this double knows how to evaluate against a `runs` update.
@@ -107,6 +113,17 @@ function makeClient() {
       }
       const eqValue = (column: string) =>
         sweep.filters.find((f) => f.op === 'eq' && f.column === column)?.value
+      /** Every `eq` on a `runs` update must be one this double actually evaluates. */
+      const assertModelledRunFilters = () => {
+        for (const f of sweep.filters) {
+          if (f.op === 'eq' && !MODELLED_RUN_UPDATE_FILTERS.has(f.column)) {
+            throw new Error(
+              `test double: unmodelled runs filter "${f.column}". PostgREST would apply it — ` +
+                "silently ignoring it here would let a typo'd predicate pass as a working CAS.",
+            )
+          }
+        }
+      }
       /** The row this chain resolves to, for the single-row reads the graphics path makes. */
       const singleRow = (): Record<string, unknown> | null => {
         const runIdFilter = sweep.filters.find((f) => f.column === 'run_id')
@@ -126,14 +143,6 @@ function makeClient() {
           // A terminal CAS, matched against the row's MODELLED state. Every `eq` the caller supplied
           // has to still describe the row; otherwise the write matched nothing and the caller must
           // see that (`skipped`), exactly as PostgREST would report it.
-          for (const f of sweep.filters) {
-            if (f.op === 'eq' && !MODELLED_RUN_UPDATE_FILTERS.has(f.column)) {
-              throw new Error(
-                `test double: unmodelled runs filter "${f.column}". PostgREST would apply it — ` +
-                  'silently ignoring it here would let a typo\'d predicate pass as a working CAS.',
-              )
-            }
-          }
           const id = String(eqValue('id'))
           const current = state[id]
           if (!current) return null
@@ -172,7 +181,9 @@ function makeClient() {
         eq: chain('eq'),
         in: chain('in'),
         lt: chain('lt'),
+        lte: chain('lte'),
         gt: chain('gt'),
+        gte: chain('gte'),
         not: (column: string, op: string, value?: unknown) => {
           sweep.filters.push({ op: `not.${op}`, column, value })
           return builder
@@ -182,12 +193,15 @@ function makeClient() {
           sweep.filters.push({ op: 'limit', column: 'limit', value: n })
           return builder
         },
-        maybeSingle: () =>
-          Promise.resolve(
-            sweep.table === 'runs' && sweep.update && terminalWriteError
-              ? { data: null, error: terminalWriteError }
-              : { data: singleRow(), error: null },
-          ),
+        maybeSingle: () => {
+          // Validate BEFORE the injected-error shortcut, or the writes a test deliberately fails are
+          // exactly the ones whose predicates never get checked.
+          if (sweep.table === 'runs' && sweep.update) assertModelledRunFilters()
+          if (sweep.table === 'runs' && sweep.update && terminalWriteError) {
+            return Promise.resolve({ data: null, error: terminalWriteError })
+          }
+          return Promise.resolve({ data: singleRow(), error: null })
+        },
         single: () => Promise.resolve({ data: singleRow(), error: null }),
         then: (onOk: (v: unknown) => unknown) => {
           const isRunSelect = sweep.table === 'runs' && sweep.update === null
@@ -198,19 +212,33 @@ function makeClient() {
             const claimCutoff = sweep.filters.find((f) => f.op === 'gt' && f.column === LAST_CLAIM_AT_PATH)
             if (claimCutoff) {
               if (recentClaimsError) return Promise.resolve(onOk({ data: null, error: recentClaimsError }))
-              const cutoff = String(claimCutoff.value)
-              const matched = claimRows.filter((r) => {
+              const floor = String(claimCutoff.value)
+              const ceiling = sweep.filters.find((f) => f.op === 'lte' && f.column === LAST_CLAIM_AT_PATH)
+              let matched = claimRows.filter((r) => {
                 const at = claimClockOf(r)
-                return typeof at === 'string' && at > cutoff
+                return at !== null && at > floor && (ceiling === undefined || at <= String(ceiling.value))
               })
+              const claimOrder = sweep.filters.find((f) => f.op === 'order' && f.column === LAST_CLAIM_AT_PATH)
+              if (claimOrder) {
+                const asc = (claimOrder.value as { ascending?: boolean } | undefined)?.ascending !== false
+                matched = [...matched].sort((a, b) => {
+                  const cmp = String(claimClockOf(a) ?? '').localeCompare(String(claimClockOf(b) ?? ''))
+                  return asc ? cmp : -cmp
+                })
+              }
               return Promise.resolve(onOk({ data: applyLimit(matched), error: null }))
             }
             const statusFilter = sweep.filters.find((f) => f.column === 'status')
             if (statusFilter?.value === 'awaiting_image') {
               let rows = staleAwaiting
-              // `.not(path, 'is', null)` — unstamped rows never occupy the bounded window.
-              if (sweep.filters.some((f) => f.op === 'not.is' && f.column === QUEUED_AT_PATH)) {
-                rows = rows.filter((r) => typeof queueClockOf(r) === 'string')
+              // Text comparisons on the jsonb path, as PostgREST applies them. A null extraction fails
+              // every one of them, which is how unstamped rows stop occupying the bounded window.
+              for (const f of sweep.filters) {
+                if (f.column !== QUEUED_AT_PATH) continue
+                const bound = String(f.value)
+                if (f.op === 'gte') rows = rows.filter((r) => (queueClockOf(r) ?? '') >= bound)
+                if (f.op === 'lt') rows = rows.filter((r) => queueClockOf(r) !== null && queueClockOf(r)! < bound)
+                if (f.op === 'not.is') rows = rows.filter((r) => queueClockOf(r) !== null)
               }
               const order = sweep.filters.find((f) => f.op === 'order')
               if (order?.column === QUEUED_AT_PATH) {
@@ -225,6 +253,7 @@ function makeClient() {
             const rows = statusFilter?.value === 'rendering' ? staleRendering : staleGenerating
             return Promise.resolve(onOk({ data: rows, error: null }))
           }
+          if (sweep.table === 'runs' && sweep.update) assertModelledRunFilters()
           if (sweep.table === 'content_outputs' && sweep.update) {
             const runIdFilter = sweep.filters.find((f) => f.column === 'run_id')
             outputWrites.push({
@@ -299,17 +328,41 @@ describe('the reaper and the graphics queue (KTD4 / ENG-184)', () => {
    * The ORDER matters independently: PostgREST caps a response at `db.max_rows`, so an unordered read
    * of a deep backlog returns an arbitrary subset and one row could be skipped tick after tick.
    */
-  it('reads the queue stalest-first, excluding unstamped rows, in a slice of exactly 25', async () => {
+  it('bounds the queue window in SQL, stalest-first, in a slice of exactly 25', async () => {
     await GET(req(`Bearer ${SECRET}`))
     const select = awaitingSelect()!
-    // Ordered and filtered by the SAME clock the staleness test uses. Ordering by `created_at` while
-    // measuring `queued_at` put the wrong rows in the window; leaving unstamped rows in it let them
-    // occupy every batch forever, since they are dropped only after the read.
+    // Ordered AND bounded by the same clock the staleness test uses. Ordering by `created_at` while
+    // measuring `queued_at` put the wrong rows in the window; and filtering the window's contents only
+    // AFTER the read let inert rows — unstamped, or malformed values sorting below a real timestamp —
+    // occupy every batch forever, starving the strands behind them.
     const order = select.filters.find((f) => f.op === 'order')
     expect(order?.column).toBe(QUEUED_AT_PATH)
     expect((order?.value as { ascending?: boolean })?.ascending).toBe(true)
-    expect(select.filters.some((f) => f.op === 'not.is' && f.column === QUEUED_AT_PATH)).toBe(true)
+    expect(select.filters.some((f) => f.op === 'gte' && f.column === QUEUED_AT_PATH)).toBe(true)
+    expect(select.filters.some((f) => f.op === 'lt' && f.column === QUEUED_AT_PATH)).toBe(true)
     expect(select.filters.find((f) => f.op === 'limit')?.value).toBe(25)
+  })
+
+  /**
+   * `->>` yields text for ANY non-null scalar, and the comparison is lexicographic — so a malformed
+   * clock that sorts below a real ISO stamp would sit at the front of the stalest-first page every
+   * tick, be discarded by the parse check, and starve the genuine strands behind it.
+   */
+  it('does not let malformed queue clocks occupy the batch', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [
+      { id: 'run-bad1', created_at: minutesAgo(5), metadata: { graphics_queue: { queued_at: '0000x' } } },
+      { id: 'run-bad2', created_at: minutesAgo(5), metadata: { graphics_queue: { queued_at: 17 } } },
+      { id: 'run-bad3', created_at: minutesAgo(5), metadata: { graphics_queue: { queued_at: false } } },
+      { id: 'run-stale', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) },
+    ]
+    contentOutputCount = 1
+    graphicOutputs['run-stale'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 1 } })
+    expect(queuedFailWrite()!.filters.find((f) => f.op === 'eq' && f.column === 'id')!.value).toBe('run-stale')
   })
 
   /** The bound has to be an EFFECT, not a recorded intention. */
@@ -465,6 +518,46 @@ describe('the reaper and the graphics queue (KTD4 / ENG-184)', () => {
     const res = await GET(req(`Bearer ${SECRET}`))
 
     await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 1 } })
+  })
+
+  /**
+   * The candidate page is capped, so what matters is what can be pushed OUT of it. Corrupt stamps sort
+   * ABOVE every real one, so the page is taken oldest-first: a genuine receipt is then never crowded
+   * out by corruption. Unordered, a pile of future-dated rows fills the page, every candidate is
+   * rejected as corrupt, the live drain reads as dead, and a healthy backlog is failed.
+   */
+  it('finds a genuine claim even behind a page full of corrupt receipts', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    claimRows = [
+      ...Array.from({ length: 60 }, (_, i) => claimedAtReceipt(`9999-01-01T00:00:${String(i).padStart(2, '0')}.000Z`)),
+      claimedAtReceipt(minutesAgo(2)),
+    ]
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    expect(queuedFailWrite()).toBeFalsy()
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 0 } })
+  })
+
+  /**
+   * The receipt is written by a DIFFERENT serverless instance, so a few seconds of clock skew is
+   * ordinary. Reading it as corruption would declare a live drain dead and fail the very backlog it is
+   * working through.
+   */
+  it('treats a slightly-ahead claim receipt as ordinary skew, not corruption', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+    claimRows = [claimedAtReceipt(new Date(Date.now() + 30_000).toISOString())]
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    expect(queuedFailWrite()).toBeFalsy()
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 0 } })
   })
 
   it('ignores an unparseable claim receipt rather than trusting it forever', async () => {
@@ -645,12 +738,15 @@ describe('the reaper and the graphics queue (KTD4 / ENG-184)', () => {
   })
 
   /**
-   * The opposite direction, which the same check must NOT get wrong. A worker requeue after a
-   * successful attach also shows a `pending` card with a real URL, but that picture belongs to this
-   * piece and `attempts` is non-zero. Failing it would tell an operator to pay for a re-render of work
-   * already sitting in their feed.
+   * A `pending` card with a URL is genuinely AMBIGUOUS, and this pins which way the tie breaks.
+   *
+   * It is either an operator retry carrying the previous render's URL, or a worker requeue after a
+   * successful attach. `attempts` cannot separate them — an operator retry the drain has already
+   * claimed and fast-fail-requeued arrives with `attempts` at 1, exactly like the second case. So
+   * `pending` decides, and the cost lands on the recoverable side: at worst one wasted re-render on a
+   * piece whose picture existed, rather than a silent wrong answer with the Retry path removed.
    */
-  it('completes a worker-requeued graphic whose picture really did land', async () => {
+  it('fails — not completes — any pending card carrying a URL, whatever the attempt count', async () => {
     process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
     staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90), 1) }]
     contentOutputCount = 1
@@ -661,7 +757,7 @@ describe('the reaper and the graphics queue (KTD4 / ENG-184)', () => {
 
     const res = await GET(req(`Bearer ${SECRET}`))
 
-    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsCompleted: 1, queuedGraphicsFailed: 0 } })
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsCompleted: 0, queuedGraphicsFailed: 1 } })
   })
 
   /**
