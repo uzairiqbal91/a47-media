@@ -208,6 +208,23 @@ describe('composeDisclosedCaption', () => {
     expect(twice).toBe(once);
   });
 
+  it('lifting a BOUNDARY disclaimer leaves no separator in the shipped copy', () => {
+    // Splitting a body on a disclaimer that sits at either end yields an EMPTY fragment — ['', rest]
+    // or [rest, '']. Joining those with the sentinel would publish a caption carrying a stray '|'.
+    // The empty fragment must be dropped.
+    //
+    // The fixture puts it at the START deliberately: a trailing disclaimer's artifact lands ~200
+    // characters in, past the clamp's slice, so a trailing fixture cannot observe this at all — it
+    // stayed green with the trim/filter half deleted.
+    const FIRST = 'Capital at risk.';
+    const SECOND = 'Issued by an entity regulated by the DFSA.';
+    const composed = composeDisclosedCaption(`${FIRST} ${'x'.repeat(200)}`, block(FIRST, SECOND), 100);
+
+    expect(composed).not.toContain('|');
+    expect(composed).toContain(FIRST);
+    expect(composed).toContain(SECOND);
+  });
+
   it('lifting an INTERIOR disclaimer does not fuse the words around it', () => {
     // `removeTexts` output is persisted and SHIPPED. Joining the fragments with whitespace would
     // splice "guaranteed" to "returns" — a phrase nobody wrote, which the publish pre-screen then

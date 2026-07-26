@@ -12,9 +12,14 @@
  * Split long text into 280-char tweet segments, preferring to break on whitespace.
  *
  * Note the ordering, which is load-bearing for compliance: blank lines are honoured FIRST, before
- * any length test. `composeDisclosedCaption` joins a graphic's caption to its mandated disclaimer
- * with exactly `\n\n`, so a compliant caption well under 280 characters still becomes two tweets —
- * and `body.media` rides only the first one.
+ * any length test — and `body.media` rides only the FIRST segment, so whatever is not in it is a
+ * reply to the picture rather than a caption on it.
+ *
+ * `composeDisclosedCaption` used to join a graphic's caption to its disclaimer with `\n\n`, which
+ * made every gate-authored caption split here; that separator is now a single `\n`. Do NOT read that
+ * as "the narrowing in /api/x/post is dead defence" — the split still happens whenever the operator's
+ * or the pipeline's own body text contains a blank line (`resolveGraphicCaption` joins hook and body
+ * with `\n\n`), and whenever the caption exceeds 280 characters. Both put the disclaimer in tweet 2.
  */
 export function splitIntoTweetSegments(text: string, maxLen = 280): string[] {
   const cleaned = text.trim()

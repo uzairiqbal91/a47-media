@@ -166,16 +166,20 @@ export async function POST(req: NextRequest) {
     // ENG-185: judge the segment that CARRIES THE IMAGE, not the concatenation.
     //
     // X is a thread, not a single post. `splitIntoTweetSegments` breaks on blank lines FIRST — before
-    // any length test — and `composeDisclosedCaption` joins a graphic's caption to its mandated
-    // disclaimer with exactly `\n\n`. So a compliant 100-character caption becomes two tweets, and
-    // `body.media` is attached only to the first one. The regulated graphic therefore shipped in a
-    // tweet carrying the editorial claim with the disclaimer demoted to a reply — while the guard,
-    // handed the whole string, saw the disclaimer and cleared it. Same class as the LinkedIn
-    // truncation: a post-guard transformation the guard never sees.
+    // any length test — and `body.media` is attached only to the first segment. So a regulated
+    // graphic shipped in a tweet carrying the editorial claim with the mandated disclaimer demoted to
+    // a reply, while the guard, handed the whole string, saw the disclaimer and cleared it. Same
+    // class as the LinkedIn truncation: a post-guard transformation the guard never sees.
+    //
+    // `composeDisclosedCaption` no longer contributes the blank line (it joins with a single `\n`),
+    // but the split still happens two other ways — a blank line anywhere in the body, which is how
+    // `resolveGraphicCaption` composes hook + body, and any caption over 280 characters. Both leave
+    // the disclaimer in tweet 2, so this narrowing is not dead defence.
     //
     // Segment 1 is what the picture rides, so segment 1 is what has to carry the disclaimer. A
-    // caption too long to fit both in 280 chars is refused — which is the honest answer, not a
-    // silently split one. Non-regulated posting is untouched: the guard is a no-op there.
+    // caption that cannot fit both is refused — the honest answer, not a silently split one; the
+    // chokepoint's message names the two causes. Non-regulated posting is untouched: the guard is a
+    // no-op there.
     const shippedFirstSegment = splitIntoTweetSegments(sourcedTweet)[0] ?? sourcedTweet
 
     let clearanceRegulated = false

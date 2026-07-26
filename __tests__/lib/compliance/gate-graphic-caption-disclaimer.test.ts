@@ -417,6 +417,16 @@ describe('publish — the caption ACTUALLY being posted is what is checked', () 
     ).rejects.toMatchObject({ code: 'caption_missing_disclaimer' });
   });
 
+  it('…and says WHY: the disclaimer is present, just not on the tweet with the picture', async () => {
+    // "does not carry the required disclaimer" would be false on its face here — the operator is
+    // looking at the disclaimer in the composer. On X this is the ordinary outcome for any caption
+    // over ~200 chars, so the message has to name the real constraint or it is unactionable.
+    const client = await publishClientFor(APPROVED);
+    await expect(
+      assertPublishAllowed(client, 'co1', 'u1', `Port fees are up.\n\n${DISCLAIMER}`, 'Port fees are up.'),
+    ).rejects.toMatchObject({ message: expect.stringContaining('posts with the image') });
+  });
+
   it('allows when the media-bearing segment carries it', async () => {
     const client = await publishClientFor(APPROVED);
     const single = `Port fees are up. ${DISCLAIMER}`;

@@ -268,6 +268,17 @@ export async function assertPublishAllowed(
             'ruleset changed since approval — this piece must be re-approved before publishing to a further channel',
           );
         }
+        // The caption DOES carry the disclaimer — it just did not land on the part that ships with
+        // the image. Saying "does not carry the required disclaimer" here would be false on its face:
+        // the operator is looking at the disclaimer in the composer. On X this is the ordinary
+        // outcome for any caption over roughly 200 characters, because a 280-char tweet cannot hold
+        // both the copy and the notice, so the message has to name the real constraint.
+        if (mediaCaptionText != null && captionCarriesDisclaimers(shippedFull, required).ok) {
+          throw new PublishBlockedError(
+            'caption_missing_disclaimer',
+            `the required disclaimer (${check.missing.join('; ')}) is in the caption but not in the part that posts with the image — on X the caption is split into a thread and only the first tweet carries the picture. A blank line starts a new tweet, and so does exceeding 280 characters: remove any blank line from the caption and shorten it so the copy and the disclaimer fit in one tweet.`,
+          );
+        }
         throw new PublishBlockedError(
           'caption_missing_disclaimer',
           `the caption does not carry the required disclaimer (${check.missing.join('; ')}) — cannot publish a regulated graphic without it`,
