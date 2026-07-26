@@ -100,6 +100,10 @@ describe('U6 — what the loop detects in the operator message', () => {
     const msg = 'source: https://news.example/a — and https://cdn.example/logo.png for the look'
     const state = createTurnUrlState(msg)
     expect(state.urls.map((u) => u.state)).toEqual(['unresolved', 'reference_routed'])
+    // The second URL must be decided by its RESOURCE TYPE, not by the message: strip the extension
+    // and the same message classifies it the same way the first one is classified. Without this the
+    // test passes on the `.png` short-circuit alone and proves nothing about per-URL attribution.
+    expect(classifyPastedUrl('https://cdn.example/logo', msg)).toBe('unresolved')
   })
 
   it('a message with no URL tracks nothing and gates nothing', async () => {
@@ -115,11 +119,14 @@ describe('U6 — what the loop detects in the operator message', () => {
   })
 
   it('classifyPastedUrl is the whole decision, so a reference cue cannot be faked by a URL path', () => {
-    // The cue is read from the OPERATOR's message. A hostile page cannot put "use this template" in
-    // it, and a URL that merely contains the word does not become a reference.
-    expect(classifyPastedUrl('https://news.example/template-for-tax-reform', 'write a piece from this')).toBe(
-      'unresolved',
-    )
+    // The cue is read from the OPERATOR's WORDS. A hostile page cannot put "use this template" in
+    // them, and a URL that merely contains the word does not become a reference.
+    const u = 'https://news.example/template-for-tax-reform'
+    expect(classifyPastedUrl(u, 'write a piece from this')).toBe('unresolved')
+    // The shape `createTurnUrlState` actually produces — the message CONTAINS the URL. The version
+    // above passes trivially once URLs are stripped from the haystack; this one is the real case.
+    expect(classifyPastedUrl(u, `write a piece from this ${u}`)).toBe('unresolved')
+    expect(createTurnUrlState(`write a piece from this ${u}`).urls[0].state).toBe('unresolved')
   })
 })
 
@@ -419,5 +426,60 @@ describe('U6 — cue words inside the pasted URL do not classify it', () => {
     const u = 'https://news.example/news/story/12345'
     expect(classifyPastedUrl(u, `write a piece from this ${u}`)).toBe('unresolved')
     expect(classifyPastedUrl(u, `recreate this look, and cite the article ${u}`)).toBe('asked')
+  })
+})
+
+// ── Review round: a file-looking QUERY does not make a page a file ───────────────────────────────
+
+/**
+ * The raster/video short-circuit is the one classification that CLEARS the gate with no server-side
+ * read at all, so what counts as "this is image bytes" has to be tight. Matched against the whole
+ * URL string, a share-card query parameter answered for the resource: `…/an-article?share=card.png`
+ * took the short-circuit and the operator's article left the gate unread.
+ */
+describe('U6 / R27 — the file-type short-circuit reads the PATH, not the query', () => {
+  it('an article with a .png query parameter is still a source', () => {
+    const u = 'https://news.example/an-article?share=card.png'
+    expect(classifyPastedUrl(u, `write from this ${u}`)).toBe('unresolved')
+  })
+
+  it('an article with a .png fragment is still a source', () => {
+    const u = 'https://news.example/an-article#hero.png'
+    expect(classifyPastedUrl(u, `write from this ${u}`)).toBe('unresolved')
+  })
+
+  it('a real image path still short-circuits, query or not', () => {
+    expect(classifyPastedUrl('https://cdn.example/logo.png', 'x')).toBe('reference_routed')
+    expect(classifyPastedUrl('https://cdn.example/logo.png?v=2', 'x')).toBe('reference_routed')
+  })
+})
+
+// ── Review round: `asked` is the operator's question, not ours to close ──────────────────────────
+
+describe('U6 / R26 — reading an ambiguous URL does not answer the question for the operator', () => {
+  const msg = 'recreate this look and cite the article https://news.example/a-story'
+
+  it('a successful read cannot promote `asked` to `read`', async () => {
+    const state = createTurnUrlState(msg)
+    expect(state.urls[0].state).toBe('asked')
+    // Exactly what executeResearchTopic does on success with a pinned URL.
+    markTurnUrl(state, 'https://news.example/a-story', 'read')
+    expect(state.urls[0].state).toBe('asked')
+    // And the gate still blocks, so the turn cannot draft around the unanswered question.
+    const result = await draft(state)
+    expect(result.error).toMatch(/SOURCE to write from, or a visual REFERENCE/)
+  })
+
+  it('a failed read may still mark it refused — the turn stays blocked either way', () => {
+    const state = createTurnUrlState(msg)
+    markTurnUrl(state, 'https://news.example/a-story', 'refused', 'the site did not respond in time.')
+    expect(state.urls[0].state).toBe('refused')
+  })
+
+  it('server-side proof of the RESOURCE TYPE may still route it to reference', () => {
+    const state = createTurnUrlState(msg)
+    // What executeReadImageUrl does only after the magic-byte gate proved raster bytes.
+    markTurnUrl(state, 'https://news.example/a-story', 'reference_routed')
+    expect(state.urls[0].state).toBe('reference_routed')
   })
 })

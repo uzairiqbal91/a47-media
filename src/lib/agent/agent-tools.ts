@@ -145,7 +145,24 @@ export interface TurnUrlState {
  * at all, so routing it to the image reader is a fact about the resource — not the agent deciding
  * what the operator meant (KTD20). No intent question is asked (AE14).
  */
-const NON_TEXT_PATH = /\.(png|jpe?g|gif|webp|bmp|avif|tiff?|heic|svg|mp4|mov|webm|m4v)(?:$|[?#])/i
+const NON_TEXT_PATH = /\.(png|jpe?g|gif|webp|bmp|avif|tiff?|heic|svg|mp4|mov|webm|m4v)$/i
+
+/**
+ * Does this URL's PATH name a raster/video file?
+ *
+ * Matched against the parsed `pathname` only. Tested against the whole URL string, a query parameter
+ * was enough to answer for the resource — `…/an-article?share=card.png` looked like image bytes, took
+ * the `reference_routed` short-circuit, and the operator's article was cleared from the gate without
+ * anyone reading it. Query strings carry filenames constantly (share cards, tracking, CDN hints), so
+ * this is an ordinary URL, not a contrived one. An unparseable URL is not a file claim.
+ */
+function hasNonTextPath(url: string): boolean {
+  try {
+    return NON_TEXT_PATH.test(new URL(url).pathname)
+  } catch {
+    return false
+  }
+}
 
 /**
  * Video hosts. A video page is not a text source either: YouTube goes to `watch_video` (unchanged by
@@ -253,7 +270,7 @@ function isVideoHost(url: string): boolean {
  * that cannot be text at all short-circuits both (R27/KTD20).
  */
 export function classifyPastedUrl(url: string, message: string): UrlResolutionState {
-  if (NON_TEXT_PATH.test(url) || isVideoHost(url)) return 'reference_routed'
+  if (hasNonTextPath(url) || isVideoHost(url)) return 'reference_routed'
   // Cues are the OPERATOR'S WORDS, so the URLs come out before matching. A news URL routinely carries
   // cue words in its own path — `/news/story/…`, `/article/…`, `/2026/07/how-to-recreate-…` — and left
   // in the haystack the link classifies itself: `recreate` in a slug fires a reference cue, the URL is
@@ -308,6 +325,13 @@ export function markTurnUrl(
   if (!state) return
   const tracked = findTrackedUrl(state, url)
   if (!tracked) return
+  // `asked` is the operator's question to answer, not ours to close by reading (R26). A successful
+  // read must not promote it to `read`: that resolves the ambiguity the operator was promised a
+  // question about, and it does so invisibly. `reference_routed` IS allowed out of `asked`, because
+  // it only arrives from a server-side proof about the resource itself — `read_image_url` past the
+  // magic-byte gate, or a host-validated `watch_video` — which answers the question as a fact rather
+  // than as a preference. `refused` is allowed so a failed read still blocks the turn.
+  if (tracked.state === 'asked' && next === 'read') return
   tracked.state = next
   if (detail !== undefined) tracked.detail = detail
 }
