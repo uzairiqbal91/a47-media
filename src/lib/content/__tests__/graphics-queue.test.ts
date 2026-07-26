@@ -369,6 +369,89 @@ describe('failure, retry budget and notification', () => {
     expect(db.content_outputs[0].review_status).toBe('approved')
   })
 
+  /**
+   * The SECOND half of the bracket, pinned separately — and it needs its own test precisely because
+   * the first half hides it.
+   *
+   * Both voids run after the render returns, so the "approved mid-render" case above is caught by
+   * the PRE-attach call and says nothing about the post-attach one: deleting the latter left that
+   * test green. The window only this call covers is narrower — an approval landing between the void
+   * and the attach write — so it is provoked here by flipping the row as the attach lands. Without a
+   * test naming it, the second call reads as a redundant duplicate and gets deleted as cleanup.
+   */
+  it('voids an approval that lands between the void and the attach write', async () => {
+    const db = seed()
+    db.content_outputs[0].review_status = 'draft'
+    renderMock.mockResolvedValue(OK_RENDER)
+
+    const client = makeClient(db)
+    const original = client.from.bind(client)
+    client.from = (table: string) => {
+      const q = original(table)
+      if (table === 'content_outputs') {
+        const asUpdate = q as unknown as { update: (p: Record<string, unknown>) => unknown }
+        const realUpdate = asUpdate.update.bind(q)
+        asUpdate.update = (payload: Record<string, unknown>) => {
+          // The operator approves in the instant the picture is being attached — after the first
+          // void has already looked and found nothing to do.
+          if ('infographic_image' in payload) db.content_outputs[0].review_status = 'approved'
+          return realUpdate(payload)
+        }
+      }
+      return q
+    }
+
+    await drainGraphicsQueue(client)
+
+    expect(db.content_outputs[0].review_status).toBe('draft')
+  })
+
+  /**
+   * The FIRST half of the bracket, and the only case it uniquely covers: the worker dies after the
+   * picture is attached and never reaches the second void.
+   *
+   * Without the pre-attach call the row is left `approved` against artwork the approver never saw,
+   * and `blockedByApprovalGate` reads that straight through — the stranded-render sweep will later
+   * reconcile the run to `completed`, so nothing else ever revisits it. Deleting the first void
+   * leaves every other test green, which is exactly why this one exists.
+   */
+  it('has already voided the approval if the worker dies after attaching the picture', async () => {
+    const db = seed()
+    db.content_outputs[0].review_status = 'approved'
+    renderMock.mockResolvedValue(OK_RENDER)
+
+    const client = makeClient(db)
+    const original = client.from.bind(client)
+    // One-shot: the kill happens once, at the attach. The drain loop's error path then writes the
+    // card too, and a second throw would escape `drainGraphicsQueue` instead of simulating anything.
+    let killed = false
+    client.from = (table: string) => {
+      const q = original(table)
+      if (table === 'content_outputs') {
+        const asUpdate = q as unknown as { update: (p: Record<string, unknown>) => unknown }
+        const realUpdate = asUpdate.update.bind(q)
+        asUpdate.update = (payload: Record<string, unknown>) => {
+          const isAttach = 'infographic_image' in payload && 'image_url' in (payload.infographic_image as object)
+          if (isAttach && !killed) {
+            killed = true
+            // The write LANDS (applied straight to the row, since the builder only executes when
+            // awaited)…
+            Object.assign(db.content_outputs[0], payload)
+            // …and the function is killed before the next statement runs.
+            throw new Error('function killed after attach')
+          }
+          return realUpdate(payload)
+        }
+      }
+      return q
+    }
+
+    await drainGraphicsQueue(client)
+
+    expect((db.content_outputs[0].infographic_image as Record<string, unknown>).image_url).toBe(OK_RENDER.imageUrl)
+    expect(db.content_outputs[0].review_status).toBe('draft')
+  })
+
   it('leaves a still-draft graphic alone — there is no approval to void', async () => {
     const db = seed()
     db.content_outputs[0].review_status = 'draft'
