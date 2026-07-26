@@ -278,6 +278,18 @@ The failure mode where a piece is produced from evidence the operator did not su
 
 It is more dangerous than a visible refusal, which is why the two must not be traded off against each other. A refusal costs the operator a turn; a substitution costs them the ability to know what the piece was built on, and it is worst precisely where sourcing matters most — named people, health, casualties. Any surface that accepts a source therefore has to accept it *as* a source, and a path that can silently fall back to searching the topic is the defect rather than a graceful degradation.
 
+### Trust class
+Whether a candidate source was named by the operator or found by retrieval, used to decide which fetch-time restrictions apply to it. Restrictions that exist to defend against retrieval choosing a hostile or unreadable target can be relaxed for a Pinned source, because the operator naming it is the editorial decision those restrictions were standing in for.
+
+Trust and provenance are separate axes and they diverge at exactly one place: a destination reached by following a link out of an operator-named source is still that operator's citation by provenance, but holds retrieval-class trust. Collapsing them looks like a simplification and lets a hostile page launder an otherwise-restricted target into the trusted class through its own outbound link. The marker also rides the individual candidate rather than the call — a single verification batch normally mixes operator-named and retrieved candidates, so a call-level flag would silently relax the restriction for the retrieved ones too.
+
+A relaxation is only worth granting where the platform can actually read the target. Trust is permission, not capability: exempting a host we have no reader for means fetching its login wall and citing the chrome, which is worse than the refusal it replaced.
+
+### URL resolution gate
+The per-turn obligation that every link in an operator's message be accounted for before that turn may produce content. Only two outcomes discharge it: the link was read as a source, or it was routed to a reader as a visual reference. A link that could not be read does not discharge it — that turn produces nothing at all, rather than content minus the source the operator named. It exists because the measured failure was the model declining to read a pasted link and drafting anyway, so the obligation is created from the operator's own message at turn start, whether or not the model acknowledges the link.
+
+Only a server-side result may discharge it. Anything the model asserts about a link is an argument, and arguments do not clear the gate — otherwise the guarantee reduces to an instruction the model can decline. Its failure directions are asymmetric: a gate that stays closed on a source that was read costs a turn and is visible, while a gate cleared by evidence about anything other than the link itself restores the exact defect it was built to prevent, invisibly.
+
 ## Help & product knowledge
 
 ### Help Assistant
