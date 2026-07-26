@@ -171,6 +171,35 @@ describe('rendering and attaching', () => {
     expect((db.content_outputs[0].infographic_image as Record<string, unknown>).caption).toBe('A caption')
   })
 
+  it('PRESERVES a disclaimer the compliance gate injected WHILE the picture was rendering', async () => {
+    // ENG-185. `attachRenderedInfographic` rebuilds the column from a snapshot read BEFORE the
+    // render — which takes minutes — and explicitly re-writes `caption: existing?.caption`. Since
+    // ENG-179 lands the row before the image, "submit for approval while the picture is still
+    // queued" is the ordinary case, so the gate's injected disclaimer sat squarely in that window
+    // and was silently reverted here. Fail-closed downstream (the approval is voided anyway), but
+    // the operator got no reason and the gate's work was thrown away.
+    const db = seed()
+    const DISCLOSED = 'A caption\n\nCapital at risk.'
+    renderMock.mockImplementation(async () => {
+      // The gate writes the same column mid-render, exactly as `persistScanContent` does.
+      const row = db.content_outputs[0]
+      row.infographic_image = {
+        ...(row.infographic_image as Record<string, unknown>),
+        caption: DISCLOSED,
+        __compliance_disclaimer: { kind: 'compliance_disclaimer', items: [{ ruleId: 'd1', text: 'Capital at risk.' }] },
+      }
+      return OK_RENDER
+    })
+
+    await drainGraphicsQueue(makeClient(db))
+
+    const graphic = db.content_outputs[0].infographic_image as Record<string, unknown>
+    expect(graphic.caption).toBe(DISCLOSED)
+    expect(graphic.__compliance_disclaimer).toBeDefined()
+    // …and the render still landed.
+    expect(graphic.image_url).toBe(OK_RENDER.imageUrl)
+  })
+
   it('re-checks compliance after attaching, because the picture changes the hashed artifact', async () => {
     const db = seed()
     renderMock.mockResolvedValue(OK_RENDER)

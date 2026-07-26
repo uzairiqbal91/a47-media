@@ -541,10 +541,33 @@ async function renderClaimedGraphic(client: SupabaseClient, runId: string): Prom
 
   if (!rendered.ok) throw new GraphicRefusedError(rendered.message)
 
-  const attached = attachRenderedInfographic(existing, rendered, {
-    newsId: news?.id || existing?.news_id || '',
+  // ENG-185: re-read before the attach. `existing` was read BEFORE the render, which takes minutes,
+  // and `attachRenderedInfographic` rebuilds the column from it — including `caption: existing?.caption`.
+  // The compliance gate writes that same caption (and its disclaimer block) at submit, so an operator
+  // who submits while the picture is still rendering would have the injected disclaimer silently
+  // reverted here. The gate re-reads before ITS write for the mirror-image reason; this is the other
+  // direction of the same race. `existing` stays the source for the render inputs above, which are
+  // what the render was actually performed against.
+  const { data: preAttach, error: preAttachError } = await client
+    .from('content_outputs')
+    .select('infographic_image')
+    .eq('id', output.id)
+    .maybeSingle()
+  if (preAttachError) {
+    // Do NOT fail the render over a read blip — the picture is already paid for and attaching it
+    // from the stale snapshot is the lesser harm. But say so: this is the one path that silently
+    // restores the pre-disclaimer caption, i.e. the exact failure the re-read exists to prevent.
+    console.error(
+      `[graphics-queue] pre-attach re-read failed for output ${output.id}; attaching from the pre-render snapshot, so a concurrently injected disclaimer may be reverted:`,
+      preAttachError.message,
+    )
+  }
+  const currentMeta = ((preAttach?.infographic_image ?? existing) ?? null) as InfographicImageMetadata | null
+
+  const attached = attachRenderedInfographic(currentMeta, rendered, {
+    newsId: news?.id || currentMeta?.news_id || '',
     artifactId: storyboardArtifact.id,
-    styleGuidance: intent?.description ?? existing?.style_guidance ?? null,
+    styleGuidance: intent?.description ?? currentMeta?.style_guidance ?? null,
   })
 
   // The picture arriving AFTER the row is what makes "approved, then the artwork changed" reachable

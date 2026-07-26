@@ -32,6 +32,7 @@ import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { generateGraphicImage, GraphicModerationError } from '@/lib/ai/generate-graphic-image'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
+import { GRAPHIC_CAPTION_MAX_CHARS } from '@/lib/content/caption-limits'
 import { pickAccent } from '@/lib/content/overlay-slide-text'
 import { wrapAndClampLines, ellipsizeToWidth } from '@/lib/content/text-metrics'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
@@ -250,8 +251,10 @@ export function buildInfographicImageMetadata(
 
 /* ═══════════════════ ENG-179: the row lands before the image ═══════════════════ */
 
-/** Instagram's caption ceiling, and the clamp the carousel copy pass already applies. */
-export const GRAPHIC_CAPTION_MAX_CHARS = 2200
+/** Instagram's caption ceiling, and the clamp the carousel copy pass already applies.
+ *  Defined in `caption-limits.ts` so the compliance gate can share it without importing `sharp`
+ *  (ENG-185); re-exported here because this is where every existing caller looks for it. */
+export { GRAPHIC_CAPTION_MAX_CHARS }
 
 /**
  * The `infographic_image` jsonb for a graphic whose picture has NOT been rendered yet (U1).

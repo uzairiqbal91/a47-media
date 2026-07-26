@@ -379,6 +379,12 @@ function extractCaption(
   const carouselCaption = output.carousel_copy?.caption
   if (typeof carouselCaption === 'string' && carouselCaption.trim()) return carouselCaption
 
+  // NOTE (ENG-185): deliberately NO `infographic_image.caption` fallback here. `UnifiedPostModal`
+  // omits `text` entirely when the operator clears the caption box, so an absent key means "post the
+  // image alone" — a real, common choice on the non-regulated path. Substituting the stored caption
+  // would publish AI-authored copy to a client's live account against an explicit edit, and would
+  // hand X (280) a caption clamped only to the graphic ceiling (2,200). The regulated case needs no
+  // fallback either: the publish chokepoint refuses an empty caption outright.
   return ''
 }
 
