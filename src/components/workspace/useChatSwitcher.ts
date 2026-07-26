@@ -154,45 +154,64 @@ export function useChatSwitcher({
   //
   // No row is minted here: the `agent_conversations` row is still created by the chat route on the
   // first send (R8), so an entry that never sends leaves no trace.
-  useEffect(() => {
-    let cancelled = false
-
-    async function loadConversationList() {
-      try {
-        const listRes = await fetch(`/api/agent/${workspaceId}/conversations?limit=${ACTIVE_LIMIT}`)
-        if (!listRes.ok) throw new Error('Failed to fetch conversations')
-        const listData: { conversations: ConversationSummary[] } = await listRes.json()
-
-        if (cancelled) return
-        setConversations(listData.conversations)
-        setListError(false)
-      } catch (err) {
-        console.error('Error loading chat history:', err)
-        if (!cancelled) setListError(true)
-      } finally {
-        if (!cancelled) setLoadingList(false)
-      }
-    }
-
-    loadConversationList()
-    return () => { cancelled = true }
-  }, [workspaceId])
+  /**
+   * Ordering guard for the active list — same reasoning as {@link archivedGenerationRef}. Now that
+   * the list also refetches whenever the switcher opens, two fetches can genuinely overlap (open,
+   * close, open), and a slow FIRST response landing after a fast second one would restore a list
+   * missing the chat the operator just created.
+   */
+  const listGenerationRef = useRef(0)
 
   /** Refresh the active list — also called by the chat panel when a turn ends and may have minted a row. */
   const refreshConversations = useCallback(async () => {
+    const generation = ++listGenerationRef.current
     try {
       const res = await fetch(`/api/agent/${workspaceId}/conversations?limit=${ACTIVE_LIMIT}`)
       if (!res.ok) throw new Error('Failed to fetch conversations')
       const data: { conversations: ConversationSummary[] } = await res.json()
+      if (generation !== listGenerationRef.current) return
       setConversations(data.conversations)
       setListError(false)
     } catch {
+      if (generation !== listGenerationRef.current) return
       // Still best effort for the post-turn refresh — the switcher only surfaces this when it has
       // NOTHING to show (see the render branches), so a transient failure over an already-loaded
       // list stays invisible instead of replacing good rows with an error.
       setListError(true)
     }
   }, [workspaceId])
+
+  /**
+   * Initial load, so the header can name the open conversation before anyone opens the switcher.
+   * This is also the ONLY place `loadingList` is cleared on first paint — the switcher's empty state
+   * must not read as "No previous chats yet" while the very first fetch is still in flight.
+   */
+  useEffect(() => {
+    let cancelled = false
+    void refreshConversations().finally(() => {
+      if (!cancelled) setLoadingList(false)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [refreshConversations])
+
+  /**
+   * Refetch whenever the switcher OPENS.
+   *
+   * Reported 2026-07-26: new chats did not appear in the dropdown, and older ones were missing too,
+   * until the whole page was reloaded. The list loaded once at mount and again only when a turn
+   * ended in THIS tab — so it was a snapshot, and anything created since (another tab, another
+   * session, a chat started before this panel mounted) was invisible to it. A workspace left open
+   * all day showed hours-stale history, which reads as data loss.
+   *
+   * The archived tab already refetched on open for exactly this reason; the active list never got
+   * the same treatment. Opening a dropdown is a cheap, explicit "show me what is there now".
+   */
+  useEffect(() => {
+    if (!dropdownOpen) return
+    void refreshConversations()
+  }, [dropdownOpen, refreshConversations])
 
   /** Switcher retry after a failed list load — re-runs the fetch with the quiet loading state. */
   const retryLoadList = useCallback(async () => {

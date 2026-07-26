@@ -26,6 +26,9 @@ interface ContentFeedProps {
 
 export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, viewMode = 'list' }: ContentFeedProps) {
   const { workspace, feedRefreshKey, pendingGeneration, pendingGenerationConversationId } = useWorkspace()
+  // Cadence for the workspace-wide in-flight poll. Matches `useInFlightRunWatcher`'s: generation is
+  // ~2 minutes, so this is a couple of dozen polls and not a busy loop.
+  const ACTIVE_RUN_POLL_MS = 5000
   const scoped = conversationId !== undefined
   const [items, setItems] = useState<FeedItem[]>([])
   // #399: regulated workspaces decide content through the compliance gate — the review route 403s
@@ -302,6 +305,52 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   const showPending =
     pendingGeneration && (!scoped || pendingGenerationConversationId === conversationId)
 
+  /**
+   * How many pieces are ACTUALLY generating right now, from the server (2026-07-26).
+   *
+   * `pendingGeneration` above is client state set by this tab's own SSE stream, which is why the
+   * Content Library showed nothing at all: open it in a new tab, navigate to it, or reload during a
+   * run and there is no stream, so no signal, so no indication that anything is in flight. The
+   * operator's report was "there's nothing to tell me content is being generated" — and on that
+   * surface there genuinely was not.
+   *
+   * `/api/agent/{id}/active-runs` already exists (`useInFlightRunWatcher` polls it to recover a
+   * stream lost to a reload) and answers exactly this question, workspace-wide and independent of
+   * any stream. Polling it here is also what makes a COUNT possible rather than a single anonymous
+   * "creating…" line: the operator asked to know HOW MANY pieces are in the pipeline.
+   *
+   * Chat-scoped feeds keep their own conversation-scoped placeholder and do NOT poll — a workspace
+   * run started elsewhere is not this chat's business, which is the R5 leak that scoping fixed.
+   */
+  const [activeRunCount, setActiveRunCount] = useState(0)
+  useEffect(() => {
+    if (scoped) return
+    let cancelled = false
+    const poll = async () => {
+      try {
+        const res = await fetch(`/api/agent/${workspace.id}/active-runs`)
+        if (!res.ok) return
+        const body = (await res.json()) as { runs?: unknown[] }
+        if (!cancelled) setActiveRunCount(body.runs?.length ?? 0)
+      } catch {
+        // Transient. Leave the last known count rather than flashing the skeletons away — a blip
+        // should not make in-flight work look finished.
+      }
+    }
+    void poll()
+    const timer = setInterval(poll, ACTIVE_RUN_POLL_MS)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [scoped, workspace.id, feedRefreshKey])
+
+  /**
+   * One skeleton per piece in flight. On a chat-scoped feed the existing single placeholder is the
+   * right answer (that chat produces one piece at a time); on the library it is a count.
+   */
+  const skeletonCount = scoped ? (showPending ? 1 : 0) : Math.max(activeRunCount, showPending ? 1 : 0)
+
   // Inline click-to-view: a selected card opens the piece wholesale in its own container, right here
   // in the feed area — no navigation to a separate library/history route.
   if (openId) {
@@ -316,7 +365,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     )
   }
 
-  if (items.length === 0 && !showPending) {
+  if (items.length === 0 && skeletonCount === 0) {
     return (
       <div className="flex-1 flex items-center justify-center p-8">
         <div className="text-center max-w-[280px]">
@@ -335,17 +384,34 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   return (
     <>
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
-        {showPending && (
-          <div className="bg-card rounded-2xl border border-black/10 p-4 flex gap-4 items-center mb-3">
-            <div className="w-20 h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center">
-              <Loader2 className="h-5 w-5 animate-spin text-primary" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="font-display font-semibold text-sm mb-1">Creating content…</div>
-              <div className="text-xs text-muted-foreground">
-                The agent is producing a piece. It will appear here when it&apos;s ready.
+        {skeletonCount > 0 && (
+          <div className="mb-3 space-y-3">
+            {/* One card per piece in flight. The count is what the operator asked for — a single
+                anonymous "creating…" line does not say whether one piece or six are queued. */}
+            {Array.from({ length: skeletonCount }).map((_, i) => (
+              <div
+                key={`pending-${i}`}
+                className="bg-card rounded-2xl border border-black/10 p-4 flex gap-4 items-center"
+              >
+                <div className="w-20 h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center">
+                  <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="font-display font-semibold text-sm mb-1">
+                    {skeletonCount > 1 ? `Creating content… (${i + 1} of ${skeletonCount})` : 'Creating content…'}
+                  </div>
+                  {/* Skeleton bars rather than a sentence: they read as "a card is coming here",
+                      which is what the operator is actually waiting to see. */}
+                  <div className="space-y-2" aria-hidden>
+                    <div className="h-2.5 rounded bg-muted animate-pulse w-3/4" />
+                    <div className="h-2.5 rounded bg-muted animate-pulse w-1/2" />
+                  </div>
+                  <div className="sr-only">
+                    The agent is producing a piece. It will appear here when it is ready.
+                  </div>
+                </div>
               </div>
-            </div>
+            ))}
           </div>
         )}
 
