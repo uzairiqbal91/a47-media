@@ -253,6 +253,29 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
  */
 const VOIDABLE_REVIEW_STATES = ['approved', 'pending_review', 'rejected']
 
+/**
+ * Return a decided piece to `draft` because its artwork is about to change (or just did).
+ *
+ * A CONDITIONAL write, never a decision made from a row read earlier: a render takes minutes, and
+ * the approval this exists to void is most likely granted DURING those minutes — exactly the window
+ * in which an earlier snapshot says `draft` while the row now says `approved`. `.in(...)` makes the
+ * database evaluate the predicate against the row as it is at that instant, so a `draft` or
+ * `published` row is untouched and no stale read can skip the one case that matters.
+ *
+ * Best-effort by contract: the caller must not fail an already-rendered graphic over it.
+ */
+async function voidLegacyApproval(client: SupabaseClient, outputId: string, runId: string): Promise<void> {
+  const { error } = await client
+    .from('content_outputs')
+    .update({ review_status: 'draft' })
+    .eq('id', outputId)
+    .in('review_status', VOIDABLE_REVIEW_STATES)
+  if (error) {
+    // Loud, because losing it leaves a piece approved against artwork the approver did not see.
+    console.error(`[graphics-queue] failed to void the legacy approval for run ${runId}:`, error.message)
+  }
+}
+
 /** The provider refused this graphic on content grounds. Retrying cannot change that answer. */
 export class GraphicRefusedError extends Error {}
 
@@ -356,32 +379,25 @@ async function renderClaimedGraphic(client: SupabaseClient, runId: string): Prom
   //     column is the only gate the publish route reads and `onContentEdited` never touches it. This
   //     mirrors `edit-text/route.ts`, where the identical gap was already found and fixed (R11/AE4).
   //   - regulated → `onContentEdited` below, which voids the `compliance_pieces` approval.
+  //
+  // The non-regulated void BRACKETS the attach — once before, once after — because a kill can land
+  // between any two statements and the two orderings fail differently. Voiding only afterwards
+  // leaves a kill-after-attach with an approval covering artwork nobody approved, which the publish
+  // gate reads straight through. Voiding only beforehand misses an approval granted during the
+  // render, the likeliest one of all. Both writes are conditional, so the pair costs one no-op
+  // UPDATE on the normal path and the surviving window is a kill between two adjacent statements
+  // with no approval change in between — which changes nothing.
+  await voidLegacyApproval(client, output.id, runId)
+
   const { error: attachError } = await client
     .from('content_outputs')
     .update({ infographic_image: attached })
     .eq('id', output.id)
   if (attachError) throw new Error(`Failed to attach the graphic: ${attachError.message}`)
 
-  // The void is its own CONDITIONAL write, and deliberately not a decision made from the row we read
-  // at the top of this function. A render takes minutes, and the approval this exists to void is
-  // most likely granted DURING those minutes — precisely the window in which a snapshot taken before
-  // the render says `draft` and the row now says `approved`. Deciding from that snapshot would skip
-  // the void in the one case it matters. `.in(...)` re-evaluates the predicate at write time, so the
-  // database decides against the row as it actually is, and a `draft` or `published` row is
-  // untouched either way.
-  const { error: voidError } = await client
-    .from('content_outputs')
-    .update({ review_status: 'draft' })
-    .eq('id', output.id)
-    .in('review_status', VOIDABLE_REVIEW_STATES)
-  if (voidError) {
-    // Not fatal — the picture is attached and the regulated void below still runs. Losing this
-    // leaves a piece approved against artwork the approver did not see, so it is loud.
-    console.error(
-      `[graphics-queue] failed to void the legacy approval for output ${output.id}:`,
-      voidError.message,
-    )
-  }
+  // The second half of the bracket: an approval granted DURING the render — the likeliest one — did
+  // not exist when the pre-attach void ran.
+  await voidLegacyApproval(client, output.id, runId)
 
   // The compliance gate hashes the piece's MEDIA, and the picture arriving after an approval changes
   // exactly that. Voiding the approval is the honest answer — the approver signed off on an artifact

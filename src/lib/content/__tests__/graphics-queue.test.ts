@@ -214,6 +214,26 @@ describe('rendering and attaching', () => {
     expect(second.claimed).toBe(0)
   })
 
+  /**
+   * The non-terminal requeue is CAS-confirmed for the same reason the terminal write is: counting a
+   * write that did not land makes the card say "queued" for something no tick can claim.
+   */
+  it('does not report a requeue whose write was lost, and leaves the card alone', async () => {
+    const db = seed()
+    renderMock.mockRejectedValue(new Error('provider 502'))
+    db.failWrites = (table, payload) =>
+      table === 'runs' && payload.status === RUN_STATUS_AWAITING_IMAGE ? 'connection reset' : null
+
+    const result = await drainGraphicsQueue(makeClient(db))
+
+    expect(result.requeued).toBe(0)
+    expect(result.unresolved).toBe(1)
+    // The row never left `rendering`, so the card must not claim otherwise — both stay consistent
+    // for the stranded-render sweep to reconcile.
+    expect(db.runs[0].status).toBe(RUN_STATUS_RENDERING)
+    expect((db.content_outputs[0].infographic_image as Record<string, unknown>).status).not.toBe('pending')
+  })
+
   it('the sweep then reconciles that run to completed, not failed', async () => {
     const db = seed()
     renderMock.mockResolvedValue(OK_RENDER)
@@ -318,6 +338,35 @@ describe('failure, retry budget and notification', () => {
     await drainGraphicsQueue(makeClient(db))
 
     expect(db.content_outputs[0].review_status).toBe('draft')
+  })
+
+  /**
+   * The deliberate ASYMMETRY between the two void sites, pinned so it is not "tidied" back.
+   *
+   * The attach path voids, because the picture is changing under an approval. Reconciliation must
+   * NOT: it runs up to 30 minutes after the artwork became visible, so the approval it would discard
+   * was most likely given by an operator looking at the finished graphic. Re-adding a void there
+   * reverts a decision made ABOUT the current artwork — the very thing the void exists to prevent,
+   * inverted.
+   */
+  it('the sweep does NOT void an approval given against artwork that already landed', async () => {
+    const db = seed({ status: RUN_STATUS_RENDERING })
+    db.content_outputs[0].infographic_image = {
+      ...(db.content_outputs[0].infographic_image as Record<string, unknown>),
+      image_url: 'https://cdn.example/run/v1.png',
+      status: 'rendering',
+    }
+    // The operator saw the finished picture and approved it while the run sat stranded.
+    db.content_outputs[0].review_status = 'approved'
+
+    const outcome = await resolveStrandedGraphicRun(
+      makeClient(db),
+      db.runs[0] as { id: string; metadata: unknown },
+      'the worker was killed mid-render',
+    )
+
+    expect(outcome).toBe('completed')
+    expect(db.content_outputs[0].review_status).toBe('approved')
   })
 
   it('leaves a still-draft graphic alone — there is no approval to void', async () => {
