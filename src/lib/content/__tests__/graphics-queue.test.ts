@@ -29,6 +29,9 @@ import {
   MAX_GRAPHICS_PER_TICK,
 } from '@/lib/content/graphics-queue'
 import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
+// The module mock above spreads the real module, so this is the SAME class the worker catches —
+// an `instanceof` check against a separately-declared lookalike would pass here and fail in prod.
+import { InfographicTooLargeError } from '@/lib/content/infographic-image'
 import { emptyDb, makeClient, type FakeDb } from './graphics-queue-db'
 
 const RUN_A = 'run-aaaa'
@@ -481,6 +484,36 @@ describe('failure, retry budget and notification', () => {
     expect(result.failed).toBe(1)
     expect(result.requeued).toBe(0)
     expect(db.runs[0].status).toBe('failed')
+  })
+
+  /**
+   * MEASURED on production 2026-07-26, minutes after ENG-179 shipped: an oversized graphic burned
+   * all three attempts — three paid image generations bought to learn what attempt one already knew.
+   * Same prompt, same model, same bytes; the store was always going to refuse it.
+   */
+  it('an image too large for the bucket is terminal on the FIRST attempt', async () => {
+    const db = seed()
+    renderMock.mockRejectedValue(new InfographicTooLargeError('the storage bucket refused the image'))
+
+    const result = await drainGraphicsQueue(makeClient(db))
+
+    expect(renderMock).toHaveBeenCalledTimes(1)
+    expect(result.failed).toBe(1)
+    expect(result.requeued).toBe(0)
+    expect(db.runs[0].status).toBe('failed')
+    expect((db.runs[0].metadata as any).graphics_queue.attempts).toBe(1)
+  })
+
+  it('an ordinary storage outage is still RETRIED — only a size verdict is terminal', async () => {
+    const db = seed()
+    renderMock.mockRejectedValue(new Error('infographic upload failed: network error'))
+
+    const result = await drainGraphicsQueue(makeClient(db))
+
+    // Misclassifying this direction abandons a graphic on one blip.
+    expect(result.requeued).toBe(1)
+    expect(result.failed).toBe(0)
+    expect(db.runs[0].status).toBe(RUN_STATUS_AWAITING_IMAGE)
   })
 
   /**
