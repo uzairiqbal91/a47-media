@@ -463,11 +463,12 @@ export async function submitForApproval(
   // scan. Strip the block's item texts as well, or a prohibited-phrase rule that matches inside the
   // disclaimer (the DFSA baseline ships `no risk`, and a firm may raise it to `fail`) flags — and at
   // the publish chokepoint BLOCKS — on text the gate itself inserted.
+  // Gated on `isGraphic`, matching the sibling call in publish-guard: on every OTHER format the
+  // reserved-key skip already excludes the disclaimer, so stripping there could only remove wording
+  // the OPERATOR wrote — quietly narrowing the advisory report on formats this change is not about.
+  const scannable = collectScannableText(scan, new Set([COMPLIANCE_DISCLAIMER_KEY]));
   const report = runAdvisoryCheck(
-    stripDisclaimerTexts(
-      collectScannableText(scan, new Set([COMPLIANCE_DISCLAIMER_KEY])),
-      required,
-    ),
+    art.isGraphic ? stripDisclaimerTexts(scannable, required) : scannable,
     resolved,
     dimension,
   );

@@ -524,4 +524,49 @@ describe('the gate never authors published copy, and never self-blocks on its ow
     expect(detail?.detail?.advisoryReport?.flags).toEqual([]);
     expect(detail?.detail?.advisoryReport?.status).not.toBe('fail');
   });
+
+  it('…but a NON-graphic still gets the phrase flagged when the operator wrote it', async () => {
+    // The strip is graphic-scoped on purpose. On every other format the reserved-key skip already
+    // excludes the disclaimer, so stripping there could only remove the OPERATOR's own wording —
+    // quietly narrowing the advisory report on formats this change is not about.
+    activeRuleset = {
+      ...DISCLAIMER_RULESET,
+      rules: [
+        {
+          id: 'd1', jurisdiction: 'UAE', format: null, category: null,
+          ruleType: 'required_disclaimer' as const, pattern: null,
+          disclaimerText: 'There is no risk-free investment.',
+          severity: 'fail' as const, overridable: false, source: 'baseline' as const,
+        },
+        {
+          id: 'pp1', jurisdiction: 'UAE', format: null, category: null,
+          ruleType: 'prohibited_phrase' as const, pattern: 'no risk', disclaimerText: null,
+          severity: 'fail' as const, overridable: true, source: 'baseline' as const,
+        },
+      ],
+    };
+    // A plain TEXT piece whose editorial body quotes the mandated wording VERBATIM — which is the
+    // only text an unconditional strip could remove on a non-graphic. If the body merely contained
+    // the phrase without the disclaimer, stripping would be a no-op and this test would pass either
+    // way (it did, on the first attempt).
+    const row: Row = {
+      id: 'co1', run_id: 'r1',
+      content: { body: 'Our house view: There is no risk-free investment. Plan accordingly.' },
+      carousel_copy: null,
+      carousel_structure: null, language: 'en', generated_image_urls: null, hero_image: null,
+      infographic_image: null, video_url: null, audio_file: null,
+    };
+    const client = makeClient({
+      compliance_pieces: { ...PIECE, status: 'draft' },
+      compliance_workspace_config: { jurisdiction: 'UAE', brand_pack_ready: true },
+      compliance_workspace_approvers: { id: 'appr-row' },
+      content_outputs: row,
+    });
+    await submitForApproval(client, { pieceId: 'p1', userId: 'creator' });
+
+    const detail = appendAuditAndTransition.mock.calls.at(-1)?.[1] as {
+      detail?: { advisoryReport?: { status?: string } };
+    };
+    expect(detail?.detail?.advisoryReport?.status).toBe('fail');
+  });
 });

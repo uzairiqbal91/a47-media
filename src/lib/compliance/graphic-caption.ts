@@ -153,13 +153,20 @@ export function textCarriesDisclaimers(
  * Matching is on the raw text, not the normalised form: this rewrites the string that gets scanned,
  * so offsets must stay meaningful. A disclaimer whose whitespace was reflowed is not stripped — the
  * conservative direction, since over-stripping would hide a real violation.
+ *
+ * The removed span is replaced by a NON-WHITESPACE sentinel, not a space. `buildPhraseRegex` joins
+ * its words with `\s+`, so collapsing "…guaranteed" + <disclaimer> + "returns…" to a space would
+ * splice a prohibited phrase nobody wrote and BLOCK the publish on it. A non-word, non-space
+ * character cannot be crossed by `\s+` or by a `\b` boundary.
  */
+const STRIP_SENTINEL = ' | ';
+
 export function stripDisclaimerTexts(text: string, required: ComplianceRule[]): string {
   let out = text;
   for (const rule of required) {
     const t = (rule.disclaimerText ?? '').trim();
     if (!t) continue;
-    out = out.split(t).join(' ');
+    out = out.split(t).join(STRIP_SENTINEL);
   }
   return out;
 }

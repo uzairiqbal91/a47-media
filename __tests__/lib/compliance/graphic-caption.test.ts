@@ -9,6 +9,7 @@ import {
   graphicScanContent,
   isGraphicContent,
   mergeGraphicScanContent,
+  stripDisclaimerTexts,
 } from '@/lib/compliance/graphic-caption';
 import { COMPLIANCE_DISCLAIMER_KEY, type DisclaimerBlock } from '@/lib/compliance/disclaimers';
 import type { ComplianceRule } from '@/lib/compliance/ruleset';
@@ -178,6 +179,30 @@ describe('composeDisclosedCaption', () => {
     expect(composed.length).toBeLessThanOrEqual(100);
     expect(composed).toContain(FIRST);
     expect(composed).toContain(SECOND);
+  });
+
+  it('stripping a disclaimer does not splice a prohibited phrase across the gap', () => {
+    // `buildPhraseRegex` joins words with `\s+`, so replacing the removed span with a SPACE would
+    // fuse the surrounding fragments into a phrase nobody wrote — and at the publish chokepoint that
+    // is a blocking `caption_prohibited` refusal on invented text.
+    const rule = {
+      id: 'd1', jurisdiction: 'UAE', format: null, category: null,
+      ruleType: 'required_disclaimer' as const, pattern: null, disclaimerText: DISCLAIMER,
+      severity: 'fail' as const, overridable: false, source: 'baseline' as const,
+    };
+    const stripped = stripDisclaimerTexts(`guaranteed ${DISCLAIMER} returns`, [rule]);
+
+    expect(stripped).not.toContain(DISCLAIMER);
+    expect(/\bguaranteed\s+returns?\b/i.test(stripped)).toBe(false);
+  });
+
+  it('leaves text alone when the rule carries no disclaimer text', () => {
+    const rule = {
+      id: 'p1', jurisdiction: 'UAE', format: null, category: null,
+      ruleType: 'prohibited_phrase' as const, pattern: 'no risk', disclaimerText: null,
+      severity: 'fail' as const, overridable: true, source: 'baseline' as const,
+    };
+    expect(stripDisclaimerTexts('there is no risk here', [rule])).toBe('there is no risk here');
   });
 
   it('does not clamp when no ceiling is given', () => {
