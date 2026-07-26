@@ -647,6 +647,13 @@ async function executeResearchTopic(
       // actually read and will cite; `thin_urls` is KTD21 metadata — report it, never act on it.
       ...(result.article.pinned_urls.length > 0 ? { read_urls: result.article.pinned_urls } : {}),
       ...(result.article.unread_urls?.length ? { unread_urls: result.article.unread_urls } : {}),
+      ...(result.article.unverified_reason
+        ? {
+            unverified_reason: result.article.unverified_reason,
+            unverified_note:
+              'Every source for this piece is a social post. It is classified unverified and CANNOT be published until it carries a non-social source. Tell the operator this plainly.',
+          }
+        : {}),
       ...(result.article.thin_urls?.length ? { thin_urls: result.article.thin_urls } : {}),
       // Carry the real cited sources through — NOT just the count. Two consumers need them:
       // (1) the model's next turn, so it can cite real URLs instead of hallucinating them; and

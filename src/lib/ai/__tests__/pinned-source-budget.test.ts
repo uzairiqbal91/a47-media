@@ -26,7 +26,7 @@ import {
   derivePinnedCeiling,
   perSourceExcerptAllowance,
 } from '@/lib/content/source-budget'
-import { selectCitedSurvivors, buildSynthesisInput } from '@/lib/ai/research-topic'
+import { selectCitedSurvivors, buildSynthesisInput, buildCorroborationQuery } from '@/lib/ai/research-topic'
 import type { WebSource } from '@/lib/ai/research-topic'
 import type { VerifiedSource } from '@/lib/ai/verify-sources'
 import { normalizeSources } from '@/lib/content/sources'
@@ -330,5 +330,59 @@ describe('U4 — a URL in BOTH the pinned and searched sets is cited exactly onc
   it('a repeat WITHIN the searched set alone is also collapsed before the hop', () => {
     const cited = selectCitedSurvivors([at(shared, 'searched', 9), at(shared, 'searched', 8)], [])
     expect(cited).toHaveLength(1)
+  })
+})
+
+// ═══ 2026-07-26 — corroboration searches for what was PASTED, not what the model called it ═══
+
+describe('buildCorroborationQuery', () => {
+  function pinnedWith(excerpt: string, title = 'Thariq'): VerifiedSource {
+    return {
+      candidate: { title, url: 'https://x.com/trq212/status/1', source_name: '@trq212' },
+      finalUrl: 'https://x.com/trq212/status/1',
+      excerpt,
+      excerptHash: 'h',
+      excerptVersion: 2,
+      score: 10,
+    }
+  }
+
+  it('a plain topic run is UNCHANGED — nothing pinned, nothing to derive from', () => {
+    expect(buildCorroborationQuery('Malaysia budget housing', [])).toBe('Malaysia budget housing')
+  })
+
+  it('searches the POST\'s own words, not the label the model invented for it', () => {
+    // Measured 2026-07-26: the model described the pasted post as "X/Twitter post content about
+    // practical instructions or guide". Searching that found nothing, so a piece that could have
+    // been corroborated stayed single-sourced and unverified for want of a usable query.
+    const post = 'We removed ~80% of the Claude Code system prompt for our newest models, this is what we have learned.'
+    const q = buildCorroborationQuery('X/Twitter post content about practical instructions or guide', [
+      pinnedWith(post),
+    ])
+    expect(q).toContain('Claude Code system prompt')
+    expect(q).not.toContain('X/Twitter post content')
+  })
+
+  it('strips URLs — a t.co link is noise in a search query', () => {
+    const q = buildCorroborationQuery('t', [pinnedWith('Ministry confirms the cut https://t.co/6DZwSrZjE9 today')])
+    expect(q).not.toContain('t.co')
+    expect(q).toContain('Ministry confirms the cut')
+  })
+
+  it('falls back to the topic when the excerpt is too thin to search on', () => {
+    expect(buildCorroborationQuery('the real topic', [pinnedWith('hi')])).toBe('the real topic')
+  })
+
+  it('is bounded — a full 4,000-char excerpt does not become the query', () => {
+    const q = buildCorroborationQuery('t', [pinnedWith(body(4_000, 'LEDE'))])
+    expect(q.length).toBeLessThanOrEqual(200)
+  })
+
+  it('prepends a distinct page headline to sharpen the query', () => {
+    const q = buildCorroborationQuery('t', [
+      pinnedWith('Officials said the measure takes effect in October.', 'Ministry confirms ringgit intervention'),
+    ])
+    expect(q).toContain('Ministry confirms ringgit intervention')
+    expect(q).toContain('Officials said')
   })
 })

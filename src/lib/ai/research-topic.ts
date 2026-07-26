@@ -25,6 +25,7 @@ import {
   perSourceExcerptAllowance,
 } from '@/lib/content/source-budget'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
+import { isSocialHost } from '@/lib/net/social-hosts'
 
 /**
  * Research a topic with LIVE web search and persist a synthesized source article.
@@ -145,6 +146,16 @@ export interface ResearchedArticle {
    * branches on it: ENG-170 KTD5 rejected thinness thresholds, and this does not reintroduce one.
    */
   thin_urls?: string[]
+  /**
+   * Why this piece will be classified UNVERIFIED and blocked at publish (2026-07-26).
+   *
+   * `social_only` — every cited source is a social post. The publish gate already blocks this
+   * (`derivePipelineContentClass` returns `factual_unverified`), and on 2026-07-26 that worked
+   * exactly as designed — but SILENTLY. The operator saw a finished piece and no indication that a
+   * single unverified post was the whole of its evidence. A gate that is invisible until publish is
+   * a gate the operator plans around too late.
+   */
+  unverified_reason?: 'social_only'
 }
 
 /**
@@ -680,6 +691,37 @@ function flattenReads(reads: OperatorUrlRead[]): Array<{ origin: ReadOrigin; rea
   return out
 }
 
+/**
+ * The query used to look for sources that CORROBORATE what the operator pasted (2026-07-26).
+ *
+ * ── Why the caller's topic is the wrong query here ──
+ * When an operator pastes a link, the `topic` argument is whatever the model invented to describe
+ * it — measured on 2026-07-26 as "X/Twitter post content about practical instructions or guide" for
+ * a post about trimming a system prompt. Searching THAT finds nothing, so a piece sourced from a
+ * single social post stayed single-sourced and landed `factual_unverified` for want of a usable
+ * query rather than for want of corroborating coverage.
+ *
+ * The pinned excerpt is the post's ACTUAL words, which is what other outlets would also be writing
+ * about. Falls back to the caller's topic when there is nothing pinned (the plain-topic path, which
+ * must stay byte-identical) or when the excerpt yields nothing usable.
+ */
+export function buildCorroborationQuery(topic: string, pinned: VerifiedSource[]): string {
+  if (pinned.length === 0) return topic
+  const first = pinned[0]
+  // Strip URLs — a `t.co` link is noise in a search query — then take the opening sentences, which
+  // is where a post states its subject.
+  const text = (first.excerpt || '')
+    .replace(/\bhttps?:\/\/\S+/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (text.length < 20) return topic
+  const query = text.slice(0, 180).trim()
+  // The page's own headline, when it has one distinct from the body, sharpens the query further.
+  const title = (first.candidate.title || '').trim()
+  return title && !query.toLowerCase().includes(title.toLowerCase()) && title.length > 12
+    ? `${title} ${query}`.slice(0, 200)
+    : query
+}
 
 export async function researchTopicToArticle(params: {
   topic: string
@@ -808,11 +850,12 @@ export async function researchTopicToArticle(params: {
 
   let searchedSurvivors: VerifiedSource[] = []
   if (searchSlots > 0) {
+    const corroborationTopic = buildCorroborationQuery(topic, pinned)
     const webSources =
-      (await tavilySearch(topic, 'news', {
+      (await tavilySearch(corroborationTopic, 'news', {
         includeRawContent: true,
         scoreFloor: RESEARCH_SCORE_FLOOR,
-      })) ?? (await grokSearch(topic, { timeout: GROK_FALLBACK_TIMEOUT_MS, maxRetries: 1 }))
+      })) ?? (await grokSearch(corroborationTopic, { timeout: GROK_FALLBACK_TIMEOUT_MS, maxRetries: 1 }))
     // Retrieval-empty is an OUTAGE, not a no-survivors verdict (KTD8): we never got to judge anything,
     // so "we couldn't verify sources" would be a lie — both backends simply failed to return.
     if (!webSources || webSources.length === 0) {
@@ -853,6 +896,14 @@ export async function researchTopicToArticle(params: {
   // SAME sources — not just the same string per source. Pinned sources pass through in paste order
   // and searched ones fill what remains (ENG-176 KTD7). See {@link selectCitedSurvivors}.
   const survivors = selectCitedSurvivors(searchedSurvivors, pinned)
+  // Mirrors `hasNonSocialSource` in content-class.ts — the SAME question the publish gate asks, asked
+  // early enough for the operator to hear the answer while they can still act on it.
+  const socialOnly =
+    survivors.length > 0 &&
+    !survivors.some((sv) => {
+      const u = sv.finalUrl || sv.candidate.url
+      return u && !isSocialHost(u)
+    })
   if (survivors.length === 0) {
     // Every survivor lacked a citable url/title, so nothing can be persisted for U8 to judge. Writing
     // an article from them would ship a factual piece with an empty `sources` array — unpublishable
@@ -1004,6 +1055,7 @@ export async function researchTopicToArticle(params: {
       pinned_urls: pinned.map((sv) => sv.candidate.url),
       ...(pinnedThin.length > 0 ? { thin_urls: pinnedThin } : {}),
       ...(unreadUrls.length > 0 ? { unread_urls: unreadUrls } : {}),
+      ...(socialOnly ? { unverified_reason: 'social_only' as const } : {}),
     },
   }
 }
