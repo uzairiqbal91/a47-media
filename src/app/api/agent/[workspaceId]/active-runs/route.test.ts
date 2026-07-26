@@ -107,6 +107,13 @@ describe('GET /api/agent/[workspaceId]/active-runs', () => {
       expect(arm.filters.some((f) => f.op === 'eq' && f.column === 'client_workspace_id' && f.value === 'ws-1')).toBe(true)
     }
     expect(queueArm!.filters.find((f) => f.column === 'status')!.value).toEqual(['awaiting_image', 'rendering'])
+    // AGE-BLIND, asserted on the query rather than on returned rows. This double routes the two arms
+    // by their filter shape and never date-filters anything, so re-adding a freshness bound to the
+    // queue arm — the exact ENG-179 regression, a healthy old queued graphic going invisible — would
+    // otherwise leave every test in this file green.
+    expect(queueArm!.filters.some((f) => f.op === 'gte' && f.column === 'created_at')).toBe(false)
+    // …and the window arm keeps its bound, so the split did not quietly widen the general case.
+    expect(windowArm!.filters.some((f) => f.op === 'gte' && f.column === 'created_at')).toBe(true)
   })
 
   it('DEDUPES a graphic that satisfies both arms — a duplicate reads as two pieces in flight', async () => {
