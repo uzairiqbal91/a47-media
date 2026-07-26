@@ -186,7 +186,10 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
         if (await failGraphicRun(client, row, message, attempt)) result.failed++
         else result.unresolved++
       } else {
-        await client
+        // CAS-confirmed like the terminal write beside it. Unchecked, a lost requeue counted as
+        // `requeued` while the row stayed at `rendering` — the card would say "queued" for something
+        // no tick can claim, and only the 30-minute sweep would notice.
+        const { data: requeued } = await client
           .from('runs')
           .update({
             status: RUN_STATUS_AWAITING_IMAGE,
@@ -194,8 +197,14 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
           })
           .eq('id', row.id)
           .eq('status', RUN_STATUS_RENDERING)
-        await patchInfographicMeta(client, row.id, { status: 'pending', attempts: attempt, error: null })
-        result.requeued++
+          .select('id')
+          .maybeSingle()
+        if (requeued) {
+          await patchInfographicMeta(client, row.id, { status: 'pending', attempts: attempt, error: null })
+          result.requeued++
+        } else {
+          result.unresolved++
+        }
       }
     }
 
@@ -525,19 +534,15 @@ export async function resolveStrandedGraphicRun(
     if (image.status !== 'completed') {
       await patchInfographicMeta(client, row.id, { status: 'completed', error: null })
     }
-    // The worker may have died between attaching the picture and voiding a stale approval, so the
-    // void is repeated here rather than assumed. Conditional, so it is a no-op when it already ran.
-    const { error: voidError } = await client
-      .from('content_outputs')
-      .update({ review_status: 'draft' })
-      .eq('id', output!.id)
-      .in('review_status', VOIDABLE_REVIEW_STATES)
-    if (voidError) {
-      console.error(
-        `[graphics-queue] failed to void the legacy approval while reconciling run ${row.id}:`,
-        voidError.message,
-      )
-    }
+    // Deliberately NO approval void here, and the asymmetry with the attach path is the point.
+    //
+    // Repeating it looked like cheap insurance against a worker killed between attaching the picture
+    // and voiding — but the two windows are nothing alike. That gap is one statement wide. This
+    // reconciliation runs up to 30 minutes after the artwork became visible, and in that time an
+    // operator can legitimately look at the finished graphic and approve it. Voiding here would throw
+    // that approval away and send them back to a piece they had already signed off, with no
+    // explanation — reverting a decision made ABOUT the current artwork, which is the exact thing the
+    // void exists to prevent, inverted. A rare stale approval is the cheaper failure.
     return 'completed'
   }
 

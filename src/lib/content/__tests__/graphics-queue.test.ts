@@ -21,7 +21,13 @@ vi.mock('@/lib/content/infographic-image', async (importOriginal) => {
 const onContentEditedMock = vi.fn(async () => ({ voided: false, reason: 'no_piece' }))
 vi.mock('@/lib/compliance/gate', () => ({ onContentEdited: (...a: unknown[]) => onContentEditedMock(...(a as [])) }))
 
-import { drainGraphicsQueue, requeueGraphicRun, MAX_GRAPHIC_ATTEMPTS, MAX_GRAPHICS_PER_TICK } from '@/lib/content/graphics-queue'
+import {
+  drainGraphicsQueue,
+  requeueGraphicRun,
+  resolveStrandedGraphicRun,
+  MAX_GRAPHIC_ATTEMPTS,
+  MAX_GRAPHICS_PER_TICK,
+} from '@/lib/content/graphics-queue'
 import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
 import { emptyDb, makeClient, type FakeDb } from './graphics-queue-db'
 
@@ -174,6 +180,57 @@ describe('rendering and attaching', () => {
     const result = await drainGraphicsQueue(makeClient(db))
     expect(result).toEqual({ claimed: 0, rendered: 0, requeued: 0, failed: 0, skipped: 0, unresolved: 0 })
     expect(renderMock).not.toHaveBeenCalled()
+  })
+
+  /**
+   * The render SUCCEEDED and the completion write was lost.
+   *
+   * This is the state the completion write was moved out of the render's try for. Inside it, the
+   * rejecting write was caught by the render's own catch, read as a failed RENDER, and the graphic
+   * went back on the queue with its picture already attached — a second paid render of one piece,
+   * which is the exact double-spend the CAS claim exists to prevent, arriving through the error
+   * handler. The row must instead stay at `rendering` for the sweep to reconcile.
+   */
+  it('does NOT re-render a graphic whose picture landed but whose completion write was lost', async () => {
+    const db = seed()
+    renderMock.mockResolvedValue(OK_RENDER)
+    db.failWrites = (table, payload) =>
+      table === 'runs' && payload.status === 'completed' ? 'connection reset' : null
+
+    const first = await drainGraphicsQueue(makeClient(db))
+
+    expect(renderMock).toHaveBeenCalledTimes(1)
+    expect(first.unresolved).toBe(1)
+    expect(first.rendered).toBe(0)
+    // Not requeued — a requeue is what would buy the second image.
+    expect(first.requeued).toBe(0)
+    expect(db.runs[0].status).toBe(RUN_STATUS_RENDERING)
+    // The picture is attached and must not be thrown away.
+    expect((db.content_outputs[0].infographic_image as Record<string, unknown>).image_url).toBe(OK_RENDER.imageUrl)
+
+    // A later tick cannot pick it up either: it is no longer `awaiting_image`.
+    const second = await drainGraphicsQueue(makeClient(db))
+    expect(renderMock).toHaveBeenCalledTimes(1)
+    expect(second.claimed).toBe(0)
+  })
+
+  it('the sweep then reconciles that run to completed, not failed', async () => {
+    const db = seed()
+    renderMock.mockResolvedValue(OK_RENDER)
+    db.failWrites = (table, payload) =>
+      table === 'runs' && payload.status === 'completed' ? 'connection reset' : null
+    await drainGraphicsQueue(makeClient(db))
+    db.failWrites = undefined
+
+    const outcome = await resolveStrandedGraphicRun(
+      makeClient(db),
+      db.runs[0] as { id: string; metadata: unknown },
+      'the worker was killed mid-render',
+    )
+
+    expect(outcome).toBe('completed')
+    expect(db.runs[0].status).toBe('completed')
+    expect((db.content_outputs[0].infographic_image as Record<string, unknown>).status).toBe('completed')
   })
 
   it('claims only up to the per-tick bound and leaves the rest pending', async () => {

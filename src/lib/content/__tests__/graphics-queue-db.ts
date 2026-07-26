@@ -22,6 +22,16 @@ export interface FakeDb {
   automations: FakeRow[]
   /** Every RPC the code under test called — the billing guard reads this. */
   rpcCalls: { fn: string; args: unknown }[]
+  /**
+   * Optional write-failure injection: return a message to make a write fail, or null to let it land.
+   *
+   * Without this, no write in this database could ever fail, which quietly made a whole class of
+   * behaviour untestable — every "what happens when the terminal write is lost?" path (the
+   * `unresolved` counter, the completion write living outside the render's try, the double-spend a
+   * requeued-but-already-rendered graphic would cause) was asserted by argument only. A test double
+   * that can only succeed cannot exercise the error handling built for the case it cannot produce.
+   */
+  failWrites?: (table: string, payload: FakeRow) => string | null
 }
 
 export function emptyDb(): FakeDb {
@@ -140,6 +150,10 @@ class Query implements PromiseLike<{ data: unknown; error: { message: string } |
     }
     const hits = this.matched()
     if (this.mode === 'update') {
+      const injected = this.db.failWrites?.(this.table, this.payload as FakeRow) ?? null
+      // A failed write changes NOTHING — that is the property under test. A double that logged an
+      // error but still mutated the row would make every "the write was lost" assertion vacuous.
+      if (injected) return { data: null, error: { message: injected } }
       // The WRITE still lands on the stored rows; only what we hand back is a copy.
       for (const row of hits) Object.assign(row, this.payload)
       return { data: this.snapshot(hits), error: null }

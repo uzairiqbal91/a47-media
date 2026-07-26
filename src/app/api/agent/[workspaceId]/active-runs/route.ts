@@ -36,9 +36,12 @@ export const maxDuration = 30
  * is stranded, not running: the content route caps at maxDuration=120 and the
  * chat route at 300, so anything past this window is never coming back.
  *
- * 200 -> `{ runs: [{ id, status, createdAt }] }` — runs started inside the
- *        window, whatever their status, so the caller can watch a `generating`
- *        row transition to `completed`/`failed`.
+ * 200 -> `{ runs: [{ id, status, createdAt, conversationId }] }` — runs started
+ *        inside the window, whatever their status, so the caller can watch a
+ *        `generating` row transition to `completed`/`failed`, PLUS any run
+ *        parked in a graphics-queue status (`awaiting_image` / `rendering`)
+ *        regardless of age (ENG-179 — see the query below for why the window
+ *        alone stopped describing "might still be active").
  * 401 -> unauthenticated
  * 403 -> not authorized for this workspace / workspace missing or archived
  */
@@ -75,29 +78,47 @@ export async function GET(_req: NextRequest, { params }: Params) {
   // cross-staff case the workspace model exists to support. The explicit
   // `client_workspace_id` filter below is the real boundary, and the actor is
   // already authorized for it.
-  // ENG-179: `created_at` OR a queue status.
+  // ENG-179: the recent window, PLUS the queued graphics, as two queries rather than one.
   //
   // The freshness window is a PROXY for "this run might still be active", and the graphics queue
   // broke the thing it stood for. A retried graphic keeps its original `created_at` — hours old the
   // moment it is re-enqueued — and a backlog drains at one render per minute, so a perfectly healthy
   // queued graphic can be far outside the window. Filtered out, it is invisible to the feed's poll,
   // which then never notices the picture landing and never refetches: the card sits on "Image queued
-  // — it will appear here when it is rendered" forever, which is the precise promise the poll exists
-  // to keep.
+  // — it will appear here when it is rendered" forever, the precise promise that poll exists to keep.
   //
-  // Widening is safe because these two statuses are self-limiting, not a backlog of stranded rows:
-  // `rendering` holds at most one run per tick and the stranded-render sweep terminates it, and
-  // `awaiting_image` is work genuinely waiting its turn. The window still governs every other
-  // status, which is where it does its real job of hiding hours-old `generating` strays.
-  const { data, error } = await actor.client
-    .from('runs')
-    .select('id, status, created_at, conversation_id')
-    .eq('client_workspace_id', workspaceId)
-    .or(
-      `created_at.gte.${since},status.in.(${RUN_STATUS_AWAITING_IMAGE},${RUN_STATUS_RENDERING})`,
-    )
-    .order('created_at', { ascending: false })
-    .limit(20)
+  // Two queries, not one `.or(...)`, because the queue rows are exactly the OLDEST rows the union
+  // could contain: under one `created_at desc` page they lose the `limit` to fresher settled runs and
+  // get truncated away — the widening would have been silently undone by the ordering. Separate
+  // budgets mean neither arm can crowd out the other. It also retires a hand-built PostgREST filter
+  // string on a route with no test.
+  const [recent, queued] = await Promise.all([
+    actor.client
+      .from('runs')
+      .select('id, status, created_at, conversation_id')
+      .eq('client_workspace_id', workspaceId)
+      .gte('created_at', since)
+      .order('created_at', { ascending: false })
+      .limit(20),
+    // Self-limiting, so a small budget is honest: `rendering` holds at most one run per tick and the
+    // stranded-render sweep terminates it, and `awaiting_image` drains continuously.
+    actor.client
+      .from('runs')
+      .select('id, status, created_at, conversation_id')
+      .eq('client_workspace_id', workspaceId)
+      .in('status', [RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING])
+      .order('created_at', { ascending: false })
+      .limit(20),
+  ])
+
+  const error = recent.error ?? queued.error
+  // Deduped on id: a graphic queued in the last 30 minutes satisfies BOTH queries, and the feed
+  // counts the rows it is given — a duplicate would read as two pieces in flight.
+  const byId = new Map<string, Record<string, unknown>>()
+  for (const r of [...(recent.data ?? []), ...(queued.data ?? [])]) {
+    byId.set(r.id as string, r as Record<string, unknown>)
+  }
+  const data = Array.from(byId.values())
 
   if (error) {
     return NextResponse.json(
