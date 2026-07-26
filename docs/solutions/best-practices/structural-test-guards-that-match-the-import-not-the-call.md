@@ -1,7 +1,7 @@
 ---
 title: "Vacuous guards: a structural grep matches the import, and a guard with no test is invisible to the negative control"
 date: "2026-07-25"
-last_updated: "2026-07-25"
+last_updated: "2026-07-26"
 category: "best-practices"
 module: "__tests__, src/lib/social, src/lib/clients, src/components/clients"
 problem_type: "best_practice"
@@ -166,14 +166,15 @@ and
 [a server-managed column guard must cover every write verb](../security-issues/server-managed-column-guard-must-cover-every-write-verb.md).
 "The identifier appears in the file" is a proxy for "the guard runs."
 
-This repo has now recorded four distinct vacuity mechanisms, and they share no root cause:
+This repo has now recorded five distinct vacuity mechanisms, and they share no root cause:
 
 1. a grep guard matching the **import** rather than the call (this doc's lead case, PR #438);
 2. a fixture asserting a response shape the server never emits — [the ENG-122 post-mortem](../ui-bugs/master-lens-definitive-flag-reads-stale-json-payload-not-column.md), where the UX fix passed its own tests and shipped inert;
 3. an assertion **tautological with respect to the bug** — [deriving from a constant proves provenance, not truth](deriving-from-a-constant-proves-provenance-not-truth.md);
-4. a guard with **no test at all**, plus its two enablers above (a callback the stub never fires, `objectContaining` blind to a removed key).
+4. a **test double that cannot represent the failure** the test exists to catch, so a correctly written assertion describes a world the double never enters — [a test double that cannot express a failure](../conventions/a-test-double-that-cannot-fail-cannot-exercise-failure-handling.md). The callback-never-fired stub above is one shape of it; the others are a fake whose reads hand back the objects its writes mutate (no stale read is representable, so every check-then-act test is a no-op) and a fake whose writes cannot fail (every error path has no reachable caller);
+5. a guard with **no test at all**, plus its enabler above — `objectContaining` blind to a removed key, which leaves the property with no test even though a test file exists.
 
-No single reading heuristic catches all four. Mutation catches the first three because it tests the *test*; only the diff-first sweep catches the fourth, because there is no test for mutation to start from.
+No single reading heuristic catches all five, and the two checks below divide them unevenly. Mutation catches 1-3 because it tests the *test*. Mechanism 4 splits: where a test exists but is unfalsifiable, mutation catches it — the test stays green under the very mutation it was written for — but where the double makes a path unreachable, no test was ever written and only the diff-first sweep finds it. Mechanism 5 is diff-first only, because there is no test for mutation to start from.
 
 ## When to Apply
 
@@ -239,3 +240,4 @@ Both live in `__tests__/lib/clients/master-lens-saver.test.ts`; the second is at
 - [Deriving from a constant proves provenance, not truth](deriving-from-a-constant-proves-provenance-not-truth.md) — the tautological-assertion sibling
 - [Adversarially re-review the fixes, not just the original diff](../workflow-issues/adversarially-re-review-the-fixes-not-just-the-original-diff.md) — PRs #456/#457 are a second data point: both untested guards were found in a later review round, after full green suites
 - [A server-managed column guard must cover every write verb](../security-issues/server-managed-column-guard-must-cover-every-write-verb.md) — mutation-testing guard tests, one forged column per test
+- [A test double that cannot express a failure makes that failure's handler untestable](../conventions/a-test-double-that-cannot-fail-cannot-exercise-failure-handling.md) — the fifth mechanism, where the gap is in the double rather than in the assertion

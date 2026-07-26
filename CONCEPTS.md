@@ -222,6 +222,8 @@ This is why "route the check through the function" is not, by itself, a way to e
 ### Run
 One end-to-end generation job for a single piece of content: source article → angle selection → storyboard → content output → post-steps (rendering, audio synthesis, compliance intake). A run is marked completed as soon as its content output is saved — decorative post-steps such as the hero image must never gate completion, because an interrupted post-step would otherwise strand a finished piece invisibly.
 
+The exception is a post-step that produces the piece itself rather than decorating it: where the artifact *is* the output, the run stays in flight until that artifact lands, and completes only once it does. Such a run is not merely uncompleted, it is owed work, so it carries a status naming what it waits for and something outside the original request must be able to finish or fail it. The distinction to hold is decorative versus constitutive, not "post-step versus not" — reading it as the latter either completes a piece that does not exist yet, or strands one that does.
+
 ### Format spec
 A catalog entry describing one fixed output format — its category, name, and structural details. Every run anchors to exactly one format spec, and the spec's own prompt is what guarantees the output's structure (slide shape, audio segments, graphic structure).
 
@@ -330,7 +332,16 @@ A per-client production contract — cadence, format mix, platform mix, and sens
 ### Vacuous guard
 A test or check that passes whether or not the thing it exists to catch is present, so it reports a safety it never verified. It is worse than no guard, because it is believed — and it fails silently, since its failure mode is *not catching something* rather than asserting a wrong value.
 
-Vacuity has four distinct causes and no single reading heuristic finds them all: matching an identifier that survives in an unused import rather than binding to the call; asserting against a fixture shape the real source never produces; comparing two values that both come from the same source, which is a tautology (see **Anti-rot guard**); and simply having no test on the guard at all. The last is the one a **Mutation probe** cannot see, and two things quietly produce it — a stub that receives a callback and never fires it, and a matcher that ignores unexpected keys, so an assertion built on it can never notice one that stopped being written.
+Vacuity has five distinct causes and no single reading heuristic finds them all: matching an identifier that survives in an unused import rather than binding to the call; asserting against a fixture shape the real source never produces; comparing two values that both come from the same source, which is a tautology (see **Anti-rot guard**); a double that cannot represent the failure the test exists to catch, so a correct assertion describes a world the double never enters (see **Double fidelity**); and simply having no test on the guard at all, which a matcher blind to unexpected keys quietly produces for one property at a time.
+
+A **Mutation probe** catches the first three, because each has a test to revert and watch. The fourth splits: where a test exists but is unfalsifiable the probe catches it, and where the double leaves a path unreachable no test was ever written, so only the inverse sweep — start from the change's defensive lines, ask which test names each one — finds it. The fifth is that sweep's alone.
+
+### Double fidelity
+How much of the real dependency's behavior a test double reproduces — specifically, whether it can enter the states the code under test branches on. A double is unfaithful not when it is simple, but when some outcome the production code handles is unreachable through it; the test for that outcome is then written against an argument rather than a behavior, and passes for a reason unrelated to the code.
+
+Three shapes recur. A double whose reads hand back the objects its writes later mutate has no notion of a stale read, so any check-then-act race it is pointed at silently becomes a no-op. A double whose operations can only succeed leaves every error-handling path with no reachable caller. A stub that accepts a callback and never fires it makes everything downstream of that callback unreachable from any test in the file.
+
+None of the three is visible in the assertions. The first two are caught by a **Mutation probe** — a test that stays green under the mutation it was written to catch is reporting on the double, not on the code. The third usually is not, because it leaves no test to revert; it surfaces instead by asking, of each new callback, which test fires it. A failure the double simulates must also be a true no-op, or the assertions that read state afterwards pass for the wrong reason.
 
 ### Mutation probe
 *Avoid:* red-then-green
