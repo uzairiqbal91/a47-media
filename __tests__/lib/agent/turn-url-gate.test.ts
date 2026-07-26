@@ -253,3 +253,171 @@ describe('U6 — only tracked URLs can be marked', () => {
     expect(() => markTurnUrl(undefined, 'https://news.example/a', 'read')).not.toThrow()
   })
 })
+
+// ── Review round: the two derivations of "the same URL" must agree ───────────────────────────────
+
+/**
+ * The gate holds two independently-derived spellings of one link: the substring `extractUrls` pulled
+ * from the operator's raw message, and the string a tool result hands back. Compared raw, an ordinary
+ * sentence-ending period desynced them — `markTurnUrl` silently no-op'd and every drafting tool was
+ * then refused for the rest of the turn with "not read yet" about a page we HAD read and cited.
+ *
+ * Fail-closed is right for this gate; deadlocking on a source we actually read is not a safe failure.
+ */
+describe('U6 — a tool result clears the URL it really read, however it is spelled', () => {
+  const cases: Array<[string, string, string]> = [
+    [
+      'a URL ending the operator’s sentence',
+      'Please write from https://news.example/a-story.',
+      'https://news.example/a-story.',
+    ],
+    ['a restored trailing slash', 'write from https://news.example/a-story', 'https://news.example/a-story/'],
+    ['host case', 'write from https://News.Example/a-story', 'https://news.example/a-story'],
+    ['a fragment the reader dropped', 'write from https://news.example/a-story#top', 'https://news.example/a-story'],
+  ]
+
+  for (const [name, message, asReturned] of cases) {
+    it(`clears on ${name}`, async () => {
+      const state = createTurnUrlState(message)
+      expect(state.urls[0].state).toBe('unresolved')
+      markTurnUrl(state, asReturned, 'read')
+      expect(state.urls[0].state).toBe('read')
+      const result = await draft(state)
+      expect(result.error).not.toMatch(/not resolved/)
+    })
+  }
+
+  it('still refuses a DIFFERENT path on the same host — normalisation must not merge resources', () => {
+    const state = createTurnUrlState('write from https://news.example/a-story')
+    markTurnUrl(state, 'https://news.example/a-different-story', 'read')
+    expect(state.urls[0].state).toBe('unresolved')
+  })
+
+  it('still refuses a different query on the same path', () => {
+    const state = createTurnUrlState('write from https://news.example/a?id=1')
+    markTurnUrl(state, 'https://news.example/a?id=2', 'read')
+    expect(state.urls[0].state).toBe('unresolved')
+  })
+})
+
+// ── Review round: cue matching is word-bounded ───────────────────────────────────────────────────
+
+/**
+ * `hasCue` used a bare `includes()`, so "re-source-" fired inside "resource", "story" inside
+ * "storyboard" and "mimic" inside "mimicking". The reference direction is the harmful one: a stray
+ * reference cue marks a genuine pasted source `reference_routed`, which CLEARS the gate — so the one
+ * structural guard against "the operator's link was never read" stops covering the turn. That is the
+ * ENG-176 defect re-entered through the guard built to stop it.
+ */
+describe('U6 — an incidental substring is not a cue', () => {
+  const url = 'https://news.example/a-story'
+
+  it('"mimicking" inside a sentence does not route a source to reference', () => {
+    expect(classifyPastedUrl(url, `cover ${url} — our competitor keeps mimicking us`)).not.toBe(
+      'reference_routed',
+    )
+  })
+
+  it('"templated" does not route a source to reference', () => {
+    expect(classifyPastedUrl(url, `write a piece from ${url}; keep it templated the usual way`)).not.toBe(
+      'reference_routed',
+    )
+  })
+
+  it('"resource" alone is not a source cue, so a real reference request still routes', () => {
+    expect(classifyPastedUrl(url, `use this as a template — it is our best resource ${url}`)).toBe(
+      'reference_routed',
+    )
+  })
+
+  it('the real cues still fire as whole words', () => {
+    expect(classifyPastedUrl(url, `use this as a template ${url}`)).toBe('reference_routed')
+    expect(classifyPastedUrl(url, `write a piece from ${url}`)).toBe('unresolved')
+    expect(classifyPastedUrl(url, `recreate this look, and also cite it ${url}`)).toBe('asked')
+  })
+})
+
+// ── Review round: an ambiguous link is ASKED about, not decided ──────────────────────────────────
+
+/**
+ * The system prompt promises "ASK them and produce nothing until they answer — do not decide it
+ * yourself". The drafting gate alone did not keep that promise: the model could call research_topic
+ * on the ambiguous link, the successful read would mark it `read`, and the gate would clear — the
+ * operator never gets asked, and the model resolves the ambiguity for them.
+ */
+describe('U6 / R26 — research_topic refuses to pin a URL whose intent is unsettled', () => {
+  it('refuses, names the link, and asks the question', async () => {
+    const state = createTurnUrlState(
+      'recreate this look and cite the article https://news.example/a-story',
+    )
+    expect(state.urls[0].state).toBe('asked')
+
+    const result = await executeAgentTool(
+      'research_topic',
+      { topic: 'tax reform', source_urls: ['https://news.example/a-story'] },
+      WS,
+      USER,
+      client,
+      null,
+      { urls: state },
+    )
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/Ask the operator first/)
+    expect(result.error).toMatch(/a-story/)
+    // Refused, so the state is untouched — the gate still blocks drafting.
+    expect(state.urls[0].state).toBe('asked')
+  })
+
+  it('matches the asked URL even when the model respells it', async () => {
+    const state = createTurnUrlState(
+      'recreate this look and cite the article https://news.example/a-story',
+    )
+    const result = await executeAgentTool(
+      'research_topic',
+      { topic: 'tax reform', source_urls: ['https://News.Example/a-story/'] },
+      WS,
+      USER,
+      client,
+      null,
+      { urls: state },
+    )
+    expect(result.error).toMatch(/Ask the operator first/)
+  })
+})
+
+// ── Review round: the URL's own text is not the operator's wording ───────────────────────────────
+
+/**
+ * Cues were matched against the whole message, URLs included — so a link classified ITSELF. News
+ * slugs carry cue words constantly (`/news/story/…`, `/article/…`, `/how-to-recreate-…`), and the
+ * reference direction silently clears the gate: `recreate` in a slug marks a pasted source
+ * `reference_routed`, nothing blocks drafting, and the operator's link is never read. That is the
+ * ENG-176 defect itself, reached through the guard built to prevent it.
+ */
+describe('U6 — cue words inside the pasted URL do not classify it', () => {
+  it('a slug containing "recreate" does not route a bare paste to reference', () => {
+    expect(
+      classifyPastedUrl(
+        'https://news.example/2026/07/how-to-recreate-the-budget-model',
+        'https://news.example/2026/07/how-to-recreate-the-budget-model',
+      ),
+    ).toBe('unresolved')
+  })
+
+  it('a slug containing "template" does not route a bare paste to reference', () => {
+    const u = 'https://news.example/business/the-new-tax-template-explained'
+    expect(classifyPastedUrl(u, `${u}`)).toBe('unresolved')
+  })
+
+  it('a slug containing "story" does not manufacture a source cue that forces "asked"', () => {
+    const u = 'https://news.example/news/story/12345'
+    // Operator words say REFERENCE and only reference — the slug must not add a conflicting cue.
+    expect(classifyPastedUrl(u, `use this as a template ${u}`)).toBe('reference_routed')
+  })
+
+  it('the operator’s own words still decide', () => {
+    const u = 'https://news.example/news/story/12345'
+    expect(classifyPastedUrl(u, `write a piece from this ${u}`)).toBe('unresolved')
+    expect(classifyPastedUrl(u, `recreate this look, and cite the article ${u}`)).toBe('asked')
+  })
+})

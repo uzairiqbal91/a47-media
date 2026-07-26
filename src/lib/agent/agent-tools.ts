@@ -30,7 +30,7 @@ import {
   clampIntentInt,
   type FormatIntent,
 } from '@/lib/content/format-intent'
-import { researchTopicToArticle, extractUrls } from '@/lib/ai/research-topic'
+import { researchTopicToArticle, extractUrls, canonicalizePastedUrl } from '@/lib/ai/research-topic'
 import { normalizeSources, type Source } from '@/lib/content/sources'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
 import { scoreContent, determineReviewStatus } from './confidence-scorer'
@@ -208,8 +208,30 @@ const SOURCE_CUES = [
   'according to',
 ] as const
 
-function hasCue(haystack: string, cues: readonly string[]): boolean {
-  return cues.some((c) => haystack.includes(c))
+/**
+ * Cue matching is WORD-BOUNDED, not a bare substring test.
+ *
+ * A plain `includes()` fires `source` on "re**source**", `story` on "**story**board" and `mimic` on
+ * "**mimic**king". The reference direction is the dangerous one: a stray reference cue classifies a
+ * genuine pasted source as `reference_routed`, which CLEARS the gate — so the one structural guard
+ * against "the operator's URL was never read" stops covering the turn, and the run looks fine. That
+ * is the ENG-176 defect itself, re-entered through the guard meant to prevent it.
+ *
+ * Boundaries are non-alphanumeric rather than `\b` so a cue that already contains a hyphen or a space
+ * ("re-create", "reference image") still anchors on both ends. Compiled once — this runs per URL per
+ * turn.
+ */
+function compileCues(cues: readonly string[]): RegExp[] {
+  return cues.map(
+    (c) => new RegExp(`(?:^|[^a-z0-9])${c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[^a-z0-9]|$)`, 'i'),
+  )
+}
+
+const REFERENCE_CUE_PATTERNS = compileCues(REFERENCE_CUES)
+const SOURCE_CUE_PATTERNS = compileCues(SOURCE_CUES)
+
+function hasCue(haystack: string, patterns: readonly RegExp[]): boolean {
+  return patterns.some((p) => p.test(haystack))
 }
 
 function isVideoHost(url: string): boolean {
@@ -232,9 +254,14 @@ function isVideoHost(url: string): boolean {
  */
 export function classifyPastedUrl(url: string, message: string): UrlResolutionState {
   if (NON_TEXT_PATH.test(url) || isVideoHost(url)) return 'reference_routed'
-  const lower = message.toLowerCase()
-  const reference = hasCue(lower, REFERENCE_CUES)
-  const source = hasCue(lower, SOURCE_CUES)
+  // Cues are the OPERATOR'S WORDS, so the URLs come out before matching. A news URL routinely carries
+  // cue words in its own path — `/news/story/…`, `/article/…`, `/2026/07/how-to-recreate-…` — and left
+  // in the haystack the link classifies itself: `recreate` in a slug fires a reference cue, the URL is
+  // marked `reference_routed`, the gate CLEARS, and the operator's source is silently never read. That
+  // is the exact defect ENG-176 exists to close, reachable through the guard meant to close it.
+  const lower = message.replace(/\bhttps?:\/\/[^\s<>"'`\])}]+/gi, ' ').toLowerCase()
+  const reference = hasCue(lower, REFERENCE_CUE_PATTERNS)
+  const source = hasCue(lower, SOURCE_CUE_PATTERNS)
   if (reference && source) return 'asked'
   if (reference) return 'reference_routed'
   return 'unresolved'
@@ -258,6 +285,19 @@ export function createTurnUrlState(userMessage: string): TurnUrlState {
   }
 }
 
+/**
+ * Find the tracked entry for a URL, comparing on the canonical key rather than the raw string.
+ *
+ * The two sides of this comparison are derived independently — one from the operator's raw message,
+ * one from a tool result — so raw equality made an ordinary trailing period enough to desync them.
+ * See {@link canonicalizePastedUrl}. Matching is still confined to `state.urls`: a URL the operator
+ * never pasted has no entry and therefore cannot be marked anything (AE13).
+ */
+function findTrackedUrl(state: TurnUrlState, url: string): TrackedUrl | undefined {
+  const key = canonicalizePastedUrl(url)
+  return state.urls.find((u) => canonicalizePastedUrl(u.url) === key)
+}
+
 /** Mark a tracked URL, if this turn is tracking it. No-op for a URL the operator did not paste. */
 export function markTurnUrl(
   state: TurnUrlState | null | undefined,
@@ -266,10 +306,19 @@ export function markTurnUrl(
   detail?: string,
 ): void {
   if (!state) return
-  const tracked = state.urls.find((u) => u.url === url)
+  const tracked = findTrackedUrl(state, url)
   if (!tracked) return
   tracked.state = next
   if (detail !== undefined) tracked.detail = detail
+}
+
+/** The tracked state of one URL, or `undefined` when this turn is not tracking it. */
+export function trackedUrlState(
+  state: TurnUrlState | null | undefined,
+  url: string,
+): UrlResolutionState | undefined {
+  if (!state) return undefined
+  return findTrackedUrl(state, url)?.state
 }
 
 /** The tools that PRODUCE CONTENT. None of them may run while a source URL is unresolved (R13). */
@@ -493,6 +542,24 @@ async function executeResearchTopic(
     return { success: false, error: 'Provide a topic of at least 3 characters to research.' }
   }
 
+  // ENG-176 R26 — a URL whose intent the operator's own wording did not settle must be ASKED about,
+  // not decided for them. The system prompt says exactly that ("ASK them and produce nothing until
+  // they answer — do not decide it yourself"), but the drafting gate alone does not enforce it: the
+  // model could call research_topic on the ambiguous link, pin it as a source, and the successful
+  // read would mark it `read` and CLEAR the gate — the question the operator was promised never gets
+  // asked, and the ambiguity is resolved by the model rather than by them. Refusing the pin here is
+  // what makes the prompt's rule true of the code.
+  const askedUrls = sourceUrls.filter((u) => trackedUrlState(context?.urls, u) === 'asked')
+  if (askedUrls.length > 0) {
+    return {
+      success: false,
+      error:
+        `Ask the operator first — their wording does not settle what ${askedUrls.length === 1 ? 'this link is' : 'these links are'}:\n` +
+        askedUrls.map((u) => `- ${u} — a SOURCE to write from, or a visual REFERENCE to copy the look of?`).join('\n') +
+        '\nProduce nothing until they answer, and do not decide it yourself.',
+    }
+  }
+
   // Cap the research fan-out per user BEFORE any outbound fetch (U12/R24). Shares the wizard route's
   // per-user key so the 8-fetch + 8-judge fan-out is bounded across BOTH entry points, not each alone.
   // NOTE this counts CALLS, not fetches — one call carrying ten URLs plus their followed links is
@@ -555,8 +622,9 @@ async function executeResearchTopic(
       ...(result.article.thin_urls?.length ? { thin_urls: result.article.thin_urls } : {}),
       // Carry the real cited sources through — NOT just the count. Two consumers need them:
       // (1) the model's next turn, so it can cite real URLs instead of hallucinating them; and
-      // (2) the chat UI, which renders them as clickable citations under the reply. Each source is
-      // { url, title, source_name }.
+      // (2) the chat UI, which renders them as clickable citations under the reply. The shape is
+      // `ResearchedArticle['sources']` — a CITATION-ONLY projection (R22/KTD24): identification plus
+      // `excerpt_chars` and `pinned`, never the fetched page text or its hash.
       sources: result.article.sources,
     },
   }

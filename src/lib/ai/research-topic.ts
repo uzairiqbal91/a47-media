@@ -10,7 +10,12 @@ import {
   TOPIC_SYNTHESIS_PROMPT,
 } from '@/lib/ai'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
-import { verifySources, EXCERPT_MAX_CHARS, type VerifiedSource } from '@/lib/ai/verify-sources'
+import {
+  verifySources,
+  createByteBudget,
+  EXCERPT_MAX_CHARS,
+  type VerifiedSource,
+} from '@/lib/ai/verify-sources'
 // The cycle here is TYPE-ONLY in the other direction: `read-operator-url.ts` imports `WebSource` from
 // this module with `import type`, which is erased, so there is no runtime cycle.
 import { readOperatorUrls } from '@/lib/ai/read-operator-url'
@@ -391,9 +396,34 @@ export function selectCitedSurvivors(
   pinned: VerifiedSource[] = [],
 ): VerifiedSource[] {
   const citable = (sv: VerifiedSource) => (sv.finalUrl || sv.candidate.url) && sv.candidate.title
-  const pinnedCited = pinned.filter(citable)
+  // The persisted identity — the same `finalUrl || candidate.url` that `persistedSources` writes and
+  // that `normalizeSources` dedupes on one hop later.
+  const identity = (sv: VerifiedSource) => sv.finalUrl || sv.candidate.url
+
+  // DEDUPE ACROSS BOTH INPUTS, pinned winning (ENG-176 / ENG-170 R2). An operator pastes an article
+  // and describes its topic; retrieval on that topic routinely returns the very same article, so the
+  // collision is ordinary rather than exotic. Left undeduped it is a writer/gate SET divergence, not
+  // a cosmetic duplicate: `selectCitedSurvivors` would hand the writer N blocks and persist N rows to
+  // `news.sources`, but `normalizeSources` drops the repeat on the copy into `content_outputs.sources`
+  // (`if (seen.has(url)) continue`), so the publish-time claim check judges N-1 — the writer drafting
+  // from evidence the gate never sees is exactly what ENG-170 closed. It also silently spends a cited
+  // slot twice, pushing a genuinely distinct corroborating source out of the set.
+  const seen = new Set<string>()
+  const pinnedCited: VerifiedSource[] = []
+  for (const sv of pinned) {
+    if (!citable(sv) || seen.has(identity(sv))) continue
+    seen.add(identity(sv))
+    pinnedCited.push(sv)
+  }
+
   const remaining = Math.max(0, MAX_CITED_SOURCES - pinnedCited.length)
-  const searchedCited = searched.filter(citable).slice(0, remaining)
+  const searchedCited: VerifiedSource[] = []
+  for (const sv of searched) {
+    if (searchedCited.length >= remaining) break
+    if (!citable(sv) || seen.has(identity(sv))) continue
+    seen.add(identity(sv))
+    searchedCited.push(sv)
+  }
 
   const cited = [...pinnedCited, ...searchedCited]
   const allowance = perSourceExcerptAllowance(cited.length)
@@ -551,6 +581,38 @@ export function extractUrls(text: string): string[] {
   return Array.from(new Set(found.map((u) => u.replace(/[.,;:!?]+$/, ''))))
 }
 
+/**
+ * The MATCHING KEY for "is this the same pasted URL?" (ENG-176 U6).
+ *
+ * The turn gate holds two independently-derived spellings of one link: the substring
+ * {@link extractUrls} pulled out of the operator's raw message, and whatever string comes back
+ * through a tool result (`source_urls` as the model transcribed it, or `args.url`). Comparing those
+ * raw meant a turn where the operator ended a sentence — `…/a-story.` — tracked `…/a-story` while
+ * the model sent `…/a-story.`, `markTurnUrl` silently no-op'd, and the gate then refused every
+ * drafting tool for the rest of the turn with "not read yet" about a page we HAD read and cited.
+ * Fail-closed is the right default for this gate, but a deadlock on a source we actually read is
+ * not a safe failure — it is a turn that produces nothing and blames the operator's link.
+ *
+ * Normalisation is deliberately narrow: trailing sentence punctuation (the same tail `extractUrls`
+ * strips), case of scheme and host (both case-insensitive per RFC 3986), one trailing slash, and the
+ * fragment. Path case, query and port are PRESERVED — those can address different resources, and
+ * merging them would let one pasted URL clear the gate for a different one. Unparseable input falls
+ * back to the trimmed string rather than throwing.
+ *
+ * This only ever widens matching WITHIN the already-tracked set: {@link markTurnUrl} still refuses to
+ * add a URL the operator never pasted, so nothing the model asserts can clear the gate (AE13).
+ */
+export function canonicalizePastedUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/[.,;:!?]+$/, '')
+  try {
+    const u = new URL(trimmed)
+    const path = u.pathname.replace(/\/+$/, '')
+    return `${u.protocol.toLowerCase()}//${u.host.toLowerCase()}${path}${u.search}`
+  } catch {
+    return trimmed
+  }
+}
+
 export async function researchTopicToArticle(params: {
   topic: string
   userId: string
@@ -608,10 +670,15 @@ export async function researchTopicToArticle(params: {
     }
   }
 
+  // ONE byte budget for the whole call (ENG-176). `MAX_BATCH_BYTES` bounds what a single research
+  // invocation may download; with a budget per stage, a call that both reads pinned URLs and then
+  // verifies search results would spend the cap twice while each half looked compliant.
+  const fetchBudget = createByteBudget()
+
   let pinned: VerifiedSource[] = []
   let pinnedThin: string[] = []
   if (sourceUrls.length > 0) {
-    const reads = await readOperatorUrls(sourceUrls)
+    const reads = await readOperatorUrls(sourceUrls, { budget: fetchBudget })
     const failures = reads.filter((r): r is Extract<typeof r, { ok: false }> => !r.ok)
     if (failures.length > 0) {
       // TERMINAL (KTD3/R14/R16). No search substitute, no partial piece: with no excerpt there is
@@ -671,6 +738,8 @@ export async function researchTopicToArticle(params: {
         candidates: webSources,
         topic,
         model: HAIKU_MODEL,
+        // Same budget the pinned reads drew from — see `fetchBudget` above.
+        budget: fetchBudget,
       })
       if (verification.outage) {
         // Judge degenerate across the batch — an outage, NOT N genuine rejections (KTD8).

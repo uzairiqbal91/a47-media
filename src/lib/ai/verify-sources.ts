@@ -295,6 +295,16 @@ export interface VerifySourcesArgs {
   signal?: AbortSignal
   /** Per-source fetch+dns timeout. Defaults to {@link PER_SOURCE_TIMEOUT_MS}; overridable for tests. */
   perSourceTimeoutMs?: number
+  /**
+   * Shared batch byte budget (ENG-176). Omit for a fresh one — the pre-ENG-176 shape, and still what
+   * every search-only caller wants.
+   *
+   * It exists because one `researchTopicToArticle` call now fetches on TWO paths: the operator's
+   * pinned URLs and then search corroboration. Left with a budget each, that call downloads up to
+   * 2 x {@link MAX_BATCH_BYTES} while both halves believe they are honouring the cap — the bound
+   * silently becomes per-stage rather than per-invocation, which is not what it was written to mean.
+   */
+  budget?: ByteBudget
 }
 
 // ── Internal helpers ──────────────────────────────────────────────────────────────────────────────
@@ -762,7 +772,7 @@ export async function verifySources(args: VerifySourcesArgs): Promise<VerifySour
   // judgeGrounded; outlet/URL are never included.
   const question = `Does the SOURCE TEXT substantiate this topic? Answer "supports" only if it clearly does. Topic: ${topic}`
 
-  const budget: ByteBudget = { used: 0 }
+  const budget: ByteBudget = args.budget ?? createByteBudget()
   const results: ItemResult[] = new Array(candidates.length)
 
   // Bounded worker pool — shared cursor, VERIFY_CONCURRENCY workers, per-item catch so one bad source

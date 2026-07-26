@@ -277,3 +277,58 @@ describe('U4 / KTD18 — the claim check water-fills across the widened set', ()
     expect(set.hasPostFixEvidence).toBe(true)
   })
 })
+
+// ── Review round: the pinned set and the searched set can name the SAME page ─────────────────────
+
+/**
+ * An operator pastes an article and describes its topic in the same breath; retrieval on that topic
+ * routinely returns the very article they pasted. Undeduped, that collision is not a cosmetic repeat
+ * — it is the ENG-170 R2 writer/gate SET divergence wearing a new hat, because `normalizeSources`
+ * drops the repeat one hop later (`if (seen.has(url)) continue`) while the writer already drafted
+ * from both copies. These tests fail if the dedupe in `selectCitedSurvivors` is removed.
+ */
+describe('U4 — a URL in BOTH the pinned and searched sets is cited exactly once', () => {
+  const shared = 'https://thestar.example/the-one-story'
+
+  function at(url: string, kind: 'pinned' | 'searched', i: number): VerifiedSource {
+    const sv = survivor(i, { pinned: kind === 'pinned' })
+    return { ...sv, candidate: { ...sv.candidate, url }, finalUrl: url }
+  }
+
+  it('the pinned copy wins and the duplicate does not appear twice', () => {
+    const cited = selectCitedSurvivors([at(shared, 'searched', 9)], [at(shared, 'pinned', 1)])
+    expect(cited).toHaveLength(1)
+    // Pinned, not searched — the operator's read is the one that is kept.
+    expect(cited[0].score).toBe(10)
+  })
+
+  it('the freed slot is refilled by a genuinely distinct source, not wasted', () => {
+    const searched = [at(shared, 'searched', 9), ...searchedSet(MAX_CITED_SOURCES)]
+    const cited = selectCitedSurvivors(searched, [at(shared, 'pinned', 1)])
+    expect(cited).toHaveLength(MAX_CITED_SOURCES)
+    expect(new Set(cited.map((sv) => sv.finalUrl)).size).toBe(cited.length)
+  })
+
+  it('what the writer reads and what survives the persistence hop are the SAME set', () => {
+    const cited = selectCitedSurvivors([at(shared, 'searched', 9), ...searchedSet(3)], [
+      at(shared, 'pinned', 1),
+    ])
+    const persisted = normalizeSources(
+      cited.map((sv) => ({
+        url: sv.finalUrl || sv.candidate.url,
+        title: sv.candidate.title,
+        excerpt: sv.excerpt,
+        excerpt_hash: sv.excerptHash,
+        excerpt_v: sv.excerptVersion,
+      })),
+    )
+    // The property ENG-170 R2 exists to keep: the copy hop removes nothing the writer read.
+    expect(persisted).toHaveLength(cited.length)
+    expect(persisted.map((s) => s.url)).toEqual(cited.map((sv) => sv.finalUrl || sv.candidate.url))
+  })
+
+  it('a repeat WITHIN the searched set alone is also collapsed before the hop', () => {
+    const cited = selectCitedSurvivors([at(shared, 'searched', 9), at(shared, 'searched', 8)], [])
+    expect(cited).toHaveLength(1)
+  })
+})
