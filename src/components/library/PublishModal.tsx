@@ -195,7 +195,12 @@ export function PublishModal({
       const safeSlug = runId.slice(0, 8)
 
       if (details.infographic_image?.image_url) {
-        await downloadFile(details.infographic_image.image_url, `infographic-${safeSlug}.png`)
+        // A graphic is no longer always a PNG: one too large for the storage bucket is stored as
+        // JPEG instead (ENG-179 follow-up). Name the download after the file that actually exists —
+        // a `.png` holding JPEG bytes is a file whose name lies to whoever the client sends it to.
+        const url = details.infographic_image.image_url
+        const ext = /\.(jpe?g)(?:$|\?)/i.test(url) ? 'jpg' : 'png'
+        await downloadFile(url, `infographic-${safeSlug}.${ext}`)
         return
       }
 

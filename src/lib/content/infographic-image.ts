@@ -45,6 +45,10 @@ export { isSeedreamModerationError } from '@/lib/content/image-render-telemetry'
 
 export type InfographicRefTier = 'uploaded' | 'scraped' | 'none'
 
+/** The encodings we will store. JPEG is the fallback for a PNG too large for the bucket — see
+ *  {@link encodeWithinBudget} for why it is JPEG and not WebP. */
+export type InfographicMimeType = 'image/png' | 'image/jpeg'
+
 export interface InfographicRenderSuccess {
   ok: true
   imageUrl: string
@@ -52,8 +56,22 @@ export interface InfographicRenderSuccess {
   model: string
   refTier: InfographicRefTier
   promptUsed: string
-  mimeType: 'image/png'
+  /** What was ACTUALLY stored — `image/jpeg` when the PNG had to be compressed to fit. */
+  mimeType: InfographicMimeType
 }
+
+/**
+ * The finished image cannot be made to fit the storage bucket.
+ *
+ * A VERDICT, not an outage — the same prompt and model produce a similarly-sized image every time,
+ * so a retry burns another paid render to be refused identically. Callers treat it as terminal, the
+ * way they treat a moderation refusal.
+ *
+ * This should now be unreachable in practice: {@link encodeWithinBudget} steps the encoding down
+ * until it fits, and only gives up when even the most aggressive setting cannot. It stays as the
+ * honest failure for a bucket limit lowered under our feet.
+ */
+export class InfographicTooLargeError extends Error {}
 
 /** Seedream refused the request on content-moderation grounds — an actionable client error
  *  (the operator can rephrase), NOT a retryable server fault. Callers refund and 4xx. */
@@ -77,7 +95,13 @@ export interface GenerateInfographicImageParams {
   /** The client STORAGE uploads go through. The wizard passes its user-RLS client (preserving
    *  the pre-migration behavior + storage policy); the pipeline passes service-role. */
   uploadClient: SupabaseClient
-  /** Full storage path inside the `infographics` bucket, e.g. `${runId}/v2.png`. */
+  /**
+   * Storage path inside the `infographics` bucket WITHOUT an extension, e.g. `${runId}/v2`.
+   *
+   * The extension is chosen by the encoder, not the caller: which one is correct is not knowable
+   * until the image has been encoded and measured (a busy graphic falls back from PNG to JPEG), and
+   * a caller-supplied `.png` on a JPEG body is a file whose name lies about its contents.
+   */
   storagePath: string
   /** #369 free-form style guidance (agent runs) / accumulated refine instructions. */
   styleGuidance?: string
@@ -95,6 +119,99 @@ export interface GenerateInfographicImageParams {
  *  whole render finishes (or THROWS, and callers refund) inside ≤270s of the 300s budget. */
 const SEEDREAM_DEADLINE_MS = 210_000
 const POSTPROCESS_DEADLINE_MS = 60_000
+
+/**
+ * The byte ceiling an encoded graphic must fit under, and the ladder that gets it there.
+ *
+ * ── The failure this exists for ──
+ * Measured on production 2026-07-26, minutes after ENG-179 shipped: a MrBeast-style thumbnail
+ * rendered fine three times and was REJECTED on upload all three — `The object exceeded the maximum
+ * allowed size`. The `infographics` bucket caps objects at 10 MB, and a 2160x3840 PNG of a busy,
+ * high-contrast image blows straight through it. The same census showed the ceiling was never
+ * comfortable: of 34 stored graphics the largest was 9.6 MB, i.e. it cleared the limit by 175 KB.
+ * Graphics were not "under the limit", they were scraping it, and the busy ones failed outright.
+ *
+ * ── Why a budget below the real limit ──
+ * 8 MB against a 10 MB bucket. The number that matters is the one the STORE enforces, and we want to
+ * fall back to a smaller encoding before it refuses us, not discover the ceiling by hitting it.
+ *
+ * ── Why JPEG and not WebP ──
+ * The bucket permits both, and WebP compresses better. But `infographic_image.image_url` is handed
+ * to the social publishers, and JPEG is the one raster format every platform API accepts without
+ * qualification. A smaller file that a client's Instagram post cannot use is not an improvement.
+ * There is no transparency to preserve — the graphic is full-bleed.
+ */
+export const INFOGRAPHIC_MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+
+/**
+ * JPEG quality steps, tried in order once PNG has proven too big.
+ *
+ * 92 first because the model draws its own lettering now, and text edges are where JPEG artifacts
+ * show; at 92 they are not visible at any sane viewing size, and a 2160x3840 frame lands around
+ * 1-2 MB. The lower rungs exist so the ladder terminates on pathological input rather than throwing
+ * while a usable option was still untried.
+ */
+const JPEG_QUALITY_LADDER = [92, 85, 78] as const
+
+export interface EncodedInfographic {
+  buffer: Buffer
+  mimeType: InfographicMimeType
+  /** File extension, WITHOUT the dot — the storage path is built from this. */
+  extension: 'png' | 'jpg'
+}
+
+/**
+ * Encode the composed graphic so it fits {@link INFOGRAPHIC_MAX_UPLOAD_BYTES}.
+ *
+ * PNG first, at maximum compression: it is lossless, it is what every existing graphic already is,
+ * and roughly nine in ten fit comfortably — so the common path is unchanged apart from being
+ * smaller. Only when PNG genuinely will not fit does this fall back to JPEG, stepping quality down
+ * until it does.
+ *
+ * Pure apart from `sharp`, and exported so the ladder is testable without a storage round trip.
+ */
+export async function encodeWithinBudget(
+  composed: Buffer,
+  budgetBytes: number = INFOGRAPHIC_MAX_UPLOAD_BYTES,
+): Promise<EncodedInfographic> {
+  // `effort: 10` / `compressionLevel: 9` is zlib working as hard as it can. It costs a second or two
+  // of CPU on a canvas this size and typically takes 10-20% off — not enough on its own for the
+  // busy images that fail, which is why the JPEG rung exists, but free bytes for everything else.
+  const png = await sharp(composed).png({ compressionLevel: 9, effort: 10 }).toBuffer()
+  if (png.byteLength <= budgetBytes) return { buffer: png, mimeType: 'image/png', extension: 'png' }
+
+  let smallest: Buffer | null = null
+  for (const quality of JPEG_QUALITY_LADDER) {
+    const jpeg = await sharp(composed).jpeg({ quality, mozjpeg: true }).toBuffer()
+    if (jpeg.byteLength <= budgetBytes) return { buffer: jpeg, mimeType: 'image/jpeg', extension: 'jpg' }
+    smallest = jpeg
+  }
+
+  // Every rung overshot. Report the smallest we achieved, so the operator-facing failure can say how
+  // far over it was rather than "too big" with no scale.
+  const overBy = ((smallest?.byteLength ?? png.byteLength) - budgetBytes) / (1024 * 1024)
+  throw new InfographicTooLargeError(
+    `the rendered graphic is ${overBy.toFixed(1)} MB larger than the ${Math.round(budgetBytes / (1024 * 1024))} MB storage limit even at the lowest quality setting`,
+  )
+}
+
+/**
+ * Does this storage error mean "the object was too big"?
+ *
+ * A BACKSTOP, not the defence — {@link encodeWithinBudget} is what keeps us under the limit, and
+ * this only classifies a rejection that arrives anyway (a bucket limit lowered beneath our budget).
+ * Matching vendor prose is brittle by nature, which is exactly why it is not load-bearing: get it
+ * wrong and a size failure is merely retried twice more, the behaviour we had before.
+ */
+export function isStorageSizeRejection(message: string): boolean {
+  const m = message.toLowerCase()
+  return (
+    m.includes('maximum allowed size') ||
+    m.includes('payload too large') ||
+    m.includes('entity too large') ||
+    m.includes('exceeded the maximum')
+  )
+}
 
 function withDeadline<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
   return Promise.race([
@@ -311,6 +428,10 @@ export async function generateInfographicImage(
   // COMPOSES to a hard ceiling: render(210) + post(60) = 270 ≤ maxDuration(300). Two separate
   // 60s deadlines summed to 330 > 300, which let Vercel kill the function mid-upload AFTER
   // deduct_credits without any withDeadline firing (the deduct-first stranded-charge window).
+  // Assigned by the upload leg below — the extension is not knowable until the image is encoded.
+  let storedPath = `${storagePath}.png`
+  let storedMime: InfographicMimeType = 'image/png'
+
   const postProcessAndUpload = async (): Promise<void> => {
     // CREDIT ONLY. The copy is already inside the generated image; all that is stamped here is the
     // masthead credit, which is deliberately still ours — a misspelled client name is a different
@@ -325,12 +446,28 @@ export async function generateInfographicImage(
       credit: brand.name,
       creditOnly: true,
     })
-    // upsert: a failed DB write AFTER a successful upload orphans `v{N}.png`; the retry (same
-    // next version) must overwrite that orphan, not 409 on it forever.
+    // Encode to fit the bucket BEFORE offering it to the bucket. This is the fix for the measured
+    // 2026-07-26 production failure: three good renders thrown away by an upload the store was
+    // always going to refuse.
+    const encoded = await encodeWithinBudget(composed)
+    storedPath = `${storagePath}.${encoded.extension}`
+    storedMime = encoded.mimeType
+
+    // upsert: a failed DB write AFTER a successful upload orphans the object; the retry (same
+    // version) must overwrite that orphan, not 409 on it forever. A retry that lands on a DIFFERENT
+    // extension leaves the first one behind — a few stray bytes, and far cheaper than teaching this
+    // function to enumerate and delete siblings it may not own.
     const { error: uploadError } = await uploadClient.storage
       .from('infographics')
-      .upload(storagePath, composed, { contentType: 'image/png', upsert: true })
-    if (uploadError) throw new Error(`infographic upload failed: ${uploadError.message}`)
+      .upload(storedPath, encoded.buffer, { contentType: encoded.mimeType, upsert: true })
+    if (uploadError) {
+      // Should be unreachable now that the encoder respects a budget below the bucket's own limit.
+      // If it happens anyway the limit moved, and retrying re-renders into the same refusal.
+      if (isStorageSizeRejection(uploadError.message)) {
+        throw new InfographicTooLargeError(`the storage bucket refused the image: ${uploadError.message}`)
+      }
+      throw new Error(`infographic upload failed: ${uploadError.message}`)
+    }
   }
   try {
     await withDeadline(postProcessAndUpload(), POSTPROCESS_DEADLINE_MS, 'infographic post-processing')
@@ -339,17 +476,19 @@ export async function generateInfographicImage(
     throw err
   }
 
-  const { data: urlData } = uploadClient.storage.from('infographics').getPublicUrl(storagePath)
+  const { data: urlData } = uploadClient.storage.from('infographics').getPublicUrl(storedPath)
 
   return {
     ok: true,
     imageUrl: urlData.publicUrl,
-    storagePath,
+    // The path that was actually WRITTEN, extension included — the caller persists this, and a
+    // stored path that disagrees with the stored object is an image nothing can find again.
+    storagePath: storedPath,
     // The model that ACTUALLY produced the image, never the one tried first (ENG-176 C1).
     model: imageModel,
     refTier: brand.referenceTier,
     promptUsed: prompt,
-    mimeType: 'image/png',
+    mimeType: storedMime,
   }
 }
 

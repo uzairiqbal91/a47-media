@@ -27,6 +27,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   attachRenderedInfographic,
   generateInfographicImage,
+  InfographicTooLargeError,
+  isStorageSizeRejection,
 } from '@/lib/content/infographic-image'
 import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
 import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
@@ -176,10 +178,17 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
       rendered = true
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      // A moderation refusal is a VERDICT, not an outage: the provider ladder already stopped rather
-      // than shopping the prompt onward, so retrying it just spends the budget to be refused twice
-      // more. Terminal on the first occurrence.
-      const terminal = err instanceof GraphicRefusedError || attempt >= MAX_GRAPHIC_ATTEMPTS
+      // Some failures are VERDICTS, not outages, and retrying one spends another paid render to be
+      // refused identically. Both known verdicts are terminal on their first occurrence:
+      //   - a moderation refusal — the provider ladder already stopped rather than shopping the
+      //     prompt onward;
+      //   - an image too large for the storage bucket — same prompt, same model, same size.
+      // Measured 2026-07-26 on production: an oversized graphic burned all three attempts before
+      // failing, which is three image generations bought to learn what attempt one already knew.
+      const terminal =
+        err instanceof GraphicRefusedError ||
+        err instanceof InfographicTooLargeError ||
+        attempt >= MAX_GRAPHIC_ATTEMPTS
       if (terminal) {
         // Counted only when the write actually landed — the counter is what the cron logs and what a
         // monitor would trend, so it has to describe rows that really reached a terminal state.
@@ -280,6 +289,54 @@ async function voidLegacyApproval(client: SupabaseClient, outputId: string, runI
 export class GraphicRefusedError extends Error {}
 
 /**
+ * What the operator reads in their chat when a graphic gives up.
+ *
+ * The raw reason is kept on the run and the card for whoever debugs it, but it does not belong in a
+ * sentence addressed to a person: the first real production failure told an operator *"The object
+ * exceeded the maximum allowed size"*, which names no object, no size and no next step.
+ *
+ * Known causes get plain English and, where one exists, an action worth taking. Anything unrecognised
+ * keeps the raw text — a vague-but-honest message beats a confident wrong one, and an unmapped cause
+ * is exactly the case where the detail is worth something.
+ */
+export function operatorFailureNotice(reason: string, attempt: number): string {
+  const tail =
+    '\n\nThe copy and caption are saved in your feed. You can retry the image from the card there, ' +
+    'or ask me to try a different angle.'
+  const tries = `${attempt} attempt${attempt === 1 ? '' : 's'}`
+  const lower = reason.toLowerCase()
+
+  if (lower.includes('storage limit') || isStorageSizeRejection(lower)) {
+    return (
+      "I couldn't produce that graphic — the finished image came out too large to store, even after " +
+      'compression. Busy, high-contrast designs (thick outlines, big blocks of saturated colour) run ' +
+      'largest. Asking for a simpler, flatter treatment usually fixes it.' +
+      tail
+    )
+  }
+  if (lower.includes('content-safety') || lower.includes('declined')) {
+    return (
+      "I couldn't produce that graphic — the image provider declined it on content-safety grounds. " +
+      'Naming real people or describing graphic detail is the usual trigger; rephrasing the brief ' +
+      'normally clears it.' +
+      tail
+    )
+  }
+  if (lower.includes('deadline') || lower.includes('timeout') || lower.includes('timed out')) {
+    return (
+      `I couldn't produce that graphic — the image generator ran out of time after ${tries}. ` +
+      'That is usually a busy provider rather than anything wrong with your brief, so a retry often ' +
+      'just works.' +
+      tail
+    )
+  }
+  return (
+    `I couldn't produce that graphic — the image render failed after ${tries}.\n\nReason: ${reason}` +
+    tail
+  )
+}
+
+/**
  * Render the picture for a run this worker has ALREADY claimed, and attach it.
  *
  * Rebuilds the render context from the run itself (the same reads `generateContentForRun` did
@@ -350,7 +407,8 @@ async function renderClaimedGraphic(client: SupabaseClient, runId: string): Prom
     clientWorkspaceId: run.client_workspace_id ?? null,
     serviceClient: client,
     uploadClient: client,
-    storagePath: `${runId}/v1.png`,
+    // Extensionless: the encoder picks `.png` or `.jpg` from what actually fits the bucket.
+    storagePath: `${runId}/v1`,
     styleGuidance: intent?.description ?? existing?.style_guidance ?? undefined,
     adHocReferences: run.client_workspace_id
       ? sanitizeAdHocReferencePaths(
@@ -492,9 +550,7 @@ export async function failGraphicRun(
       workspace_id: row.client_workspace_id,
       role: 'agent',
       message_type: 'text',
-      content:
-        `I couldn't produce that graphic — the image render failed after ${attempt} attempt${attempt === 1 ? '' : 's'}. ` +
-        `Reason: ${reason}\n\nThe copy and caption are saved in your feed; you can retry the image from the card there, or ask me to try a different angle.`,
+      content: operatorFailureNotice(reason, attempt),
       metadata: { graphics_queue: { run_id: row.id, attempts: attempt } },
     })
     if (messageError) {
