@@ -58,8 +58,17 @@ export async function POST(request: NextRequest) {
       // `result.error` is already an operator-renderable message per reason (an outage says "try
       // again", a no-survivors says "couldn't verify sources"). Surface `reason` too so the wizard can
       // branch (e.g. offer a retry on `backend_unavailable`) without string-matching the message.
+      //
+      // ENG-176 exception: `url_in_topic`'s message is written for the MODEL — it names the
+      // `source_urls` tool argument and tells the caller not to invent a search. This route has no
+      // such argument (the wizard is topic-only), so passing it through verbatim would show a human
+      // an instruction about an argument they cannot send. Say the true thing instead.
+      const error =
+        result.reason === 'url_in_topic'
+          ? 'Paste a topic to research, not a link — this form searches the live web for a subject you describe. To write from a specific page, use workspace chat, where a pasted link is fetched and cited.'
+          : result.error
       return NextResponse.json(
-        { error: result.error, reason: result.reason },
+        { error, reason: result.reason },
         { status: result.status },
       )
     }

@@ -92,8 +92,16 @@ export function useInFlightRunWatcher({
         runs = body.runs ?? []
       } catch {
         // Transient — try again on the next tick rather than tearing the watch
-        // down. If it's persistent, the give-up bound below ends it.
-        if (!cancelled) timer = setTimeout(poll, POLL_MS)
+        // down. The give-up bound has to be checked HERE too: the copy below sits after the
+        // success path, so a persistently failing endpoint used to reschedule forever and this
+        // comment's promise that "the give-up bound below ends it" was simply not true.
+        if (cancelled) return
+        if (Date.now() - startedAt > GIVE_UP_MS) {
+          stop()
+          toast.error('Still generating after 15 minutes — reload to check on it.')
+          return
+        }
+        timer = setTimeout(poll, POLL_MS)
         return
       }
       if (cancelled) return
@@ -133,7 +141,10 @@ export function useInFlightRunWatcher({
       if (landedRef.current) {
         landedRef.current = false
         onGenerationLanded()
-        toast.success("Content ready — it's in the feed.")
+        // A run adopted here carries no conversation attribution, so its placeholder shows in the
+        // unscoped Content Library only (see ADOPTED_RUN_GENERATION) — point the operator there
+        // rather than at "the feed", which they may be reading scoped to one chat.
+        toast.success("Content ready — it's in the Content Library.")
       }
 
       if (watched.size === 0) {

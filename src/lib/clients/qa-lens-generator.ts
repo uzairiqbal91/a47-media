@@ -131,7 +131,6 @@ export async function generateQaLensForClient(
     ...lensData,
     extraction_method: 'qa',
     extracted_at: new Date().toISOString(),
-    is_definitive: false,
     // Keep the raw markdown so U10's UI can render via GuideRenderer without
     // re-stitching from the structured fields.
     qa_lens_md: aiOutput,

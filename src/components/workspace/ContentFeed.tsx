@@ -24,8 +24,24 @@ interface ContentFeedProps {
   viewMode?: 'list' | 'grid'
 }
 
+/**
+ * Run statuses that mean "a piece is being produced right now".
+ *
+ * Verified against production 2026-07-26 — `runs.status` takes exactly four values: `completed`,
+ * `generating`, `failed`, `draft`. Only `generating` is work in flight. `draft` is a storyboard
+ * PARKED awaiting human approval, which is the opposite of a spinner: nothing is happening and
+ * nothing will until someone acts.
+ *
+ * A Set of one, deliberately, rather than an equality check — a status added later belongs here, and
+ * this is where a reader will look for it.
+ */
+const IN_FLIGHT_RUN_STATUSES = new Set(['generating'])
+
 export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, viewMode = 'list' }: ContentFeedProps) {
-  const { workspace, feedRefreshKey, pendingGeneration } = useWorkspace()
+  const { workspace, feedRefreshKey, pendingGeneration, pendingGenerationConversationId } = useWorkspace()
+  // Cadence for the workspace-wide in-flight poll. Matches `useInFlightRunWatcher`'s: generation is
+  // ~2 minutes, so this is a couple of dozen polls and not a busy loop.
+  const ACTIVE_RUN_POLL_MS = 5000
   const scoped = conversationId !== undefined
   const [items, setItems] = useState<FeedItem[]>([])
   // #399: regulated workspaces decide content through the compliance gate — the review route 403s
@@ -151,6 +167,21 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     }
   }, [feedRefreshKey])
 
+  // ENG-121 — close the opened piece whenever the SCOPED conversation changes. `openId` short-circuits
+  // the whole render below (the `if (openId)` early return), so without this a New Chat or a
+  // history-dropdown switch left the previous conversation's piece painted over an already-empty feed.
+  //
+  // Deps are [conversationId] ONLY, and `feedRefreshKey` is deliberately ABSENT — that omission IS the
+  // R4 guarantee: a colleague's or a cron's INSERT bumps the refresh key many times a session, and each
+  // bump must leave a reader's open detail exactly where it was. Adding the key here "for consistency"
+  // silently turns every live arrival into a panel that slams shut (the R4 test fails if you do).
+  //
+  // In the Content Library tab the prop is omitted entirely, so `conversationId` is `undefined` and
+  // never changes: this fires once at mount against an already-null `openId` — a no-op (R3).
+  useEffect(() => {
+    setOpenId(null)
+  }, [conversationId])
+
   const loadMore = useCallback(async () => {
     if (!nextCursor || loadingMore) return
     const gen = fetchGeneration.current
@@ -268,6 +299,89 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     [rejectingId]
   )
 
+  // ENG-117 R5 — whether THIS feed should paint the "Creating content…" placeholder.
+  //
+  // `pendingGeneration` is workspace-level, so on its own it leaked across sessions: a generation
+  // started in chat A painted its placeholder into chat B's (or a fresh chat's) feed, and — because
+  // the empty-state branch below reads the same flag — it also suppressed B's "No content yet".
+  // A chat-scoped feed therefore shows it only for its OWN conversation; the unscoped Content
+  // Library keeps today's behavior, where a workspace-wide generation SHOULD be visible.
+  //
+  // One boolean, two call sites (placeholder + empty state) on purpose — they were the same
+  // condition before and drifting apart is exactly what produced the suppressed empty state.
+  //
+  // The id has THREE meanings, and the difference matters: a real conversation id (a chat's own
+  // generation), `null` (a send from a fresh chat whose row is not minted yet — which SHOULD match
+  // that fresh chat's own null id), and `ADOPTED_RUN_GENERATION` (a run recovered after a reload,
+  // attributable to no chat, so it matches only the `!scoped` arm). That third case is why the
+  // watcher never keys `null`: it would be indistinguishable from the fresh-chat send.
+  const showPending =
+    pendingGeneration && (!scoped || pendingGenerationConversationId === conversationId)
+
+  /**
+   * How many pieces are ACTUALLY generating right now, from the server (2026-07-26).
+   *
+   * `pendingGeneration` above is client state set by this tab's own SSE stream, which is why the
+   * Content Library showed nothing at all: open it in a new tab, navigate to it, or reload during a
+   * run and there is no stream, so no signal, so no indication that anything is in flight. The
+   * operator's report was "there's nothing to tell me content is being generated" — and on that
+   * surface there genuinely was not.
+   *
+   * `/api/agent/{id}/active-runs` already exists (`useInFlightRunWatcher` polls it to recover a
+   * stream lost to a reload) and answers exactly this question, workspace-wide and independent of
+   * any stream. Polling it here is also what makes a COUNT possible rather than a single anonymous
+   * "creating…" line: the operator asked to know HOW MANY pieces are in the pipeline.
+   *
+   * Chat-scoped feeds keep their own conversation-scoped placeholder and do NOT poll — a workspace
+   * run started elsewhere is not this chat's business, which is the R5 leak that scoping fixed.
+   */
+  const [activeRunCount, setActiveRunCount] = useState(0)
+  useEffect(() => {
+    if (scoped) return
+    let cancelled = false
+    // `setInterval` fires on a fixed cadence regardless of whether the previous request has returned,
+    // so two polls overlap whenever one is slower than ACTIVE_RUN_POLL_MS — and then the response
+    // that LANDS last wins, not the one that was REQUESTED last. A slow poll resolving after a fast
+    // newer one would restore a stale count and put skeletons back under finished work. The sibling
+    // `useInFlightRunWatcher` avoids this structurally with a self-rescheduling timeout chain; this
+    // one keeps the interval and orders explicitly, which is equivalent for a read-only counter.
+    let latest = 0
+    const poll = async () => {
+      const seq = ++latest
+      try {
+        const res = await fetch(`/api/agent/${workspace.id}/active-runs`)
+        if (!res.ok) return
+        const body = (await res.json()) as { runs?: { status?: string }[] }
+        if (seq !== latest) return // a newer poll was issued while this one was in flight
+        // FILTER BY STATUS. The endpoint deliberately returns every run inside its freshness window
+        // "whatever their status", so the watcher can see a run FINISH. Counting them all told the
+        // operator four pieces were generating when three chats had already completed — a count that
+        // is wrong in the alarming direction. Only genuinely in-flight statuses belong in a spinner.
+        const inFlight = (body.runs ?? []).filter((r) => r.status && IN_FLIGHT_RUN_STATUSES.has(r.status))
+        if (!cancelled && seq === latest) setActiveRunCount(inFlight.length)
+      } catch {
+        // Transient. Leave the last known count rather than flashing the skeletons away — a blip
+        // should not make in-flight work look finished.
+      }
+    }
+    void poll()
+    const timer = setInterval(poll, ACTIVE_RUN_POLL_MS)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+    // `feedRefreshKey` is deliberately NOT a dependency. It changes on every realtime INSERT and
+    // every completed turn, and each change would tear down the interval and fire an immediate
+    // poll — measured 2026-07-26 as a request every 2-3 seconds instead of every 5. The interval
+    // already re-reads the server on its own cadence; a refresh signal is not new information to it.
+  }, [scoped, workspace.id])
+
+  /**
+   * One skeleton per piece in flight. On a chat-scoped feed the existing single placeholder is the
+   * right answer (that chat produces one piece at a time); on the library it is a count.
+   */
+  const skeletonCount = scoped ? (showPending ? 1 : 0) : Math.max(activeRunCount, showPending ? 1 : 0)
+
   // Inline click-to-view: a selected card opens the piece wholesale in its own container, right here
   // in the feed area — no navigation to a separate library/history route.
   if (openId) {
@@ -282,7 +396,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     )
   }
 
-  if (items.length === 0 && !pendingGeneration) {
+  if (items.length === 0 && skeletonCount === 0) {
     return (
       <div className="flex-1 flex items-center justify-center p-8">
         <div className="text-center max-w-[280px]">
@@ -301,17 +415,34 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   return (
     <>
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
-        {pendingGeneration && (
-          <div className="bg-card rounded-2xl border border-black/10 p-4 flex gap-4 items-center mb-3">
-            <div className="w-20 h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center">
-              <Loader2 className="h-5 w-5 animate-spin text-primary" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="font-display font-semibold text-sm mb-1">Creating content…</div>
-              <div className="text-xs text-muted-foreground">
-                The agent is producing a piece. It will appear here when it&apos;s ready.
+        {skeletonCount > 0 && (
+          <div className="mb-3 space-y-3">
+            {/* One card per piece in flight. The count is what the operator asked for — a single
+                anonymous "creating…" line does not say whether one piece or six are queued. */}
+            {Array.from({ length: skeletonCount }).map((_, i) => (
+              <div
+                key={`pending-${i}`}
+                className="bg-card rounded-2xl border border-black/10 p-4 flex gap-4 items-center"
+              >
+                <div className="w-20 h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center">
+                  <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="font-display font-semibold text-sm mb-1">
+                    {skeletonCount > 1 ? `Creating content… (${i + 1} of ${skeletonCount})` : 'Creating content…'}
+                  </div>
+                  {/* Skeleton bars rather than a sentence: they read as "a card is coming here",
+                      which is what the operator is actually waiting to see. */}
+                  <div className="space-y-2" aria-hidden>
+                    <div className="h-2.5 rounded bg-muted animate-pulse w-3/4" />
+                    <div className="h-2.5 rounded bg-muted animate-pulse w-1/2" />
+                  </div>
+                  <div className="sr-only">
+                    The agent is producing a piece. It will appear here when it is ready.
+                  </div>
+                </div>
               </div>
-            </div>
+            ))}
           </div>
         )}
 
@@ -365,6 +496,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           open={!!publishingId}
           onOpenChange={(open) => !open && setPublishingId(null)}
           contentOutputId={publishingId}
+          workspaceId={workspace.id}
           onPublished={() => {
             setItems((prev) =>
               prev.map((item) =>

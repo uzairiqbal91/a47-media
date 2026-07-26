@@ -1,6 +1,10 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
+// Content lives in a data module built from the same renderers that assemble the Help Assistant's
+// prompt, so the page and the assistant cannot disagree about a price or a model roster. This
+// file is a renderer only — it holds no pricing, model, or credit literal of its own.
+import { FAQ_ENTRIES, GETTING_STARTED_STEPS } from '@/lib/help/faq-entries'
 
 export default async function HelpPage() {
   const supabase = await createClient()
@@ -13,100 +17,6 @@ export default async function HelpPage() {
     redirect('/auth/login')
   }
 
-  const faqs = [
-    {
-      question: 'How do I generate an AI video?',
-      answer: 'Go to AI Videos from the sidebar. Enter a text prompt describing the video you want — be specific about the scene, lighting, camera angle, and subject. Choose your resolution (720p or 1080p), then click Generate. Videos take 1–3 minutes to process. You can generate up to 2 videos at a time.'
-    },
-    {
-      question: 'How do I generate an AI image?',
-      answer: 'Go to AI Images from the sidebar. Enter a text prompt and choose your image size. You can generate 1–4 images per batch. Use negative prompts to exclude unwanted elements, and upload a reference image to guide the style. Generated images can also be used as references for video generation.'
-    },
-    {
-      question: 'What are credits and how do they work?',
-      answer: 'Credits are the currency for all content generation on A47 Media Workbench. Every generation — videos, images, text, audio, and graphics — costs credits. Your credit balance is shown in the header. When you run low, you can purchase more from Settings → Billing.'
-    },
-    {
-      question: 'How much do videos and images cost?',
-      answer: 'AI Video: 1 credit per second at 720p, 2 credits per second at 1080p (e.g., a 5-second 720p video costs 5 credits). AI Image: 1 credit per image. Content workflow outputs: text = 1 credit, graphic = 5 credits, audio = 10 credits, video = 30 credits.'
-    },
-    {
-      question: 'How do I buy more credits?',
-      answer: 'Go to Settings → Billing tab. Choose from five credit packages: Starter (60 credits, $15), Basic (300 credits, $60), Standard (600 credits, $110), Pro (1,800 credits, $310), or Enterprise (3,600 credits, $600). Payment is via Stripe and credits are added instantly.'
-    },
-    {
-      question: 'What happens if my video or image generation fails?',
-      answer: 'If a generation fails, your credits are automatically refunded. You\'ll see the refund in your transaction history under Settings → Billing. Simply try again with the same or a modified prompt.'
-    },
-    {
-      question: 'What video resolution and duration options are available?',
-      answer: 'Videos can be generated at 720p (1 credit/second) or 1080p (2 credits/second). Duration ranges from 4 to 12 seconds. You can generate 1–4 videos per batch to experiment with different results.'
-    },
-    {
-      question: 'Can I use AI images as reference for video generation?',
-      answer: 'Yes! In AI Images, click on a completed image and select "Use as Reference". This sets it as the reference image for your next generation. You can also use reference images in AI Videos to guide the visual style.'
-    },
-    {
-      question: 'How do I create an AI avatar video?',
-      answer: 'Go to AI Avatars from the sidebar. Choose an avatar source — a stock preset, a generated portrait, or your own uploaded photo (uploads need a consent attestation) — write the script, pick a voice, and generate. The result is a 9:16 talking-avatar video, voiced by ElevenLabs. Uploaded photos are automatically cropped to 9:16.'
-    },
-    {
-      question: 'What is Story Studio?',
-      answer: 'Story Studio turns an idea into a multi-scene short video: idea → beats → scenes → references → shots → a stitched episode. Pick a genre, visual style, aspect ratio, and language up front; the studio generates keyframes and renders each shot, then hands you an assembly prompt you can run locally with ffmpeg. Work in either the step-by-step Wizard or the node Canvas.'
-    },
-    {
-      question: 'What are Reels?',
-      answer: 'Reels turns a script or URL into a finished 9:16 short — a UGC-style presenter ad, a faceless voiceover reel, or a paper-collage news explainer. The reel is assembled locally via an ffmpeg handover; no server render is needed.'
-    },
-    {
-      question: 'Tips for creating great AI videos',
-      answer: 'Be specific in your prompt — describe the scene, subject, lighting, camera angle, and mood. Use short, clear sentences. Experiment with different prompts and compare results. Use AI Images to create reference visuals first, then use them to guide video generation. Generate multiple variations and pick the best one.'
-    },
-    {
-      question: 'Is my data secure?',
-      answer: 'Yes. All data is stored securely with Row Level Security (RLS) ensuring you can only access your own content. Authentication is handled securely through Supabase Auth. We never share your content or data with third parties.'
-    },
-  ]
-
-  const gettingStarted = [
-    {
-      step: 1,
-      title: 'Generate Your First AI Video',
-      description: 'Go to AI Videos from the sidebar. Type a descriptive prompt for your video — include details about the scene, subject, lighting, and camera angle. Choose 720p or 1080p resolution and click Generate.',
-      link: '/dashboard/ai-videos'
-    },
-    {
-      step: 2,
-      title: 'Create AI Images',
-      description: 'Go to AI Images to generate reference visuals or standalone images. Use negative prompts to refine results and upload reference images to guide the style.',
-      link: '/dashboard/ai-images'
-    },
-    {
-      step: 3,
-      title: 'Make an AI Avatar',
-      description: 'Go to AI Avatars to turn a script into a 9:16 talking-avatar video. Choose a stock preset, a generated portrait, or upload your own photo, then pick a voice and generate.',
-      link: '/dashboard/ai-avatars'
-    },
-    {
-      step: 4,
-      title: 'Build a Story in Story Studio',
-      description: 'Go to Story Studio to develop an idea into a multi-scene short — beats, scenes, references, shots, and a stitched episode. Pick a genre, visual style, and aspect ratio, then generate.',
-      link: '/dashboard/story-studio'
-    },
-    {
-      step: 5,
-      title: 'Produce a Reel',
-      description: 'Go to Reels to turn a script or URL into a finished 9:16 short — a presenter ad, a faceless voiceover reel, or a paper-collage explainer, assembled locally with ffmpeg.',
-      link: '/dashboard/reels'
-    },
-    {
-      step: 6,
-      title: 'Manage Your Credits',
-      description: 'Your credit balance is shown in the header. Track usage in Settings → Billing. Purchase more credits when you need them — packages start at $15 for 60 credits.',
-      link: '/dashboard/settings'
-    },
-  ]
-
   return (
     <div className="max-w-5xl mx-auto">
       <div className="mb-8">
@@ -114,7 +24,7 @@ export default async function HelpPage() {
           Help & Documentation
         </h1>
         <p className="text-muted-foreground">
-          Everything you need to know about using A47 Media Workbench
+          Everything you need to know about using A47 Media
         </p>
       </div>
 
@@ -130,7 +40,7 @@ export default async function HelpPage() {
         </div>
 
         <div className="space-y-6">
-          {gettingStarted.map((item) => (
+          {GETTING_STARTED_STEPS.map((item) => (
             <div key={item.step} className="flex gap-4">
               <div className="flex-shrink-0 w-10 h-10 rounded-full bg-primary text-white flex items-center justify-center font-bold text-lg">
                 {item.step}
@@ -165,7 +75,7 @@ export default async function HelpPage() {
         </div>
 
         <div className="space-y-6">
-          {faqs.map((faq, index) => (
+          {FAQ_ENTRIES.map((faq, index) => (
             <details key={index} className="group">
               <summary className="flex items-start gap-3 cursor-pointer list-none">
                 <svg className="w-5 h-5 text-primary flex-shrink-0 mt-0.5 transition-transform group-open:rotate-90" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -175,6 +85,13 @@ export default async function HelpPage() {
                   <h3 className="font-bold text-foreground mb-2">{faq.question}</h3>
                   <div className="group-open:block hidden">
                     <p className="text-foreground leading-relaxed">{faq.answer}</p>
+                    {faq.bullets && faq.bullets.length > 0 && (
+                      <ul className="mt-3 space-y-1.5 list-disc pl-5 text-foreground leading-relaxed">
+                        {faq.bullets.map((bullet) => (
+                          <li key={bullet}>{bullet}</li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 </div>
               </summary>
@@ -194,7 +111,7 @@ export default async function HelpPage() {
           <h2 className="text-2xl font-bold text-foreground">Need More Help?</h2>
         </div>
         <p className="text-foreground mb-6">
-          Can't find what you're looking for? Our support team is here to help you get the most out of A47 Media Workbench.
+          Can't find what you're looking for? Our support team is here to help you get the most out of A47 Media.
         </p>
         <div className="flex flex-col sm:flex-row gap-4">
           <a

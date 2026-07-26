@@ -124,19 +124,24 @@ interface ChatMessageProps {
  * Default shallow comparison is correct here: ChatPanel's delta updater rebuilds only the
  * streaming message's object (`updated[idx] = { ...updated[idx], content }`), so every other
  * message keeps its reference and is correctly skipped.
+ *
+ * Every variant's ROOT element carries `data-message-id` (ENG-120, U11): chat search jumps to a
+ * matched message by querying for it, and a variant that forgets the attribute becomes silently
+ * un-jumpable — the search result would open the chat and do nothing.
  */
 export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachment }: ChatMessageProps) {
   if (message.messageType === 'status') {
-    return <StatusMessage content={message.content} />
+    return <StatusMessage messageId={message.id} content={message.content} />
   }
 
   if (message.messageType === 'error') {
-    return <ErrorMessage content={message.content} />
+    return <ErrorMessage messageId={message.id} content={message.content} />
   }
 
   if (message.messageType === 'tool_call') {
     return (
       <ToolCallMessage
+        messageId={message.id}
         content={message.content}
         metadata={message.metadata}
       />
@@ -151,7 +156,7 @@ export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachm
   // Agent text message — rendered as markdown (links, lists, bold, code) so it reads like a real
   // assistant reply instead of a raw text blob.
   return (
-    <div className="flex justify-start">
+    <div className="flex justify-start" data-message-id={message.id}>
       <div className="max-w-[85%] px-4 py-3 bg-card border border-black/10 rounded-2xl rounded-bl-sm">
         <MarkdownText content={message.content} />
       </div>
@@ -178,7 +183,7 @@ function UserMessage({
     ? ((message.metadata as { attachments: Array<{ path?: string; name?: string; url?: string }> }).attachments)
     : []
   return (
-    <div className="flex flex-col items-end gap-1">
+    <div className="flex flex-col items-end gap-1" data-message-id={message.id}>
       {message.senderName && (
         <span className="text-[11px] text-muted-foreground pr-1.5">{message.senderName}</span>
       )}
@@ -235,7 +240,7 @@ function UserMessage({
   )
 }
 
-function StatusMessage({ content }: { content: string }) {
+function StatusMessage({ messageId, content }: { messageId: string; content: string }) {
   try {
     const parsed = JSON.parse(content)
     if (parsed.conversationId) {
@@ -247,7 +252,7 @@ function StatusMessage({ content }: { content: string }) {
   }
 
   return (
-    <div className="flex justify-start">
+    <div className="flex justify-start" data-message-id={messageId}>
       <div className="max-w-[85%] px-3.5 py-2.5 bg-card border border-black/10 rounded-xl text-xs text-muted-foreground">
         <div className="flex items-center gap-2">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
@@ -258,9 +263,9 @@ function StatusMessage({ content }: { content: string }) {
   )
 }
 
-function ErrorMessage({ content }: { content: string }) {
+function ErrorMessage({ messageId, content }: { messageId: string; content: string }) {
   return (
-    <div className="flex justify-start">
+    <div className="flex justify-start" data-message-id={messageId}>
       <div className="max-w-[85%] px-3.5 py-2.5 bg-destructive/5 border border-destructive/20 rounded-xl text-xs text-destructive flex items-center gap-2">
         <AlertCircle className="h-3.5 w-3.5 flex-shrink-0" />
         <span>{content}</span>
@@ -270,9 +275,11 @@ function ErrorMessage({ content }: { content: string }) {
 }
 
 function ToolCallMessage({
+  messageId,
   content,
   metadata,
 }: {
+  messageId: string
   content: string
   metadata?: Record<string, unknown>
 }) {
@@ -305,7 +312,7 @@ function ToolCallMessage({
   const sources = Array.isArray(result?.sources) ? result!.sources! : []
 
   return (
-    <div className="flex w-full max-w-[85%] flex-col items-start justify-start">
+    <div className="flex w-full max-w-[85%] flex-col items-start justify-start" data-message-id={messageId}>
       <button
         onClick={() => setExpanded(!expanded)}
         className="w-full px-3.5 py-2 bg-muted/50 border border-black/10 rounded-xl text-xs text-left"

@@ -28,18 +28,29 @@ export interface UserPreferences {
   updated_at: string
 }
 
+/**
+ * A `social_connections` row.
+ *
+ * Client surfaces select only the public columns (see use-social-connections.ts
+ * and IntegrationsTab.tsx), so the server-only fields are optional here rather
+ * than forcing every browser query to over-select. `postforme_account_id` in
+ * particular is a provider identifier that must not reach the browser.
+ */
 export interface SocialConnection {
   id: string
-  publisher_id: string
+  publisher_id?: string
   platform: 'facebook' | 'x' | 'linkedin' | 'instagram' | 'youtube' | 'tiktok'
   connected: boolean
   platform_user_id: string | null
   platform_username: string | null
-  postforme_account_id: string | null
+  /** Server-side only — never selected by a browser query. */
+  postforme_account_id?: string | null
   connected_at: string | null
-  expires_at: string | null
-  created_at: string
-  updated_at: string
+  expires_at?: string | null
+  created_at?: string
+  updated_at?: string
+  /** NULL for a personal/self-serve connection; set for a per-client binding (ENG-89). */
+  client_workspace_id?: string | null
 }
 
 export interface ContentOutputPost {

@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect } from 'react'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, type ModelId } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, providerLabel, type ModelId } from '@/lib/ai/ai-video-models'
 
 interface ModelTabSelectorProps {
   selectedModel: ModelId
@@ -21,15 +21,6 @@ function providerColor(provider: string) {
     case 'dashscope': return 'bg-editorial-callout text-editorial-teal'
     case 'google': return 'bg-violet-500/10 text-violet-600' // Gemini's blue-purple brand; distinct from BytePlus blue
     default: return 'bg-muted text-muted-foreground'
-  }
-}
-
-function providerLabel(provider: string) {
-  switch (provider) {
-    case 'byteplus': return 'BytePlus'
-    case 'dashscope': return 'DashScope'
-    case 'google': return 'Google'
-    default: return provider
   }
 }
 

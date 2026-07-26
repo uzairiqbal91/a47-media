@@ -1,6 +1,10 @@
 {
   "crons": [
     {
+      "path": "/api/cron/reap-stranded-tasks",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/cron/automation",
       "schedule": "* * * * *"
     },

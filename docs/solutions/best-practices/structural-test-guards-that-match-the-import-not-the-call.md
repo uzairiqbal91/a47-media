@@ -1,0 +1,241 @@
+---
+title: "Vacuous guards: a structural grep matches the import, and a guard with no test is invisible to the negative control"
+date: "2026-07-25"
+last_updated: "2026-07-25"
+category: "best-practices"
+module: "__tests__, src/lib/social, src/lib/clients, src/components/clients"
+problem_type: "best_practice"
+component: "testing_framework"
+severity: "high"
+applies_when:
+  - writing a structural test that asserts every file in a discovered set references some guard
+  - adding a regression guard for a rule that must hold across several routes or modules
+  - negative-controlling a test by deleting the thing it is supposed to catch
+  - mocking a module with a factory in Vitest
+  - reviewing a diff that adds a defensive line whose whole purpose is that it usually does nothing
+  - asserting that code STOPPED writing a key, rather than that it writes a new value
+  - new behavior reaches the component under test only through a stubbed child's callback prop
+symptoms:
+  - "A guard is deleted from a route and the full test suite stays green"
+  - "A negative control appears to prove a test binds, but it removed two things at once"
+  - "A route 500s in tests instead of hitting the branch under test"
+  - "A defensive line can be deleted outright and every test in its file stays green — there was never a test to loosen"
+  - "A mocked child stub destructures an onSaved/onChange prop but never invokes it"
+  - "An assertion built on expect.objectContaining passes whether or not the extra key is still written"
+tags:
+  - testing
+  - regression-guard
+  - negative-control
+  - vitest
+  - module-mock
+  - vacuous-test
+  - structural-test
+  - callback-stub
+  - object-containing
+  - test-coverage
+related_components:
+  - service_object
+---
+
+# Vacuous guards: a structural grep matches the import, and a guard with no test is invisible to the negative control
+
+## Context
+
+PR #438 needed a rule enforced across six routes: every publish surface must call the editorial approval gate. The natural guard is a structural test — discover the routes, assert each references the helper:
+
+```ts
+const APPROVAL_GATE_MARKER = /blockedByApprovalGate/
+const offenders = platformRoutes.filter((f) => !APPROVAL_GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
+expect(offenders).toEqual([])
+```
+
+This is vacuous. Every gated route imports the helper, so the regex matches the **import statement**. Delete the call and the file still contains the identifier; the test stays green. It also matches a mention in a comment.
+
+The failure survived a negative control, which is the part worth internalizing. The control deleted the gate *and* its now-unused import together — a natural edit, since leaving an unused import looks untidy — so the test went red and the guard looked proven. It took an independent reviewer running the control differently (keep the import, neutralize only the call) to show the suite stayed green with the gate genuinely gone from a live route.
+
+The same shape recurred one round later on the tightened marker: `/blockedByApprovalGate\s*\([\s\S]{0,400}?\.blocked/` still passed for a route that called the gate and ignored the result, because every caption route already has an unrelated `sourced.blocked` in scope within that window.
+
+## Guidance
+
+**A structural marker must bind the call to its own use, not merely to a name in the file.** Backreference the bound variable:
+
+```ts
+const APPROVAL_GATE_MARKER =
+  /const\s+(\w+)\s*=\s*await\s+blockedByApprovalGate\s*\([\s\S]{0,400}?if\s*\(\s*\1\.blocked\s*\)/
+```
+
+The `\1` is what makes it bind: an unrelated `.blocked` no longer satisfies it.
+
+**Treat a structural marker as a discovery backstop, not the proof.** Its job is to fail loudly when a *new* surface appears without the rule. The binding proof should be behavioral — drive each handler and assert the refusal:
+
+```ts
+const res = await handler(reqWithRejectedPiece)
+expect(res.status).toBe(400)
+expect(tryClaimPostUpload).not.toHaveBeenCalled()
+```
+
+**Pair the two with a completeness assertion**, or a new route satisfies only the cheap grep:
+
+```ts
+// the handlers the behavioral suite drives must BE the discovered set
+expect(discovered).toEqual(COVERED_ROUTES.slice().sort())
+```
+
+**Run negative controls by deleting exactly one thing.** If the control removes the call *and* the import *and* tidies the unused variable, a green-to-red transition proves only that *something* mattered. Neutralize the single mechanism under test and leave everything else compiling:
+
+```ts
+// keep the import; replace only the call
+const approval = { blocked: null as string | null, exemptedAsRegulated: false }
+```
+
+**A Vitest factory mock silently drops every export it omits.**
+
+```ts
+// route imports { verifyContentOutputOwnership, blockedByApprovalGate, verifyContentOutputWorkspace }
+vi.mock('@/lib/social/verify-ownership', () => ({
+  verifyContentOutputOwnership: vi.fn(),   // the other two are now undefined
+}))
+```
+
+The route then calls `undefined(...)`, throws, and returns 500 — which looked like the gate refusing, and masked a real failure for a round. Either list every export the consumers import, or use the partial form:
+
+```ts
+vi.mock('@/lib/social/verify-ownership', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/social/verify-ownership')>()),
+  verifyContentOutputOwnership: vi.fn(),
+}))
+```
+
+The partial form has a second benefit: it keeps the guard under test **real**. A suite that stubs the very function whose no-op is the bug goes green exactly when the bypass is live.
+
+## The blind spot: the control starts from a test, so a guard with no test never enters it
+
+*(Added 2026-07-25 from the PRs #456 / #457 review — see [Examples](#examples).)*
+
+Everything above assumes a test **exists** and is merely bound too loosely, so the fix is to tighten the marker. The house probe has the same shape: revert the fix, confirm the new test reddens. That protocol is entered *through a test* — which means **a guard shipped with no test at all is invisible to it.** There is nothing to revert-and-watch, so the probe never runs, and the guard's absence of coverage looks exactly like a guard that was never questioned.
+
+This is not hypothetical, and the timing is the point. PR #438 merged at 00:03Z on 2026-07-25 and this doc was written from it. PRs #456 and #457 merged at 14:29Z the same day — about fourteen hours later — and shipped two guards with zero coverage, past a green suite, a clean type-check, a hand-applied and prod-verified migration, and PR bodies asserting the new tests were verified non-vacuous. Every one of those claims was true. None of them can distinguish "the guard works" from "no test would notice if the guard vanished."
+
+**So run the sweep in the other direction: enumerate the diff's defensive lines first, then ask which test names each one.** Not "is this test bound tightly?" but "does this line have a test at all?" The candidates are the lines whose whole purpose is that they usually do nothing — a `delete`, a null-guard, a fail-closed branch, a strip, a normalization, a newly added conjunct. For each, delete it and run its file:
+
+```bash
+cp src/lib/clients/sample-lens-saver.ts /tmp/sls.bak
+# delete the one guard line
+npx vitest run __tests__/lib/clients/sample-lens-saver.test.ts   # expect ≥1 red
+cp /tmp/sls.bak src/lib/clients/sample-lens-saver.ts
+npx vitest run __tests__/lib/clients/sample-lens-saver.test.ts   # confirm green again
+```
+
+If nothing reddens, the guard is unheld — write the test before merging. Targeted file runs are sub-second; the full suite is neither necessary nor sensitive enough.
+
+### Two assertion shapes that cannot catch a removed key
+
+- **`expect.objectContaining({...})` ignores extra keys.** An assertion built from it can never detect "we stopped writing key X" or "we started writing it again" — the property under test is invisible to the matcher. Detecting absence needs `expect(payload).not.toHaveProperty('x')`.
+- **Assert the absence on the `true` case.** A `false` copy of a boolean is indistinguishable from an absent key under any truthiness check, so a `false`-case assertion passes either way. Put the absence assertion where the value would be `true` if it came back.
+
+### A module stub is a test surface, not scenery
+
+The Vitest factory-mock trap above is about exports the stub *omits*. Its sibling: a stub that **accepts a callback prop and never calls it**. The component passes `onSaved` in, the stub destructures it and renders a leaf `<div>`, and the entire callback path is unreachable from every test in the file — silently, with nothing red to point at.
+
+The review question that finds this without running anything: **for each new callback prop, which test fires it?** If the answer is "the stub receives it," the answer is "none." The fix is to give the stub a way to fire the callback:
+
+```tsx
+// before — onSaved is passed in and dropped on the floor
+MasterLensCards: ({ initialMd, isDefinitive }: { initialMd: string; isDefinitive: boolean }) => (
+  <div data-testid="master-lens-cards-stub" data-md={initialMd} />
+)
+
+// after — still a stub, but the callback path is now reachable
+const { cardsSaveResult } = vi.hoisted(() => ({
+  cardsSaveResult: { current: { versionNumber: 2, masterLensMd: '# saved', isDefinitive: false } },
+}))
+MasterLensCards: ({ initialMd, isDefinitive, onSaved }: { /* … */ }) => (
+  <div data-testid="master-lens-cards-stub" data-md={initialMd}>
+    <button data-testid="cards-save" onClick={() => onSaved?.(cardsSaveResult.current)}>save</button>
+  </div>
+)
+```
+
+## Why This Matters
+
+A vacuous guard is worse than no guard, because it is *believed*. Both wrong versions here shipped with a commit message asserting they were negative-controlled. The rule they protect — that no publish surface can post a client's rejected content — is one where the failure is silent and client-visible.
+
+This generalizes past tests. The same shape appears wherever a check observes a proxy instead of the thing itself; see
+[fail-closed compliance guards have two bypass classes](../security-issues/fail-closed-compliance-guards-two-bypass-classes.md)
+and
+[a server-managed column guard must cover every write verb](../security-issues/server-managed-column-guard-must-cover-every-write-verb.md).
+"The identifier appears in the file" is a proxy for "the guard runs."
+
+This repo has now recorded four distinct vacuity mechanisms, and they share no root cause:
+
+1. a grep guard matching the **import** rather than the call (this doc's lead case, PR #438);
+2. a fixture asserting a response shape the server never emits — [the ENG-122 post-mortem](../ui-bugs/master-lens-definitive-flag-reads-stale-json-payload-not-column.md), where the UX fix passed its own tests and shipped inert;
+3. an assertion **tautological with respect to the bug** — [deriving from a constant proves provenance, not truth](deriving-from-a-constant-proves-provenance-not-truth.md);
+4. a guard with **no test at all**, plus its two enablers above (a callback the stub never fires, `objectContaining` blind to a removed key).
+
+No single reading heuristic catches all four. Mutation catches the first three because it tests the *test*; only the diff-first sweep catches the fourth, because there is no test for mutation to start from.
+
+## When to Apply
+
+Whenever you write a test whose failure mode is *not catching something*, rather than *asserting a wrong value*. Those tests do not fail loudly when they stop working — they just quietly pass forever.
+
+Two checks, and they run in opposite directions — you need both:
+
+- **Test-first (does this test bind?):** delete the thing the test exists to catch, change nothing else, and confirm the suite goes red. If you had to delete more than one thing to make it red, the control did not prove what you think.
+- **Diff-first (does this guard have a test?):** enumerate the defensive lines the diff adds, and for each one delete it and check that *something* reddens. This is the only one of the two that fires when coverage is missing entirely.
+
+Skip the sweep when the change is a straightforward behavior change whose tests assert the new output directly — there, the assertion and the behavior are the same thing. And keep it inside the diff: mutating code the PR did not touch is a mutation-testing campaign, which is a different and much more expensive activity.
+
+## Examples
+
+Both guards, working together, live in:
+
+- `__tests__/lib/content/approval-gate-wiring.test.ts` — behavioral, partial mock, drives all six handlers, plus the completeness assertion
+- `__tests__/lib/content/publish-surface-coverage.test.ts` — the backreferencing structural marker as the discovery backstop
+
+Verifying the tightened marker rejects the false positive that defeated the loose one:
+
+```
+unenforced route matches marker (must be FALSE): false
+enforced route matches marker (must be TRUE):  true
+```
+
+### The diff-first sweep, as run against PRs #456 / #457
+
+Two guards in those PRs had no coverage at all. `src/lib/clients/sample-lens-saver.ts:82`'s `delete priorPayload.is_definitive` defends a wholesale `{ ...priorPayload }` spread (line 76) from carrying forward a key a one-shot migration had just deleted — resurrecting it one save at a time on any row the migration missed. `savedDefinitive` in `src/components/clients/MasterLensStep.tsx` (declared line 167, consumed in the `isDefinitive` derivation at 434-437) was unreachable because the `MasterLensCards` stub never fired `onSaved`.
+
+Each row is one edit, one targeted vitest run, then a restore:
+
+| mutation | red tests |
+|---|---|
+| replace the whole `isDefinitive` ternary with just `masterLensDefinitiveSet && serverFlagDescribesDisplayed` | 3 of 32 — all three `savedDefinitive` tests |
+| drop only `&& savedDefinitive.versionId === displayed.versionId` | 1 of 32 — the version-pin test |
+| delete only `setSavedDefinitive(null)` from the `[masterLens]` prop-sync effect | 1 of 32 — the prop-supersede test |
+| delete `delete priorPayload.is_definitive` from `sample-lens-saver.ts` | 1 of 7 |
+| re-add `is_definitive: current.is_definitive` to `master-lens-saver.ts`'s payload literal | 1 of 8 |
+
+Row 1 alone proves only that the three tests *touch* the mechanism — it is compatible with three tests all asserting the same thing. Rows 2 and 3 are what prove the two tests isolate different behaviors. Before the fix, rows 2-5 reddened nothing, because none of those tests existed.
+
+The `objectContaining` blind spot, from the same review — this passes whether or not the payload still carries the key:
+
+```ts
+expect(spies.insert).toHaveBeenCalledWith(
+  expect.objectContaining({ lens_id: LENS_ID, version_number: 6, is_definitive: true })
+)
+```
+
+and this is what actually reddens in row 5, sited in the `true` case where a resurrected `false` could not hide behind a truthiness check:
+
+```ts
+const insertArg = spies.insert.mock.calls[0]?.[0] as Record<string, unknown>
+expect(insertArg.json_payload).not.toHaveProperty('is_definitive')
+```
+
+Both live in `__tests__/lib/clients/master-lens-saver.test.ts`; the second is at line 369. `__tests__/lib/clients/qa-lens-generator.test.ts:225` and `__tests__/lib/clients/master-lens-generator.test.ts` carry the same pairing with a comment explaining why `objectContaining` alone is not enough.
+
+## Related
+
+- [The ENG-122 post-mortem](../ui-bugs/master-lens-definitive-flag-reads-stale-json-payload-not-column.md) — the inert shipped fix whose fixture asserted a shape the server never emits
+- [Deriving from a constant proves provenance, not truth](deriving-from-a-constant-proves-provenance-not-truth.md) — the tautological-assertion sibling
+- [Adversarially re-review the fixes, not just the original diff](../workflow-issues/adversarially-re-review-the-fixes-not-just-the-original-diff.md) — PRs #456/#457 are a second data point: both untested guards were found in a later review round, after full green suites
+- [A server-managed column guard must cover every write verb](../security-issues/server-managed-column-guard-must-cover-every-write-verb.md) — mutation-testing guard tests, one forged column per test

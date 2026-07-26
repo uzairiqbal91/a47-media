@@ -29,7 +29,7 @@ import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE
 import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
 import { normalizeSources, appendFootnoteToTextContent } from '@/lib/content/sources'
-import { derivePipelineContentClass } from '@/lib/content/content-class'
+import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
@@ -903,9 +903,14 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // (the backing article's source_type), NEVER from a model argument. A research run (user_topic /
   // user_search) with NO surviving sources lands `factual_unverified` (blocks at publish, AE6) rather
   // than creative; the editorial feed with no sources stays creative (publishes freely, as today).
+  // ENG-176 U8: a piece whose ONLY sources are social posts must not ship as verified fact. Derived
+  // from the PERSISTED sources rather than threaded through the pipeline, so it is read off the same
+  // array the publish gate and the claim check will see, and reuses the verifier's suffix list so one
+  // list governs both the search-path rejection and this check.
   insertPayload.content_class = derivePipelineContentClass(
     (news as { source_type?: string | null } | null)?.source_type,
     provenanceSources.length > 0,
+    hasNonSocialSource(provenanceSources),
   )
 
   // Insert content output

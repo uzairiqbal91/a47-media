@@ -1,42 +1,33 @@
-# Social Posting (Library Publish Modal)
+# Social Posting (Library and Workspace Publish Modals)
 
-Social publishing is **Library-only** (the `/dashboard/library` "Publish" quick action). The wizard no longer owns posting state/UI.
+Social publishing is available from the self-serve Library and the workspace content feed.
 
 ## Architecture Overview
 
-As of 2026-04-16, social posting uses a **hybrid architecture**:
+As of ENG-89, social posting uses one provider-backed architecture:
 
-- **5 platforms via Post for Me** (Quickstart mode): YouTube, TikTok, Facebook, Instagram, X — uses their managed OAuth apps, so we don't need our own developer apps or platform approvals for these.
-- **LinkedIn via direct integration** (fallback): Post for Me's LinkedIn OAuth is currently broken, so LinkedIn uses our own OAuth app credentials directly.
+- **6 platforms via Post for Me** (Quickstart mode): YouTube, TikTok, Facebook, Instagram, LinkedIn, and X.
+- Mission Control connections are scoped to `client_workspace_id`; an operator's self-serve connections keep a NULL workspace for backward compatibility.
 
 Post for Me ([postforme.dev](https://www.postforme.dev)) is a unified social posting API. In Quickstart mode, they provide pre-approved developer apps on each platform. Users see "Post for Me" on OAuth consent screens — a notice in the `SocialConnectModal` explains this.
 
 ### Unified API Routes
 
-All platforms route through unified endpoints that dispatch to Post for Me or the direct LinkedIn integration:
+All platforms route through unified Post for Me endpoints:
 
 | Route | Method | Purpose |
 |-------|--------|---------|
-| `/api/social/connect` | POST | Generate OAuth URL (Post for Me or LinkedIn direct) |
+| `/api/social/connect` | POST | Generate a Post for Me OAuth URL, optionally workspace-scoped |
 | `/api/social/callback` | GET | Handle Post for Me OAuth redirect, sync to `social_connections` |
-| `/api/social/disconnect` | DELETE | Disconnect account (Post for Me or LinkedIn direct) |
-| `/api/social/post` | POST | Submit post (Post for Me or LinkedIn direct) |
+| `/api/social/disconnect` | DELETE | Disconnect a self-serve Post for Me account |
+| `/api/w/[workspaceId]/connectors/social` | GET/DELETE | Read or disconnect a workspace social binding |
+| `/api/social/post` | POST | Submit a format-validated post through Post for Me |
 | `/api/social/webhook` | POST | Receive Post for Me webhook events for post status |
 
-### LinkedIn Fallback
-
-The unified routes detect `platform === 'linkedin'` and proxy to the direct integration routes at `/api/linkedin/*`. This includes forwarding auth cookies and Set-Cookie headers (CSRF state). When Post for Me fixes their LinkedIn OAuth, remove the `if (platform === 'linkedin')` blocks in the connect, disconnect, and post routes.
-
-- **LinkedIn OAuth — no PKCE with client_secret** (extracted from CLAUDE.md, Jul 2026): LinkedIn rejects `client_secret` + `code_verifier` together with a misleading auth error. Stay confidential-client only — do NOT re-add PKCE "for defense-in-depth."
-
-LinkedIn direct routes still live at:
-- `GET /api/linkedin` — OAuth init
-- `POST /api/linkedin/access-token` — token exchange
-- `DELETE /api/linkedin/disconnect` — disconnect
-- `POST /api/linkedin/post-text` — text post
-- `POST /api/linkedin/post-image` — single image post
-- `POST /api/linkedin/post-multi-image` — multi-image post
-- `/dashboard/settings/linkedin-callback` — OAuth redirect page
+LinkedIn Quickstart connections pass
+`platform_data.linkedin.connection_type = organization`, as required by Post for Me.
+The older direct LinkedIn and X routes remain for rollback/legacy surfaces, but the
+unified and workspace connector flows no longer dispatch to them.
 
 ### Deprecated Routes
 
@@ -46,10 +37,10 @@ Old direct integration routes for YouTube, TikTok, Facebook, Instagram, and X ar
 
 ### Connection state: `social_connections`
 
-- One row per `{ publisher_id, platform }`
+- One row per `{ publisher_id, client_workspace_id, platform }` (`NULLS NOT DISTINCT`)
 - Used by Settings → Integrations to show connected/disconnected
-- `postforme_account_id` (nullable) — Post for Me's social account identifier, used for disconnect API calls and webhook mapping. NULL for LinkedIn (direct integration).
-- OAuth token payloads for LinkedIn are stored in Supabase Storage (see "Token storage" below). For Post for Me platforms, tokens are managed by Post for Me.
+- `postforme_account_id` — Post for Me's social account identifier, used for publishing, disconnect calls, and webhook mapping.
+- OAuth tokens for all six unified destinations are managed by Post for Me and are never exposed to the browser or stored in this database.
 
 ### Posting state: `content_output_posts`
 
@@ -77,38 +68,25 @@ Migration reference:
 
 ## Token Storage (Supabase Storage)
 
-**LinkedIn only** — tokens stored in the **`oauth_tokens`** bucket (server-side). The bucket is private; only the service role can read/write.
-
-Path pattern: `oauth_tokens/{publisherId}/linkedin/token.json`
-
-Code uses `OAUTH_TOKENS_BUCKET` from `@/lib/social/oauth-tokens-storage`.
-
-**All other platforms** — tokens are managed by Post for Me. We don't store or handle OAuth tokens for YouTube, TikTok, Facebook, Instagram, or X.
+The unified six-platform flow stores no provider OAuth tokens. Post for Me manages
+them; A47 stores only the provider account identifier and public display metadata.
 
 ## Posting Lifecycle
 
-### Post for Me platforms (YouTube, TikTok, Facebook, Instagram, X)
+### Post for Me platforms (all six)
 
 1. Authenticate user session.
-2. Look up `content_outputs` by `content_output_id` and verify ownership via `runs.publisher_id`.
-3. Look up `postforme_account_id` from `social_connections`.
-4. Immediately upsert `content_output_posts` `{ status: 'uploading' }`.
-5. **Fire-and-forget** via `after()`:
+2. For workspace publishing, authorize the actor and verify the output belongs to that exact workspace.
+3. Derive the valid destinations from the run format/spec and actual generated output; reject invalid combinations again on the server.
+4. Look up `postforme_account_id` from the same workspace's `social_connections` row.
+5. Immediately upsert `content_output_posts` `{ status: 'uploading' }`.
+6. **Fire-and-forget** via `after()`:
    - Prepare media URLs (`prepareMediaForPostForMe()` — generates signed URLs for private Supabase content).
    - Submit to Post for Me's `POST /v1/social-posts` with media, caption, and platform configurations.
    - On immediate rejection: mark as failed.
    - On successful submission: exit `after()` — status updates come via webhook.
-6. **Webhook** (`/api/social/webhook`) receives `social.post.result.created` or `social.post.updated` events and updates `content_output_posts` to `completed` or `failed`.
-7. **Safety net**: `cleanupStalePosts()` marks posts stuck at `uploading` for >30 minutes as failed.
-
-### LinkedIn (direct integration)
-
-1. Authenticate user session.
-2. Verify ownership.
-3. Upsert `content_output_posts` `{ status: 'uploading' }`.
-4. Upload in `after()` directly to LinkedIn's API using stored OAuth token.
-5. Update `content_output_posts` to `completed` or `failed`.
-6. On auth errors, set `social_connections.connected = false`.
+7. **Webhook** (`/api/social/webhook`) receives `social.post.result.created` or `social.post.updated` events and updates `content_output_posts` to `completed` or `failed`.
+8. **Safety net**: `cleanupStalePosts()` marks posts stuck at `uploading` for >30 minutes as failed.
 
 ### Frontend polling
 
@@ -131,7 +109,7 @@ Post for Me supports per-platform configurations via `platform_configurations` i
 | X | `reply_settings`, `poll` |
 | LinkedIn | caption only (base config) |
 
-**Known limitation**: X/Twitter thread splitting is NOT supported by Post for Me. Long text posts to X are truncated to 280 characters.
+**Known limitation**: X thread splitting is not supported by Post for Me. The composer therefore enforces a 280-character single-post limit.
 
 ## Content Capabilities
 
@@ -150,7 +128,7 @@ Availability is **content-based**: which platforms a given output can be posted 
 | Facebook | Video, photo, multi-photo | Post for Me | Free |
 | Instagram | Reels, single image, carousel | Post for Me | Free |
 | X (Twitter) | Video, text, image | Post for Me | Free |
-| LinkedIn | Text, single image, multi-image | Direct integration | Free |
+| LinkedIn | Text, single image, multi-image | Post for Me | Included |
 
 **Post for Me pricing**: $10/mo for 1,000 posts. Unlimited social accounts. No per-platform fees.
 
@@ -159,10 +137,7 @@ Availability is **content-based**: which platforms a given output can be posted 
 | Variable | Purpose |
 |----------|---------|
 | `POSTFORME_API_KEY` | Post for Me API authentication (Bearer token) |
-| `POSTFORME_WEBHOOK_SECRET` | Webhook signature validation (optional) |
-| `LINKEDIN_CLIENT_ID` | LinkedIn OAuth app (direct integration) |
-| `LINKEDIN_CLIENT_SECRET` | LinkedIn OAuth app (direct integration) |
-| `LINKEDIN_REDIRECT_URI` | LinkedIn OAuth redirect (points to `/dashboard/settings/linkedin-callback`) |
+| `POSTFORME_WEBHOOK_SECRET` | Webhook signature validation (required; endpoint fails closed without it) |
 
 All other platform env vars (YouTube, TikTok, Facebook, Instagram, X) are no longer needed — Post for Me's Quickstart mode provides its own app credentials.
 
@@ -171,7 +146,7 @@ All other platform env vars (YouTube, TikTok, Facebook, Instagram, X) are no lon
 ### Post for Me integration
 - `src/lib/social/postforme-client.ts` — API client (auth URLs, posting, webhooks)
 - `src/lib/social/prepare-media.ts` — Media URL adapter (signed URLs for private content)
-- `src/app/api/social/connect/route.ts` — Unified connect (dispatches to Post for Me or LinkedIn)
+- `src/app/api/social/connect/route.ts` — Unified Post for Me connection
 - `src/app/api/social/callback/route.ts` — Post for Me OAuth callback handler
 - `src/app/api/social/disconnect/route.ts` — Unified disconnect
 - `src/app/api/social/post/route.ts` — Unified posting (fire-and-forget)
@@ -190,11 +165,6 @@ All other platform env vars (YouTube, TikTok, Facebook, Instagram, X) are no lon
 - `src/components/settings/IntegrationsTab.tsx` — Connect/disconnect UI
 - `src/components/settings/SocialConnectModal.tsx` — OAuth connect modal with third-party notice
 
-### LinkedIn direct integration
-- `src/app/api/linkedin/` — OAuth + posting routes
-- `src/app/dashboard/settings/linkedin-callback/page.tsx` — OAuth redirect page
-- `src/lib/social/oauth-tokens-storage.ts` — Token bucket management
-
 ### Deprecated (rollback safety)
 - `src/app/api/_deprecated-social/` — Old direct integration routes for YouTube, TikTok, Facebook, Instagram, X. Remove after stable Post for Me operation.
 
@@ -205,4 +175,4 @@ All other platform env vars (YouTube, TikTok, Facebook, Instagram, X) are no lon
    - Dev: `http://localhost:3000/api/social/callback`
    - Production: `https://your-domain.com/api/social/callback`
 3. Copy the API key to `POSTFORME_API_KEY` env var
-4. (Optional) Register a webhook at `POST /v1/webhooks` pointing to `/api/social/webhook` with events: `social.post.result.created`, `social.post.updated`, `social.account.updated`
+4. Register a webhook at `POST /v1/webhooks` pointing to `/api/social/webhook` with events: `social.post.result.created`, `social.post.updated`, `social.account.updated`

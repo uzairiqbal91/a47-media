@@ -167,7 +167,9 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON FUNCTIO
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON FUNCTIONS TO service_role;
 ```
 
-**Every function a migration creates is EXPLICITLY granted `EXECUTE` to `anon` and `authenticated` at creation time.** The grants are attached *directly*, not inherited from `PUBLIC`. Which is precisely why `REVOKE EXECUTE … FROM PUBLIC` does **not** lock down a `SECURITY DEFINER` function on this project — and why `CREATE OR REPLACE` silently re-opens one you previously revoked.
+**Every function a migration creates is EXPLICITLY granted `EXECUTE` to `anon` and `authenticated` at creation time.** The grants are attached *directly*, not inherited from `PUBLIC`. Which is precisely why `REVOKE EXECUTE … FROM PUBLIC` does **not** lock down a `SECURITY DEFINER` function on this project.
+
+> 🔬 **Correction (2026-07-25, PR #442).** This line used to end "— and why `CREATE OR REPLACE` silently re-opens one you previously revoked." It does not. Default privileges fire on object *creation*; `CREATE OR REPLACE` of an existing function reuses the same OID and preserves its ACL. The re-open cases are a fresh `CREATE` and a `DROP`+`CREATE` (which is what a signature change is). See [`../security-issues/supabase-default-privileges-revoke-public-insufficient.md`](../security-issues/supabase-default-privileges-revoke-public-insufficient.md) for the measured table and the hazard that actually bites — an explicit `GRANT … TO authenticated` carried forward in a copied migration body.
 
 Proven live in the harness, 2026-07-14:
 

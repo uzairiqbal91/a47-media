@@ -9,11 +9,24 @@ A staff-managed container for one client's brand setup, content, and agent confi
 
 Access follows a single predicate: a workspace may be acted on by its creator or by any staff member. Reads and writes use the same rule — an earlier model that kept writes creator-only while letting reads widen to all staff was the source of a recurring bug, because a surface that lists workspaces and a surface that opens them then disagree about who is allowed in (see Cross-staff visibility).
 
+### Sample Lens
+The first brand-voice profile derived for a client workspace, extracted from a handful of the client's own existing pieces. It is the pipeline's starting point and a working draft, never the voice content is generated from — that role belongs to the Master Lens.
+
+### Q&A Lens
+The intermediate brand-voice profile produced from the client's answers to the onboarding interview, combining what the writing samples showed with what the client said about themselves. It is a step on the way to the Master Lens rather than a destination: the pipeline generates it and consumes it without surfacing it as something the account manager reviews.
+
 ### Master Lens
-The brand-voice profile bound to a client workspace that governs how its content sounds. A workspace becomes production-eligible only once its Master Lens reaches the Definitive state; until then it has no lens or only draft versions.
+The brand-voice profile bound to a client workspace that governs how its content sounds, synthesized from the Sample Lens and the Q&A Lens. A workspace becomes production-eligible only once its Master Lens reaches the Definitive state; until then it has no lens or only draft versions.
+
+### Lens version
+An immutable snapshot of a lens's content. Every generation or edit writes a new version rather than mutating the previous one, so a lens is a series of versions rather than a single mutable document, and exactly one version of each lens is *current* at a time.
+
+Status lives on the version, not on the lens: **current** means "the latest snapshot", while **Definitive** means "the one promoted into effect". The two are independent, which is what allows a Definitive version and a newer draft to coexist after a re-generation.
 
 ### Definitive
 The status of the Master Lens version promoted to a workspace's canonical, in-effect brand voice, as opposed to draft versions. A client workspace surfaces in Mission Control only when its current Master Lens version is Definitive; a lens-less or draft-only workspace is gated out and lives in the Clients CRM instead.
+
+Definitive is a property of a **version**, not of the lens, and promotion changes only that status — it never rewrites the version's content. Two consequences follow. Re-generating produces a new current version that is not Definitive, so a workspace can hold a Definitive version and a newer draft at once, and promotion is what moves the status forward rather than the act of generating. And because the content is untouched by promotion, a version's stored content is not evidence of its own status: anything deciding whether a lens is Definitive must read the status the promotion actually sets, not a copy of it embedded in the content. Promotion is also idempotent — re-promoting an already-Definitive version is a no-op that reports the existing state rather than an error.
 
 ### Mission Control
 The staff cockpit that lists every client workspace whose Master Lens has reached the Definitive state, with per-workspace production stats. It is gated to Definitive clients; the broader Clients CRM lists all client workspaces regardless of lens status.
@@ -38,7 +51,11 @@ A field on a record that only the server may set, even where the client owns the
 
 Enforcement belongs at the database boundary, as a rule that rejects the write unless the writer is the service identity. Two tempting alternatives do not work: revoking the client's privilege on the individual field silently does nothing while they hold a write grant over the whole record, and a check in the application route is bypassed entirely by a direct API call. The guard must cover every way a forged value can enter — a record *created* already carrying one is the same breach as one *edited* into that state.
 
+Narrowing *who* may reach the record never substitutes for this. An access rule that admits fewer people is row-scoped by nature: it cannot distinguish one field from another, so whoever it still admits can write every field they hold a grant over — including the server-owned ones. The two are layers, and the field-level guard is the one that survives the access rule being loosened later.
+
 Which write verbs that means turns on **what the legitimate creation writes**, not on who performs it — the creator is typically the owner's own client in either case, so identity does not tell the cases apart. Where the record is born carrying a value the guard can name — a fixed default — creation can and must be guarded, admitting that one value and rejecting every other. Where creation *is* the field's real authoring path, writing a value only the server could have decided, no rule can separate the legitimate creation from a forged one: creation goes unguarded and only later edits are guarded, leaving creation-time forgery an accepted residual rather than an absence of risk — one to state plainly, and to close by constraining the field's permitted *values* if it ever becomes load-bearing. Copying another guard's verb coverage is therefore unsafe in both directions: too narrow leaves a breach, too wide rejects every legitimate write and takes the feature down, and both fail silently. Record the reasoning alongside the guard — an unexplained verb scope is what the next guard copies.
+
+A verb can also be too coarse *within itself*. Where the guarded field references another record and is defined to clear itself when that record is deleted, the database performs that clearing as an ordinary edit against the guarded row — indistinguishable, to a guard that only compares old and new values, from a client's forgery. A guard rejecting every edit therefore rejects the database's own cleanup and aborts the deletion that provoked it, disabling a capability the referenced record's access rules deliberately permit; and because the guard exempts unauthenticated sessions, the failure is invisible to any check run as plain administrative SQL. What separates the two cases is not the writer but whether the referenced record still exists: by the time the cleanup edit runs it is already gone, and a client cannot manufacture that state without first performing the deletion that would have cleared the field anyway. Enumerating verbs is thus necessary and not sufficient — the *causes* of a verb have to be enumerated too, and a guard is only proven by exercising both directions against a real database: the forged write rejected, and the legitimate deletion still succeeding.
 
 ## Compliance gate
 
@@ -49,7 +66,7 @@ The fail-closed control a regulated content piece must pass before it can publis
 A unit of regulated content tracked through the gate, carrying its own status and version and bound to a workspace and an underlying content output. A piece exists only for regulated workspaces; non-regulated content never enters the gate.
 
 ### Review status
-The non-regulated approval representation: a decided/draft/published state carried directly on the content output, distinct from the Compliance piece's status. It is the store the publish route's own approval gate reads for non-regulated content — where no Compliance piece exists, so the Publish chokepoint proper is a no-op — set by a legacy review action that explicitly refuses to decide regulated content.
+The non-regulated approval representation: a decided/draft/published state carried directly on the content output, distinct from the Compliance piece's status. It is the store the approval gate reads for non-regulated content — where no Compliance piece exists, so the Publish chokepoint proper is a no-op — set by a legacy review action that explicitly refuses to decide regulated content. Every surface that can post client content outward enforces that gate, and each reads the state from the content output itself rather than from anything the caller supplies; a surface that skipped it would void the gate for all of them, since the same operator can reach any of them.
 
 Approval therefore lives in two disjoint stores keyed by regulated-ness: the Compliance piece for regulated content, the review status for everything else. Any action that must void approval on edit has to clear whichever store applies — voiding only the compliance piece leaves a non-regulated output approved and publishable, since the publish route still reads an untouched review status.
 
@@ -227,6 +244,101 @@ The feed entry and its anchor run must mirror the generation's real state across
 ### Research provenance
 The record of the external sources an agent consulted to produce a piece, surfaced on the published output — a footnote or byline for text and graphics, a caption for video and audio — and enforced by a hard publish gate: a piece whose claims rest on research cannot publish without its sources attached. Provenance travels with the content across every format (a video carries it via the optional article link), so the source trail is a property of the piece, not of the surface that happens to render it. It is distinct from the compliance gate: provenance answers *where a claim came from*, the compliance gate answers *whether the piece may ship* — a regulated piece must clear both.
 
+### Internal publish
+The client-workspace publish action that runs the entire publish gate chain and flips a piece's Review status to published without posting to any external account — a deliberate dry run of everything except the outward call. It now sits alongside real external posting on the same client-workspace surface rather than standing in for it: the two are separate actions, and marking a piece published internally still posts nothing outward. An audit that reads the internal publish as proof no real publishing exists is misreading a gate as an absence.
+
+## Source grounding
+
+### Grounded judge
+The single primitive that asks a model whether one block of untrusted text answers a question, used by every gate that has to decide whether writing is supported by evidence. It returns an enum verdict plus a bounded score and nothing else — deliberately no free-text field a fetched page could populate and a downstream consumer would read — and it never sees a URL or outlet name unless the caller explicitly declares those labels meaningful. A judgment that does not complete resolves to a distinguishable closed sentinel rather than a verdict, so a caller can tell a provider outage from a genuine rejection.
+
+Its verdicts are **not reproducible run to run**, even at zero temperature. Any claim that a change improved or regressed a grounded-judge outcome has to be a rate measured over repeated trials on a fixed evidence set, never a single observation.
+
+### Source verification
+The gate that decides whether a retrieved source is allowed to inform a piece at all: the platform fetches each candidate page itself, extracts the article body, and asks a Grounded judge the weak question — does this page substantiate the topic. Only survivors are eligible to reach the writer; which of them actually do is the Cited set. Each cited survivor's Verified excerpt is persisted as the record of what was actually checked. It fetches through the audited outbound chokepoint and refuses anything that is not real markup, because a link the retrieval layer supplied is attacker-influenced and its verdict gates publication.
+
+### Cited set
+The bounded set of verified sources a piece is actually built on — the survivors that both inform the writer and are persisted as that piece's evidence. Source verification can return more survivors than a piece will ever cite, so the set is cut: anything without a citable identity is dropped, and the remainder is capped.
+
+The cut happens exactly once, before the writer runs, and that singularity is load-bearing rather than tidy. The Claim check judges only the persisted evidence, so a source the writer read but the piece did not persist is material the gate cannot substantiate — the piece states something true and is refused for it. Cutting on one side only reintroduces that gap even when every individual excerpt is aligned, which makes set membership as much a part of evidence parity as the excerpt text is. When nothing survives the cut, the piece is refused rather than written with no evidence.
+
+### Verified excerpt
+The bounded slice of a source page kept as evidence after Source verification passes — the topic-relevant window of the article body, not the head of the page. It is deliberately not the whole page and deliberately not chrome: menus, teasers and bylines satisfy the weak verification question while carrying none of the specifics a later check will test, so an excerpt selected blindly from the top of a page silently starves every downstream gate. Each excerpt carries a version marker recording which evidence contract produced it, which lets a later gate skip material it was never calibrated for instead of refusing it forever.
+
+### Claim check
+The publish-time gate that asks a Grounded judge the strong question — is every checkable fact and every outlet attribution in the shipping body supported by this piece's Verified excerpts. It judges the text that actually ships, not a fragment of it, and it re-fetches nothing: the excerpts are the only trustworthy record of what the sources said when they were verified, and re-reading a live page at publish would reopen the window between verification and publication. It gates facts and attributions only — interpretation, analysis and prediction are not claims an excerpt can substantiate. It fails closed and carries an operator kill switch for a judge-provider outage.
+
+### Pinned source
+A source the operator named rather than retrieval found, guaranteed a place in the Cited set. Retrieval may add sources around it but may never displace it, and the cited-set cap bounds only the searched remainder — otherwise an operator who supplies more sources than the cap allows makes the guarantee unsatisfiable. Being pinned is about provenance authority, not quality: it does not exempt the source from being fetched and excerpted by us, and it does not exempt the piece from the Claim check, which still judges the body against the pinned excerpt like any other evidence.
+
+A pinned source also changes what a read failure means. Because the guarantee is that shipped content cites what the operator named, a URL that cannot be read produces no content at all — there is no excerpt to cite, and a degraded piece would be one that cites material nobody read.
+
+### Silent substitution
+The failure mode where a piece is produced from evidence the operator did not supply, while presenting itself as sourced from evidence they did. Its signature is a request that names a source and a pipeline that only accepts a query: the named source is discarded, a search string is inferred from it, and whatever retrieval returns becomes the piece's evidence. Nothing errors, so the operator has no signal — and whether their source ends up cited at all is decided by whether the search happened to re-find it.
+
+It is more dangerous than a visible refusal, which is why the two must not be traded off against each other. A refusal costs the operator a turn; a substitution costs them the ability to know what the piece was built on, and it is worst precisely where sourcing matters most — named people, health, casualties. Any surface that accepts a source therefore has to accept it *as* a source, and a path that can silently fall back to searching the topic is the defect rather than a graceful degradation.
+
+### Trust class
+Whether a candidate source was named by the operator or found by retrieval, used to decide which fetch-time restrictions apply to it. Restrictions that exist to defend against retrieval choosing a hostile or unreadable target can be relaxed for a Pinned source, because the operator naming it is the editorial decision those restrictions were standing in for.
+
+Trust and provenance are separate axes and they diverge at exactly one place: a destination reached by following a link out of an operator-named source is still that operator's citation by provenance, but holds retrieval-class trust. Collapsing them looks like a simplification and lets a hostile page launder an otherwise-restricted target into the trusted class through its own outbound link. The marker also rides the individual candidate rather than the call — a single verification batch normally mixes operator-named and retrieved candidates, so a call-level flag would silently relax the restriction for the retrieved ones too.
+
+A relaxation is only worth granting where the platform can actually read the target. Trust is permission, not capability: exempting a host we have no reader for means fetching its login wall and citing the chrome, which is worse than the refusal it replaced.
+
+### URL resolution gate
+The per-turn obligation that every link in an operator's message be accounted for before that turn may produce content. Only two outcomes discharge it: the link was read as a source, or it was routed to a reader as a visual reference. A link that could not be read does not discharge it — that turn produces nothing at all, rather than content minus the source the operator named. It exists because the measured failure was the model declining to read a pasted link and drafting anyway, so the obligation is created from the operator's own message at turn start, whether or not the model acknowledges the link.
+
+Only a server-side result may discharge it. Anything the model asserts about a link is an argument, and arguments do not clear the gate — otherwise the guarantee reduces to an instruction the model can decline. Its failure directions are asymmetric: a gate that stays closed on a source that was read costs a turn and is visible, while a gate cleared by evidence about anything other than the link itself restores the exact defect it was built to prevent, invisibly.
+
+## Help & product knowledge
+
+### Help Assistant
+The in-product chat surface that answers questions about the platform itself — what a feature does, what it costs, where to find it. It is scoped to the product and declines everything else, and it resolves the asker's tier server-side rather than accepting any claim from the client, so a self-serve user is never told about staff-only surfaces. A route the client says it is on is a hint that only selects which surface to prefer; it is matched against the tier's own known routes and otherwise ignored.
+
+### Derived fact
+A user-facing statement rendered from the same constant that drives the behavior it describes, rather than transcribed by hand. The rule that produces one is *import the fact, never type it*: a number typed into help copy is a claim that can silently diverge from the product, while a rendered one cannot.
+
+Deriving is necessary but not sufficient. A constant whose name implies a global limit may in fact be enforced per-variant, in which case the derived sentence is sourced correctly and is still false. A derived fact is true only if the constant it reads is the value the runtime actually enforces for every variant the sentence covers — so a limit that varies by variant needs a named per-variant accessor, and the copy either calls it or enumerates the variants that differ.
+
+### Anti-rot guard
+A test whose purpose is to fail when product copy drifts away from the product, rather than to check that the copy is correct today. It asserts that content contains its renderer's exact output, so a changed price or an added model flows through with no test edit, while a reintroduced retired claim goes red.
+
+An anti-rot guard checks provenance, not truth: it cannot tell that a correctly-sourced sentence is false, because both sides of its comparison come from the same source. Guards written as pure negatives ("this retired term is absent") also pass trivially on empty content, so each needs a companion assertion that the content is substantial, and a guard that scans source text can only support negative claims — an identifier survives in an unused import long after the code stops calling it.
+
+## Operator console & reviewer
+
+### AI reviewer
+The pre-publish quality judge that scores every outbound piece across four lenses — brand-voice adherence against the workspace's Editorial guideline, AI-slop detection, platform fit, and hook quality — and routes the piece on its verdict: ship, bounded auto-rewrite, or the operator queue. Factual accuracy is not its job; the existing fail-closed gates (source verification, claim check, compliance) stay authoritative and the reviewer surfaces their verdicts rather than re-judging them.
+
+### Router mode
+The earned per-client state where an AI reviewer pass auto-ships a non-sensitive piece with no human touch. Every client starts in review-assist (the reviewer annotates, a human still approves everything) and graduates to router mode only on measured reviewer precision; sampled human spot-checks continue after graduation, and a kill switch reverts a client to review-assist instantly.
+
+### Proposed rule
+The unit of the learning loop: a per-workspace candidate rule distilled from operator edit diffs, rejection reasons, client feedback, or post performance, which takes effect only when the operator approves it into the client's Editorial guideline. Learning is visible and auditable by construction — no silent memory, no cross-workspace leakage.
+
+### Sensitive item
+A piece that requires client sign-off before publishing, decided by per-workspace sensitivity rules (topics, advertiser mentions, categories) or an operator's manual flag. Sensitivity is the only thing that puts a client in the approval path — everything else ships on A47's own review, which is what keeps the client from becoming the throughput bottleneck.
+
+### Client link
+A shareable no-login magic-link page — the client's only touchpoint with the platform. Two kinds exist: a review page where the client approves, rejects, or comments on a Sensitive item, and a report page exposing the advertiser-facing report pack. There is deliberately no client login or portal.
+
+### Coverage plan
+A per-client production contract — cadence, format mix, platform mix, and sensitivity rules — that the workspace agent executes continuously in the autopilot posture, while the operator tunes the plan and clears exceptions instead of producing pieces by hand.
+
+## Testing & verification
+
+### Vacuous guard
+A test or check that passes whether or not the thing it exists to catch is present, so it reports a safety it never verified. It is worse than no guard, because it is believed — and it fails silently, since its failure mode is *not catching something* rather than asserting a wrong value.
+
+Vacuity has four distinct causes and no single reading heuristic finds them all: matching an identifier that survives in an unused import rather than binding to the call; asserting against a fixture shape the real source never produces; comparing two values that both come from the same source, which is a tautology (see **Anti-rot guard**); and simply having no test on the guard at all. The last is the one a **Mutation probe** cannot see, and two things quietly produce it — a stub that receives a callback and never fires it, and a matcher that ignores unexpected keys, so an assertion built on it can never notice one that stopped being written.
+
+### Mutation probe
+*Avoid:* red-then-green
+
+The house check that a guard is not vacuous: change exactly one thing in the source that removes the guard, run the tests that should cover it, confirm the *predicted* test goes red, then restore and re-confirm green. It is a targeted manual check scoped to the change under review, not a mutation-testing framework or a codebase-wide sweep.
+
+The bar is isolation, not redness. A probe that removes a whole mechanism and reddens several tests at once proves only that those tests touch it — one mutation per behavior is what proves each test holds a distinct one. Because the probe starts from a test and asks whether it binds, it structurally cannot see a guard that has **no** test; that gap needs the inverse sweep, which starts from the change's defensive lines and asks which test names each one.
+
 ## Platform & hosts
 
 ### Canonical host
@@ -236,11 +348,14 @@ Auth session cookies are scoped to the exact host that set them, so the www and 
 
 ## Relationships
 
+- A **Mutation probe** is how a **Vacuous guard** is detected; an **Anti-rot guard** is one guard family with its own characteristic vacuity (it checks provenance, not truth, so both sides of its comparison come from the same source).
 - A **Schema baseline** must reproduce the auto-grant behaviour that governs every **SECURITY DEFINER function**, or tests written against it are theatre.
 - A **SECURITY INVOKER function** runs as the caller and stays RLS-constrained; a **SECURITY DEFINER function** runs as its owner and does not. A read-only staff-status gate relies on the former; the classic staff-gate *bypass* is the latter mistakenly granted to signed-in callers.
 - A **Prepared migration** is graduated onto the **Schema baseline** by date; until it is — and unless the whole file is applied by hand, not just its headline statements — production and a baseline rebuild can silently diverge.
 - A **Client workspace** is single-owner for writes but visible to and openable by all staff through **Cross-staff visibility**; a **Regulated workspace** is a **Client workspace** with a compliance jurisdiction configured.
 - A **Client workspace** surfaces in **Mission Control** only when its **Master Lens** is **Definitive**; otherwise it appears only in the broader Clients CRM.
+- The three lenses are one sequence, not three independent artifacts: a **Sample Lens** is derived from the client's own writing, a **Q&A Lens** adds what the onboarding interview surfaced, and a **Master Lens** is synthesized from both. Only the Master Lens is ever promoted to **Definitive**, and only a Definitive Master Lens seeds the **Editorial guideline**.
+- Every lens is a series of **Lens versions**. *Current* and **Definitive** are separate statuses on a version, which is why re-generating a promoted lens leaves the Definitive version intact and adds a newer draft alongside it.
 - A **Compliance piece** belongs to one **Regulated workspace** and has at most one live **Approved artifact**.
 - The **Ruleset** supplies both the **Disclaimer** set and the prohibited phrases the **Advisory check** scans for.
 - The **Publish chokepoint** enforces the **Approved artifact**, the current **Ruleset**, **Separation of duties** (transitively, via the approval it requires), and a clean caption.
@@ -253,3 +368,5 @@ Auth session cookies are scoped to the exact host that set them, so the www and 
 - A **Run** anchors exactly one **Format spec**; a free-form run additionally carries a **Format intent**, whose **Modality** — not the anchored spec — decides which generation machinery runs (the **Preset anchor** pattern).
 - An agent-triggered media generation is made workspace-visible by the **Feed bridge**, which anchors it to a lightweight **Run** whose status mirrors the generation's lifecycle.
 - A published piece carries its **Research provenance** across every format, gated at publish; a **Regulated workspace**'s piece must clear both that gate and the **Publish chokepoint**.
+- **Source verification** and the **Claim check** are the same **Grounded judge** asked two different questions at two different times: the weak one (does this page substantiate the topic) before the writer runs, the strong one (is every claim and attribution supported) at publish. They share evidence in one direction only — verification produces the **Verified excerpt**, and the claim check judges against nothing else. What the writer reads and what the claim check judges must therefore match on two axes, not one: the same excerpt text per source, and the same **Cited set** of sources.
+- **Research provenance** and the **Claim check** answer different questions about the same sources: provenance asks whether the sources are *attached*, the claim check asks whether they *support what was written*. A piece can satisfy one and fail the other.

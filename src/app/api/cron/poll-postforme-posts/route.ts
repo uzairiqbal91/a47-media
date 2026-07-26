@@ -29,16 +29,30 @@ export const maxDuration = 60
 
 /**
  * Only reconcile posts whose status transitions are driven by Post for Me.
- * LinkedIn and X use direct integrations — their status comes from our own
- * code paths, so they don't need (and shouldn't be touched by) this cron.
+ *
+ * As of ENG-89 that is ALL SIX destinations. LinkedIn and X used to be direct
+ * integrations that settled `content_output_posts` synchronously in-request, so
+ * this cron deliberately skipped them. They are now submitted to Post for Me
+ * like every other platform, and their only settlement path is the async
+ * webhook — so they need this fallback MORE than the original four, not less.
+ * Keep this list in sync with VALID_SOCIAL_PLATFORMS minus `wordpress`.
  */
-const PFM_PLATFORMS: SocialPlatform[] = ['youtube', 'tiktok', 'facebook', 'instagram']
+const PFM_PLATFORMS: SocialPlatform[] = [
+  'youtube',
+  'tiktok',
+  'facebook',
+  'instagram',
+  'linkedin',
+  'x',
+]
 
 const PLATFORM_NAMES: Record<string, string> = {
   youtube: 'YouTube',
   tiktok: 'TikTok',
   facebook: 'Facebook',
   instagram: 'Instagram',
+  linkedin: 'LinkedIn',
+  x: 'X',
 }
 
 const ALLOWED_URL_HOSTS: Record<string, string[]> = {
@@ -46,6 +60,8 @@ const ALLOWED_URL_HOSTS: Record<string, string[]> = {
   tiktok: ['tiktok.com'],
   facebook: ['facebook.com', 'fb.com', 'fb.watch'],
   instagram: ['instagram.com'],
+  linkedin: ['linkedin.com'],
+  x: ['x.com', 'twitter.com', 't.co'],
 }
 
 function isUrlAllowedForPlatform(url: string, platform: string): boolean {
@@ -75,17 +91,23 @@ export async function GET(request: NextRequest) {
   const startedAt = Date.now()
 
   // Find rows stuck at `uploading` with a Post for Me post id to query.
-  // Skip rows older than 24h — Post for Me's retention may not cover those,
+  // Skip rows not touched in 24h — Post for Me's retention may not cover those,
   // and the 30-min staleness cleanup will mark them failed anyway.
+  //
+  // Freshness is measured on `updated_at`, NOT `created_at`: `try_claim_post_upload`
+  // re-claims an existing (content_output_id, platform) row on retry rather than
+  // inserting a new one, so `created_at` still holds the FIRST-EVER attempt's
+  // timestamp. Keying on created_at would give a re-post of any older piece zero
+  // poll recovery — exactly the gap this cron exists to close.
   const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
   const { data: rows, error } = await serviceClient
     .from('content_output_posts')
     .select('content_output_id, publisher_id, platform, external_id, payload')
     .eq('status', 'uploading')
     .in('platform', PFM_PLATFORMS)
-    .gte('created_at', twentyFourHoursAgo)
+    .gte('updated_at', twentyFourHoursAgo)
     .not('external_id', 'is', null)
-    .order('created_at', { ascending: true })
+    .order('updated_at', { ascending: true })
     .limit(50)
 
   if (error) {
