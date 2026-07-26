@@ -91,4 +91,46 @@ describe('POST /api/content-feed/[id]/retry-graphic', () => {
     const res = await POST({} as never, { params })
     expect(res.status).toBe(404)
   })
+
+  /**
+   * The OTHER authorization arm — a personal-workspace row with no `client_workspace_id`, which falls
+   * back to the run's owner. Every case above pins `ws-1`, so this branch shipped unexecuted: both
+   * its allow and its refuse could have been inverted and the suite stayed green.
+   */
+  describe('a row with no client workspace falls back to run ownership', () => {
+    beforeEach(() => {
+      row = {
+        id: 'co-1',
+        run_id: 'run-1',
+        client_workspace_id: null,
+        infographic_image: { status: 'failed' },
+        runs: { publisher_id: 'owner-1' },
+      }
+    })
+
+    it('403s a signed-in stranger, and never reaches the queue', async () => {
+      authedUser = { id: 'not-the-owner' }
+      const res = await POST({} as never, { params })
+      expect(res.status).toBe(403)
+      expect(requeueMock).not.toHaveBeenCalled()
+      // The workspace predicate is not consulted at all — there is no workspace to resolve.
+      expect(resolveActorMock).not.toHaveBeenCalled()
+    })
+
+    it('allows the run owner', async () => {
+      authedUser = { id: 'owner-1' }
+      const res = await POST({} as never, { params })
+      expect(res.status).toBe(200)
+      expect(requeueMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('403s when the run row is unreadable, rather than defaulting open', async () => {
+      // An absent join must not compare `undefined !== user.id` in the permissive direction.
+      row = { id: 'co-1', run_id: 'run-1', client_workspace_id: null, infographic_image: { status: 'failed' }, runs: null }
+      authedUser = { id: 'owner-1' }
+      const res = await POST({} as never, { params })
+      expect(res.status).toBe(403)
+      expect(requeueMock).not.toHaveBeenCalled()
+    })
+  })
 })

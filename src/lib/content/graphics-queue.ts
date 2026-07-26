@@ -130,16 +130,31 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
     // measures from when THIS render began rather than from when the run was created (see
     // GraphicsQueueMeta) — one write, no window where the status says rendering and the clock does
     // not exist.
-    const { data: claimed } = await client
-      .from('runs')
-      .update({
-        status: RUN_STATUS_RENDERING,
-        metadata: withQueueMeta(row.metadata, { ...meta, rendering_started_at: new Date().toISOString() }),
-      })
-      .eq('id', row.id)
-      .eq('status', RUN_STATUS_AWAITING_IMAGE)
-      .select('id')
-      .maybeSingle()
+    //
+    // The claim is inside its own try because this function's contract is that it NEVER throws: a
+    // rejecting claim (a dropped connection, a PostgREST blip) would otherwise escape the try below
+    // and 500 the whole cron — the one failure mode "a cron nobody notices has stopped working"
+    // describes. A rejection is treated exactly like a lost claim: we did not win this row, so we do
+    // not render it.
+    let claimed: { id: string } | null = null
+    try {
+      const { data } = await client
+        .from('runs')
+        .update({
+          status: RUN_STATUS_RENDERING,
+          metadata: withQueueMeta(row.metadata, { ...meta, rendering_started_at: new Date().toISOString() }),
+        })
+        .eq('id', row.id)
+        .eq('status', RUN_STATUS_AWAITING_IMAGE)
+        .select('id')
+        .maybeSingle()
+      claimed = data as { id: string } | null
+    } catch (claimError) {
+      console.error(
+        `[graphics-queue] claim threw for run ${row.id} (treated as a lost claim):`,
+        claimError instanceof Error ? claimError.message : claimError,
+      )
+    }
 
     if (!claimed) {
       result.skipped++
@@ -149,7 +164,12 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
 
     try {
       await renderClaimedGraphic(client, row.id)
-      await client
+      // The completion write is CHECKED. Unchecked, a failure here left the row at `rendering` with
+      // its picture already attached, and the stranded-render sweep 30 minutes later would then call
+      // a graphic that exists and is sitting in the operator's feed a FAILURE — telling them to pay
+      // for a re-render of work that landed. `resolveStrandedGraphicRun` now recognises that case,
+      // and this log is how it stops being invisible.
+      const { error: completionError } = await client
         .from('runs')
         .update({
           status: 'completed',
@@ -158,6 +178,13 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
         })
         .eq('id', row.id)
         .eq('status', RUN_STATUS_RENDERING)
+      if (completionError) {
+        console.error(
+          `[graphics-queue] render landed but the completion write failed for run ${row.id} — the ` +
+            `stranded-render sweep will reconcile it:`,
+          completionError.message,
+        )
+      }
       result.rendered++
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
@@ -166,8 +193,10 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
       // more. Terminal on the first occurrence.
       const terminal = err instanceof GraphicRefusedError || attempt >= MAX_GRAPHIC_ATTEMPTS
       if (terminal) {
-        await failGraphicRun(client, row, message, attempt)
-        result.failed++
+        // Counted only when the write actually landed — the counter is what the cron logs and what a
+        // monitor would trend, so it has to describe rows that really reached a terminal state.
+        if (await failGraphicRun(client, row, message, attempt)) result.failed++
+        else result.skipped++
       } else {
         await client
           .from('runs')
@@ -185,6 +214,14 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
 
   return result
 }
+
+/**
+ * Review states an arriving picture must return to `draft` (the non-regulated publish gate).
+ *
+ * `draft` has nothing to void; re-drafting a `published` piece would misreport what is already live.
+ * The same list `edit-text/route.ts` uses for the identical gap.
+ */
+const VOIDABLE_REVIEW_STATES = ['approved', 'pending_review', 'rejected']
 
 /** The provider refused this graphic on content grounds. Retrying cannot change that answer. */
 export class GraphicRefusedError extends Error {}
@@ -278,11 +315,43 @@ async function renderClaimedGraphic(client: SupabaseClient, runId: string): Prom
     styleGuidance: intent?.description ?? existing?.style_guidance ?? null,
   })
 
+  // The picture arriving AFTER the row is what makes "approved, then the artwork changed" reachable
+  // for the first time: before ENG-179 the row did not exist until the image did, so nobody could
+  // approve a graphic that had no picture. Now the card is approvable the moment the copy lands
+  // (`ContentFeedItem.tsx` offers Approve on a `draft` graphic with no gate on `graphicStatus`), and
+  // the image can arrive minutes later.
+  //
+  // So the void happens on BOTH tracks, right after the attach:
+  //   - non-regulated (the majority) → `content_outputs.review_status` back to `draft`, because that
+  //     column is the only gate the publish route reads and `onContentEdited` never touches it. This
+  //     mirrors `edit-text/route.ts`, where the identical gap was already found and fixed (R11/AE4).
+  //   - regulated → `onContentEdited` below, which voids the `compliance_pieces` approval.
   const { error: attachError } = await client
     .from('content_outputs')
     .update({ infographic_image: attached })
     .eq('id', output.id)
   if (attachError) throw new Error(`Failed to attach the graphic: ${attachError.message}`)
+
+  // The void is its own CONDITIONAL write, and deliberately not a decision made from the row we read
+  // at the top of this function. A render takes minutes, and the approval this exists to void is
+  // most likely granted DURING those minutes — precisely the window in which a snapshot taken before
+  // the render says `draft` and the row now says `approved`. Deciding from that snapshot would skip
+  // the void in the one case it matters. `.in(...)` re-evaluates the predicate at write time, so the
+  // database decides against the row as it actually is, and a `draft` or `published` row is
+  // untouched either way.
+  const { error: voidError } = await client
+    .from('content_outputs')
+    .update({ review_status: 'draft' })
+    .eq('id', output.id)
+    .in('review_status', VOIDABLE_REVIEW_STATES)
+  if (voidError) {
+    // Not fatal — the picture is attached and the regulated void below still runs. Losing this
+    // leaves a piece approved against artwork the approver did not see, so it is loud.
+    console.error(
+      `[graphics-queue] failed to void the legacy approval for output ${output.id}:`,
+      voidError.message,
+    )
+  }
 
   // The compliance gate hashes the piece's MEDIA, and the picture arriving after an approval changes
   // exactly that. Voiding the approval is the honest answer — the approver signed off on an artifact
@@ -306,14 +375,18 @@ async function renderClaimedGraphic(client: SupabaseClient, runId: string): Prom
  * The turn is long over by now, so the WORKER posts the chat message — `runs.conversation_id` is the
  * thread, and `agent_messages` is the same table the agent loop writes to.
  */
-async function failGraphicRun(
+export async function failGraphicRun(
   client: SupabaseClient,
   row: { id: string; metadata: unknown; conversation_id?: string | null; client_workspace_id?: string | null },
   message: string,
   attempt: number,
-): Promise<void> {
+): Promise<boolean> {
   const reason = message.slice(0, 500)
-  await client
+  // CHECKED and CAS-confirmed, because everything below it is only correct if this write landed.
+  // Unchecked, a failed run-update still patched the card to `failed` — and then the operator's
+  // Retry, whose CAS is `failed → awaiting_image` on `runs.status`, silently no-ops against a row
+  // that never left `rendering`. The button would appear to work and nothing would ever render.
+  const { data: failed, error: failError } = await client
     .from('runs')
     .update({
       status: 'failed',
@@ -322,6 +395,17 @@ async function failGraphicRun(
     })
     .eq('id', row.id)
     .eq('status', RUN_STATUS_RENDERING)
+    .select('id')
+    .maybeSingle()
+
+  if (failError) {
+    console.error(`[graphics-queue] terminal-failure write failed for run ${row.id}:`, failError.message)
+    return false
+  }
+  // Another writer (the stranded-render sweep, or a worker that finished in the same instant) already
+  // moved this run out of `rendering`. Whoever won owns the card and the notice; a second one here
+  // would overwrite a `completed` card with `failed` and post a duplicate message.
+  if (!failed) return false
 
   await patchInfographicMeta(client, row.id, { status: 'failed', error: reason, attempts: attempt })
 
@@ -330,12 +414,33 @@ async function failGraphicRun(
   // ai-images and agent read/watch paths — never by `generateContentForRun`, `routeByFormat` or the
   // infographic renderer, whose only mentions of it are comments about OTHER callers' billing. So a
   // graphic that never renders has nothing to refund, and this failure path deliberately performs no
-  // refund rather than calling a helper that would be dead code. `graphics-queue-billing.test.ts`
-  // pins that: if a charge is ever added to this path, the guard turns red and the refund must be
-  // written with it.
+  // refund rather than calling a helper that would be dead code. The `credits (U3 / R5, R11)` block
+  // in `graphics-queue.test.ts` pins that: if a charge is ever added to this path, the guard turns
+  // red and the refund must be written with it.
 
   // ONE message per failed run, never one per section (a graphic is a single piece).
   if (row.conversation_id && row.client_workspace_id) {
+    // The conversation is re-checked against the run's OWN workspace before we write into it.
+    // `runs.conversation_id` is server-set at INSERT, but unlike `client_workspace_id` and
+    // `metadata` it is not covered by the `runs_block_workspace_reanchor` trigger, so an
+    // authenticated client can UPDATE it under `runs_update_own`. Without this check, repointing it
+    // at another tenant's thread would make this worker post attacker-influenced text into that
+    // thread — a service-role write, so RLS does not stop it.
+    const { data: conversation } = await client
+      .from('agent_conversations')
+      .select('id')
+      .eq('id', row.conversation_id)
+      .eq('workspace_id', row.client_workspace_id)
+      .maybeSingle()
+
+    if (!conversation) {
+      console.error(
+        `[graphics-queue] skipped the failure notice for run ${row.id}: conversation ` +
+          `${row.conversation_id} does not belong to workspace ${row.client_workspace_id}`,
+      )
+      return true
+    }
+
     const { error: messageError } = await client.from('agent_messages').insert({
       conversation_id: row.conversation_id,
       workspace_id: row.client_workspace_id,
@@ -352,6 +457,59 @@ async function failGraphicRun(
       console.error(`[graphics-queue] failure notice insert failed for run ${row.id}:`, messageError.message)
     }
   }
+
+  return true
+}
+
+/**
+ * Resolve a graphic run the stranded-render sweep found parked in `rendering` (ENG-179 KTD4).
+ *
+ * This lives HERE, beside `failGraphicRun`, because the reaper and the worker are two writers of the
+ * same terminal states and the review that caught this found them already disagreeing: the reaper
+ * flipped `runs.status` alone, while every surface the operator actually looks at — the feed card,
+ * the detail panel, the Retry button — reads `content_outputs.infographic_image.status`. A reaped
+ * graphic therefore showed a permanent "Image queued…" spinner with no way to retry it, which is the
+ * stranded-work class this whole change exists to remove, reintroduced inside its own safety net.
+ * One writer, called by both, is what stops that recurring.
+ *
+ * It also answers a question the reaper cannot: whether the picture ALREADY LANDED. A render whose
+ * image was attached but whose completion write was lost is not a failure — telling that operator to
+ * pay for a re-render of work sitting in their feed is the expensive direction.
+ */
+export async function resolveStrandedGraphicRun(
+  client: SupabaseClient,
+  row: { id: string; metadata: unknown; conversation_id?: string | null; client_workspace_id?: string | null },
+  reason: string,
+): Promise<'completed' | 'failed' | 'skipped'> {
+  const { data: output } = await client
+    .from('content_outputs')
+    .select('id, infographic_image')
+    .eq('run_id', row.id)
+    .eq('is_current', true)
+    .maybeSingle()
+
+  const image = (output?.infographic_image ?? null) as InfographicImageMetadata | null
+
+  if (image?.image_url) {
+    // The picture is there; only the status write was lost. Complete it, CAS'd on `rendering` so a
+    // worker finishing in this same instant is never overwritten.
+    const { data: completed } = await client
+      .from('runs')
+      .update({ status: 'completed', completed_at: new Date().toISOString() })
+      .eq('id', row.id)
+      .eq('status', RUN_STATUS_RENDERING)
+      .select('id')
+      .maybeSingle()
+    if (!completed) return 'skipped'
+    if (image.status !== 'completed') {
+      await patchInfographicMeta(client, row.id, { status: 'completed', error: null })
+    }
+    return 'completed'
+  }
+
+  const meta = readGraphicsQueueMeta(row.metadata)
+  const failed = await failGraphicRun(client, row, reason, Math.max(1, meta.attempts + 1))
+  return failed ? 'failed' : 'skipped'
 }
 
 /**

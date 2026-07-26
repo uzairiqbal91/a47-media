@@ -17,16 +17,30 @@ export interface FakeDb {
   artifacts: FakeRow[]
   content_outputs: FakeRow[]
   agent_messages: FakeRow[]
+  /** The worker checks a conversation belongs to the run's workspace before posting into it. */
+  agent_conversations: FakeRow[]
   automations: FakeRow[]
   /** Every RPC the code under test called — the billing guard reads this. */
   rpcCalls: { fn: string; args: unknown }[]
 }
 
 export function emptyDb(): FakeDb {
-  return { runs: [], artifacts: [], content_outputs: [], agent_messages: [], automations: [], rpcCalls: [] }
+  return {
+    runs: [],
+    artifacts: [],
+    content_outputs: [],
+    agent_messages: [],
+    agent_conversations: [],
+    automations: [],
+    rpcCalls: [],
+  }
 }
 
-type Filter = { column: string; value: unknown }
+type Filter = { column: string; value: unknown } | { column: string; anyOf: readonly unknown[] }
+
+function matches(row: FakeRow, f: Filter): boolean {
+  return 'anyOf' in f ? f.anyOf.includes(row[f.column]) : row[f.column] === f.value
+}
 
 class Query implements PromiseLike<{ data: unknown; error: { message: string } | null }> {
   private filters: Filter[] = []
@@ -47,6 +61,16 @@ class Query implements PromiseLike<{ data: unknown; error: { message: string } |
   }
   eq(column: string, value: unknown) {
     this.filters.push({ column, value })
+    return this
+  }
+  /**
+   * Modelled, not stubbed away, because the approval void depends on it being evaluated AT WRITE
+   * TIME. That is the whole reason the void is `.in(...)` rather than a decision made from a row
+   * read minutes earlier, before the render: an `.in()` that quietly matched everything would make
+   * the race test pass while production skipped the void.
+   */
+  in(column: string, anyOf: readonly unknown[]) {
+    this.filters.push({ column, anyOf })
     return this
   }
   gte() {
@@ -80,7 +104,7 @@ class Query implements PromiseLike<{ data: unknown; error: { message: string } |
   }
 
   private matched(): FakeRow[] {
-    let out = this.rows().filter((r) => this.filters.every((f) => r[f.column] === f.value))
+    let out = this.rows().filter((r) => this.filters.every((f) => matches(r, f)))
     if (this.orderColumn) {
       const col = this.orderColumn
       out = [...out].sort((a, b) => {
@@ -93,20 +117,34 @@ class Query implements PromiseLike<{ data: unknown; error: { message: string } |
     return out
   }
 
+  /**
+   * A read returns a SNAPSHOT, never the stored row.
+   *
+   * This is not tidiness — it is the difference between a test that can catch a time-of-check /
+   * time-of-use bug and one that cannot. Handing back the live object made every read implicitly
+   * current: code that read a row, awaited a three-minute render, and then branched on that old
+   * value saw the NEW value in the test, so a stale-snapshot decision passed here and skipped its
+   * write in production. A database hands you the row as it was; so does this.
+   */
+  private snapshot(rows: FakeRow[]): FakeRow[] {
+    return rows.map((r) => structuredClone(r))
+  }
+
   /** Apply the operation. Synchronous inside one microtask — exactly like a single SQL statement,
    *  which is what makes the CAS meaningful when two ticks race. */
   private run(): { data: unknown; error: { message: string } | null } {
     if (this.mode === 'insert') {
       const row = { ...(this.payload as FakeRow) }
       this.rows().push(row)
-      return { data: this.returning ? [row] : null, error: null }
+      return { data: this.returning ? this.snapshot([row]) : null, error: null }
     }
     const hits = this.matched()
     if (this.mode === 'update') {
+      // The WRITE still lands on the stored rows; only what we hand back is a copy.
       for (const row of hits) Object.assign(row, this.payload)
-      return { data: hits, error: null }
+      return { data: this.snapshot(hits), error: null }
     }
-    return { data: hits, error: null }
+    return { data: this.snapshot(hits), error: null }
   }
 
   async single() {

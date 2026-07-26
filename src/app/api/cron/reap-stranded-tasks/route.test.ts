@@ -23,6 +23,18 @@ let sweeps: Sweep[] = []
 let staleGenerating: { id: string }[] = []
 let staleRendering: Record<string, unknown>[] = []
 let contentOutputCount = 0
+/**
+ * The `content_outputs` row the graphics path reads back, keyed by run id.
+ *
+ * The reaper no longer writes the terminal state itself — it calls the graphics-queue module's
+ * `resolveStrandedGraphicRun`, which asks whether the PICTURE landed before deciding between
+ * `completed` and `failed`, and then patches the card. Both of those are `content_outputs` reads,
+ * so the double has to model the table rather than only counting it.
+ */
+let graphicOutputs: Record<string, Record<string, unknown>> = {}
+/** Rows written to `content_outputs`, so a test can assert the card was moved off `rendering`. */
+let outputWrites: Record<string, unknown>[] = []
+let conversationRows: Record<string, unknown>[] = []
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 const claimedAt = (iso: string) => ({ graphics_queue: { attempts: 1, rendering_started_at: iso } })
@@ -37,6 +49,30 @@ function makeClient() {
         sweep.filters.push({ op, column, value })
         return builder
       }
+      /** The row this chain resolves to, for the single-row reads the graphics path makes. */
+      const singleRow = (): Record<string, unknown> | null => {
+        const runIdFilter = sweep.filters.find((f) => f.column === 'run_id')
+        if (sweep.table === 'content_outputs') {
+          if (sweep.update) {
+            outputWrites.push({
+              run_id: runIdFilter?.value,
+              id: sweep.filters.find((f) => f.column === 'id')?.value,
+              ...sweep.update,
+            })
+            return { id: 'output-1' }
+          }
+          return graphicOutputs[String(runIdFilter?.value)] ?? null
+        }
+        if (sweep.table === 'agent_conversations') return conversationRows[0] ?? null
+        if (sweep.table === 'runs' && sweep.update) {
+          // A terminal CAS. It "matches" when the row is one the sweep actually found, which is the
+          // only case these tests set up — returning a row is what tells the caller the write landed.
+          const idFilter = sweep.filters.find((f) => f.column === 'id')
+          return { id: idFilter?.value }
+        }
+        return null
+      }
+
       Object.assign(builder, {
         select: (_c?: string, opts?: { count?: string; head?: boolean }) => {
           if (opts?.count) {
@@ -51,15 +87,29 @@ function makeClient() {
           sweep.update = payload
           return builder
         },
+        insert: (payload: Record<string, unknown>) => {
+          sweep.update = payload
+          return builder
+        },
         eq: chain('eq'),
         in: chain('in'),
         lt: chain('lt'),
+        maybeSingle: () => Promise.resolve({ data: singleRow(), error: null }),
+        single: () => Promise.resolve({ data: singleRow(), error: null }),
         then: (onOk: (v: unknown) => unknown) => {
           const isRunSelect = sweep.table === 'runs' && sweep.update === null
           if (isRunSelect) {
             const statusFilter = sweep.filters.find((f) => f.column === 'status')
             const rows = statusFilter?.value === 'rendering' ? staleRendering : staleGenerating
             return Promise.resolve(onOk({ data: rows, error: null }))
+          }
+          if (sweep.table === 'content_outputs' && sweep.update) {
+            const runIdFilter = sweep.filters.find((f) => f.column === 'run_id')
+            outputWrites.push({
+              run_id: runIdFilter?.value,
+              id: sweep.filters.find((f) => f.column === 'id')?.value,
+              ...sweep.update,
+            })
           }
           return Promise.resolve(onOk({ data: [], error: null }))
         },
@@ -83,6 +133,9 @@ beforeEach(() => {
   staleGenerating = []
   staleRendering = []
   contentOutputCount = 0
+  graphicOutputs = {}
+  outputWrites = []
+  conversationRows = []
   process.env.CRON_SECRET = SECRET
 })
 afterEach(() => {
@@ -127,6 +180,7 @@ describe('the reaper and the graphics queue (KTD4)', () => {
     // `produced → completed` branch would therefore call it finished, which is a lie about a graphic
     // with no picture.
     contentOutputCount = 1
+    graphicOutputs['run-r'] = { id: 'output-1', infographic_image: { status: 'rendering' } }
 
     const res = await GET(req(`Bearer ${SECRET}`))
 
@@ -135,6 +189,47 @@ describe('the reaper and the graphics queue (KTD4)', () => {
     // CAS'd on `rendering`, so a worker that finishes in the same instant is never overwritten.
     expect(failWrite!.filters.some((f) => f.op === 'eq' && f.column === 'status' && f.value === 'rendering')).toBe(true)
     await expect(res.json()).resolves.toMatchObject({ reaped: { graphicsFailed: 1 } })
+  })
+
+  /**
+   * The reaped graphic has to become RETRYABLE, not merely non-`rendering`.
+   *
+   * Flipping `runs.status` alone left every operator-facing surface — the feed card, the detail
+   * panel, and the Retry button this cron's own message tells them to press — reading
+   * `infographic_image.status`, which stayed `rendering` forever. The result was a permanent spinner
+   * on a run nothing would ever pick up again: the exact stranded-work class the graphics queue
+   * exists to remove, reintroduced inside its own safety net.
+   */
+  it('moves the CARD to failed too, or the operator gets a permanent spinner with no Retry', async () => {
+    staleRendering = [{ id: 'run-r', created_at: minutesAgo(120), metadata: claimedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-r'] = { id: 'output-1', infographic_image: { status: 'rendering' } }
+
+    await GET(req(`Bearer ${SECRET}`))
+
+    const cardWrite = outputWrites.find(
+      (w) => (w.infographic_image as { status?: string } | undefined)?.status === 'failed',
+    )
+    expect(cardWrite).toBeTruthy()
+  })
+
+  /**
+   * The other direction, and the expensive one: the picture LANDED and only the completion write was
+   * lost. Failing that run tells the operator to pay for a re-render of work already in their feed.
+   */
+  it('completes — never fails — a stranded render whose image already landed', async () => {
+    staleRendering = [{ id: 'run-r', created_at: minutesAgo(120), metadata: claimedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-r'] = {
+      id: 'output-1',
+      infographic_image: { status: 'rendering', image_url: 'https://cdn.example/run-r/v1.png' },
+    }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({ reaped: { graphicsFailed: 0, graphicsCompleted: 1 } })
+    const failWrite = sweeps.find((s) => s.update?.status === 'failed' && String(s.update?.skip_reason ?? '').includes('Graphic render'))
+    expect(failWrite).toBeFalsy()
   })
 
   it('still sweeps ordinary stranded `generating` runs', async () => {

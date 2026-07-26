@@ -8,7 +8,7 @@ import { ContentDetailPanel } from './ContentDetailPanel'
 import { RejectDialog } from './RejectDialog'
 import { PublishDialog } from './PublishDialog'
 import { Loader2 } from 'lucide-react'
-import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
+import { IN_FLIGHT_RUN_STATUSES, RUN_STATUSES_WITHOUT_A_ROW_YET } from '@/lib/content/graphics-queue-status'
 
 interface ContentFeedProps {
   statusFilter: string
@@ -38,7 +38,8 @@ interface ContentFeedProps {
  */
 
 export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, viewMode = 'list' }: ContentFeedProps) {
-  const { workspace, feedRefreshKey, pendingGeneration, pendingGenerationConversationId } = useWorkspace()
+  const { workspace, feedRefreshKey, bumpFeedRefresh, pendingGeneration, pendingGenerationConversationId } =
+    useWorkspace()
   // Cadence for the workspace-wide in-flight poll. Matches `useInFlightRunWatcher`'s: generation is
   // ~2 minutes, so this is a couple of dozen polls and not a busy loop.
   const ACTIVE_RUN_POLL_MS = 5000
@@ -264,13 +265,24 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    *
    * The card flips to "queued" optimistically so the operator sees their click land; the actual
    * render happens on the next cron tick. Exactly-once is the SERVER's CAS on `failed`, not this
-   * guard — the local `retryingGraphicId` only stops the second HTTP request from a double-click.
+   * guard — the local per-id lock only stops the second HTTP request from a double-click.
    */
-  const [retryingGraphicId, setRetryingGraphicId] = useState<string | null>(null)
+  //
+  // Keyed by item id, NOT a single id: with one shared value, retrying card A disabled card B's
+  // button too, and a click on B while A was in flight returned silently — the operator pressed a
+  // live-looking button and nothing happened, with no error to explain it. Two failed graphics in one
+  // feed is an ordinary situation (a provider outage fails every render in the window).
+  // The LOCK is the ref and the rendered disabled-state is the set. They are separate on purpose: a
+  // state updater is not guaranteed to run synchronously, so reading "was it already in flight?" out
+  // of one would let a fast double-click through — which is the single thing this guard exists to
+  // stop. The ref answers that question in the same tick as the click.
+  const retryingGraphicIdsRef = useRef<Set<string>>(new Set())
+  const [retryingGraphicIds, setRetryingGraphicIds] = useState<ReadonlySet<string>>(new Set())
   const handleRetryGraphic = useCallback(
     async (id: string) => {
-      if (retryingGraphicId) return
-      setRetryingGraphicId(id)
+      if (retryingGraphicIdsRef.current.has(id)) return
+      retryingGraphicIdsRef.current.add(id)
+      setRetryingGraphicIds(new Set(retryingGraphicIdsRef.current))
       try {
         const res = await fetch(`/api/content-feed/${id}/retry-graphic`, { method: 'POST' })
         const data = (await res.json().catch(() => ({}))) as { requeued?: boolean; error?: string }
@@ -287,10 +299,11 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       } catch {
         toast.error('Could not retry that graphic')
       } finally {
-        setRetryingGraphicId(null)
+        retryingGraphicIdsRef.current.delete(id)
+        setRetryingGraphicIds(new Set(retryingGraphicIdsRef.current))
       }
     },
-    [retryingGraphicId],
+    [],
   )
 
   const handleRejectConfirm = useCallback(
@@ -370,6 +383,9 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    * run started elsewhere is not this chat's business, which is the R5 leak that scoping fixed.
    */
   const [activeRunCount, setActiveRunCount] = useState(0)
+  // The in-flight run ids the last poll saw. A ref, not state: it is read and written inside the
+  // poll and must not restart the interval when it changes.
+  const trackedRunIdsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     // ENG-179 R12/R13 — the chat-scoped feed polls too, and FILTERS on the run's conversation.
     //
@@ -398,21 +414,46 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       try {
         const res = await fetch(`/api/agent/${workspace.id}/active-runs`)
         if (!res.ok) return
-        const body = (await res.json()) as { runs?: { status?: string; conversationId?: string | null }[] }
+        const body = (await res.json()) as {
+          runs?: { id: string; status?: string; conversationId?: string | null }[]
+        }
         if (seq !== latest) return // a newer poll was issued while this one was in flight
         // FILTER BY STATUS. The endpoint deliberately returns every run inside its freshness window
         // "whatever their status", so the watcher can see a run FINISH. Counting them all told the
         // operator four pieces were generating when three chats had already completed — a count that
         // is wrong in the alarming direction. Only genuinely in-flight statuses belong in a spinner.
-        const inFlight = (body.runs ?? []).filter(
+        const mine = (body.runs ?? []).filter(
           (r) =>
             r.status &&
-            IN_FLIGHT_RUN_STATUSES.has(r.status) &&
             // …and, on a chat-scoped feed, only THIS conversation's work (R13). A run belonging to
             // another chat — or to an automation, which belongs to no chat — stays in the library.
             (!scoped || r.conversationId === conversationId),
         )
-        if (!cancelled && seq === latest) setActiveRunCount(inFlight.length)
+        // A SKELETON stands in for a piece that has no card yet, so it counts only the runs with no
+        // row: a graphic parked at `awaiting_image` already has its card (that is the point of
+        // ENG-179 U1), and counting it as in-flight drew a second, empty "Creating content…" tile
+        // directly above the real one.
+        const withoutARowYet = mine.filter((r) => r.status && RUN_STATUSES_WITHOUT_A_ROW_YET.has(r.status))
+        // TRACKED is the wider question — "is any of my work still moving?" — and it includes the
+        // queued-graphic statuses, because the transition out of them is what this poll watches for.
+        const trackedIds = new Set(mine.filter((r) => r.status && IN_FLIGHT_RUN_STATUSES.has(r.status)).map((r) => r.id))
+
+        if (!cancelled && seq === latest) {
+          setActiveRunCount(withoutARowYet.length)
+
+          // A run we were tracking is no longer in flight → its content changed on the server, so
+          // refetch the list.
+          //
+          // Without this the card's own promise was false. The graphics queue only ever UPDATEs the
+          // existing `content_outputs` row, and the workspace realtime channel subscribes to INSERT
+          // only (WorkspaceProvider — deliberately, to dodge an UPDATE firehose), so nothing
+          // observed the picture landing: the card sat on "Image queued — it will appear here when
+          // it is rendered" until an unrelated event or a reload happened to refresh the feed.
+          const previouslyTracked = trackedRunIdsRef.current
+          const finished = Array.from(previouslyTracked).some((id) => !trackedIds.has(id))
+          trackedRunIdsRef.current = trackedIds
+          if (finished) bumpFeedRefresh()
+        }
       } catch {
         // Transient. Leave the last known count rather than flashing the skeletons away — a blip
         // should not make in-flight work look finished.
@@ -428,7 +469,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     // every completed turn, and each change would tear down the interval and fire an immediate
     // poll — measured 2026-07-26 as a request every 2-3 seconds instead of every 5. The interval
     // already re-reads the server on its own cadence; a refresh signal is not new information to it.
-  }, [scoped, conversationId, workspace.id])
+  }, [scoped, conversationId, workspace.id, bumpFeedRefresh])
 
   /**
    * One skeleton per piece in flight.
@@ -524,7 +565,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
               isActioning={actioningId === item.id}
               variant={viewMode}
               onRetryGraphic={handleRetryGraphic}
-              isRetryingGraphic={retryingGraphicId === item.id}
+              isRetryingGraphic={retryingGraphicIds.has(item.id)}
             />
           ))}
         </div>

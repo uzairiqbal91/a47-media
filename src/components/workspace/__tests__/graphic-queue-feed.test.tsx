@@ -219,7 +219,9 @@ describe('U6 — a failed graphic is retryable in the feed', () => {
 
 describe('U7 — in-flight state comes from the server, scoped to this conversation', () => {
   it('AE7 — a render in flight shows in BOTH surfaces with no stream (a reload)', async () => {
-    activeRuns = [{ id: 'run-1', status: 'rendering', createdAt: '2026-07-26T00:00:00Z', conversationId: CONV_A }]
+    // `generating` is the state with no row yet, so it is the one a PLACEHOLDER stands in for. A
+    // queued graphic is covered by its own card instead — see the duplication test below.
+    activeRuns = [{ id: 'run-1', status: 'generating', createdAt: '2026-07-26T00:00:00Z', conversationId: CONV_A }]
 
     const library = renderFeed()
     expect(await screen.findByText(/Creating content…/)).toBeTruthy()
@@ -227,6 +229,28 @@ describe('U7 — in-flight state comes from the server, scoped to this conversat
 
     renderFeed(CONV_A)
     expect(await screen.findByText(/Creating content…/)).toBeTruthy()
+  })
+
+  /**
+   * A skeleton stands in for a piece with NO CARD YET. ENG-179 made the row land before the picture,
+   * so a graphic at `awaiting_image` has both — and counting it drew an empty "Creating content…"
+   * tile directly above the very card it was standing in for, reading as two pieces in flight when
+   * there is one.
+   *
+   * The in-flight vocabulary is still shared; it is the QUESTION that differs. "Is work happening?"
+   * (the automation guard, the poll's own tracking) and "is there nothing to show yet?" (this
+   * placeholder) stopped having the same answer, and `RUN_STATUSES_WITHOUT_A_ROW_YET` is that split.
+   */
+  it('does NOT draw a placeholder above a queued graphic that already has its card', async () => {
+    items = [graphicItem({ runId: 'run-1', graphicStatus: 'pending' })]
+    activeRuns = [{ id: 'run-1', status: 'awaiting_image', createdAt: '2026-07-26T00:00:00Z', conversationId: null }]
+
+    renderFeed()
+
+    // The card is there, and it says what is happening in its own words.
+    expect(await screen.findByText(/Image queued/)).toBeTruthy()
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/active-runs'))).toBe(true))
+    await waitFor(() => expect(screen.queryByText(/Creating content…/)).toBeNull())
   })
 
   it('AE8 — a run in ANOTHER conversation shows in the library and NOT in this chat', async () => {
@@ -242,10 +266,10 @@ describe('U7 — in-flight state comes from the server, scoped to this conversat
     expect(await screen.findByText(/Creating content…/)).toBeTruthy()
   })
 
-  it('counts the queued graphic states as in flight', async () => {
+  it('counts one placeholder per run that has no card yet', async () => {
     activeRuns = [
-      { id: 'r1', status: 'awaiting_image', createdAt: '2026-07-26T00:00:00Z', conversationId: null },
-      { id: 'r2', status: 'rendering', createdAt: '2026-07-26T00:00:00Z', conversationId: null },
+      { id: 'r1', status: 'generating', createdAt: '2026-07-26T00:00:00Z', conversationId: null },
+      { id: 'r2', status: 'generating', createdAt: '2026-07-26T00:00:00Z', conversationId: null },
     ]
     renderFeed()
     expect(await screen.findByText(/Creating content… \(1 of 2\)/)).toBeTruthy()
@@ -264,7 +288,7 @@ describe('U7 — in-flight state comes from the server, scoped to this conversat
   })
 
   it('a failed poll leaves the last known count rather than clearing the placeholder', async () => {
-    activeRuns = [{ id: 'r1', status: 'rendering', createdAt: '2026-07-26T00:00:00Z', conversationId: null }]
+    activeRuns = [{ id: 'r1', status: 'generating', createdAt: '2026-07-26T00:00:00Z', conversationId: null }]
     renderFeed()
     expect(await screen.findByText(/Creating content…/)).toBeTruthy()
 

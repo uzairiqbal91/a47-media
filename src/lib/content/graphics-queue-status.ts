@@ -30,3 +30,19 @@ export const IN_FLIGHT_RUN_STATUSES: ReadonlySet<string> = new Set([
   RUN_STATUS_AWAITING_IMAGE,
   RUN_STATUS_RENDERING,
 ])
+
+/**
+ * In-flight runs that do NOT have a `content_outputs` row yet — the only ones a placeholder should
+ * stand in for.
+ *
+ * This is a strict subset of `IN_FLIGHT_RUN_STATUSES` and the two are not interchangeable. "Is work
+ * happening?" (a spinner's question, an automation guard's question) and "is there nothing to show
+ * yet?" (a skeleton's question) stopped having the same answer the moment ENG-179 made the row land
+ * BEFORE the picture: a graphic at `awaiting_image` is genuinely in flight AND already has a card in
+ * the feed, so counting it drew a "Creating content…" skeleton directly above the very piece it was
+ * standing in for.
+ *
+ * `generating` is the whole set today, and it is written as a set rather than a bare constant so a
+ * future pre-row status is added in one place instead of rediscovered as a duplicated card.
+ */
+export const RUN_STATUSES_WITHOUT_A_ROW_YET: ReadonlySet<string> = new Set(['generating'])

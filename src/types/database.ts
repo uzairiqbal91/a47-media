@@ -621,6 +621,10 @@ export interface GraphicStructure {
   visual_hierarchy: VisualHierarchy
   slides_or_sections: GraphicSlide[]
   design_specs: DesignSpecs
+  /** ENG-179 R9: the social caption, asked for by the storyboard prompt in the same pass as the copy
+   *  and read back by `resolveGraphicCaption`. Optional because every pre-ENG-179 storyboard was
+   *  generated without it. */
+  caption?: string | null
 }
 
 // Universal Storyboard Elements

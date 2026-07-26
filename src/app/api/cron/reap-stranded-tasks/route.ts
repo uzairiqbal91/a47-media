@@ -32,7 +32,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
-import { readGraphicsQueueMeta } from '@/lib/content/graphics-queue'
+import { readGraphicsQueueMeta, resolveStrandedGraphicRun } from '@/lib/content/graphics-queue'
 
 export const maxDuration = 60
 
@@ -124,7 +124,7 @@ export async function GET(request: NextRequest) {
    *
    * These runs always have a content_output (the row landed before the image), so the `produced`
    * branch below would mark them `completed` — a lie about a graphic with no picture. They are
-   * failed explicitly instead, with a reason the feed card can show.
+   * resolved explicitly instead, on whether the PICTURE landed rather than on whether a row exists.
    */
   //
   // Age is computed HERE rather than in the query, because the clock lives inside a jsonb the
@@ -133,7 +133,10 @@ export async function GET(request: NextRequest) {
   const graphicCutoffMs = Date.now() - GRAPHIC_RENDER_STRANDED_AFTER_MS
   const { data: renderingRuns } = await client
     .from('runs')
-    .select('id, created_at, metadata')
+    // `conversation_id` and `client_workspace_id` come along because the terminal write is the
+    // WORKER's `resolveStrandedGraphicRun`, which also posts the one-per-run chat notice. Selecting
+    // them here is what lets the reaper reuse that writer instead of keeping a second, thinner copy.
+    .select('id, created_at, metadata, conversation_id, client_workspace_id')
     .eq('status', RUN_STATUS_RENDERING)
 
   const staleGraphics = (renderingRuns ?? []).filter((run) => {
@@ -148,19 +151,27 @@ export async function GET(request: NextRequest) {
   let runsCompleted = 0
   let runsFailed = 0
   let graphicsFailed = 0
+  let graphicsCompleted = 0
 
   for (const run of staleGraphics) {
-    const { error } = await client
-      .from('runs')
-      .update({
-        status: 'failed',
-        skip_reason:
-          'Graphic render failed: the worker was killed mid-render and never wrote a terminal status. ' +
-          'Retry the image from the card in your feed.',
-      })
-      .eq('id', run.id)
-      .eq('status', RUN_STATUS_RENDERING) // CAS: never overwrite a status the worker just wrote
-    if (!error) graphicsFailed++
+    // The terminal write belongs to the graphics-queue module, not to this cron.
+    //
+    // This loop used to flip `runs.status` alone. But every surface the operator sees — the feed
+    // card, the detail panel, and the Retry button that this cron's own message tells them to press
+    // — reads `content_outputs.infographic_image.status`, which stayed `rendering` forever. The
+    // reaped graphic showed a permanent spinner with no retry, and no tick would ever pick it up
+    // again. Two writers of one terminal state had already drifted apart; there is now one.
+    //
+    // It also resolves the case this loop could not see: a render whose image landed but whose
+    // completion write was lost is `completed`, not a failure.
+    const outcome = await resolveStrandedGraphicRun(
+      client,
+      run as { id: string; metadata: unknown; conversation_id?: string | null; client_workspace_id?: string | null },
+      'the worker was killed mid-render and never wrote a terminal status. ' +
+        'Retry the image from the card in your feed.',
+    )
+    if (outcome === 'failed') graphicsFailed++
+    else if (outcome === 'completed') graphicsCompleted++
   }
 
   for (const run of staleRuns ?? []) {
@@ -181,13 +192,17 @@ export async function GET(request: NextRequest) {
   }
 
   const reapedTasks = tasks?.length ?? 0
-  if (reapedTasks || runsFailed || runsCompleted || graphicsFailed) {
+  if (reapedTasks || runsFailed || runsCompleted || graphicsFailed || graphicsCompleted) {
     console.warn('[reap-stranded] released', {
       tasks: reapedTasks,
       workspaces: Array.from(new Set((tasks ?? []).map((t) => t.workspace_id))).length,
       runsFailed,
       runsCompleted,
       graphicsFailed,
+      // Worth its own counter rather than folding into `graphicsFailed`: a non-zero value here means
+      // renders are landing while their completion write is not, which is a different fault from a
+      // render dying and needs a different investigation.
+      graphicsCompleted,
       olderThanMinutes: STRANDED_AFTER_MS / 60_000,
       graphicsOlderThanMinutes: GRAPHIC_RENDER_STRANDED_AFTER_MS / 60_000,
     })
@@ -200,6 +215,6 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     ok: !taskError,
     ...(taskError ? { error: taskError.message } : {}),
-    reaped: { tasks: reapedTasks, runsFailed, runsCompleted, graphicsFailed },
+    reaped: { tasks: reapedTasks, runsFailed, runsCompleted, graphicsFailed, graphicsCompleted },
   })
 }

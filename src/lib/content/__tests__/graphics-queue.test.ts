@@ -32,6 +32,10 @@ const CONVERSATION = 'conv-1'
 function seed(opts: { runs?: number; conversationId?: string | null; status?: string; attempts?: number } = {}): FakeDb {
   const db = emptyDb()
   const count = opts.runs ?? 1
+  // The conversation the runs point at, anchored to the same workspace. The worker re-checks this
+  // pairing before posting a failure notice, because `runs.conversation_id` — unlike
+  // `client_workspace_id` — is not covered by the re-anchor trigger and so is client-writable.
+  db.agent_conversations.push({ id: CONVERSATION, workspace_id: WORKSPACE })
   for (let i = 0; i < count; i++) {
     const id = count === 1 ? RUN_A : `run-${i}`
     db.runs.push({
@@ -215,6 +219,70 @@ describe('failure, retry budget and notification', () => {
     expect(String(db.agent_messages[0].content)).toContain('provider 503')
   })
 
+  /**
+   * ENG-179 made "approved, THEN the artwork appears" reachable for the first time: before it, the
+   * row did not exist until the image did, so nobody could approve a graphic that had no picture.
+   * The feed offers Approve on a `draft` graphic with no gate on its render state.
+   *
+   * `onContentEdited` covers the regulated track only — with no `compliance_pieces` row it is a
+   * documented no-op — so on the majority, non-regulated path the publish gate
+   * (`content_outputs.review_status`) has to be re-drafted here, exactly as `edit-text/route.ts`
+   * already does for the identical gap.
+   */
+  it('voids a non-regulated approval when the picture lands, or an unapproved artwork ships as approved', async () => {
+    const db = seed()
+    db.content_outputs[0].review_status = 'approved'
+    renderMock.mockResolvedValue(OK_RENDER)
+
+    await drainGraphicsQueue(makeClient(db))
+
+    expect(db.content_outputs[0].review_status).toBe('draft')
+    expect((db.content_outputs[0].infographic_image as any).image_url).toBe(OK_RENDER.imageUrl)
+  })
+
+  /**
+   * The approval that matters is the one granted DURING the render.
+   *
+   * A render takes minutes and the card is approvable throughout, so the likeliest sequence is:
+   * worker starts (row reads `draft`) → operator approves → picture lands. A void decided from the
+   * row as it was read at the start would skip exactly this case — the only one where an approval
+   * ends up covering artwork the approver never saw. The void is therefore a conditional write whose
+   * predicate the database evaluates against the row as it is at that moment.
+   */
+  it('voids an approval granted WHILE the render was running, not just one seen at the start', async () => {
+    const db = seed()
+    db.content_outputs[0].review_status = 'draft'
+    renderMock.mockImplementation(async () => {
+      // The operator approves mid-render, after the worker has already read this row once.
+      db.content_outputs[0].review_status = 'approved'
+      return OK_RENDER
+    })
+
+    await drainGraphicsQueue(makeClient(db))
+
+    expect(db.content_outputs[0].review_status).toBe('draft')
+  })
+
+  it('leaves a still-draft graphic alone — there is no approval to void', async () => {
+    const db = seed()
+    db.content_outputs[0].review_status = 'draft'
+    renderMock.mockResolvedValue(OK_RENDER)
+
+    await drainGraphicsQueue(makeClient(db))
+
+    expect(db.content_outputs[0].review_status).toBe('draft')
+  })
+
+  it('does not re-draft an ALREADY PUBLISHED piece — that would misreport what is live', async () => {
+    const db = seed()
+    db.content_outputs[0].review_status = 'published'
+    renderMock.mockResolvedValue(OK_RENDER)
+
+    await drainGraphicsQueue(makeClient(db))
+
+    expect(db.content_outputs[0].review_status).toBe('published')
+  })
+
   it('a moderation refusal is terminal on the FIRST attempt — retrying cannot change a verdict', async () => {
     const db = seed()
     renderMock.mockResolvedValue({ ok: false, kind: 'moderation', message: 'declined on content-safety grounds' })
@@ -224,6 +292,29 @@ describe('failure, retry budget and notification', () => {
     expect(result.failed).toBe(1)
     expect(result.requeued).toBe(0)
     expect(db.runs[0].status).toBe('failed')
+  })
+
+  /**
+   * The worker writes into a conversation as SERVICE ROLE, so RLS is not the guard here — this check
+   * is. `runs.conversation_id` is server-set at INSERT, but unlike `client_workspace_id` and
+   * `metadata` it is NOT covered by the `runs_block_workspace_reanchor` trigger, so an authenticated
+   * client can UPDATE it under `runs_update_own`. Repointed at another tenant's thread, the failure
+   * notice would be posted straight into that thread.
+   */
+  it('refuses to post the failure notice into a conversation from another workspace', async () => {
+    const db = seed({ attempts: MAX_GRAPHIC_ATTEMPTS - 1 })
+    // The run still claims CONVERSATION, but that conversation now belongs to someone else.
+    db.agent_conversations[0].workspace_id = 'ws-someone-else'
+    renderMock.mockRejectedValue(new Error('provider 503'))
+
+    const result = await drainGraphicsQueue(makeClient(db))
+
+    // The run still reaches its terminal state and the card still shows the failure — only the
+    // cross-tenant message is withheld.
+    expect(result.failed).toBe(1)
+    expect(db.runs[0].status).toBe('failed')
+    expect((db.content_outputs[0].infographic_image as any).status).toBe('failed')
+    expect(db.agent_messages).toHaveLength(0)
   })
 
   it('an automation run (no conversation) fails without a chat message and without throwing', async () => {

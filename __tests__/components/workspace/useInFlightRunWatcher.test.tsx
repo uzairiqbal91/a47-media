@@ -199,4 +199,52 @@ describe('useInFlightRunWatcher', () => {
     await vi.advanceTimersByTimeAsync(20000)
     expect(fetchSpy).not.toHaveBeenCalled()
   })
+
+  /**
+   * ── What this hook must NOT adopt (ENG-179) ──
+   *
+   * Both of these landed as behavioural fixes with no test, so a revert of either passed the whole
+   * suite. They are the same mistake in two costumes: adopting a run whose clock this hook does not
+   * own, and then reporting healthy work as stalled 15 minutes later.
+   */
+  describe('adoption boundaries', () => {
+    it('ignores a parked `draft` storyboard — nothing is running, so nothing should spin', async () => {
+      mockPolls([{ id: 'run-draft', status: 'draft' }])
+      const { setPendingGeneration } = render()
+
+      await vi.advanceTimersByTimeAsync(20000)
+
+      // Never adopted → never announced as pending, and never toasted about.
+      expect(setPendingGeneration).not.toHaveBeenCalledWith(true)
+      expect(toastSpy.error).not.toHaveBeenCalled()
+    })
+
+    it('ignores a graphic already queued for its image at mount — the cron owns that clock', async () => {
+      mockPolls([{ id: 'run-q', status: 'awaiting_image' }])
+      const { setPendingGeneration } = render()
+
+      // Well past GIVE_UP_MS. A queued graphic drains at one render per minute globally, so it can
+      // honestly sit here this long; the old code adopted it and then called it stalled.
+      await vi.advanceTimersByTimeAsync(16 * 60 * 1000)
+
+      expect(setPendingGeneration).not.toHaveBeenCalledWith(true)
+      expect(toastSpy.error).not.toHaveBeenCalled()
+    })
+
+    it('hands off — does not strand — a run that reaches the image queue while being watched', async () => {
+      mockPolls(
+        [{ id: 'run-1', status: 'generating' }], // adopted at mount: its copy is being written
+        [{ id: 'run-1', status: 'awaiting_image' }], // copy landed; the picture is now the cron's job
+      )
+      const { onGenerationLanded } = render()
+
+      await vi.advanceTimersByTimeAsync(5000)
+      // The copy IS a landing — the row exists and the feed should refetch to show it.
+      await waitFor(() => expect(onGenerationLanded).toHaveBeenCalledTimes(1))
+
+      // And the watch is released, so the 15-minute give-up cannot fire against the queue's clock.
+      await vi.advanceTimersByTimeAsync(16 * 60 * 1000)
+      expect(toastSpy.error).not.toHaveBeenCalled()
+    })
+  })
 })
