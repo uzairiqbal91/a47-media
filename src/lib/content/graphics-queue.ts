@@ -92,6 +92,15 @@ export interface GraphicsQueueMeta {
    * the wrong thing.
    */
   rendering_started_at?: string
+  /**
+   * When the run last entered `awaiting_image` — the clock the stranded-queue sweep measures
+   * against (ENG-184).
+   *
+   * Same failure class as `rendering_started_at`: a graphic created hours ago that was retried by
+   * the operator re-enters the queue with a fresh stamp, and measuring `created_at` would kill
+   * healthy work the moment the cron is merely slow.
+   */
+  queued_at?: string
 }
 
 export function readGraphicsQueueMeta(metadata: unknown): GraphicsQueueMeta {
@@ -99,7 +108,32 @@ export function readGraphicsQueueMeta(metadata: unknown): GraphicsQueueMeta {
   const q = (m.graphics_queue ?? {}) as Record<string, unknown>
   const attempts = typeof q.attempts === 'number' && Number.isFinite(q.attempts) ? Math.max(0, Math.floor(q.attempts)) : 0
   const startedAt = typeof q.rendering_started_at === 'string' ? q.rendering_started_at : undefined
-  return { attempts, ...(startedAt ? { rendering_started_at: startedAt } : {}) }
+  const queuedAt = typeof q.queued_at === 'string' ? q.queued_at : undefined
+  return {
+    attempts,
+    ...(startedAt ? { rendering_started_at: startedAt } : {}),
+    ...(queuedAt ? { queued_at: queuedAt } : {}),
+  }
+}
+
+/**
+ * Metadata patch for a run entering `awaiting_image`. Always stamps a fresh `queued_at` so the
+ * stranded-queue sweep measures from THIS queue wait, not from when the run was first created.
+ */
+export function metadataForAwaitingImage(
+  metadata: unknown,
+  partial: { attempts?: number; last_error?: string } = {},
+): Record<string, unknown> {
+  const meta = readGraphicsQueueMeta(metadata)
+  return withQueueMeta(metadata, {
+    attempts: partial.attempts ?? meta.attempts,
+    ...(partial.last_error !== undefined
+      ? { last_error: partial.last_error }
+      : meta.last_error
+        ? { last_error: meta.last_error }
+        : {}),
+    queued_at: new Date().toISOString(),
+  })
 }
 
 function withQueueMeta(metadata: unknown, next: GraphicsQueueMeta): Record<string, unknown> {
@@ -202,7 +236,7 @@ export async function drainGraphicsQueue(client: SupabaseClient): Promise<Graphi
           .from('runs')
           .update({
             status: RUN_STATUS_AWAITING_IMAGE,
-            metadata: withQueueMeta(row.metadata, { attempts: attempt, last_error: message.slice(0, 500) }),
+            metadata: metadataForAwaitingImage(row.metadata, { attempts: attempt, last_error: message.slice(0, 500) }),
           })
           .eq('id', row.id)
           .eq('status', RUN_STATUS_RENDERING)
@@ -631,7 +665,7 @@ export async function resolveStrandedGraphicRun(
       .from('runs')
       .update({
         status: RUN_STATUS_AWAITING_IMAGE,
-        metadata: withQueueMeta(row.metadata, { attempts: attempt, last_error: reason.slice(0, 500) }),
+        metadata: metadataForAwaitingImage(row.metadata, { attempts: attempt, last_error: reason.slice(0, 500) }),
       })
       .eq('id', row.id)
       .eq('status', RUN_STATUS_RENDERING)
@@ -644,6 +678,107 @@ export async function resolveStrandedGraphicRun(
 
   const failed = await failGraphicRun(client, row, reason, attempt)
   return failed ? 'failed' : 'skipped'
+}
+
+/**
+ * Resolve a graphic run the stranded-queue sweep found parked in `awaiting_image` (ENG-184).
+ *
+ * A disabled or misconfigured graphics cron leaves rows here forever and blocks automation's
+ * in-progress guard. The terminal write belongs here beside `resolveStrandedGraphicRun` for the
+ * same reason: one writer for both `runs.status` and the card's `infographic_image.status`.
+ */
+export async function resolveStrandedQueuedGraphicRun(
+  client: SupabaseClient,
+  row: { id: string; metadata: unknown; conversation_id?: string | null; client_workspace_id?: string | null },
+  reason: string,
+): Promise<'completed' | 'failed' | 'skipped'> {
+  const { data: output } = await client
+    .from('content_outputs')
+    .select('id, infographic_image')
+    .eq('run_id', row.id)
+    .eq('is_current', true)
+    .maybeSingle()
+
+  const image = (output?.infographic_image ?? null) as InfographicImageMetadata | null
+
+  if (image?.image_url) {
+    const { data: completed } = await client
+      .from('runs')
+      .update({ status: 'completed', completed_at: new Date().toISOString() })
+      .eq('id', row.id)
+      .eq('status', RUN_STATUS_AWAITING_IMAGE)
+      .select('id')
+      .maybeSingle()
+    if (!completed) return 'skipped'
+    if (image.status !== 'completed') {
+      await patchInfographicMeta(client, row.id, { status: 'completed', error: null })
+    }
+    return 'completed'
+  }
+
+  const meta = readGraphicsQueueMeta(row.metadata)
+  const failed = await failQueuedGraphicRun(client, row, reason, meta.attempts)
+  return failed ? 'failed' : 'skipped'
+}
+
+/** Terminal failure for a graphic stranded in `awaiting_image` — CAS'd on that status, not `rendering`. */
+async function failQueuedGraphicRun(
+  client: SupabaseClient,
+  row: { id: string; metadata: unknown; conversation_id?: string | null; client_workspace_id?: string | null },
+  message: string,
+  attempt: number,
+): Promise<boolean> {
+  const reason = message.slice(0, 500)
+  const { data: failed, error: failError } = await client
+    .from('runs')
+    .update({
+      status: 'failed',
+      skip_reason: `Graphic render failed: ${reason}`,
+      metadata: withQueueMeta(row.metadata, { attempts: attempt, last_error: reason }),
+    })
+    .eq('id', row.id)
+    .eq('status', RUN_STATUS_AWAITING_IMAGE)
+    .select('id')
+    .maybeSingle()
+
+  if (failError) {
+    console.error(`[graphics-queue] queued-terminal-failure write failed for run ${row.id}:`, failError.message)
+    return false
+  }
+  if (!failed) return false
+
+  await patchInfographicMeta(client, row.id, { status: 'failed', error: reason, attempts: attempt })
+
+  if (row.conversation_id && row.client_workspace_id) {
+    const { data: conversation } = await client
+      .from('agent_conversations')
+      .select('id')
+      .eq('id', row.conversation_id)
+      .eq('workspace_id', row.client_workspace_id)
+      .maybeSingle()
+
+    if (!conversation) {
+      console.error(
+        `[graphics-queue] skipped the queued-failure notice for run ${row.id}: conversation ` +
+          `${row.conversation_id} does not belong to workspace ${row.client_workspace_id}`,
+      )
+      return true
+    }
+
+    const { error: messageError } = await client.from('agent_messages').insert({
+      conversation_id: row.conversation_id,
+      workspace_id: row.client_workspace_id,
+      role: 'agent',
+      message_type: 'text',
+      content: operatorFailureNotice(reason, attempt),
+      metadata: { graphics_queue: { run_id: row.id, attempts: attempt } },
+    })
+    if (messageError) {
+      console.error(`[graphics-queue] queued-failure notice insert failed for run ${row.id}:`, messageError.message)
+    }
+  }
+
+  return true
 }
 
 /**
@@ -692,7 +827,7 @@ export async function requeueGraphicRun(
       status: RUN_STATUS_AWAITING_IMAGE,
       skip_reason: null,
       completed_at: null,
-      metadata: withQueueMeta(run.metadata, { attempts: 0 }),
+      metadata: metadataForAwaitingImage(run.metadata, { attempts: 0 }),
     })
     .eq('id', runId)
     .eq('status', 'failed')

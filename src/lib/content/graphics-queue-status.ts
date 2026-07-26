@@ -3,8 +3,8 @@
  *
  * Four things have to agree about these two strings, and they are spread across the server, a cron
  * and a client bundle: the pipeline that writes `awaiting_image`, the worker that claims it into
- * `rendering`, the reaper that must NOT sweep the first and MUST sweep the second, and the feed that
- * paints a spinner for both. Three copies of a literal is how a queued graphic gets reaped alive.
+ * `rendering`, the reaper that sweeps both on their own windows (ENG-184), and the feed that paints a
+ * spinner for both. Three copies of a literal is how a queued graphic gets reaped alive.
  *
  * This module is deliberately dependency-free — no Supabase, no `sharp`, no server-only imports — so
  * the client components can import the same constants the worker uses instead of re-declaring them.

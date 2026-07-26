@@ -31,8 +31,8 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
-import { readGraphicsQueueMeta, resolveStrandedGraphicRun } from '@/lib/content/graphics-queue'
+import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
+import { readGraphicsQueueMeta, resolveStrandedGraphicRun, resolveStrandedQueuedGraphicRun } from '@/lib/content/graphics-queue'
 
 export const maxDuration = 60
 
@@ -51,23 +51,24 @@ const STRANDED_AFTER_MS = envInt('STRANDED_TASK_MINUTES', 15) * 60 * 1000
 /**
  * ENG-179 KTD4 — the graphics queue's own window, and the two directions it must get right.
  *
- * `awaiting_image` is NEVER swept. A queued graphic legitimately sits there waiting for the next
- * cron tick, and the tick before it may be busy with someone else's render; sweeping it on the
- * fifteen-minute rule would kill live work the operator is waiting for, which is the expensive
- * failure direction this cron's own doc comment calls out.
+ * `awaiting_image` is swept on its OWN longer window (ENG-184). A queued graphic legitimately sits
+ * there waiting for the next cron tick, and the tick before it may be busy with someone else's
+ * render — but a disabled or misconfigured cron leaves rows here forever and blocks automation's
+ * in-progress guard. The window must exceed the real worst case: one render per tick at ~3m41s each,
+ * so a backlog can wait through many ticks under load.
  *
  * `rendering` IS swept, because a worker killed mid-render leaves exactly that state and nothing
  * else will ever move it. The window is sized to the render's worst case with room to spare: the
  * render bounds itself at 270s and the route at 300s, so 30 minutes is six times the longest a
  * render can physically take.
  *
- * It is measured from `metadata.graphics_queue.rendering_started_at` — the instant the CAS claim
- * won — NOT from `runs.created_at`. A graphic that failed, sat failed for an hour and was then
- * retried by the operator is older than any sensible window the moment it starts rendering, so a
- * `created_at` cutoff would kill that render on its very first tick. That is the expensive
- * direction, reached by measuring the wrong clock.
+ * Both clocks live in `metadata.graphics_queue` — `queued_at` for the queue wait,
+ * `rendering_started_at` for the claim — NOT in `runs.created_at`. A graphic that failed, sat failed
+ * for an hour and was then retried would be older than any sensible window the moment it re-enters
+ * either state, so a `created_at` cutoff would kill healthy work on its very first tick.
  */
 const GRAPHIC_RENDER_STRANDED_AFTER_MS = envInt('STRANDED_GRAPHIC_MINUTES', 30) * 60 * 1000
+const GRAPHIC_QUEUE_STRANDED_AFTER_MS = envInt('STRANDED_GRAPHIC_QUEUE_MINUTES', 60) * 60 * 1000
 
 /** Statuses that consume a concurrency slot — the same list the chat route counts. */
 const IN_FLIGHT_TASK_STATUSES = ['pending', 'processing', 'executing'] as const
@@ -118,19 +119,20 @@ export async function GET(request: NextRequest) {
     .lt('created_at', cutoff)
 
   /**
-   * ENG-179: a graphic whose worker was killed mid-render. Swept on its OWN longer window and CAS'd
-   * on `rendering`, so a live render that is merely slow is untouched — and `awaiting_image` appears
-   * in neither query, which is what stops a queued graphic being reaped while it waits for a tick.
+   * ENG-179/ENG-184: graphics whose worker was killed mid-render, or whose queue never picked them
+   * up. Swept on their OWN longer windows and CAS'd on their current status, so a live render or a
+   * freshly queued graphic that is merely slow is untouched.
    *
    * These runs always have a content_output (the row landed before the image), so the `produced`
    * branch below would mark them `completed` — a lie about a graphic with no picture. They are
    * resolved explicitly instead, on whether the PICTURE landed rather than on whether a row exists.
    */
   //
-  // Age is computed HERE rather than in the query, because the clock lives inside a jsonb the
+  // Age is computed HERE rather than in the query, because the clocks live inside jsonb the
   // PostgREST filter cannot compare as a timestamp. That is affordable: at most one graphic renders
-  // per tick, so `rendering` is a handful of rows, never a table scan's worth.
-  const graphicCutoffMs = Date.now() - GRAPHIC_RENDER_STRANDED_AFTER_MS
+  // per tick, so `rendering` and `awaiting_image` are handfuls of rows, never a table scan's worth.
+  const graphicRenderCutoffMs = Date.now() - GRAPHIC_RENDER_STRANDED_AFTER_MS
+  const graphicQueueCutoffMs = Date.now() - GRAPHIC_QUEUE_STRANDED_AFTER_MS
   const { data: renderingRuns } = await client
     .from('runs')
     // `conversation_id` and `client_workspace_id` come along because the terminal write is the
@@ -139,13 +141,24 @@ export async function GET(request: NextRequest) {
     .select('id, created_at, metadata, conversation_id, client_workspace_id')
     .eq('status', RUN_STATUS_RENDERING)
 
+  const { data: awaitingRuns } = await client
+    .from('runs')
+    .select('id, created_at, metadata, conversation_id, client_workspace_id')
+    .eq('status', RUN_STATUS_AWAITING_IMAGE)
+
   const staleGraphics = (renderingRuns ?? []).filter((run) => {
     // Fall back to `created_at` only when the claim's stamp is somehow absent — the claim writes it
     // in the same statement that sets `rendering`, so this is a corruption path, not a normal one.
     const startedAt = readGraphicsQueueMeta(run.metadata).rendering_started_at ?? (run.created_at as string | null)
     const startedMs = startedAt ? Date.parse(startedAt) : NaN
     // An unparseable clock must not silently reap: leave the row for a human rather than guess.
-    return Number.isFinite(startedMs) && startedMs < graphicCutoffMs
+    return Number.isFinite(startedMs) && startedMs < graphicRenderCutoffMs
+  })
+
+  const staleQueuedGraphics = (awaitingRuns ?? []).filter((run) => {
+    const queuedAt = readGraphicsQueueMeta(run.metadata).queued_at ?? (run.created_at as string | null)
+    const queuedMs = queuedAt ? Date.parse(queuedAt) : NaN
+    return Number.isFinite(queuedMs) && queuedMs < graphicQueueCutoffMs
   })
 
   let runsCompleted = 0
@@ -153,6 +166,19 @@ export async function GET(request: NextRequest) {
   let graphicsFailed = 0
   let graphicsCompleted = 0
   let graphicsRequeued = 0
+  let queuedGraphicsFailed = 0
+  let queuedGraphicsCompleted = 0
+
+  for (const run of staleQueuedGraphics) {
+    const outcome = await resolveStrandedQueuedGraphicRun(
+      client,
+      run as { id: string; metadata: unknown; conversation_id?: string | null; client_workspace_id?: string | null },
+      'the graphics queue never picked this up — the cron may be disabled or misconfigured. ' +
+        'Retry the image from the card in your feed.',
+    )
+    if (outcome === 'failed') queuedGraphicsFailed++
+    else if (outcome === 'completed') queuedGraphicsCompleted++
+  }
 
   for (const run of staleGraphics) {
     // The terminal write belongs to the graphics-queue module, not to this cron.
@@ -194,7 +220,16 @@ export async function GET(request: NextRequest) {
   }
 
   const reapedTasks = tasks?.length ?? 0
-  if (reapedTasks || runsFailed || runsCompleted || graphicsFailed || graphicsCompleted || graphicsRequeued) {
+  if (
+    reapedTasks ||
+    runsFailed ||
+    runsCompleted ||
+    graphicsFailed ||
+    graphicsCompleted ||
+    graphicsRequeued ||
+    queuedGraphicsFailed ||
+    queuedGraphicsCompleted
+  ) {
     console.warn('[reap-stranded] released', {
       tasks: reapedTasks,
       workspaces: Array.from(new Set((tasks ?? []).map((t) => t.workspace_id))).length,
@@ -207,8 +242,11 @@ export async function GET(request: NextRequest) {
       graphicsCompleted,
       // A killed render with budget left goes back on the queue rather than being declared dead.
       graphicsRequeued,
+      queuedGraphicsFailed,
+      queuedGraphicsCompleted,
       olderThanMinutes: STRANDED_AFTER_MS / 60_000,
       graphicsOlderThanMinutes: GRAPHIC_RENDER_STRANDED_AFTER_MS / 60_000,
+      queuedGraphicsOlderThanMinutes: GRAPHIC_QUEUE_STRANDED_AFTER_MS / 60_000,
     })
   }
 
@@ -219,6 +257,15 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     ok: !taskError,
     ...(taskError ? { error: taskError.message } : {}),
-    reaped: { tasks: reapedTasks, runsFailed, runsCompleted, graphicsFailed, graphicsCompleted, graphicsRequeued },
+    reaped: {
+      tasks: reapedTasks,
+      runsFailed,
+      runsCompleted,
+      graphicsFailed,
+      graphicsCompleted,
+      graphicsRequeued,
+      queuedGraphicsFailed,
+      queuedGraphicsCompleted,
+    },
   })
 }

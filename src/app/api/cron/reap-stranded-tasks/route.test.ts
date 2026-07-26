@@ -1,15 +1,14 @@
 /**
- * ENG-179 KTD4 — the reaper has to learn the graphics queue, and the two directions are not
+ * ENG-179 KTD4 / ENG-184 — the reaper has to learn the graphics queue, and the two directions are not
  * symmetric.
  *
- * `awaiting_image` must NEVER be swept: a queued graphic legitimately sits there for minutes waiting
- * for a cron tick, and reaping it kills work the operator is waiting for. `rendering` MUST be swept
- * on its own longer window, because a worker killed mid-render leaves exactly that state and nothing
- * else will ever move it.
+ * `awaiting_image` is swept on its OWN longer window: a disabled graphics cron strands rows here
+ * forever and blocks automation. `rendering` MUST be swept on its own window too, because a worker
+ * killed mid-render leaves exactly that state and nothing else will ever move it.
  *
- * The first test is the expensive-direction one. It asserts on the QUERIES the reaper issues rather
- * than only on the resulting rows, because "we never asked about `awaiting_image`" is the property
- * that keeps holding when someone later adds a third sweep.
+ * The expensive-direction tests assert on the QUERIES the reaper issues and on which clock each
+ * sweep measures, because "we measured `created_at`" is the property that keeps holding when
+ * someone later adds a third sweep.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
@@ -22,6 +21,7 @@ interface Sweep {
 let sweeps: Sweep[] = []
 let staleGenerating: { id: string }[] = []
 let staleRendering: Record<string, unknown>[] = []
+let staleAwaiting: Record<string, unknown>[] = []
 let contentOutputCount = 0
 /**
  * The `content_outputs` row the graphics path reads back, keyed by run id.
@@ -38,6 +38,7 @@ let conversationRows: Record<string, unknown>[] = []
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 const claimedAt = (iso: string) => ({ graphics_queue: { attempts: 1, rendering_started_at: iso } })
+const queuedAt = (iso: string, attempts = 0) => ({ graphics_queue: { attempts, queued_at: iso } })
 /** A run whose budget this kill exhausts — the reaper requeues while attempts remain, so a test
  *  about the TERMINAL path has to start from a spent budget. */
 const lastAttemptAt = (iso: string) => ({ graphics_queue: { attempts: 2, rendering_started_at: iso } })
@@ -103,7 +104,12 @@ function makeClient() {
           const isRunSelect = sweep.table === 'runs' && sweep.update === null
           if (isRunSelect) {
             const statusFilter = sweep.filters.find((f) => f.column === 'status')
-            const rows = statusFilter?.value === 'rendering' ? staleRendering : staleGenerating
+            const rows =
+              statusFilter?.value === 'rendering'
+                ? staleRendering
+                : statusFilter?.value === 'awaiting_image'
+                  ? staleAwaiting
+                  : staleGenerating
             return Promise.resolve(onOk({ data: rows, error: null }))
           }
           if (sweep.table === 'content_outputs' && sweep.update) {
@@ -135,6 +141,7 @@ beforeEach(() => {
   sweeps = []
   staleGenerating = []
   staleRendering = []
+  staleAwaiting = []
   contentOutputCount = 0
   graphicOutputs = {}
   outputWrites = []
@@ -144,13 +151,82 @@ beforeEach(() => {
 afterEach(() => {
   delete process.env.CRON_SECRET
   delete process.env.STRANDED_GRAPHIC_MINUTES
+  delete process.env.STRANDED_GRAPHIC_QUEUE_MINUTES
 })
 
-describe('the reaper and the graphics queue (KTD4)', () => {
-  it('NEVER sweeps awaiting_image — a queued graphic waiting for a tick is live work', async () => {
+describe('the reaper and the graphics queue (KTD4 / ENG-184)', () => {
+  it('queries awaiting_image separately from rendering — each status gets its own sweep', async () => {
     await GET(req(`Bearer ${SECRET}`))
-    const touchedAwaiting = sweeps.some((s) => s.filters.some((f) => f.value === 'awaiting_image'))
-    expect(touchedAwaiting).toBe(false)
+    const awaitingQuery = sweeps.find(
+      (s) => s.table === 'runs' && s.filters.some((f) => f.column === 'status' && f.value === 'awaiting_image'),
+    )
+    const renderingQuery = sweeps.find(
+      (s) => s.table === 'runs' && s.filters.some((f) => f.column === 'status' && f.value === 'rendering'),
+    )
+    expect(awaitingQuery).toBeTruthy()
+    expect(renderingQuery).toBeTruthy()
+  })
+
+  it('leaves a queued graphic that is merely WAITING alone', async () => {
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(600), metadata: queuedAt(minutesAgo(5)) }]
+    const res = await GET(req(`Bearer ${SECRET}`))
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 0 } })
+  })
+
+  it('measures awaiting_image from QUEUED_AT, not from run creation — a retried old graphic is not reaped while waiting', async () => {
+    staleAwaiting = [{ id: 'run-retried', created_at: minutesAgo(600), metadata: queuedAt(minutesAgo(2)) }]
+    const res = await GET(req(`Bearer ${SECRET}`))
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 0 } })
+  })
+
+  it('fails a stranded queued graphic with a retryable terminal state', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    const failWrite = sweeps.find(
+      (s) => s.update?.status === 'failed' && String(s.update?.skip_reason ?? '').includes('queue never picked'),
+    )
+    expect(failWrite).toBeTruthy()
+    expect(failWrite!.filters.some((f) => f.op === 'eq' && f.column === 'status' && f.value === 'awaiting_image')).toBe(
+      true,
+    )
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 1 } })
+  })
+
+  it('moves a stranded queued graphic CARD to failed too, so Retry is available', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = { id: 'output-1', infographic_image: { status: 'pending' } }
+
+    await GET(req(`Bearer ${SECRET}`))
+
+    const cardWrite = outputWrites.find(
+      (w) => (w.infographic_image as { status?: string } | undefined)?.status === 'failed',
+    )
+    expect(cardWrite).toBeTruthy()
+  })
+
+  it('completes — never fails — a stranded queued graphic whose image already landed', async () => {
+    process.env.STRANDED_GRAPHIC_QUEUE_MINUTES = '1'
+    staleAwaiting = [{ id: 'run-q', created_at: minutesAgo(5), metadata: queuedAt(minutesAgo(90)) }]
+    contentOutputCount = 1
+    graphicOutputs['run-q'] = {
+      id: 'output-1',
+      infographic_image: { status: 'pending', image_url: 'https://cdn.example/run-q/v1.png' },
+    }
+
+    const res = await GET(req(`Bearer ${SECRET}`))
+
+    await expect(res.json()).resolves.toMatchObject({ reaped: { queuedGraphicsFailed: 0, queuedGraphicsCompleted: 1 } })
+    const failWrite = sweeps.find(
+      (s) => s.update?.status === 'failed' && String(s.update?.skip_reason ?? '').includes('queue never picked'),
+    )
+    expect(failWrite).toBeFalsy()
   })
 
   it('leaves a render that is merely SLOW alone', async () => {
