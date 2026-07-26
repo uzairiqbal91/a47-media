@@ -228,3 +228,31 @@ the reviewer-verdict signal class waits on ENG-143.
   Backlog P4. Move to Backlog.
 - **ENG-35** — close or re-scope; its remaining work is the deprioritised spine.
 - **ENG-135** — still In Progress as ENG-171's parent. It closes when ENG-171 does.
+
+---
+
+## 7. Linear board applied — 2026-07-26
+
+This plan is reflected on the board. Changes made:
+
+| Issue | Change | Why |
+|---|---|---|
+| ENG-38 | In Progress → **Backlog** | Read In Progress for days; remaining leg (ENG-83) is Backlog P4 |
+| ENG-73 | In Progress → **Backlog** | Same — remaining legs ENG-81/83 are Backlog P4 |
+| ENG-41 | P3 → **P2** | Ken's cycle 2 focus |
+| ENG-115 | P3 → **P2** | Uzair's cycle 2 track, item 1 |
+| ENG-39 | P3 → **P2** | Haris's primary track |
+| ENG-35 | P3 → **P4** | Its remaining work is the deprioritised spine; comment asks Uzair to close or re-scope |
+| **ENG-187** | **created**, P4, Haris, blocked by ENG-39 | Memory L3 — the cross-workspace reversal, kept off ENG-39 |
+
+Already correct, left alone: ENG-171, ENG-184, ENG-185, ENG-61, ENG-19 (all P2).
+
+**Why ENG-187 is a new ticket rather than an edit to ENG-39.** ENG-39's acceptance criteria
+include *"No signal or rule from one workspace ever influences another"*, and ENG-39 is in
+review as PR #465. Editing that constraint out would silently change the contract under a
+live PR and leave no record that a decision was reversed. ENG-187 carries the reversal, the
+Brand RAG precedent, and a contractual sign-off gate that must close **before** implementation
+starts.
+
+Comments recording the reasoning were added to ENG-39, ENG-35 and ENG-171 so the board is
+readable without this document.
