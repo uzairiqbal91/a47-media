@@ -21,6 +21,8 @@ import {
   REGULATED_VIDEO_BLOCK_MESSAGE,
 } from './gate';
 import { appendAuditAndTransition } from './audit-store';
+import { requiredDisclaimers } from './disclaimers';
+import { GRAPHIC_FORMAT, captionCarriesDisclaimers } from './graphic-caption';
 import type { ResolvedRuleset } from './ruleset';
 import { hashResolvedRules, loadResolvedRuleset } from './ruleset-store';
 
@@ -179,13 +181,66 @@ export async function assertPublishAllowed(
     }
   }
 
+  // ENG-185 / R1: a regulated GRAPHIC must not ship a caption that lacks its required disclaimers.
+  //
+  // This is the binding control, and it deliberately does NOT trust what we stored. Five of the six
+  // publish surfaces take the caption from the request body, so the operator can retype or delete
+  // anything the gate injected at submit — the approved-artifact hash binds `infographic_image`, not
+  // the string in this request. What is checked here is the caption that is ABOUT TO SHIP.
+  //
+  // FAIL CLOSED, in both directions:
+  //   - no resolvable ruleset (jurisdiction cleared after the piece was created) → we cannot derive
+  //     what is required, so we refuse rather than publish an unscanned regulated caption;
+  //   - no caption at all → nothing carries the disclaimer, which is a refusal, not an exemption.
+  //
+  // `art.graphicCaption` is the fallback for the two surfaces that pass no caption of their own (the
+  // agent's publish_content and the content-feed dry run): they are not overriding the caption, so
+  // the stored one is what would ship, and checking it is honest rather than vacuous.
+  //
+  // LAST, deliberately: a ruleset that gained a disclaimer since approval is staleness, and the
+  // re-queue above is the actionable answer to it. Running this first would report the same drift as
+  // a caption defect and leave the piece sitting in 'approved' with nothing prompting a re-approval.
+  if (art.format === GRAPHIC_FORMAT) {
+    if (!resolved) {
+      throw new PublishBlockedError(
+        'caption_unscannable',
+        "the workspace has no resolvable compliance ruleset, so the graphic's caption cannot be checked for required disclaimers — refusing to publish",
+      );
+    }
+    const required = requiredDisclaimers(resolved, {
+      jurisdiction: resolved.jurisdiction,
+      format: art.format,
+      category: null,
+    });
+    if (required.length > 0) {
+      const shipped = captionText && captionText.trim() ? captionText : art.graphicCaption;
+      const check = captionCarriesDisclaimers(shipped, required);
+      if (!check.ok) {
+        throw new PublishBlockedError(
+          'caption_missing_disclaimer',
+          `the caption does not carry the required disclaimer (${check.missing.join('; ')}) — cannot publish a regulated graphic without it`,
+        );
+      }
+    }
+  }
+
   return { regulated: true, piece, workspaceId: effWorkspaceId, jurisdiction: jurisdiction ?? undefined };
 }
 
 /** Map a publish-guard error to an HTTP response shape (framework-agnostic). */
 export function publishBlockedToHttp(e: unknown): { status: number; body: { error: string; code?: string } } | null {
   if (e instanceof PublishBlockedError) {
-    const conflictCodes = new Set(['hash_mismatch', 'ruleset_stale', 'not_approved', 'caption_prohibited', 'regulated_video_unsupported']);
+    const conflictCodes = new Set([
+      'hash_mismatch',
+      'ruleset_stale',
+      'not_approved',
+      'caption_prohibited',
+      // ENG-185 — both are "this caption, in this state, cannot ship", i.e. a state conflict the
+      // operator resolves by fixing the caption. Same 409 class as caption_prohibited.
+      'caption_missing_disclaimer',
+      'caption_unscannable',
+      'regulated_video_unsupported',
+    ]);
     const status = conflictCodes.has(e.code) ? 409 : 403;
     return { status, body: { error: e.message, code: e.code } };
   }

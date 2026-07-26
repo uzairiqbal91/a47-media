@@ -1,0 +1,356 @@
+/**
+ * ENG-185 — a regulated graphic's caption is disclaimer-scanned, and cannot ship without it.
+ *
+ * Three enforcement points, all exercised here against the orchestration functions themselves:
+ *   submit   → injects the required disclaimer into `infographic_image` (never into `content`)
+ *   approve  → refuses a caption that does not carry it
+ *   publish  → refuses the caption ACTUALLY being posted if it does not carry it
+ *
+ * The publish check is the binding one and is deliberately not a re-read of what we stored: five of
+ * the six publish surfaces take the caption from the request body, so the operator can retype or
+ * delete whatever submit injected, and the approval hash binds `infographic_image` — not the string
+ * in that request.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const appendAuditAndTransition = vi.fn(async (..._a: any[]) => ({ seq: 1, entryHash: 'e', approvalId: 'a', pieceVersion: 2 }));
+const assertChainHealthyForPublish = vi.fn(async (..._a: any[]) => {});
+vi.mock('@/lib/compliance/audit-store', () => ({
+  appendAuditAndTransition: (...a: unknown[]) => appendAuditAndTransition(...a),
+  assertChainHealthyForPublish: (...a: unknown[]) => assertChainHealthyForPublish(...a),
+}));
+
+const DISCLAIMER = 'Capital at risk. Past performance is not a guide to future performance.';
+
+/** A ruleset requiring one disclaimer on every format (format: null = wildcard). */
+const DISCLAIMER_RULESET: ResolvedRuleset = {
+  jurisdiction: 'UAE',
+  baselineRulesetId: 'base',
+  overrideRulesetId: null,
+  rules: [
+    {
+      id: 'd1', jurisdiction: 'UAE', format: null, category: null,
+      ruleType: 'required_disclaimer' as const, pattern: null, disclaimerText: DISCLAIMER,
+      severity: 'fail' as const, overridable: false, source: 'baseline' as const,
+    },
+  ],
+};
+
+/** A ruleset with a disclaimer scoped to TEXT only — a graphic must not inherit it. */
+const TEXT_ONLY_RULESET: ResolvedRuleset = {
+  ...DISCLAIMER_RULESET,
+  rules: [{ ...DISCLAIMER_RULESET.rules[0], format: 'text' }],
+};
+
+let activeRuleset: ResolvedRuleset = DISCLAIMER_RULESET;
+const loadResolvedRuleset = vi.fn(async (..._a: any[]) => activeRuleset);
+const hashResolvedRules = vi.fn((..._a: any[]) => 'RHASH');
+const createRulesetSnapshot = vi.fn(async (..._a: any[]) => ({ id: 'snap1', contentHash: 'RHASH' }));
+vi.mock('@/lib/compliance/ruleset-store', () => ({
+  loadResolvedRuleset: (...a: unknown[]) => loadResolvedRuleset(...a),
+  hashResolvedRules: (...a: unknown[]) => hashResolvedRules(...a),
+  createRulesetSnapshot: (...a: unknown[]) => createRulesetSnapshot(...a),
+}));
+
+import {
+  approvePiece,
+  computeArtifactHash,
+  loadPieceArtifact,
+  submitForApproval,
+} from '@/lib/compliance/gate';
+import { assertPublishAllowed } from '@/lib/compliance/publish-guard';
+import { COMPLIANCE_DISCLAIMER_KEY, buildDisclaimerBlock } from '@/lib/compliance/disclaimers';
+import type { ResolvedRuleset } from '@/lib/compliance/ruleset';
+
+type Row = Record<string, unknown>;
+
+/**
+ * Chainable Supabase stub. `content_outputs` is stateful — `update` mutates the canned row — so the
+ * re-read inside the graphic's `persistScanContent` sees what a previous write left behind.
+ */
+function makeClient(rows: Record<string, Row | Row[] | null>, opts: { onUpdate?: (t: string, p: Row) => void } = {}) {
+  const make = (table: string) => {
+    const canned = rows[table] ?? null;
+    const value = () => (Array.isArray(canned) ? (canned[0] ?? null) : canned);
+    const builder: Record<string, unknown> = {
+      select: () => builder, eq: () => builder, neq: () => builder, is: () => builder,
+      or: () => builder, order: () => builder, limit: () => builder,
+      maybeSingle: async () => ({ data: value(), error: null }),
+      single: async () => {
+        const data = value();
+        return { data, error: data ? null : { message: 'no rows' } };
+      },
+      update: (patch: Row) => {
+        opts.onUpdate?.(table, patch);
+        const target = value();
+        if (target) Object.assign(target, patch);
+        return builder;
+      },
+      insert: () => builder,
+      then: (resolve: (v: { data: unknown; error: null; count: number }) => void) => {
+        const list = Array.isArray(canned) ? canned : canned ? [canned] : [];
+        // `count` matters: checkSubmitPreconditions asks for a head-count of approvers, and a stub
+        // that omits it fails submit with "missing approver" long before the code under test runs.
+        return resolve({ data: list, error: null, count: list.length });
+      },
+    };
+    return builder;
+  };
+  return { from: make, rpc: vi.fn(async () => ({ data: null, error: null })) } as any;
+}
+
+const PIECE = {
+  id: 'p1', client_workspace_id: 'ws1', content_output_id: 'co1',
+  created_by: 'creator', last_editor_id: null as string | null,
+  status: 'in_approval_queue', language: 'en', version: 1, current_approval_id: null,
+};
+
+const CAPTION = 'Port fees jump 40% across Gulf terminals.';
+
+function graphicRow(infographic: Row): Row {
+  return {
+    id: 'co1', run_id: 'r1', content: 'INFOGRAPHIC_FORMAT', carousel_copy: null,
+    carousel_structure: null, language: 'en', generated_image_urls: null, hero_image: null,
+    infographic_image: infographic, video_url: null, audio_file: null,
+  };
+}
+
+/** The block submit would have injected, for seeding an already-submitted row. */
+const INJECTED_BLOCK = buildDisclaimerBlock(DISCLAIMER_RULESET.rules, 'snap1');
+
+beforeEach(() => {
+  activeRuleset = DISCLAIMER_RULESET;
+  appendAuditAndTransition.mockClear();
+  assertChainHealthyForPublish.mockClear();
+  createRulesetSnapshot.mockClear();
+});
+
+describe('submit — the disclaimer lands on infographic_image, never on content', () => {
+  it('injects the block AND the caption text, leaving the sentinel intact', async () => {
+    const row = graphicRow({ caption: CAPTION, status: 'completed', image_url: 'https://cdn/x.png' });
+    const patches: Array<[string, Row]> = [];
+    const client = makeClient(
+      {
+        compliance_pieces: { ...PIECE, status: 'draft' },
+        compliance_workspace_config: { jurisdiction: 'UAE', brand_pack_ready: true },
+        compliance_workspace_approvers: { id: 'appr-row' },
+        content_outputs: row,
+      },
+      { onUpdate: (t, p) => patches.push([t, p]) },
+    );
+
+    await submitForApproval(client, { pieceId: 'p1', userId: 'creator' });
+
+    const written = patches.filter(([t]) => t === 'content_outputs');
+    expect(written).toHaveLength(1);
+    expect(Object.keys(written[0][1])).toEqual(['infographic_image']);
+
+    const next = written[0][1].infographic_image as Row;
+    expect(next[COMPLIANCE_DISCLAIMER_KEY]).toMatchObject({ kind: 'compliance_disclaimer' });
+    expect(next.caption).toContain(CAPTION);
+    expect(next.caption).toContain(DISCLAIMER);
+    // The render bookkeeping the graphics-queue cron owns survives the write.
+    expect(next).toMatchObject({ status: 'completed', image_url: 'https://cdn/x.png' });
+    // And the sentinel — two other readers classify by it.
+    expect(row.content).toBe('INFOGRAPHIC_FORMAT');
+  });
+
+  it('is idempotent — a second submit does not stack a second copy of the disclaimer', async () => {
+    const row = graphicRow({ caption: `${CAPTION}\n\n${DISCLAIMER}`, [COMPLIANCE_DISCLAIMER_KEY]: INJECTED_BLOCK });
+    const patches: Array<[string, Row]> = [];
+    const client = makeClient(
+      {
+        compliance_pieces: { ...PIECE, status: 'draft' },
+        compliance_workspace_config: { jurisdiction: 'UAE', brand_pack_ready: true },
+        compliance_workspace_approvers: { id: 'appr-row' },
+        content_outputs: row,
+      },
+      { onUpdate: (t, p) => patches.push([t, p]) },
+    );
+
+    await submitForApproval(client, { pieceId: 'p1', userId: 'creator' });
+
+    expect(patches.filter(([t]) => t === 'content_outputs')).toHaveLength(0);
+    expect((row.infographic_image as Row).caption).toBe(`${CAPTION}\n\n${DISCLAIMER}`);
+  });
+
+  it('re-injects when the caption was stripped but the block is still valid', async () => {
+    // The block on its own is not enough: it is a jsonb key nobody reads. If the caption lost the
+    // disclaimer, the piece is not compliant however intact the record looks.
+    const row = graphicRow({ caption: CAPTION, [COMPLIANCE_DISCLAIMER_KEY]: INJECTED_BLOCK });
+    const patches: Array<[string, Row]> = [];
+    const client = makeClient(
+      {
+        compliance_pieces: { ...PIECE, status: 'draft' },
+        compliance_workspace_config: { jurisdiction: 'UAE', brand_pack_ready: true },
+        compliance_workspace_approvers: { id: 'appr-row' },
+        content_outputs: row,
+      },
+      { onUpdate: (t, p) => patches.push([t, p]) },
+    );
+
+    await submitForApproval(client, { pieceId: 'p1', userId: 'creator' });
+
+    const next = patches.filter(([t]) => t === 'content_outputs')[0][1].infographic_image as Row;
+    expect(next.caption).toContain(DISCLAIMER);
+  });
+
+  it('a TEXT-scoped disclaimer rule does not reach a graphic (the dimension is `graphic`, not `text`)', async () => {
+    activeRuleset = TEXT_ONLY_RULESET;
+    const row = graphicRow({ caption: CAPTION });
+    const patches: Array<[string, Row]> = [];
+    const client = makeClient(
+      {
+        compliance_pieces: { ...PIECE, status: 'draft' },
+        compliance_workspace_config: { jurisdiction: 'UAE', brand_pack_ready: true },
+        compliance_workspace_approvers: { id: 'appr-row' },
+        content_outputs: row,
+      },
+      { onUpdate: (t, p) => patches.push([t, p]) },
+    );
+
+    await submitForApproval(client, { pieceId: 'p1', userId: 'creator' });
+
+    expect(patches.filter(([t]) => t === 'content_outputs')).toHaveLength(0);
+    expect((row.infographic_image as Row).caption).toBe(CAPTION);
+  });
+});
+
+describe('approve — a caption without its disclaimer is not approvable', () => {
+  const approverRows = (infographic: Row) => ({
+    compliance_pieces: { ...PIECE, created_by: 'creator', last_editor_id: null },
+    publishers: { display_name: 'Approver', name: null, is_staff: true },
+    compliance_workspace_approvers: { id: 'appr-row' },
+    compliance_workspace_config: { jurisdiction: 'UAE' },
+    content_outputs: graphicRow(infographic),
+  });
+
+  it('refuses when the block is valid but the caption does not carry the text', async () => {
+    const client = makeClient(approverRows({ caption: CAPTION, [COMPLIANCE_DISCLAIMER_KEY]: INJECTED_BLOCK }));
+    await expect(approvePiece(client, { pieceId: 'p1', userId: 'approver' }))
+      .rejects.toMatchObject({ code: 'disclaimer_invalid' });
+    expect(appendAuditAndTransition).not.toHaveBeenCalled();
+  });
+
+  it('refuses a graphic with NO caption at all — nothing to disclaim on is a refusal, not an exemption', async () => {
+    const client = makeClient(approverRows({ status: 'pending', [COMPLIANCE_DISCLAIMER_KEY]: INJECTED_BLOCK }));
+    await expect(approvePiece(client, { pieceId: 'p1', userId: 'approver' }))
+      .rejects.toMatchObject({ code: 'disclaimer_invalid' });
+  });
+
+  it('approves once the caption carries it', async () => {
+    const client = makeClient(
+      approverRows({ caption: `${CAPTION}\n\n${DISCLAIMER}`, [COMPLIANCE_DISCLAIMER_KEY]: INJECTED_BLOCK }),
+    );
+    await approvePiece(client, { pieceId: 'p1', userId: 'approver' });
+    expect(appendAuditAndTransition).toHaveBeenCalledWith(
+      client, expect.objectContaining({ action: 'approve', newStatus: 'approved' }),
+    );
+  });
+});
+
+describe('publish — the caption ACTUALLY being posted is what is checked', () => {
+  async function publishClientFor(infographic: Row) {
+    const row = graphicRow(infographic);
+    // Pin the approval to this exact artifact so we reach the caption check, not hash_mismatch.
+    const art = await loadPieceArtifact(makeClient({ content_outputs: row }), 'co1');
+    const approvedHash = computeArtifactHash(art.hashInput);
+    return makeClient({
+      content_outputs: row,
+      runs: { client_workspace_id: 'ws1' },
+      compliance_workspace_config: { jurisdiction: 'UAE' },
+      compliance_pieces: { ...PIECE, status: 'approved', current_approval_id: 'appr1' },
+      compliance_approvals: { approved_artifact_hash: approvedHash, ruleset_snapshot_id: 'snap1', superseded_at: null },
+      compliance_ruleset_snapshots: { content_hash: 'RHASH' },
+    });
+  }
+
+  const APPROVED = { caption: `${CAPTION}\n\n${DISCLAIMER}`, [COMPLIANCE_DISCLAIMER_KEY]: INJECTED_BLOCK };
+
+  it('refuses a request caption with the disclaimer deleted, even though the STORED one has it', async () => {
+    // The operator edited the composer. Nothing in the approval binds that string — this check is
+    // the only thing between it and the client's feed.
+    const client = await publishClientFor(APPROVED);
+    await expect(assertPublishAllowed(client, 'co1', 'u1', CAPTION))
+      .rejects.toMatchObject({ code: 'caption_missing_disclaimer' });
+  });
+
+  it('allows a request caption that carries it, reworded around it', async () => {
+    const client = await publishClientFor(APPROVED);
+    const clearance = await assertPublishAllowed(client, 'co1', 'u1', `${DISCLAIMER}\n\nPort fees are up.`);
+    expect(clearance.regulated).toBe(true);
+  });
+
+  it('matching ignores case and whitespace, so a reflowed caption is not falsely refused', async () => {
+    const client = await publishClientFor(APPROVED);
+    const reflowed = `${CAPTION}\n\n${DISCLAIMER.toUpperCase().replace(/ /g, '  ')}`;
+    await expect(assertPublishAllowed(client, 'co1', 'u1', reflowed)).resolves.toMatchObject({ regulated: true });
+  });
+
+  it('falls back to the STORED caption for a surface that passes none (agent / dry run)', async () => {
+    const client = await publishClientFor(APPROVED);
+    await expect(assertPublishAllowed(client, 'co1', 'u1')).resolves.toMatchObject({ regulated: true });
+  });
+
+  it('…and that fallback still refuses when the stored caption lacks the disclaimer', async () => {
+    const client = await publishClientFor({ caption: CAPTION });
+    await expect(assertPublishAllowed(client, 'co1', 'u1'))
+      .rejects.toMatchObject({ code: 'caption_missing_disclaimer' });
+  });
+
+  it('refuses a graphic with no caption anywhere', async () => {
+    const client = await publishClientFor({ status: 'completed', image_url: 'https://cdn/x.png' });
+    await expect(assertPublishAllowed(client, 'co1', 'u1'))
+      .rejects.toMatchObject({ code: 'caption_missing_disclaimer' });
+  });
+
+  it('fails CLOSED when the jurisdiction was cleared after the piece was created', async () => {
+    // The piece keeps enforcing after config drift (an existing invariant); with no resolvable
+    // ruleset we cannot derive what is required, so the answer is refuse, not publish.
+    const row = graphicRow(APPROVED);
+    const art = await loadPieceArtifact(makeClient({ content_outputs: row }), 'co1');
+    const client = makeClient({
+      content_outputs: row,
+      runs: { client_workspace_id: 'ws1' },
+      compliance_workspace_config: null, // jurisdiction cleared
+      compliance_pieces: { ...PIECE, status: 'approved', current_approval_id: 'appr1' },
+      compliance_approvals: {
+        approved_artifact_hash: computeArtifactHash(art.hashInput),
+        ruleset_snapshot_id: 'snap1',
+        superseded_at: null,
+      },
+      compliance_ruleset_snapshots: { content_hash: 'RHASH' },
+    });
+    await expect(assertPublishAllowed(client, 'co1', 'u1', APPROVED.caption))
+      .rejects.toMatchObject({ code: 'caption_unscannable' });
+  });
+
+  it('a ruleset that changed since approval re-queues, rather than reporting a caption defect', async () => {
+    // A newly-added disclaimer rule makes every approved caption "missing" it. That is staleness,
+    // and the re-queue is the actionable answer — reporting it as a caption problem would leave the
+    // piece sitting in `approved` with nothing prompting a re-approval.
+    const row = graphicRow({ caption: CAPTION });
+    const art = await loadPieceArtifact(makeClient({ content_outputs: row }), 'co1');
+    const client = makeClient({
+      content_outputs: row,
+      runs: { client_workspace_id: 'ws1' },
+      compliance_workspace_config: { jurisdiction: 'UAE' },
+      compliance_pieces: { ...PIECE, status: 'approved', current_approval_id: 'appr1' },
+      compliance_approvals: {
+        approved_artifact_hash: computeArtifactHash(art.hashInput),
+        ruleset_snapshot_id: 'snap1',
+        superseded_at: null,
+      },
+      compliance_ruleset_snapshots: { content_hash: 'A-DIFFERENT-HASH' },
+    });
+    await expect(assertPublishAllowed(client, 'co1', 'u1', CAPTION))
+      .rejects.toMatchObject({ code: 'ruleset_stale' });
+  });
+
+  it('a graphic in a jurisdiction with no disclaimer rule publishes unchanged', async () => {
+    activeRuleset = TEXT_ONLY_RULESET; // scoped to text — nothing required of a graphic
+    const client = await publishClientFor({ caption: CAPTION });
+    await expect(assertPublishAllowed(client, 'co1', 'u1', CAPTION)).resolves.toMatchObject({ regulated: true });
+  });
+});
