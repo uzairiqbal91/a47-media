@@ -15,14 +15,20 @@ export const AGENT_TOOL_DEFINITIONS = [
     function: {
       name: 'research_topic',
       description:
-        'Research a topic with LIVE WEB SEARCH and create a source article for content generation. This is your PRIMARY way to source content: it pulls current, real information from the open web (not the limited pre-indexed article library), so use it for any topic the operator names — including local, niche, or very recent stories the library would not have. Returns an article_id to pass to generate_full_pipeline.',
+        'Research a topic with LIVE WEB SEARCH and create a source article for content generation. This is your PRIMARY way to source content: it pulls current, real information from the open web (not the limited pre-indexed article library), so use it for any topic the operator names — including local, niche, or very recent stories the library would not have. ALSO the ONLY way to read a link the operator pasted: put the URL in source_urls and we fetch and cite that exact page. Returns an article_id to pass to generate_full_pipeline.',
       parameters: {
         type: 'object',
         properties: {
           topic: {
             type: 'string',
             description:
-              'The specific topic, event, or question to research (3-200 characters). Be concrete — e.g. "Malaysia 2026 budget housing measures", not "trending news".',
+              'The specific topic, event, or question to research (3-200 characters). Be concrete — e.g. "Malaysia 2026 budget housing measures", not "trending news". NEVER put a URL here: a URL is a source, not a search query, and this argument is refused if it contains one. Pass links in source_urls.',
+          },
+          source_urls: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'URLs the OPERATOR pasted, exactly as they wrote them, in the order they appear. We fetch and read each page ourselves and the finished piece cites them. Use this for EVERY link the operator gives you as a source — do not summarise the link, do not turn it into a search query, and do not claim you read a page you did not pass here. If a link cannot be read you are told so and no content is produced; report that honestly rather than researching the topic instead.',
           },
         },
         required: ['topic'],

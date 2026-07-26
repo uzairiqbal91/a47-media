@@ -268,6 +268,16 @@ The bounded slice of a source page kept as evidence after Source verification pa
 ### Claim check
 The publish-time gate that asks a Grounded judge the strong question — is every checkable fact and every outlet attribution in the shipping body supported by this piece's Verified excerpts. It judges the text that actually ships, not a fragment of it, and it re-fetches nothing: the excerpts are the only trustworthy record of what the sources said when they were verified, and re-reading a live page at publish would reopen the window between verification and publication. It gates facts and attributions only — interpretation, analysis and prediction are not claims an excerpt can substantiate. It fails closed and carries an operator kill switch for a judge-provider outage.
 
+### Pinned source
+A source the operator named rather than retrieval found, guaranteed a place in the Cited set. Retrieval may add sources around it but may never displace it, and the cited-set cap bounds only the searched remainder — otherwise an operator who supplies more sources than the cap allows makes the guarantee unsatisfiable. Being pinned is about provenance authority, not quality: it does not exempt the source from being fetched and excerpted by us, and it does not exempt the piece from the Claim check, which still judges the body against the pinned excerpt like any other evidence.
+
+A pinned source also changes what a read failure means. Because the guarantee is that shipped content cites what the operator named, a URL that cannot be read produces no content at all — there is no excerpt to cite, and a degraded piece would be one that cites material nobody read.
+
+### Silent substitution
+The failure mode where a piece is produced from evidence the operator did not supply, while presenting itself as sourced from evidence they did. Its signature is a request that names a source and a pipeline that only accepts a query: the named source is discarded, a search string is inferred from it, and whatever retrieval returns becomes the piece's evidence. Nothing errors, so the operator has no signal — and whether their source ends up cited at all is decided by whether the search happened to re-find it.
+
+It is more dangerous than a visible refusal, which is why the two must not be traded off against each other. A refusal costs the operator a turn; a substitution costs them the ability to know what the piece was built on, and it is worst precisely where sourcing matters most — named people, health, casualties. Any surface that accepts a source therefore has to accept it *as* a source, and a path that can silently fall back to searching the topic is the defect rather than a graceful degradation.
+
 ## Help & product knowledge
 
 ### Help Assistant

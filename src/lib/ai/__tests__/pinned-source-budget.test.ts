@@ -1,0 +1,334 @@
+/**
+ * ENG-176 U4 — the pinned cited set and the derived evidence budget.
+ *
+ * Two properties carry this unit, and both are the kind that break silently:
+ *
+ *  1. AT 1–5 CITED SOURCES NOTHING CHANGED. The allowance is still `EXCERPT_MAX_CHARS`, the excerpt
+ *     objects are returned by identity, and the persisted string is the writer's string. A regression
+ *     here silently rewrites every existing factual piece, which is why the equality is asserted
+ *     explicitly rather than inferred from "the tests still pass".
+ *
+ *  2. NOTHING IS A LITERAL. The ceiling and the allowance are arithmetic over
+ *     `MAX_CITED_SOURCES` / `EXCERPT_MAX_CHARS` / `MIN_EXCERPT_CHARS`, so the tests exercise the
+ *     DERIVATION with substituted caps (AE7). A test that asserted `expect(ceiling).toBe(10)` would
+ *     keep passing while the caps moved underneath it — the exact stale-constant shape KTD12 rejects.
+ */
+import { describe, it, expect } from 'vitest'
+import { createHash } from 'node:crypto'
+
+import {
+  MAX_CITED_SOURCES,
+  EXCERPT_MAX_CHARS,
+  MIN_EXCERPT_CHARS,
+  TOTAL_EXCERPT_BUDGET,
+  MAX_PINNED_SOURCES,
+  MAX_CITED_SET_SIZE,
+  derivePinnedCeiling,
+  perSourceExcerptAllowance,
+} from '@/lib/content/source-budget'
+import { selectCitedSurvivors, buildSynthesisInput } from '@/lib/ai/research-topic'
+import type { WebSource } from '@/lib/ai/research-topic'
+import type { VerifiedSource } from '@/lib/ai/verify-sources'
+import { normalizeSources } from '@/lib/content/sources'
+import { buildVerifiedSet } from '@/lib/content/claim-check'
+
+/**
+ * A body of EXACTLY `chars` characters that never ends in whitespace — the shape a real excerpt has,
+ * because `selectRelevantExcerpt` trims at its cap boundary. A fixture ending in a space would fail
+ * the parity assertion for a reason that has nothing to do with the budget (`sanitizeForPrompt`
+ * trims the wrapped block), and would hide the property being tested.
+ */
+function body(chars: number, marker: string): string {
+  let out = `${marker} `
+  let i = 0
+  while (out.length < chars) out += `sentence${i++} of ordinary article prose. `
+  const sliced = out.slice(0, chars)
+  return /\s$/.test(sliced) ? sliced.slice(0, -1) + 'x' : sliced
+}
+
+function survivor(i: number, opts: { excerpt?: string; pinned?: boolean } = {}): VerifiedSource {
+  const excerpt = opts.excerpt ?? body(EXCERPT_MAX_CHARS, `SRC${i}`)
+  const kind = opts.pinned ? 'pinned' : 'searched'
+  const candidate: WebSource = {
+    title: `${kind} story ${i}`,
+    url: `https://${kind}${i}.example/story`,
+    source_name: `${kind}${i}.example`,
+  }
+  return {
+    candidate,
+    finalUrl: candidate.url,
+    excerpt,
+    excerptHash: createHash('sha256').update(excerpt).digest('hex'),
+    excerptVersion: 2,
+    score: opts.pinned ? 10 : 8,
+  }
+}
+
+const pinnedSet = (n: number) => Array.from({ length: n }, (_, i) => survivor(i + 1, { pinned: true }))
+const searchedSet = (n: number) => Array.from({ length: n }, (_, i) => survivor(i + 1))
+
+// ── The derivation itself (AE7) ──────────────────────────────────────────────────────────────────
+
+describe('U4 — the budget is derived, never written down', () => {
+  it('the total is the product of the two caps, not a constant someone typed', () => {
+    expect(TOTAL_EXCERPT_BUDGET).toBe(MAX_CITED_SOURCES * EXCERPT_MAX_CHARS)
+  })
+
+  it('Covers AE7. the pinned ceiling MOVES when the per-source cap changes', () => {
+    expect(MAX_PINNED_SOURCES).toBe(
+      derivePinnedCeiling(MAX_CITED_SOURCES, EXCERPT_MAX_CHARS, MIN_EXCERPT_CHARS),
+    )
+    // Double the per-source cap and the ceiling doubles — a hardcoded 10 would not have moved.
+    expect(derivePinnedCeiling(MAX_CITED_SOURCES, EXCERPT_MAX_CHARS * 2, MIN_EXCERPT_CHARS)).toBe(
+      MAX_PINNED_SOURCES * 2,
+    )
+  })
+
+  it('Covers AE7. the pinned ceiling MOVES when the minimum-useful floor changes', () => {
+    expect(derivePinnedCeiling(MAX_CITED_SOURCES, EXCERPT_MAX_CHARS, MIN_EXCERPT_CHARS * 2)).toBe(
+      Math.floor(MAX_PINNED_SOURCES / 2),
+    )
+    // A floor equal to the per-source cap collapses the ceiling to the searched cap: no room to pin
+    // more than the budget already funded.
+    expect(derivePinnedCeiling(MAX_CITED_SOURCES, EXCERPT_MAX_CHARS, EXCERPT_MAX_CHARS)).toBe(
+      MAX_CITED_SOURCES,
+    )
+  })
+
+  it('the per-source allowance is the full cap up to the searched cap, then shrinks', () => {
+    for (let n = 1; n <= MAX_CITED_SOURCES; n++) {
+      expect(perSourceExcerptAllowance(n)).toBe(EXCERPT_MAX_CHARS)
+    }
+    for (let n = MAX_CITED_SOURCES + 1; n <= MAX_PINNED_SOURCES; n++) {
+      expect(perSourceExcerptAllowance(n)).toBeLessThan(EXCERPT_MAX_CHARS)
+      expect(perSourceExcerptAllowance(n)).toBeGreaterThanOrEqual(MIN_EXCERPT_CHARS)
+    }
+    // At the ceiling the share is exactly the floor — that is what the ceiling MEANS.
+    expect(perSourceExcerptAllowance(MAX_PINNED_SOURCES)).toBe(MIN_EXCERPT_CHARS)
+  })
+
+  it('the total budget is never exceeded at any admissible set size', () => {
+    for (let n = 1; n <= MAX_CITED_SET_SIZE; n++) {
+      expect(perSourceExcerptAllowance(n) * n).toBeLessThanOrEqual(TOTAL_EXCERPT_BUDGET)
+    }
+  })
+})
+
+// ── Property 1: n ≤ 5 is byte-identical to pre-ENG-176 ───────────────────────────────────────────
+
+describe('U4 — one through five cited sources are byte-identical to today', () => {
+  it('the allowance is the full cap and the survivor objects pass through by identity', () => {
+    for (let n = 1; n <= MAX_CITED_SOURCES; n++) {
+      const pinned = pinnedSet(n)
+      const cited = selectCitedSurvivors([], pinned)
+      expect(cited).toHaveLength(n)
+      cited.forEach((sv, i) => {
+        // Identity, not deep equality: no re-slice and no re-hash happened at all.
+        expect(sv).toBe(pinned[i])
+        expect(sv.excerpt).toHaveLength(EXCERPT_MAX_CHARS)
+      })
+    }
+  })
+
+  it('the pre-ENG-176 single-argument call shape is unchanged', () => {
+    const searched = searchedSet(8)
+    const cited = selectCitedSurvivors(searched)
+    expect(cited).toHaveLength(MAX_CITED_SOURCES)
+    cited.forEach((sv, i) => expect(sv).toBe(searched[i]))
+  })
+
+  it('a survivor with no citable url or title is still dropped, pinned or searched', () => {
+    const bad = survivor(9, { pinned: true })
+    bad.candidate = { ...bad.candidate, title: '' }
+    const cited = selectCitedSurvivors(searchedSet(1), [bad, ...pinnedSet(1)])
+    expect(cited.map((s) => s.candidate.title)).toEqual(['pinned story 1', 'searched story 1'])
+  })
+})
+
+// ── Property 2: pinned sources are never displaced ───────────────────────────────────────────────
+
+describe('U4 — retrieval may add to the cited set but never remove from it (KTD2 / R7)', () => {
+  it('Covers AE5. six pinned URLs all survive and searched corroboration contributes nothing', () => {
+    const pinned = pinnedSet(6)
+    const cited = selectCitedSurvivors(searchedSet(8), pinned)
+    expect(cited).toHaveLength(6)
+    expect(cited.map((s) => s.candidate.url)).toEqual(pinned.map((s) => s.candidate.url))
+    expect(cited.some((s) => s.candidate.url.includes('searched'))).toBe(false)
+  })
+
+  it('searched sources fill only the REMAINING slots, in paste-then-rank order', () => {
+    const cited = selectCitedSurvivors(searchedSet(8), pinnedSet(2))
+    expect(cited).toHaveLength(MAX_CITED_SOURCES)
+    expect(cited.slice(0, 2).every((s) => s.candidate.url.includes('pinned'))).toBe(true)
+    expect(cited.slice(2).every((s) => s.candidate.url.includes('searched'))).toBe(true)
+  })
+
+  it('a pinned source is not displaced by a higher-scoring searched one', () => {
+    const pinned = [survivor(1, { pinned: true })]
+    pinned[0].score = 1 // the lowest possible support score
+    const searched = searchedSet(8).map((s) => ({ ...s, score: 10 }))
+    const cited = selectCitedSurvivors(searched, pinned)
+    expect(cited[0].candidate.url).toBe(pinned[0].candidate.url)
+  })
+
+  it('at six or more cited sources every excerpt is sliced to the shrunken allowance and re-hashed', () => {
+    const cited = selectCitedSurvivors([], pinnedSet(6))
+    const allowance = perSourceExcerptAllowance(6)
+    expect(allowance).toBeLessThan(EXCERPT_MAX_CHARS)
+    for (const sv of cited) {
+      expect(sv.excerpt.length).toBeLessThanOrEqual(allowance)
+      expect(sv.excerpt.length).toBeGreaterThan(allowance - 2) // trimmed at most one trailing space
+      // A slice that landed on whitespace must not persist it: `sanitizeForPrompt` trims the wrapped
+      // block, so a trailing space would break byte-for-byte parity with the writer's corpus.
+      expect(sv.excerpt).toBe(sv.excerpt.trim())
+      // The hash must describe the text we actually stored, not the text before the slice.
+      expect(sv.excerptHash).toBe(createHash('sha256').update(sv.excerpt).digest('hex'))
+    }
+  })
+
+  it('a short excerpt is not padded, and is returned by identity', () => {
+    const short = survivor(1, { pinned: true, excerpt: 'a brief wire note.' })
+    const cited = selectCitedSurvivors([], [short, ...pinnedSet(6)])
+    expect(cited[0]).toBe(short)
+    expect(cited[0].excerpt).toBe('a brief wire note.')
+  })
+})
+
+// ── The corpus contract survives the widening (ENG-170 R2, at every n) ──────────────────────────
+
+describe('U4 — the writer reads the string persistence stores, at every set size', () => {
+  /** The corpus is everything after the FIRST `Summary: ` in a block — the ENG-170 parity reader. */
+  function corpora(input: string): string[] {
+    return input
+      .split('### Source ')
+      .slice(1)
+      .map((block) => {
+        const at = block.indexOf('Summary: ')
+        return block.slice(at + 'Summary: '.length).split('\n</web_source>')[0]
+      })
+  }
+
+  it('holds for one through the pinned ceiling', () => {
+    for (let n = 1; n <= MAX_PINNED_SOURCES; n++) {
+      const cited = selectCitedSurvivors([], pinnedSet(n))
+      expect(cited).toHaveLength(n)
+      const written = corpora(buildSynthesisInput('a topic', cited))
+      expect(written).toHaveLength(n)
+      written.forEach((corpus, i) => {
+        // Byte-for-byte: what the writer reads IS what `news.sources[i].excerpt` will hold.
+        expect(corpus).toBe(cited[i].excerpt)
+      })
+    }
+  })
+
+  it('the copy hop into content_outputs.sources preserves EVERY pinned source and its carriage', () => {
+    const cited = selectCitedSurvivors([], pinnedSet(MAX_PINNED_SOURCES))
+    const persisted = cited.map((sv) => ({
+      url: sv.finalUrl || sv.candidate.url,
+      title: sv.candidate.title,
+      source_name: sv.candidate.source_name,
+      excerpt: sv.excerpt,
+      excerpt_hash: sv.excerptHash,
+      excerpt_v: sv.excerptVersion,
+      final_url: sv.finalUrl,
+    }))
+    const normalized = normalizeSources(persisted)
+    // A flat cap of 5 here would have dropped half of them on the hop — the silent-drop class
+    // ENG-170 closed one call earlier.
+    expect(normalized).toHaveLength(MAX_PINNED_SOURCES)
+    expect(normalized.map((s) => s.url)).toEqual(persisted.map((s) => s.url))
+    for (const s of normalized) {
+      expect(s.excerpt).toBeTruthy()
+      expect(s.excerpt_hash).toBeTruthy()
+      expect(s.excerpt_v).toBe(2)
+      expect(s.final_url).toBeTruthy()
+    }
+  })
+
+  it('normalizeSources still bounds an unbounded input', () => {
+    const many = Array.from({ length: MAX_CITED_SET_SIZE + 7 }, (_, i) => ({
+      url: `https://n${i}.example/a`,
+    }))
+    expect(normalizeSources(many)).toHaveLength(MAX_CITED_SET_SIZE)
+  })
+})
+
+// ── The judge side needs no new budgeting (KTD18) ────────────────────────────────────────────────
+
+describe('U4 / KTD18 — the claim check water-fills across the widened set', () => {
+  it('every outlet label survives at the pinned ceiling and no excerpt falls to zero', () => {
+    const cited = selectCitedSurvivors([], pinnedSet(MAX_PINNED_SOURCES))
+    const set = buildVerifiedSet(
+      cited.map((sv) => ({
+        url: sv.finalUrl,
+        source_name: sv.candidate.source_name,
+        title: sv.candidate.title,
+        excerpt: sv.excerpt,
+        excerpt_hash: sv.excerptHash,
+        excerpt_v: sv.excerptVersion,
+      })),
+      24_000,
+    )
+    expect(set.count).toBe(MAX_PINNED_SOURCES)
+    for (let i = 1; i <= MAX_PINNED_SOURCES; i++) {
+      expect(set.text).toContain(`pinned${i}.example`)
+    }
+    expect(set.excerptChars.every((n) => n > 0)).toBe(true)
+    expect(set.hasPostFixEvidence).toBe(true)
+  })
+})
+
+// ── Review round: the pinned set and the searched set can name the SAME page ─────────────────────
+
+/**
+ * An operator pastes an article and describes its topic in the same breath; retrieval on that topic
+ * routinely returns the very article they pasted. Undeduped, that collision is not a cosmetic repeat
+ * — it is the ENG-170 R2 writer/gate SET divergence wearing a new hat, because `normalizeSources`
+ * drops the repeat one hop later (`if (seen.has(url)) continue`) while the writer already drafted
+ * from both copies. These tests fail if the dedupe in `selectCitedSurvivors` is removed.
+ */
+describe('U4 — a URL in BOTH the pinned and searched sets is cited exactly once', () => {
+  const shared = 'https://thestar.example/the-one-story'
+
+  function at(url: string, kind: 'pinned' | 'searched', i: number): VerifiedSource {
+    const sv = survivor(i, { pinned: kind === 'pinned' })
+    return { ...sv, candidate: { ...sv.candidate, url }, finalUrl: url }
+  }
+
+  it('the pinned copy wins and the duplicate does not appear twice', () => {
+    const cited = selectCitedSurvivors([at(shared, 'searched', 9)], [at(shared, 'pinned', 1)])
+    expect(cited).toHaveLength(1)
+    // Pinned, not searched — the operator's read is the one that is kept.
+    expect(cited[0].score).toBe(10)
+  })
+
+  it('the freed slot is refilled by a genuinely distinct source, not wasted', () => {
+    const searched = [at(shared, 'searched', 9), ...searchedSet(MAX_CITED_SOURCES)]
+    const cited = selectCitedSurvivors(searched, [at(shared, 'pinned', 1)])
+    expect(cited).toHaveLength(MAX_CITED_SOURCES)
+    expect(new Set(cited.map((sv) => sv.finalUrl)).size).toBe(cited.length)
+  })
+
+  it('what the writer reads and what survives the persistence hop are the SAME set', () => {
+    const cited = selectCitedSurvivors([at(shared, 'searched', 9), ...searchedSet(3)], [
+      at(shared, 'pinned', 1),
+    ])
+    const persisted = normalizeSources(
+      cited.map((sv) => ({
+        url: sv.finalUrl || sv.candidate.url,
+        title: sv.candidate.title,
+        excerpt: sv.excerpt,
+        excerpt_hash: sv.excerptHash,
+        excerpt_v: sv.excerptVersion,
+      })),
+    )
+    // The property ENG-170 R2 exists to keep: the copy hop removes nothing the writer read.
+    expect(persisted).toHaveLength(cited.length)
+    expect(persisted.map((s) => s.url)).toEqual(cited.map((sv) => sv.finalUrl || sv.candidate.url))
+  })
+
+  it('a repeat WITHIN the searched set alone is also collapsed before the hop', () => {
+    const cited = selectCitedSurvivors([at(shared, 'searched', 9), at(shared, 'searched', 8)], [])
+    expect(cited).toHaveLength(1)
+  })
+})

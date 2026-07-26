@@ -18,6 +18,14 @@ vi.mock('@/lib/ai', async (importOriginal) => {
 // three-state WIRING (research-topic → verifySources → synthesis/persist) without live network/LLM —
 // but keep the rest of the module real: `research-topic.ts` imports `EXCERPT_MAX_CHARS` from here to
 // size the synthesis wrap cap (ENG-170 U5), and a bare factory mock would make that `undefined`.
+// ENG-176 U5: the operator-URL reader makes real outbound fetches. Mock the CALL so this suite
+// exercises the WIRING (reader → pinned set → synthesis → persistence → refusal); the reader's own
+// guards are covered in `src/lib/ai/__tests__/read-operator-url.test.ts`.
+vi.mock('@/lib/ai/read-operator-url', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ai/read-operator-url')>()
+  return { ...actual, readOperatorUrls: vi.fn(async () => []) }
+})
+
 vi.mock('@/lib/ai/verify-sources', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/ai/verify-sources')>()
   return { ...actual, verifySources: vi.fn() }
@@ -34,6 +42,9 @@ import {
 } from '@/lib/ai/research-topic'
 import type { WebSource } from '@/lib/ai/research-topic'
 import { verifySources } from '@/lib/ai/verify-sources'
+import { readOperatorUrls } from '@/lib/ai/read-operator-url'
+import type { OperatorReadFailureReason } from '@/lib/ai/read-operator-url'
+import { MAX_PINNED_SOURCES } from '@/lib/content/source-budget'
 import type { VerifiedSource, VerifySourcesResult } from '@/lib/ai/verify-sources'
 import { callOpenRouter } from '@/lib/ai'
 import { freshnessLabel } from '@/components/workspace/ChatMessage'
@@ -943,5 +954,299 @@ describe('ENG-170 R2 — set parity: the writer reads the same SOURCES the gate 
     expect(writerInput.match(/<web_source>/g)).toHaveLength(MAX_CITED_SOURCES)
     // selectCitedSurvivors is the ONE cut both callers go through.
     expect(selectCitedSurvivors(eightSurvivors())).toHaveLength(MAX_CITED_SOURCES)
+  })
+})
+
+// ═══ ENG-176 U5 / U7 — the operator's pasted URLs are the source ═══════════════════════════════
+
+/**
+ * The defect these cover: an operator pastes a news URL, the agent replies "let me research this
+ * topic", discards the URL, invents a search query from it, and the piece cites whatever retrieval
+ * found. Measured on 13 of 13 news-article pastes, and invisible to the operator — the one that
+ * cited `google.com` on a named living person's cancer diagnosis looked like a successful run.
+ *
+ * `readOperatorUrls` is mocked here for the same reason `verifySources` is: this suite exercises the
+ * WIRING (reader → pinned set → synthesis → persistence → refusal), not the reader, which has its own
+ * suite in `src/lib/ai/__tests__/read-operator-url.test.ts`.
+ */
+describe('ENG-176 U5 — research_topic accepts operator URLs as URLs', () => {
+  const PASTED = 'https://thestar.com.my/news/2026/07/24/minister-diagnosed'
+
+  function pinnedRead(url: string, over: Record<string, unknown> = {}) {
+    const excerpt = `the article body we actually read from ${url}`
+    return {
+      ok: true as const,
+      url,
+      source: {
+        candidate: { title: `headline of ${url}`, url, source_name: new URL(url).hostname },
+        finalUrl: url,
+        excerpt,
+        excerptHash: `hash-${url}`,
+        excerptVersion: 2,
+        score: 10,
+      },
+      thin: false,
+      excerptChars: excerpt.length,
+      outboundLinks: [],
+      ...over,
+    }
+  }
+
+  function failedRead(url: string, reason: OperatorReadFailureReason) {
+    return { ok: false as const, url, finalUrl: url, reason, httpStatus: null }
+  }
+
+  beforeEach(() => {
+    // `vi.clearAllMocks()` in the outer beforeEach clears CALLS, not the `mockResolvedValueOnce`
+    // queue. A refusal path short-circuits before synthesis and leaves its queued SYNTH_MD behind,
+    // which the next test then consumes as its SEARCH response — a real cross-test leak that made an
+    // unrelated assertion fail. Reset outright.
+    vi.mocked(readOperatorUrls).mockReset()
+    vi.mocked(callOpenRouter).mockReset()
+    vi.mocked(callOpenRouter).mockResolvedValue(SYNTH_MD)
+  })
+
+  async function run(sourceUrls: string[], searchJson: string | null = RESEARCH_JSON) {
+    const cap: { insert?: Record<string, unknown> } = {}
+    if (searchJson) {
+      vi.mocked(callOpenRouter)
+        .mockResolvedValueOnce(searchJson) // step 1: Grok web research (fallback, no Tavily key)
+        .mockResolvedValueOnce(SYNTH_MD) // step 2: synthesis
+    }
+    const result = await researchTopicToArticle({
+      topic: 'the minister diagnosis story, as a how-to explainer',
+      sourceUrls,
+      userId: 'user-1',
+      serviceClient: serviceClient(cap),
+    })
+    const persisted = (cap.insert?.sources as Array<Record<string, unknown>> | undefined) ?? []
+    return { result, persisted, insert: cap.insert }
+  }
+
+  it('Covers AE1. a pasted article URL appears in news.sources for the produced piece', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([pinnedRead(PASTED)])
+    const { result, persisted } = await run([PASTED])
+
+    expect(result.ok).toBe(true)
+    expect(persisted.map((s) => s.url)).toContain(PASTED)
+    // …and it is FIRST: pinned in paste order, ahead of anything retrieval contributed.
+    expect(persisted[0].url).toBe(PASTED)
+    // The `google.com`-only outcome measured on 2026-07-24 cannot recur: the pasted host is cited.
+    expect(persisted[0].excerpt).toContain('we actually read')
+  })
+
+  it('writes source_type user_url when operator URLs were supplied, user_topic when not', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([pinnedRead(PASTED)])
+    const withUrls = await run([PASTED])
+    expect(withUrls.insert?.source_type).toBe('user_url')
+
+    vi.mocked(callOpenRouter).mockReset()
+    const withoutUrls = await run([])
+    expect(withoutUrls.insert?.source_type).toBe('user_topic')
+    expect(readOperatorUrls).toHaveBeenCalledTimes(1) // not called at all for a plain topic
+  })
+
+  it('search corroboration still runs when the pinned set leaves slots', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([pinnedRead(PASTED)])
+    const { persisted } = await run([PASTED])
+    expect(persisted.length).toBeGreaterThan(1)
+    expect(persisted.slice(1).every((s) => String(s.url).includes('news.example'))).toBe(true)
+  })
+
+  it('search is SKIPPED entirely once the pinned set fills the cited set', async () => {
+    const urls = Array.from({ length: MAX_CITED_SOURCES }, (_, i) => `https://p${i}.example/a`)
+    vi.mocked(readOperatorUrls).mockResolvedValue(urls.map((u) => pinnedRead(u)))
+    vi.mocked(callOpenRouter).mockReset()
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD) // synthesis only
+
+    const { result, persisted } = await run(urls, null)
+    expect(result.ok).toBe(true)
+    expect(persisted.map((s) => s.url)).toEqual(urls)
+    // One model call total — no retrieval leg ran.
+    expect(vi.mocked(callOpenRouter)).toHaveBeenCalledTimes(1)
+  })
+
+  it('a searched source can never DISPLACE a pinned one, however many survive', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([pinnedRead(PASTED)])
+    vi.mocked(verifySources).mockResolvedValue({
+      verified: Array.from({ length: 8 }, (_, i) =>
+        survivor({ title: `searched ${i}`, url: `https://news.example/${i}`, source_name: 'news.example' }),
+      ),
+      rejected: [],
+      outage: false,
+    })
+    const { persisted } = await run([PASTED])
+    expect(persisted[0].url).toBe(PASTED)
+    expect(persisted).toHaveLength(MAX_CITED_SOURCES)
+  })
+
+  it('a search OUTAGE does not fail a turn that already holds the operator\'s own source', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([pinnedRead(PASTED)])
+    vi.mocked(verifySources).mockResolvedValue({ verified: [], rejected: [], outage: true })
+    const { result, persisted } = await run([PASTED])
+    expect(result.ok).toBe(true)
+    expect(persisted.map((s) => s.url)).toEqual([PASTED])
+  })
+
+  it('a search outage with NO pinned source is still an outage — unchanged behaviour', async () => {
+    vi.mocked(verifySources).mockResolvedValue({ verified: [], rejected: [], outage: true })
+    const { result } = await run([])
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('backend_unavailable')
+  })
+
+  it('the tool result carries citation fields and COUNTS only — never an excerpt or a hash', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([pinnedRead(PASTED)])
+    const { result } = await run([PASTED])
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    for (const s of result.article.sources) {
+      expect(Object.keys(s).sort()).toEqual(
+        expect.arrayContaining(['url', 'title', 'source_name', 'excerpt_chars']),
+      )
+      expect(s).not.toHaveProperty('excerpt')
+      expect(s).not.toHaveProperty('excerpt_hash')
+      expect(s).not.toHaveProperty('final_url')
+      expect(typeof s.excerpt_chars).toBe('number')
+    }
+    expect(result.article.pinned_urls).toEqual([PASTED])
+  })
+
+  it('a thin but readable pinned source reports a count and behaves normally — no threshold fires', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([pinnedRead(PASTED, { thin: true })])
+    const { result, persisted } = await run([PASTED])
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.article.thin_urls).toEqual([PASTED])
+    // Behaviour is identical: still pinned, still cited, still first.
+    expect(persisted[0].url).toBe(PASTED)
+    expect(result.article.sources[0].excerpt_chars).toBeGreaterThan(0)
+  })
+})
+
+describe('ENG-176 U7 — every refusal names its cause, and none substitutes search', () => {
+  const PASTED = 'https://news.example/a-story'
+
+  function failedRead(url: string, reason: OperatorReadFailureReason) {
+    return { ok: false as const, url, finalUrl: url, reason, httpStatus: null }
+  }
+
+  beforeEach(() => {
+    // `vi.clearAllMocks()` in the outer beforeEach clears CALLS, not the `mockResolvedValueOnce`
+    // queue. A refusal path short-circuits before synthesis and leaves its queued SYNTH_MD behind,
+    // which the next test then consumes as its SEARCH response — a real cross-test leak that made an
+    // unrelated assertion fail. Reset outright.
+    vi.mocked(readOperatorUrls).mockReset()
+    vi.mocked(callOpenRouter).mockReset()
+    vi.mocked(callOpenRouter).mockResolvedValue(SYNTH_MD)
+  })
+
+  async function run(topic: string, sourceUrls: string[] = []) {
+    const cap: { insert?: Record<string, unknown> } = {}
+    const result = await researchTopicToArticle({
+      topic,
+      sourceUrls,
+      userId: 'user-1',
+      serviceClient: serviceClient(cap),
+    })
+    return { result, insert: cap.insert }
+  }
+
+  it('Covers AE2. a topic argument carrying a URL is REFUSED and names the URL channel', async () => {
+    const { result, insert } = await run(`write about ${PASTED}`)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('url_in_topic')
+    expect(result.error).toContain(PASTED)
+    expect(result.error).toContain('source_urls')
+    // Nothing was searched and nothing was written — the refusal is terminal, not a fallback.
+    expect(insert).toBeUndefined()
+    expect(readOperatorUrls).not.toHaveBeenCalled()
+  })
+
+  it('a topic that merely MENTIONS a domain is not refused — this is not a domain-word filter', async () => {
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON)
+      .mockResolvedValueOnce(SYNTH_MD)
+    const { result } = await run('what reuters.com and thestar.com.my said about the budget')
+    expect(result.ok).toBe(true)
+  })
+
+  it('the URL guard survives a topic longer than the 200-char sanitize slice', async () => {
+    // Checked against the RAW argument: sanitizing first would cut a trailing URL out of view and the
+    // guard would silently stop firing on exactly the long instructions operators actually write.
+    const long = `${'a very detailed instruction about the piece we want '.repeat(6)}${PASTED}`
+    expect(long.length).toBeGreaterThan(200)
+    const { result } = await run(long)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('url_in_topic')
+  })
+
+  it('Covers AE11. a timed-out pinned read refuses, names the timeout, and returns NO searched sources', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([failedRead(PASTED, 'timeout')])
+    const { result, insert } = await run('the story', [PASTED])
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('pinned_read_failed')
+    expect(result.reason).not.toBe('no_survivors') // a distinct, machine-readable cause
+    expect(result.error).toContain(PASTED)
+    expect(result.error).toMatch(/did not respond in time/)
+    // The negative that matters: no `news` row, so no searched source can be presented as the paste.
+    expect(insert).toBeUndefined()
+    expect(vi.mocked(verifySources)).not.toHaveBeenCalled()
+  })
+
+  it('a PARTIAL failure is still terminal, and the refusal says what WAS read', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([
+      { ok: true as const, url: 'https://ok.example/a', source: {
+          candidate: { title: 't', url: 'https://ok.example/a', source_name: 'ok.example' },
+          finalUrl: 'https://ok.example/a', excerpt: 'read', excerptHash: 'h', excerptVersion: 2, score: 10,
+        }, thin: false, excerptChars: 4, outboundLinks: [] },
+      failedRead(PASTED, 'empty_body'),
+    ])
+    const { result, insert } = await run('the story', ['https://ok.example/a', PASTED])
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error).toContain('I did read: https://ok.example/a')
+    expect(result.error).toContain(PASTED)
+    expect(insert).toBeUndefined()
+  })
+
+  it('each typed rejection code maps to a DISTINCT operator-facing sentence', async () => {
+    const codes: OperatorReadFailureReason[] = ['blocked', 'social_host', 'fetch_failed', 'not_html', 'too_large', 'timeout', 'empty_body', 'invalid_url']
+    const messages: string[] = []
+    for (const code of codes) {
+      vi.mocked(readOperatorUrls).mockResolvedValue([failedRead(PASTED, code)])
+      const { result } = await run('the story', [PASTED])
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      messages.push(result.error)
+    }
+    expect(new Set(messages).size).toBe(codes.length)
+  })
+
+  it('every refusal offers the two things the operator can actually do', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([failedRead(PASTED, 'fetch_failed')])
+    const { result } = await run('the story', [PASTED])
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error).toMatch(/[Pp]aste the text/)
+    expect(result.error).toMatch(/screenshot/)
+    // And never the thing it must not do.
+    expect(result.error).not.toMatch(/search/i)
+  })
+
+  it('Covers AE6. more URLs than the derived ceiling refuses and NAMES the ones not read', async () => {
+    const urls = Array.from({ length: MAX_PINNED_SOURCES + 2 }, (_, i) => `https://p${i}.example/a`)
+    const { result } = await run('the story', urls)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('too_many_source_urls')
+    for (const missed of urls.slice(MAX_PINNED_SOURCES)) expect(result.error).toContain(missed)
+    // The reader is never even called — nothing was fetched and then thrown away.
+    expect(readOperatorUrls).not.toHaveBeenCalled()
   })
 })

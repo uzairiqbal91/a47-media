@@ -35,7 +35,10 @@ import {
   EXCERPT_VERSION,
   selectRelevantExcerpt,
   topicTerms,
+  fetchSourcePage,
+  createByteBudget,
 } from '@/lib/ai/verify-sources'
+
 
 /**
  * Load a committed page fixture (synthetic reconstructions — see fixtures/README.md). Resolved from
@@ -724,5 +727,97 @@ describe('KTD10 — bounded pool', () => {
 
     expect(peak).toBeGreaterThan(1)
     expect(peak).toBeLessThanOrEqual(VERIFY_CONCURRENCY)
+  })
+})
+
+// ── Review round: the social denylist is default-ON for the SEARCH path ──────────────────────────
+
+/**
+ * ENG-176 U9 (PR #461) adds a per-candidate `exemptSocialHost` marker so an operator who PASTES a
+ * post can have it read. This suite's existing social-host tests predate that parameter, so they
+ * would keep passing if the default ever flipped to exempt — the guard would be gone and every
+ * search-supplied redirect into a social page would be read and judged again, which is precisely
+ * what ENG-90 KTD12 was built to stop.
+ *
+ * These pin the DEFAULT rather than the feature: `fetchSourcePage` called with no marker, and
+ * `verifySources` (which must never pass one), both still reject.
+ */
+describe('KTD12 / ENG-176 U9 — the social denylist stays on unless a candidate is explicitly exempt', () => {
+  it('fetchSourcePage with NO options rejects a social host', async () => {
+    route({ 'https://m.facebook.com/story/1': { response: makeResponse(html('post text')) } })
+    const res = await fetchSourcePage('https://m.facebook.com/story/1')
+    expect(res.ok).toBe(false)
+    if (res.ok) return
+    expect(res.rejected.reason).toBe('social_host')
+  })
+
+  it('fetchSourcePage with an explicitly FALSE marker rejects a social host', async () => {
+    route({ 'https://m.facebook.com/story/2': { response: makeResponse(html('post text')) } })
+    const res = await fetchSourcePage('https://m.facebook.com/story/2', { exemptSocialHost: false })
+    expect(res.ok).toBe(false)
+    if (res.ok) return
+    expect(res.rejected.reason).toBe('social_host')
+  })
+
+  it('a searched candidate is never exempt, so the batch path still rejects and never judges', async () => {
+    judgeMock.mockResolvedValue(SUPPORTS)
+    route({ 'https://t.co/abc': { finalUrl: 'https://x.com/someone/status/1', response: makeResponse(html('x')) } })
+    const res = await verifySources({ candidates: [cand('https://t.co/abc')], topic: 't', model: MODEL })
+    expect(res.verified).toEqual([])
+    expect(res.rejected[0].reason).toBe('social_host')
+    expect(judgeMock).not.toHaveBeenCalled()
+  })
+})
+
+// ── Review round: one byte budget per research invocation, not one per stage ─────────────────────
+
+/**
+ * `MAX_BATCH_BYTES` bounds what ONE research invocation downloads. Since ENG-176 such a call fetches
+ * on two paths — the operator's pinned URLs, then search corroboration — and with a budget each it
+ * would spend the cap twice while both halves believed they were honouring it. `verifySources` now
+ * accepts the caller's budget; this proves the counter is genuinely shared, not merely accepted.
+ */
+describe('ENG-176 — verifySources spends the caller-supplied byte budget', () => {
+  it('the caller’s counter is the one that is spent, not a fresh internal one', async () => {
+    judgeMock.mockResolvedValue(SUPPORTS)
+    route({ 'https://a.example/1': { response: makeResponse(html('LEGIT_FACT on the topic')) } })
+
+    const shared = createByteBudget()
+    const res = await verifySources({
+      candidates: [cand('https://a.example/1')],
+      topic: 't',
+      model: MODEL,
+      budget: shared,
+    })
+
+    expect(res.verified).toHaveLength(1)
+    // The bytes landed on the OBJECT the caller passed in — which is what makes a pinned read and a
+    // search verification draw down one allowance instead of two.
+    expect(shared.used).toBeGreaterThan(0)
+  })
+
+  it('a budget already spent starves the batch instead of restarting at zero', async () => {
+    judgeMock.mockResolvedValue(SUPPORTS)
+    route({ 'https://a.example/3': { response: makeResponse(html('LEGIT_FACT on the topic')) } })
+
+    const shared = createByteBudget()
+    // Far beyond any admissible batch cap — as if earlier fetches in this same call had consumed it.
+    shared.used = Number.MAX_SAFE_INTEGER
+    const res = await verifySources({
+      candidates: [cand('https://a.example/3')],
+      topic: 't',
+      model: MODEL,
+      budget: shared,
+    })
+
+    expect(res.verified).toEqual([])
+    expect(res.rejected[0].reason).toBe('too_large')
+  })
+
+  it('omitting the budget is the pre-ENG-176 shape — a fresh allowance', async () => {
+    judgeMock.mockResolvedValue(SUPPORTS)
+    route({ 'https://a.example/2': { response: makeResponse(html('LEGIT_FACT on the topic')) } })
+    const res = await verifySources({ candidates: [cand('https://a.example/2')], topic: 't', model: MODEL })
+    expect(res.verified).toHaveLength(1)
   })
 })

@@ -9,6 +9,7 @@ import {
   platformCaptionLimit,
   type Source,
 } from './sources'
+import { MAX_CITED_SET_SIZE } from './source-budget'
 
 const S = (over: Partial<Source> = {}): Source => ({
   url: 'https://reuters.com/a',
@@ -40,12 +41,17 @@ describe('normalizeSources', () => {
     expect(out).toHaveLength(1)
     expect(out[0].url).toBe('https://reuters.com/a')
   })
-  it('dedupes by URL and caps at 5', () => {
-    const many = Array.from({ length: 8 }, (_, i) => S({ url: `https://site${i}.com/a` }))
+  it('dedupes by URL and caps at the DERIVED cited-set size, not a flat 5 (ENG-176 KTD18)', () => {
+    // The cap moved from 5 to `MAX_CITED_SET_SIZE` because an operator's pasted URLs are pinned into
+    // the cited set OUTSIDE the searched cap. While this was flat, a six-URL paste lost its tail on
+    // this hop: the writer drafted from six excerpts and the publish-time claim check judged five.
+    const many = Array.from({ length: MAX_CITED_SET_SIZE + 3 }, (_, i) =>
+      S({ url: `https://site${i}.com/a` }),
+    )
     many.push(S({ url: 'https://site0.com/a' })) // dup of first
     const out = normalizeSources(many)
-    expect(out).toHaveLength(5)
-    expect(new Set(out.map((s) => s.url)).size).toBe(5)
+    expect(out).toHaveLength(MAX_CITED_SET_SIZE)
+    expect(new Set(out.map((s) => s.url)).size).toBe(MAX_CITED_SET_SIZE)
   })
   it('returns [] for non-array', () => {
     expect(normalizeSources(null)).toEqual([])

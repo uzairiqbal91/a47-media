@@ -12,6 +12,8 @@
  * docs/plans/2026-07-21-001-feat-research-source-provenance-plan.md.
  */
 
+import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
+
 export interface Source {
   url: string
   title?: string
@@ -39,8 +41,16 @@ export interface Source {
   final_url?: string
 }
 
-/** news.sources caps at 5 upstream; we re-cap here so any consumer path is bounded. */
-const MAX_SOURCES = 5
+/**
+ * Re-cap on the `news.sources → content_outputs.sources` copy hop, so any consumer path is bounded.
+ *
+ * DERIVED, never a literal (ENG-176 KTD18). While this was a flat 5 it silently truncated a cited set
+ * that legitimately held more — an operator pastes six URLs, `selectCitedSurvivors` pins all six, the
+ * writer drafts from six excerpts, and this hop persists five. The writer would then have read
+ * evidence the publish-time claim check never sees: the exact writer/gate SET divergence ENG-170 R2
+ * closed one call earlier. It must track {@link MAX_CITED_SET_SIZE}, which tracks the evidence budget.
+ */
+const MAX_SOURCES = MAX_CITED_SET_SIZE
 
 /**
  * Per-platform caption character budgets. Used to decide the full-vs-domains compact fallback for
