@@ -281,6 +281,25 @@ describe('failure, retry budget and notification', () => {
     expect(db.agent_messages).toHaveLength(0)
   })
 
+  /**
+   * ENG-184: every writer that puts a run back into `awaiting_image` must RE-STAMP `queued_at`, because
+   * that stamp is the only clock the stranded-queue sweep will measure. Without it the sweep has nothing
+   * to date the row by, and the row waits forever — the strand this whole feature exists to end.
+   */
+  it('re-stamps queued_at when a failed attempt goes back on the queue', async () => {
+    const db = seed()
+    renderMock.mockRejectedValue(new Error('provider 503'))
+
+    await drainGraphicsQueue(makeClient(db))
+
+    const stamp = (db.runs[0].metadata as any).graphics_queue.queued_at
+    expect(typeof stamp).toBe('string')
+    expect(Number.isFinite(Date.parse(stamp))).toBe(true)
+    // The claim's clock does NOT survive the trip back to the queue: leaving it would let the
+    // stranded-RENDER sweep measure a row that is no longer rendering.
+    expect((db.runs[0].metadata as any).graphics_queue.rendering_started_at).toBeUndefined()
+  })
+
   it('AE5 — attempts exhausted fails the run with its reason, and posts ONE message to the originating conversation', async () => {
     const db = seed({ attempts: MAX_GRAPHIC_ATTEMPTS - 1 })
     renderMock.mockRejectedValue(new Error('provider 503'))
@@ -586,6 +605,23 @@ describe('retry (AE6 / R11)', () => {
     expect(graphic.status).toBe('pending')
     expect(graphic.error).toBeNull()
     expect(graphic.caption).toBe('A caption')
+  })
+
+  /**
+   * ENG-184: the operator's Retry is the writer most obviously in need of a fresh stamp — the run it
+   * re-queues may have been created hours ago, so a stranded-queue sweep measuring `created_at` would
+   * kill the retry on its very first tick. That is why the sweep has no `created_at` fallback at all,
+   * and why this stamp is load-bearing rather than decorative.
+   */
+  it('stamps queued_at on an operator retry, so the queue sweep dates the RETRY and not the run', async () => {
+    const db = seed({ status: 'failed', attempts: MAX_GRAPHIC_ATTEMPTS })
+    const before = Date.now()
+
+    await requeueGraphicRun(makeClient(db), RUN_A)
+
+    const stamp = (db.runs[0].metadata as any).graphics_queue.queued_at
+    expect(typeof stamp).toBe('string')
+    expect(Date.parse(stamp)).toBeGreaterThanOrEqual(before)
   })
 
   it('a retry produces exactly ONE new render on the next tick', async () => {

@@ -333,6 +333,26 @@ export class GraphicRefusedError extends Error {}
  * keeps the raw text — a vague-but-honest message beats a confident wrong one, and an unmapped cause
  * is exactly the case where the detail is worth something.
  */
+/**
+ * What the operator reads when a graphic never got picked up at all (ENG-184).
+ *
+ * Deliberately NOT `operatorFailureNotice`: every branch of that function is written around a render
+ * that was attempted, and reusing it here produced *"the image render failed after 0 attempts"* —
+ * a render that never started, reported as one that ran and failed zero times. It also appended
+ * `Reason: <the internal cron diagnosis>`, telling a client's operator that our cron may be
+ * misconfigured, and then repeated the retry instruction the shared tail already gives.
+ *
+ * The operational cause is not lost: it stays on `runs.skip_reason` and in the cron's own log, which
+ * is where whoever debugs it looks. What reaches a person says only what they can act on.
+ */
+export function operatorQueueTimeoutNotice(): string {
+  return (
+    "I couldn't start that graphic — the image queue didn't pick it up in time." +
+    '\n\nThe copy and caption are saved in your feed. You can retry the image from the card there, ' +
+    'or ask me to try a different angle.'
+  )
+}
+
 export function operatorFailureNotice(reason: string, attempt: number): string {
   const tail =
     '\n\nThe copy and caption are saved in your feed. You can retry the image from the card there, ' +
@@ -557,44 +577,60 @@ export async function failGraphicRun(
   // red and the refund must be written with it.
 
   // ONE message per failed run, never one per section (a graphic is a single piece).
-  if (row.conversation_id && row.client_workspace_id) {
-    // The conversation is re-checked against the run's OWN workspace before we write into it.
-    // `runs.conversation_id` is server-set at INSERT, but unlike `client_workspace_id` and
-    // `metadata` it is not covered by the `runs_block_workspace_reanchor` trigger, so an
-    // authenticated client can UPDATE it under `runs_update_own`. Without this check, repointing it
-    // at another tenant's thread would make this worker post attacker-influenced text into that
-    // thread — a service-role write, so RLS does not stop it.
-    const { data: conversation } = await client
-      .from('agent_conversations')
-      .select('id')
-      .eq('id', row.conversation_id)
-      .eq('workspace_id', row.client_workspace_id)
-      .maybeSingle()
-
-    if (!conversation) {
-      console.error(
-        `[graphics-queue] skipped the failure notice for run ${row.id}: conversation ` +
-          `${row.conversation_id} does not belong to workspace ${row.client_workspace_id}`,
-      )
-      return true
-    }
-
-    const { error: messageError } = await client.from('agent_messages').insert({
-      conversation_id: row.conversation_id,
-      workspace_id: row.client_workspace_id,
-      role: 'agent',
-      message_type: 'text',
-      content: operatorFailureNotice(reason, attempt),
-      metadata: { graphics_queue: { run_id: row.id, attempts: attempt } },
-    })
-    if (messageError) {
-      // Never fatal: the failed card in the feed is the primary surface, and losing the chat notice
-      // is strictly better than leaving the run stuck mid-failure.
-      console.error(`[graphics-queue] failure notice insert failed for run ${row.id}:`, messageError.message)
-    }
-  }
+  await postGraphicFailureNotice(client, row, operatorFailureNotice(reason, attempt), attempt)
 
   return true
+}
+
+/**
+ * Tell the conversation that asked for a graphic that it will not be arriving — the ONE writer of that
+ * message, for both terminal paths.
+ *
+ * The cross-tenant check below is why this is shared rather than copied. `runs.conversation_id` is
+ * server-set at INSERT, but unlike `client_workspace_id` and `metadata` it is NOT covered by the
+ * `runs_block_workspace_reanchor` trigger, so an authenticated client can UPDATE it under
+ * `runs_update_own`. Without the check, repointing it at another tenant's thread would make this
+ * worker post attacker-influenced text into that thread — a service-role write, so RLS does not stop
+ * it. A guard that decides whether a write crosses a tenancy boundary must exist once and be CALLED,
+ * not mirrored per caller: the second copy is the one that later drifts.
+ *
+ * Never throws and never blocks the terminal write: the failed card in the feed is the primary
+ * surface, and losing the chat notice is strictly better than leaving the run stuck mid-failure.
+ */
+async function postGraphicFailureNotice(
+  client: SupabaseClient,
+  row: { id: string; conversation_id?: string | null; client_workspace_id?: string | null },
+  content: string,
+  attempt: number,
+): Promise<void> {
+  if (!row.conversation_id || !row.client_workspace_id) return
+
+  const { data: conversation } = await client
+    .from('agent_conversations')
+    .select('id')
+    .eq('id', row.conversation_id)
+    .eq('workspace_id', row.client_workspace_id)
+    .maybeSingle()
+
+  if (!conversation) {
+    console.error(
+      `[graphics-queue] skipped the failure notice for run ${row.id}: conversation ` +
+        `${row.conversation_id} does not belong to workspace ${row.client_workspace_id}`,
+    )
+    return
+  }
+
+  const { error: messageError } = await client.from('agent_messages').insert({
+    conversation_id: row.conversation_id,
+    workspace_id: row.client_workspace_id,
+    role: 'agent',
+    message_type: 'text',
+    content,
+    metadata: { graphics_queue: { run_id: row.id, attempts: attempt } },
+  })
+  if (messageError) {
+    console.error(`[graphics-queue] failure notice insert failed for run ${row.id}:`, messageError.message)
+  }
 }
 
 /**
@@ -686,10 +722,19 @@ export async function resolveStrandedGraphicRun(
  * A disabled or misconfigured graphics cron leaves rows here forever and blocks automation's
  * in-progress guard. The terminal write belongs here beside `resolveStrandedGraphicRun` for the
  * same reason: one writer for both `runs.status` and the card's `infographic_image.status`.
+ *
+ * `observedQueuedAt` is the stamp the SWEEP read, and both terminal writes CAS on it as well as on
+ * the status. Status alone is not enough: a drain tick can claim this row, fail fast and requeue it
+ * with a FRESH `queued_at` between the sweep's read and its write, which lands the row back in
+ * `awaiting_image` where a status-only CAS still matches — failing live retry work on the strength of
+ * a clock that no longer exists. A jsonb path is a valid PostgREST filter key (postgrest-js appends
+ * the column string verbatim), so the stale-snapshot case simply matches no row and returns
+ * `'skipped'`.
  */
 export async function resolveStrandedQueuedGraphicRun(
   client: SupabaseClient,
   row: { id: string; metadata: unknown; conversation_id?: string | null; client_workspace_id?: string | null },
+  observedQueuedAt: string,
   reason: string,
 ): Promise<'completed' | 'failed' | 'skipped'> {
   const { data: output } = await client
@@ -701,23 +746,31 @@ export async function resolveStrandedQueuedGraphicRun(
 
   const image = (output?.infographic_image ?? null) as InfographicImageMetadata | null
 
-  if (image?.image_url) {
+  // `image_url` alone does not mean THIS attempt's picture landed. An operator Retry re-queues the run
+  // with the card set to `pending` while leaving the PREVIOUS render's `image_url` in place, so
+  // completing on the URL alone would answer a retry with the old artwork, count it as a success, and
+  // — because `requeueGraphicRun` CAS's on `failed` — leave the operator with no Retry button at all.
+  // An ABSENT status still counts as landed: the type documents it as the legacy-completed shape.
+  const imageLanded = Boolean(image?.image_url) && image?.status !== 'pending'
+
+  if (imageLanded) {
     const { data: completed } = await client
       .from('runs')
       .update({ status: 'completed', completed_at: new Date().toISOString() })
       .eq('id', row.id)
       .eq('status', RUN_STATUS_AWAITING_IMAGE)
+      .eq('metadata->graphics_queue->>queued_at', observedQueuedAt)
       .select('id')
       .maybeSingle()
     if (!completed) return 'skipped'
-    if (image.status !== 'completed') {
+    if (image?.status !== 'completed') {
       await patchInfographicMeta(client, row.id, { status: 'completed', error: null })
     }
     return 'completed'
   }
 
   const meta = readGraphicsQueueMeta(row.metadata)
-  const failed = await failQueuedGraphicRun(client, row, reason, meta.attempts)
+  const failed = await failQueuedGraphicRun(client, row, reason, meta.attempts, observedQueuedAt)
   return failed ? 'failed' : 'skipped'
 }
 
@@ -727,17 +780,21 @@ async function failQueuedGraphicRun(
   row: { id: string; metadata: unknown; conversation_id?: string | null; client_workspace_id?: string | null },
   message: string,
   attempt: number,
+  observedQueuedAt: string,
 ): Promise<boolean> {
   const reason = message.slice(0, 500)
   const { data: failed, error: failError } = await client
     .from('runs')
     .update({
       status: 'failed',
-      skip_reason: `Graphic render failed: ${reason}`,
+      // NOT "Graphic render failed" — nothing rendered. Mission Control shows `skip_reason` verbatim,
+      // and a render that never started must not be reported as one that ran and failed.
+      skip_reason: `Graphic never rendered: ${reason}`,
       metadata: withQueueMeta(row.metadata, { attempts: attempt, last_error: reason }),
     })
     .eq('id', row.id)
     .eq('status', RUN_STATUS_AWAITING_IMAGE)
+    .eq('metadata->graphics_queue->>queued_at', observedQueuedAt)
     .select('id')
     .maybeSingle()
 
@@ -749,34 +806,9 @@ async function failQueuedGraphicRun(
 
   await patchInfographicMeta(client, row.id, { status: 'failed', error: reason, attempts: attempt })
 
-  if (row.conversation_id && row.client_workspace_id) {
-    const { data: conversation } = await client
-      .from('agent_conversations')
-      .select('id')
-      .eq('id', row.conversation_id)
-      .eq('workspace_id', row.client_workspace_id)
-      .maybeSingle()
-
-    if (!conversation) {
-      console.error(
-        `[graphics-queue] skipped the queued-failure notice for run ${row.id}: conversation ` +
-          `${row.conversation_id} does not belong to workspace ${row.client_workspace_id}`,
-      )
-      return true
-    }
-
-    const { error: messageError } = await client.from('agent_messages').insert({
-      conversation_id: row.conversation_id,
-      workspace_id: row.client_workspace_id,
-      role: 'agent',
-      message_type: 'text',
-      content: operatorFailureNotice(reason, attempt),
-      metadata: { graphics_queue: { run_id: row.id, attempts: attempt } },
-    })
-    if (messageError) {
-      console.error(`[graphics-queue] queued-failure notice insert failed for run ${row.id}:`, messageError.message)
-    }
-  }
+  // Same one writer as the render-failure path, so the cross-tenant conversation check exists once.
+  // Only the COPY differs here: nothing rendered, so the render-attempt framing would be a lie.
+  await postGraphicFailureNotice(client, row, operatorQueueTimeoutNotice(), attempt)
 
   return true
 }

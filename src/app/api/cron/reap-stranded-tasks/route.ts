@@ -51,11 +51,14 @@ const STRANDED_AFTER_MS = envInt('STRANDED_TASK_MINUTES', 15) * 60 * 1000
 /**
  * ENG-179 KTD4 — the graphics queue's own window, and the two directions it must get right.
  *
- * `awaiting_image` is swept on its OWN longer window (ENG-184). A queued graphic legitimately sits
- * there waiting for the next cron tick, and the tick before it may be busy with someone else's
- * render — but a disabled or misconfigured cron leaves rows here forever and blocks automation's
- * in-progress guard. The window must exceed the real worst case: one render per tick at ~3m41s each,
- * so a backlog can wait through many ticks under load.
+ * `awaiting_image` is swept on its OWN longer window (ENG-184), because a disabled or misconfigured
+ * cron leaves rows here forever and blocks automation's in-progress guard. But age ALONE cannot tell
+ * the two cases apart, and this is the direction that destroys work: the drain claims one graphic per
+ * minute (`MAX_GRAPHICS_PER_TICK` = 1, `vercel.json` runs it `* * * * *`), so a burst deeper than
+ * ~60 rows leaves its tail past a 60-minute cutoff while the queue is draining perfectly healthily —
+ * and because the drain serves oldest-first, the rows that age out are the ones about to be rendered.
+ * So the sweep additionally demands POSITIVE EVIDENCE THAT THE DRAIN IS DEAD (`graphicsDrainLooksDead`
+ * below). A long queue is not a stranded queue.
  *
  * `rendering` IS swept, because a worker killed mid-render leaves exactly that state and nothing
  * else will ever move it. The window is sized to the render's worst case with room to spare: the
@@ -65,10 +68,28 @@ const STRANDED_AFTER_MS = envInt('STRANDED_TASK_MINUTES', 15) * 60 * 1000
  * Both clocks live in `metadata.graphics_queue` — `queued_at` for the queue wait,
  * `rendering_started_at` for the claim — NOT in `runs.created_at`. A graphic that failed, sat failed
  * for an hour and was then retried would be older than any sensible window the moment it re-enters
- * either state, so a `created_at` cutoff would kill healthy work on its very first tick.
+ * either state, so a `created_at` cutoff would kill healthy work on its very first tick. The queue
+ * sweep therefore has NO `created_at` fallback at all: an unstamped row is left for a human, exactly
+ * like the unparseable clock below it. Verified on prod 2026-07-26 before removing it — zero
+ * `awaiting_image` rows exist and no run has ever carried a `rendering_started_at` — so nothing is
+ * abandoned by refusing to guess. A future population that needs sweeping gets a backfill stamping
+ * `queued_at`, never a fallback that reads a clock this module's own doc comments forbid.
  */
 const GRAPHIC_RENDER_STRANDED_AFTER_MS = envInt('STRANDED_GRAPHIC_MINUTES', 30) * 60 * 1000
 const GRAPHIC_QUEUE_STRANDED_AFTER_MS = envInt('STRANDED_GRAPHIC_QUEUE_MINUTES', 60) * 60 * 1000
+
+/**
+ * How many stranded queue rows one tick resolves.
+ *
+ * The `rendering` sweep needs no bound — one graphic renders per tick, so that status holds a handful
+ * of rows. `awaiting_image` is the opposite: its whole reason for existing in this cron is the case
+ * where the drain has STOPPED, which is precisely when it grows without limit. Each row here costs up
+ * to five sequential round trips (output read, run CAS, card read-modify-write, conversation check,
+ * chat insert), so an unbounded backlog inside `maxDuration = 60` gets the function killed partway
+ * through — starving the two sweeps below it, which are this endpoint's original purpose. A bounded
+ * slice per tick still drains: the cron runs every 5 minutes and each row is taken by CAS.
+ */
+const STRANDED_QUEUE_BATCH = envInt('STRANDED_GRAPHIC_QUEUE_BATCH', 25)
 
 /** Statuses that consume a concurrency slot — the same list the chat route counts. */
 const IN_FLIGHT_TASK_STATUSES = ['pending', 'processing', 'executing'] as const
@@ -129,8 +150,9 @@ export async function GET(request: NextRequest) {
    */
   //
   // Age is computed HERE rather than in the query, because the clocks live inside jsonb the
-  // PostgREST filter cannot compare as a timestamp. That is affordable: at most one graphic renders
-  // per tick, so `rendering` and `awaiting_image` are handfuls of rows, never a table scan's worth.
+  // PostgREST filter cannot compare as a timestamp. That is affordable for `rendering` — at most one
+  // graphic renders per tick, so it is a handful of rows — and made affordable for `awaiting_image` by
+  // reading only `STRANDED_QUEUE_BATCH` oldest rows per tick.
   const graphicRenderCutoffMs = Date.now() - GRAPHIC_RENDER_STRANDED_AFTER_MS
   const graphicQueueCutoffMs = Date.now() - GRAPHIC_QUEUE_STRANDED_AFTER_MS
   const { data: renderingRuns } = await client
@@ -141,10 +163,15 @@ export async function GET(request: NextRequest) {
     .select('id, created_at, metadata, conversation_id, client_workspace_id')
     .eq('status', RUN_STATUS_RENDERING)
 
+  // Oldest first, and only a slice. The ordering is not cosmetic: PostgREST caps a response at
+  // `db.max_rows` (1000 by default), so an unordered read of a deep backlog returns an ARBITRARY
+  // subset — one row could be skipped tick after tick while its neighbours were resolved.
   const { data: awaitingRuns } = await client
     .from('runs')
     .select('id, created_at, metadata, conversation_id, client_workspace_id')
     .eq('status', RUN_STATUS_AWAITING_IMAGE)
+    .order('created_at', { ascending: true })
+    .limit(STRANDED_QUEUE_BATCH)
 
   const staleGraphics = (renderingRuns ?? []).filter((run) => {
     // Fall back to `created_at` only when the claim's stamp is somehow absent — the claim writes it
@@ -155,10 +182,15 @@ export async function GET(request: NextRequest) {
     return Number.isFinite(startedMs) && startedMs < graphicRenderCutoffMs
   })
 
-  const staleQueuedGraphics = (awaitingRuns ?? []).filter((run) => {
-    const queuedAt = readGraphicsQueueMeta(run.metadata).queued_at ?? (run.created_at as string | null)
+  // The observed `queued_at` travels WITH the row, because the terminal write CAS's on it. Between
+  // this read and that write a drain tick can claim the row, fail fast and requeue it with a fresh
+  // stamp — back in `awaiting_image`, where a status-only CAS would still match and kill live retry
+  // work on the strength of a clock that no longer exists.
+  const staleQueuedGraphics = (awaitingRuns ?? []).flatMap((run) => {
+    const queuedAt = readGraphicsQueueMeta(run.metadata).queued_at
     const queuedMs = queuedAt ? Date.parse(queuedAt) : NaN
-    return Number.isFinite(queuedMs) && queuedMs < graphicQueueCutoffMs
+    if (!queuedAt || !Number.isFinite(queuedMs) || queuedMs >= graphicQueueCutoffMs) return []
+    return [{ run, queuedAt }]
   })
 
   let runsCompleted = 0
@@ -168,17 +200,7 @@ export async function GET(request: NextRequest) {
   let graphicsRequeued = 0
   let queuedGraphicsFailed = 0
   let queuedGraphicsCompleted = 0
-
-  for (const run of staleQueuedGraphics) {
-    const outcome = await resolveStrandedQueuedGraphicRun(
-      client,
-      run as { id: string; metadata: unknown; conversation_id?: string | null; client_workspace_id?: string | null },
-      'the graphics queue never picked this up — the cron may be disabled or misconfigured. ' +
-        'Retry the image from the card in your feed.',
-    )
-    if (outcome === 'failed') queuedGraphicsFailed++
-    else if (outcome === 'completed') queuedGraphicsCompleted++
-  }
+  let queuedGraphicsSkipped = 0
 
   for (const run of staleGraphics) {
     // The terminal write belongs to the graphics-queue module, not to this cron.
@@ -219,6 +241,69 @@ export async function GET(request: NextRequest) {
     else runsFailed++
   }
 
+  /**
+   * The queue sweep runs LAST, and only against a drain that looks dead.
+   *
+   * Last, because the two sweeps above are what this endpoint was built for and they are bounded by
+   * construction; a queue backlog must never spend their budget. Only-if-dead, because age cannot
+   * distinguish "the cron is off" from "the cron is working through a burst", and one of those two
+   * answers destroys work an operator is waiting for.
+   *
+   * The evidence is a claim newer than the cutoff. Every claim stamps `rendering_started_at` in the
+   * same statement that sets `rendering`, so one recent stamp anywhere proves the drain was alive
+   * inside the window — and if it was alive, a row that has waited this long is waiting behind depth,
+   * not stranded. The comparison is a text `gt` on the jsonb path, which is exact for the
+   * `toISOString()` form every writer uses (lexicographic order over identical-format UTC strings is
+   * chronological order).
+   *
+   * A probe that ERRORS counts as alive. Reaping is the irreversible direction, so the one thing this
+   * must never do is treat "I could not find out" as "it is dead".
+   */
+  if (staleQueuedGraphics.length > 0) {
+    const { data: recentClaims, error: claimProbeError } = await client
+      .from('runs')
+      .select('id')
+      .gt('metadata->graphics_queue->>rendering_started_at', new Date(graphicQueueCutoffMs).toISOString())
+      .limit(1)
+
+    const drainLooksDead = !claimProbeError && (recentClaims ?? []).length === 0
+    if (claimProbeError) {
+      console.error(
+        '[reap-stranded] graphics-drain liveness probe failed; leaving the queue alone:',
+        claimProbeError.message,
+      )
+    }
+
+    if (drainLooksDead) {
+      for (const { run, queuedAt } of staleQueuedGraphics) {
+        const outcome = await resolveStrandedQueuedGraphicRun(
+          client,
+          run as {
+            id: string
+            metadata: unknown
+            conversation_id?: string | null
+            client_workspace_id?: string | null
+          },
+          queuedAt,
+          'the graphics queue never picked this up.',
+        )
+        if (outcome === 'failed') queuedGraphicsFailed++
+        else if (outcome === 'completed') queuedGraphicsCompleted++
+        // A lost CAS is its own outcome and gets its own counter. Folded into nothing, it was
+        // invisible: the row the drain rescued in the same instant looked identical to a row this
+        // sweep never reached, and the 200 said the tick did no work either way.
+        else queuedGraphicsSkipped++
+      }
+    } else if (!claimProbeError) {
+      // Say so. A gate that silently declines to act is indistinguishable from a sweep that found
+      // nothing, and the operator asking "why is this run still queued?" would have no answer.
+      console.warn('[reap-stranded] stale queued graphics left alone — the drain claimed work recently', {
+        staleQueued: staleQueuedGraphics.length,
+        queuedGraphicsOlderThanMinutes: GRAPHIC_QUEUE_STRANDED_AFTER_MS / 60_000,
+      })
+    }
+  }
+
   const reapedTasks = tasks?.length ?? 0
   if (
     reapedTasks ||
@@ -228,7 +313,8 @@ export async function GET(request: NextRequest) {
     graphicsCompleted ||
     graphicsRequeued ||
     queuedGraphicsFailed ||
-    queuedGraphicsCompleted
+    queuedGraphicsCompleted ||
+    queuedGraphicsSkipped
   ) {
     console.warn('[reap-stranded] released', {
       tasks: reapedTasks,
@@ -244,9 +330,13 @@ export async function GET(request: NextRequest) {
       graphicsRequeued,
       queuedGraphicsFailed,
       queuedGraphicsCompleted,
+      // Non-zero means the drain and this sweep reached for the same row. Expected occasionally;
+      // a trend means the queue window is too tight for how long renders are actually taking.
+      queuedGraphicsSkipped,
       olderThanMinutes: STRANDED_AFTER_MS / 60_000,
       graphicsOlderThanMinutes: GRAPHIC_RENDER_STRANDED_AFTER_MS / 60_000,
       queuedGraphicsOlderThanMinutes: GRAPHIC_QUEUE_STRANDED_AFTER_MS / 60_000,
+      queuedGraphicsBatch: STRANDED_QUEUE_BATCH,
     })
   }
 
@@ -266,6 +356,7 @@ export async function GET(request: NextRequest) {
       graphicsRequeued,
       queuedGraphicsFailed,
       queuedGraphicsCompleted,
+      queuedGraphicsSkipped,
     },
   })
 }
