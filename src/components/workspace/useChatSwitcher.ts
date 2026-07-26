@@ -174,6 +174,12 @@ export function useChatSwitcher({
       setListError(false)
     } catch {
       if (generation !== listGenerationRef.current) return
+      // RELINQUISH the generation claim before flagging the error — the same fix `ContentFeed`'s feed
+      // fetch carries. Holding it means a still-in-flight OLDER fetch's good response is discarded on
+      // arrival (its generation no longer matches), while this failure's `listError` stands: the
+      // switcher shows "Could not load chat history" even though a good list did come back. Stepping
+      // the counter back lets the older response, which is the only one still coming, be accepted.
+      if (listGenerationRef.current === generation) listGenerationRef.current = generation - 1
       // Still best effort for the post-turn refresh — the switcher only surfaces this when it has
       // NOTHING to show (see the render branches), so a transient failure over an already-loaded
       // list stays invisible instead of replacing good rows with an error.

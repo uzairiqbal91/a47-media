@@ -69,7 +69,14 @@ const PAID_TOOL_MIN_MS: Partial<Record<AgentToolName, number>> = {
   // headless turn it can outlive the turn/cron wall-clock budget and be hard-killed mid-flight,
   // leaving the run's rows non-terminal until the next natural schedule. Gate it at a conservative
   // worst-case floor so it only starts with enough budget to finish.
-  research_topic: 120_000,
+  //
+  // Raised from 120s for ENG-176. The pinned-read phase is no longer one fetch per pasted URL: U3
+  // follows the first outbound link of each, so the phase is two sequential 15s-timeout fetches per
+  // URL through a bounded pool (~45s → ~90s worst case), on top of the unchanged search + verify +
+  // synthesis. At 120s the floor no longer bought what it exists to buy — the tool could clear the
+  // gate and still be hard-killed mid-flight, which is the exact failure the floor prevents. This
+  // number is a worst-case ESTIMATE, not a measurement; it must move again if the fan-out does.
+  research_topic: 200_000,
 }
 
 /**

@@ -339,17 +339,26 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   useEffect(() => {
     if (scoped) return
     let cancelled = false
+    // `setInterval` fires on a fixed cadence regardless of whether the previous request has returned,
+    // so two polls overlap whenever one is slower than ACTIVE_RUN_POLL_MS — and then the response
+    // that LANDS last wins, not the one that was REQUESTED last. A slow poll resolving after a fast
+    // newer one would restore a stale count and put skeletons back under finished work. The sibling
+    // `useInFlightRunWatcher` avoids this structurally with a self-rescheduling timeout chain; this
+    // one keeps the interval and orders explicitly, which is equivalent for a read-only counter.
+    let latest = 0
     const poll = async () => {
+      const seq = ++latest
       try {
         const res = await fetch(`/api/agent/${workspace.id}/active-runs`)
         if (!res.ok) return
         const body = (await res.json()) as { runs?: { status?: string }[] }
+        if (seq !== latest) return // a newer poll was issued while this one was in flight
         // FILTER BY STATUS. The endpoint deliberately returns every run inside its freshness window
         // "whatever their status", so the watcher can see a run FINISH. Counting them all told the
         // operator four pieces were generating when three chats had already completed — a count that
         // is wrong in the alarming direction. Only genuinely in-flight statuses belong in a spinner.
         const inFlight = (body.runs ?? []).filter((r) => r.status && IN_FLIGHT_RUN_STATUSES.has(r.status))
-        if (!cancelled) setActiveRunCount(inFlight.length)
+        if (!cancelled && seq === latest) setActiveRunCount(inFlight.length)
       } catch {
         // Transient. Leave the last known count rather than flashing the skeletons away — a blip
         // should not make in-flight work look finished.

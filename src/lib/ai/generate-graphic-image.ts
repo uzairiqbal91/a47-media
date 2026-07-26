@@ -143,6 +143,23 @@ async function inlineReferences(
 /** One rung. Returns bytes or throws; the ladder decides what a throw means. */
 type Rung = { model: GraphicModel; run: () => Promise<{ bytes: Buffer; contentType: string }> }
 
+/**
+ * Bound a rung by the ladder's remaining budget.
+ *
+ * Mirrors `withDeadline` in `src/lib/content/infographic-image.ts`. The losing promise is abandoned
+ * rather than cancelled — for a provider call with no signal parameter that is the only lever the
+ * caller has, and it is the one that matters: the deadline the CALLER is judged against.
+ */
+function withDeadline<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      const t = setTimeout(() => reject(new Error(`${label} exceeded the image budget`)), ms)
+      if (typeof t.unref === 'function') t.unref()
+    }),
+  ])
+}
+
 export async function generateGraphicImage(
   opts: GenerateGraphicImageOptions,
 ): Promise<GraphicImageResult> {
@@ -197,16 +214,32 @@ export async function generateGraphicImage(
       run: async () => {
         // Seedream takes reference URLs directly and answers with a temp URL, so this rung keeps the
         // download the other two do not need.
-        const { tempUrl } = await generateSingleImage(
-          opts.prompt,
-          seedreamSize,
-          false,
-          undefined,
-          refUrls.length ? refUrls : undefined,
+        //
+        // `generateSingleImage` exposes NO timeout parameter and retries internally (90s x up to 4
+        // attempts plus backoff), so the two rungs above bound themselves with `timeoutMs` and this
+        // one could not — it ran to its own ~370s worst case, past callers with a 120s `maxDuration`
+        // and past the ladder's own documented budget. Racing the whole rung is what the ladder can
+        // actually enforce: the abandoned request still finishes upstream, but the CALLER stops
+        // waiting on it and gets a typed failure while it still has time to answer.
+        return withDeadline(
+          (async () => {
+            const { tempUrl } = await generateSingleImage(
+              opts.prompt,
+              seedreamSize,
+              false,
+              undefined,
+              refUrls.length ? refUrls : undefined,
+            )
+            // The download is part of the same budget — a 30s constant could outlive what is left.
+            const res = await safeFetch(tempUrl, {
+              signal: AbortSignal.timeout(Math.max(5_000, Math.min(30_000, remainingMs()))),
+            })
+            if (!res.ok) throw new Error(`seedream image download failed: ${res.status}`)
+            return { bytes: Buffer.from(await res.arrayBuffer()), contentType: 'image/png' }
+          })(),
+          Math.max(1_000, remainingMs()),
+          'seedream',
         )
-        const res = await safeFetch(tempUrl, { signal: AbortSignal.timeout(30_000) })
-        if (!res.ok) throw new Error(`seedream image download failed: ${res.status}`)
-        return { bytes: Buffer.from(await res.arrayBuffer()), contentType: 'image/png' }
       },
     },
   ]

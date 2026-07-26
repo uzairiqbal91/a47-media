@@ -34,6 +34,9 @@ const SYNDICATION_ENDPOINT = 'https://cdn.syndication.twimg.com/tweet-result'
 /** Bound the syndication call. A bare `fetch` inherits no timeout and this runs under a route budget. */
 const X_FETCH_TIMEOUT_MS = 8_000
 
+/** Author display name cap — parity with `MAX_HEADLINE_CHARS` on the HTML extraction path. */
+const MAX_AUTHOR_CHARS = 300
+
 /** Cap on the JSON we will buffer. A post is a couple of KB; anything near this is not a post. */
 const MAX_SYNDICATION_BYTES = 512_000
 
@@ -176,11 +179,12 @@ export async function fetchXPost(url: string, opts: { signal?: AbortSignal } = {
     return { ok: false, reason: 'fetch_failed' }
   }
   if (!res.ok) {
-    try {
-      void res.body?.cancel()
-    } catch {
-      /* already consumed */
-    }
+    // `.catch()`, not `try/catch`. `ReadableStream.cancel()` throws SYNCHRONOUSLY in some states and
+    // returns a REJECTING promise in others, so a `try/catch` around a `void`-ed call catches only
+    // half the cases — the other half becomes a process-level unhandled rejection, surfacing far from
+    // the request that caused it. `cancelBody` in verify-sources.ts was fixed for exactly this in the
+    // same PR that added this file; the pattern has to be the same in both places.
+    void res.body?.cancel().catch(() => {})
     return { ok: false, reason: 'fetch_failed' }
   }
 
@@ -192,9 +196,16 @@ export async function fetchXPost(url: string, opts: { signal?: AbortSignal } = {
   if (!text) return { ok: false, reason: 'fetch_failed' }
 
   const user = (d.user && typeof d.user === 'object' ? d.user : {}) as Record<string, unknown>
-  const handle = typeof user.screen_name === 'string' ? user.screen_name : null
+  // Author fields are ATTACKER-CONTROLLED (anyone can set an X display name) and they ride out to the
+  // tool-calling model in the citation projection as `source_name`/`title`. Every other source path
+  // caps that at MAX_HEADLINE_CHARS during extraction; this adapter skips extraction entirely, so the
+  // cap has to be applied here or an unbounded display name reaches the model context. The handle is
+  // additionally validated against X's own charset because it is interpolated into `statusUrl`.
+  const rawHandle = typeof user.screen_name === 'string' ? user.screen_name : ''
+  const handle = /^[A-Za-z0-9_]{1,15}$/.test(rawHandle) ? rawHandle : null
   const authorName =
-    (typeof user.name === 'string' && user.name.trim()) || (handle ? `@${handle}` : 'X')
+    (typeof user.name === 'string' && user.name.trim().slice(0, MAX_AUTHOR_CHARS)) ||
+    (handle ? `@${handle}` : 'X')
 
   const entities = (d.entities && typeof d.entities === 'object' ? d.entities : {}) as Record<string, unknown>
   const rawUrls = Array.isArray(entities.urls) ? entities.urls : []

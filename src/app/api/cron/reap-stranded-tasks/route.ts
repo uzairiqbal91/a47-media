@@ -54,7 +54,14 @@ const STRANDED_ERROR =
   'serverless ceiling). Released automatically so it stops holding a concurrency slot.'
 
 export async function GET(request: NextRequest) {
-  if (request.headers.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) {
+  // The `!cronSecret` arm is the load-bearing half, and it is the repo's standing pattern (see
+  // `chat-attachments-cleanup`, `feed-build`, `poll-postforme-posts`). Without it an UNSET
+  // `CRON_SECRET` interpolates to the literal string `Bearer undefined`, which any caller can send —
+  // so the environment most likely to be misconfigured is exactly the one where this endpoint, which
+  // fails live agent tasks and runs, becomes unauthenticated.
+  const cronSecret = process.env.CRON_SECRET
+  const authHeader = request.headers.get('authorization')
+  if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
@@ -117,8 +124,13 @@ export async function GET(request: NextRequest) {
     })
   }
 
+  // `ok` reflects the PRIMARY sweep, not merely "the handler returned". A failing `agent_tasks`
+  // update was logged and then reported as a healthy 200, so the one signal a monitor watches would
+  // stay green while stranded tasks kept holding concurrency slots — the condition this cron exists
+  // to clear, invisible for exactly as long as it matters.
   return NextResponse.json({
-    ok: true,
+    ok: !taskError,
+    ...(taskError ? { error: taskError.message } : {}),
     reaped: { tasks: reapedTasks, runsFailed, runsCompleted },
   })
 }

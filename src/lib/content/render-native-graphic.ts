@@ -19,7 +19,7 @@ import { callOpenRouter } from '@/lib/ai/openrouter'
 import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
-import { NATIVE_SLIDE_WIDTH, NATIVE_SLIDE_HEIGHT } from '@/lib/content/overlay-slide-text'
+import sharp from 'sharp'
 import { classifyImageRenderError, reportSlideRenderFailure } from '@/lib/content/image-render-telemetry'
 
 /** Produces a TEXT-FREE editorial scene — the words are drawn by the overlay, never by the model. */
@@ -49,6 +49,16 @@ Rules:
 - Keep the wording SHORT and legible. Do not invent extra words, labels, or captions beyond the text supplied.
 - Do NOT name real people — describe them by role or appearance. No weapons, gore, or graphic content.
 - 1-3 sentences. No double quotes, em dashes, or smart quotes.`
+
+/**
+ * The pixel size every native slide is normalised to before upload.
+ *
+ * 9:16 — the aspect `renderNativeSlide` asks the model for. It is NOT `overlay-slide-text`'s
+ * 1080x1350: that was the composed-overlay era's frame, and since the lettering is baked into the
+ * illustration, scaling into 4:5 would crop the headline out of the artwork.
+ */
+const NATIVE_SLIDE_WIDTH = 1080
+const NATIVE_SLIDE_HEIGHT = 1920
 
 /** Wall-clock one slide's image may take. Slides run in sequence under a shared route budget, so a
  *  per-slide bound is what keeps a multi-slide carousel inside it. */
@@ -272,9 +282,23 @@ export async function renderNativeSlide(params: {
         budgetMs: PER_SLIDE_BUDGET_MS,
       })
 
+      // Normalise to ONE pixel size before upload. The old overlay path resized every slide through
+      // `overlaySlideText`; deleting the overlay deleted that normalisation with it, so slide
+      // dimensions became whatever rung of the ladder answered — GPT Image 2, Nano Banana Pro and
+      // Seedream do not agree — and a carousel could ship with slides of differing sizes.
+      //
+      // `fit: 'cover'` at the SAME aspect the prompt requested is a pure scale, so nothing is
+      // cropped. That matters more than usual here: since 2026-07-26 the lettering is drawn INTO the
+      // image, so a crop would cut the headline itself. (This is deliberately NOT the old 1080x1350:
+      // these slides are generated 9:16, and re-imposing 4:5 would crop that text away.)
+      const normalised = await sharp(composed)
+        .resize(NATIVE_SLIDE_WIDTH, NATIVE_SLIDE_HEIGHT, { fit: 'cover', position: 'attention' })
+        .png()
+        .toBuffer()
+
       // Content-address by attempt so a regenerate/re-render doesn't collide with the prior file.
       const path = `Graphic/${runId}/native-slide-${slideIndex + 1}-${Date.now()}.png`
-      const { error: upErr } = await serviceClient.storage.from('A47').upload(path, composed, {
+      const { error: upErr } = await serviceClient.storage.from('A47').upload(path, normalised, {
         contentType: 'image/png',
         upsert: true,
       })

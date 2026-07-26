@@ -22,10 +22,11 @@ import { readOperatorUrls, type OperatorUrlRead } from '@/lib/ai/read-operator-u
 import {
   MAX_CITED_SOURCES,
   MAX_PINNED_SOURCES,
+  MAX_CITED_SET_SIZE,
   perSourceExcerptAllowance,
 } from '@/lib/content/source-budget'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
-import { isSocialHost } from '@/lib/net/social-hosts'
+import { hasNonSocialSource } from '@/lib/content/content-class'
 
 /**
  * Research a topic with LIVE web search and persist a synthesized source article.
@@ -806,7 +807,13 @@ export async function researchTopicToArticle(params: {
       .filter((r) => r.origin === 'operator' && !r.read.ok)
       .map((r) => r.read as Extract<OperatorUrlRead, { ok: false }>)
     if (operatorFailures.length > 0) {
-      const succeeded = reads.filter((r) => r.read.ok).map((r) => r.read.url)
+      // Origin-filtered, exactly like `operatorFailures` two lines up. Unfiltered, this told the
+      // operator "I did read: <a URL they never pasted>" — a link WE chose to follow, presented as
+      // one of theirs. That is the same class of false report as the "I did read:" opening this PR
+      // already fixed once: the refusal has to speak about the operator's own links.
+      const succeeded = reads
+        .filter((r) => r.origin === 'operator' && r.read.ok)
+        .map((r) => r.read.url)
       return {
         ok: false,
         reason: 'pinned_read_failed',
@@ -822,7 +829,17 @@ export async function researchTopicToArticle(params: {
       .map((r) => r.read.url)
 
     const ok = reads.filter((r) => r.read.ok).map((r) => r.read as Extract<OperatorUrlRead, { ok: true }>)
-    pinned = ok.map((r) => r.source)
+    // `ok` is the FLATTENED list, so it holds followed destinations as well as pasted URLs — up to
+    // two entries per pasted link. `MAX_PINNED_SOURCES` bounds what the OPERATOR may paste, and
+    // nothing bounded the total, so six pasted posts with successful follows produced twelve pinned
+    // survivors while `normalizeSources` admits `MAX_CITED_SET_SIZE`: the writer drafts from twelve
+    // excerpts, the copy hop persists ten, and the publish gate judges a smaller set than the writer
+    // read. That is the ENG-170 R2 divergence, arriving through the U3 follow.
+    //
+    // Truncating from the END keeps every operator-pasted URL and its own destination ahead of a
+    // later pair, and `flattenReads` puts each destination immediately after the post that pointed at
+    // it, so the cut falls on whole pairs in paste order rather than orphaning a destination.
+    pinned = ok.slice(0, MAX_CITED_SET_SIZE).map((r) => r.source)
     pinnedThin = ok.filter((r) => r.thin).map((r) => r.url)
   }
 
@@ -850,12 +867,18 @@ export async function researchTopicToArticle(params: {
 
   let searchedSurvivors: VerifiedSource[] = []
   if (searchSlots > 0) {
-    const corroborationTopic = buildCorroborationQuery(topic, pinned)
+    // Sanitised before it reaches a search prompt. `buildCorroborationQuery` derives this from the
+    // PINNED EXCERPT — attacker-authored post text — and `grokSearch` interpolates its argument into
+    // an LLM prompt (`Research this topic thoroughly: ${topic}`), so raw post prose is an injection
+    // channel into the step that CHOOSES which pages get fetched and judged. `searchWeb` already
+    // sanitises its own query at the same 200-char bound; this is the same discipline on the path
+    // where the string is untrusted rather than operator-typed.
+    const corroborationQuery = sanitizeForPrompt(buildCorroborationQuery(topic, pinned), 200)
     const webSources =
-      (await tavilySearch(corroborationTopic, 'news', {
+      (await tavilySearch(corroborationQuery, 'news', {
         includeRawContent: true,
         scoreFloor: RESEARCH_SCORE_FLOOR,
-      })) ?? (await grokSearch(corroborationTopic, { timeout: GROK_FALLBACK_TIMEOUT_MS, maxRetries: 1 }))
+      })) ?? (await grokSearch(corroborationQuery, { timeout: GROK_FALLBACK_TIMEOUT_MS, maxRetries: 1 }))
     // Retrieval-empty is an OUTAGE, not a no-survivors verdict (KTD8): we never got to judge anything,
     // so "we couldn't verify sources" would be a lie — both backends simply failed to return.
     if (!webSources || webSources.length === 0) {
@@ -896,14 +919,15 @@ export async function researchTopicToArticle(params: {
   // SAME sources — not just the same string per source. Pinned sources pass through in paste order
   // and searched ones fill what remains (ENG-176 KTD7). See {@link selectCitedSurvivors}.
   const survivors = selectCitedSurvivors(searchedSurvivors, pinned)
-  // Mirrors `hasNonSocialSource` in content-class.ts — the SAME question the publish gate asks, asked
-  // early enough for the operator to hear the answer while they can still act on it.
+  // The SAME question the publish gate asks, asked early enough for the operator to hear the answer
+  // while they can still act on it — so it CALLS the gate's predicate rather than mirroring it. The
+  // mirrored copy was already drifting: it negated the raw host check, which answers "not
+  // social" for anything it cannot parse, so an unparseable URL counted as corroboration here while
+  // `isCorroboratingUrl` (which this PR added the protocol check to, for exactly that reason) refused
+  // it at the gate. Two answers to one question, and the warning was the permissive one.
   const socialOnly =
     survivors.length > 0 &&
-    !survivors.some((sv) => {
-      const u = sv.finalUrl || sv.candidate.url
-      return u && !isSocialHost(u)
-    })
+    !hasNonSocialSource(survivors.map((sv) => ({ url: sv.finalUrl || sv.candidate.url })))
   if (survivors.length === 0) {
     // Every survivor lacked a citable url/title, so nothing can be persisted for U8 to judge. Writing
     // an article from them would ship a factual piece with an empty `sources` array — unpublishable

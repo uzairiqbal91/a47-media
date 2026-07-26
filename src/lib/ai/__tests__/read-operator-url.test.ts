@@ -130,14 +130,27 @@ beforeEach(() => {
 // ── Every search-path guard still applies (R20) ──────────────────────────────────────────────────
 
 describe('U1 — the guards are not relaxed for an operator URL', () => {
-  it('an operator-supplied social URL skips the HOST check but still fails honestly when unreadable', async () => {
-    // Instagram's public endpoint redirects to a login wall (KTD22 defers it). The exemption gets us
-    // as far as fetching it; the ordinary guards then refuse, which is the honest outcome.
-    route({ 'https://www.instagram.com/p/ABC123/': { response: makeResponse('<html><body></body></html>') } })
+  it('an operator-supplied social host with NO adapter is refused, not fetched as HTML', async () => {
+    // The trust exemption is ADAPTER-GATED. Only X has a reader (U2); every other platform's public
+    // endpoint is a login wall or a JavaScript shell, and this module's own U2 comment says reading
+    // one "succeeds with chrome, which is worse than refusing".
+    //
+    // Relying on `empty_body` to catch it is not enough, and that is the whole point: `empty_body`
+    // only fires for a body with NO text at all. A login wall carries nav, prompts and meta copy, and
+    // `extractHtmlText` falls back to whole-body text — so anything non-empty becomes a survivor and
+    // is cited as the operator's source. Refusing here keeps the honest `social_host` answer these
+    // hosts gave before ENG-176, with the operator offered text or a screenshot.
+    route({
+      'https://www.instagram.com/p/ABC123/': {
+        response: makeResponse('<html><body><nav>Log in</nav><p>See this post on Instagram</p></body></html>'),
+      },
+    })
     const read = await readOperatorUrl('https://www.instagram.com/p/ABC123/')
     expect(read.ok).toBe(false)
     if (read.ok) return
-    expect(read.reason).toBe('empty_body') // NOT social_host — the exemption applied
+    expect(read.reason).toBe('social_host')
+    // The narrowing must not take U2 with it — an X status is still read; see the U9 suite's
+    // 'an operator-supplied x.com URL is no longer rejected on host grounds'.
   })
 
   it('a SEARCH-class read that REDIRECTS onto a social host is rejected on the FINAL host', async () => {

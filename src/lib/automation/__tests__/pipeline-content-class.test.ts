@@ -252,3 +252,71 @@ describe('every gate-read select includes content_class', () => {
     expect(src).toContain('content_class')
   })
 })
+
+// ── Review round: the SECOND derivation path had to learn the same rule ──────────────────────────
+
+/**
+ * `deriveMediaContentClass` reads the per-turn research OUTCOME, not the persisted sources, so U8's
+ * social-only rule reaches it only if `executeResearchTopic` records `'unverified'`. It recorded
+ * `'factual'` unconditionally, which meant "paste a post, then make a video about it" wrote
+ * `content_class: 'factual'` and published as verified fact — the gate U8 exists to close, bypassed
+ * on the one surface where the operator is least likely to re-read the sources.
+ *
+ * These are STRUCTURAL: they read the executor's real source, because the behavioural half needs the
+ * whole agent-tool stack and the property that actually matters is "this call site branches on
+ * `unverified_reason` at all".
+ */
+describe('ENG-176 U8 — the agent MEDIA path derives factual_unverified for a social-only turn', () => {
+  const agentTools = readFileSync(join(process.cwd(), 'src/lib/agent/agent-tools.ts'), 'utf8')
+
+  it('executeResearchTopic branches the turn outcome on unverified_reason', () => {
+    // The exact fail-open: an unconditional `outcome = 'factual'` right after a successful research.
+    expect(agentTools).toMatch(/unverified_reason === 'social_only'/)
+    expect(agentTools).toMatch(/context\.research\.outcome = 'unverified'/)
+  })
+
+  it('the outcome the executor records maps to factual_unverified, never factual or creative', () => {
+    expect(deriveMediaContentClass('unverified', true)).toBe('factual_unverified')
+    expect(deriveMediaContentClass('unverified', true)).not.toBe('factual')
+    expect(deriveMediaContentClass('unverified', true)).not.toBe('creative')
+  })
+
+  it('both derivation paths answer the same way for a social-only set', () => {
+    const socialOnly = [{ url: 'https://x.com/someone/status/1' }]
+    // Pipeline path — recomputed from the persisted sources.
+    expect(derivePipelineContentClass('user_url', true, hasNonSocialSource(socialOnly))).toBe(
+      'factual_unverified',
+    )
+    // And the positive control, so the assertion above is not passing on argument order alone.
+    expect(
+      derivePipelineContentClass('user_url', true, hasNonSocialSource([{ url: 'https://reuters.com/a' }])),
+    ).toBe('factual')
+    // Media path — via the per-turn outcome the executor now records for the same situation.
+    expect(deriveMediaContentClass('unverified', true)).toBe('factual_unverified')
+  })
+
+  it("'factual' stays sticky — an earlier corroborated research is not downgraded by a later social-only one", () => {
+    // The guard is `context.research.outcome !== 'factual'`, mirroring the no_survivors arm above it,
+    // because a media write may reuse the EARLIER article's id.
+    expect(agentTools).toMatch(/else if \(context\.research\.outcome !== 'factual'\)/)
+  })
+})
+
+// ── Review round: one predicate, called rather than mirrored ─────────────────────────────────────
+
+describe('ENG-176 — the early social-only warning uses the gate’s own predicate', () => {
+  const researchTopic = readFileSync(join(process.cwd(), 'src/lib/ai/research-topic.ts'), 'utf8')
+
+  it('research-topic.ts calls hasNonSocialSource instead of re-deriving it', () => {
+    expect(researchTopic).toMatch(/hasNonSocialSource\(/)
+    // The mirrored copy read `!isSocialHost(u)` directly, which answers "not social" for an
+    // unparseable URL — so a garbage entry counted as corroboration in the warning while the gate
+    // (via `isCorroboratingUrl`) refused it. Two answers to one question.
+    expect(researchTopic).not.toMatch(/!isSocialHost\(u\)/)
+  })
+
+  it('the predicate refuses an unparseable url as corroboration', () => {
+    expect(hasNonSocialSource([{ url: 'not-a-url' }])).toBe(false)
+    expect(hasNonSocialSource([{ url: 'https://reuters.com/a' }])).toBe(true)
+  })
+})

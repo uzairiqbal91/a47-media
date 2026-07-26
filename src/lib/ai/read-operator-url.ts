@@ -312,7 +312,19 @@ export async function readOperatorUrl(
     timeoutMs: opts.timeoutMs,
     // U9/KTD9 — the exemption skips `isSocialHost` and NOTHING else, and it is decided by this read's
     // trust class rather than by a call-level flag shared with searched candidates.
-    exemptSocialHost: trust === 'operator',
+    //
+    // But trust class alone is NOT sufficient, because the exemption only buys something when we have
+    // a way to actually read the host. Every social platform's public HTML is a login wall or a
+    // JavaScript shell — this module's own comment above says reading it "succeeds with chrome, which
+    // is worse than refusing" — and only X has an adapter (U2). Exempting on trust alone therefore
+    // sent an operator-pasted Instagram / Facebook / TikTok URL down the GENERIC HTML path, where it
+    // would extract the login wall, pass as a survivor and be cited: a regression from the honest
+    // `social_host` refusal these hosts produced before ENG-176, and the ENG-135 page-chrome-as-
+    // evidence class re-opened. The X branch above returns before this line, so by construction the
+    // only URLs reaching here are hosts we have no reader for.
+    //
+    // Adding an adapter is what should widen this — not adding a host to a list.
+    exemptSocialHost: false,
   })
 
   if (!fetched.ok) {

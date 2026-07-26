@@ -629,7 +629,22 @@ async function executeResearchTopic(
 
   // Research ran and at least one source survived verification → this turn expects sources (factual).
   // Recorded from the tool's own result so a later media write cannot be steered creative (R21 / AE11).
-  if (context?.research) context.research.outcome = 'factual'
+  //
+  // ENG-176 U8 — a SOCIAL-ONLY cited set is `factual_unverified`, on this path too. `derivePipelineContentClass`
+  // enforces that for the text/automation path by recomputing from the persisted sources, but the agent
+  // media path (`generate_video` / `generate_avatar`) reads this per-turn outcome instead, so an
+  // unconditional 'factual' here published "paste a post, then make a video about it" as VERIFIED FACT —
+  // the exact gate U8 exists to close, bypassed on the surface where the operator is least likely to
+  // re-read the sources. `deriveMediaContentClass` already maps 'unverified' → factual_unverified.
+  //
+  // The 'factual'-is-sticky rule above applies in reverse for the same reason it exists: an EARLIER
+  // properly-corroborated research this turn must not be downgraded by a LATER social-only one, since a
+  // media write may reuse the earlier `article_id`.
+  if (context?.research) {
+    const socialOnly = result.article.unverified_reason === 'social_only'
+    if (!socialOnly) context.research.outcome = 'factual'
+    else if (context.research.outcome !== 'factual') context.research.outcome = 'unverified'
+  }
 
   // ENG-176 U6 — only a URL this call actually READ AND PINNED is cleared, and the list comes from
   // the reader's own result rather than from `args.source_urls`. A URL the model named but that never
@@ -2296,11 +2311,16 @@ async function executeReadImageUrl(
         'Describe this image for a designer: subject, setting, palette, composition, lighting, mood, any text or logos, and what to copy to recreate its look.',
       { maxTokens: 1024 },
     )
-    // The magic-byte gate in `rehostExternalImage` already proved this URL is raster bytes, so it
-    // cannot be a text source (R27). Marking here rather than at classification time is what keeps
-    // AE13 true: a model asserting a PAGE url is "just a reference" never gets this far, because the
-    // re-host refuses an HTML body with `not_an_image`.
-    markTurnUrl(context?.urls, url, 'reference_routed')
+    // The magic-byte gate in `rehostExternalImage` proved raster bytes — but it proved them for
+    // `fetchUrl`, which since ENG-176 B is NOT always the pasted URL. When Apify resolved a post to
+    // its image, the bytes are evidence about the image; the pasted PAGE was never read at all, and
+    // clearing the turn gate on that evidence answers a question about a different resource. A post
+    // the operator meant as a SOURCE would then leave the gate with nothing read and nothing cited —
+    // the silent discard ENG-176 exists to close, through the guard built to close it.
+    //
+    // So mark only when the proof is about the URL itself. A resolved post stays unresolved (or
+    // `asked`) and the turn gate keeps blocking until the source reader or the operator settles it.
+    if (!resolvedFrom) markTurnUrl(context?.urls, url, 'reference_routed')
     return {
       success: true,
       data: {
