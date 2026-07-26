@@ -197,7 +197,13 @@ export function composeDisclosedCaption(
   const tail = toAppend.join('\n');
   if (!body) return tail;
 
-  const composed = `${body}\n\n${tail}`;
+  // SINGLE newline, not a blank line. X's `splitIntoTweetSegments` breaks on `/\n{2,}/` BEFORE any
+  // length test, and `body.media` rides only the first segment — so a blank line here put every
+  // gate-authored caption's disclaimer in a reply to the picture rather than on it, and the publish
+  // chokepoint then refused 100% of regulated graphic X posts, naming a disclaimer the operator
+  // could plainly see in the composer. One newline still renders the disclaimer on its own line
+  // everywhere; it just does not start a new tweet.
+  const composed = `${body}\n${tail}`;
   if (!maxChars || composed.length <= maxChars) return composed;
 
   // ── The clamp ────────────────────────────────────────────────────────────────────────────────
@@ -217,24 +223,35 @@ export function composeDisclosedCaption(
   //    lift the disclaimers out of the body first and re-append the full set once. What is clamped
   //    is then only editorial text, and the result is stable across re-submits.
   const allTail = items.join('\n');
-  const bare = removeTexts(body, items).trim();
-  const roomForBody = maxChars - allTail.length - 2;
+  const bare = removeTexts(body, items);
+  const roomForBody = maxChars - allTail.length - 1; // -1 for the single `\n` separator
 
   // Only when the disclaimers alone do not fit does the body go entirely — and even then the
   // disclaimers ship whole rather than cut. This is the one path that may exceed `maxChars`; the
   // platform will reject it, which is a louder and safer failure than a truncated legal notice.
   if (roomForBody <= 0) return allTail;
   if (!bare) return allTail;
-  return `${bare.slice(0, roomForBody).trimEnd()}\n\n${allTail}`;
+  return `${bare.slice(0, roomForBody).trimEnd()}\n${allTail}`;
 }
 
-/** Remove each text from `source` (literal, all occurrences). Used to lift already-present
- *  disclaimers out of a caption before the clamp re-appends the full set. */
+/**
+ * Lift each disclaimer out of `source` (literal, all occurrences), so the clamp re-appends the full
+ * set exactly once instead of clipping a copy the body already carried.
+ *
+ * Fragments are trimmed and EMPTY ones dropped, which is what keeps the ordinary case clean: a
+ * disclaimer appended to the end leaves `['body', '']` → `'body'`, with no stray separator in
+ * shipped copy. Only a genuinely INTERIOR removal leaves a joiner, and that joiner is the
+ * non-whitespace {@link STRIP_SENTINEL} rather than a space — `buildPhraseRegex` joins its words
+ * with `\s+`, so collapsing "…guaranteed" + <disclaimer> + "returns…" to whitespace would splice a
+ * prohibited phrase nobody wrote. That output is PERSISTED and SHIPPED here, not merely scanned, so
+ * the splice would then be refused at publish as `caption_prohibited` on invented copy — with the
+ * next submit recomputing it identically.
+ */
 function removeTexts(source: string, texts: string[]): string {
   let out = source;
   for (const t of texts) {
     if (!t) continue;
-    out = out.split(t).join(' ');
+    out = out.split(t).map((s) => s.trim()).filter(Boolean).join(STRIP_SENTINEL);
   }
-  return out;
+  return out.trim();
 }

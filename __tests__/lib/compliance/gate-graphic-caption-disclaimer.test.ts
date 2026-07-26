@@ -406,6 +406,25 @@ describe('publish — the caption ACTUALLY being posted is what is checked', () 
       .rejects.toMatchObject({ code: 'caption_missing_disclaimer' });
   });
 
+  // ── mediaCaptionText: the disclaimer must be on the part that ships WITH the image ───────────
+  it('refuses when the media-bearing segment lacks the disclaimer, even though the thread has it', async () => {
+    // X posts a thread and attaches the picture to segment 1 only. The 5th argument narrows the
+    // disclaimer check to that segment while the 4th still carries the whole thread for the
+    // prohibited-phrase pre-screen. Without the guard honouring it, this passes.
+    const client = await publishClientFor(APPROVED);
+    await expect(
+      assertPublishAllowed(client, 'co1', 'u1', `Port fees are up.\n\n${DISCLAIMER}`, 'Port fees are up.'),
+    ).rejects.toMatchObject({ code: 'caption_missing_disclaimer' });
+  });
+
+  it('allows when the media-bearing segment carries it', async () => {
+    const client = await publishClientFor(APPROVED);
+    const single = `Port fees are up. ${DISCLAIMER}`;
+    await expect(assertPublishAllowed(client, 'co1', 'u1', single, single)).resolves.toMatchObject({
+      regulated: true,
+    });
+  });
+
   it('the publish pre-screen does not block on a phrase that only occurs inside the disclaimer', async () => {
     // Sibling of the submit-side test. Removing `stripDisclaimerTexts` from publish-guard left the
     // WHOLE suite green, so the branch deciding whether a firm's own mandated wording can block its

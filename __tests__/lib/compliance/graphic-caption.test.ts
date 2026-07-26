@@ -126,7 +126,7 @@ describe('captionCarriesDisclaimers', () => {
 
 describe('composeDisclosedCaption', () => {
   it('appends the disclaimer to the editorial caption', () => {
-    expect(composeDisclosedCaption('News.', block(DISCLAIMER))).toBe(`News.\n\n${DISCLAIMER}`);
+    expect(composeDisclosedCaption('News.', block(DISCLAIMER))).toBe(`News.\n${DISCLAIMER}`);
   });
 
   it('is idempotent — re-composing does not stack a second copy', () => {
@@ -153,7 +153,7 @@ describe('composeDisclosedCaption', () => {
     const composed = composeDisclosedCaption('x'.repeat(500), block(DISCLAIMER), max);
     expect(composed.length).toBeLessThanOrEqual(max);
     expect(composed.endsWith(DISCLAIMER)).toBe(true);
-    expect(composed).toMatch(/^x+\n\n/);
+    expect(composed).toMatch(/^x+\n/);
   });
 
   it('keeps the whole disclaimer even when it alone exceeds the ceiling', () => {
@@ -177,13 +177,24 @@ describe('composeDisclosedCaption', () => {
     // assertion is the point of this test: without it, returning disclaimers-only also passes.
     const FIRST = 'Capital at risk.';
     const SECOND = 'Issued by an entity regulated by the DFSA.';
-    const body = `${'x'.repeat(60)}\n\n${FIRST}`;
-    const composed = composeDisclosedCaption(body, block(FIRST, SECOND), 140);
+    // FIRST sits at the START of the body, not the end. That placement is what makes this test
+    // discriminate: when the clamp fires, a TRAILING disclaimer is cut by the slice whether or not
+    // it was lifted out, so a trailing fixture cannot tell the two apart — the first version of
+    // this test used one and stayed green with the lift-out deleted.
+    const body = `${FIRST} ${'x'.repeat(200)}`;
+    const MAX = 100;
+    // If a future edit lets the un-clamped result fit, this test would return from the early exit
+    // and silently stop covering the clamp at all.
+    expect(`${body}\n${SECOND}`.length).toBeGreaterThan(MAX);
 
-    expect(composed.length).toBeLessThanOrEqual(140);
+    const composed = composeDisclosedCaption(body, block(FIRST, SECOND), MAX);
+
+    expect(composed.length).toBeLessThanOrEqual(MAX);
     expect(composed).toContain(FIRST);
     expect(composed).toContain(SECOND);
     expect(composed).toContain('xxxxx'); // the editorial body survived
+    // FIRST appears ONCE — lifted out of the body and re-appended, not left in place and duplicated.
+    expect(composed.split(FIRST)).toHaveLength(2);
   });
 
   it('is stable across a re-submit once a second disclaimer is added', () => {
@@ -191,10 +202,28 @@ describe('composeDisclosedCaption', () => {
     // oscillation this guards against was: round 1 clips FIRST, round 2 clips SECOND, forever.
     const FIRST = 'Capital at risk.';
     const SECOND = 'Issued by an entity regulated by the DFSA.';
-    const once = composeDisclosedCaption(`${'x'.repeat(60)}\n\n${FIRST}`, block(FIRST, SECOND), 140);
-    const twice = composeDisclosedCaption(once, block(FIRST, SECOND), 140);
+    const once = composeDisclosedCaption(`${FIRST} ${'x'.repeat(200)}`, block(FIRST, SECOND), 100);
+    const twice = composeDisclosedCaption(once, block(FIRST, SECOND), 100);
 
     expect(twice).toBe(once);
+  });
+
+  it('lifting an INTERIOR disclaimer does not fuse the words around it', () => {
+    // `removeTexts` output is persisted and SHIPPED. Joining the fragments with whitespace would
+    // splice "guaranteed" to "returns" — a phrase nobody wrote, which the publish pre-screen then
+    // blocks on, unrecoverably (the next submit recomputes the same splice).
+    //
+    // A SECOND disclaimer is required or nothing is appended, the clamp never runs, and
+    // `removeTexts` is never called — which is exactly why the first version of this test passed
+    // with the space-join restored.
+    const FIRST = 'Capital at risk.';
+    const SECOND = 'Issued by an entity regulated by the DFSA.';
+    const body = `Our guaranteed ${FIRST} returns beat the index ${'x'.repeat(100)}`;
+    const composed = composeDisclosedCaption(body, block(FIRST, SECOND), 120);
+
+    expect(composed).toContain(FIRST);
+    expect(composed).toContain(SECOND);
+    expect(/\bguaranteed\s+returns?\b/i.test(composed)).toBe(false);
   });
 
   it('stripping a disclaimer does not splice a prohibited phrase across the gap', () => {
