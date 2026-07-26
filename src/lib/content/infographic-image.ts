@@ -187,6 +187,10 @@ export async function generateInfographicImage(
         aspectRatio: dims.width === dims.height ? '1:1' : dims.width > dims.height ? '16:9' : '9:16',
         seedreamSize: `${dims.width}x${dims.height}`,
         referenceImageUrls: brand.referenceImageUrls.length ? brand.referenceImageUrls : undefined,
+        // The ladder's budget IS this deadline. Two independent numbers is how the 2026-07-26 hang
+        // happened: `withDeadline` said 210s while GPT Image 2 quietly allowed itself 270s twice
+        // over, so the race was lost before it started and the function died holding the image.
+        budgetMs: SEEDREAM_DEADLINE_MS,
       }),
       SEEDREAM_DEADLINE_MS,
       'graphic render',

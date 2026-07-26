@@ -174,3 +174,53 @@ describe('the style reference reaches whichever rung runs', () => {
     expect(seedreamMock.mock.calls[0][4]).toEqual(refs)
   })
 })
+
+// ═══ The time budget — the defect that reached the operator on 2026-07-26 ═══════════════════════
+
+/**
+ * Measured: GPT Image 2 RETURNED its image and the function was then killed at 300s with the result
+ * in hand, twice, stranding both runs in `generating` forever. The ladder let each provider claim its
+ * own most-generous default (270s x 2 retries for GPT alone) inside a turn that had already spent
+ * part of the same 300s on research — so the render could not fit even when it worked.
+ */
+describe('the ladder cannot outlive its caller', () => {
+  it('bounds the PRIMARY rung to a fraction of the budget, leaving room for the fallbacks', async () => {
+    await generateGraphicImage({ prompt: 'a doodle', budgetMs: 100_000 })
+    const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number; maxRetries?: number }
+    expect(opts.timeoutMs).toBeGreaterThan(0)
+    expect(opts.timeoutMs).toBeLessThan(100_000) // never the whole budget
+    // Retries multiply the wall clock; inside a shared turn budget that is what made 270s become 540s.
+    expect(opts.maxRetries).toBe(1)
+  })
+
+  it('never lets a rung claim the provider default that caused the timeout', async () => {
+    await generateGraphicImage({ prompt: 'a doodle' })
+    const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+    expect(opts.timeoutMs).toBeLessThan(270_000)
+  })
+
+  it('defaults to medium quality — high is GPT Image 2\'s slow mode and it is what timed out', async () => {
+    await generateGraphicImage({ prompt: 'a doodle' })
+    expect((imageGenMock.mock.calls[0][1] as { quality?: string }).quality).toBe('medium')
+    // An explicit caller choice still wins.
+    imageGenMock.mockClear()
+    await generateGraphicImage({ prompt: 'a doodle', quality: 'high' })
+    expect((imageGenMock.mock.calls[0][1] as { quality?: string }).quality).toBe('high')
+  })
+
+  it('SKIPS a rung it cannot finish rather than starting one that will be cut off', async () => {
+    // A rung begun with seconds left burns them and fails anyway — which is exactly how the measured
+    // runs ended up with an image and no time left to store it.
+    // A budget barely above the per-rung floor, and a first rung slow enough to spend past it.
+    imageGenMock.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 1_200))
+      throw new Error('502')
+    })
+    // Rung 1 runs and fails; rungs 2 and 3 are SKIPPED for want of budget rather than started and
+    // cut off — and the skip is named, not silent.
+    await expect(
+      generateGraphicImage({ prompt: 'a doodle', budgetMs: 21_000 }),
+    ).rejects.toThrow(/out of time budget/)
+    expect(seedreamMock).not.toHaveBeenCalled()
+  })
+})

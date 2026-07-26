@@ -58,9 +58,33 @@ export interface GenerateGraphicImageOptions {
   seedreamSize?: string
   /** Public URLs of style/brand references. Fetched and inlined for the OpenRouter rungs. */
   referenceImageUrls?: string[]
-  /** GPT Image 2 quality knob. */
+  /** GPT Image 2 quality knob. Defaults to 'medium' — see {@link DEFAULT_QUALITY}. */
   quality?: 'low' | 'medium' | 'high'
+  /**
+   * Total wall-clock the WHOLE ladder may spend, shared across its rungs.
+   *
+   * Not decoration. Measured 2026-07-26: GPT Image 2's own default budget is 270s with two retries,
+   * which is larger than the 210s the infographic path allows for a render and larger than what is
+   * left of a 300s chat turn after research. Both graphics tests returned an image and were then
+   * killed mid-upload, stranding their runs in `generating`. Each rung now gets what remains rather
+   * than its own full budget, so the ladder cannot outlive its caller.
+   */
+  budgetMs?: number
 }
+
+/**
+ * Quality for pipeline graphics. `high` is GPT Image 2's slow mode and it is what timed out twice on
+ * 2026-07-26; `medium` is the difference between fitting inside a chat turn and not. The studio,
+ * where a human is watching a single image, keeps its own explicit choice.
+ */
+const DEFAULT_QUALITY = 'medium' as const
+
+/** Total ladder budget when the caller does not set one. Sized to fit inside a 300s route with
+ *  research already spent, not to give each provider its most generous timeout. */
+const DEFAULT_BUDGET_MS = 150_000
+
+/** Floor below which a rung is not worth starting — better to fall through than to start and be cut. */
+const MIN_RUNG_MS = 20_000
 
 /** Per-reference byte ceiling. GPT Image 2 rejects references above ~4.5MB; downscale rather than drop. */
 const MAX_REFERENCE_BYTES = 4_000_000
@@ -125,6 +149,10 @@ export async function generateGraphicImage(
   const aspectRatio = opts.aspectRatio ?? '1:1'
   const seedreamSize = opts.seedreamSize ?? '2K'
   const refUrls = opts.referenceImageUrls ?? []
+  const startedAt = Date.now()
+  const budgetMs = opts.budgetMs ?? DEFAULT_BUDGET_MS
+  /** What is left of the ladder's total budget, right now. */
+  const remainingMs = () => budgetMs - (Date.now() - startedAt)
 
   // Fetched ONCE and shared by both OpenRouter rungs — a fallback must not re-pay for the same bytes,
   // and it must see the same references the primary saw.
@@ -141,8 +169,12 @@ export async function generateGraphicImage(
         const { base64Data, mimeType } = await callOpenRouterImageGen(opts.prompt, {
           model: GPT_IMAGE_2_OPENROUTER_MODEL,
           aspectRatio,
-          quality: opts.quality ?? 'high',
+          quality: opts.quality ?? DEFAULT_QUALITY,
           referenceImageBase64s: await references(),
+          // The PRIMARY rung may spend most of the budget, but never all of it — leaving nothing for
+          // the fallbacks would make the ladder decorative.
+          timeoutMs: Math.floor(remainingMs() * 0.7),
+          maxRetries: 1,
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
       },
@@ -154,6 +186,8 @@ export async function generateGraphicImage(
           model: NANO_BANANA_PRO_MODEL,
           aspectRatio,
           referenceImageBase64s: await references(),
+          timeoutMs: Math.floor(remainingMs() * 0.7),
+          maxRetries: 1,
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
       },
@@ -180,6 +214,13 @@ export async function generateGraphicImage(
   const fellBackFrom: Array<{ model: GraphicModel; error: string }> = []
 
   for (const rung of ladder) {
+    // Do not START a rung that cannot finish. A rung begun with seconds left burns them and then
+    // fails anyway — which is precisely how the measured runs ended up with an image in hand and no
+    // time left to store it.
+    if (remainingMs() < MIN_RUNG_MS) {
+      fellBackFrom.push({ model: rung.model, error: 'skipped: out of time budget' })
+      continue
+    }
     try {
       const { bytes, contentType } = await rung.run()
       if (fellBackFrom.length > 0) {

@@ -50,6 +50,10 @@ Rules:
 - Do NOT name real people — describe them by role or appearance. No weapons, gore, or graphic content.
 - 1-3 sentences. No double quotes, em dashes, or smart quotes.`
 
+/** Wall-clock one slide's image may take. Slides run in sequence under a shared route budget, so a
+ *  per-slide bound is what keeps a multi-slide carousel inside it. */
+const PER_SLIDE_BUDGET_MS = 90_000
+
 const SLIDE_RETRIES = 2 // total attempts = 1 + SLIDE_RETRIES; guards transient "fetch failed" CDN blips
 
 export interface RenderNativeGraphicResult {
@@ -264,6 +268,8 @@ export async function renderNativeSlide(params: {
         aspectRatio: '9:16',
         seedreamSize: '2K',
         referenceImageUrls: refs,
+        // Slides render in sequence, so each one gets a slice of the route rather than a full budget.
+        budgetMs: PER_SLIDE_BUDGET_MS,
       })
 
       // Content-address by attempt so a regenerate/re-render doesn't collide with the prior file.

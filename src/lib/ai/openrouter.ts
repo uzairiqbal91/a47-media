@@ -356,6 +356,18 @@ export interface ImageGenOptions {
   aspectRatio?: string     // Both Gemini and GPT Image 2: '9:16' | '1:1' | '16:9' etc.
   quality?: 'low' | 'medium' | 'high'  // GPT Image 2 only
   referenceImageBase64s?: Array<{ base64: string; mimeType: string }>  // GPT Image 2: up to 10 input images
+  /**
+   * Per-attempt timeout, overriding the per-model default below.
+   *
+   * The defaults assume the image call is the WHOLE request. Inside an agent chat turn it is not:
+   * research, verification and synthesis have already spent part of the 300s function budget before
+   * the render starts. Measured 2026-07-26 — GPT Image 2 returned its image and the function was then
+   * killed at 300s with the result in hand, twice, stranding both runs in `generating` forever.
+   * A caller that knows how much budget is left has to be able to say so.
+   */
+  timeoutMs?: number
+  /** Per-call attempt cap, overriding the per-model default. Same reasoning as {@link timeoutMs}. */
+  maxRetries?: number
 }
 
 export async function callOpenRouterImageGen(
@@ -371,7 +383,14 @@ export async function callOpenRouterImageGen(
     ? { aspectRatio: optionsOrAspectRatio }
     : optionsOrAspectRatio
 
-  const { model = IMAGE_MODEL, aspectRatio = '9:16', quality, referenceImageBase64s } = options
+  const {
+    model = IMAGE_MODEL,
+    aspectRatio = '9:16',
+    quality,
+    referenceImageBase64s,
+    timeoutMs: timeoutOverride,
+    maxRetries: retriesOverride,
+  } = options
 
   // Both models use aspect_ratio in image_config. GPT Image 2 also requires image_size and supports quality.
   const imageConfig = model === GPT_IMAGE_2_OPENROUTER_MODEL
@@ -408,8 +427,8 @@ export async function callOpenRouterImageGen(
   // GPT Image 2 needs longer timeout (high quality can take 60-120s) but fewer retries.
   // 270s leaves ~30s post-success headroom under Vercel's 300s maxDuration for upload + DB write + refund path.
   const isGptImage = model === GPT_IMAGE_2_OPENROUTER_MODEL
-  const timeoutMs = isGptImage ? 270_000 : 90_000   // 270s for GPT Image 2 (observed p99 ~164s), 90s for Gemini
-  const maxRetries = isGptImage ? 2 : MAX_RETRIES   // 2 retries for GPT (502s come back fast, worth retrying once)
+  const timeoutMs = timeoutOverride ?? (isGptImage ? 270_000 : 90_000)   // 270s for GPT Image 2 (observed p99 ~164s), 90s for Gemini
+  const maxRetries = retriesOverride ?? (isGptImage ? 2 : MAX_RETRIES)   // 2 retries for GPT (502s come back fast, worth retrying once)
 
   let lastError: Error | null = null
 
