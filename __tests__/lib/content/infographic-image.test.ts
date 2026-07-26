@@ -208,11 +208,15 @@ describe('generateInfographicImage', () => {
     expect(graphicOpts().seedreamSize).toBe('2160x3840')
   })
 
-  it('the field prompt forbids model-drawn text (Arm B)', async () => {
+  it('the prompt now REQUIRES model-drawn text, verbatim (2026-07-26)', async () => {
     await generateInfographicImage(callParams())
+    // The inverse of the old Arm B assertion, and deliberately kept as a test rather than deleted:
+    // this is the exact instruction that flipped, and a silent flip back would restore the corporate
+    // card look an operator rejected three times.
     const prompt = graphicOpts().prompt
-    expect(prompt).toMatch(/NO text/i)
-    expect(prompt).toMatch(/ABSOLUTE RULE/)
+    expect(prompt).toMatch(/reproduce every word EXACTLY as written/)
+    expect(prompt).toMatch(/The typography IS the design/)
+    expect(prompt).not.toMatch(/NO text of any kind/)
   })
 
   it('maps a provider moderation refusal to a typed result instead of throwing (R8)', async () => {
