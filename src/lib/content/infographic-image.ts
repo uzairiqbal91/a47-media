@@ -27,9 +27,9 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
-import { INFOGRAPHIC_FIELD_PROMPT, type ReservedTextZone } from '@/lib/ai/infographic-prompts'
+import { INFOGRAPHIC_COMPLETE_PROMPT, type ReservedTextZone } from '@/lib/ai/infographic-prompts'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
-import { generateSingleImage } from '@/lib/ai/seedream'
+import { generateGraphicImage, GraphicModerationError } from '@/lib/ai/generate-graphic-image'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
 import { pickAccent } from '@/lib/content/overlay-slide-text'
@@ -153,17 +153,13 @@ export async function generateInfographicImage(
     adHocReferences,
   })
 
-  // U4: the layout is deterministic from (structure, dims, credit), so the SAME text-zone
-  // geometry the overlay will paint can steer the background FIRST — the prompt carries the
-  // reserved rects as keep-calm regions and detail clusters in the visible gutters.
-  const promptLayout = computeInfographicLayout({
-    graphicStructure, width: dims.width, height: dims.height, credit: brand.name,
-  })
-  const prompt = INFOGRAPHIC_FIELD_PROMPT(
+  // 2026-07-26, operator-directed: the model now draws the WHOLE graphic, lettering included,
+  // rather than background art with opaque text cards stamped over it. U4's reserved-zone geometry
+  // is gone with it — it existed to keep the art calm UNDER the cards, and there are no cards now.
+  const prompt = INFOGRAPHIC_COMPLETE_PROMPT(
     graphicStructure, newsTitle, newsSummary, ratio,
     brand.paletteDirective || undefined,
     styleGuidance,
-    reservedTextZones(promptLayout, dims.width, dims.height),
   )
 
   // #347 — a non-moderation failure THROWS (the caller refunds, per the wizard's
@@ -180,24 +176,32 @@ export async function generateInfographicImage(
       context: { storagePath, clientWorkspaceId },
     })
 
-  let tempUrl: string
+  // ENG-176 C1: GPT Image 2 -> Nano Banana Pro -> Seedream, behind one entry point that reports
+  // which model actually answered. Seedream's exact-pixel-size contract is preserved on its own rung.
+  let raw: Buffer
+  let imageModel: string
   try {
-    // Probe-proven contract: exact pixel size string; refs via `image: [urls]`.
     const result = await withDeadline(
-      generateSingleImage(
+      generateGraphicImage({
         prompt,
-        `${dims.width}x${dims.height}`,
-        false,
-        undefined,
-        brand.referenceImageUrls.length ? brand.referenceImageUrls : undefined,
-      ),
+        aspectRatio: dims.width === dims.height ? '1:1' : dims.width > dims.height ? '16:9' : '9:16',
+        seedreamSize: `${dims.width}x${dims.height}`,
+        referenceImageUrls: brand.referenceImageUrls.length ? brand.referenceImageUrls : undefined,
+        // The ladder's budget IS this deadline. Two independent numbers is how the 2026-07-26 hang
+        // happened: `withDeadline` said 210s while GPT Image 2 quietly allowed itself 270s twice
+        // over, so the race was lost before it started and the function died holding the image.
+        budgetMs: SEEDREAM_DEADLINE_MS,
+      }),
       SEEDREAM_DEADLINE_MS,
-      'Seedream render',
+      'graphic render',
     )
-    tempUrl = result.tempUrl
+    raw = result.bytes
+    imageModel = result.model
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
-    if (isSeedreamModerationError(message)) {
+    // A provider REFUSED on content grounds. The ladder already stopped rather than shopping the
+    // prompt to the next vendor, so this is a verdict to report, not an outage to retry.
+    if (err instanceof GraphicModerationError || isSeedreamModerationError(message)) {
       return {
         ok: false,
         kind: 'moderation',
@@ -215,9 +219,9 @@ export async function generateInfographicImage(
   // 60s deadlines summed to 330 > 300, which let Vercel kill the function mid-upload AFTER
   // deduct_credits without any withDeadline firing (the deduct-first stranded-charge window).
   const postProcessAndUpload = async (): Promise<void> => {
-    const res = await fetch(tempUrl, { signal: AbortSignal.timeout(30_000) })
-    if (!res.ok) throw new Error(`infographic download failed: ${res.status}`)
-    const raw = Buffer.from(await res.arrayBuffer())
+    // CREDIT ONLY. The copy is already inside the generated image; all that is stamped here is the
+    // masthead credit, which is deliberately still ours — a misspelled client name is a different
+    // order of mistake from a misspelled headline, and it costs one small composite to be sure of.
     const composed = await overlayInfographicText(raw, {
       graphicStructure,
       width: dims.width,
@@ -226,6 +230,7 @@ export async function generateInfographicImage(
         ? brand.palette
         : (graphicStructure.design_specs?.color_palette ?? []),
       credit: brand.name,
+      creditOnly: true,
     })
     // upsert: a failed DB write AFTER a successful upload orphans `v{N}.png`; the retry (same
     // next version) must overwrite that orphan, not 409 on it forever.
@@ -247,7 +252,8 @@ export async function generateInfographicImage(
     ok: true,
     imageUrl: urlData.publicUrl,
     storagePath,
-    model: SEEDREAM_MODEL,
+    // The model that ACTUALLY produced the image, never the one tried first (ENG-176 C1).
+    model: imageModel,
     refTier: brand.referenceTier,
     promptUsed: prompt,
     mimeType: 'image/png',
@@ -266,6 +272,13 @@ interface OverlayInfographicOptions {
   height: number
   palette: string[]
   credit?: string
+  /**
+   * Draw ONLY the masthead credit and skip every section card (2026-07-26).
+   *
+   * The graphic now arrives with its own lettering, so painting cards over it would hide exactly the
+   * design the operator asked for — which is the defect this change exists to fix.
+   */
+  creditOnly?: boolean
 }
 
 interface LayoutText {
@@ -529,7 +542,7 @@ export async function overlayInfographicText(
   if (sections.length === 0) return base
 
   const layout = computeInfographicLayout(opts)
-  if (layout.droppedSections.length > 0) {
+  if (!opts.creditOnly && layout.droppedSections.length > 0) {
     console.warn(
       `[infographic-image] ${layout.droppedSections.length} section(s) did not fit the ${width}x${height} canvas: ${layout.droppedSections.join(', ')}`,
     )
@@ -575,20 +588,25 @@ export async function overlayInfographicText(
   // gradient scrim + rgba(0.55) cards let the art bleed through and collide with the copy.
   const zoneColor = deriveZoneColor(opts.palette)
   const rectParts: string[] = []
-  if (layout.titleZone.h > 0) {
+  if (layout.titleZone.h > 0 && !opts.creditOnly) {
     rectParts.push(
       `<rect x="0" y="0" width="${width}" height="${layout.titleZone.h}" fill="${zoneColor}"/>`,
     )
   }
-  for (const t of layout.titleTexts) pushText(t)
-  rectParts.push(
-    `<rect x="${Math.round(layout.accentBar.x)}" y="${layout.accentBar.y}" width="${Math.round(layout.accentBar.w)}" height="${Math.round(layout.accentBar.h)}" fill="${accent}"/>`,
-  )
-  for (const card of layout.cards) {
+  // Everything above the credit — the title band, the accent bar and the section cards — is the
+  // composition the graphic no longer needs: the model has already lettered the copy into the image
+  // itself. Painting these over it would hide exactly the design the operator asked for.
+  if (!opts.creditOnly) {
+    for (const t of layout.titleTexts) pushText(t)
     rectParts.push(
-      `<rect x="${Math.round(card.x)}" y="${card.y}" width="${card.w}" height="${card.h}" rx="${Math.round(10 * S)}" fill="${zoneColor}"/>`,
+      `<rect x="${Math.round(layout.accentBar.x)}" y="${layout.accentBar.y}" width="${Math.round(layout.accentBar.w)}" height="${Math.round(layout.accentBar.h)}" fill="${accent}"/>`,
     )
-    for (const t of card.texts) pushText(t)
+    for (const card of layout.cards) {
+      rectParts.push(
+        `<rect x="${Math.round(card.x)}" y="${card.y}" width="${card.w}" height="${card.h}" rx="${Math.round(10 * S)}" fill="${zoneColor}"/>`,
+      )
+      for (const t of card.texts) pushText(t)
+    }
   }
   if (layout.creditZone) {
     rectParts.push(

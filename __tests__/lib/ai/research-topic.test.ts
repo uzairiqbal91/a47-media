@@ -1250,3 +1250,127 @@ describe('ENG-176 U7 — every refusal names its cause, and none substitutes sea
     expect(readOperatorUrls).not.toHaveBeenCalled()
   })
 })
+
+// ═══ ENG-176 U3 / U8 — the reported x.com case, end to end ═════════════════════════════════════
+
+/**
+ * The originally reported failure: an operator asked for a how-to article from an x.com post, the
+ * agent tried `read_image_url`, got `not_an_image` against 246 KB of JavaScript shell, and gave up.
+ * Both shapes of that case are covered here — the one where the post points at something readable,
+ * and the measured one where it points at an X Article that is not publicly reachable.
+ */
+describe('ENG-176 U3/U8 — a pasted post, and the destination it points at', () => {
+  const POST = 'https://x.com/trq212/status/2080710971228918066'
+  const ARTICLE = 'https://www.reuters.com/world/story'
+
+  function survivorFor(url: string, outlet: string, excerpt: string) {
+    return {
+      candidate: { title: `headline of ${url}`, url, source_name: outlet },
+      finalUrl: url,
+      excerpt,
+      excerptHash: `hash-${url}`,
+      excerptVersion: 2,
+      score: 10,
+    }
+  }
+
+  beforeEach(() => {
+    vi.mocked(readOperatorUrls).mockReset()
+    vi.mocked(callOpenRouter).mockReset()
+    vi.mocked(callOpenRouter).mockResolvedValue(SYNTH_MD)
+  })
+
+  async function run() {
+    const cap: { insert?: Record<string, unknown> } = {}
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON)
+      .mockResolvedValueOnce(SYNTH_MD)
+    const result = await researchTopicToArticle({
+      topic: 'a how-to explainer from this post',
+      sourceUrls: [POST],
+      userId: 'user-1',
+      serviceClient: serviceClient(cap),
+    })
+    const persisted = (cap.insert?.sources as Array<Record<string, unknown>> | undefined) ?? []
+    return { result, persisted, insert: cap.insert }
+  }
+
+  it('Covers AE3. a post plus its readable destination are BOTH cited, post first', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([
+      {
+        ok: true,
+        url: POST,
+        source: survivorFor(POST, '@trq212', 'the post text we actually read'),
+        thin: false,
+        excerptChars: 30,
+        outboundLinks: [ARTICLE],
+        followed: [
+          {
+            ok: true,
+            url: ARTICLE,
+            source: survivorFor(ARTICLE, 'reuters.com', 'the article body we actually read'),
+            thin: false,
+            excerptChars: 33,
+            outboundLinks: [],
+          },
+        ],
+      },
+    ])
+
+    const { result, persisted } = await run()
+    expect(result.ok).toBe(true)
+    // The reported case, fixed: the piece cites the post the operator pasted.
+    expect(persisted[0].url).toBe(POST)
+    // …and the destination it pointed at, flattened in right behind it.
+    expect(persisted[1].url).toBe(ARTICLE)
+  })
+
+  it('A2. a post whose linked Article is unreachable STILL produces content, and names the miss', async () => {
+    // The measured status: its only outbound link is an `x.com/i/article/…` long-form body that is
+    // not publicly readable. The ENG-176 plan's F3/AE4 required NO content here; the 2026-07-26 smoke
+    // test showed what that costs — a post we read perfectly (184 chars, author, timestamp) produced
+    // nothing because a link WE chose to follow did not resolve. R14 makes the OPERATOR's pasted URL
+    // terminal, and the operator pasted the post, not the article.
+    vi.mocked(readOperatorUrls).mockResolvedValue([
+      {
+        ok: true,
+        url: POST,
+        source: survivorFor(POST, '@trq212', 'the post text we actually read'),
+        thin: false,
+        excerptChars: 30,
+        outboundLinks: ['http://x.com/i/article/2080703729385512960'],
+        followed: [
+          {
+            ok: false,
+            url: 'http://x.com/i/article/2080703729385512960',
+            finalUrl: 'http://x.com/i/article/2080703729385512960',
+            reason: 'unsupported_target',
+            httpStatus: null,
+          },
+        ],
+      },
+    ])
+
+    const { result, persisted } = await run()
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    // The post is cited — the whole point.
+    expect(persisted[0].url).toBe(POST)
+    // The unreachable destination is NAMED, and cited nowhere.
+    expect(result.article.unread_urls).toEqual(['http://x.com/i/article/2080703729385512960'])
+    expect(persisted.map((s) => s.url)).not.toContain('http://x.com/i/article/2080703729385512960')
+    // read_urls and unread_urls are disjoint, so the agent cannot report one as the other.
+    expect(result.article.pinned_urls).toEqual([POST])
+  })
+
+  it('A2. the OPERATOR\'s own unreadable URL is still terminal — the R14 half is unchanged', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([
+      { ok: false, url: POST, finalUrl: POST, reason: 'timeout', httpStatus: null },
+    ])
+    const { result, insert } = await run()
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('pinned_read_failed')
+    expect(insert).toBeUndefined()
+  })
+})

@@ -18,13 +18,15 @@ import {
 } from '@/lib/ai/verify-sources'
 // The cycle here is TYPE-ONLY in the other direction: `read-operator-url.ts` imports `WebSource` from
 // this module with `import type`, which is erased, so there is no runtime cycle.
-import { readOperatorUrls } from '@/lib/ai/read-operator-url'
+import { readOperatorUrls, type OperatorUrlRead } from '@/lib/ai/read-operator-url'
 import {
   MAX_CITED_SOURCES,
   MAX_PINNED_SOURCES,
+  MAX_CITED_SET_SIZE,
   perSourceExcerptAllowance,
 } from '@/lib/content/source-budget'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
+import { hasNonSocialSource } from '@/lib/content/content-class'
 
 /**
  * Research a topic with LIVE web search and persist a synthesized source article.
@@ -63,6 +65,29 @@ export interface WebSource {
    *  verified counterpart, so a fact reaching the writer through it produced the same false publish
    *  block as `raw_content` did. Do not re-add it to the block — see {@link buildSourceBlock}. */
   key_facts?: string[]
+  /**
+   * TRUST MARKER — this candidate is a URL the OPERATOR pasted, not one a search returned
+   * (ENG-176 U9 / KTD9). It exempts the candidate from the social-host rejection and NOTHING else.
+   *
+   * ── Why it rides the candidate and never the call ──
+   * `verifySources` takes a flat `candidates` array. A call-level flag would exempt every entry in
+   * the batch, including searched ones — silently undoing the redirect defence ENG-90 built — and
+   * once it existed as a function parameter it would be invisible in review. Per-candidate is the
+   * only shape that survives a mixed batch, and it means the exemption travels WITH the thing whose
+   * provenance justifies it.
+   *
+   * ── What the denylist was actually defending ──
+   * ENG-90 KTD12 was defending against a SEARCH-SUPPLIED URL redirecting into a social page whose
+   * "content" would come from model memory. The hostname list was HOW it did that, not WHAT it was
+   * for. An operator who pastes a post has named that exact resource, so the same host arrives under
+   * a different trust class. Same code, two trust classes — the distinction is load-bearing and easy
+   * to lose to a "simplification" that collapses them back into one rule.
+   *
+   * A destination reached by FOLLOWING a link inside a post never carries this (KTD27): the operator
+   * named the post, not where it points, so a hostile post could otherwise launder a social URL into
+   * the exempt class through its own outbound link.
+   */
+  operator_pinned?: true
   /** Tavily's per-result relevance score (0–1). Carried through so the source verifier (U2) can
    *  prefilter cheaply before the LLM judge. Absent for Grok sources and any backend that omits it —
    *  a missing score never means "irrelevant", so it is never treated as a drop signal. */
@@ -107,11 +132,31 @@ export interface ResearchedArticle {
   /** URLs the operator supplied that were read and pinned, in paste order. Empty for a plain topic. */
   pinned_urls: string[]
   /**
+   * Links we FOLLOWED from a pasted post and could not read (ENG-176 A2/A3).
+   *
+   * A STRUCTURED field, not a sentence, and that is the fix rather than a nicety. On 2026-07-26 the
+   * refusal string began "I did read: https://x.com/…" and the agent reported it to the operator as
+   * "I wasn't able to read that X/Twitter link directly" — the exact opposite of what happened. A
+   * model will compress a two-part result into its more familiar one-part shape; a field it has to
+   * read separately will not compress.
+   */
+  unread_urls?: string[]
+  /**
    * Pinned URLs whose page offered no headline and no title, so their excerpt is a head slice
    * (KTD21). REPORTING ONLY — present so the operator can be told a source read thin. Nothing
    * branches on it: ENG-170 KTD5 rejected thinness thresholds, and this does not reintroduce one.
    */
   thin_urls?: string[]
+  /**
+   * Why this piece will be classified UNVERIFIED and blocked at publish (2026-07-26).
+   *
+   * `social_only` — every cited source is a social post. The publish gate already blocks this
+   * (`derivePipelineContentClass` returns `factual_unverified`), and on 2026-07-26 that worked
+   * exactly as designed — but SILENTLY. The operator saw a finished piece and no indication that a
+   * single unverified post was the whole of its evidence. A gate that is invisible until publish is
+   * a gate the operator plans around too late.
+   */
+  unverified_reason?: 'social_only'
 }
 
 /**
@@ -581,6 +626,9 @@ export function extractUrls(text: string): string[] {
   return Array.from(new Set(found.map((u) => u.replace(/[.,;:!?]+$/, ''))))
 }
 
+/** Where a read came from. The distinction decides whether its failure is fatal — see below. */
+type ReadOrigin = 'operator' | 'followed'
+
 /**
  * The MATCHING KEY for "is this the same pasted URL?" (ENG-176 U6).
  *
@@ -611,6 +659,69 @@ export function canonicalizePastedUrl(raw: string): string {
   } catch {
     return trimmed
   }
+}
+
+/**
+ * Flatten each read and the one destination it followed into a single ordered list, TAGGED with
+ * where it came from (ENG-176 U3 + A2).
+ *
+ * ── Why the tag is the whole point ──
+ * The first cut of this dropped the distinction, and the smoke test found what that costs. An
+ * operator pasted `x.com/trq212/status/2080710971228918066`; the post read perfectly — 184 chars of
+ * real text, author, timestamp — and then the link it pointed at turned out to be an X Article,
+ * which is not publicly readable. Because every entry looked alike, that destination's failure was
+ * treated as fatal and the turn produced NOTHING from a post we had successfully read.
+ *
+ * R14 makes the OPERATOR's pasted URL terminal, and the operator pasted the post, not the article.
+ * Following the link was OUR initiative; its failure is ours to REPORT, not the operator's turn to
+ * lose. This also restores at the turn level the property U3 already had inside the reader: "a
+ * destination that fails to read does not fail the post that pointed at it."
+ *
+ * This deliberately overrides the ENG-176 plan's F3/AE4 outcome ("nothing is produced"). What that
+ * outcome was defending — never writing from a fragment while IMPLYING the whole was read — is
+ * defended better by stating plainly what was and was not read, which is what `unread_urls` carries.
+ */
+function flattenReads(reads: OperatorUrlRead[]): Array<{ origin: ReadOrigin; read: OperatorUrlRead }> {
+  const out: Array<{ origin: ReadOrigin; read: OperatorUrlRead }> = []
+  for (const read of reads) {
+    out.push({ origin: 'operator', read })
+    if (read.ok && read.followed) {
+      for (const followed of read.followed) out.push({ origin: 'followed', read: followed })
+    }
+  }
+  return out
+}
+
+/**
+ * The query used to look for sources that CORROBORATE what the operator pasted (2026-07-26).
+ *
+ * ── Why the caller's topic is the wrong query here ──
+ * When an operator pastes a link, the `topic` argument is whatever the model invented to describe
+ * it — measured on 2026-07-26 as "X/Twitter post content about practical instructions or guide" for
+ * a post about trimming a system prompt. Searching THAT finds nothing, so a piece sourced from a
+ * single social post stayed single-sourced and landed `factual_unverified` for want of a usable
+ * query rather than for want of corroborating coverage.
+ *
+ * The pinned excerpt is the post's ACTUAL words, which is what other outlets would also be writing
+ * about. Falls back to the caller's topic when there is nothing pinned (the plain-topic path, which
+ * must stay byte-identical) or when the excerpt yields nothing usable.
+ */
+export function buildCorroborationQuery(topic: string, pinned: VerifiedSource[]): string {
+  if (pinned.length === 0) return topic
+  const first = pinned[0]
+  // Strip URLs — a `t.co` link is noise in a search query — then take the opening sentences, which
+  // is where a post states its subject.
+  const text = (first.excerpt || '')
+    .replace(/\bhttps?:\/\/\S+/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (text.length < 20) return topic
+  const query = text.slice(0, 180).trim()
+  // The page's own headline, when it has one distinct from the body, sharpens the query further.
+  const title = (first.candidate.title || '').trim()
+  return title && !query.toLowerCase().includes(title.toLowerCase()) && title.length > 12
+    ? `${title} ${query}`.slice(0, 200)
+    : query
 }
 
 export async function researchTopicToArticle(params: {
@@ -677,23 +788,58 @@ export async function researchTopicToArticle(params: {
 
   let pinned: VerifiedSource[] = []
   let pinnedThin: string[] = []
+  /** Followed destinations that did not read. Reported to the operator; never fatal (A2). */
+  let unreadUrls: string[] = []
   if (sourceUrls.length > 0) {
-    const reads = await readOperatorUrls(sourceUrls, { budget: fetchBudget })
-    const failures = reads.filter((r): r is Extract<typeof r, { ok: false }> => !r.ok)
-    if (failures.length > 0) {
-      // TERMINAL (KTD3/R14/R16). No search substitute, no partial piece: with no excerpt there is
-      // nothing to cite, and a piece written from the sources that DID read while implying the whole
-      // set was read is the dishonesty this refusal exists to prevent.
-      const succeeded = reads.filter((r) => r.ok).map((r) => r.url)
+    // A post's followed destination (U3) is flattened in right after the post that pointed at it, so
+    // the cited set reads in the order the operator would narrate it: "this post, and the article it
+    // links to". `followed` entries are PINNED CITATIONS with SEARCH-CLASS trust (KTD27) — the
+    // operator's paste is what put them in the set, but they did not name where the post points.
+    //
+    // The shared `fetchBudget` matters MORE here than on the search path: a post plus the one link
+    // it points at is two fetches per pasted URL, so the call-counting rate limit sees even less of
+    // the real fan-out and the byte cap is what actually bounds it.
+    const reads = flattenReads(await readOperatorUrls(sourceUrls, { budget: fetchBudget }))
+
+    // TERMINAL only for a URL the OPERATOR pasted (R14/R16/KTD3). No search substitute, no partial
+    // piece: with no excerpt for a source they named, there is nothing honest to cite.
+    const operatorFailures = reads
+      .filter((r) => r.origin === 'operator' && !r.read.ok)
+      .map((r) => r.read as Extract<OperatorUrlRead, { ok: false }>)
+    if (operatorFailures.length > 0) {
+      // Origin-filtered, exactly like `operatorFailures` two lines up. Unfiltered, this told the
+      // operator "I did read: <a URL they never pasted>" — a link WE chose to follow, presented as
+      // one of theirs. That is the same class of false report as the "I did read:" opening this PR
+      // already fixed once: the refusal has to speak about the operator's own links.
+      const succeeded = reads
+        .filter((r) => r.origin === 'operator' && r.read.ok)
+        .map((r) => r.read.url)
       return {
         ok: false,
         reason: 'pinned_read_failed',
-        error: describePinnedReadFailure(failures, succeeded),
+        error: describePinnedReadFailure(operatorFailures, succeeded),
         status: 422,
       }
     }
-    const ok = reads.filter((r): r is Extract<typeof r, { ok: true }> => r.ok)
-    pinned = ok.map((r) => r.source)
+
+    // A FOLLOWED destination that did not read is reported, not fatal (A2). It contributes no
+    // excerpt and is cited nowhere — it simply becomes something the operator is told about.
+    unreadUrls = reads
+      .filter((r) => r.origin === 'followed' && !r.read.ok)
+      .map((r) => r.read.url)
+
+    const ok = reads.filter((r) => r.read.ok).map((r) => r.read as Extract<OperatorUrlRead, { ok: true }>)
+    // `ok` is the FLATTENED list, so it holds followed destinations as well as pasted URLs — up to
+    // two entries per pasted link. `MAX_PINNED_SOURCES` bounds what the OPERATOR may paste, and
+    // nothing bounded the total, so six pasted posts with successful follows produced twelve pinned
+    // survivors while `normalizeSources` admits `MAX_CITED_SET_SIZE`: the writer drafts from twelve
+    // excerpts, the copy hop persists ten, and the publish gate judges a smaller set than the writer
+    // read. That is the ENG-170 R2 divergence, arriving through the U3 follow.
+    //
+    // Truncating from the END keeps every operator-pasted URL and its own destination ahead of a
+    // later pair, and `flattenReads` puts each destination immediately after the post that pointed at
+    // it, so the cut falls on whole pairs in paste order rather than orphaning a destination.
+    pinned = ok.slice(0, MAX_CITED_SET_SIZE).map((r) => r.source)
     pinnedThin = ok.filter((r) => r.thin).map((r) => r.url)
   }
 
@@ -721,11 +867,18 @@ export async function researchTopicToArticle(params: {
 
   let searchedSurvivors: VerifiedSource[] = []
   if (searchSlots > 0) {
+    // Sanitised before it reaches a search prompt. `buildCorroborationQuery` derives this from the
+    // PINNED EXCERPT — attacker-authored post text — and `grokSearch` interpolates its argument into
+    // an LLM prompt (`Research this topic thoroughly: ${topic}`), so raw post prose is an injection
+    // channel into the step that CHOOSES which pages get fetched and judged. `searchWeb` already
+    // sanitises its own query at the same 200-char bound; this is the same discipline on the path
+    // where the string is untrusted rather than operator-typed.
+    const corroborationQuery = sanitizeForPrompt(buildCorroborationQuery(topic, pinned), 200)
     const webSources =
-      (await tavilySearch(topic, 'news', {
+      (await tavilySearch(corroborationQuery, 'news', {
         includeRawContent: true,
         scoreFloor: RESEARCH_SCORE_FLOOR,
-      })) ?? (await grokSearch(topic, { timeout: GROK_FALLBACK_TIMEOUT_MS, maxRetries: 1 }))
+      })) ?? (await grokSearch(corroborationQuery, { timeout: GROK_FALLBACK_TIMEOUT_MS, maxRetries: 1 }))
     // Retrieval-empty is an OUTAGE, not a no-survivors verdict (KTD8): we never got to judge anything,
     // so "we couldn't verify sources" would be a lie — both backends simply failed to return.
     if (!webSources || webSources.length === 0) {
@@ -766,6 +919,15 @@ export async function researchTopicToArticle(params: {
   // SAME sources — not just the same string per source. Pinned sources pass through in paste order
   // and searched ones fill what remains (ENG-176 KTD7). See {@link selectCitedSurvivors}.
   const survivors = selectCitedSurvivors(searchedSurvivors, pinned)
+  // The SAME question the publish gate asks, asked early enough for the operator to hear the answer
+  // while they can still act on it — so it CALLS the gate's predicate rather than mirroring it. The
+  // mirrored copy was already drifting: it negated the raw host check, which answers "not
+  // social" for anything it cannot parse, so an unparseable URL counted as corroboration here while
+  // `isCorroboratingUrl` (which this PR added the protocol check to, for exactly that reason) refused
+  // it at the gate. Two answers to one question, and the warning was the permissive one.
+  const socialOnly =
+    survivors.length > 0 &&
+    !hasNonSocialSource(survivors.map((sv) => ({ url: sv.finalUrl || sv.candidate.url })))
   if (survivors.length === 0) {
     // Every survivor lacked a citable url/title, so nothing can be persisted for U8 to judge. Writing
     // an article from them would ship a factual piece with an empty `sources` array — unpublishable
@@ -916,6 +1078,8 @@ export async function researchTopicToArticle(params: {
       sources,
       pinned_urls: pinned.map((sv) => sv.candidate.url),
       ...(pinnedThin.length > 0 ? { thin_urls: pinnedThin } : {}),
+      ...(unreadUrls.length > 0 ? { unread_urls: unreadUrls } : {}),
+      ...(socialOnly ? { unverified_reason: 'social_only' as const } : {}),
     },
   }
 }

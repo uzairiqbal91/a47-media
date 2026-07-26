@@ -59,6 +59,8 @@ import {
   type FetchedSourcePage,
 } from '@/lib/ai/verify-sources'
 import { EXCERPT_MAX_CHARS, MAX_PINNED_SOURCES } from '@/lib/content/source-budget'
+import { fetchXPost, isXHost, isXArticle } from '@/lib/ai/x-post'
+import { isSocialHost } from '@/lib/net/social-hosts'
 import type { WebSource } from '@/lib/ai/research-topic'
 
 /**
@@ -87,6 +89,20 @@ export type OperatorReadFailureReason =
   /** A recognised host whose content is not publicly reachable at all (ENG-176 U2 — X Articles). */
   | 'unsupported_target'
 
+/**
+ * The trust class a read runs under (ENG-176 KTD9 / KTD27). ONE input decides both the social-host
+ * exemption and the marker written onto the resulting candidate, so the two can never disagree.
+ *
+ *  - `operator` — a URL the operator pasted. Exempt from the social-host rejection, and only that.
+ *  - `search`   — everything else, including a destination reached by FOLLOWING a link inside a post.
+ *                 The operator named the post; they did not name where it points, so a hostile post
+ *                 must not be able to launder a social URL into the exempt class through its own
+ *                 outbound link. Provenance and trust are separate axes and this is the one place
+ *                 they diverge: a followed destination stays a PINNED CITATION (the operator's paste
+ *                 is what put it in the set) while holding SEARCH-CLASS trust.
+ */
+export type ReadTrustClass = 'operator' | 'search'
+
 export interface OperatorReadSuccess {
   ok: true
   /** The URL as the operator supplied it — the identity the turn gate and the operator both use. */
@@ -107,6 +123,19 @@ export interface OperatorReadSuccess {
    * an ordinary web page: only a social POST is a pointer whose destination is the story.
    */
   outboundLinks: string[]
+  /**
+   * Destinations read by following this post's outbound links — exactly ONE hop (U3/KTD6).
+   *
+   * Unconditional by design: a newsworthy post is usually a pointer, so the destination is read
+   * whenever the post carries one. There is deliberately NO thinness test deciding whether to
+   * follow — ENG-170 KTD5 rejected thinness thresholds and KTD6 inherits that.
+   *
+   * A destination that fails to read appears here as a NAMED failure rather than failing the post
+   * that pointed at it: the post survivor is still what lets us tell the operator exactly what was
+   * reachable and what was not (R5/AE4). Whether the turn then produces content is the research
+   * path's decision, not this module's.
+   */
+  followed?: OperatorUrlRead[]
 }
 
 export interface OperatorReadFailure {
@@ -132,6 +161,17 @@ export interface ReadOperatorUrlOptions {
    * single place where the persisted string is decided.
    */
   maxExcerptChars?: number
+  /** {@link ReadTrustClass}. Defaults to `operator`; U3 passes `search` for a followed destination. */
+  trust?: ReadTrustClass
+  /** Internal: set on a followed destination so it cannot follow its OWN links (one hop only). */
+  noFollow?: boolean
+  /**
+   * Shared outbound-fetch counter for one research call (KTD25). Counts EVERY fetch, pinned URLs and
+   * followed destinations alike — the point of the bound is total outbound requests, and counting only
+   * the URLs the operator named would miss exactly the half the existing call-count rate limit already
+   * misses. Exhausting it is a NAMED refusal, never a silent stop.
+   */
+  fetchBudget?: { remaining: number }
 }
 
 /** A readable host label from a URL, mirroring the research path's `sourceNameFromUrl`. */
@@ -149,10 +189,16 @@ function hostLabel(url: string): string {
  * Shared with the U2 adapter path (a post's text arrives here as `page.text` with the author as the
  * subject line), so there is one place where a pinned excerpt is decided, hashed and version-stamped.
  */
-export function pinnedSurvivorFromPage(
+function pinnedSurvivorFromPage(
   originalUrl: string,
   page: FetchedSourcePage,
-  opts: { maxExcerptChars?: number; publishedDate?: string; outletLabel?: string } = {},
+  opts: {
+    maxExcerptChars?: number
+    publishedDate?: string
+    outletLabel?: string
+    /** {@link ReadTrustClass} — written onto the candidate so the marker travels WITH the source. */
+    trust?: ReadTrustClass
+  } = {},
 ): { source: VerifiedSource; thin: boolean; excerptChars: number } {
   const maxChars = opts.maxExcerptChars ?? EXCERPT_MAX_CHARS
 
@@ -167,6 +213,9 @@ export function pinnedSurvivorFromPage(
     url: originalUrl,
     source_name: opts.outletLabel || hostLabel(page.finalUrl || originalUrl),
     ...(opts.publishedDate ? { published_date: opts.publishedDate } : {}),
+    // The exemption marker rides the CANDIDATE (U9/KTD9), so any code that later re-verifies this
+    // source reads its trust class off the source itself rather than off a call argument.
+    ...(opts.trust !== 'search' ? { operator_pinned: true as const } : {}),
   }
 
   return {
@@ -194,13 +243,88 @@ export async function readOperatorUrl(
   url: string,
   opts: ReadOperatorUrlOptions = {},
 ): Promise<OperatorUrlRead> {
+  const trust: ReadTrustClass = opts.trust ?? 'operator'
+
+  if (opts.fetchBudget) {
+    if (opts.fetchBudget.remaining <= 0) {
+      return { ok: false, url, finalUrl: url, reason: 'fan_out_exceeded', httpStatus: null }
+    }
+    opts.fetchBudget.remaining -= 1
+  }
+
+  // ── U2: a recognised X status goes through the syndication adapter, never the generic HTML path ──
+  // The HTML at an `x.com/…/status/…` URL is a 246 KB JavaScript shell; reading it "succeeds" with
+  // chrome, which is worse than refusing. An X URL that is NOT a status (an `/i/article/…` long-form
+  // body) is refused outright rather than fetched as a status.
+  // An X Article is the SAME author's own long-form body, linked from their own post. The trust rule
+  // is unchanged — it is still not exempt, and it is still not fetched — but it earns its own typed
+  // reason so the operator is told the specific thing that happened rather than a generic host rule
+  // (ENG-176 A4). Checked before the social-host rule, which would otherwise swallow it.
+  if (isXArticle(url)) {
+    return { ok: false, url, finalUrl: url, reason: 'unsupported_target', httpStatus: null }
+  }
+
+  // KTD27 — a FOLLOWED destination holds SEARCH-class trust, so a social host is rejected here,
+  // BEFORE any outbound request. The verifier's own check is on the FINAL resolved host and is
+  // therefore necessarily post-fetch (it exists to catch a redirect); this pre-check is the cheap
+  // half and it is what stops a hostile post from making us fetch an attacker-chosen social URL at
+  // all. Both still run: this one on the URL we were handed, the verifier's on where we land.
+  if (trust !== 'operator' && isSocialHost(url)) {
+    return { ok: false, url, finalUrl: url, reason: 'social_host', httpStatus: null }
+  }
+
+  if (isXHost(url)) {
+    const post = await fetchXPost(url, { signal: opts.signal })
+    if (!post.ok) {
+      return { ok: false, url, finalUrl: url, reason: post.reason, httpStatus: null }
+    }
+    const page: FetchedSourcePage = {
+      finalUrl: post.post.statusUrl,
+      httpStatus: 200,
+      // The post text IS the body. There is no article extraction to do and none to fake.
+      text: post.post.text,
+      // The author is the post's own subject line — the closest thing a post has to a headline, and
+      // what {@link pinnedSurvivorFromPage} scores the excerpt window against. A post is almost
+      // always shorter than the allowance anyway, in which case the window scan is a no-op.
+      headline: post.post.authorName,
+      docTitle: '',
+    }
+    const { source, thin, excerptChars } = pinnedSurvivorFromPage(url, page, {
+      maxExcerptChars: opts.maxExcerptChars,
+      publishedDate: post.post.createdAt ?? undefined,
+      outletLabel: post.post.authorHandle ? `@${post.post.authorHandle}` : post.post.authorName,
+      trust,
+    })
+    const read: OperatorReadSuccess = {
+      ok: true,
+      url,
+      source,
+      thin,
+      excerptChars,
+      outboundLinks: post.post.outboundLinks,
+    }
+    return opts.noFollow ? read : { ...read, followed: await followOutboundLinks(read, opts) }
+  }
+
   const fetched = await fetchSourcePage(url, {
     signal: opts.signal,
     budget: opts.budget,
     timeoutMs: opts.timeoutMs,
-    // U1 ships NO trust-boundary change: an operator-pasted social host is refused here exactly as a
-    // searched one is. The per-candidate exemption arrives in U9 (PR 2), where it can be reviewed on
-    // its own diff alongside the corroboration rule that governs it.
+    // U9/KTD9 — the exemption skips `isSocialHost` and NOTHING else, and it is decided by this read's
+    // trust class rather than by a call-level flag shared with searched candidates.
+    //
+    // But trust class alone is NOT sufficient, because the exemption only buys something when we have
+    // a way to actually read the host. Every social platform's public HTML is a login wall or a
+    // JavaScript shell — this module's own comment above says reading it "succeeds with chrome, which
+    // is worse than refusing" — and only X has an adapter (U2). Exempting on trust alone therefore
+    // sent an operator-pasted Instagram / Facebook / TikTok URL down the GENERIC HTML path, where it
+    // would extract the login wall, pass as a survivor and be cited: a regression from the honest
+    // `social_host` refusal these hosts produced before ENG-176, and the ENG-135 page-chrome-as-
+    // evidence class re-opened. The X branch above returns before this line, so by construction the
+    // only URLs reaching here are hosts we have no reader for.
+    //
+    // Adding an adapter is what should widen this — not adding a host to a list.
+    exemptSocialHost: false,
   })
 
   if (!fetched.ok) {
@@ -215,8 +339,32 @@ export async function readOperatorUrl(
 
   const { source, thin, excerptChars } = pinnedSurvivorFromPage(url, fetched.page, {
     maxExcerptChars: opts.maxExcerptChars,
+    trust,
   })
   return { ok: true, url, source, thin, excerptChars, outboundLinks: [] }
+}
+
+/**
+ * Read a post's outbound links — ONE hop, unconditionally (U3 / KTD6, KTD27).
+ *
+ * Unconditional because a newsworthy post is usually a POINTER: the post text is "here is a thing"
+ * and the destination is the thing. No thinness test decides whether to follow; ENG-170 KTD5 rejected
+ * thinness thresholds and reintroducing one here to gate link-following would fight that decision.
+ *
+ * Exactly one hop, and the destination reads under SEARCH-class trust (`noFollow`, `trust: 'search'`):
+ * the first bounds fan-out and keeps the corpus attributable, the second stops a hostile post from
+ * laundering a social URL into the exempt class through its own outbound link.
+ */
+async function followOutboundLinks(
+  read: OperatorReadSuccess,
+  opts: ReadOperatorUrlOptions,
+): Promise<OperatorUrlRead[]> {
+  // ONE link, not all of them (KTD6 is singular: "the post's outbound link"). A post is a pointer at
+  // one story; following every `t.co` in a thread would multiply fan-out without adding a source the
+  // operator meant, and it is what keeps the total bounded at one destination per pinned URL.
+  const link = read.outboundLinks[0]
+  if (!link) return []
+  return [await readOperatorUrl(link, { ...opts, trust: 'search', noFollow: true })]
 }
 
 /**
@@ -236,10 +384,13 @@ export async function readOperatorUrls(
   if (urls.length === 0) return []
 
   const budget = opts.budget ?? createByteBudget()
+  const fetchBudget = opts.fetchBudget ?? { remaining: MAX_OPERATOR_FETCHES }
   const results: OperatorUrlRead[] = new Array(urls.length)
 
-  // Anything past the fan-out bound is REFUSED AND NAMED, never silently dropped (R17).
-  const admitted = Math.min(urls.length, MAX_OPERATOR_FETCHES)
+  // Anything past the fan-out bound is REFUSED AND NAMED, never silently dropped (R17). Half the
+  // budget is reserved for followed destinations — one per pinned URL (KTD6) — so a batch at the
+  // pinned ceiling can still follow every post it reads without exhausting the counter mid-flight.
+  const admitted = Math.min(urls.length, Math.floor(MAX_OPERATOR_FETCHES / 2))
   for (let i = admitted; i < urls.length; i++) {
     results[i] = {
       ok: false,
@@ -254,7 +405,7 @@ export async function readOperatorUrls(
   const worker = async () => {
     while (next < admitted) {
       const i = next++
-      results[i] = await readOperatorUrl(urls[i], { ...opts, budget })
+      results[i] = await readOperatorUrl(urls[i], { ...opts, budget, fetchBudget })
     }
   }
   await Promise.all(

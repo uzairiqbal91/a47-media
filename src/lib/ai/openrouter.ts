@@ -344,11 +344,30 @@ export async function callOpenRouterStream(
 const IMAGE_MODEL = 'google/gemini-3-pro-image-preview'
 export const GPT_IMAGE_2_OPENROUTER_MODEL = 'openai/gpt-5.4-image-2'
 
+/**
+ * Nano Banana Pro — the GA id, not the `-preview` one {@link IMAGE_MODEL} still pins for its existing
+ * callers. Verified present in OpenRouter's live model list on 2026-07-26. Second rung of the
+ * generated-graphics ladder (see `generate-graphic-image.ts`).
+ */
+export const NANO_BANANA_PRO_MODEL = 'google/gemini-3-pro-image'
+
 export interface ImageGenOptions {
   model?: string
   aspectRatio?: string     // Both Gemini and GPT Image 2: '9:16' | '1:1' | '16:9' etc.
   quality?: 'low' | 'medium' | 'high'  // GPT Image 2 only
   referenceImageBase64s?: Array<{ base64: string; mimeType: string }>  // GPT Image 2: up to 10 input images
+  /**
+   * Per-attempt timeout, overriding the per-model default below.
+   *
+   * The defaults assume the image call is the WHOLE request. Inside an agent chat turn it is not:
+   * research, verification and synthesis have already spent part of the 300s function budget before
+   * the render starts. Measured 2026-07-26 — GPT Image 2 returned its image and the function was then
+   * killed at 300s with the result in hand, twice, stranding both runs in `generating` forever.
+   * A caller that knows how much budget is left has to be able to say so.
+   */
+  timeoutMs?: number
+  /** Per-call attempt cap, overriding the per-model default. Same reasoning as {@link timeoutMs}. */
+  maxRetries?: number
 }
 
 export async function callOpenRouterImageGen(
@@ -364,7 +383,14 @@ export async function callOpenRouterImageGen(
     ? { aspectRatio: optionsOrAspectRatio }
     : optionsOrAspectRatio
 
-  const { model = IMAGE_MODEL, aspectRatio = '9:16', quality, referenceImageBase64s } = options
+  const {
+    model = IMAGE_MODEL,
+    aspectRatio = '9:16',
+    quality,
+    referenceImageBase64s,
+    timeoutMs: timeoutOverride,
+    maxRetries: retriesOverride,
+  } = options
 
   // Both models use aspect_ratio in image_config. GPT Image 2 also requires image_size and supports quality.
   const imageConfig = model === GPT_IMAGE_2_OPENROUTER_MODEL
@@ -374,8 +400,12 @@ export async function callOpenRouterImageGen(
   // Build message content: reference images (as base64 data URIs) + text prompt
   const contentParts: Array<{ type: string; text?: string; image_url?: { url: string } }> = []
 
-  // Add reference images for GPT Image 2 (up to 10, sent as base64 data URIs)
-  if (model === GPT_IMAGE_2_OPENROUTER_MODEL && referenceImageBase64s?.length) {
+  // Reference images, as base64 data URIs. Attached for EVERY image model that accepts image input,
+  // not just GPT Image 2 — the Gemini/Nano Banana family does too (`input_modalities: ['image',
+  // 'text']`). While this was GPT-only, a fallback from GPT to Nano Banana Pro silently dropped the
+  // operator's style reference and produced an unconditioned image that LOOKED like a successful
+  // render: the silent-drop class this repo keeps re-learning.
+  if (referenceImageBase64s?.length) {
     for (const ref of referenceImageBase64s.slice(0, 10)) {
       contentParts.push({
         type: 'image_url',
@@ -397,8 +427,8 @@ export async function callOpenRouterImageGen(
   // GPT Image 2 needs longer timeout (high quality can take 60-120s) but fewer retries.
   // 270s leaves ~30s post-success headroom under Vercel's 300s maxDuration for upload + DB write + refund path.
   const isGptImage = model === GPT_IMAGE_2_OPENROUTER_MODEL
-  const timeoutMs = isGptImage ? 270_000 : 90_000   // 270s for GPT Image 2 (observed p99 ~164s), 90s for Gemini
-  const maxRetries = isGptImage ? 2 : MAX_RETRIES   // 2 retries for GPT (502s come back fast, worth retrying once)
+  const timeoutMs = timeoutOverride ?? (isGptImage ? 270_000 : 90_000)   // 270s for GPT Image 2 (observed p99 ~164s), 90s for Gemini
+  const maxRetries = retriesOverride ?? (isGptImage ? 2 : MAX_RETRIES)   // 2 retries for GPT (502s come back fast, worth retrying once)
 
   let lastError: Error | null = null
 

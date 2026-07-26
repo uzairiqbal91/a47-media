@@ -118,6 +118,44 @@ describe('U6 — what the loop detects in the operator message', () => {
     expect(state.urls[0].url).toBe('https://news.example/a-story')
   })
 
+  it('a tracking parameter inside the URL cannot fake an intent cue (the measured 2026-07-26 defect)', () => {
+    // The exact message from the smoke test. `utm_source=` matched the SOURCE cue while "recreate"
+    // matched the REFERENCE cue, so a clear instruction classified as ambiguous, the gate blocked the
+    // generation, and the operator was asked a question they had already answered.
+    const measured =
+      'Recreate this style for me https://www.instagram.com/p/Da2NuNXD4iD/?utm_source=ig_web_copy_link&igsh=NTc4MTIwNjQ2YQ==\n\nand explain opus 5'
+    expect(createTurnUrlState(measured).urls[0].state).toBe('reference_routed')
+  })
+
+  it('cue words in a URL PATH are ignored too — /article/, /story/, /source/', () => {
+    for (const path of ['/article/123', '/story/abc', '/source/xyz']) {
+      const state = createTurnUrlState(`recreate this look https://site.example${path}`)
+      expect(state.urls[0].state, path).toBe('reference_routed')
+    }
+  })
+
+  it('the ambiguity path is still REACHABLE — the fix must not silently delete R26', () => {
+    // If URL-stripping had made `asked` unreachable, AE12 would be quietly lost while every test
+    // still passed. Genuine prose ambiguity must still ask.
+    expect(
+      createTurnUrlState('use this article as a template https://news.example/x').urls[0].state,
+    ).toBe('asked')
+  })
+
+  it('cues match whole WORDS — "resource" is not "source", "reporter" is not "report"', () => {
+    // A reference cue plus a word that merely CONTAINS a source cue must stay reference-routed.
+    expect(
+      createTurnUrlState('recreate this using our resources https://site.example/x').urls[0].state,
+    ).toBe('reference_routed')
+    expect(
+      createTurnUrlState('recreate this, the reporter said https://site.example/x').urls[0].state,
+    ).toBe('reference_routed')
+    // …and the real word still fires.
+    expect(
+      createTurnUrlState('recreate this from the source article https://site.example/x').urls[0].state,
+    ).toBe('asked')
+  })
+
   it('classifyPastedUrl is the whole decision, so a reference cue cannot be faked by a URL path', () => {
     // The cue is read from the OPERATOR's WORDS. A hostile page cannot put "use this template" in
     // them, and a URL that merely contains the word does not become a reference.

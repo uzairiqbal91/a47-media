@@ -15,6 +15,8 @@
  * after the U4 migration is treated as unverified by the gate (KTD6) — this module only derives a
  * value; the grandfather lives in the gate.
  */
+import { isSocialHost } from '@/lib/net/social-hosts'
+
 export type ContentClass = 'creative' | 'factual' | 'factual_unverified'
 
 /**
@@ -44,10 +46,62 @@ const RESEARCH_SOURCE_TYPES: ReadonlySet<string> = new Set(['user_topic', 'user_
 export function derivePipelineContentClass(
   sourceType: string | null | undefined,
   hasSources: boolean,
+  /**
+   * ENG-176 U8 / KTD8 — whether the cited set holds at least one NON-social source.
+   *
+   * Omitted (the pre-ENG-176 call shape) means "not evaluated", which keeps every existing caller's
+   * behaviour byte-identical: a run whose sources were never checked for social-only-ness is treated
+   * exactly as it was. Only a caller that has actually looked passes `false`.
+   *
+   * The rule binds SOCIAL PASTES ONLY, and asymmetrically on purpose. A pasted news article is
+   * exactly as good a source as a searched one, so requiring corroboration for it would make "write
+   * from this Reuters piece" harder than "research this topic" — the wrong incentive, and it would
+   * punish the operator for being specific. A social POST is different: it is one account's
+   * assertion, and a piece whose only evidence is a post must not ship as verified fact. Following
+   * the post's own outbound link (U3) usually satisfies this for free, which is why the two units
+   * land together.
+   */
+  hasNonSocialSource?: boolean,
 ): ContentClass {
+  // A social-only cited set BLOCKS. Never `creative` — the sources exist, they are just all posts,
+  // and dropping to creative would publish it ungated, which is the fail-open direction.
+  if (hasSources && hasNonSocialSource === false) return 'factual_unverified'
   if (hasSources) return 'factual'
   if (sourceType != null && RESEARCH_SOURCE_TYPES.has(sourceType)) return 'factual_unverified'
   return 'creative'
+}
+
+/**
+ * True when at least one cited source is NOT on a social host (ENG-176 U8 / R23).
+ *
+ * Reads the SAME suffix list as the verifier's search-path rejection, so one list governs both — a
+ * host that one side calls social and the other does not is the gap either rule exists to close. A
+ * destination reached by following a post's outbound link is an ordinary source here: if it is
+ * non-social, it corroborates, which is exactly what makes the common "post pointing at a Reuters
+ * article" case classify `factual` (AE3).
+ */
+export function hasNonSocialSource(sources: ReadonlyArray<{ url?: string | null }>): boolean {
+  return sources.some((s) => isCorroboratingUrl(s.url))
+}
+
+/**
+ * A source URL counts as corroboration only if it is a REAL http(s) URL that is not social.
+ *
+ * The parse check is the fail-closed half and it is not theoretical: `isSocialHost` answers "not
+ * social" for anything it cannot parse (its own contract — a bad URL is not a social host), so
+ * without this a garbage entry like `"not-a-url"` would satisfy the corroboration requirement and let
+ * a social-only piece classify `factual`. Corroboration has to be something we could actually have
+ * read, not merely something that failed to look like a post.
+ */
+function isCorroboratingUrl(url: string | null | undefined): boolean {
+  if (typeof url !== 'string' || !url) return false
+  try {
+    const { protocol } = new URL(url)
+    if (protocol !== 'http:' && protocol !== 'https:') return false
+  } catch {
+    return false
+  }
+  return !isSocialHost(url)
 }
 
 /**

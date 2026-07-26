@@ -4,7 +4,7 @@
  *
  * Each slide is generated NATIVELY: a full-bleed editorial image from Seedream, conditioned on the
  * client's brand palette + reference photos (`loadClientImageBranding`), then the slide's headline/
- * body/credit are drawn on top by a minimal brand-derived text layer (`overlaySlideText`). No Figma
+ * lettering is drawn INTO the image by the model (2026-07-26); no text layer is composed on top. No Figma
  * templates, no `composeSlideServer`. Output lands in `content_outputs.generated_image_urls` (a flat
  * `string[]`), which the feed, publishing, and editors all duck-type on.
  *
@@ -16,26 +16,53 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { onContentEdited } from '@/lib/compliance/gate'
 import { callOpenRouter } from '@/lib/ai/openrouter'
-import { generateSingleImage } from '@/lib/ai/seedream'
+import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
-import { overlaySlideText, NATIVE_SLIDE_WIDTH, NATIVE_SLIDE_HEIGHT } from '@/lib/content/overlay-slide-text'
+import sharp from 'sharp'
 import { classifyImageRenderError, reportSlideRenderFailure } from '@/lib/content/image-render-telemetry'
 
 /** Produces a TEXT-FREE editorial scene — the words are drawn by the overlay, never by the model. */
-const NATIVE_IMAGE_SYSTEM = `You are an image prompt generator for Seedream, a text-to-image model. You are given a news slide's headline, some context, and a brand's visual identity. Return ONE image prompt for a FULL-BLEED editorial background image that represents the story and matches the brand's look.
+/**
+ * The BAKED-IN-TEXT prompt (ENG-176 C2 / Option A, operator-directed 2026-07-26).
+ *
+ * The default path above is "AI background art + opaque brand-colour text boxes" — ENG-71's
+ * deliberate choice, because a text layer we compose ourselves is ALWAYS legible. Against a
+ * hand-drawn style reference that choice is the defect: the operator attached a doodle and got a
+ * corporate infographic, because the reference could only reach the background while the red blocks
+ * on top came from the brand palette. This prompt is the other architecture — ONE illustration with
+ * the lettering drawn into it, in the reference's own hand — and it is used ONLY when the operator
+ * actually supplied a style reference.
+ *
+ * The instruction is the exact inverse of the default's: there, "NEVER depict lettering"; here, the
+ * lettering IS the artwork.
+ */
+const NATIVE_IMAGE_WITH_TEXT_SYSTEM = `You write image prompts for a single, complete social graphic that INCLUDES its own hand-lettered text.
 
 ABSOLUTE RULE — NEVER REFUSE: always return a prompt. Any story, however sensitive, can be shown through abstract, symbolic, or atmospheric imagery — find that angle, never refuse.
 
 Rules:
 - Return ONLY the image prompt. No labels, no markdown, no quotes.
-- Describe a specific, full-frame scene: setting, lighting, composition, perspective, mood, colour grade.
-- Use the brand inputs (palette, photography style, mood) to shape the look.
-- NO TEXT WHATSOEVER. The image must be completely free of any letters, words, numbers, signage, labels, captions, typography, logos, watermarks, UI, screens showing text, or written characters of any kind. If a scene element would normally carry text (a newspaper, a sign, a banner, a phone, a document), render it blank, abstract, blurred, or turned away. Never depict lettering — the words are added by a separate layout layer, and ANY baked-in text ruins the slide.
-- IGNORE any text or lettering that appears in the reference images: reproduce their colour, lighting, texture, and composition ONLY, never their letterforms or any writing.
-- Do NOT name real people — describe them by role or appearance. No weapons, gore, or graphic content; for sensitive topics use symbolic/environmental imagery (courthouse, skyline, candles, empty street).
-- End with: editorial photography, high resolution, photojournalistic.
+- The reference images define the STYLE: match their linework, palette, lettering, character, and composition closely. This is a style reproduction, not an interpretation.
+- The headline text MUST appear in the image, drawn in the reference's own lettering style, spelled EXACTLY as given. Reproduce it verbatim, word for word.
+- Compose the whole frame: the lettering and the illustration are one artwork, not a caption over a photo.
+- Keep the wording SHORT and legible. Do not invent extra words, labels, or captions beyond the text supplied.
+- Do NOT name real people — describe them by role or appearance. No weapons, gore, or graphic content.
 - 1-3 sentences. No double quotes, em dashes, or smart quotes.`
+
+/**
+ * The pixel size every native slide is normalised to before upload.
+ *
+ * 9:16 — the aspect `renderNativeSlide` asks the model for. It is NOT `overlay-slide-text`'s
+ * 1080x1350: that was the composed-overlay era's frame, and since the lettering is baked into the
+ * illustration, scaling into 4:5 would crop the headline out of the artwork.
+ */
+const NATIVE_SLIDE_WIDTH = 1080
+const NATIVE_SLIDE_HEIGHT = 1920
+
+/** Wall-clock one slide's image may take. Slides run in sequence under a shared route budget, so a
+ *  per-slide bound is what keeps a multi-slide carousel inside it. */
+const PER_SLIDE_BUDGET_MS = 90_000
 
 const SLIDE_RETRIES = 2 // total attempts = 1 + SLIDE_RETRIES; guards transient "fetch failed" CDN blips
 
@@ -172,6 +199,7 @@ export async function loadNativeGraphicContext(
   }
 }
 
+
 /**
  * Persist rendered slide URLs: the compacted `generated_image_urls` (downstream-safe, no gaps) AND
  * each slide's own `content.image_url` (slide-aligned, so a per-slide regenerate can target the right
@@ -205,7 +233,10 @@ export async function renderNativeSlide(params: {
   slideIndex: number
   total: number
   slide: Slide
-  ctx: Pick<NativeGraphicContext, 'brandContext' | 'palette' | 'credit' | 'referenceImageUrls'>
+  ctx: Pick<
+    NativeGraphicContext,
+    'brandContext' | 'palette' | 'credit' | 'referenceImageUrls'
+  >
   serviceClient: SupabaseClient
   feedback?: string
 }): Promise<string | null> {
@@ -222,30 +253,52 @@ export async function renderNativeSlide(params: {
   for (let attempt = 0; attempt <= SLIDE_RETRIES; attempt++) {
     attemptsMade = attempt + 1
     try {
-      let imagePrompt: string
+      const userMsg = `${ctx.brandContext ? ctx.brandContext + '\n\n' : ''}Slide ${slideIndex + 1} of ${total}. Make each slide visually DISTINCT.\nHeadline: ${headline}\nContext: ${body}${feedbackLine}`
+
+      // 2026-07-26, operator-directed: EVERY slide is now one complete image with its lettering
+      // drawn in, not background art with brand-coloured text boxes stamped over it. The branch that
+      // did this only for a style reference, and the legibility gate that guarded it, are both gone:
+      // the operator chose looks over the guarantee, explicitly and with the risk stated. An AI that
+      // draws its own words can misspell them, and nothing now catches that before it ships.
+      let bakedPrompt: string
       try {
-        const userMsg = `${ctx.brandContext ? ctx.brandContext + '\n\n' : ''}Slide ${slideIndex + 1} of ${total}. Make each slide visually DISTINCT.\nHeadline: ${headline}\nContext: ${body}${feedbackLine}`
-        imagePrompt = cleanPrompt(await callOpenRouter(NATIVE_IMAGE_SYSTEM, userMsg, { temperature: 0.85, maxTokens: 200 }))
+        bakedPrompt = cleanPrompt(
+          await callOpenRouter(
+            NATIVE_IMAGE_WITH_TEXT_SYSTEM,
+            `${userMsg}\n\nText to letter into the image, verbatim: ${headline}`,
+            { temperature: 0.7, maxTokens: 200 },
+          ),
+        )
       } catch {
-        imagePrompt = cleanPrompt(`${headline}. ${body}. Editorial photography, high resolution, photojournalistic, no text.`)
+        bakedPrompt = cleanPrompt(`${headline}. ${body}. Bold editorial social graphic with the headline hand-lettered into the artwork.`)
       }
 
-      const { tempUrl } = await generateSingleImage(imagePrompt, '2K', false, undefined, refs)
-      const res = await fetch(tempUrl, { signal: AbortSignal.timeout(30_000) })
-      if (!res.ok) throw new Error(`image download failed: ${res.status}`)
-      const raw = Buffer.from(await res.arrayBuffer())
-      const composed = await overlaySlideText(raw, {
-        headline,
-        body,
-        credit: ctx.credit,
-        palette: ctx.palette,
-        width: NATIVE_SLIDE_WIDTH,
-        height: NATIVE_SLIDE_HEIGHT,
+      const { bytes: composed } = await generateGraphicImage({
+        prompt: bakedPrompt,
+        aspectRatio: '9:16',
+        seedreamSize: '2K',
+        referenceImageUrls: refs,
+        // Slides render in sequence, so each one gets a slice of the route rather than a full budget.
+        budgetMs: PER_SLIDE_BUDGET_MS,
       })
+
+      // Normalise to ONE pixel size before upload. The old overlay path resized every slide through
+      // `overlaySlideText`; deleting the overlay deleted that normalisation with it, so slide
+      // dimensions became whatever rung of the ladder answered — GPT Image 2, Nano Banana Pro and
+      // Seedream do not agree — and a carousel could ship with slides of differing sizes.
+      //
+      // `fit: 'cover'` at the SAME aspect the prompt requested is a pure scale, so nothing is
+      // cropped. That matters more than usual here: since 2026-07-26 the lettering is drawn INTO the
+      // image, so a crop would cut the headline itself. (This is deliberately NOT the old 1080x1350:
+      // these slides are generated 9:16, and re-imposing 4:5 would crop that text away.)
+      const normalised = await sharp(composed)
+        .resize(NATIVE_SLIDE_WIDTH, NATIVE_SLIDE_HEIGHT, { fit: 'cover', position: 'attention' })
+        .png()
+        .toBuffer()
 
       // Content-address by attempt so a regenerate/re-render doesn't collide with the prior file.
       const path = `Graphic/${runId}/native-slide-${slideIndex + 1}-${Date.now()}.png`
-      const { error: upErr } = await serviceClient.storage.from('A47').upload(path, composed, {
+      const { error: upErr } = await serviceClient.storage.from('A47').upload(path, normalised, {
         contentType: 'image/png',
         upsert: true,
       })
