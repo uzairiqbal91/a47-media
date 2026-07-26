@@ -15,7 +15,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { onContentEdited } from '@/lib/compliance/gate'
-import { callOpenRouter } from '@/lib/ai/openrouter'
+import { callOpenRouter, callOpenRouterVision } from '@/lib/ai/openrouter'
 import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
@@ -36,6 +36,36 @@ Rules:
 - Do NOT name real people — describe them by role or appearance. No weapons, gore, or graphic content; for sensitive topics use symbolic/environmental imagery (courthouse, skyline, candles, empty street).
 - End with: editorial photography, high resolution, photojournalistic.
 - 1-3 sentences. No double quotes, em dashes, or smart quotes.`
+
+/**
+ * The BAKED-IN-TEXT prompt (ENG-176 C2 / Option A, operator-directed 2026-07-26).
+ *
+ * The default path above is "AI background art + opaque brand-colour text boxes" — ENG-71's
+ * deliberate choice, because a text layer we compose ourselves is ALWAYS legible. Against a
+ * hand-drawn style reference that choice is the defect: the operator attached a doodle and got a
+ * corporate infographic, because the reference could only reach the background while the red blocks
+ * on top came from the brand palette. This prompt is the other architecture — ONE illustration with
+ * the lettering drawn into it, in the reference's own hand — and it is used ONLY when the operator
+ * actually supplied a style reference.
+ *
+ * The instruction is the exact inverse of the default's: there, "NEVER depict lettering"; here, the
+ * lettering IS the artwork.
+ */
+const NATIVE_IMAGE_WITH_TEXT_SYSTEM = `You write image prompts for a single, complete social graphic that INCLUDES its own hand-lettered text.
+
+ABSOLUTE RULE — NEVER REFUSE: always return a prompt. Any story, however sensitive, can be shown through abstract, symbolic, or atmospheric imagery — find that angle, never refuse.
+
+Rules:
+- Return ONLY the image prompt. No labels, no markdown, no quotes.
+- The reference images define the STYLE: match their linework, palette, lettering, character, and composition closely. This is a style reproduction, not an interpretation.
+- The headline text MUST appear in the image, drawn in the reference's own lettering style, spelled EXACTLY as given. Reproduce it verbatim, word for word.
+- Compose the whole frame: the lettering and the illustration are one artwork, not a caption over a photo.
+- Keep the wording SHORT and legible. Do not invent extra words, labels, or captions beyond the text supplied.
+- Do NOT name real people — describe them by role or appearance. No weapons, gore, or graphic content.
+- 1-3 sentences. No double quotes, em dashes, or smart quotes.`
+
+/** The system prompt for the legibility gate below. Answers with one word. */
+const LEGIBILITY_SYSTEM = `You are a proofreader checking whether text rendered inside an image is usable. Answer with exactly one word: PASS or FAIL. Answer FAIL if any required text is misspelled, garbled, cut off, overlapping, or unreadable. Answer PASS only if every required word appears correctly spelled and clearly readable.`
 
 const SLIDE_RETRIES = 2 // total attempts = 1 + SLIDE_RETRIES; guards transient "fetch failed" CDN blips
 
@@ -63,6 +93,8 @@ export interface NativeGraphicContext {
   palette: string[]
   credit: string
   referenceImageUrls: string[]
+  /** The operator attached a style reference to THIS run — take the baked-in-text path (C2). */
+  styleReference?: boolean
 }
 
 function cleanPrompt(p: string): string {
@@ -169,6 +201,32 @@ export async function loadNativeGraphicContext(
     palette: brand.palette,
     credit: brand.name,
     referenceImageUrls: brand.referenceImageUrls,
+    // ENG-176 C2: an AD-HOC reference means the operator attached a style to match on THIS run.
+    // Brand references alone do not take the baked-in path — they are the client's standing look,
+    // which the overlay composition is already built around.
+    styleReference: adHocReferences.length > 0,
+  }
+}
+
+/**
+ * Is the required text actually readable in the generated image?
+ *
+ * The honest cost of Option A. Diffusion models garble lettering, and trading a corporate-looking
+ * graphic for an UNUSABLE one is not an improvement — so the baked-in path is gated on a check and
+ * falls back to the always-legible overlay when it fails. Failing OPEN here would defeat the point;
+ * any error or unparseable answer counts as a failure and takes the safe path.
+ */
+async function textIsLegible(bytes: Buffer, mimeType: string, requiredText: string): Promise<boolean> {
+  try {
+    const verdict = await callOpenRouterVision(
+      LEGIBILITY_SYSTEM,
+      [{ base64: bytes.toString('base64'), mimeType }],
+      `Required text: "${requiredText}"\n\nDoes this image contain that text, correctly spelled and clearly readable?`,
+      { maxTokens: 8, temperature: 0, timeout: 60_000 },
+    )
+    return /\bPASS\b/i.test(verdict)
+  } catch {
+    return false
   }
 }
 
@@ -205,7 +263,10 @@ export async function renderNativeSlide(params: {
   slideIndex: number
   total: number
   slide: Slide
-  ctx: Pick<NativeGraphicContext, 'brandContext' | 'palette' | 'credit' | 'referenceImageUrls'>
+  ctx: Pick<
+    NativeGraphicContext,
+    'brandContext' | 'palette' | 'credit' | 'referenceImageUrls' | 'styleReference'
+  >
   serviceClient: SupabaseClient
   feedback?: string
 }): Promise<string | null> {
@@ -222,30 +283,70 @@ export async function renderNativeSlide(params: {
   for (let attempt = 0; attempt <= SLIDE_RETRIES; attempt++) {
     attemptsMade = attempt + 1
     try {
-      let imagePrompt: string
-      try {
-        const userMsg = `${ctx.brandContext ? ctx.brandContext + '\n\n' : ''}Slide ${slideIndex + 1} of ${total}. Make each slide visually DISTINCT.\nHeadline: ${headline}\nContext: ${body}${feedbackLine}`
-        imagePrompt = cleanPrompt(await callOpenRouter(NATIVE_IMAGE_SYSTEM, userMsg, { temperature: 0.85, maxTokens: 200 }))
-      } catch {
-        imagePrompt = cleanPrompt(`${headline}. ${body}. Editorial photography, high resolution, photojournalistic, no text.`)
+      const userMsg = `${ctx.brandContext ? ctx.brandContext + '\n\n' : ''}Slide ${slideIndex + 1} of ${total}. Make each slide visually DISTINCT.\nHeadline: ${headline}\nContext: ${body}${feedbackLine}`
+
+      // ENG-176 C2 (Option A): when the operator attached a STYLE REFERENCE, draw the lettering into
+      // the illustration instead of composing brand-coloured text boxes over it. Gated on legibility
+      // — diffusion models garble text, and an unreadable graphic is worse than a corporate one — so
+      // a failed check falls back to the always-legible overlay below.
+      let composed: Buffer | null = null
+      if (ctx.styleReference) {
+        try {
+          const bakedPrompt = cleanPrompt(
+            await callOpenRouter(NATIVE_IMAGE_WITH_TEXT_SYSTEM, `${userMsg}\n\nText to letter into the image, verbatim: ${headline}`, {
+              temperature: 0.7,
+              maxTokens: 200,
+            }),
+          )
+          const baked = await generateGraphicImage({
+            prompt: bakedPrompt,
+            aspectRatio: '9:16',
+            seedreamSize: '2K',
+            referenceImageUrls: refs,
+          })
+          if (await textIsLegible(baked.bytes, baked.contentType, headline)) {
+            composed = baked.bytes
+          } else {
+            console.warn('[native-graphic] baked-in text failed the legibility check — using the overlay', {
+              runId,
+              slideIndex,
+            })
+          }
+        } catch (err) {
+          // A failure on this path is never fatal: the overlay path below is the guaranteed output.
+          console.warn('[native-graphic] baked-in text path failed — using the overlay', {
+            runId,
+            slideIndex,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
       }
 
-      // ENG-176 C1 — the graphics ladder. `refs` still carries the client's brand references plus
-      // any ad-hoc style reference the run supplied.
-      const { bytes: raw } = await generateGraphicImage({
-        prompt: imagePrompt,
-        aspectRatio: '9:16',
-        seedreamSize: '2K',
-        referenceImageUrls: refs,
-      })
-      const composed = await overlaySlideText(raw, {
-        headline,
-        body,
-        credit: ctx.credit,
-        palette: ctx.palette,
-        width: NATIVE_SLIDE_WIDTH,
-        height: NATIVE_SLIDE_HEIGHT,
-      })
+      if (!composed) {
+        let imagePrompt: string
+        try {
+          imagePrompt = cleanPrompt(await callOpenRouter(NATIVE_IMAGE_SYSTEM, userMsg, { temperature: 0.85, maxTokens: 200 }))
+        } catch {
+          imagePrompt = cleanPrompt(`${headline}. ${body}. Editorial photography, high resolution, photojournalistic, no text.`)
+        }
+
+        // ENG-176 C1 — the graphics ladder. `refs` still carries the client's brand references plus
+        // any ad-hoc style reference the run supplied.
+        const { bytes: raw } = await generateGraphicImage({
+          prompt: imagePrompt,
+          aspectRatio: '9:16',
+          seedreamSize: '2K',
+          referenceImageUrls: refs,
+        })
+        composed = await overlaySlideText(raw, {
+          headline,
+          body,
+          credit: ctx.credit,
+          palette: ctx.palette,
+          width: NATIVE_SLIDE_WIDTH,
+          height: NATIVE_SLIDE_HEIGHT,
+        })
+      }
 
       // Content-address by attempt so a regenerate/re-render doesn't collide with the prior file.
       const path = `Graphic/${runId}/native-slide-${slideIndex + 1}-${Date.now()}.png`
