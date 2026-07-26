@@ -95,6 +95,10 @@ const STATUS_BY_CODE: Record<string, number> = {
   // state conflict (the piece carries unhashable video), so 409 — and the publish-guard backstop
   // maps the same code to 409 too, so submit/approve/publish agree on the status.
   regulated_video_unsupported: 409,
+  // ENG-185. Its OWN code, not `content_missing` — that one also means "the content_output row is
+  // gone" (see loadPieceArtifact), and a client keying off the code could not tell an operator-
+  // actionable "write a caption" from an internal lookup failure.
+  graphic_caption_missing: 409,
 };
 
 /** Map a gate/RPC error to an HTTP status + body. Framework-agnostic (no Next import here). */
@@ -429,8 +433,8 @@ export async function submitForApproval(
     // business.
     if (art.isGraphic && !art.graphicCaption) {
       throw new GateError(
-        'content_missing',
-        'a graphic must have a caption before it can be submitted for approval — the disclaimer is appended to the caption, it does not stand in for one',
+        'graphic_caption_missing',
+        'a graphic must have a caption before it can be submitted for approval — the disclaimer is appended to the caption, it does not stand in for one. Re-generate the graphic so its copy pass writes a caption.',
       );
     }
     const blockValid = validateDisclaimerContentEquality(scan, required).ok;

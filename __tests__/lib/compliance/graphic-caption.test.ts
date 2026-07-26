@@ -167,18 +167,34 @@ describe('composeDisclosedCaption', () => {
     expect(composed).toBe(DISCLAIMER);
   });
 
-  it('never emits a caption that fails its own disclaimer check', () => {
+  it('never emits a caption that fails its own disclaimer check, and KEEPS the editorial copy', () => {
     // The body slice cuts from the END, which is where a PREVIOUSLY appended disclaimer sits. A
     // caption already at the ceiling that gains a second required disclaimer would have the first
     // one clipped; the next submit would clip the second, and the piece could never be approved.
+    //
+    // The answer is to lift the disclaimers out and re-append the whole set — NOT to drop the body.
+    // Dropping it silently destroys the operator's copy, and submit persists that. The body
+    // assertion is the point of this test: without it, returning disclaimers-only also passes.
     const FIRST = 'Capital at risk.';
     const SECOND = 'Issued by an entity regulated by the DFSA.';
     const body = `${'x'.repeat(60)}\n\n${FIRST}`;
-    const composed = composeDisclosedCaption(body, block(FIRST, SECOND), 100);
+    const composed = composeDisclosedCaption(body, block(FIRST, SECOND), 140);
 
-    expect(composed.length).toBeLessThanOrEqual(100);
+    expect(composed.length).toBeLessThanOrEqual(140);
     expect(composed).toContain(FIRST);
     expect(composed).toContain(SECOND);
+    expect(composed).toContain('xxxxx'); // the editorial body survived
+  });
+
+  it('is stable across a re-submit once a second disclaimer is added', () => {
+    // Feed the previous result back in, as `submitForApproval` would after persisting it. The
+    // oscillation this guards against was: round 1 clips FIRST, round 2 clips SECOND, forever.
+    const FIRST = 'Capital at risk.';
+    const SECOND = 'Issued by an entity regulated by the DFSA.';
+    const once = composeDisclosedCaption(`${'x'.repeat(60)}\n\n${FIRST}`, block(FIRST, SECOND), 140);
+    const twice = composeDisclosedCaption(once, block(FIRST, SECOND), 140);
+
+    expect(twice).toBe(once);
   });
 
   it('stripping a disclaimer does not splice a prohibited phrase across the gap', () => {

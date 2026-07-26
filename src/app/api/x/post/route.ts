@@ -5,6 +5,7 @@ import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
 import { APPROVAL_REQUIRED_MESSAGE, blockedByApprovalGate, verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { isRegulatedWorkspace } from "@/lib/compliance/regulated"
 import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/publish-guard"
+import { splitIntoTweetSegments } from "@/lib/social/x-tweet-segments"
 import { beginPublishing } from "@/lib/compliance/publish-state"
 import { applyCaptionSources } from "@/lib/content/publish-sources"
 import { isTweetThreadOutput, TweetThreadOutput } from "@/types/text-content"
@@ -162,9 +163,30 @@ export async function POST(req: NextRequest) {
     )
     if (approval.blocked) return NextResponse.json({ error: approval.blocked }, { status: 400 })
 
+    // ENG-185: judge the segment that CARRIES THE IMAGE, not the concatenation.
+    //
+    // X is a thread, not a single post. `splitIntoTweetSegments` breaks on blank lines FIRST — before
+    // any length test — and `composeDisclosedCaption` joins a graphic's caption to its mandated
+    // disclaimer with exactly `\n\n`. So a compliant 100-character caption becomes two tweets, and
+    // `body.media` is attached only to the first one. The regulated graphic therefore shipped in a
+    // tweet carrying the editorial claim with the disclaimer demoted to a reply — while the guard,
+    // handed the whole string, saw the disclaimer and cleared it. Same class as the LinkedIn
+    // truncation: a post-guard transformation the guard never sees.
+    //
+    // Segment 1 is what the picture rides, so segment 1 is what has to carry the disclaimer. A
+    // caption too long to fit both in 280 chars is refused — which is the honest answer, not a
+    // silently split one. Non-regulated posting is untouched: the guard is a no-op there.
+    const shippedFirstSegment = splitIntoTweetSegments(sourcedTweet)[0] ?? sourcedTweet
+
     let clearanceRegulated = false
     try {
-      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, sourcedTweet)
+      const clearance = await assertPublishAllowed(
+        serviceClient,
+        String(content_output_id),
+        user.id,
+        sourcedTweet, // whole thread — the prohibited-phrase pre-screen must still see all of it
+        shippedFirstSegment, // …but the disclaimer has to be on the tweet the picture rides
+      )
       clearanceRegulated = clearance.regulated
       if (clearance.regulated) await beginPublishing(serviceClient, String(content_output_id), user.id)
     } catch (e) {
@@ -257,38 +279,6 @@ async function postToX(
   const serviceClient = await createServiceClient()
   // Note: the uploading slot was already claimed by the synchronous handler
   // via tryClaimPostUpload before this background task was scheduled.
-
-  // Helper to split long text into 280-char segments (roughly per tweet), preferring to break on whitespace.
-  const splitIntoTweetSegments = (text: string, maxLen = 280): string[] => {
-    const cleaned = text.trim()
-    if (!cleaned) return []
-
-    // If the user already separated tweets with blank lines, respect that first.
-    const paragraphs = cleaned.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean)
-    const segments: string[] = []
-
-    const pushChunked = (chunk: string) => {
-      let remaining = chunk
-      while (remaining.length > maxLen) {
-        let sliceEnd = maxLen
-        const lastSpace = remaining.lastIndexOf(" ", maxLen)
-        if (lastSpace > maxLen * 0.6) {
-          sliceEnd = lastSpace
-        }
-        segments.push(remaining.slice(0, sliceEnd).trim())
-        remaining = remaining.slice(sliceEnd).trim()
-      }
-      if (remaining.length) segments.push(remaining)
-    }
-
-    if (paragraphs.length > 1) {
-      for (const p of paragraphs) pushChunked(p)
-    } else {
-      pushChunked(cleaned)
-    }
-
-    return segments
-  }
 
   // Helper to upload a single image to X (returns media_id_string). Used for text-only tweets.
   const uploadImageToX = async (access_token: string, imageUrl: string): Promise<string> => {

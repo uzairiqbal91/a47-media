@@ -51,8 +51,10 @@ vi.mock('@/lib/compliance/publish-guard', () => ({
   publishBlockedToHttp: () => null,
 }))
 vi.mock('@/lib/compliance/publish-state', () => ({ beginPublishing: async () => {}, rollupFromPosts: async () => {} }))
+// `member_urn` — NOT `linkedin_urn`. The poster reads `token_data.member_urn` and throws before any
+// wire call when it is missing, which silently skipped the guard/poster parity assertion below.
 vi.mock('@/lib/social/oauth-tokens-storage', () => ({
-  downloadTokenData: async () => ({ access_token: 't', linkedin_urn: 'urn:li:person:1' }),
+  downloadTokenData: async () => ({ access_token: 't', member_urn: 'urn:li:person:1' }),
 }))
 vi.mock('@/lib/social/image-utils', () => ({ downloadImageBuffer: async () => Buffer.from('x') }))
 vi.mock('@/lib/social/post-helpers', () => ({
@@ -62,11 +64,27 @@ vi.mock('@/lib/social/post-helpers', () => ({
   notifyPublisher: async () => {},
   handlePostFailure: async () => {},
 }))
-// `after` runs the background work inline so the poster is observable within the request.
+// The route calls `after(postSingleImageToLinkedIn(...))` — it passes the already-started PROMISE,
+// not a callback, so this must tolerate both shapes. Treating it as a callback threw
+// "fn is not a function", which the route swallowed into `handlePostFailure` and left the poster
+// assertion below silently unexercised.
+const pending: Array<Promise<unknown>> = []
 vi.mock('next/server', async (io) => {
   const actual = await io<typeof import('next/server')>()
-  return { ...actual, after: (fn: () => unknown) => { void fn() } }
+  return {
+    ...actual,
+    after: (v: unknown) => {
+      if (typeof v === 'function') pending.push(Promise.resolve((v as () => unknown)()))
+      else pending.push(Promise.resolve(v))
+    },
+  }
 })
+
+/** Drain the background work the route scheduled, so the poster's wire call is observable. */
+async function settle() {
+  await Promise.allSettled(pending)
+  pending.length = 0
+}
 
 // The LinkedIn wire call. Whatever reaches `commentary` is what the member sees.
 vi.stubGlobal('fetch', async (url: unknown, init?: { body?: unknown }) => {
@@ -105,6 +123,7 @@ describe('LinkedIn post-image — the guard judges the string that ships', () =>
     })
 
     await POST(req)
+    await settle()
 
     expect(seenByGuard).toHaveLength(1)
     expect(seenByGuard[0]).toBeTypeOf('string')
@@ -112,8 +131,11 @@ describe('LinkedIn post-image — the guard judges the string that ships', () =>
     expect(seenByGuard[0] as string).not.toContain(DISCLAIMER)
     expect((seenByGuard[0] as string).length).toBeLessThanOrEqual(3000)
 
-    // And whatever did ship is byte-identical to what the guard judged.
-    if (seenByPoster.length > 0) expect(seenByPoster[0]).toBe(seenByGuard[0])
+    // And what ships is byte-identical to what the guard judged. The length assertion is
+    // UNCONDITIONAL on purpose: guarding it with `if (seenByPoster.length > 0)` is what let this
+    // half of the test silently do nothing when the poster's preconditions changed.
+    expect(seenByPoster).toHaveLength(1)
+    expect(seenByPoster[0]).toBe(seenByGuard[0])
   })
 
   it('a caption within the limit reaches the guard unchanged', async () => {
@@ -125,6 +147,7 @@ describe('LinkedIn post-image — the guard judges the string that ships', () =>
     })
 
     await POST(req)
+    await settle()
 
     expect(seenByGuard[0]).toBe(caption)
   })

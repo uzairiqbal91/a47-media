@@ -48,6 +48,44 @@ describe('loadPieceArtifact on a graphic carrying a caption', () => {
     expect(artifact.hasVideo).toBe(false)
   })
 
+  it('a row with NO sentinel but a stored caption is still a graphic', async () => {
+    // The caption-derived arm of `isGraphic`. `extractBestText` returns `infographic_image.caption`
+    // FIRST for any row, so a populated graphic caption is publishable text regardless of what
+    // `content` says — and enforcement has to see it. Deleting `|| storedGraphicCaption != null`
+    // left the whole suite green, because every other fixture sets the sentinel.
+    const artifact = await loadPieceArtifact(
+      clientFor({ ...BASE, content: null, infographic_image: { caption: 'A caption' } }),
+      'co-1',
+    )
+    expect(artifact.isGraphic).toBe(true)
+    expect(artifact.format).toBe('graphic')
+    expect(artifact.graphicCaption).toBe('A caption')
+    expect(artifact.scanContent).toMatchObject({ caption: 'A caption' })
+  })
+
+  it('a row with neither the sentinel nor a caption is NOT a graphic', async () => {
+    const artifact = await loadPieceArtifact(
+      clientFor({ ...BASE, content: { body: 'plain prose' }, infographic_image: null }),
+      'co-1',
+    )
+    expect(artifact.isGraphic).toBe(false)
+    expect(artifact.format).toBe('text')
+    expect(artifact.graphicCaption).toBeNull()
+  })
+
+  it('a graphic with audio_file resolves the GRAPHIC dimension, not `audio`', async () => {
+    // Pins the ladder ordering itself, not just `isGraphic`. Reverting `audio` back ahead of
+    // `graphic` left every test green because the fixture rules are all `format: null`, so the
+    // dimension the ladder selects was never observed — and an audio-scoped firm rule would then
+    // have been resolved for a picture.
+    const artifact = await loadPieceArtifact(
+      clientFor({ ...BASE, audio_file: 'https://cdn/a.mp3', infographic_image: { caption: 'A caption' } }),
+      'co-1',
+    )
+    expect(artifact.format).toBe('graphic')
+    expect(artifact.isGraphic).toBe(true)
+  })
+
   it('resolves the graphic ruleset dimension — not `text`, which is what it used to borrow', async () => {
     const artifact = await loadPieceArtifact(
       clientFor({ ...BASE, infographic_image: { caption: 'A caption' } }),

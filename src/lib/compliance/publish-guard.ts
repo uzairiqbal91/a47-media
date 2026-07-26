@@ -73,6 +73,17 @@ export async function assertPublishAllowed(
   contentOutputId: string,
   actorId: string,
   captionText?: string | null,
+  /**
+   * The portion of `captionText` that ships ALONGSIDE THE MEDIA, when a surface splits the caption.
+   * Only X does: it posts a thread, and `body.media` rides the first segment only, so a graphic's
+   * disclaimer sitting in segment 2 is a reply to the picture rather than a caption on it.
+   *
+   * Deliberately a SECOND input rather than a replacement for `captionText`: the prohibited-phrase
+   * pre-screen must still see the WHOLE thread (narrowing it would stop catching a banned phrase in
+   * segment 2), while the disclaimer check must see only what accompanies the image. Defaults to
+   * `captionText`, so every non-splitting surface is unchanged.
+   */
+  mediaCaptionText?: string | null,
 ): Promise<PublishClearance> {
   const { workspaceId, jurisdiction } = await resolveWorkspace(client, contentOutputId);
 
@@ -240,7 +251,11 @@ export async function assertPublishAllowed(
       // UnifiedPostModal omits `text` entirely when the box is empty, so this was the ordinary path,
       // not a crafted request. The two surfaces that genuinely pass nothing (the agent's
       // publish_content and the content-feed dry run) call with three arguments and still fall back.
-      const shipped = captionText === undefined || captionText === null ? art.graphicCaption : captionText;
+      // `mediaCaptionText` narrows this to the part that accompanies the image where a surface
+      // splits the caption (X's thread). It defaults to `captionText`, so every other surface is
+      // unchanged — and `undefined` still means "this surface passed no caption of its own".
+      const shippedFull = captionText === undefined || captionText === null ? art.graphicCaption : captionText;
+      const shipped = mediaCaptionText === undefined || mediaCaptionText === null ? shippedFull : mediaCaptionText;
       const check = captionCarriesDisclaimers(shipped, required);
       if (!check.ok) {
         // A re-entrant channel (published / partially_published / publish_failed) never reached the

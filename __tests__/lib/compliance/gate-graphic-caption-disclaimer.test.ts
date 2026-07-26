@@ -406,6 +406,55 @@ describe('publish — the caption ACTUALLY being posted is what is checked', () 
       .rejects.toMatchObject({ code: 'caption_missing_disclaimer' });
   });
 
+  it('the publish pre-screen does not block on a phrase that only occurs inside the disclaimer', async () => {
+    // Sibling of the submit-side test. Removing `stripDisclaimerTexts` from publish-guard left the
+    // WHOLE suite green, so the branch deciding whether a firm's own mandated wording can block its
+    // own publish had no coverage at the chokepoint at all.
+    activeRuleset = {
+      ...DISCLAIMER_RULESET,
+      rules: [
+        {
+          id: 'd1', jurisdiction: 'UAE', format: null, category: null,
+          ruleType: 'required_disclaimer' as const, pattern: null,
+          disclaimerText: 'There is no risk-free investment.',
+          severity: 'fail' as const, overridable: false, source: 'baseline' as const,
+        },
+        {
+          id: 'pp1', jurisdiction: 'UAE', format: null, category: null,
+          ruleType: 'prohibited_phrase' as const, pattern: 'no risk', disclaimerText: null,
+          severity: 'fail' as const, overridable: true, source: 'baseline' as const,
+        },
+      ],
+    };
+    const compliant = `${CAPTION}\n\nThere is no risk-free investment.`;
+    const client = await publishClientFor({ caption: compliant });
+    await expect(assertPublishAllowed(client, 'co1', 'u1', compliant)).resolves.toMatchObject({ regulated: true });
+  });
+
+  it('…but the SAME phrase written outside the disclaimer still blocks', async () => {
+    // The negative half. Without it the test above would also pass if the strip removed everything.
+    activeRuleset = {
+      ...DISCLAIMER_RULESET,
+      rules: [
+        {
+          id: 'd1', jurisdiction: 'UAE', format: null, category: null,
+          ruleType: 'required_disclaimer' as const, pattern: null,
+          disclaimerText: 'There is no risk-free investment.',
+          severity: 'fail' as const, overridable: false, source: 'baseline' as const,
+        },
+        {
+          id: 'pp1', jurisdiction: 'UAE', format: null, category: null,
+          ruleType: 'prohibited_phrase' as const, pattern: 'no risk', disclaimerText: null,
+          severity: 'fail' as const, overridable: true, source: 'baseline' as const,
+        },
+      ],
+    };
+    const offending = `Our fund carries no risk whatsoever.\n\nThere is no risk-free investment.`;
+    const client = await publishClientFor({ caption: offending });
+    await expect(assertPublishAllowed(client, 'co1', 'u1', offending))
+      .rejects.toMatchObject({ code: 'caption_prohibited' });
+  });
+
   it('a graphic that ALSO carries carousel_copy keeps its caption on the artifact', async () => {
     // The carousel branch used to claim such a row and hand back `graphicCaption: null`, which
     // silently disarmed every caption control while the caption still shipped.
@@ -452,7 +501,7 @@ describe('the gate never authors published copy, and never self-blocks on its ow
       content_outputs: row,
     });
     await expect(submitForApproval(client, { pieceId: 'p1', userId: 'creator' }))
-      .rejects.toMatchObject({ code: 'content_missing' });
+      .rejects.toMatchObject({ code: 'graphic_caption_missing' });
     // …and the row is untouched: no caption was manufactured.
     expect((row.infographic_image as Row).caption).toBeUndefined();
   });

@@ -200,25 +200,41 @@ export function composeDisclosedCaption(
   const composed = `${body}\n\n${tail}`;
   if (!maxChars || composed.length <= maxChars) return composed;
 
-  // Everything the block requires, with no editorial text at all. This is the last-resort shape:
-  // a caption that is only disclaimers is poor copy, but it is the one result guaranteed to satisfy
-  // the check this function's own output is about to be measured by.
-  const disclaimersOnly = items.join('\n');
-
-  // Clamp the body, never the disclaimer. `\n\n` is the two characters of separator.
+  // ── The clamp ────────────────────────────────────────────────────────────────────────────────
   //
-  // The tail is NEVER sliced. `tail.slice(0, maxChars)` used to truncate a legal disclaimer
-  // mid-sentence — the exact inversion of this function's own rule — and the truncated result then
-  // failed `captionCarriesDisclaimers` at approve, whose remedy ("re-submit to re-inject it")
-  // recomputed the identical truncation. That is a piece no one can ever approve.
-  const roomForBody = maxChars - tail.length - 2;
-  if (roomForBody <= 0) return disclaimersOnly;
+  // Two rules, and the second is the one that is easy to get wrong.
+  //
+  // 1. The disclaimer is NEVER sliced. `tail.slice(0, maxChars)` used to truncate a legal disclaimer
+  //    mid-sentence — the exact inversion of this function's own rule — and the truncated result
+  //    then failed `captionCarriesDisclaimers` at approve, whose remedy ("re-submit to re-inject
+  //    it") recomputed the identical truncation. That is a piece no one can ever approve.
+  //
+  // 2. The body is clamped, not DISCARDED. A body slice cuts from the end, which is exactly where a
+  //    previously-appended disclaimer sits — so a caption already near the ceiling that gains a
+  //    second required disclaimer would have the first one clipped, and the next submit would clip
+  //    the second, oscillating forever. The fix is not to throw the body away (that silently
+  //    destroys ~2,000 characters of the operator's copy, which submit then PERSISTS): it is to
+  //    lift the disclaimers out of the body first and re-append the full set once. What is clamped
+  //    is then only editorial text, and the result is stable across re-submits.
+  const allTail = items.join('\n');
+  const bare = removeTexts(body, items).trim();
+  const roomForBody = maxChars - allTail.length - 2;
 
-  // The body slice cuts from the END, which is exactly where a PREVIOUSLY appended disclaimer sits.
-  // `present` was computed from the un-clamped body, so a caption already at the ceiling that gains
-  // a second required disclaimer would have the first one clipped — and the next submit would clip
-  // the second, oscillating forever. Verify the clamped result still carries EVERY required
-  // disclaimer (not just the ones appended this round); if the slice ate one, the body is what goes.
-  const clamped = `${body.slice(0, roomForBody).trimEnd()}\n\n${tail}`;
-  return textCarriesDisclaimers(clamped, items).ok ? clamped : disclaimersOnly;
+  // Only when the disclaimers alone do not fit does the body go entirely — and even then the
+  // disclaimers ship whole rather than cut. This is the one path that may exceed `maxChars`; the
+  // platform will reject it, which is a louder and safer failure than a truncated legal notice.
+  if (roomForBody <= 0) return allTail;
+  if (!bare) return allTail;
+  return `${bare.slice(0, roomForBody).trimEnd()}\n\n${allTail}`;
+}
+
+/** Remove each text from `source` (literal, all occurrences). Used to lift already-present
+ *  disclaimers out of a caption before the clamp re-appends the full set. */
+function removeTexts(source: string, texts: string[]): string {
+  let out = source;
+  for (const t of texts) {
+    if (!t) continue;
+    out = out.split(t).join(' ');
+  }
+  return out;
 }
