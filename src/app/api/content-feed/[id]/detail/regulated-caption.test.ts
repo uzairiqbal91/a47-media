@@ -17,7 +17,6 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-let regulated = false
 const CAPTION = 'Port fees jump 40% across Gulf terminals. #shipping'
 const DISCLAIMER = 'Capital at risk. Past performance is not a guide to future performance.'
 
@@ -58,7 +57,6 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
   resolveWorkspaceActor: async () => ({ ok: true, client: { from: () => table() } }),
   workspaceActorErrorResponse: () => new Response('{}', { status: 403 }),
 }))
-vi.mock('@/lib/compliance/regulated', () => ({ isRegulatedWorkspace: async () => regulated }))
 vi.mock('@/lib/social/posting-registry', () => ({ getPostablePlatforms: () => [] }))
 
 import { GET } from './route'
@@ -66,21 +64,15 @@ import { GET } from './route'
 const params = Promise.resolve({ id: 'co-1' })
 
 beforeEach(() => {
-  regulated = false
   row.infographic_image = { image_url: 'https://cdn.example/g.png', caption: CAPTION }
 })
 
+// NOTE: there is deliberately no `regulated` toggle here any more. ENG-185 removed the route's
+// `isRegulatedWorkspace` call outright, so a mock of it would be inert — three tests that read as
+// "the regulated branch is covered" while executing a path byte-identical to the non-regulated one.
+// The composer no longer discriminates at all; the gate does. That is the property under test.
 describe('graphic caption in the publish composer', () => {
-  it('pre-fills the caption on a NON-regulated workspace', async () => {
-    const res = await GET({} as never, { params })
-    const body = (await res.json()) as { defaultText: string }
-
-    expect(body.defaultText).toBe(CAPTION)
-  })
-
-  it('pre-fills the caption on a REGULATED workspace too, now that the gate scans it (ENG-185)', async () => {
-    regulated = true
-
+  it('pre-fills the caption, with no regulated/non-regulated branch left in the route', async () => {
     const res = await GET({} as never, { params })
     const body = (await res.json()) as { defaultText: string }
 
@@ -89,10 +81,17 @@ describe('graphic caption in the publish composer', () => {
     expect(body.defaultText).not.toContain('INFOGRAPHIC_FORMAT')
   })
 
+  it('the route asks nothing about workspace regulation', async () => {
+    // Pins the removal itself: if a regulated branch is ever reintroduced here, it must come with a
+    // fresh justification, not silently ride an inert mock left behind by this change.
+    const [{ readFile }, path] = await Promise.all([import('node:fs/promises'), import('node:path')])
+    const src = await readFile(path.join(process.cwd(), 'src/app/api/content-feed/[id]/detail/route.ts'), 'utf8')
+    expect(src).not.toContain('isRegulatedWorkspace')
+  })
+
   it('pre-fills the DISCLAIMER-BEARING caption once the gate has injected one', async () => {
     // This is the whole point of restoring the pre-fill: what the operator gets handed is the
     // caption that will clear the publish chokepoint, not one they must remember to amend.
-    regulated = true
     row.infographic_image = {
       image_url: 'https://cdn.example/g.png',
       caption: `${CAPTION}\n\n${DISCLAIMER}`,
@@ -104,9 +103,7 @@ describe('graphic caption in the publish composer', () => {
     expect(body.defaultText).toContain(DISCLAIMER)
   })
 
-  it('still SHOWS the caption on the regulated detail panel', async () => {
-    regulated = true
-
+  it('still SHOWS the caption on the detail panel', async () => {
     const res = await GET({} as never, { params })
     const body = (await res.json()) as { infographicImage: { caption: string } }
 

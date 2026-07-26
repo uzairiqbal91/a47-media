@@ -375,9 +375,16 @@ function extractCaption(
     if (typeof inner.full_text === 'string') return inner.full_text
   }
 
-  // Carousel/graphic: the authored post caption lives on carousel_copy.caption (not `content`).
+  // Carousel: the authored post caption lives on carousel_copy.caption (not `content`).
   const carouselCaption = output.carousel_copy?.caption
   if (typeof carouselCaption === 'string' && carouselCaption.trim()) return carouselCaption
+
+  // Graphic (ENG-182/ENG-185): the caption rides `infographic_image`, because a graphic's `content`
+  // is the `'INFOGRAPHIC_FORMAT'` sentinel string. Without this a graphic posted with no payload text
+  // fell through to '' — the operator's stored caption, disclaimer and all, was dropped on the floor
+  // before the compliance chokepoint ever saw it, and an image-only post shipped.
+  const infographicCaption = output.infographic_image?.caption
+  if (typeof infographicCaption === 'string' && infographicCaption.trim()) return infographicCaption
 
   return ''
 }

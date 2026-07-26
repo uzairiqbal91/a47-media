@@ -177,4 +177,69 @@ describe('persistScanContent on a graphic — where an injected disclaimer is al
       attempts: 2,
     })
   })
+
+  it('merges onto the RE-READ row, not the one loaded at the top of the function', async () => {
+    // The previous test cannot see the re-read at all: its stub hands back one shared object for
+    // both reads, so `mergeGraphicScanContent(fresh …)` and `mergeGraphicScanContent(data …)` are
+    // indistinguishable and the whole concurrent-writer defence is unfalsifiable. Deleting the
+    // re-read left the suite green.
+    //
+    // Here the graphics-queue cron lands BETWEEN the two reads — which is the normal case now that
+    // ENG-179 creates the row minutes before the picture — so the values it wrote must survive.
+    const loaded = { caption: 'A caption', status: 'rendering', attempts: 2 }
+    const afterCron = { caption: 'A caption', status: 'completed', image_url: 'https://cdn/v2.png', attempts: 3 }
+    let reads = 0
+    const patches: Record<string, unknown>[] = []
+    const client = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            single: async () => {
+              reads += 1
+              // Read 1 = loadPieceArtifact's own SELECT; read 2 = the re-read inside persistScanContent.
+              return { data: { ...BASE, infographic_image: reads === 1 ? loaded : afterCron }, error: null }
+            },
+          }),
+        }),
+        update: (patch: Record<string, unknown>) => {
+          patches.push(patch)
+          return { eq: async () => ({ error: null }) }
+        },
+      }),
+    } as never
+
+    const artifact = await loadPieceArtifact(client, 'co-1')
+    await artifact.persistScanContent({ caption: 'A caption\n\nCapital at risk.' })
+
+    expect(reads).toBe(2)
+    expect(patches[0].infographic_image).toMatchObject({
+      caption: 'A caption\n\nCapital at risk.',
+      status: 'completed',
+      image_url: 'https://cdn/v2.png',
+      attempts: 3,
+    })
+  })
+
+  it('surfaces a failed re-read as disclaimer_inject_failed rather than writing blind', async () => {
+    let reads = 0
+    const client = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            single: async () => {
+              reads += 1
+              if (reads === 1) return { data: { ...BASE, infographic_image: { caption: 'A caption' } }, error: null }
+              return { data: null, error: { message: 'connection reset' } }
+            },
+          }),
+        }),
+        update: () => ({ eq: async () => ({ error: null }) }),
+      }),
+    } as never
+
+    const artifact = await loadPieceArtifact(client, 'co-1')
+    await expect(artifact.persistScanContent({ caption: 'x' })).rejects.toMatchObject({
+      code: 'disclaimer_inject_failed',
+    })
+  })
 })

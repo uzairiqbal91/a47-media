@@ -158,8 +158,26 @@ describe('composeDisclosedCaption', () => {
   it('keeps the whole disclaimer even when it alone exceeds the ceiling', () => {
     // Truncating a legal disclaimer to fit a platform limit is the one thing this must never do
     // silently in the other direction — the body goes first, entirely, before the disclaimer is cut.
-    const composed = composeDisclosedCaption('News.', block(DISCLAIMER), DISCLAIMER.length);
+    //
+    // `maxChars` is deliberately BELOW the disclaimer's own length. The original test used exactly
+    // `DISCLAIMER.length`, the one value at which the old `tail.slice(0, maxChars)` was a no-op — so
+    // the branch the test names was never executed and the truncation it forbids went unnoticed.
+    const composed = composeDisclosedCaption('News.', block(DISCLAIMER), DISCLAIMER.length - 20);
     expect(composed).toBe(DISCLAIMER);
+  });
+
+  it('never emits a caption that fails its own disclaimer check', () => {
+    // The body slice cuts from the END, which is where a PREVIOUSLY appended disclaimer sits. A
+    // caption already at the ceiling that gains a second required disclaimer would have the first
+    // one clipped; the next submit would clip the second, and the piece could never be approved.
+    const FIRST = 'Capital at risk.';
+    const SECOND = 'Issued by an entity regulated by the DFSA.';
+    const body = `${'x'.repeat(60)}\n\n${FIRST}`;
+    const composed = composeDisclosedCaption(body, block(FIRST, SECOND), 100);
+
+    expect(composed.length).toBeLessThanOrEqual(100);
+    expect(composed).toContain(FIRST);
+    expect(composed).toContain(SECOND);
   });
 
   it('does not clamp when no ceiling is given', () => {

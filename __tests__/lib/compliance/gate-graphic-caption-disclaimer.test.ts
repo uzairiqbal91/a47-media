@@ -353,4 +353,175 @@ describe('publish — the caption ACTUALLY being posted is what is checked', () 
     const client = await publishClientFor({ caption: CAPTION });
     await expect(assertPublishAllowed(client, 'co1', 'u1', CAPTION)).resolves.toMatchObject({ regulated: true });
   });
+
+  // ── The fallback discriminates on PRESENCE, not truthiness ───────────────────────────────────
+  //
+  // An EMPTY caption is not "this surface passed none" — it is "this surface will post nothing",
+  // and nothing carries no disclaimer. Truthiness conflated the two: the guard silently verified the
+  // STORED disclaimer-bearing caption and cleared a publish whose payload was empty. Reachable on
+  // the ordinary path — `UnifiedPostModal` omits `text` when the box is cleared, and `extractCaption`
+  // had no graphic branch — so an image shipped to a regulated client's live account with no
+  // disclaimer while the audit trail recorded a clean clearance.
+  it('refuses an EMPTY request caption even though the stored one carries the disclaimer', async () => {
+    const client = await publishClientFor(APPROVED);
+    await expect(assertPublishAllowed(client, 'co1', 'u1', ''))
+      .rejects.toMatchObject({ code: 'caption_missing_disclaimer' });
+  });
+
+  it('refuses a WHITESPACE-ONLY request caption on the same grounds', async () => {
+    const client = await publishClientFor(APPROVED);
+    await expect(assertPublishAllowed(client, 'co1', 'u1', '   \n  '))
+      .rejects.toMatchObject({ code: 'caption_missing_disclaimer' });
+  });
+
+  it('null is still "passed none" — the dry-run surfaces keep their stored-caption fallback', async () => {
+    const client = await publishClientFor(APPROVED);
+    await expect(assertPublishAllowed(client, 'co1', 'u1', null)).resolves.toMatchObject({ regulated: true });
+  });
+
+  // ── Enforcement keys off the CONDITION, never the precedence-derived label ────────────────────
+  //
+  // `docs/solutions/security-issues/fail-closed-compliance-guards-two-bypass-classes.md` Rule 1.
+  // A populated `audio_file` used to flip `format` to 'audio' while the graphic branch still ran —
+  // disarming all three caption controls on a row whose caption `extractBestText` returns FIRST and
+  // still ships. Same shape as the `hasVideo` bug the same file already documents.
+  it('a graphic that ALSO carries audio_file is still caption-enforced', async () => {
+    const infographic = { caption: CAPTION };
+    const row = { ...graphicRow(infographic), audio_file: 'https://cdn/a.mp3' };
+    const art = await loadPieceArtifact(makeClient({ content_outputs: row }), 'co1');
+    expect(art.isGraphic).toBe(true);
+    const client = makeClient({
+      content_outputs: row,
+      runs: { client_workspace_id: 'ws1' },
+      compliance_workspace_config: { jurisdiction: 'UAE' },
+      compliance_pieces: { ...PIECE, status: 'approved', current_approval_id: 'appr1' },
+      compliance_approvals: {
+        approved_artifact_hash: computeArtifactHash(art.hashInput),
+        ruleset_snapshot_id: 'snap1',
+        superseded_at: null,
+      },
+      compliance_ruleset_snapshots: { content_hash: 'RHASH' },
+    });
+    await expect(assertPublishAllowed(client, 'co1', 'u1', CAPTION))
+      .rejects.toMatchObject({ code: 'caption_missing_disclaimer' });
+  });
+
+  it('a graphic that ALSO carries carousel_copy keeps its caption on the artifact', async () => {
+    // The carousel branch used to claim such a row and hand back `graphicCaption: null`, which
+    // silently disarmed every caption control while the caption still shipped.
+    const row = { ...graphicRow({ caption: CAPTION }), carousel_copy: { caption: 'slides' } };
+    const art = await loadPieceArtifact(makeClient({ content_outputs: row }), 'co1');
+    expect(art.isGraphic).toBe(true);
+    expect(art.graphicCaption).toBe(CAPTION);
+  });
+
+  // ── Drift on a re-entrant channel is named as drift ───────────────────────────────────────────
+  it('a further channel on a PUBLISHED piece reports ruleset staleness, not a caption defect', async () => {
+    // The stale re-queue only fires from `approved` (the transition matrix has no
+    // published → in_approval_queue edge). Without this, channel 2 of a multi-channel publish was
+    // told its caption was defective — blaming the operator for the caption that was approved.
+    const row = graphicRow({ caption: CAPTION });
+    const art = await loadPieceArtifact(makeClient({ content_outputs: row }), 'co1');
+    const client = makeClient({
+      content_outputs: row,
+      runs: { client_workspace_id: 'ws1' },
+      compliance_workspace_config: { jurisdiction: 'UAE' },
+      compliance_pieces: { ...PIECE, status: 'published', current_approval_id: 'appr1' },
+      compliance_approvals: {
+        approved_artifact_hash: computeArtifactHash(art.hashInput),
+        ruleset_snapshot_id: 'snap1',
+        superseded_at: null,
+      },
+      compliance_ruleset_snapshots: { content_hash: 'A-DIFFERENT-HASH' },
+    });
+    await expect(assertPublishAllowed(client, 'co1', 'u1', CAPTION))
+      .rejects.toMatchObject({ code: 'ruleset_stale' });
+  });
+});
+
+describe('the gate never authors published copy, and never self-blocks on its own disclaimer', () => {
+  it('submit REFUSES a graphic with no caption instead of inventing a disclaimer-only one', async () => {
+    // `composeDisclosedCaption(null, block)` returns the disclaimer alone, so a caption-less graphic
+    // used to leave submit captioned solely with a legal warning — and that also made approve's
+    // documented "nothing to disclaim on is a refusal" guard unreachable through the real flow.
+    const row = graphicRow({ status: 'completed', image_url: 'https://cdn/x.png' });
+    const client = makeClient({
+      compliance_pieces: { ...PIECE, status: 'draft' },
+      compliance_workspace_config: { jurisdiction: 'UAE', brand_pack_ready: true },
+      compliance_workspace_approvers: { id: 'appr-row' },
+      content_outputs: row,
+    });
+    await expect(submitForApproval(client, { pieceId: 'p1', userId: 'creator' }))
+      .rejects.toMatchObject({ code: 'content_missing' });
+    // …and the row is untouched: no caption was manufactured.
+    expect((row.infographic_image as Row).caption).toBeUndefined();
+  });
+
+  it('submit applies the 2,200-char ceiling, clamping the body and keeping the disclaimer whole', async () => {
+    // The helper's own clamp test picks its own `maxChars`, which proves nothing about the GATE —
+    // dropping `GRAPHIC_CAPTION_MAX_CHARS` from the call site left the suite fully green. This is
+    // the end-to-end assertion: it is the reason `caption-limits.ts` was extracted at all.
+    const long = 'x'.repeat(3000);
+    const row = graphicRow({ caption: long });
+    const patches: Array<[string, Row]> = [];
+    const client = makeClient(
+      {
+        compliance_pieces: { ...PIECE, status: 'draft' },
+        compliance_workspace_config: { jurisdiction: 'UAE', brand_pack_ready: true },
+        compliance_workspace_approvers: { id: 'appr-row' },
+        content_outputs: row,
+      },
+      { onUpdate: (t, p) => patches.push([t, p]) },
+    );
+
+    await submitForApproval(client, { pieceId: 'p1', userId: 'creator' });
+
+    const next = patches.filter(([t]) => t === 'content_outputs')[0][1].infographic_image as Row;
+    const caption = next.caption as string;
+    expect(caption.length).toBeLessThanOrEqual(2200);
+    expect(caption).toContain(DISCLAIMER); // the disclaimer is never what gets cut
+  });
+
+  it('the advisory scan does not flag a prohibited phrase that only occurs inside the disclaimer', async () => {
+    // A firm may mandate a disclaimer whose wording contains a phrase its own ruleset prohibits (the
+    // AE-DFSA baseline ships `no risk`, and a firm may raise it to `fail`). Scanning the gate's own
+    // injected text would make the piece unpublishable and blame the operator's copy for it.
+    activeRuleset = {
+      ...DISCLAIMER_RULESET,
+      rules: [
+        {
+          id: 'd1', jurisdiction: 'UAE', format: null, category: null,
+          ruleType: 'required_disclaimer' as const, pattern: null,
+          disclaimerText: 'There is no risk-free investment.',
+          severity: 'fail' as const, overridable: false, source: 'baseline' as const,
+        },
+        {
+          id: 'p1', jurisdiction: 'UAE', format: null, category: null,
+          ruleType: 'prohibited_phrase' as const, pattern: 'no risk', disclaimerText: null,
+          severity: 'fail' as const, overridable: true, source: 'baseline' as const,
+        },
+      ],
+    };
+    const row = graphicRow({ caption: CAPTION });
+    const client = makeClient({
+      compliance_pieces: { ...PIECE, status: 'draft' },
+      compliance_workspace_config: { jurisdiction: 'UAE', brand_pack_ready: true },
+      compliance_workspace_approvers: { id: 'appr-row' },
+      content_outputs: row,
+    });
+    await submitForApproval(client, { pieceId: 'p1', userId: 'creator' });
+
+    // The caption now literally contains "no risk-free investment" because the gate put it there.
+    const written = (row.infographic_image as Row).caption as string;
+    expect(written).toContain('no risk-free investment');
+
+    const detail = appendAuditAndTransition.mock.calls.at(-1)?.[1] as {
+      detail?: { advisoryReport?: { status?: string; flags?: unknown[] } };
+    };
+    // Assert on the REAL key. Reading a misspelt one compares `undefined !== 'fail'` and passes
+    // whatever the code does — the vacuity this whole review round was about.
+    expect(detail?.detail?.advisoryReport).toBeDefined();
+    expect(detail?.detail?.advisoryReport?.flags).toEqual([]);
+    expect(detail?.detail?.advisoryReport?.status).not.toBe('fail');
+  });
 });

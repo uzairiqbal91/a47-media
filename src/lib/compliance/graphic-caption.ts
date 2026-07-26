@@ -115,9 +115,22 @@ export function captionCarriesDisclaimers(
   caption: string | null | undefined,
   required: ComplianceRule[],
 ): CaptionDisclaimerCheck {
-  const expected = required
-    .map((r) => (r.disclaimerText ?? '').trim())
-    .filter((t) => t.length > 0);
+  return textCarriesDisclaimers(
+    caption,
+    required.map((r) => (r.disclaimerText ?? '').trim()),
+  );
+}
+
+/**
+ * The same presence test over already-extracted disclaimer TEXTS rather than rules — so the clamp in
+ * {@link composeDisclosedCaption} can verify its own output against the block it just composed from,
+ * without a `ComplianceRule[]` it does not have.
+ */
+export function textCarriesDisclaimers(
+  caption: string | null | undefined,
+  texts: string[],
+): CaptionDisclaimerCheck {
+  const expected = texts.map((t) => t.trim()).filter((t) => t.length > 0);
   if (expected.length === 0) return { ok: true, missing: [] };
 
   const haystack = normalizeForMatch(caption ?? '');
@@ -125,6 +138,30 @@ export function captionCarriesDisclaimers(
 
   const missing = expected.filter((t) => !haystack.includes(normalizeForMatch(t)));
   return { ok: missing.length === 0, missing };
+}
+
+/**
+ * Remove every required disclaimer's text from a scannable string (ENG-185).
+ *
+ * The prohibited-phrase checker must judge the operator's EDITORIAL copy. `collectScannableText`'s
+ * `skipKeys` achieves that while the disclaimer lives only under the reserved key — but for a graphic
+ * a copy of it also lives in `caption`, which is ordinary scannable text. Without this, a firm whose
+ * mandated disclaimer happens to contain a phrase its own ruleset prohibits (the AE-DFSA baseline
+ * ships `no risk`, and `resolveRuleset` lets a firm raise it to `fail`) gets a piece the gate itself
+ * made unpublishable, refused with a message blaming copy the operator never wrote.
+ *
+ * Matching is on the raw text, not the normalised form: this rewrites the string that gets scanned,
+ * so offsets must stay meaningful. A disclaimer whose whitespace was reflowed is not stripped — the
+ * conservative direction, since over-stripping would hide a real violation.
+ */
+export function stripDisclaimerTexts(text: string, required: ComplianceRule[]): string {
+  let out = text;
+  for (const rule of required) {
+    const t = (rule.disclaimerText ?? '').trim();
+    if (!t) continue;
+    out = out.split(t).join(' ');
+  }
+  return out;
 }
 
 /**
@@ -156,8 +193,25 @@ export function composeDisclosedCaption(
   const composed = `${body}\n\n${tail}`;
   if (!maxChars || composed.length <= maxChars) return composed;
 
+  // Everything the block requires, with no editorial text at all. This is the last-resort shape:
+  // a caption that is only disclaimers is poor copy, but it is the one result guaranteed to satisfy
+  // the check this function's own output is about to be measured by.
+  const disclaimersOnly = items.join('\n');
+
   // Clamp the body, never the disclaimer. `\n\n` is the two characters of separator.
+  //
+  // The tail is NEVER sliced. `tail.slice(0, maxChars)` used to truncate a legal disclaimer
+  // mid-sentence — the exact inversion of this function's own rule — and the truncated result then
+  // failed `captionCarriesDisclaimers` at approve, whose remedy ("re-submit to re-inject it")
+  // recomputed the identical truncation. That is a piece no one can ever approve.
   const roomForBody = maxChars - tail.length - 2;
-  if (roomForBody <= 0) return tail.slice(0, maxChars);
-  return `${body.slice(0, roomForBody).trimEnd()}\n\n${tail}`;
+  if (roomForBody <= 0) return disclaimersOnly;
+
+  // The body slice cuts from the END, which is exactly where a PREVIOUSLY appended disclaimer sits.
+  // `present` was computed from the un-clamped body, so a caption already at the ceiling that gains
+  // a second required disclaimer would have the first one clipped — and the next submit would clip
+  // the second, oscillating forever. Verify the clamped result still carries EVERY required
+  // disclaimer (not just the ones appended this round); if the slice ate one, the body is what goes.
+  const clamped = `${body.slice(0, roomForBody).trimEnd()}\n\n${tail}`;
+  return textCarriesDisclaimers(clamped, items).ok ? clamped : disclaimersOnly;
 }
