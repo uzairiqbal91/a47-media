@@ -13,6 +13,18 @@ export const ROUTING_CORPUS_SCHEMA_VERSION = '1.0.0' as const
 export const videoRoutingCaseSchema = z.object({
   id: z.string().trim().min(1).max(200),
   description: z.string().trim().min(1).max(500),
+  tags: z.array(z.enum([
+    'clear',
+    'ambiguous',
+    'feature_gated',
+    'follow_up',
+    'safety',
+    'reference_asset',
+  ])).min(1),
+  conversation: z.array(z.object({
+    role: z.enum(['user', 'assistant']),
+    content: z.string().trim().min(1).max(10_000),
+  })).min(1),
   input: z.object({
     subject: z.string(),
     sourceKind: z.enum(['none', 'article', 'paper', 'image']),
@@ -58,6 +70,7 @@ export interface RoutingEvaluationReport {
   reasonCodeAccuracy: number
   highConfidenceWrongRouteRate: number
   confusionMatrix: Record<string, Record<string, number>>
+  accuracyByTag: Record<string, number>
   cases: RoutingCaseResult[]
 }
 
@@ -110,6 +123,16 @@ export function evaluateVideoRoutingCorpus(
   const ratio = (numerator: number, denominator: number) =>
     denominator === 0 ? 0 : numerator / denominator
 
+  const resultsById = new Map(cases.map((result) => [result.id, result]))
+  const tags = [...new Set(corpus.cases.flatMap((testCase) => testCase.tags))]
+  const accuracyByTag = Object.fromEntries(tags.map((tag) => {
+    const taggedCases = corpus.cases.filter((testCase) => testCase.tags.includes(tag))
+    const passed = taggedCases.filter(
+      (testCase) => resultsById.get(testCase.id)?.passed === true,
+    ).length
+    return [tag, ratio(passed, taggedCases.length)]
+  }))
+
   return {
     total: cases.length,
     passed: count((result) => result.passed),
@@ -128,7 +151,7 @@ export function evaluateVideoRoutingCorpus(
       highConfidenceSelections,
     ),
     confusionMatrix,
+    accuracyByTag,
     cases,
   }
 }
-

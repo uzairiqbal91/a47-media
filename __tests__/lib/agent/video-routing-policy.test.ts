@@ -43,6 +43,12 @@ describe('video routing corpus', () => {
     expect(report.clarificationAccuracy).toBe(1)
     expect(report.reasonCodeAccuracy).toBe(1)
     expect(report.highConfidenceWrongRouteRate).toBe(0)
+    expect(report.accuracyByTag).toMatchObject({
+      ambiguous: 1,
+      clear: 1,
+      feature_gated: 1,
+      follow_up: 1,
+      safety: 1,
+    })
   })
 })
-
