@@ -434,7 +434,13 @@ function renderPersistedSuccess(
   )
 }
 
-function createHandlerEffects(input: {
+/**
+ * Exported as a test seam. The settle rules here mirror `transition_agent_effect_operation`, and every
+ * handler suite mocks this object away, which is how a fenced operation that could never record its
+ * success reached production (ENG-193). `__tests__/operation-settlement.test.ts` drives the real thing
+ * against a ledger double that enforces the SQL guards.
+ */
+export function createHandlerEffects(input: {
   ledger: AgentEffectLedger
   effect: ClaimedAgentEffect
   operation: ClaimedAgentEffectOperation

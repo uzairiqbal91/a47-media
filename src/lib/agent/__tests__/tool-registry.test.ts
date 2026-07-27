@@ -293,18 +293,33 @@ describe('production agent tool registry', () => {
       const contract = pipeline.operationCheckpoints[operationKey]!
       expect(contract.schema.safeParse(examples[operationKey]).success, operationKey).toBe(true)
       expect(contract.renderSafeCheckpoint(examples[operationKey])).toEqual(examples[operationKey])
-      expect(contract.schema.safeParse({ ...examples[operationKey] as object, extra: true }).success)
-        .toBe(false)
+      // Extra working-payload keys are stripped into the ledger, not rejected. Handlers from
+      // `createDefaultContentPipelineOperations` return them; `.strict()` left those ops
+      // unsettled after the fence fix (ENG-193).
+      const withExtra = { ...examples[operationKey] as object, extra: true }
+      const stripped = contract.schema.safeParse(withExtra)
+      expect(stripped.success, operationKey).toBe(true)
+      expect(stripped.data).toEqual(examples[operationKey])
+      expect(stripped.data).not.toHaveProperty('extra')
     }
 
     const prepare = pipeline.operationCheckpoints.prepare!
+    // Unknown sibling keys strip away — only `runId` lands in the durable checkpoint.
     expect(prepare.schema.safeParse({
       runId: 'run-1',
       id: 'provider-1',
       status: 'completed',
       output: { unsafe: true },
       usage: { credits: 1 },
-    }).success).toBe(false)
+    }).success).toBe(true)
+    expect(prepare.schema.safeParse({
+      runId: 'run-1',
+      id: 'provider-1',
+      status: 'completed',
+      output: { unsafe: true },
+      usage: { credits: 1 },
+    }).data).toEqual({ runId: 'run-1' })
+    // A wholly wrong shape (tool output wrapping) still fails — required keys missing.
     expect(prepare.schema.safeParse({
       success: true,
       data: {
@@ -403,8 +418,15 @@ describe('production agent tool registry', () => {
         const contract = registration.operationCheckpoints[operationKey]!
         expect(contract.schema.safeParse(example).success).toBe(true)
         expect(contract.renderSafeCheckpoint(example)).toEqual(example)
-        expect(contract.schema.safeParse({ ...example as object, unexpected: true }).success)
-          .toBe(false)
+        const withUnexpected = { ...example as object, unexpected: true }
+        const parsedExtra = contract.schema.safeParse(withUnexpected)
+        if (registration.name === 'generate_full_pipeline') {
+          // Pipeline handlers return working payloads alongside identity fields; strip, don't reject.
+          expect(parsedExtra.success).toBe(true)
+          expect(parsedExtra.data).toEqual(example)
+        } else {
+          expect(parsedExtra.success).toBe(false)
+        }
       }
     }
   })

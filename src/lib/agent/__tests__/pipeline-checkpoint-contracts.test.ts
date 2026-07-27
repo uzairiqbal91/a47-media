@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest'
+
+import { getAgentToolRegistration } from '@/lib/agent/tool-registry'
+import { TOOL_OPERATION_CHECKPOINT_SCHEMAS } from '@/lib/agent/tool-operation-checkpoints'
+
+/**
+ * Real returns from `createDefaultContentPipelineOperations` — not the trimmed fixtures the
+ * registry suite used. `.strict()` on these schemas rejected the extras and threw
+ * `INVALID_HANDLER_RESULT`, so the pipeline never settled past `select-angle` (ENG-193).
+ */
+const REAL_PIPELINE_RETURNS: Record<string, Record<string, unknown>> = {
+  prepare: { runId: 'run-1' },
+  'generate-angles': { runId: 'run-1', angleIds: ['angle-1'] },
+  'select-angle': { runId: 'run-1', selectedAngleId: 'angle-0' },
+  'build-storyboard': {
+    runId: 'run-1',
+    storyboardId: 'storyboard-v1',
+    storyboardData: { scenes: [{ id: 's1' }] },
+  },
+  'generate-content': {
+    runId: 'run-1',
+    contentOutputId: 'content-1',
+    format: 'Text',
+    isCarousel: false,
+    isAudio: false,
+    contentData: { body: '…' },
+    isGraphicQueued: false,
+  },
+  'run-compliance': {
+    runId: 'run-1',
+    contentOutputId: 'content-1',
+    compliancePieceId: null,
+    gatedForApproval: true,
+  },
+  'render-carousel': { runId: 'run-1', contentOutputId: 'content-1', skipped: true },
+  'synthesize-audio': { runId: 'run-1', contentOutputId: 'content-1', skipped: true },
+  finalize: { runId: 'run-1', contentOutputId: 'content-1' },
+}
+
+describe('generate_full_pipeline checkpoint contracts vs real handler returns', () => {
+  const registration = getAgentToolRegistration('generate_full_pipeline')!
+  const schemas = TOOL_OPERATION_CHECKPOINT_SCHEMAS.generate_full_pipeline
+
+  it('accepts every real orchestrator return and strips working payloads from the ledger', () => {
+    for (const operationKey of registration.operationKeys) {
+      const value = REAL_PIPELINE_RETURNS[operationKey]
+      expect(value, operationKey).toBeDefined()
+
+      const parsed = schemas[operationKey]!.safeParse(value)
+      expect(parsed.success, `${operationKey}: ${JSON.stringify(parsed.error?.issues)}`).toBe(true)
+
+      // Working payloads stay out of the durable checkpoint — strip, don't reject.
+      expect(parsed.data).not.toHaveProperty('storyboardData')
+      expect(parsed.data).not.toHaveProperty('contentData')
+      expect(parsed.data).not.toHaveProperty('gatedForApproval')
+      expect(parsed.data).not.toHaveProperty('format')
+      expect(parsed.data).not.toHaveProperty('isCarousel')
+      expect(parsed.data).not.toHaveProperty('isAudio')
+      expect(parsed.data).not.toHaveProperty('isGraphicQueued')
+
+      // Projection must also succeed — this is the path markSucceeded takes.
+      expect(() => registration.operationCheckpoints[operationKey]!.renderSafeCheckpoint(value))
+        .not.toThrow()
+      const rendered = registration.operationCheckpoints[operationKey]!.renderSafeCheckpoint(value)
+      expect(Object.keys(rendered).length).toBeGreaterThan(0)
+    }
+  })
+})
