@@ -173,6 +173,22 @@ function stringArg(args: Record<string, unknown>, key: string): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+/**
+ * The R22 citation-only projection, applied to a `news.sources` row on the way back to the model:
+ * url/title/outlet/date only. The stored row also carries the fetched page excerpt and its hash, which
+ * exist for the publish-time claim check and must never re-enter model context (ENG-176 KTD24).
+ */
+function citationOnlySource(source: unknown): Record<string, unknown> {
+  const row = source && typeof source === 'object' ? source as Record<string, unknown> : {}
+  const url = typeof row.url === 'string' ? row.url : ''
+  return {
+    url,
+    ...(typeof row.title === 'string' ? { title: row.title } : {}),
+    ...(typeof row.source_name === 'string' ? { source_name: row.source_name } : {}),
+    ...(typeof row.published_date === 'string' ? { published_date: row.published_date } : {}),
+  }
+}
+
 function requirePrior(
   prior: Record<string, unknown>,
   key: string,
@@ -623,24 +639,30 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       }
     },
     async persistArticle(input) {
+      // `news_id` (uuid) is the article identity every consumer resolves on — `prepareRun` takes
+      // `articleNewsId`, and `news.id` is an unrelated bigint. Filtering on `id` matched nothing, so
+      // this operation never once settled (ENG-193).
       const { data: article, error } = await input.client
         .from('news')
-        .select('id, title, summary, sources')
-        .eq('id', input.articleId)
+        .select('news_id, title, summary, sources')
+        .eq('news_id', input.articleId)
         .eq('publisher_id', input.context.actorUserId)
         .single()
       if (error || !article) throw new Error('Persisted research article could not be loaded.')
       const sources = Array.isArray(article.sources) ? article.sources : []
       return {
-        checkpoint: { articleId: article.id },
+        checkpoint: { articleId: article.news_id },
         result: {
           success: true,
           data: {
-            article_id: article.id,
+            article_id: article.news_id,
             title: article.title,
             summary: article.summary,
             source_count: sources.length,
-            sources,
+            // CITATION-ONLY, matching the inline path's return (ENG-176 KTD24). `news.sources` carries
+            // the fetched page excerpt and its hash; that text must not ride back into the model's next
+            // turn, so it is projected out here rather than left to the safe-output renderer.
+            sources: sources.map((source) => citationOnlySource(source)),
           },
         },
       }
