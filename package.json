@@ -11,6 +11,7 @@
     "test": "vitest",
     "test:run": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
+    "eval:agent-video-routing": "tsx scripts/evaluate-agent-video-routing.ts",
     "lint:rpc-guard": "node scripts/lint/check-rpc-trycatch.mjs"
   },
   "dependencies": {
