@@ -20,19 +20,17 @@ const WS = 'ws-1'
 const CO = 'co-1'
 
 function makeClient(co: Record<string, unknown> | null) {
-  const updates: Array<Record<string, unknown>> = []
+  const rpcCalls: Array<{ name: string; args: Record<string, unknown> }> = []
   const b: Record<string, unknown> = {}
-  b.from = () => b
-  b.select = () => b
-  b.eq = () => b
-  b.maybeSingle = async () => ({ data: co, error: null })
-  b.update = (vals: Record<string, unknown>) => { updates.push(vals); return b }
-  b.then = (res: (v: unknown) => unknown) => Promise.resolve({ error: null }).then(res)
-  return { client: b as never, updates }
+  b.rpc = async (name: string, args: Record<string, unknown>) => {
+    rpcCalls.push({ name, args })
+    return { data: co, error: null }
+  }
+  return { client: b as never, rpcCalls }
 }
 
-function co(reviewStatus = 'pending_review', sections: unknown[] = [{ title: 'S1', duration: 5, narration: 'a', image_prompt: 'p' }]) {
-  return { id: CO, review_status: reviewStatus, runs: { id: 'run-1', storyboard: { sections } } }
+function co(sections: unknown[] = [{ title: 'S1', duration: 5, narration: 'a', image_prompt: 'p' }]) {
+  return { assemblyId: CO, previousVersion: 4, version: 5, sceneId: 'scene-1', scene: sections[0] }
 }
 
 function authorize(client: never) {
@@ -45,7 +43,7 @@ const ctx = { params: Promise.resolve({ workspaceId: WS, id: CO }) }
 beforeEach(() => {
   vi.clearAllMocks()
   currentUser = { id: 'human-1' }
-  requestBody = { index: 0, narration: 'new narration' }
+  requestBody = { expectedVersion: 4, sceneId: 'scene-1', narration: 'new narration' }
 })
 
 describe('POST scene', () => {
@@ -59,7 +57,7 @@ describe('POST scene', () => {
     expect((await POST(req(), ctx)).status).toBe(403)
   })
 
-  it('400 when index is missing/invalid', async () => {
+  it('400 when sceneId is missing', async () => {
     requestBody = { narration: 'x' }
     const { client } = makeClient(co())
     authorize(client)
@@ -67,45 +65,36 @@ describe('POST scene', () => {
   })
 
   it('400 when nothing to update', async () => {
-    requestBody = { index: 0 }
-    const { client } = makeClient(co())
-    authorize(client)
-    expect((await POST(req(), ctx)).status).toBe(400)
-  })
-
-  it('409 when the storyboard is already approved (edits locked)', async () => {
-    const { client } = makeClient(co('approved'))
-    authorize(client)
-    expect((await POST(req(), ctx)).status).toBe(409)
-  })
-
-  it('409 when published', async () => {
-    const { client } = makeClient(co('published'))
-    authorize(client)
-    expect((await POST(req(), ctx)).status).toBe(409)
-  })
-
-  it('400 when the scene index is out of range', async () => {
-    requestBody = { index: 9, narration: 'x' }
+    requestBody = { expectedVersion: 4, sceneId: 'scene-1' }
     const { client } = makeClient(co())
     authorize(client)
     expect((await POST(req(), ctx)).status).toBe(400)
   })
 
   it('400 when image_prompt is empty/whitespace', async () => {
-    requestBody = { index: 0, image_prompt: '   ' }
+    requestBody = { expectedVersion: 4, sceneId: 'scene-1', image_prompt: '   ' }
     const { client } = makeClient(co())
     authorize(client)
     expect((await POST(req(), ctx)).status).toBe(400)
   })
 
-  it('200 mutation on a draft/pending_review storyboard', async () => {
-    requestBody = { index: 0, narration: 'updated line' }
-    const { client, updates } = makeClient(co('draft'))
+  it('200 delegates a stable-ID edit to the service-role CAS RPC', async () => {
+    requestBody = { expectedVersion: 4, sceneId: 'scene-1', narration: 'updated line' }
+    const { client, rpcCalls } = makeClient(co())
     authorize(client)
     const res = await POST(req(), ctx)
     expect(res.status).toBe(200)
-    const written = updates[0].storyboard as { sections: Array<{ narration: string }> }
-    expect(written.sections[0].narration).toBe('updated line')
+    expect(rpcCalls).toEqual([{
+      name: 'edit_agent_video_scene',
+      args: {
+        p_assembly_id: CO,
+        p_workspace_id: WS,
+        p_expected_version: 4,
+        p_scene_id: 'scene-1',
+        p_narration: 'updated line',
+        p_image_prompt: null,
+      },
+    }])
+    expect(await res.json()).toMatchObject({ version: 5, sceneId: 'scene-1' })
   })
 })

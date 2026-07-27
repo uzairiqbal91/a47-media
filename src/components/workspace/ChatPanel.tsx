@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useRef, useEffect, useCallback } from 'react'
+import type { UIMessage, UIMessageChunk } from 'ai'
 import { useWorkspace } from './WorkspaceProvider'
 import { ChatMessage, type ChatMessageData } from './ChatMessage'
 import {
@@ -19,14 +20,19 @@ import {
 } from 'lucide-react'
 import type { ChatSearchResult } from '@/lib/agent/chat-search'
 import { toast } from 'sonner'
-import type { AgentSSEEvent } from '@/lib/agent/agent-loop'
 import { uploadChatAttachment } from '@/app/w/[workspaceId]/actions'
+import {
+  createA47WorkflowChatTransport,
+  type ActiveAgentTaskSnapshot,
+} from '@/lib/agent/client/a47-workflow-chat-transport'
 import {
   MAX_CHAT_ATTACHMENTS_PER_TURN,
   MAX_CHAT_ATTACHMENT_BYTES,
 } from '@/lib/agent/chat-attachments'
+import { AgentTaskStatus } from './AgentTaskStatus'
+import { AgentApprovalCard } from './AgentApprovalCard'
+import { AgentTaskInputCard } from './AgentTaskInputCard'
 import { useChatSwitcher, type ConversationSummary } from './useChatSwitcher'
-
 
 interface DbMessage {
   id: string
@@ -96,6 +102,17 @@ export function stripTrailingStatus(msgs: ChatMessageData[]): ChatMessageData[] 
   return end === msgs.length ? msgs : msgs.slice(0, end)
 }
 
+function promoteDispatchingTask(
+  task: ActiveAgentTaskSnapshot | null,
+): ActiveAgentTaskSnapshot | null {
+  if (task?.status !== 'dispatching') return task
+  return {
+    ...task,
+    status: 'running',
+    currentStage: task.currentStage === 'dispatching' ? 'running' : task.currentStage,
+  }
+}
+
 function formatRelativeTime(dateStr: string): string {
   const diff = Date.now() - new Date(dateStr).getTime()
   const mins = Math.floor(diff / 60000)
@@ -111,27 +128,20 @@ function formatRelativeTime(dateStr: string): string {
 /** Tools whose completion produces a new feed item worth showing a "generating…" placeholder for. */
 const CONTENT_PRODUCING_TOOLS = new Set(['generate_full_pipeline', 'generate_avatar', 'render_video', 'generate_video'])
 
-/**
- * A chat image attachment (plan 2026-07-22-004, U4/R11). Uploads optimistically with a local
- * object-URL preview; `path` appears once the Server Action has stored it workspace-scoped.
- * Only `path`-carrying entries are sendable — Send stays disabled while any upload is in flight.
- */
 interface PendingAttachment {
   id: string
   name: string
   previewUrl: string
-  /** Normalized `{bucket}/{path}` from the upload action — what the chat route + tool call carry. */
   path?: string
   uploading: boolean
 }
 
-/** Free a chip's local object-URL preview. A signed/https previewUrl isn't a blob so this no-ops for
- *  it, and revokeObjectURL on an already-freed blob is harmless — safe to call on any discard. */
-function revokeBlobPreview(a: PendingAttachment) {
-  if (a.previewUrl.startsWith('blob:')) URL.revokeObjectURL(a.previewUrl)
+function revokeBlobPreview(attachment: PendingAttachment) {
+  if (attachment.previewUrl.startsWith('blob:')) {
+    URL.revokeObjectURL(attachment.previewUrl)
+  }
 }
 
-/** A one-line message inside the chat switcher (loading / empty). */
 function SwitcherNote({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex items-center gap-2 px-3 py-3 text-[11px] text-muted-foreground">
@@ -140,17 +150,6 @@ function SwitcherNote({ children }: { children: React.ReactNode }) {
   )
 }
 
-/**
- * One row in the chat switcher (ENG-119, U8).
- *
- * The row is a `button` that switches conversations, so the archive/restore control is a SIBLING
- * element, never nested inside it — a button inside a button is invalid HTML and browsers resolve it
- * unpredictably (the inner control's click can end up switching the chat instead of archiving it).
- * It also stops propagation, so a future wrapper click handler cannot re-introduce that bug.
- *
- * `archived` is derived from `archived_at`, NEVER from `archivedBy` — an archived chat whose archiver
- * was deleted carries a null archiver (KTD4) and must still read as archived.
- */
 function ConversationRow({
   conv,
   isCurrent,
@@ -170,27 +169,24 @@ function ConversationRow({
   const ActionIcon = action === 'archive' ? Archive : ArchiveRestore
   const actionLabel = action === 'archive' ? 'Archive chat' : 'Restore chat'
   return (
-    <div
-      className={`group flex items-start rounded-md transition-colors ${
-        isCurrent ? 'bg-primary/5' : 'hover:bg-muted/50'
-      }`}
-    >
+    <div className={`group flex items-start rounded-md transition-colors ${
+      isCurrent ? 'bg-primary/5' : 'hover:bg-muted/50'
+    }`}>
       <button
         onClick={() => onSelect(conv)}
         className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left text-foreground"
       >
-        <MessageSquare className="h-3.5 w-3.5 mt-0.5 flex-shrink-0 text-muted-foreground" />
+        <MessageSquare className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
-          <p className="font-sans text-xs font-medium truncate">
+          <p className="truncate font-sans text-xs font-medium">
             {conv.title}
-            {/* R15 — the tag rides the row wherever it is listed, not just in the Archived tab. */}
             {archived && (
-              <span className="ml-1.5 align-middle rounded border border-black/10 px-1 py-px text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+              <span className="ml-1.5 rounded border border-black/10 px-1 py-px align-middle text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
                 Archived
               </span>
             )}
           </p>
-          <p className="font-sans text-[10px] text-muted-foreground mt-0.5">
+          <p className="mt-0.5 font-sans text-[10px] text-muted-foreground">
             {archived && conv.archived_at
               ? `Archived ${formatRelativeTime(conv.archived_at)}${
                   conv.archivedBy ? ` by ${conv.archivedBy.name}` : ''
@@ -206,26 +202,20 @@ function ConversationRow({
         title={actionLabel}
         aria-label={actionLabel}
         disabled={busy}
-        onClick={(e) => {
-          e.stopPropagation()
+        onClick={(event) => {
+          event.stopPropagation()
           onAction(conv)
         }}
         className="mr-1.5 mt-1.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-black/5 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-50"
       >
-        {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ActionIcon className="h-3.5 w-3.5" />}
+        {busy
+          ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          : <ActionIcon className="h-3.5 w-3.5" />}
       </button>
     </div>
   )
 }
 
-/**
- * One chat-search hit (ENG-120, U11). Shares the conversation row's shape so swapping the list for
- * results reads as a filter, not a different panel.
- *
- * The snippet arrives as plain-text SEGMENTS, never as HTML: `ts_headline` does not escape the
- * user-authored message it wraps, so rendering it with dangerouslySetInnerHTML would be stored XSS.
- * React escapes each segment's text as a child.
- */
 function SearchResultRow({
   result,
   onSelect,
@@ -238,30 +228,27 @@ function SearchResultRow({
       onClick={() => onSelect(result)}
       className="flex w-full items-start gap-2 rounded-md px-3 py-2 text-left text-foreground transition-colors hover:bg-muted/50"
     >
-      <MessageSquare className="h-3.5 w-3.5 mt-0.5 flex-shrink-0 text-muted-foreground" />
+      <MessageSquare className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
-        <p className="font-sans text-xs font-medium truncate">
+        <p className="truncate font-sans text-xs font-medium">
           {result.title}
           {result.archived && (
-            <span className="ml-1.5 align-middle rounded border border-black/10 px-1 py-px text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <span className="ml-1.5 rounded border border-black/10 px-1 py-px align-middle text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
               Archived
             </span>
           )}
         </p>
-        <p className="font-sans text-[11px] text-muted-foreground mt-0.5 line-clamp-2">
+        <p className="mt-0.5 line-clamp-2 font-sans text-[11px] text-muted-foreground">
           {result.snippetSegments.length > 0
-            ? result.snippetSegments.map((seg, i) =>
-                seg.match ? (
-                  <mark key={i} className="bg-primary/15 text-foreground rounded-sm px-0.5">
-                    {seg.text}
+            ? result.snippetSegments.map((segment, index) =>
+                segment.match ? (
+                  <mark key={index} className="rounded-sm bg-primary/15 px-0.5 text-foreground">
+                    {segment.text}
                   </mark>
-                ) : (
-                  <span key={i}>{seg.text}</span>
-                ),
-              )
+                ) : <span key={index}>{segment.text}</span>)
             : result.snippet}
         </p>
-        <p className="font-sans text-[10px] text-muted-foreground mt-0.5">
+        <p className="mt-0.5 font-sans text-[10px] text-muted-foreground">
           {result.senderName ? `${result.senderName} · ` : ''}
           {formatRelativeTime(result.createdAt)}
         </p>
@@ -270,15 +257,37 @@ function SearchResultRow({
   )
 }
 
+function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null {
+  const task = (value as { task?: Record<string, unknown> | null })?.task
+  if (!task) return null
+  return {
+    taskId: String(task.id),
+    status: task.status as ActiveAgentTaskSnapshot['status'],
+    currentStage: typeof task.currentStage === 'string' ? task.currentStage : null,
+    statusReason: (task.waitReason ?? null) as ActiveAgentTaskSnapshot['statusReason'],
+    waitSequence: Number(task.waitSequence ?? 0),
+    streamTailIndex: Number.isInteger(task.streamTailIndex) ? Number(task.streamTailIndex) : null,
+    inputWaitSequence: Number.isInteger(task.inputWaitSequence) ? Number(task.inputWaitSequence) : null,
+    approvals: Array.isArray(task.pendingApprovals)
+      ? task.pendingApprovals.map((approval) => {
+          const row = approval as Record<string, unknown>
+          return {
+            id: String(row.id),
+            toolCallId: typeof row.toolCallId === 'string' ? row.toolCallId : null,
+            actionType: String(row.actionType),
+            safeSummary: String(row.safeSummary),
+            quotedMaxCredits: Number.isFinite(row.quotedMaxCredits as number)
+              ? Number(row.quotedMaxCredits)
+              : undefined,
+            expiresAt: typeof row.expiresAt === 'string' ? row.expiresAt : undefined,
+          }
+        })
+      : [],
+  }
+}
+
 export function ChatPanel() {
-  const {
-    workspace,
-    viewerName,
-    bumpFeedRefresh,
-    setPendingGeneration,
-    setPendingGenerationConversationId,
-    setActiveConversationId,
-  } = useWorkspace()
+  const { workspace, viewerName, bumpFeedRefresh, setPendingGeneration, setActiveConversationId } = useWorkspace()
   const [messages, setMessages] = useState<ChatMessageData[]>([])
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
@@ -287,70 +296,217 @@ export function ChatPanel() {
   // Whether the viewer may post in the LOADED conversation (R13). A new chat (null id) is always
   // replyable; a loaded conversation follows its `canReply` flag from the conversations API.
   const [canReply, setCanReply] = useState(true)
-  /**
-   * Whether the LOADED conversation is archived (ENG-119). Separate from `canReply` because the two
-   * read-only reasons are different and the operator needs to be told which one applies: `canReply`
-   * false means "someone else's chat", this means "retired — restore it to reply". The server enforces
-   * it (409 in the chat route); this is the affordance that stops the operator typing into a chat
-   * whose reply nobody would ever see.
-   */
   const [loadedArchived, setLoadedArchived] = useState(false)
-  // Owned here, not by useChatSwitcher: switchConversation and handleNewChat close the panel, and
-  // both are defined before the hook runs. The hook reads the flag to avoid fetching for a panel
-  // nobody is looking at.
   const [dropdownOpen, setDropdownOpen] = useState(false)
-  // The MESSAGE AREA's loading state — deliberately separate from the switcher's `loadingList`
-  // (ENG-118). Only `switchConversation` sets it: a fresh chat has no messages to wait for, so gating
-  // the message area on the list fetch flashed a spinner over an empty chat on every workspace entry.
   const [loadingMessages, setLoadingMessages] = useState(false)
-  /**
-   * Set when a selected result's message is NOT among the messages the route returned (it caps at
-   * the last 200). Rendering an honest note beats a `scrollIntoView` that silently no-ops, which is
-   * what a naive jump does and reads as a broken feature (KTD5).
-   */
   const [jumpNote, setJumpNote] = useState<string | null>(null)
-  /**
-   * Jump armed by a search selection, consumed once its conversation's messages have rendered.
-   *
-   * Carries the CONVERSATION id, not just the message id: the arm outlives its own switch (New Chat,
-   * or clicking a different chat, while the search-triggered fetch is still in flight), and a bare
-   * message id would then be consumed against whatever conversation is on screen — painting the
-   * "older than loaded" note in a fresh or unrelated chat. The effect drops any arm whose `convId`
-   * is not the open conversation.
-   */
   const [pendingJump, setPendingJump] = useState<{ convId: string; messageId: string } | null>(null)
-  /** Fade timer for the jump highlight — a ref, not the effect's cleanup (see the jump effect). */
-  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const messagesContainerRef = useRef<HTMLDivElement>(null)
-  /**
-   * The live conversation id, for async callbacks that must not read a stale closure. `handleArchive`
-   * decides the R18 reset AFTER its request resolves; reading the captured `conversationId` there
-   * meant archiving the open chat, then switching to another one before the response landed, still
-   * reset the panel — wiping a chat the operator had already moved to (and, via R18 → R1, its
-   * content detail).
-   */
-  const conversationIdRef = useRef<string | null>(null)
+  const [activeTask, setActiveTask] = useState<ActiveAgentTaskSnapshot | null>(null)
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   const [dragOver, setDragOver] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
-  // Monotonic switch counter — a message fetch only writes state if it is still the newest switch
-  // (bumped by switchConversation and handleNewChat).
   const switchGenerationRef = useRef(0)
-  // toolCallIds of in-flight content-producing tools, so we can post a clear completion note on success.
-  const contentToolIdsRef = useRef<Set<string>>(new Set())
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const messagesContainerRef = useRef<HTMLDivElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const attachInputRef = useRef<HTMLInputElement>(null)
+  const conversationIdRef = useRef<string | null>(conversationId)
+  const recoveredConversationRef = useRef<string | null>(null)
+  const streamScopeRef = useRef(0)
 
   // Share the open conversation with the workspace so the Chat+Feed panel scopes to this session.
-  // Also mirror it into a ref for async callbacks (see `conversationIdRef`).
   useEffect(() => {
     conversationIdRef.current = conversationId
     setActiveConversationId(conversationId)
   }, [conversationId, setActiveConversationId])
 
-  // Close the switcher on an outside click.
+  // Auto-scroll only when new messages are added (not on content updates)
+  const prevMessageCountRef = useRef(0)
+  useEffect(() => {
+    if (messages.length > prevMessageCountRef.current) {
+      if (typeof messagesEndRef.current?.scrollIntoView === 'function') {
+        messagesEndRef.current.scrollIntoView({ behavior: 'smooth' })
+      }
+    }
+    prevMessageCountRef.current = messages.length
+  }, [messages])
+
+  // Cleanup AbortController on unmount
+  useEffect(() => {
+    return () => {
+      streamScopeRef.current += 1
+      abortRef.current?.abort()
+    }
+  }, [])
+
+  const detachCurrentStream = useCallback(() => {
+    streamScopeRef.current += 1
+    abortRef.current?.abort()
+    abortRef.current = null
+    setStreaming(false)
+    setActiveTask(null)
+    setPendingGeneration(false)
+  }, [setPendingGeneration])
+
+  const createTransport = useCallback((
+    conversation: string | null = conversationId,
+    scope = streamScopeRef.current,
+    initialStartIndex?: number,
+  ) => (
+    createA47WorkflowChatTransport({
+      workspaceId: workspace.id,
+      conversationId: conversation,
+      initialStartIndex,
+      onTaskId: (taskId) => {
+        if (streamScopeRef.current !== scope) return
+        setActiveTask((current) => current
+          ? { ...current, taskId }
+          : {
+              taskId,
+              status: 'dispatching',
+              currentStage: 'dispatching',
+              statusReason: null,
+              waitSequence: 0,
+              streamTailIndex: null,
+              approvals: [],
+            })
+      },
+      onConversationId: (nextConversationId) => {
+        if (streamScopeRef.current !== scope) return
+        conversationIdRef.current = nextConversationId
+        recoveredConversationRef.current = nextConversationId
+        setConversationId(nextConversationId)
+        setActiveConversationId(nextConversationId)
+      },
+      onStreamTailIndex: (streamTailIndex) => {
+        if (streamScopeRef.current !== scope) return
+        setActiveTask((current) => current ? { ...current, streamTailIndex } : current)
+      },
+      onChatEnd: () => {
+        if (streamScopeRef.current === scope) setActiveTask(null)
+      },
+    })
+  ), [conversationId, setActiveConversationId, workspace.id])
+
+  const consumeWorkflowStream = useCallback(async (
+    stream: ReadableStream<UIMessageChunk> | null,
+    options: { conversationId: string | null; scope: number; clearOnFinish?: boolean },
+  ) => {
+    if (!stream) return
+    const reader = stream.getReader()
+    let currentTextId: string | null = null
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (streamScopeRef.current !== options.scope) break
+        const chunk = value as UIMessageChunk
+        switch (chunk.type) {
+          case 'text-start':
+            setActiveTask(promoteDispatchingTask)
+            currentTextId = `agent-${chunk.id}`
+            setMessages((prev) => stripTrailingStatus(prev))
+            break
+          case 'text-delta': {
+            setActiveTask(promoteDispatchingTask)
+            const messageId = `agent-${chunk.id || currentTextId || crypto.randomUUID()}`
+            setMessages((prevRaw) => {
+              const prev = stripTrailingStatus(prevRaw)
+              const idx = prev.findIndex((message) => message.id === messageId)
+              if (idx >= 0) {
+                const updated = [...prev]
+                updated[idx] = { ...updated[idx], content: `${updated[idx].content}${chunk.delta}` }
+                return updated
+              }
+              return [
+                ...prev,
+                { id: messageId, role: 'agent', messageType: 'text', content: chunk.delta },
+              ]
+            })
+            break
+          }
+          case 'tool-input-available':
+          case 'tool-input-start':
+            setActiveTask(promoteDispatchingTask)
+            if (CONTENT_PRODUCING_TOOLS.has(chunk.toolName)) setPendingGeneration(true)
+            setMessages((prevRaw) => {
+              const prev = stripTrailingStatus(prevRaw)
+              const messageId = `tool-${chunk.toolCallId}`
+              if (prev.some((message) => message.id === messageId)) return prev
+              return [
+                ...prev,
+                {
+                  id: messageId,
+                  role: 'agent',
+                  messageType: 'tool_call',
+                  content: `Calling ${chunk.toolName}`,
+                  metadata: { toolName: chunk.toolName, toolCallId: chunk.toolCallId },
+                },
+              ]
+            })
+            break
+          case 'tool-output-available':
+          case 'tool-output-error': {
+            const failed = chunk.type === 'tool-output-error'
+            setMessages((prev) => prev.map((message) => message.id === `tool-${chunk.toolCallId}`
+              ? {
+                  ...message,
+                  content: `${message.metadata?.toolName ?? 'Tool'}: ${failed ? 'Failed' : 'Done'}`,
+                  metadata: {
+                    ...message.metadata,
+                    done: true,
+                    success: !failed,
+                    result: chunk.type === 'tool-output-available' ? chunk.output : undefined,
+                    errorText: chunk.type === 'tool-output-error' ? chunk.errorText : undefined,
+                  },
+                }
+              : message))
+            setPendingGeneration(false)
+            break
+          }
+          case 'error':
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `err-${crypto.randomUUID()}`,
+                role: 'system',
+                messageType: 'error',
+                content: chunk.errorText,
+              },
+            ])
+            break
+          case 'finish':
+            if (options.clearOnFinish) setActiveTask(null)
+            setStreaming(false)
+            setPendingGeneration(false)
+            bumpFeedRefresh()
+            if (options.conversationId) {
+              fetch(`/api/agent/${workspace.id}/conversations/${options.conversationId}/messages`)
+                .then((response) => (response.ok ? response.json() : null))
+                .then((data) => {
+                  if (streamScopeRef.current !== options.scope) return
+                  if (data?.messages) {
+                    setMessages((prev) => reconcileMessages(prev, data.messages.map(mapDbMessage)))
+                  }
+                })
+                .catch(() => undefined)
+            }
+            break
+          case 'abort':
+            setStreaming(false)
+            break
+          default:
+            break
+        }
+      }
+    } finally {
+      reader.releaseLock()
+    }
+  }, [bumpFeedRefresh, setPendingGeneration, workspace.id])
+
+  // Close dropdown on outside click
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
@@ -363,46 +519,89 @@ export function ChatPanel() {
     }
   }, [dropdownOpen])
 
-  // Auto-scroll only when new messages are added (not on content updates)
-  const prevMessageCountRef = useRef(0)
-  useEffect(() => {
-    if (messages.length > prevMessageCountRef.current) {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-    }
-    prevMessageCountRef.current = messages.length
-  }, [messages])
+  const loadActiveTask = useCallback(async (nextConversationId: string) => {
+    const scope = ++streamScopeRef.current
+    try {
+      const response = await fetch(
+        `/api/agent/${workspace.id}/conversations/${nextConversationId}/active-task`,
+      )
+      if (!response.ok) return
+      const snapshot = snapshotFromActiveTask(await response.json())
+      if (
+        conversationIdRef.current !== nextConversationId
+        || streamScopeRef.current !== scope
+      ) return
+      setActiveTask(snapshot)
+      if (!snapshot) return
 
-  // Cleanup AbortController on unmount
+      setStreaming(true)
+      const controller = new AbortController()
+      abortRef.current = controller
+      const stream = await createTransport(
+        nextConversationId,
+        scope,
+        -50,
+      ).reconnectToStream({
+        chatId: snapshot.taskId,
+        startIndex: -50,
+        abortSignal: controller.signal,
+      } as never)
+      void consumeWorkflowStream(stream as ReadableStream<UIMessageChunk> | null, {
+        conversationId: nextConversationId,
+        scope,
+        clearOnFinish: true,
+      }).catch((error) => {
+        if (
+          streamScopeRef.current === scope
+          && (error as Error).name !== 'AbortError'
+        ) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `err-${crypto.randomUUID()}`,
+              role: 'system',
+              messageType: 'error',
+              content: 'Connection to agent lost. Please try again.',
+            },
+          ])
+        }
+      }).finally(() => {
+        if (streamScopeRef.current === scope) {
+          setStreaming(false)
+          abortRef.current = null
+        }
+      })
+    } catch {
+      // Active-task recovery is best effort; persisted messages remain visible.
+      if (streamScopeRef.current === scope) {
+        setStreaming(false)
+        abortRef.current = null
+      }
+    }
+  }, [consumeWorkflowStream, createTransport, workspace.id])
+
   useEffect(() => {
-    return () => { abortRef.current?.abort() }
-  }, [])
+    if (!conversationId || recoveredConversationRef.current === conversationId) return
+    recoveredConversationRef.current = conversationId
+    void loadActiveTask(conversationId)
+  }, [conversationId, loadActiveTask])
 
   // Switch to a different conversation
   const switchConversation = useCallback(async (conv: ConversationSummary) => {
-    // Generation guard, same shape as ContentFeed's `fetchGeneration`. Without it a message fetch
-    // that lands AFTER the operator moved on writes the wrong conversation's history into the panel:
-    // switch A→B fast enough and A's slower response overwrites B's, and New Chat mid-switch leaves
-    // the spinner up and then paints the old chat's messages into what is supposed to be an empty
-    // one. That is the same stale-state class as ENG-121, so it must not survive in this file.
-    const gen = ++switchGenerationRef.current
-    // Abort a streaming turn, same as handleNewChat. Without it the abandoned SSE reader keeps
-    // writing into the chat we are switching TO, and the end-of-turn reconcile — keyed to the OLD
-    // conversation's captured streamConversationId — repopulates it with that chat's history. #445
-    // closed this for the New Chat / archive paths; a switcher row and a search hit are two more
-    // entry points into the same hole.
-    abortRef.current?.abort()
+    const generation = ++switchGenerationRef.current
+    detachCurrentStream()
     setDropdownOpen(false)
+    conversationIdRef.current = conv.id
+    recoveredConversationRef.current = conv.id
     setConversationId(conv.id)
     setConversationTitle(conv.title)
     setCanReply(conv.canReply ?? true)
     setLoadedArchived(Boolean(conv.archived_at))
     setMessages([]) // Clear while loading
     setLoadingMessages(true)
-    setJumpNote(null) // a note about the PREVIOUS chat's history must not follow you into this one
-    // Staged (unsent) attachments belong to the chat you staged them in — never let them ride into a
-    // different conversation on switch.
-    setAttachments((prev) => {
-      prev.forEach(revokeBlobPreview)
+    setJumpNote(null)
+    setAttachments((current) => {
+      current.forEach(revokeBlobPreview)
       return []
     })
 
@@ -412,86 +611,57 @@ export function ChatPanel() {
       )
       if (!res.ok) throw new Error('Failed to fetch messages')
       const data = await res.json()
+      if (
+        generation !== switchGenerationRef.current
+        || conversationIdRef.current !== conv.id
+      ) return
 
-      if (gen !== switchGenerationRef.current) return
       setMessages((data.messages || []).map(mapDbMessage))
+      void loadActiveTask(conv.id)
     } catch (err) {
       console.error('Error loading conversation:', err)
-      if (gen !== switchGenerationRef.current) return
-      // Disarm any jump for this switch. The messages never loaded, so the target is absent for a
-      // reason that has nothing to do with the 200-message window — leaving it armed would stack a
-      // false "that match is older than the messages loaded" note on top of the honest load error.
+      if (generation !== switchGenerationRef.current) return
       setPendingJump(null)
-      // Say so. `conversationId` already points at this real conversation and `canReply` already
-      // allows typing, so falling through to the fresh-chat welcome state would tell the operator
-      // the chat is empty while a send silently appends to history they cannot see.
-      setMessages([
-        {
-          id: `err-load-${conv.id}`,
-          role: 'system',
-          messageType: 'error',
-          content: 'Could not load this chat’s messages. Reopen it from the switcher to retry.',
-        },
-      ])
+      setMessages([{
+        id: `err-load-${conv.id}`,
+        role: 'system',
+        messageType: 'error',
+        content: 'Could not load this chat’s messages. Reopen it from the switcher to retry.',
+      }])
     } finally {
-      if (gen === switchGenerationRef.current) setLoadingMessages(false)
+      if (generation === switchGenerationRef.current) setLoadingMessages(false)
     }
-  }, [workspace.id])
+  }, [detachCurrentStream, loadActiveTask, workspace.id])
 
   // Start a new chat
   const handleNewChat = useCallback(() => {
-    // Invalidate any in-flight switch (see switchConversation) so its response cannot land in — and
-    // its `finally` cannot un-spin — the fresh chat we are opening here.
-    switchGenerationRef.current++
-    // Abort a streaming turn as well. Without this the abandoned SSE reader keeps calling
-    // setMessages into the "fresh" chat, and the end-of-turn reconcile fetch — keyed to the OLD
-    // conversation's captured streamConversationId — repopulates it with that chat's history. Most
-    // visible on the archive path (R18 archives the chat you are in mid-stream), but the New Chat
-    // button had the same hole. handleSend's catch already swallows AbortError silently.
-    abortRef.current?.abort()
+    switchGenerationRef.current += 1
+    detachCurrentStream()
+    conversationIdRef.current = null
+    recoveredConversationRef.current = null
     setConversationId(null)
     setConversationTitle(null)
     setCanReply(true) // a fresh chat is always yours to type in
     setLoadedArchived(false)
+    setActiveTask(null)
     setMessages([])
     setJumpNote(null)
     setPendingJump(null)
     setLoadingMessages(false)
-    setAttachments((prev) => {
-      prev.forEach(revokeBlobPreview)
+    setAttachments((current) => {
+      current.forEach(revokeBlobPreview)
       return []
     })
     setDropdownOpen(false)
     inputRef.current?.focus()
-  }, [])
+  }, [detachCurrentStream])
 
-  /**
-   * The switcher's three lists, its search, and the archive/restore actions — see `useChatSwitcher`
-   * for why that state lives in a hook rather than a `<ChatSwitcher>` component.
-   *
-   * Declared HERE, after `switchConversation` and `handleNewChat`, because both callbacks below close
-   * over them. The two callbacks are the whole coupling surface: the hook performs the writes and owns
-   * the lists, and hands back the two decisions that are about the OPEN conversation rather than the
-   * lists.
-   */
   const switcher = useChatSwitcher({
     workspaceId: workspace.id,
     dropdownOpen,
-    // R18 → R1: archiving the chat you are IN resets the panel to a fresh empty chat, and because
-    // handleNewChat sets conversationId = null — which flows through activeConversationId to
-    // ContentFeed — it also drives U1's reset, clearing an open piece in the right-hand panel. That
-    // reuse is the whole reason the locked decision chose "reset to a fresh chat"; do not replace it
-    // with a bespoke reset that skips the context, or the right panel goes stale.
-    //
-    // Read through the REF, not the captured `conversationId`: this runs after the archive request
-    // resolves, and the operator may have switched chats in the meantime. The closure would then
-    // reset a chat they had already moved to.
-    onArchivedConversation: useCallback(
-      (archivedId: string) => {
-        if (conversationIdRef.current === archivedId) handleNewChat()
-      },
-      [handleNewChat],
-    ),
+    onArchivedConversation: useCallback((archivedId: string) => {
+      if (conversationIdRef.current === archivedId) handleNewChat()
+    }, [handleNewChat]),
     onRestoredConversation: switchConversation,
   })
   const {
@@ -517,459 +687,249 @@ export function ChatPanel() {
     retrySearch,
   } = switcher
 
-  /**
-   * Open the chat a search result lives in, then try to reach the matched message (R23).
-   *
-   * Three outcomes, and the third is the one that matters:
-   *   - no message id → a TITLE match (KTD8). The chat IS the result; open it, jump to nothing, and
-   *     say nothing — there is no missing message to explain.
-   *   - the message is in the DOM → scroll to it and flash a highlight.
-   *   - the message is NOT in the DOM → it is older than the last 200 the messages route returns.
-   *     Say so. A bare `scrollIntoView` on a missing element is a silent no-op, which reads to the
-   *     operator as "search is broken" rather than "that match is further back".
-   */
-  const handleSelectResult = useCallback(
-    async (result: ChatSearchResult) => {
-      setJumpNote(null)
-      setDropdownOpen(false)
-      // The reply gate for the target chat, when we already know it from a loaded list. Falling back
-      // to replyable matches the dropdown's existing treatment of a list that carries no flag; the
-      // chat route enforces R13 server-side regardless, so this only affects whether the composer
-      // looks available.
-      const known =
-        conversations.find((c) => c.id === result.conversationId) ??
-        archivedConversations.find((c) => c.id === result.conversationId)
-      // Arm the jump BEFORE switching: the scroll cannot happen here. `switchConversation` resolves
-      // as soon as `setMessages` is CALLED — React has not committed the new messages to the DOM
-      // yet, so a querySelector at this point searches the previous (just-cleared) list and always
-      // misses. The effect below runs after the commit, which is the only moment the target exists.
-      // Set UNCONDITIONALLY: a title-only hit (null messageId, KTD8) must CLEAR any arm left over
-      // from a previous selection, or its note would surface on a chat whose match was the title.
-      setPendingJump(
-        result.messageId
-          ? { convId: result.conversationId, messageId: result.messageId }
-          : null,
-      )
-      await switchConversation({
-        id: result.conversationId,
-        title: result.title,
-        created_at: result.createdAt,
-        canReply: known?.canReply ?? true,
-        owner: known?.owner ?? null,
-        archived_at: known?.archived_at ?? (result.archived ? result.createdAt : null),
-      })
-    },
-    [conversations, archivedConversations, switchConversation],
-  )
+  const handleSelectResult = useCallback(async (result: ChatSearchResult) => {
+    setJumpNote(null)
+    setDropdownOpen(false)
+    // A unique hit is a completed search, so reopening shows the conversation list. When several
+    // hits exist, preserve the query so the operator can inspect another result without retyping.
+    if (searchResults?.length === 1) setSearchQuery('')
+    const known = conversations.find((conversation) => conversation.id === result.conversationId)
+      ?? archivedConversations.find((conversation) => conversation.id === result.conversationId)
+    setPendingJump(result.messageId
+      ? { convId: result.conversationId, messageId: result.messageId }
+      : null)
+    await switchConversation({
+      id: result.conversationId,
+      title: result.title,
+      created_at: result.createdAt,
+      canReply: known?.canReply ?? true,
+      owner: known?.owner ?? null,
+      archived_at: known?.archived_at ?? (result.archived ? result.createdAt : null),
+      archivedBy: known?.archivedBy ?? null,
+    })
+  }, [archivedConversations, conversations, searchResults?.length, switchConversation])
 
-  // The jump itself (R23), after the switched conversation's messages have rendered.
-  //
-  // Declared AFTER the auto-scroll-to-bottom effect on purpose: both fire on the same commit when a
-  // switched conversation's messages land, effects run in declaration order, and the later scroll is
-  // the one that sticks. Move this above it and every jump silently ends at the bottom of the chat.
   useEffect(() => {
     if (!pendingJump || loadingMessages) return
-    // The arm belongs to a conversation the operator has since left (New Chat, or another chat while
-    // the switch was in flight). Drop it silently — consuming it here is what painted the "older
-    // than loaded" note into an unrelated chat.
     if (pendingJump.convId !== conversationId) {
       setPendingJump(null)
       return
     }
     setPendingJump(null)
-    const el = messagesContainerRef.current?.querySelector(
+    const element = messagesContainerRef.current?.querySelector(
       `[data-message-id="${CSS.escape(pendingJump.messageId)}"]`,
     )
-    if (!el) {
-      // Older than the last 200 the messages route returns (KTD5). Say so — a scrollIntoView on a
-      // missing element is a silent no-op, which reads as "search is broken" rather than
-      // "that match is further back".
+    if (!element) {
       setJumpNote('That match is older than the messages loaded in this chat.')
       return
     }
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' })
-    el.classList.add('ring-2', 'ring-primary/50')
-    // The fade timer lives in a REF, not this effect's cleanup. `setPendingJump(null)` above changes
-    // dep[0], so React tears this effect down on the very next commit and a cleanup-held timer was
-    // cleared within a frame — the ring was applied and then never removed. The ref also lets a
-    // second jump cancel the first one's pending fade instead of leaving two timers racing.
+    element.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    element.classList.add('ring-2', 'ring-primary/50')
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
     highlightTimerRef.current = setTimeout(() => {
-      el.classList.remove('ring-2', 'ring-primary/50')
+      element.classList.remove('ring-2', 'ring-primary/50')
       highlightTimerRef.current = null
-    }, 2000)
-  }, [pendingJump, conversationId, loadingMessages, messages])
+    }, 2_000)
+  }, [conversationId, loadingMessages, messages, pendingJump])
 
-  // U4: attach images (picker / paste / drop). Each file uploads immediately via the Server
-  // Action (large files must not hit the 4.5MB API-route cap); the chip shows a local preview
-  // while in flight and is removed with a toast on rejection (size/type/magic-byte rules are
-  // enforced server-side — the client pre-checks only to fail fast).
-  const addFiles = useCallback(
-    async (files: FileList | File[] | null) => {
-      const list = files ? Array.from(files) : []
-      if (list.length === 0) return
-      if (attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN) {
-        toast.error(`Up to ${MAX_CHAT_ATTACHMENTS_PER_TURN} images per message`)
-        return
+  const addFiles = useCallback(async (files: FileList | File[] | null) => {
+    const list = files ? Array.from(files) : []
+    if (list.length === 0) return
+    if (attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN) {
+      toast.error(`Up to ${MAX_CHAT_ATTACHMENTS_PER_TURN} images per message`)
+      return
+    }
+
+    let room = MAX_CHAT_ATTACHMENTS_PER_TURN - attachments.length
+    for (const file of list) {
+      if (room <= 0) {
+        toast.error(`Only ${MAX_CHAT_ATTACHMENTS_PER_TURN} images per message — the rest were skipped`)
+        break
       }
-      let room = MAX_CHAT_ATTACHMENTS_PER_TURN - attachments.length
-      for (const file of list) {
-        if (room <= 0) {
-          toast.error(`Only ${MAX_CHAT_ATTACHMENTS_PER_TURN} images per message — the rest were skipped`)
-          break
-        }
-        if (!/^image\/(png|jpe?g|webp|gif)$/i.test(file.type)) {
-          toast.error(`"${file.name}" isn't a supported image — use PNG, JPEG, WebP, or GIF`)
-          continue
-        }
-        if (file.size > MAX_CHAT_ATTACHMENT_BYTES) {
-          toast.error(`"${file.name}" is over 10MB`)
-          continue
-        }
-        room--
-        const id = crypto.randomUUID()
-        const previewUrl = URL.createObjectURL(file)
-        setAttachments((prev) => [...prev, { id, name: file.name, previewUrl, uploading: true }])
-        // Only revoke the blob preview once a signed URL has actually replaced it — an empty
-        // signedUrl keeps the blob, and a removed chip is the only other exit.
-        let replaced = false
-        try {
-          const form = new FormData()
-          form.append('file', file)
-          const result = await uploadChatAttachment(workspace.id, form)
-          if (result.ok) {
-            replaced = Boolean(result.signedUrl)
-            setAttachments((prev) =>
-              prev.map((a) =>
-                a.id === id
-                  ? { ...a, uploading: false, path: result.path, previewUrl: result.signedUrl || a.previewUrl }
-                  : a,
-              ),
-            )
-          } else {
-            toast.error(result.error)
-            setAttachments((prev) => prev.filter((a) => a.id !== id))
-            replaced = true
-          }
-        } catch {
-          toast.error(`Could not upload "${file.name}"`)
-          setAttachments((prev) => prev.filter((a) => a.id !== id))
-          replaced = true
-        } finally {
-          if (replaced) URL.revokeObjectURL(previewUrl)
-        }
+      if (!/^image\/(png|jpe?g|webp|gif)$/i.test(file.type)) {
+        toast.error(`"${file.name}" isn't a supported image — use PNG, JPEG, WebP, or GIF`)
+        continue
       }
-    },
-    [attachments.length, workspace.id],
-  )
+      if (file.size > MAX_CHAT_ATTACHMENT_BYTES) {
+        toast.error(`"${file.name}" is over 10MB`)
+        continue
+      }
+
+      room -= 1
+      const id = crypto.randomUUID()
+      const previewUrl = URL.createObjectURL(file)
+      setAttachments((current) => [
+        ...current,
+        { id, name: file.name, previewUrl, uploading: true },
+      ])
+      let revokePreview = false
+      try {
+        const formData = new FormData()
+        formData.append('file', file)
+        const result = await uploadChatAttachment(workspace.id, formData)
+        if (result.ok) {
+          revokePreview = Boolean(result.signedUrl)
+          setAttachments((current) => current.map((attachment) => (
+            attachment.id === id
+              ? {
+                  ...attachment,
+                  uploading: false,
+                  path: result.path,
+                  previewUrl: result.signedUrl || attachment.previewUrl,
+                }
+              : attachment
+          )))
+        } else {
+          toast.error(result.error)
+          setAttachments((current) => current.filter((attachment) => attachment.id !== id))
+          revokePreview = true
+        }
+      } catch {
+        toast.error(`Could not upload "${file.name}"`)
+        setAttachments((current) => current.filter((attachment) => attachment.id !== id))
+        revokePreview = true
+      } finally {
+        if (revokePreview) URL.revokeObjectURL(previewUrl)
+      }
+    }
+  }, [attachments.length, workspace.id])
 
   const removeAttachment = useCallback((id: string) => {
-    setAttachments((prev) => {
-      const target = prev.find((a) => a.id === id)
+    setAttachments((current) => {
+      const target = current.find((attachment) => attachment.id === id)
       if (target) revokeBlobPreview(target)
-      return prev.filter((a) => a.id !== id)
+      return current.filter((attachment) => attachment.id !== id)
     })
   }, [])
 
-  // U5: promote a sent attachment into the durable brand kit. Server-side content-hash dedupe
-  // turns a repeat click into "already in the brand kit", never a duplicate row.
-  const handlePromoteAttachment = useCallback(
-    async (path: string) => {
-      try {
-        const res = await fetch(`/api/w/${workspace.id}/brand-kit/assets/promote`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path }),
-        })
-        const data = await res.json().catch(() => ({}))
-        if (res.ok && data.alreadyInBrandKit) {
-          toast('Already in the brand kit')
-        } else if (res.ok) {
-          toast.success('Saved to the brand kit — it will steer future visuals')
-        } else {
-          toast.error(data.error || 'Could not save to the brand kit')
-        }
-      } catch {
-        toast.error('Could not save to the brand kit')
+  const handlePromoteAttachment = useCallback(async (path: string) => {
+    try {
+      const response = await fetch(`/api/w/${workspace.id}/brand-kit/assets/promote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path }),
+      })
+      const result = await response.json().catch(() => ({}))
+      if (response.ok && result.alreadyInBrandKit) {
+        toast('Already in the brand kit')
+      } else if (response.ok) {
+        toast.success('Saved to the brand kit — it will steer future visuals')
+      } else {
+        toast.error(result.error || 'Could not save to the brand kit')
       }
-    },
-    [workspace.id],
-  )
+    } catch {
+      toast.error('Could not save to the brand kit')
+    }
+  }, [workspace.id])
 
   const handleSend = useCallback(async () => {
     const text = input.trim()
-    const ready = attachments.filter((a) => a.path && !a.uploading)
-    // Attachment-only send is legal (R11): "make it like THIS" needs no words. But never send
-    // while an upload is in flight — its path doesn't exist yet, and a half-carried message is
-    // worse than a blocked click.
-    if ((!text && ready.length === 0) || streaming || !canReply) return
-    if (attachments.some((a) => a.uploading)) return
+    const readyAttachments = attachments.filter((attachment) => (
+      attachment.path && !attachment.uploading
+    ))
+    if (
+      (!text && readyAttachments.length === 0)
+      || streaming
+      || !canReply
+      || loadedArchived
+      || loadingMessages
+    ) return
+    if (attachments.some((attachment) => attachment.uploading)) return
 
+    const scope = ++streamScopeRef.current
     setInput('')
     setAttachments([])
     setStreaming(true)
+    setActiveTask(null)
 
-    // Add user message to local state. The optimistic bubble carries the viewer's own name; the
-    // `done` reconcile later replaces it with the authoritative persisted senderName.
+    const displayText = text || `Attached ${readyAttachments.length} reference image${
+      readyAttachments.length === 1 ? '' : 's'
+    }.`
     const userMsg: ChatMessageData = {
       id: `user-${crypto.randomUUID()}`,
       role: 'user',
       messageType: 'text',
-      content: text,
+      content: displayText,
       senderName: viewerName ?? null,
-      ...(ready.length > 0
-        ? { metadata: { attachments: ready.map((a) => ({ path: a.path, name: a.name, url: a.previewUrl })) } }
+      ...(readyAttachments.length > 0
+        ? {
+            metadata: {
+              attachments: readyAttachments.map((attachment) => ({
+                path: attachment.path,
+                name: attachment.name,
+                url: attachment.previewUrl,
+              })),
+            },
+          }
         : {}),
     }
     setMessages((prev) => [...prev, userMsg])
 
-    // Start SSE stream
     const controller = new AbortController()
     abortRef.current = controller
+    const clientRequestId = crypto.randomUUID()
+    const chatId = conversationId ?? `new-${clientRequestId}`
+    let streamConversationId = conversationId
+    const uiMessage: UIMessage = {
+      id: userMsg.id,
+      role: 'user',
+      parts: [{ type: 'text', text: displayText }],
+    }
 
     try {
-      const res = await fetch(`/api/agent/${workspace.id}/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: text,
-          conversation_id: conversationId,
-          ...(ready.length > 0
-            ? { attachments: ready.map((a) => ({ path: a.path, name: a.name })) }
-            : {}),
-        }),
-        signal: controller.signal,
+      const stream = await createA47WorkflowChatTransport({
+        workspaceId: workspace.id,
+        conversationId,
+        initialStartIndex: -50,
+        attachments: readyAttachments.map((attachment) => ({
+          path: attachment.path!,
+          name: attachment.name,
+        })),
+        clientRequestId: () => clientRequestId,
+        onTaskId: (taskId) => {
+          if (streamScopeRef.current !== scope) return
+          setActiveTask((current) => current
+            ? { ...current, taskId }
+            : {
+                taskId,
+                status: 'dispatching',
+                currentStage: 'dispatching',
+                statusReason: null,
+                waitSequence: 0,
+                streamTailIndex: null,
+                approvals: [],
+              })
+        },
+        onConversationId: (nextConversationId) => {
+          if (streamScopeRef.current !== scope) return
+          streamConversationId = nextConversationId
+          conversationIdRef.current = nextConversationId
+          recoveredConversationRef.current = nextConversationId
+          setConversationId(nextConversationId)
+          setActiveConversationId(nextConversationId)
+          void refreshConversations()
+        },
+        onChatEnd: () => {
+          if (streamScopeRef.current === scope) setActiveTask(null)
+        },
+      }).sendMessages({
+        chatId,
+        messages: [uiMessage],
+        trigger: 'submit-message',
+        messageId: undefined,
+        abortSignal: controller.signal,
       })
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: 'Request failed' }))
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `err-${crypto.randomUUID()}`,
-            role: 'system',
-            messageType: 'error',
-            content: err.error || 'Failed to connect to agent',
-          },
-        ])
-        setStreaming(false)
-        return
-      }
-
-      const reader = res.body?.getReader()
-      if (!reader) {
-        setStreaming(false)
-        return
-      }
-
-      const decoder = new TextDecoder()
-      let buffer = ''
-      let currentAgentText = ''
-      let currentAgentMsgId = `agent-${crypto.randomUUID()}`
-      let textDeltaPending = false
-      // The conversation this turn belongs to — may be MINTED by the first status event for a new
-      // chat, so we track it locally (state is async) to reconcile against the DB on `done`.
-      let streamConversationId: string | null = conversationId
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || '' // Keep incomplete line in buffer
-
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue
-          const jsonStr = line.slice(6).trim()
-          if (!jsonStr) continue
-
-          let event: AgentSSEEvent
-          try {
-            event = JSON.parse(jsonStr)
-          } catch {
-            continue
-          }
-
-          switch (event.type) {
-            case 'text_delta':
-              currentAgentText += event.content
-              // RAF-batch text delta updates to avoid per-chunk re-renders
-              if (!textDeltaPending) {
-                textDeltaPending = true
-                requestAnimationFrame(() => {
-                  textDeltaPending = false
-                  const textSnapshot = currentAgentText
-                  const msgId = currentAgentMsgId
-                  setMessages((prevRaw) => {
-                    // U8: clear the trailing "Thinking…" status the moment tokens start streaming.
-                    const prev = stripTrailingStatus(prevRaw)
-                    const idx = prev.findIndex((m) => m.id === msgId)
-                    if (idx >= 0) {
-                      const updated = [...prev]
-                      updated[idx] = { ...updated[idx], content: textSnapshot }
-                      return updated
-                    }
-                    return [
-                      ...prev,
-                      {
-                        id: msgId,
-                        role: 'agent' as const,
-                        messageType: 'text' as const,
-                        content: textSnapshot,
-                      },
-                    ]
-                  })
-                })
-              }
-              break
-
-            case 'status': {
-              // Try to extract conversationId from initial status
-              try {
-                const meta = JSON.parse(event.message)
-                if (meta.conversationId) {
-                  streamConversationId = meta.conversationId
-                  setConversationId(meta.conversationId)
-                  // R5 — this is the first moment a fresh chat's minted id is known, so re-key the
-                  // pending generation onto it. Safe to assign unconditionally: a panel runs one
-                  // stream at a time (`handleSend` returns early while `streaming`), so the only
-                  // thing this can overwrite is an unattributed (null-keyed) pending — e.g. one
-                  // adopted at mount by useInFlightRunWatcher — which belongs here anyway.
-                  setPendingGenerationConversationId(meta.conversationId)
-                  break
-                }
-              } catch {
-                // Not JSON — show as status message
-              }
-
-              setMessages((prev) => [
-                ...prev,
-                {
-                  id: `status-${crypto.randomUUID()}`,
-                  role: 'system',
-                  messageType: 'status',
-                  content: event.message,
-                },
-              ])
-              break
-            }
-
-            case 'tool_call_start':
-              // A tool call ends the current assistant turn — start a FRESH bubble for whatever
-              // text comes after it, so a multi-step reply (e.g. "let me research…" → tool → the
-              // answer) renders as distinct messages instead of concatenating into one bubble.
-              currentAgentText = ''
-              currentAgentMsgId = `agent-${crypto.randomUUID()}`
-              // Show a "generating…" placeholder in the feed the moment a content-producing tool starts
-              // — keyed to THIS conversation (R5) so it can't paint into another chat's feed. For a
-              // send from a fresh chat the id is null until the first `status` event mints the row,
-              // which the case below re-keys.
-              if (CONTENT_PRODUCING_TOOLS.has(event.toolName)) {
-                setPendingGeneration(true)
-                setPendingGenerationConversationId(streamConversationId)
-                contentToolIdsRef.current.add(event.toolCallId)
-              }
-              // U8: a tool call is real output starting — clear the trailing "Thinking…" status too.
-              setMessages((prev) => [
-                ...stripTrailingStatus(prev),
-                {
-                  id: `tool-${event.toolCallId}`,
-                  role: 'agent',
-                  messageType: 'tool_call',
-                  content: `Calling ${event.toolName}`,
-                  metadata: { toolName: event.toolName, toolCallId: event.toolCallId },
-                },
-              ])
-              break
-
-            case 'tool_call_result': {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === `tool-${event.toolCallId}`
-                    ? {
-                        ...m,
-                        content: `${m.metadata?.toolName}: ${event.success ? 'Done' : 'Failed'}`,
-                        metadata: { ...m.metadata, result: event.result, success: event.success, done: true },
-                      }
-                    : m
-                )
-              )
-              // A content-producing tool just finished — post a clear, unmistakable completion note so
-              // the operator knows generation is DONE (not still running) and where to look.
-              if (contentToolIdsRef.current.has(event.toolCallId)) {
-                contentToolIdsRef.current.delete(event.toolCallId)
-                setPendingGeneration(false)
-                // Hygiene only — the boolean is what gates the placeholder, but leaving a stale id
-                // behind makes the next reader think a generation is still attributed somewhere.
-                setPendingGenerationConversationId(null)
-                setMessages((prev) => [
-                  ...prev,
-                  {
-                    id: `done-${event.toolCallId}`,
-                    role: 'agent',
-                    messageType: 'text',
-                    content: event.success
-                      ? '✅ Content ready — it’s in the feed on the right. Click it to review.'
-                      : '⚠️ That content didn’t generate. You can ask me to try again.',
-                  },
-                ])
-              }
-              break
-            }
-
-            case 'error':
-              setMessages((prev) => [
-                ...prev,
-                {
-                  id: `err-${crypto.randomUUID()}`,
-                  role: 'system',
-                  messageType: 'error',
-                  content: event.message,
-                },
-              ])
-              break
-
-            case 'conversation_title':
-              setConversationTitle(event.title)
-              break
-
-            case 'done':
-              // Reset for next message
-              currentAgentText = ''
-              currentAgentMsgId = `agent-${crypto.randomUUID()}`
-              // Refresh conversation list (new conversation may have been created)
-              refreshConversations()
-              // The turn is done — refetch the feed so any content the agent produced appears
-              // without a page refresh, and clear the "generating…" placeholder.
-              setPendingGeneration(false)
-              setPendingGenerationConversationId(null)
-              bumpFeedRefresh()
-              // Reconcile against the persisted messages. The agent loop writes every message
-              // (user/agent/tool_call) to the DB before `done`; re-reading them replaces the
-              // transient streamed bubbles with the authoritative set — so even if a mid-stream
-              // event was buffered or dropped, the reply is guaranteed to appear WITHOUT a manual
-              // page refresh (this is the structural fix for "only shows up after refresh").
-              if (streamConversationId) {
-                const convId = streamConversationId
-                fetch(`/api/agent/${workspace.id}/conversations/${convId}/messages`)
-                  .then((r) => (r.ok ? r.json() : null))
-                  .then((data) => {
-                    // U7: merge by DB id (preserve the client-only "Content ready" note, drop
-                    // transients) instead of a wholesale swap — kills the flicker and the lost note.
-                    if (data?.messages) {
-                      const dbMsgs = data.messages.map(mapDbMessage)
-                      setMessages((prev) => reconcileMessages(prev, dbMsgs))
-                    }
-                  })
-                  .catch(() => { /* keep the streamed messages on a failed reconcile */ })
-              }
-              break
-          }
-        }
-      }
+      await consumeWorkflowStream(stream, {
+        conversationId: streamConversationId,
+        scope,
+        clearOnFinish: true,
+      })
+      refreshConversations()
     } catch (error) {
-      if ((error as Error).name !== 'AbortError') {
+      if (
+        streamScopeRef.current === scope
+        && (error as Error).name !== 'AbortError'
+      ) {
         setMessages((prev) => [
           ...prev,
           {
@@ -981,17 +941,41 @@ export function ChatPanel() {
         ])
       }
     } finally {
-      setStreaming(false)
-      setPendingGeneration(false) // never leave a stuck "generating…" placeholder on error/abort
-      setPendingGenerationConversationId(null)
-      contentToolIdsRef.current.clear()
-      abortRef.current = null
+      if (streamScopeRef.current === scope) {
+        setStreaming(false)
+        setPendingGeneration(false)
+        abortRef.current = null
+      }
     }
-  }, [input, attachments, streaming, canReply, viewerName, workspace.id, conversationId, refreshConversations, setPendingGeneration, setPendingGenerationConversationId, bumpFeedRefresh])
+  }, [attachments, canReply, consumeWorkflowStream, conversationId, input, loadedArchived, loadingMessages, refreshConversations, setActiveConversationId, setPendingGeneration, streaming, viewerName, workspace.id])
 
-  const handleStop = useCallback(() => {
+  const handleStop = useCallback(async () => {
+    const taskId = activeTask?.taskId
+    const stopScope = ++streamScopeRef.current
     abortRef.current?.abort()
-  }, [])
+    abortRef.current = null
+    setStreaming(false)
+    setPendingGeneration(false)
+    if (taskId) {
+      setActiveTask((current) => current ? { ...current, status: 'cancelling', currentStage: 'cancelling' } : current)
+      const response = await fetch(`/api/agent/${workspace.id}/tasks/${taskId}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }).catch(() => null)
+      if (response?.ok) {
+        const result = await response.json().catch(() => null) as {
+          status?: string
+        } | null
+        if (
+          streamScopeRef.current === stopScope
+          && (result?.status === 'cancelled' || result?.status === 'failed')
+        ) {
+          setActiveTask(null)
+        }
+      }
+    }
+  }, [activeTask?.taskId, setPendingGeneration, workspace.id])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -1003,19 +987,19 @@ export function ChatPanel() {
   return (
     <div
       className="w-full h-full bg-card border-r border-black/10 flex flex-col"
-      onDragOver={(e) => {
-        if (!e.dataTransfer.types.includes('Files')) return
-        e.preventDefault() // stop the browser navigating to a file dropped ANYWHERE in the panel
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return
+        event.preventDefault()
         if (canReply && !streaming) setDragOver(true)
       }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false)
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragOver(false)
       }}
-      onDrop={(e) => {
-        if (!e.dataTransfer.types.includes('Files')) return
-        e.preventDefault() // ALWAYS swallow a file drop so a stray drop never replaces the app tab
+      onDrop={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return
+        event.preventDefault()
         setDragOver(false)
-        if (canReply && !streaming) addFiles(e.dataTransfer.files)
+        if (canReply && !streaming) void addFiles(event.dataTransfer.files)
       }}
     >
       {/* Header with conversation dropdown */}
@@ -1035,50 +1019,45 @@ export function ChatPanel() {
             </span>
           </button>
 
-          {/* ─── Chat switcher (KTD9) ───
-              The single surface for session management: Active/Archived tabs over the conversation
-              list, with a per-row archive control. The chat HEADER is deliberately left alone — see
-              the switcher state block above for why. */}
+          {/* Dropdown */}
           {dropdownOpen && (
-            <div className="absolute top-full left-0 right-0 mt-1 bg-card border rounded-lg shadow-lg z-50 max-h-[340px] overflow-y-auto">
-              {/* Search over every chat in the workspace — everyone's, archived included (R21). */}
-              <div className="flex items-center gap-2 border-b border-black/10 px-3 py-2">
-                <Search className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search chats…"
-                  aria-label="Search chats"
-                  className="w-full bg-transparent text-xs outline-none placeholder:text-muted-foreground"
-                />
-                {searching && <Loader2 className="h-3.5 w-3.5 flex-shrink-0 animate-spin text-muted-foreground" />}
+            <div className="absolute top-full left-0 right-0 mt-1 bg-card border rounded-lg shadow-lg z-50 max-h-[300px] overflow-y-auto">
+              <div className="border-b border-black/10 p-2">
+                <div className="flex items-center gap-2 rounded-md border border-black/10 px-2 py-1.5">
+                  {searching
+                    ? <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                    : <Search className="h-3.5 w-3.5 text-muted-foreground" />}
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(event) => setSearchQuery(event.target.value)}
+                    placeholder="Search chats…"
+                    aria-label="Search chats"
+                    className="min-w-0 flex-1 bg-transparent font-sans text-xs outline-none placeholder:text-muted-foreground"
+                  />
+                  {searchQuery && (
+                    <button type="button" onClick={() => setSearchQuery('')} aria-label="Clear search">
+                      <X className="h-3 w-3 text-muted-foreground" />
+                    </button>
+                  )}
+                </div>
               </div>
-
-              {searchResults !== null ? (
-                /* Results occupy the SAME slot as the conversation list and share its row styling, so
-                   typing reads as filtering the list rather than opening a different panel. */
-                searchError && searchResults.length === 0 ? (
-                  /* Mirrors listError / archivedError below: a failed request must never render as
-                     "No matches", which reads as "nothing was said about this" — the one answer the
-                     operator will believe and act on. */
+              {searchQuery.trim() ? (
+                searching && searchResults === null ? (
+                  <SwitcherNote>Searching…</SwitcherNote>
+                ) : searchError ? (
                   <SwitcherNote>
                     Couldn’t search your chats.{' '}
-                    <button
-                      onClick={retrySearch}
-                      className="text-primary underline underline-offset-2 hover:no-underline"
-                    >
-                      Retry
-                    </button>
+                    <button onClick={retrySearch} className="text-primary underline">Retry</button>
                   </SwitcherNote>
-                ) : searchResults.length === 0 ? (
-                  <SwitcherNote>{searching ? 'Searching…' : 'No matches in this workspace.'}</SwitcherNote>
+                ) : (searchResults?.length ?? 0) === 0 ? (
+                  <SwitcherNote>No matches in this workspace.</SwitcherNote>
                 ) : (
                   <div className="p-1.5">
-                    {searchResults.map((r, i) => (
+                    {searchResults?.map((result) => (
                       <SearchResultRow
-                        key={`${r.conversationId}-${r.messageId ?? 'title'}-${i}`}
-                        result={r}
+                        key={`${result.conversationId}:${result.messageId ?? 'title'}`}
+                        result={result}
                         onSelect={handleSelectResult}
                       />
                     ))}
@@ -1086,94 +1065,70 @@ export function ChatPanel() {
                 )
               ) : (
                 <>
-                <div className="flex border-b border-black/10 text-[11px] font-medium">
-                  {(['active', 'archived'] as const).map((tab) => (
-                    <button
-                      key={tab}
-                      onClick={() => setSwitcherTab(tab)}
-                      className={`flex-1 px-3 py-2 capitalize transition-colors ${
-                        switcherTab === tab
-                          ? 'text-primary border-b-2 border-primary -mb-px'
-                          : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      {tab}
-                    </button>
-                  ))}
-                </div>
-
-                {switcherTab === 'active' ? (
-                  /* The switcher carries its own quiet loading state (ENG-118) — the message area no
-                     longer waits on this fetch, so a slow list must say so HERE rather than as a
-                     full-panel spinner over an empty chat. */
-                  loadingList && conversations.length === 0 ? (
-                    <SwitcherNote>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Loading chats…
-                    </SwitcherNote>
-                  ) : listError && conversations.length === 0 ? (
-                    /* Only when there is NOTHING to show: a fetch failure must never render as
-                       "No previous chats yet.", which reads as "your history is gone". */
-                    <SwitcherNote>
-                      Couldn’t load your chats.{' '}
+                  <div className="flex border-b border-black/10 font-sans text-[11px] font-medium">
+                    {(['active', 'archived'] as const).map((tab) => (
                       <button
-                        onClick={retryLoadList}
-                        className="text-primary underline underline-offset-2 hover:no-underline"
+                        key={tab}
+                        onClick={() => setSwitcherTab(tab)}
+                        className={`flex-1 px-3 py-2 capitalize ${
+                          switcherTab === tab
+                            ? '-mb-px border-b-2 border-primary text-primary'
+                            : 'text-muted-foreground'
+                        }`}
                       >
-                        Retry
+                        {tab}
                       </button>
+                    ))}
+                  </div>
+                  {switcherTab === 'active' ? (
+                    loadingList && conversations.length === 0 ? (
+                      <SwitcherNote><Loader2 className="h-3.5 w-3.5 animate-spin" />Loading chats…</SwitcherNote>
+                    ) : listError && conversations.length === 0 ? (
+                      <SwitcherNote>
+                        Couldn’t load your chats.{' '}
+                        <button onClick={retryLoadList} className="text-primary underline">Retry</button>
+                      </SwitcherNote>
+                    ) : conversations.length === 0 ? (
+                      <SwitcherNote>No previous chats yet.</SwitcherNote>
+                    ) : (
+                      <div className="p-1.5">
+                        {conversations.map((conv) => (
+                          <ConversationRow
+                            key={conv.id}
+                            conv={conv}
+                            isCurrent={conv.id === conversationId}
+                            onSelect={switchConversation}
+                            action="archive"
+                            onAction={handleArchive}
+                            busy={archivingIds.has(conv.id)}
+                          />
+                        ))}
+                      </div>
+                    )
+                  ) : loadingArchived && archivedConversations.length === 0 ? (
+                    <SwitcherNote><Loader2 className="h-3.5 w-3.5 animate-spin" />Loading archived chats…</SwitcherNote>
+                  ) : archivedError && archivedConversations.length === 0 ? (
+                    <SwitcherNote>
+                      Couldn’t load your archived chats.{' '}
+                      <button onClick={refreshArchived} className="text-primary underline">Retry</button>
                     </SwitcherNote>
-                  ) : conversations.length === 0 ? (
-                    <SwitcherNote>No previous chats yet.</SwitcherNote>
+                  ) : archivedConversations.length === 0 ? (
+                    <SwitcherNote>No archived chats.</SwitcherNote>
                   ) : (
                     <div className="p-1.5">
-                      {conversations.map((conv) => (
+                      {archivedConversations.map((conv) => (
                         <ConversationRow
                           key={conv.id}
                           conv={conv}
                           isCurrent={conv.id === conversationId}
                           onSelect={switchConversation}
-                          action="archive"
-                          onAction={handleArchive}
+                          action="restore"
+                          onAction={handleUnarchive}
                           busy={archivingIds.has(conv.id)}
                         />
                       ))}
                     </div>
-                  )
-                ) : loadingArchived && archivedConversations.length === 0 ? (
-                  <SwitcherNote>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Loading archived chats…
-                  </SwitcherNote>
-                ) : archivedError && archivedConversations.length === 0 ? (
-                  /* Mirrors the active tab: a failed fetch must not claim "No archived chats.", which
-                     would read as "the chats you retired are gone". */
-                  <SwitcherNote>
-                    Couldn’t load your archived chats.{' '}
-                    <button
-                      onClick={refreshArchived}
-                      className="text-primary underline underline-offset-2 hover:no-underline"
-                    >
-                      Retry
-                    </button>
-                  </SwitcherNote>
-                ) : archivedConversations.length === 0 ? (
-                  <SwitcherNote>No archived chats.</SwitcherNote>
-                ) : (
-                  <div className="p-1.5">
-                    {archivedConversations.map((conv) => (
-                      <ConversationRow
-                        key={conv.id}
-                        conv={conv}
-                        isCurrent={conv.id === conversationId}
-                        onSelect={switchConversation}
-                        action="restore"
-                        onAction={handleUnarchive}
-                        busy={archivingIds.has(conv.id)}
-                      />
-                    ))}
-                  </div>
-                )}
+                  )}
                 </>
               )}
             </div>
@@ -1192,9 +1147,6 @@ export function ChatPanel() {
 
       {/* Messages */}
       <div ref={messagesContainerRef} className="flex-1 overflow-y-auto px-5 py-4 bg-background space-y-3">
-        {/* R23 — the honest-failure case. The messages route caps at the last 200, so a search hit
-            older than that is not in the DOM and cannot be scrolled to. Saying so beats a silent
-            no-op, which is indistinguishable from a broken feature. */}
         {jumpNote && (
           <div className="flex items-start gap-2 rounded-lg border border-black/10 bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
             <span className="flex-1">{jumpNote}</span>
@@ -1228,19 +1180,46 @@ export function ChatPanel() {
           </div>
         ) : (
           messages.map((msg) => (
-            <ChatMessage key={msg.id} message={msg} onPromoteAttachment={handlePromoteAttachment} />
+            <ChatMessage
+              key={msg.id}
+              message={msg}
+              onPromoteAttachment={handlePromoteAttachment}
+            />
           ))
         )}
 
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Input — drag/drop is handled at the panel root so a stray drop can't navigate the tab away */}
-      <div
-        className={`border-t flex-shrink-0 transition-colors ${
-          dragOver ? 'border-primary/60 bg-primary/5' : 'border-black/10'
-        }`}
-      >
+      {/* Input */}
+      <div className={`border-t flex-shrink-0 transition-colors ${
+        dragOver ? 'border-primary/60 bg-primary/5' : 'border-black/10'
+      }`}>
+        <AgentTaskStatus task={activeTask} />
+        {activeTask?.approvals.map((approval) => (
+          <AgentApprovalCard
+            key={approval.id}
+            workspaceId={workspace.id}
+            approval={approval}
+            onSubmitted={() => {
+              setActiveTask((current) => current
+                ? { ...current, approvals: current.approvals.filter((item) => item.id !== approval.id) }
+                : current)
+            }}
+          />
+        ))}
+        {activeTask?.statusReason === 'user_input' && activeTask.inputWaitSequence ? (
+          <AgentTaskInputCard
+            workspaceId={workspace.id}
+            taskId={activeTask.taskId}
+            waitSequence={activeTask.inputWaitSequence}
+            onSubmitted={() => {
+              setActiveTask((current) => current
+                ? { ...current, status: 'dispatching', currentStage: 'resuming', statusReason: null }
+                : current)
+            }}
+          />
+        ) : null}
         {loadedArchived ? (
           <div className="px-4 pt-2.5 text-[11px] text-muted-foreground leading-snug">
             Archived — restore this chat from the switcher to reply.
@@ -1250,26 +1229,28 @@ export function ChatPanel() {
             Read-only — this conversation was started by someone else. Start a new chat to reply.
           </div>
         ) : null}
-
-        {/* U4 attachment chips — preview + per-image remove before send (R11) */}
         {attachments.length > 0 && (
           <div className="px-4 pt-2.5 flex flex-wrap gap-2">
-            {attachments.map((a) => (
+            {attachments.map((attachment) => (
               <div
-                key={a.id}
+                key={attachment.id}
                 className="relative h-14 w-14 rounded-lg border border-black/10 overflow-hidden bg-muted group"
-                title={a.name}
+                title={attachment.name}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={a.previewUrl} alt={a.name} className="h-full w-full object-cover" />
-                {a.uploading && (
+                <img
+                  src={attachment.previewUrl}
+                  alt={attachment.name}
+                  className="h-full w-full object-cover"
+                />
+                {attachment.uploading && (
                   <div className="absolute inset-0 bg-black/45 flex items-center justify-center">
                     <Loader2 className="h-4 w-4 animate-spin text-white" />
                   </div>
                 )}
                 <button
                   type="button"
-                  onClick={() => removeAttachment(a.id)}
+                  onClick={() => removeAttachment(attachment.id)}
                   className="absolute top-0.5 right-0.5 h-4 w-4 rounded-full bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
                   title="Remove"
                 >
@@ -1279,7 +1260,6 @@ export function ChatPanel() {
             ))}
           </div>
         )}
-
         <div className="px-4 py-3 flex items-end gap-2">
           <input
             ref={attachInputRef}
@@ -1287,15 +1267,21 @@ export function ChatPanel() {
             accept="image/png,image/jpeg,image/webp,image/gif"
             multiple
             hidden
-            onChange={(e) => {
-              addFiles(e.target.files)
-              e.target.value = ''
+            onChange={(event) => {
+              void addFiles(event.target.files)
+              event.target.value = ''
             }}
           />
           <button
             type="button"
             onClick={() => attachInputRef.current?.click()}
-            disabled={streaming || !canReply || attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN}
+            disabled={
+              streaming
+              || !canReply
+              || loadedArchived
+              || loadingMessages
+              || attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN
+            }
             className="w-9 h-9 rounded-full border border-black/10 flex items-center justify-center text-muted-foreground hover:text-foreground hover:border-foreground/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex-shrink-0"
             title={`Attach an image (up to ${MAX_CHAT_ATTACHMENTS_PER_TURN})`}
           >
@@ -1306,10 +1292,10 @@ export function ChatPanel() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            onPaste={(e) => {
-              if (e.clipboardData.files.length > 0) {
-                e.preventDefault()
-                addFiles(e.clipboardData.files)
+            onPaste={(event) => {
+              if (event.clipboardData.files.length > 0) {
+                event.preventDefault()
+                void addFiles(event.clipboardData.files)
               }
             }}
             placeholder={
@@ -1321,14 +1307,9 @@ export function ChatPanel() {
             }
             className="flex-1 border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all resize-none max-h-32 disabled:bg-muted/40 disabled:cursor-not-allowed"
             rows={1}
-            // `loadingMessages` too: a send while a switch's message fetch is still in flight loses
-            // the sent bubble outright, because that fetch's landing `setMessages` REPLACES the list.
-            // Blocking the composer for the length of one fetch is the cheap correct fix — bumping
-            // the switch generation from `handleSend` instead would make the switch's `finally` skip
-            // `setLoadingMessages(false)` and strand the spinner permanently.
-            disabled={streaming || !canReply || loadingMessages || loadedArchived}
+            disabled={streaming || !canReply || loadedArchived || loadingMessages}
           />
-          {streaming ? (
+          {streaming || activeTask ? (
             <button
               onClick={handleStop}
               className="w-9 h-9 rounded-full bg-muted-foreground text-white flex items-center justify-center hover:bg-foreground transition-colors flex-shrink-0"
@@ -1339,14 +1320,16 @@ export function ChatPanel() {
           ) : (
             <button
               onClick={handleSend}
-              title="Send"
               disabled={
-                (!input.trim() && !attachments.some((a) => a.path && !a.uploading)) ||
-                !canReply ||
-                loadingMessages || // see the textarea — a switch fetch landing would eat the send
-                loadedArchived || // archived chats are read-only (server 409s too)
-                attachments.some((a) => a.uploading)
+                (!input.trim() && !attachments.some((attachment) => (
+                  attachment.path && !attachment.uploading
+                )))
+                || !canReply
+                || loadedArchived
+                || loadingMessages
+                || attachments.some((attachment) => attachment.uploading)
               }
+              title="Send"
               className="w-9 h-9 rounded-full bg-primary text-white flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors flex-shrink-0"
             >
               <Send className="h-4 w-4" />

@@ -1,0 +1,223 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import type { ToolExecutionResult } from '@/lib/agent/agent-tools'
+import {
+  AGENT_TOOL_REGISTRY,
+  type AgentToolName,
+  type ApprovalPolicy,
+  type ToolExecutionClass,
+} from '@/lib/agent/tool-registry'
+import type {
+  AgentEffectCommand,
+  AgentEffectSuccessResponse,
+} from '@/lib/agent/effects/command-contracts'
+
+export interface WorkflowToolTaskContext {
+  id: string
+  workspaceId: string
+  actorUserId: string
+  conversationId: string | null
+}
+
+export type ExecuteLocalWorkflowTool = (input: {
+  taskId: string
+  toolCallId: string
+  toolName: AgentToolName
+  args: Record<string, unknown>
+  workspaceId: string
+  actorUserId: string
+  conversationId: string | null
+}) => Promise<ToolExecutionResult>
+
+export type SendWorkflowEffectCommand = (
+  command: AgentEffectCommand,
+) => Promise<AgentEffectSuccessResponse>
+
+export type WaitForSubmittedWorkflowEffect = (input: {
+  effectId: string
+  taskId: string
+  toolCallId: string
+  toolName: AgentToolName
+  operationKey: string
+  attempt: number
+}) => Promise<void>
+
+export type RequestWorkflowApproval = (input: {
+  toolName: AgentToolName
+  toolCallId: string
+  actionType: string
+  safeSummary: string
+  actionHash: string
+  resourceVersions: Record<string, unknown>
+  platform: string | null
+  accountId: string | null
+  quotedMaxCredits: number
+}) => Promise<{ outcome: 'approved' | 'rejected' | 'expired' }>
+
+export type PrepareWorkflowApproval = (input: {
+  toolName: AgentToolName
+  operationKey: string
+  args: Record<string, unknown>
+}) => Promise<{
+  actionType: string
+  safeSummary: string
+  actionHash: string
+  resourceVersions: Record<string, unknown>
+  platform: string | null
+  accountId: string | null
+  quotedMaxCredits: number
+}>
+
+export interface WorkflowToolAdapterDependencies {
+  task: WorkflowToolTaskContext
+  forbiddenTools?: readonly AgentToolName[]
+  serviceClient?: SupabaseClient
+  executeLocalTool?: ExecuteLocalWorkflowTool
+  sendEffectCommand?: SendWorkflowEffectCommand
+  waitForSubmittedEffect?: WaitForSubmittedWorkflowEffect
+  requestApproval?: RequestWorkflowApproval
+  prepareApproval?: PrepareWorkflowApproval
+}
+
+const MAX_SUBMITTED_OBSERVATIONS = 60
+
+function isLocalExecutionClass(executionClass: ToolExecutionClass): boolean {
+  return executionClass === 'read'
+    || executionClass === 'local_cas'
+    || executionClass === 'control'
+}
+
+function requiresApproval(policy: ApprovalPolicy, args: Record<string, unknown>): boolean {
+  if (policy === 'never') return false
+  if (policy === 'accept_partial') return args.action === 'accept_partial'
+  return true
+}
+
+function approvalRefusal(outcome: 'rejected' | 'expired') {
+  return {
+    success: false,
+    error: outcome === 'expired'
+      ? 'Human approval expired.'
+      : 'Human approval was rejected.',
+  }
+}
+
+export function createWorkflowToolAdapters(
+  dependencies: WorkflowToolAdapterDependencies,
+): Record<AgentToolName, {
+  description: string
+  inputSchema: any
+  execute: (
+    args: Record<string, unknown>,
+    options: { toolCallId: string },
+  ) => Promise<unknown>
+}> {
+  const adapters = {} as Record<AgentToolName, {
+    description: string
+    inputSchema: any
+    execute: (
+      args: Record<string, unknown>,
+      options: { toolCallId: string },
+    ) => Promise<unknown>
+  }>
+  const executeLocalTool = dependencies.executeLocalTool
+  const sendEffectCommand = dependencies.sendEffectCommand
+
+  for (const registration of AGENT_TOOL_REGISTRY) {
+    if (dependencies.forbiddenTools?.includes(registration.name)) continue
+    adapters[registration.name] = {
+      description: registration.description,
+      inputSchema: registration.inputSchema,
+      execute: async (args, options) => {
+        if (isLocalExecutionClass(registration.executionClass)) {
+          if (!executeLocalTool) {
+            throw new Error(`Workflow local execution is not configured for ${registration.name}`)
+          }
+          return await executeLocalTool({
+            taskId: dependencies.task.id,
+            toolCallId: options.toolCallId,
+            toolName: registration.name,
+            args,
+            workspaceId: dependencies.task.workspaceId,
+            actorUserId: dependencies.task.actorUserId,
+            conversationId: dependencies.task.conversationId,
+          })
+        }
+
+        if (requiresApproval(registration.approval, args)) {
+          if (!dependencies.requestApproval || !dependencies.prepareApproval) {
+            throw new Error(`Workflow approval is not configured for ${registration.name}`)
+          }
+          const action = await dependencies.prepareApproval({
+            toolName: registration.name,
+            operationKey: registration.operationKeys[0] ?? '',
+            args,
+          })
+          const decision = await dependencies.requestApproval({
+            toolName: registration.name,
+            toolCallId: options.toolCallId,
+            actionType: action.actionType,
+            safeSummary: action.safeSummary,
+            actionHash: action.actionHash,
+            resourceVersions: action.resourceVersions,
+            platform: action.platform,
+            accountId: action.accountId,
+            quotedMaxCredits: action.quotedMaxCredits,
+          })
+          if (decision.outcome !== 'approved') return approvalRefusal(decision.outcome)
+        }
+
+        if (!sendEffectCommand) {
+          throw new Error(`Workflow effect executor is not configured for ${registration.name}`)
+        }
+        let lastResult: unknown = null
+        const operationKeys = registration.name === 'resolve_partial_video'
+          ? registration.operationKeys.filter((operationKey) =>
+              args.action === 'accept_partial'
+                ? operationKey === 'accept_partial_stitch'
+                : operationKey === 'retry_failed_scenes')
+          : registration.operationKeys
+        for (const operationKey of operationKeys) {
+          for (let attempt = 0; attempt <= MAX_SUBMITTED_OBSERVATIONS; attempt += 1) {
+            const response = await sendEffectCommand({
+              version: 1,
+              taskId: dependencies.task.id,
+              toolCallId: options.toolCallId,
+              toolName: registration.name,
+              toolVersion: registration.version,
+              operationKey,
+              args,
+            })
+            if (response.state === 'succeeded') {
+              lastResult = response.result ?? null
+              break
+            }
+            if (!dependencies.waitForSubmittedEffect) {
+              return {
+                success: true,
+                data: {
+                  status: 'waiting',
+                  operationKey,
+                },
+              }
+            }
+            if (attempt === MAX_SUBMITTED_OBSERVATIONS) {
+              throw new Error(`Timed out waiting for ${registration.name}:${operationKey}`)
+            }
+            await dependencies.waitForSubmittedEffect({
+              effectId: response.effectId,
+              taskId: dependencies.task.id,
+              toolCallId: options.toolCallId,
+              toolName: registration.name,
+              operationKey,
+              attempt: attempt + 1,
+            })
+          }
+        }
+        return lastResult
+      },
+    }
+  }
+
+  return adapters
+}

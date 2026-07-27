@@ -60,8 +60,12 @@ export async function GET(req: NextRequest) {
         // next connect this user starts is still read as workspace-scoped and
         // gets bound to a workspace they are not authorized for.
         const denied = workspaceActorErrorResponse(actor)
-        clearWorkspaceConnectContext(denied)
-        return denied
+        const response = new NextResponse(denied.body, {
+          status: denied.status,
+          headers: denied.headers,
+        })
+        clearWorkspaceConnectContext(response)
+        return response
       }
       workspaceOwnerId = actor.workspace.created_by
       externalId = `workspace:${workspaceContext.workspaceId}`

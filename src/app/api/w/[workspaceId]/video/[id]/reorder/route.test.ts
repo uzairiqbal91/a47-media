@@ -20,20 +20,22 @@ const WS = 'ws-1'
 const CO = 'co-1'
 
 function makeClient(co: Record<string, unknown> | null) {
-  const updates: Array<Record<string, unknown>> = []
+  const rpcCalls: Array<{ name: string; args: Record<string, unknown> }> = []
   const b: Record<string, unknown> = {}
-  b.from = () => b
-  b.select = () => b
-  b.eq = () => b
-  b.maybeSingle = async () => ({ data: co, error: null })
-  b.update = (vals: Record<string, unknown>) => { updates.push(vals); return b }
-  b.then = (res: (v: unknown) => unknown) => Promise.resolve({ error: null }).then(res)
-  return { client: b as never, updates }
+  b.rpc = async (name: string, args: Record<string, unknown>) => {
+    rpcCalls.push({ name, args })
+    return { data: co, error: null }
+  }
+  return { client: b as never, rpcCalls }
 }
 
-function co(reviewStatus = 'pending_review', n = 3) {
-  const sections = Array.from({ length: n }, (_, i) => ({ title: `S${i}`, duration: 5, narration: '', image_prompt: `p${i}` }))
-  return { id: CO, review_status: reviewStatus, runs: { id: 'run-1', storyboard: { sections } } }
+function co(n = 3) {
+  return {
+    assemblyId: CO,
+    previousVersion: 4,
+    version: 5,
+    orderedSceneIds: Array.from({ length: n }, (_, i) => `scene-${i}`),
+  }
 }
 
 function authorize(client: never) {
@@ -46,7 +48,7 @@ const ctx = { params: Promise.resolve({ workspaceId: WS, id: CO }) }
 beforeEach(() => {
   vi.clearAllMocks()
   currentUser = { id: 'human-1' }
-  requestBody = { order: [2, 0, 1] }
+  requestBody = { expectedVersion: 4, orderedSceneIds: ['scene-2', 'scene-0', 'scene-1'] }
 })
 
 describe('POST reorder', () => {
@@ -60,40 +62,34 @@ describe('POST reorder', () => {
     expect((await POST(req(), ctx)).status).toBe(403)
   })
 
-  it('400 when order is not an array', async () => {
-    requestBody = { order: 'nope' }
+  it('400 when orderedSceneIds is not an array', async () => {
+    requestBody = { expectedVersion: 4, orderedSceneIds: 'nope' }
     const { client } = makeClient(co())
     authorize(client)
     expect((await POST(req(), ctx)).status).toBe(400)
   })
 
-  it('409 when already approved (order locked)', async () => {
-    const { client } = makeClient(co('approved'))
-    authorize(client)
-    expect((await POST(req(), ctx)).status).toBe(409)
-  })
-
-  it('400 when the order is not a full permutation (subset)', async () => {
-    requestBody = { order: [0, 1] } // missing index 2
-    const { client } = makeClient(co('pending_review', 3))
+  it('400 when orderedSceneIds has duplicates', async () => {
+    requestBody = { expectedVersion: 4, orderedSceneIds: ['scene-0', 'scene-0'] }
+    const { client } = makeClient(co())
     authorize(client)
     expect((await POST(req(), ctx)).status).toBe(400)
   })
 
-  it('400 when the order has duplicates', async () => {
-    requestBody = { order: [0, 0, 1] }
-    const { client } = makeClient(co('pending_review', 3))
-    authorize(client)
-    expect((await POST(req(), ctx)).status).toBe(400)
-  })
-
-  it('200 on a valid full permutation and rewrites the sections in the new order', async () => {
-    requestBody = { order: [2, 0, 1] }
-    const { client, updates } = makeClient(co('pending_review', 3))
+  it('200 delegates the stable-ID CAS to the service-role RPC', async () => {
+    const { client, rpcCalls } = makeClient(co())
     authorize(client)
     const res = await POST(req(), ctx)
     expect(res.status).toBe(200)
-    const written = updates[0].storyboard as { sections: Array<{ image_prompt: string }> }
-    expect(written.sections.map((s) => s.image_prompt)).toEqual(['p2', 'p0', 'p1'])
+    expect(rpcCalls).toEqual([{
+      name: 'reorder_agent_video_scenes',
+      args: {
+        p_assembly_id: CO,
+        p_workspace_id: WS,
+        p_expected_version: 4,
+        p_ordered_scene_ids: ['scene-2', 'scene-0', 'scene-1'],
+      },
+    }])
+    expect(await res.json()).toMatchObject({ version: 5 })
   })
 })

@@ -100,7 +100,7 @@ graph TB
     n8n --> Storage
 ```
 
-**Runtime shape**: one Next.js 16 deployment on Vercel (team `a47-media`), one Supabase project (`cfsktcwxalknmohpuocg`), one VPS running the video worker (`/worker`, Express + FFmpeg + Remotion), plus scheduled work through Vercel Cron hitting `/api/cron/*`. All LLM/vision/search goes through OpenRouter; video/image/TTS providers are called direct. There is **no Trigger.dev deployment in this repo today** (see [Durable Agent Runtime](#durable-agent-runtime-triggerdev--planned-not-yet-built-extracted-from-claudemd-jul-2026)).
+**Runtime shape**: one Next.js 16 deployment on Vercel (team `a47-media`), one Supabase project (`cfsktcwxalknmohpuocg`), one VPS running the video worker (`/worker`, Express + FFmpeg + Remotion), plus scheduled work through Vercel Cron hitting `/api/cron/*`. All LLM/vision/search goes through OpenRouter; video/image/TTS providers are called direct. Agent chat runs as one durable Vercel WorkflowAgent run per human instruction; see [Durable Agent Runtime](#durable-agent-runtime-workflowagent-jul-2026).
 
 ---
 
@@ -778,13 +778,31 @@ Media generation (video/image/TTS) is provider-metered and credit-gated — see 
 
 ---
 
-## Durable Agent Runtime (Trigger.dev — planned, not yet built; extracted from CLAUDE.md, Jul 2026)
+## Durable Agent Runtime (WorkflowAgent, Jul 2026)
 
-> Plan: `docs/plans/2026-07-14-003-feat-mission-control-agent-runtime-brand-kit-plan.md`. This repo does **not** run Trigger.dev today; the plan introduces it. These gotchas broke a prior draft of that plan and cost real money if rediscovered late.
+The shipped runtime is Vercel WorkflowAgent. One human instruction creates one durable
+`agent_tasks` row and one Workflow run. The browser reconnects by the A47 task ID; vendor run IDs stay
+private. Supabase owns conversations, messages, task/audit state, approvals, and the external-effect
+ledger, while Workflow owns replayable execution checkpoints and waits.
 
-- **Trigger.dev is v4 everywhere in this workspace, not v3.** `a47-trigger` pins SDK **4.4.6** (`a47news-nextjs`: 4.4.5) — it merely *imports* through the deprecated `@trigger.dev/sdk/v3` compat subpath, which is why it is widely mislabelled v3. This is load-bearing: **`wait.forToken`** (suspend a run for days awaiting a human approval, unbilled, exempt from `maxDuration`) is **v4-only**. A reader who believes "v3" will wrongly conclude the human-in-the-loop design is impossible.
-- **Trigger's `idempotencyKey` does NOT give exactly-once for a paid tool call.** It caches **success only** — *"when a run with an idempotency key fails, the key is automatically cleared."* So the one scenario that costs money (provider charges us → our task dies before persisting → retry) is precisely the one it does not cover. Exactly-once must be a **DB CAS claim taken BEFORE the provider call** (`agent_tool_calls(tool_call_id PK)`, `pending → in_flight`), keyed on the stable `toolCallId`, never on a per-invocation row id. Same shape as the AI-video `processing → downloading` CAS + `p_dedupe_id`. Do not "simplify" this away by trusting the vendor.
-- **Trigger does not checkpoint mid-execution, and a `CRASHED` run is never retried** (only *thrown-error* failures are). A LangGraph checkpointer only helps if something calls `run()` again — so crash-resume needs an explicit `machine` preset, `retry.outOfMemory`, and a reconciler that re-triggers `CRASHED`/`SYSTEM_FAILURE` runs on the same `thread_id`. The default machine (`small-1x`, 0.5 GB) will not hold a long agent turn plus a `pg` pool.
+- **Tool ownership:** read/local-CAS/control tools execute in Workflow steps. Paid or externally
+  visible tools cross the effect executor and its compare-and-set ledger before any provider call.
+  The default executor is in-process; the same repository can be deployed as an OIDC-isolated
+  executor without changing tool contracts.
+- **Human approvals:** approval action hashes and wait tokens are derived server-side. Approval is a
+  durable Workflow wait, never a browser-held HTTP request. `AGENT_WAIT_TOKEN_SECRET` is required on
+  local, Preview, and Production control planes.
+- **Authorization:** every side-effecting call re-runs
+  `resolveWorkspaceActor(workspaceId, agent_tasks.triggered_by)` and bills/attributes work to that
+  human. The service-role client never replaces the workspace and publisher filters.
+- **Effect safety:** each model `toolCallId` identifies one parent effect with bounded child
+  operations. Provider submission is fenced before contact; ambiguous post-contact failures become
+  `indeterminate` and are observed/reconciled rather than blindly retried.
+- **Reconnect:** chat streams are scoped to both task and conversation. Disconnect detaches the
+  browser only; the explicit Stop endpoint requests cancellation.
+
+Operational setup, secret ownership, reconciliation, rollback, and smoke tests live in
+`docs/runbooks/agent-workflow-runtime.md`.
 
 ---
 

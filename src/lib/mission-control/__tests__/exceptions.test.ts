@@ -36,16 +36,25 @@ function makeService(opts: {
   function builder(table: string) {
     queried.push(table)
     const result = opts.tables[table] ?? empty
+    let rows = [...result.data] as Array<Record<string, unknown>>
     const b: Record<string, unknown> = {}
     const chain = () => b
     b.select = chain
-    b.in = (column: string, values: unknown) => { ins.push({ table, column, values }); return b }
-    b.eq = chain
+    b.in = (column: string, values: unknown) => {
+      ins.push({ table, column, values })
+      const accepted = values as unknown[]
+      rows = rows.filter((row) => accepted.includes(row[column]))
+      return b
+    }
+    b.eq = (column: string, value: unknown) => {
+      rows = rows.filter((row) => row[column] === value)
+      return b
+    }
     b.is = chain
     b.order = chain
     b.limit = chain
     // Thenable: awaiting the builder yields this table's scripted result.
-    b.then = (res: (v: unknown) => unknown) => res(result)
+    b.then = (res: (v: unknown) => unknown) => res({ data: rows, count: rows.length })
     return b
   }
   const service = {
@@ -66,7 +75,13 @@ describe('listExceptions — failed_task lane (U6 Half B)', () => {
         compliance_pieces: { data: [], count: 0 },
         content_outputs: { data: [], count: 0 },
         runs: {
-          data: [{ id: 'run-9', client_workspace_id: WS, created_at: '2026-07-20T00:00:00Z', skip_reason: 'render died' }],
+          data: [{
+            id: 'run-9',
+            client_workspace_id: WS,
+            status: 'failed',
+            created_at: '2026-07-20T00:00:00Z',
+            skip_reason: 'render died',
+          }],
           count: 1,
         },
         agent_tasks: {
@@ -74,6 +89,8 @@ describe('listExceptions — failed_task lane (U6 Half B)', () => {
             {
               id: 'task-7',
               workspace_id: WS,
+              status: 'failed',
+              trigger_type: 'automation',
               created_at: '2026-07-21T00:00:00Z',
               error: 'Could not verify any sources for the topic.',
             },
@@ -110,7 +127,14 @@ describe('listExceptions — failed_task lane (U6 Half B)', () => {
       tables: {
         client_workspaces: { data: [{ id: WS, name: 'Acme' }], count: 1 },
         agent_tasks: {
-          data: [{ id: 'task-8', workspace_id: WS, created_at: '2026-07-21T00:00:00Z', error: null }],
+          data: [{
+            id: 'task-8',
+            workspace_id: WS,
+            status: 'failed',
+            trigger_type: 'cron',
+            created_at: '2026-07-21T00:00:00Z',
+            error: null,
+          }],
           count: 1,
         },
       },
@@ -128,7 +152,14 @@ describe('listExceptions — failed_task lane (U6 Half B)', () => {
       tables: {
         client_workspaces: { data: [{ id: WS, name: 'Acme' }], count: 1 },
         agent_tasks: {
-          data: [{ id: 'task-x', workspace_id: 'other-ws', created_at: '2026-07-21T00:00:00Z', error: 'boom' }],
+          data: [{
+            id: 'task-x',
+            workspace_id: 'other-ws',
+            status: 'failed',
+            trigger_type: 'automation',
+            created_at: '2026-07-21T00:00:00Z',
+            error: 'boom',
+          }],
           count: 1,
         },
       },

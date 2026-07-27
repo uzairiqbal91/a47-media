@@ -6,6 +6,7 @@ import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 import type { AgentVideoMeta } from '@/lib/agent/video/stitch'
 
 type RouteParams = { params: Promise<{ workspaceId: string; id: string }> }
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 /**
  * GET /api/w/[workspaceId]/video/[id]/assembly
@@ -55,8 +56,29 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
   const formatSpec = Array.isArray(run?.format_specs) ? run.format_specs[0] : run?.format_specs
   const storyboard = run?.storyboard as any
 
+  const storedSections = storyboard?.sections || storyboard?.graphic_structure?.sections || []
+  if (!Number.isInteger(storyboard?.assembly_version) || Number(storyboard.assembly_version) < 1) {
+    return NextResponse.json({ error: 'Storyboard has an invalid assembly version' }, { status: 409 })
+  }
+  if (storedSections.length === 0) {
+    return NextResponse.json({ error: 'Storyboard has no stored scene identities' }, { status: 409 })
+  }
+  {
+    const storedSceneIds = storedSections.map((section: Record<string, unknown>) => section.scene_id)
+    if (
+      storedSceneIds.some((sceneId: unknown) =>
+        typeof sceneId !== 'string' || sceneId !== sceneId.trim() || !UUID_RE.test(sceneId))
+      || new Set(storedSceneIds).size !== storedSceneIds.length
+    ) {
+      return NextResponse.json(
+        { error: 'Storyboard contains a missing or duplicate stable scene ID' },
+        { status: 409 },
+      )
+    }
+  }
+
   // Extract scenes from storyboard
-  const scenes = extractScenes(storyboard, contentOutput.content as any)
+  const scenes = extractScenes(storyboard, contentOutput.content as any, contentOutput.id)
 
   // U11 — the shared per-scene render truth + explicit assemblyState (only meaningful for
   // sections-shaped storyboards; the legacy graphic_structure fallback serializes its coerced view).
@@ -72,10 +94,15 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
 
   return NextResponse.json({
     id: contentOutput.id,
+    assemblyId: contentOutput.id,
+    version: Number(storyboard.assembly_version),
     title: news?.title ?? 'Untitled Video',
     format: (formatSpec as any)?.spec_name ?? 'video',
     videoUrl: contentOutput.video_url,
     videoStatus: contentOutput.video_status,
+    videoStage: status.videoStage,
+    reviewStatus: status.reviewStatus,
+    partialAccept: status.partialAccept,
     totalDuration: scenes.reduce((acc, s) => acc + s.duration, 0),
     scenes,
     status,
@@ -83,6 +110,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
 }
 
 interface Scene {
+  sceneId: string
   index: number
   title: string
   duration: number
@@ -91,32 +119,21 @@ interface Scene {
   clipUrl: string | null
   thumbnailUrl: string | null
   confidence: number | null
+  narration: string
+  imagePrompt: string
+  renderStatus: 'queued' | 'submitted' | 'completed' | 'failed' | null
+  narrationUrl: string | null
 }
 
-function extractScenes(storyboard: any, content: any): Scene[] {
+function extractScenes(storyboard: any, content: any, assemblyId: string): Scene[] {
   // Try to extract scenes from storyboard structure
   const sections = storyboard?.sections || storyboard?.graphic_structure?.sections || []
-
-  if (sections.length === 0) {
-    // Fallback: create a single scene from the content
-    return [
-      {
-        index: 0,
-        title: 'Full Video',
-        duration: 60,
-        startTime: 0,
-        caption: content?.script || content?.caption || '',
-        clipUrl: null,
-        thumbnailUrl: null,
-        confidence: null,
-      },
-    ]
-  }
 
   let currentTime = 0
   return sections.map((section: any, i: number) => {
     const duration = section.duration || section.estimated_duration || 12
     const scene: Scene = {
+      sceneId: section.scene_id,
       index: i,
       title: section.title || section.heading || `Scene ${i + 1}`,
       duration,
@@ -125,6 +142,10 @@ function extractScenes(storyboard: any, content: any): Scene[] {
       clipUrl: section.clip_url || null,
       thumbnailUrl: section.thumbnail_url || null,
       confidence: section.confidence || null,
+      narration: section.narration || section.script || section.caption || '',
+      imagePrompt: section.image_prompt || '',
+      renderStatus: section.render_status || null,
+      narrationUrl: section.narration_url || null,
     }
     currentTime += duration
     return scene

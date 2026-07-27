@@ -82,6 +82,8 @@ async function fetchFeaturedImage(imageUrl: string, title: string): Promise<Word
  */
 export async function POST(req: NextRequest) {
   try {
+    // rpc-trycatch-ok: this route-level catch covers JSON, storage, image, and WordPress failures;
+    // the try_claim_post_upload RPC still checks its returned `error` explicitly below.
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

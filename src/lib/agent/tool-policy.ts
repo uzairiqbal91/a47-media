@@ -34,24 +34,30 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
-import { AGENT_TOOL_DEFINITIONS, type AgentToolName } from './tool-definitions'
+import {
+  AGENT_TOOL_DEFINITIONS,
+  AGENT_TOOL_REGISTRY,
+  type AgentToolName,
+} from './tool-registry'
 
 /**
  * Tools that require explicit opt-in. Absent from the default set; a workspace
  * gets them only by naming them in `agent_config.enabledTools`.
  */
-export const GATED_TOOLS: readonly AgentToolName[] = ['publish_content'] as const
+export const GATED_TOOLS: readonly AgentToolName[] = AGENT_TOOL_REGISTRY
+  .filter((tool) => tool.availability === 'gated')
+  .map((tool) => tool.name)
 
 /**
  * Tools the loop cannot run without. `complete_task` is how the agent signals it
  * is done; an allowlist that omitted it would burn all 15 iterations every turn.
  * It has no side effects.
  */
-export const ALWAYS_ON_TOOLS: readonly AgentToolName[] = ['complete_task'] as const
+export const ALWAYS_ON_TOOLS: readonly AgentToolName[] = AGENT_TOOL_REGISTRY
+  .filter((tool) => tool.availability === 'always')
+  .map((tool) => tool.name)
 
-const ALL_TOOL_NAMES: readonly AgentToolName[] = AGENT_TOOL_DEFINITIONS.map(
-  (t) => t.function.name as AgentToolName,
-)
+const ALL_TOOL_NAMES: readonly AgentToolName[] = AGENT_TOOL_REGISTRY.map((tool) => tool.name)
 
 /**
  * The tool names this workspace's agent may call.
@@ -78,7 +84,7 @@ export function resolveEnabledTools(agentConfig: unknown): Set<AgentToolName> {
 /** The OpenRouter tool definitions for exactly the tools this workspace may call. */
 export function toolDefinitionsFor(
   enabled: Set<AgentToolName>,
-): typeof AGENT_TOOL_DEFINITIONS {
+): readonly (typeof AGENT_TOOL_DEFINITIONS)[number][] {
   return AGENT_TOOL_DEFINITIONS.filter((t) =>
     enabled.has(t.function.name as AgentToolName),
   )
@@ -89,13 +95,22 @@ export async function loadEnabledTools(
   workspaceId: string,
   client: SupabaseClient,
 ): Promise<Set<AgentToolName>> {
-  const { data } = await client
+  const { data, error } = await client
     .from('client_workspaces')
     .select('agent_config')
     .eq('id', workspaceId)
     .single()
 
-  return resolveEnabledTools((data as { agent_config?: unknown } | null)?.agent_config)
+  if (error || !data || !Object.prototype.hasOwnProperty.call(data, 'agent_config')) {
+    throw new ToolPolicyReadError(
+      error ? 'database read failed' : 'workspace or agent_config is missing',
+    )
+  }
+  const config = (data as { agent_config: unknown }).agent_config
+  if (!agentConfigSchema.safeParse(config).success) {
+    throw new ToolPolicyReadError('workspace agent_config is malformed')
+  }
+  return resolveEnabledTools(config)
 }
 
 /**
@@ -120,5 +135,13 @@ export class ToolNotEnabledError extends Error {
       `Tool "${toolName}" is not enabled for this workspace. An operator must enable it in the workspace's agent config.`,
     )
     this.name = 'ToolNotEnabledError'
+  }
+}
+
+/** No tool — including complete_task — is available without an authoritative policy read. */
+export class ToolPolicyReadError extends Error {
+  constructor(reason: string) {
+    super(`Tool policy could not be loaded: ${reason}.`)
+    this.name = 'ToolPolicyReadError'
   }
 }

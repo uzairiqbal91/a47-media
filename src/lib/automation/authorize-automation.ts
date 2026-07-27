@@ -19,7 +19,7 @@ export interface AuthorizedAutomation {
 
 export type AuthorizeAutomationResult =
   | AuthorizedAutomation
-  | { ok: false; response: NextResponse }
+  | { ok: false; response: Response }
 
 /**
  * Authorize a user to manage a specific automation — CLIENT-scoped, not creator-scoped.

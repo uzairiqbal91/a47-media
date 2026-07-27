@@ -1,6 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { NextResponse } from 'next/server'
-import { createServiceClient } from '@/lib/supabase/server'
+import { createServiceClient } from '@/lib/supabase/service'
 import type { OnboardingStatus } from './workspace-types'
 
 /**
@@ -167,14 +166,14 @@ export async function resolveWorkspaceActor(
  * Grandfathered clients (incl. berita ks) were backfilled `onboarded`, so this is a no-op for
  * every workspace that existed before the release — the gate applies only to NEW clients.
  *
- * @returns a 403 `NextResponse` when the workspace is still onboarding, or `null` when it is
+ * @returns a 403 `Response` when the workspace is still onboarding, or `null` when it is
  *   onboarded (the caller proceeds).
  */
 export function requireOnboarded(
   workspace: Pick<WorkspaceActorRow, 'onboarding_status'>,
-): NextResponse | null {
+): Response | null {
   if (workspace.onboarding_status !== 'onboarded') {
-    return NextResponse.json(
+    return Response.json(
       {
         // `error` carries the human sentence, `code` the machine token — matching every sibling
         // error in the four routes this is wired into. The four real callers (ChatPanel,
@@ -200,12 +199,12 @@ export function requireOnboarded(
  */
 export function workspaceActorErrorResponse(
   result: Exclude<WorkspaceActorResult, { ok: true }>,
-): NextResponse {
+): Response {
   if (result.reason === 'infra_error') {
     console.error('[resolve-workspace-actor] infra error surfacing as 500', {
       error: result.error,
     })
-    return NextResponse.json(
+    return Response.json(
       { error: 'workspace_access_check_failed', detail: result.error },
       { status: 500 },
     )
@@ -214,12 +213,12 @@ export function workspaceActorErrorResponse(
   // (message + `code: 'workspace_not_onboarded'`), so a route using the folded call is indistinguishable
   // from one that called requireOnboarded itself.
   if (result.reason === 'not_onboarded') {
-    return requireOnboarded(result.workspace) ?? NextResponse.json(
+    return requireOnboarded(result.workspace) ?? Response.json(
       { error: 'Workspace not found or access denied' },
       { status: 403 },
     )
   }
-  return NextResponse.json(
+  return Response.json(
     { error: 'Workspace not found or access denied' },
     { status: 403 },
   )
