@@ -18,6 +18,9 @@ export interface PublishPlatformResult {
 }
 
 export interface SocialEffectCapabilities {
+  executeTool?: (
+    input: { client: SupabaseClient; context: AgentEffectHandlerContext },
+  ) => Promise<unknown>
   publishPlatform: (
     input: {
       platform: PublishPlatform
@@ -94,6 +97,14 @@ export function createSocialEffectHandlers(
       let publishResult: PublishPlatformResult
 
       try {
+        if (capabilities.executeTool && context.operationKey === PUBLISH_OPERATIONS[0]) {
+          await context.effects.beginSubmission()
+          const result = await capabilities.executeTool({ client, context })
+          const status: PublishPlatformStatus = platforms.has(platform) ? 'published' : 'skipped'
+          await context.effects.markSucceeded({ platform, status })
+          await context.effects.finalize(result)
+          return { state: 'succeeded', result }
+        }
         if (!platforms.has(platform)) {
           publishResult = { platform, status: 'skipped' }
           await context.effects.markSucceeded({
@@ -131,14 +142,47 @@ export function createSocialEffectHandlers(
   }
 }
 
-function unavailable(name: string): never {
-  throw new Error(`${name} social capability is not wired yet.`)
+async function executeSocialTool(
+  input: { client: SupabaseClient; context: AgentEffectHandlerContext },
+): Promise<unknown> {
+  const { executeAgentEffectTool } = await import('../../agent-tools')
+  const {
+    agentToolContextFromTurnState,
+    loadAgentTurnState,
+    saveAgentTurnState,
+  } = await import('../../durable/turn-state-store')
+  const state = await loadAgentTurnState(
+    input.client,
+    input.context.task.id,
+    input.context.workspaceId,
+  )
+  const result = await executeAgentEffectTool(
+    'publish_content',
+    input.context.command.args,
+    input.context.workspaceId,
+    input.context.actorUserId,
+    input.client,
+    input.context.task.conversationId,
+    agentToolContextFromTurnState(input.context.task.id, state),
+  )
+  await saveAgentTurnState(
+    input.client,
+    input.context.task.id,
+    input.context.workspaceId,
+    state,
+  )
+  return result
+}
+
+function stagedCapabilityOnly(name: string): never {
+  throw new Error(`${name} requires an injected staged social capability.`)
 }
 
 export function createDefaultSocialEffectCapabilities(): SocialEffectCapabilities {
   return {
-    publishPlatform: async () => unavailable('publishPlatform'),
-    finalizePublish: async () => unavailable('finalizePublish'),
+    executeTool: executeSocialTool,
+    publishPlatform: async () => stagedCapabilityOnly('publishPlatform'),
+    finalizePublish: async () => stagedCapabilityOnly('finalizePublish'),
   }
 }
 

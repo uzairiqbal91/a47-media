@@ -13,6 +13,11 @@ import {
   type BuildStoryboardOperationOutput,
 } from '@/lib/automation/orchestrator'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
+import { markTurnUrl } from '@/lib/agent/agent-tools'
+import {
+  loadAgentTurnState,
+  saveAgentTurnState,
+} from '@/lib/agent/durable/turn-state-store'
 import { scoreContent, determineReviewStatus } from '@/lib/agent/confidence-scorer'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import {
@@ -122,11 +127,16 @@ export interface ContentEffectCapabilities {
     },
   ) => Promise<{ checkpoint: { runId: string; contentOutputId: string }; result: unknown }>
   research: (
-    input: { topic: string; client: SupabaseClient; context: AgentEffectHandlerContext },
-  ) => Promise<{ sourceIds: string[] }>
-  persistArticle: (
     input: {
       topic: string
+      sourceUrls: string[]
+      client: SupabaseClient
+      context: AgentEffectHandlerContext
+    },
+  ) => Promise<{ articleId: string; sourceIds: string[] }>
+  persistArticle: (
+    input: {
+      articleId: string
       sourceIds: string[]
       client: SupabaseClient
       context: AgentEffectHandlerContext
@@ -408,15 +418,23 @@ export function createContentEffectHandlers(
       const client = serviceClientFromContext(context)
       const topic = stringArg(context.command.args, 'topic')
       if (context.operationKey === 'research') {
+        const sourceUrls = Array.isArray(context.command.args.source_urls)
+          ? context.command.args.source_urls.map(String)
+          : []
         return await runCheckpointed(context, {
           submitted: true,
-          run: async () => await capabilities.research({ topic, client, context }),
+          run: async () => await capabilities.research({
+            topic,
+            sourceUrls,
+            client,
+            context,
+          }),
         })
       }
       if (context.operationKey === 'persist_article') {
         const research = await context.effects.getPriorCheckpoint('research')
         const persisted = await capabilities.persistArticle({
-          topic,
+          articleId: requirePrior(research, 'articleId'),
           sourceIds: Array.isArray(research.sourceIds) ? research.sourceIds.map(String) : [],
           client,
           context,
@@ -561,33 +579,63 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       }
     },
     async research(input) {
+      const turnState = await loadAgentTurnState(
+        input.client,
+        input.context.task.id,
+        input.context.workspaceId,
+      )
       const result = await researchTopicToArticle({
         topic: input.topic,
         userId: input.context.actorUserId,
         serviceClient: input.client,
+        sourceUrls: input.sourceUrls,
       })
-      if (!result.ok) throw new Error('Live research could not be completed.')
+      if (!result.ok) {
+        for (const url of input.sourceUrls) {
+          markTurnUrl(turnState.urls, url, 'refused', result.error)
+        }
+        await saveAgentTurnState(
+          input.client,
+          input.context.task.id,
+          input.context.workspaceId,
+          turnState,
+        )
+        throw new Error('Live research could not be completed.')
+      }
+      turnState.research.outcome = result.article.sources.length > 0 ? 'factual' : 'unverified'
+      for (const url of result.article.pinned_urls) {
+        markTurnUrl(turnState.urls, url, 'read')
+      }
+      await saveAgentTurnState(
+        input.client,
+        input.context.task.id,
+        input.context.workspaceId,
+        turnState,
+      )
       return {
+        articleId: result.article.news_id,
         sourceIds: result.article.sources.map((source) => source.url),
       }
     },
     async persistArticle(input) {
-      const result = await researchTopicToArticle({
-        topic: input.topic,
-        userId: input.context.actorUserId,
-        serviceClient: input.client,
-      })
-      if (!result.ok) throw new Error('Live research could not be completed.')
+      const { data: article, error } = await input.client
+        .from('news')
+        .select('id, title, summary, sources')
+        .eq('id', input.articleId)
+        .eq('publisher_id', input.context.actorUserId)
+        .single()
+      if (error || !article) throw new Error('Persisted research article could not be loaded.')
+      const sources = Array.isArray(article.sources) ? article.sources : []
       return {
-        checkpoint: { articleId: result.article.news_id },
+        checkpoint: { articleId: article.id },
         result: {
           success: true,
           data: {
-            article_id: result.article.news_id,
-            title: result.article.title,
-            summary: result.article.summary,
-            source_count: result.article.sources.length,
-            sources: result.article.sources,
+            article_id: article.id,
+            title: article.title,
+            summary: article.summary,
+            source_count: sources.length,
+            sources,
           },
         },
       }

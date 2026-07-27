@@ -405,16 +405,24 @@ async function executeLocalWorkflowToolFromStep(
 ): ReturnType<ExecuteLocalWorkflowTool> {
   'use step'
   const { executeAgentTool } = await import('@/lib/agent/agent-tools')
+  const {
+    agentToolContextFromTurnState,
+    loadAgentTurnState,
+    saveAgentTurnState,
+  } = await import('@/lib/agent/durable/turn-state-store')
   const service = await createServiceClient()
-  return await executeAgentTool(
+  const turnState = await loadAgentTurnState(service, input.taskId, input.workspaceId)
+  const result = await executeAgentTool(
     input.toolName,
     input.args,
     input.workspaceId,
     input.actorUserId,
     service,
     input.conversationId,
-    { agentTaskId: input.taskId },
+    agentToolContextFromTurnState(input.taskId, turnState),
   )
+  await saveAgentTurnState(service, input.taskId, input.workspaceId, turnState)
+  return result
 }
 
 async function sendWorkflowEffectCommandFromStep(

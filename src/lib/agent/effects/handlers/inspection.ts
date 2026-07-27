@@ -8,6 +8,11 @@ import type {
   AgentEffectHandlerOutcome,
 } from '@/lib/agent/effects/executor'
 import { clientForAgentEffectHandler } from '@/lib/agent/effects/executor'
+import {
+  agentToolContextFromTurnState,
+  loadAgentTurnState,
+  saveAgentTurnState,
+} from '@/lib/agent/durable/turn-state-store'
 
 async function runInspection(
   context: AgentEffectHandlerContext,
@@ -35,28 +40,32 @@ export const INSPECTION_EFFECT_HANDLERS = Object.freeze({
     if (context.operationKey !== 'analyze_image') {
       throw new Error(`Unsupported read_image_url operation: ${context.operationKey}`)
     }
-    return await runInspection(context, () => executeReadImageUrl(
+    const client = requireClient(context)
+    const state = await loadAgentTurnState(client, context.task.id, context.workspaceId)
+    const result = await runInspection(context, () => executeReadImageUrl(
       context.command.args,
-      {
-        workspaceId: context.workspaceId,
-        actorUserId: context.actorUserId,
-      },
-      requireClient(context),
+      { workspaceId: context.workspaceId, actorUserId: context.actorUserId },
+      client,
       context.effect.providerIdempotencyKey,
+      agentToolContextFromTurnState(context.task.id, state),
     ))
+    await saveAgentTurnState(client, context.task.id, context.workspaceId, state)
+    return result
   },
   watch_video: async (context) => {
     if (context.operationKey !== 'analyze_video') {
       throw new Error(`Unsupported watch_video operation: ${context.operationKey}`)
     }
-    return await runInspection(context, () => executeWatchVideo(
+    const client = requireClient(context)
+    const state = await loadAgentTurnState(client, context.task.id, context.workspaceId)
+    const result = await runInspection(context, () => executeWatchVideo(
       context.command.args,
-      {
-        workspaceId: context.workspaceId,
-        actorUserId: context.actorUserId,
-      },
-      requireClient(context),
+      { workspaceId: context.workspaceId, actorUserId: context.actorUserId },
+      client,
       context.effect.providerIdempotencyKey,
+      agentToolContextFromTurnState(context.task.id, state),
     ))
+    await saveAgentTurnState(client, context.task.id, context.workspaceId, state)
+    return result
   },
 }) satisfies Readonly<Partial<Record<'read_image_url' | 'watch_video', AgentEffectHandler>>>

@@ -111,7 +111,10 @@ function capabilities(): ContentEffectCapabilities {
         },
       },
     })),
-    research: vi.fn(async () => ({ sourceIds: ['https://example.com/source'] })),
+    research: vi.fn(async () => ({
+      articleId: 'article-1',
+      sourceIds: ['https://example.com/source'],
+    })),
     persistArticle: vi.fn(async () => ({
       checkpoint: { articleId: 'article-1' },
       result: {
@@ -221,6 +224,7 @@ describe('content effect handlers', () => {
     ))
     expect(researchApi.beginSubmission).toHaveBeenCalledTimes(1)
     expect(researchApi.markSucceeded).toHaveBeenCalledWith({
+      articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
     })
 

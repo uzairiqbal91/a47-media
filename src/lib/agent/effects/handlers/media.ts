@@ -11,6 +11,9 @@ type VideoRoute = 'multi_scene' | 'avatar' | 'single_scene'
 type PartialAction = 'retry_failed' | 'accept_partial'
 
 export interface MediaEffectCapabilities {
+  executeTool?: (
+    input: { client: SupabaseClient; context: AgentEffectHandlerContext },
+  ) => Promise<unknown>
   submitRender: (
     input: { contentOutputId: string; client: SupabaseClient; context: AgentEffectHandlerContext },
   ) => Promise<{ resourceId: string }>
@@ -136,6 +139,33 @@ async function finalizeCheckpoint<T extends Record<string, unknown>>(
   return { state: 'succeeded', result: output.result }
 }
 
+function resultData(result: unknown): Record<string, unknown> {
+  if (!result || typeof result !== 'object') return {}
+  const data = (result as { data?: unknown }).data
+  return data && typeof data === 'object' && !Array.isArray(data)
+    ? data as Record<string, unknown>
+    : {}
+}
+
+async function executeOwnedEffect(
+  capabilities: MediaEffectCapabilities,
+  context: AgentEffectHandlerContext,
+  client: SupabaseClient,
+  checkpoint: (result: unknown) => Record<string, unknown>,
+): Promise<AgentEffectHandlerOutcome | null> {
+  if (!capabilities.executeTool) return null
+  try {
+    await context.effects.beginSubmission()
+    const result = await capabilities.executeTool({ client, context })
+    await context.effects.markSucceeded(checkpoint(result))
+    await context.effects.finalize(result)
+    return { state: 'succeeded', result }
+  } catch (error) {
+    await context.effects.markFailed(error)
+    throw error
+  }
+}
+
 export function createMediaEffectHandlers(
   capabilities: MediaEffectCapabilities,
 ): Partial<Record<
@@ -145,6 +175,12 @@ export function createMediaEffectHandlers(
   return {
     async render_video(context) {
       const client = serviceClientFromContext(context)
+      if (context.operationKey === 'submit_render') {
+        const owned = await executeOwnedEffect(capabilities, context, client, () => ({
+          resourceId: stringArg(context.command.args, 'content_output_id'),
+        }))
+        if (owned) return owned
+      }
       if (context.operationKey === 'submit_render') {
         return await runCheckpointed(context, {
           submitted: true,
@@ -170,6 +206,17 @@ export function createMediaEffectHandlers(
 
     async generate_video(context) {
       const client = serviceClientFromContext(context)
+      if (context.operationKey === 'route') {
+        const owned = await executeOwnedEffect(capabilities, context, client, (result) => {
+          const route = resultData(result).route
+          return {
+            route: route === 'multi_scene' || route === 'avatar' || route === 'single_scene'
+              ? route
+              : 'single_scene',
+          }
+        })
+        if (owned) return owned
+      }
       if (context.operationKey === 'route') {
         return await runCheckpointed(context, {
           run: async () => await capabilities.routeVideo({ client, context }),
@@ -202,6 +249,12 @@ export function createMediaEffectHandlers(
     async generate_avatar(context) {
       const client = serviceClientFromContext(context)
       if (context.operationKey === 'synthesize_voice') {
+        const owned = await executeOwnedEffect(capabilities, context, client, (result) => ({
+          resourceId: String(resultData(result).id ?? context.command.toolCallId),
+        }))
+        if (owned) return owned
+      }
+      if (context.operationKey === 'synthesize_voice') {
         return await runCheckpointed(context, {
           submitted: true,
           run: async () => await capabilities.synthesizeVoice({ client, context }),
@@ -233,6 +286,13 @@ export function createMediaEffectHandlers(
 
     async delete_avatar(context) {
       const client = serviceClientFromContext(context)
+      if (context.operationKey === 'cancel_provider') {
+        const owned = await executeOwnedEffect(capabilities, context, client, (result) => ({
+          resourceId: stringArg(context.command.args, 'avatar_id'),
+          cancelled: resultData(result).status === 'cancelled',
+        }))
+        if (owned) return owned
+      }
       if (context.operationKey === 'cancel_provider') {
         return await runCheckpointed(context, {
           submitted: true,
@@ -276,6 +336,11 @@ export function createMediaEffectHandlers(
         if (action !== 'retry_failed') {
           throw new Error('retry_failed_scenes requires action=retry_failed.')
         }
+        const owned = await executeOwnedEffect(capabilities, context, client, () => ({
+          contentOutputId,
+          action: 'retry_failed',
+        }))
+        if (owned) return owned
         return await finalizeCheckpoint(context, {
           run: async () => await capabilities.retryPartial({
             contentOutputId,
@@ -288,6 +353,11 @@ export function createMediaEffectHandlers(
         if (action !== 'accept_partial') {
           throw new Error('accept_partial_stitch requires action=accept_partial.')
         }
+        const owned = await executeOwnedEffect(capabilities, context, client, () => ({
+          contentOutputId,
+          action: 'accept_partial',
+        }))
+        if (owned) return owned
         return await finalizeCheckpoint(context, {
           run: async () => await capabilities.acceptPartial({
             contentOutputId,
@@ -301,25 +371,63 @@ export function createMediaEffectHandlers(
   }
 }
 
-function unavailable(name: string): never {
-  throw new Error(`${name} media capability is not wired yet.`)
+async function executeMediaTool(
+  input: { client: SupabaseClient; context: AgentEffectHandlerContext },
+): Promise<unknown> {
+  const { executeAgentEffectTool } = await import('../../agent-tools')
+  const {
+    agentToolContextFromTurnState,
+    loadAgentTurnState,
+    saveAgentTurnState,
+  } = await import('../../durable/turn-state-store')
+  const state = await loadAgentTurnState(
+    input.client,
+    input.context.task.id,
+    input.context.workspaceId,
+  )
+  const result = await executeAgentEffectTool(
+    input.context.command.toolName as
+      | 'render_video'
+      | 'generate_video'
+      | 'generate_avatar'
+      | 'delete_avatar'
+      | 'resolve_partial_video',
+    input.context.command.args,
+    input.context.workspaceId,
+    input.context.actorUserId,
+    input.client,
+    input.context.task.conversationId,
+    agentToolContextFromTurnState(input.context.task.id, state),
+  )
+  await saveAgentTurnState(
+    input.client,
+    input.context.task.id,
+    input.context.workspaceId,
+    state,
+  )
+  return result
+}
+
+function stagedCapabilityOnly(name: string): never {
+  throw new Error(`${name} requires an injected staged media capability.`)
 }
 
 export function createDefaultMediaEffectCapabilities(): MediaEffectCapabilities {
   return {
-    submitRender: async () => unavailable('submitRender'),
-    observeRender: async () => unavailable('observeRender'),
-    routeVideo: async () => unavailable('routeVideo'),
-    submitVideo: async () => unavailable('submitVideo'),
-    observeVideo: async () => unavailable('observeVideo'),
-    synthesizeVoice: async () => unavailable('synthesizeVoice'),
-    submitAvatar: async () => unavailable('submitAvatar'),
-    observeAvatar: async () => unavailable('observeAvatar'),
-    cancelProvider: async () => unavailable('cancelProvider'),
-    refund: async () => unavailable('refund'),
-    deleteAsset: async () => unavailable('deleteAsset'),
-    retryPartial: async () => unavailable('retryPartial'),
-    acceptPartial: async () => unavailable('acceptPartial'),
+    executeTool: executeMediaTool,
+    submitRender: async () => stagedCapabilityOnly('submitRender'),
+    observeRender: async () => stagedCapabilityOnly('observeRender'),
+    routeVideo: async () => stagedCapabilityOnly('routeVideo'),
+    submitVideo: async () => stagedCapabilityOnly('submitVideo'),
+    observeVideo: async () => stagedCapabilityOnly('observeVideo'),
+    synthesizeVoice: async () => stagedCapabilityOnly('synthesizeVoice'),
+    submitAvatar: async () => stagedCapabilityOnly('submitAvatar'),
+    observeAvatar: async () => stagedCapabilityOnly('observeAvatar'),
+    cancelProvider: async () => stagedCapabilityOnly('cancelProvider'),
+    refund: async () => stagedCapabilityOnly('refund'),
+    deleteAsset: async () => stagedCapabilityOnly('deleteAsset'),
+    retryPartial: async () => stagedCapabilityOnly('retryPartial'),
+    acceptPartial: async () => stagedCapabilityOnly('acceptPartial'),
   }
 }
 

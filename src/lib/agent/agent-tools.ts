@@ -63,7 +63,6 @@ import { callOpenRouterVision, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
 import { decideVideoRoute } from './video/route-video'
 import { submitSingleScene } from './video/submit-single-scene'
 import { buildAgentStoryboard, StoryboardError } from './video/build-storyboard'
-import { isFullPermutation } from './video/permutation'
 import { renderApprovedScenes } from './video/render-scenes'
 import { acceptPartialAndStitch } from './video/accept-partial'
 import { serializeVideoStatus, deriveAssemblyState } from './video/scene-status'
@@ -429,6 +428,13 @@ export interface ToolExecutionResult {
   completed?: boolean
 }
 
+class SafeEffectExecutionError extends Error {
+  constructor(readonly safeMessage: string) {
+    super(safeMessage)
+    this.name = 'SafeEffectExecutionError'
+  }
+}
+
 function finalizeToolFailure(
   registration: ReturnType<typeof getAgentToolRegistration>,
   failureClass: string,
@@ -452,6 +458,26 @@ function finalizeToolFailure(
   return (registration?.renderSafeResult(result) ?? result) as ToolExecutionResult
 }
 
+function finalizeAuthoredRefusal(
+  registration: ReturnType<typeof getAgentToolRegistration>,
+  message: string,
+): ToolExecutionResult {
+  const result: ToolExecutionResult = {
+    success: false,
+    error: message.trim().slice(0, 8_000) || 'Tool execution could not be completed.',
+  }
+  return (registration?.renderSafeResult(result) ?? result) as ToolExecutionResult
+}
+
+const EFFECT_TOOL_NAMES = new Set<AgentToolName>([
+  'publish_content',
+  'render_video',
+  'generate_video',
+  'generate_avatar',
+  'delete_avatar',
+  'resolve_partial_video',
+])
+
 export async function executeAgentTool(
   toolName: AgentToolName,
   args: Record<string, unknown>,
@@ -467,6 +493,28 @@ export async function executeAgentTool(
   const registration = getAgentToolRegistration(toolName)
   try {
     if (!registration) return finalizeToolFailure(undefined, 'unknown_tool')
+
+    if (DRAFTING_TOOLS.has(toolName)) {
+      const blocked = blockingUrls(context?.urls)
+      if (blocked.length > 0) {
+        return finalizeAuthoredRefusal(registration, urlGateRefusal(blocked))
+      }
+    }
+
+    // Effect-class tools are owned by the durable executor in production. This compatibility
+    // delegation keeps direct server/test callers on the same implementation without duplicating
+    // effect cases in the local-tool dispatcher.
+    if (EFFECT_TOOL_NAMES.has(toolName)) {
+      return await executeAgentEffectTool(
+        toolName as AgentEffectToolName,
+        args,
+        workspaceId,
+        userId,
+        serviceClient,
+        conversationId,
+        context,
+      )
+    }
 
     const rawPipelineModality = toolName === 'generate_full_pipeline'
       ? args.modality ?? args.format
@@ -512,11 +560,6 @@ export async function executeAgentTool(
     await assertToolEnabled(toolName, workspaceId, serviceClient)
 
     const executeRegisteredHandler = async (): Promise<ToolExecutionResult> => {
-      if (DRAFTING_TOOLS.has(toolName)) {
-        const blocked = blockingUrls(context?.urls)
-        if (blocked.length > 0) return { success: false, error: urlGateRefusal(blocked) }
-      }
-
       switch (toolName) {
       case 'research_topic':
         return await executeResearchTopic(validatedArgs, userId, serviceClient, context)
@@ -536,35 +579,17 @@ export async function executeAgentTool(
       case 'list_content_feed':
         return await executeListContentFeed(validatedArgs, scoped)
 
-      case 'publish_content':
-        return await executePublishContent(validatedArgs, userId, scoped, serviceClient)
-
       case 'get_video_assembly':
         return await executeGetVideoAssembly(validatedArgs, scoped)
 
       case 'reorder_video_scenes':
         return await executeReorderVideoScenes(validatedArgs, scoped)
 
-      case 'render_video':
-        return await executeRenderVideo(validatedArgs, scoped, serviceClient)
-
-      case 'generate_video':
-        return await executeGenerateVideo(validatedArgs, userId, serviceClient, scoped, conversationId, context)
-
-      case 'generate_avatar':
-        return await executeGenerateAvatar(validatedArgs, userId, serviceClient, workspaceId, conversationId, context)
-
       case 'get_avatar_status':
         return await executeGetAvatarStatus(validatedArgs, userId, serviceClient, workspaceId)
 
       case 'list_avatars':
         return await executeListAvatars(validatedArgs, userId, serviceClient, workspaceId)
-
-      case 'delete_avatar':
-        return await executeDeleteAvatar(validatedArgs, userId, serviceClient, workspaceId)
-
-      case 'resolve_partial_video':
-        return await executeResolvePartialVideo(validatedArgs, userId, scoped, serviceClient, context)
 
       case 'reframe_as_opinion':
         return executeReframeAsOpinion(validatedArgs)
@@ -585,9 +610,15 @@ export async function executeAgentTool(
 
     const result = await executeRegisteredHandler()
     if (!result.success) {
-      return finalizeToolFailure(
+      if (result.error === 'Content generation could not be prepared.') {
+        return finalizeToolFailure(
+          registration,
+          'pipeline_prepare',
+          result.error,
+        )
+      }
+      return finalizeAuthoredRefusal(
         registration,
-        'authored_refusal',
         result.error ?? 'Tool execution could not be completed.',
       )
     }
@@ -607,6 +638,144 @@ export async function executeAgentTool(
         'tool_disabled',
         'This tool is not enabled for this workspace.',
       )
+    }
+    if (error instanceof SafeEffectExecutionError) {
+      return finalizeToolFailure(registration, 'effect_execution', error.safeMessage)
+    }
+    return finalizeToolFailure(
+      registration,
+      error instanceof Error ? error.name : typeof error,
+    )
+  }
+}
+
+export type AgentEffectToolName =
+  | 'publish_content'
+  | 'render_video'
+  | 'generate_video'
+  | 'generate_avatar'
+  | 'delete_avatar'
+  | 'resolve_partial_video'
+
+/**
+ * The only implementation dispatcher for effect-class agent tools.
+ *
+ * The Workflow effect executor calls this after claiming the durable operation. Direct callers go
+ * through `executeAgentTool`, which delegates here before entering its local-tool switch.
+ */
+export async function executeAgentEffectTool(
+  toolName: AgentEffectToolName,
+  args: Record<string, unknown>,
+  workspaceId: string,
+  userId: string,
+  serviceClient: SupabaseClient,
+  conversationId?: string | null,
+  context?: AgentToolContext,
+): Promise<ToolExecutionResult> {
+  const registration = getAgentToolRegistration(toolName)
+  try {
+    if (!registration) return finalizeToolFailure(undefined, 'unknown_tool')
+
+    if (DRAFTING_TOOLS.has(toolName)) {
+      const blocked = blockingUrls(context?.urls)
+      if (blocked.length > 0) {
+        return finalizeAuthoredRefusal(registration, urlGateRefusal(blocked))
+      }
+    }
+
+    const parsedArgs = registration.inputSchema.safeParse(args)
+    if (!parsedArgs.success) {
+      return finalizeToolFailure(
+        registration,
+        'input_validation',
+        toolInputError(toolName, args, parsedArgs.error.issues[0]?.message),
+      )
+    }
+    const validatedArgs = parsedArgs.data as Record<string, unknown>
+    const actor = await resolveWorkspaceActor(
+      workspaceId,
+      userId,
+      serviceClient,
+      { requireOnboarded: true },
+    )
+    if (!actor.ok) {
+      return finalizeToolFailure(
+        registration,
+        `workspace_${actor.reason}`,
+        actor.reason === 'infra_error'
+          ? 'Workspace access check failed. Try again.'
+          : 'Workspace not found or access denied.',
+      )
+    }
+    await assertToolEnabled(toolName, workspaceId, serviceClient)
+
+    let result: ToolExecutionResult
+    switch (toolName) {
+      case 'publish_content':
+        result = await executePublishContent(validatedArgs, userId, actor, serviceClient)
+        break
+      case 'render_video':
+        result = await executeRenderVideo(validatedArgs, actor, serviceClient)
+        break
+      case 'generate_video':
+        result = await executeGenerateVideo(
+          validatedArgs,
+          userId,
+          serviceClient,
+          actor,
+          conversationId,
+          context,
+        )
+        break
+      case 'generate_avatar':
+        result = await executeGenerateAvatar(
+          validatedArgs,
+          userId,
+          serviceClient,
+          workspaceId,
+          conversationId,
+          context,
+        )
+        break
+      case 'delete_avatar':
+        result = await executeDeleteAvatar(validatedArgs, userId, serviceClient, workspaceId)
+        break
+      case 'resolve_partial_video':
+        result = await executeResolvePartialVideo(
+          validatedArgs,
+          userId,
+          actor,
+          serviceClient,
+          context,
+        )
+        break
+    }
+
+    if (!result.success) {
+      return finalizeAuthoredRefusal(
+        registration,
+        result.error ?? 'Tool execution could not be completed.',
+      )
+    }
+    const validatedResult = registration.outputSchema.safeParse(result)
+    if (!validatedResult.success) {
+      console.error('[executeAgentEffectTool] invalid registered output', {
+        toolName,
+        issues: validatedResult.error.issues.map((issue) => issue.path.join('.')).slice(0, 10),
+      })
+      return finalizeToolFailure(registration, 'invalid_registered_output')
+    }
+    return registration.renderSafeResult(validatedResult.data) as ToolExecutionResult
+  } catch (error) {
+    if (error instanceof ToolNotEnabledError) {
+      return finalizeToolFailure(
+        registration,
+        'tool_disabled',
+        'This tool is not enabled for this workspace.',
+      )
+    }
+    if (error instanceof SafeEffectExecutionError) {
+      return finalizeToolFailure(registration, 'effect_execution', error.safeMessage)
     }
     return finalizeToolFailure(
       registration,
@@ -1149,7 +1318,9 @@ async function executeGetWorkspaceStatus(
           id: c.id,
           title: (news as Record<string, unknown> | null)?.title ?? 'Untitled',
           format: (formatSpec as Record<string, unknown> | null)?.spec_name ?? 'unknown',
-          status: c.review_status,
+          status: typeof c.review_status === 'string' && c.review_status.trim()
+            ? c.review_status
+            : 'unknown',
           confidenceScore: c.confidence_score,
           createdAt: c.created_at,
           creator: creatorForRun(run, creators),
@@ -1441,6 +1612,22 @@ async function executeGetVideoAssembly(
   const modernSections = Array.isArray(storyboard?.sections) ? (storyboard!.sections as StoryboardSection[]) : null
   const legacySections = ((storyboard?.graphic_structure as Record<string, unknown> | undefined)?.sections ?? []) as Array<Record<string, unknown>>
   const sections = (modernSections ?? legacySections) as Array<Record<string, unknown>>
+  const assemblyVersion = Number(storyboard?.assembly_version)
+  if (!Number.isInteger(assemblyVersion) || assemblyVersion < 1) {
+    return { success: false, error: 'Storyboard has an invalid assembly version' }
+  }
+  const sceneIds = sections.map((section) => section.scene_id)
+  const validSceneId = (value: unknown): value is string => (
+    typeof value === 'string'
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+  )
+  if (
+    sections.length === 0
+    || sceneIds.some((sceneId) => !validSceneId(sceneId))
+    || new Set(sceneIds).size !== sceneIds.length
+  ) {
+    return { success: false, error: 'Storyboard contains a missing or duplicate stable scene ID' }
+  }
 
   const agentVideo = ((run?.metadata as { agent_video?: AgentVideoMeta } | null)?.agent_video ?? null)
   const status = modernSections
@@ -1460,6 +1647,7 @@ async function executeGetVideoAssembly(
         assemblyState: deriveAssemblyState({ videoStatus: contentOutput.video_status, failedCount: 0 }),
         scenes: legacySections.map((s, i) => ({
           index: i,
+          sceneId: String(s.scene_id),
           title: (s.title || s.heading || `Scene ${i + 1}`) as string,
           duration: (s.duration || s.estimated_duration || 12) as number,
         })),
@@ -1472,6 +1660,9 @@ async function executeGetVideoAssembly(
     const duration = (section.duration || section.estimated_duration || 12) as number
     const scene = {
       index: i,
+      sceneId: String(section.scene_id),
+      title: (section.title || section.heading || `Scene ${i + 1}`) as string,
+      duration,
       startTime: currentTime,
       caption: ((section.script || section.narration || section.caption || '') as string).slice(0, 150),
       confidence: (section.confidence as number) ?? null,
@@ -1484,6 +1675,8 @@ async function executeGetVideoAssembly(
     success: true,
     data: {
       id: contentOutput.id,
+      assemblyId: contentOutput.id,
+      version: assemblyVersion,
       title: (news as Record<string, unknown> | null)?.title ?? 'Untitled Video',
       format: (formatSpec as Record<string, unknown> | null)?.spec_name ?? 'video',
       videoUrl: contentOutput.video_url,
@@ -1499,73 +1692,22 @@ async function executeReorderVideoScenes(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession
 ): Promise<ToolExecutionResult> {
-  const contentOutputId = String(args.content_output_id)
-  const order = args.order as number[] | undefined
-
-  if (!Array.isArray(order)) {
-    return { success: false, error: 'order must be an array of scene indices' }
+  const assemblyId = String(args.assemblyId)
+  const expectedVersion = Number(args.expectedVersion)
+  const orderedSceneIds = args.orderedSceneIds as string[]
+  const { data, error } = await scoped.client.rpc('reorder_agent_video_scenes', {
+    p_assembly_id: assemblyId,
+    p_workspace_id: scoped.workspaceId,
+    p_expected_version: expectedVersion,
+    p_ordered_scene_ids: orderedSceneIds,
+  })
+  if (error || !data) {
+    return {
+      success: false,
+      error: error?.message ?? 'Failed to save scene order',
+    }
   }
-
-  const { data: contentOutput } = await scoped.client
-    .from('content_outputs')
-    .select('id, review_status, video_status, runs!inner(id, storyboard)')
-    .eq('id', contentOutputId)
-    .eq('client_workspace_id', scoped.workspaceId)
-    .eq('is_current', true)
-    .single()
-
-  if (!contentOutput) {
-    return { success: false, error: 'Video content output not found in this workspace' }
-  }
-
-  // Reorder only BEFORE approval — after approval the scenes are rendering against their positions, and
-  // this whole-array rewrite would race the render loop's per-scene generation_id writes (charge state).
-  if (contentOutput.review_status === 'approved' || contentOutput.review_status === 'published') {
-    return { success: false, error: 'This storyboard is already approved and rendering; scene order is locked.' }
-  }
-
-  const run = Array.isArray(contentOutput.runs) ? contentOutput.runs[0] : contentOutput.runs
-  const storyboard = run?.storyboard as Record<string, unknown> | null
-  if (!storyboard) {
-    return { success: false, error: 'No storyboard data found' }
-  }
-
-  // MODERN agent-video items carry a top-level `storyboard.sections` (real per-scene render state);
-  // LEGACY authoring items only have `graphic_structure.sections`. The reordered array must be
-  // written back to WHERE IT CAME FROM — writing a top-level `sections` onto a legacy item would
-  // flip it into the modern branch of get_video_assembly (serializeVideoStatus over rows with no
-  // render_status → every scene falsely reported pending). R2-F9.
-  const isModern = Array.isArray(storyboard.sections)
-  const sections = (
-    isModern ? storyboard.sections : (storyboard.graphic_structure as Record<string, unknown> | undefined)?.sections ?? []
-  ) as unknown[]
-  // `order` must be a full permutation of the existing indices — a subset or a duplicate would silently
-  // drop scenes (and their billing bookkeeping) or clone them.
-  if (!isFullPermutation(order, sections.length)) {
-    return { success: false, error: `order must be a permutation of 0..${sections.length - 1}` }
-  }
-  const reordered = order.map((idx) => sections[idx]).filter(Boolean)
-
-  const updatedStoryboard = isModern
-    ? { ...storyboard, sections: reordered }
-    : {
-        ...storyboard,
-        graphic_structure: { ...(storyboard.graphic_structure as Record<string, unknown>), sections: reordered },
-      }
-
-  const { error } = await scoped.client
-    .from('runs')
-    .update({ storyboard: updatedStoryboard })
-    .eq('id', run.id)
-
-  if (error) {
-    return { success: false, error: 'Failed to save scene order' }
-  }
-
-  return {
-    success: true,
-    data: { contentOutputId, sceneCount: reordered.length, newOrder: order },
-  }
+  return { success: true, data }
 }
 
 async function executeRenderVideo(
@@ -2136,9 +2278,11 @@ async function executeGenerateAvatar(
     return { success: true, data: { id: result.id, status: result.status } }
   } catch (err) {
     if (err instanceof AvatarSubmitError) {
-      return { success: false, error: err.message }
+      // Provider messages are untrusted and can contain credentials, request bodies, or upstream
+      // implementation details. Expected validation refusals happen before this try block.
+      throw new SafeEffectExecutionError('Avatar generation failed')
     }
-    return { success: false, error: err instanceof Error ? err.message : 'Avatar generation failed' }
+    throw new SafeEffectExecutionError('Avatar generation failed')
   }
 }
 

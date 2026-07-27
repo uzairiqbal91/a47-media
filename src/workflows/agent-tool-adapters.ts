@@ -21,6 +21,7 @@ export interface WorkflowToolTaskContext {
 
 export type ExecuteLocalWorkflowTool = (input: {
   taskId: string
+  toolCallId: string
   toolName: AgentToolName
   args: Record<string, unknown>
   workspaceId: string
@@ -134,6 +135,7 @@ export function createWorkflowToolAdapters(
           }
           return await executeLocalTool({
             taskId: dependencies.task.id,
+            toolCallId: options.toolCallId,
             toolName: registration.name,
             args,
             workspaceId: dependencies.task.workspaceId,
@@ -169,7 +171,13 @@ export function createWorkflowToolAdapters(
           throw new Error(`Workflow effect executor is not configured for ${registration.name}`)
         }
         let lastResult: unknown = null
-        for (const operationKey of registration.operationKeys) {
+        const operationKeys = registration.name === 'resolve_partial_video'
+          ? registration.operationKeys.filter((operationKey) =>
+              args.action === 'accept_partial'
+                ? operationKey === 'accept_partial_stitch'
+                : operationKey === 'retry_failed_scenes')
+          : registration.operationKeys
+        for (const operationKey of operationKeys) {
           for (let attempt = 0; attempt <= MAX_SUBMITTED_OBSERVATIONS; attempt += 1) {
             const response = await sendEffectCommand({
               version: 1,
