@@ -5,17 +5,27 @@ import type { AgentToolName } from './tool-registry-types'
 const checkpointId = z.string().trim().min(1).max(500)
 const checkpointIdList = z.array(checkpointId).max(100)
 
+/**
+ * Pipeline checkpoints keep a bounded identity set in the ledger. Handler returns from
+ * `createDefaultContentPipelineOperations` also carry working payloads (`storyboardData`,
+ * `contentData`, modality flags, …). Those fields must NOT live in the durable checkpoint —
+ * but `.strict()` rejects them and leaves the operation unsettled (`INVALID_HANDLER_RESULT`),
+ * which is exactly how research→content died after ENG-193 unblocked the fence (ENG-193).
+ * Zod's default object parse strips unrecognized keys; that is the intended contract here.
+ */
+const pipelineCheckpoint = <T extends z.ZodRawShape>(shape: T) => z.object(shape)
+
 const skippedArtifactCheckpoint = z.union([
-  z.object({
+  pipelineCheckpoint({
     runId: checkpointId,
     contentOutputId: checkpointId,
     artifactId: checkpointId,
-  }).strict(),
-  z.object({
+  }),
+  pipelineCheckpoint({
     runId: checkpointId,
     contentOutputId: checkpointId,
     skipped: z.literal(true),
-  }).strict(),
+  }),
 ])
 
 export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
@@ -31,34 +41,34 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
   },
   search_articles: {},
   generate_full_pipeline: {
-    prepare: z.object({ runId: checkpointId }).strict(),
-    'generate-angles': z.object({
+    prepare: pipelineCheckpoint({ runId: checkpointId }),
+    'generate-angles': pipelineCheckpoint({
       runId: checkpointId,
       angleIds: checkpointIdList.min(1),
-    }).strict(),
-    'select-angle': z.object({
+    }),
+    'select-angle': pipelineCheckpoint({
       runId: checkpointId,
       selectedAngleId: checkpointId,
-    }).strict(),
-    'build-storyboard': z.object({
+    }),
+    'build-storyboard': pipelineCheckpoint({
       runId: checkpointId,
       storyboardId: checkpointId,
-    }).strict(),
-    'generate-content': z.object({
+    }),
+    'generate-content': pipelineCheckpoint({
       runId: checkpointId,
       contentOutputId: checkpointId,
-    }).strict(),
-    'run-compliance': z.object({
+    }),
+    'run-compliance': pipelineCheckpoint({
       runId: checkpointId,
       contentOutputId: checkpointId,
       compliancePieceId: checkpointId.nullable(),
-    }).strict(),
+    }),
     'render-carousel': skippedArtifactCheckpoint,
     'synthesize-audio': skippedArtifactCheckpoint,
-    finalize: z.object({
+    finalize: pipelineCheckpoint({
       runId: checkpointId,
       contentOutputId: checkpointId,
-    }).strict(),
+    }),
   },
   get_workspace_status: {},
   review_content: {
