@@ -20,6 +20,17 @@ import {
   requiredDisclaimers,
   validateDisclaimerContentEquality,
 } from './disclaimers';
+import { GRAPHIC_CAPTION_MAX_CHARS } from '@/lib/content/caption-limits';
+import {
+  GRAPHIC_FORMAT,
+  captionCarriesDisclaimers,
+  composeDisclosedCaption,
+  graphicCaption,
+  graphicScanContent,
+  isGraphicContent,
+  mergeGraphicScanContent,
+  stripDisclaimerTexts,
+} from './graphic-caption';
 import { createRulesetSnapshot, loadResolvedRuleset } from './ruleset-store';
 
 type DbClient = SupabaseClient<any, any, any>;
@@ -84,6 +95,10 @@ const STATUS_BY_CODE: Record<string, number> = {
   // state conflict (the piece carries unhashable video), so 409 — and the publish-guard backstop
   // maps the same code to 409 too, so submit/approve/publish agree on the status.
   regulated_video_unsupported: 409,
+  // ENG-185. Its OWN code, not `content_missing` — that one also means "the content_output row is
+  // gone" (see loadPieceArtifact), and a client keying off the code could not tell an operator-
+  // actionable "write a caption" from an internal lookup failure.
+  graphic_caption_missing: 409,
 };
 
 /** Map a gate/RPC error to an HTTP status + body. Framework-agnostic (no Next import here). */
@@ -146,6 +161,23 @@ export interface PieceArtifact {
    * format='carousel' yet still ships unhashed video bytes; gating on format alone would let it
    * past the guard. video_url is excluded from the approval hash, so any video presence must block. */
   hasVideo: boolean;
+  /**
+   * True iff this output is a GRAPHIC whose caption is publishable text (ENG-185). The three
+   * caption controls (submit inject, approve refuse, publish refuse) key off THIS, never off
+   * `format` — for exactly the reason `hasVideo` exists one field up. `format` is a precedence
+   * ternary, so `docs/solutions/security-issues/fail-closed-compliance-guards-two-bypass-classes.md`
+   * Rule 1 applies verbatim: "a fail-closed guard keys off the actual dangerous CONDITION, never a
+   * derived CLASSIFICATION another field can steer". A populated `audio_file` used to flip the label
+   * to 'audio' while this branch still ran, disarming all three controls on a row whose caption
+   * `extractBestText` returns FIRST and still ships.
+   */
+  isGraphic: boolean;
+  /**
+   * The GRAPHIC's stored social caption, or null for every other format (ENG-185). The publish
+   * chokepoint needs it as the fallback for the two surfaces that pass no caption of their own —
+   * without it they would have nothing to verify and would have to refuse outright.
+   */
+  graphicCaption: string | null;
   persistScanContent: (updated: Record<string, unknown>) => Promise<void>;
 }
 
@@ -158,15 +190,41 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
   if (error || !data) throw new GateError('content_missing', `content_output ${contentOutputId} not found`);
 
   const language = (data.language as string) ?? 'en';
-  const isCarousel = data.content === 'CAROUSEL_FORMAT' || data.carousel_copy != null;
+  // ENG-185 GUARD SIGNAL — derived from the row, never from the format ladder below. A graphic is
+  // marked either by its own sentinel or by carrying a caption on `infographic_image`: the latter
+  // matters because `extractBestText` returns `infographic_image.caption` FIRST for ANY row, so a
+  // populated graphic caption is publishable text no matter which other columns are set.
+  const storedGraphicCaption = graphicCaption(data.infographic_image);
+  const isGraphic = isGraphicContent(data.content) || storedGraphicCaption != null;
+  // A graphic wins over the carousel test. `pipeline.ts` writes the two shapes in mutually exclusive
+  // branches (a graphic row sets `infographic_image` and never `carousel_copy`), so this cannot
+  // reclassify a real carousel — but were a row ever dual-populated, the carousel branch would hand
+  // back `graphicCaption: null` and silently disarm all three caption controls on a caption that
+  // still ships.
+  const isCarousel = !isGraphic && (data.content === 'CAROUSEL_FORMAT' || data.carousel_copy != null);
   // Guard signal — independent of the format precedence below. ANY populated video_url means the
   // output ships video bytes that the approval hash does not bind (#264), even on a piece that also
   // carries carousel/text fields (which would otherwise win the format derivation).
   const hasVideo = data.video_url != null;
   // Derive the ruleset-dimension format so disclaimer/rule selection is format-aware. Was hardcoded
   // 'carousel' at every call site — a video/text/audio piece would then miss its format-specific
-  // disclaimers AND wrongly match carousel-only rules. v1.0 formats: carousel (hero), video, audio, text.
-  const format = isCarousel ? 'carousel' : data.video_url ? 'video' : data.audio_file ? 'audio' : 'text';
+  // disclaimers AND wrongly match carousel-only rules. v1.0 formats: carousel (hero), video, audio,
+  // text, and ENG-185's graphic.
+  //
+  // `graphic` sits AHEAD of `audio` so the label agrees with the branch taken below — they diverged,
+  // and a graphic row with a populated `audio_file` resolved to 'audio' while still taking the
+  // graphic branch. `video` stays ahead of both because `hasVideo` hard-blocks submit/approve/publish
+  // regardless, so that ordering has no reachable consequence. Enforcement keys off `isGraphic`, not
+  // this label, so a future ladder edit cannot silently disarm the caption controls again.
+  const format = isCarousel
+    ? 'carousel'
+    : data.video_url
+      ? 'video'
+      : isGraphic
+        ? GRAPHIC_FORMAT
+        : data.audio_file
+          ? 'audio'
+          : 'text';
 
   // The hash MUST cover the published MEDIA, not just the copy spec — for a compliance product the
   // rendered image IS the regulated artifact, so a post-approval image swap (same copy, new image)
@@ -188,8 +246,44 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
       language,
       format,
       hasVideo,
+      isGraphic: false,
+      graphicCaption: null,
       persistScanContent: async (updated) => {
         const { error: e } = await client.from('content_outputs').update({ carousel_copy: updated }).eq('id', contentOutputId);
+        if (e) throw new GateError('disclaimer_inject_failed', e.message);
+      },
+    };
+  }
+
+  if (isGraphic) {
+    // ENG-185. The caption lives on `infographic_image` beside the sentinel (ENG-182), so that is
+    // what gets scanned and what an injected disclaimer is written back into. `content` stays the
+    // string `'INFOGRAPHIC_FORMAT'` — the generic branch below would have handed `persistScanContent`
+    // the `content` column and overwritten the sentinel with the disclaimer object, taking both
+    // `gate.ts`'s own classification and `resolveArticleBody`'s refusal down with it.
+    return {
+      scanContent: graphicScanContent(data.infographic_image),
+      hashInput: { content: data.content ?? null, language, media },
+      language,
+      format,
+      hasVideo,
+      isGraphic: true,
+      graphicCaption: storedGraphicCaption,
+      persistScanContent: async (updated) => {
+        // Re-read before merging: the graphics queue writes this same column from its own cron, and
+        // a wholesale write from the row we read at the top of this function would undo whatever it
+        // landed in between. See mergeGraphicScanContent.
+        const { data: fresh, error: readError } = await client
+          .from('content_outputs')
+          .select('infographic_image')
+          .eq('id', contentOutputId)
+          .single();
+        if (readError) throw new GateError('disclaimer_inject_failed', readError.message);
+        const next = mergeGraphicScanContent(fresh?.infographic_image ?? data.infographic_image, updated);
+        const { error: e } = await client
+          .from('content_outputs')
+          .update({ infographic_image: next })
+          .eq('id', contentOutputId);
         if (e) throw new GateError('disclaimer_inject_failed', e.message);
       },
     };
@@ -202,6 +296,8 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
     language,
     format,
     hasVideo,
+    isGraphic: false,
+    graphicCaption: null,
     persistScanContent: async (updated) => {
       const { error: e } = await client.from('content_outputs').update({ content: updated }).eq('id', contentOutputId);
       if (e) throw new GateError('disclaimer_inject_failed', e.message);
@@ -325,15 +421,58 @@ export async function submitForApproval(
   const dimension = { jurisdiction, format: art.format as string | null, category: null as string | null };
   let scan = art.scanContent;
   const required = requiredDisclaimers(resolved, dimension);
-  if (required.length > 0 && !validateDisclaimerContentEquality(scan, required).ok) {
-    const snapshot = await createRulesetSnapshot(client, piece.client_workspace_id, resolved);
-    scan = injectDisclaimerBlock(scan, buildDisclaimerBlock(required, snapshot.id));
-    await art.persistScanContent(scan);
+  if (required.length > 0) {
+    // ENG-185: the gate must not AUTHOR published copy. A caption-less graphic used to leave submit
+    // with its caption set to the disclaimer text alone (`composeDisclosedCaption` returns the tail
+    // when the body is empty) — which also made `approvePiece`'s documented "nothing to disclaim on
+    // is a refusal" guard unreachable, because submit always gave it something to find. Refuse here
+    // instead, so the operator writes the caption and the approve-time guard means what it says.
+    //
+    // Scoped to "a disclaimer is actually required": with no disclaimer rule in force nothing would
+    // be written, so a caption-less graphic is simply an un-captioned picture and not the gate's
+    // business.
+    if (art.isGraphic && !art.graphicCaption) {
+      throw new GateError(
+        'graphic_caption_missing',
+        'a graphic must have a caption before it can be submitted for approval — the disclaimer is appended to the caption, it does not stand in for one. Re-generate the graphic so its copy pass writes a caption.',
+      );
+    }
+    const blockValid = validateDisclaimerContentEquality(scan, required).ok;
+    // ENG-185: for a GRAPHIC the structured block is not sufficient on its own. The block is the
+    // tamper-evident record, but nobody reads a jsonb key — the caption is the entire published
+    // text, so the disclaimer has to appear in the caption itself or it does not appear at all.
+    // Re-derived every submit (not only when the block is missing) so a caption that had its
+    // disclaimer stripped is repaired rather than passed through on a still-valid block.
+    const captionNeedsDisclaimer =
+      art.isGraphic && !captionCarriesDisclaimers(art.graphicCaption, required).ok;
+
+    if (!blockValid || captionNeedsDisclaimer) {
+      const snapshot = await createRulesetSnapshot(client, piece.client_workspace_id, resolved);
+      const block = buildDisclaimerBlock(required, snapshot.id);
+      scan = injectDisclaimerBlock(scan, block);
+      if (art.isGraphic) {
+        scan = {
+          ...scan,
+          caption: composeDisclosedCaption(art.graphicCaption, block, GRAPHIC_CAPTION_MAX_CHARS),
+        };
+      }
+      await art.persistScanContent(scan);
+    }
   }
 
   // Advisory check over the editorial copy (skip the injected disclaimer block).
+  //
+  // ENG-185: for a graphic the disclaimer text is ALSO copied into `scan.caption`, which is not a
+  // reserved key — so `skipKeys` alone no longer keeps the firm's own mandated wording out of the
+  // scan. Strip the block's item texts as well, or a prohibited-phrase rule that matches inside the
+  // disclaimer (the DFSA baseline ships `no risk`, and a firm may raise it to `fail`) flags — and at
+  // the publish chokepoint BLOCKS — on text the gate itself inserted.
+  // Gated on `isGraphic`, matching the sibling call in publish-guard: on every OTHER format the
+  // reserved-key skip already excludes the disclaimer, so stripping there could only remove wording
+  // the OPERATOR wrote — quietly narrowing the advisory report on formats this change is not about.
+  const scannable = collectScannableText(scan, new Set([COMPLIANCE_DISCLAIMER_KEY]));
   const report = runAdvisoryCheck(
-    collectScannableText(scan, new Set([COMPLIANCE_DISCLAIMER_KEY])),
+    art.isGraphic ? stripDisclaimerTexts(scannable, required) : scannable,
     resolved,
     dimension,
   );
@@ -386,6 +525,21 @@ export async function approvePiece(
   if (required.length > 0) {
     const v = validateDisclaimerContentEquality(art.scanContent, required);
     if (!v.ok) throw new GateError('disclaimer_invalid', `disclaimer ${v.reason} at approval`);
+
+    // ENG-185: a graphic's caption is the published text, so a valid block over a caption that does
+    // not carry the disclaimer is an approval of something that cannot legally ship. The publish
+    // chokepoint refuses it either way; failing here means the approver is told why now, instead of
+    // signing off on a piece that dead-ends at publish. A graphic with NO caption fails this too —
+    // there is nothing to disclaim on, which is the fail-closed answer, not an exemption.
+    if (art.isGraphic) {
+      const c = captionCarriesDisclaimers(art.graphicCaption, required);
+      if (!c.ok) {
+        throw new GateError(
+          'disclaimer_invalid',
+          `the graphic's caption does not carry the required disclaimer (${c.missing.join('; ')}) — re-submit to re-inject it`,
+        );
+      }
+    }
   }
 
   const snapshot = await createRulesetSnapshot(client, piece.client_workspace_id, resolved);

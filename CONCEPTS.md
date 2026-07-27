@@ -78,6 +78,11 @@ The exact editorial content a human approver signed off, pinned by a content fin
 
 The fingerprint covers the editorial copy and the rendered media. Fields supplied at publish time — most notably the social caption — fall outside it and must be gated separately at the publish chokepoint, or they ship unreviewed.
 
+### Guard signal
+A field derived straight from the presence of the hazardous data itself, which every safety check reads *instead of* the piece's coarse format label. The label is chosen by precedence — one shape wins when a piece carries several — so populating an unrelated field silently changes it, and a check keyed on the label then disarms while the hazard is still there. A guard signal cannot be steered that way, because it asks the only question that matters: is the dangerous thing present?
+
+The distinction is not stylistic. The same bug has shipped twice off the same precedence expression, which is why the split is now absolute: the format label decides *which rules apply*, and never *whether a safety check runs*. A guard reading the label is treated as a defect until shown otherwise; the remedy is always to add another presence field, not to reorder the precedence.
+
 ### Publish chokepoint
 The single server-side check every publish path must call first. It refuses to publish a regulated piece without a live independent approval, an unchanged approved artifact, a fresh ruleset, and a caption clear of prohibited phrases; for non-regulated content it is a strict no-op.
 
@@ -117,6 +122,8 @@ The billing shape for a generation whose true cost is unknown until the provider
 
 ### Drain
 The recurring background pass that claims pending generation work and submits it to the paid provider. The drain trusts the pending state itself — it performs no charged-state check of its own — which is why work must never become drain-visible before its Credit deduction has committed (see Deduct-first). It claims each item with a compare-and-swap so a concurrent pass cannot submit the same work twice.
+
+The claim decides ownership against the store, not against a deployment, so *whichever* process reaches a pending item first owns it — including one running different code from the one that queued it. Pending work is therefore addressed to the queue rather than to whoever created it, and cannot be reserved for a particular reader.
 
 ### Deduct-first
 The mandatory ordering for paid generation work: mint the work's Dedupe id, durably link it to the parent record, commit the Credit deduction, and only then create the drain-visible pending work — so the Drain can never submit uncharged work (the Free-render window). The pre-charge link is load-bearing, not bookkeeping: it is what keeps a charge traceable if the process dies before the work record exists, letting a background heal find the landed charge by its Dedupe id and refund it exactly. A failure to persist the link aborts before any money moves; compensation errs toward the house keeping an extra charge, never toward a free render or a double refund.
@@ -221,6 +228,21 @@ This is why "route the check through the function" is not, by itself, a way to e
 
 ### Run
 One end-to-end generation job for a single piece of content: source article → angle selection → storyboard → content output → post-steps (rendering, audio synthesis, compliance intake). A run is marked completed as soon as its content output is saved — decorative post-steps such as the hero image must never gate completion, because an interrupted post-step would otherwise strand a finished piece invisibly.
+
+The exception is a post-step that produces the piece itself rather than decorating it: where the artifact *is* the output, the run stays in flight until that artifact lands, and completes only once it does. Such a run is not merely uncompleted, it is owed work, so it carries a status naming what it waits for and something outside the original request must be able to finish or fail it (the Reaper). The distinction to hold is decorative versus constitutive, not "post-step versus not" — reading it as the latter either completes a piece that does not exist yet, or strands one that does.
+
+### Content output
+The produced piece a Run yields — its copy, caption, and the metadata describing any media attached to it. It is what the feed displays and what every publishing surface reads, and for non-regulated content it also carries the approval state the publish gate checks.
+
+A run may accumulate several outputs across regenerations, of which exactly one is current; readers resolve the current one rather than the newest row, and writers that attach media or move approval state must target that same one. Where the media is constitutive rather than decorative, the output lands *before* the media does — so an output existing is not evidence that the piece is finished, and treating the two as equivalent is what lets a run report success with nothing to show.
+
+### Stranded
+Work left in an in-flight state that nothing remaining will ever move. It is not slowness: the process that owed the transition is gone — killed at a serverless ceiling, deployed over, or never scheduled — so no amount of waiting resolves it. Stranded work is doubly costly because in-flight states are usually counted: they hold concurrency slots and suppress the guards that would start replacement work, so one stranded row can quietly halt a whole workspace's automation rather than merely losing its own piece.
+
+### Reaper
+The recurring pass that finalizes work nothing else will — the outside observer a Run's constitutive post-step depends on. It exists because any process that can be killed without running its own cleanup needs something beyond it to notice, so shortening the work only narrows the window rather than closing it.
+
+A reaper's two failure directions are not symmetric, and the design follows from that: acting too late leaves a slot blocked a while longer, while acting too early destroys work someone is waiting for. So it measures from the clock of the *current attempt* rather than from when the row was born, it treats an unreadable clock and an unanswerable health check as reasons to leave the row alone, and it resolves work whose artifact actually landed as completed rather than failed. Where age alone cannot separate a dead servicer from a merely busy one — notably a queue served oldest-first, where the rows that age out are the ones next in line — it must additionally establish that the servicer is dead before acting. The evidence it reads for that has to outlive the transitions it is trying to detect; a marker the finishing write erases reports a healthy busy servicer as a dead one.
 
 ### Format spec
 A catalog entry describing one fixed output format — its category, name, and structural details. Every run anchors to exactly one format spec, and the spec's own prompt is what guarantees the output's structure (slide shape, audio segments, graphic structure).
@@ -330,7 +352,16 @@ A per-client production contract — cadence, format mix, platform mix, and sens
 ### Vacuous guard
 A test or check that passes whether or not the thing it exists to catch is present, so it reports a safety it never verified. It is worse than no guard, because it is believed — and it fails silently, since its failure mode is *not catching something* rather than asserting a wrong value.
 
-Vacuity has four distinct causes and no single reading heuristic finds them all: matching an identifier that survives in an unused import rather than binding to the call; asserting against a fixture shape the real source never produces; comparing two values that both come from the same source, which is a tautology (see **Anti-rot guard**); and simply having no test on the guard at all. The last is the one a **Mutation probe** cannot see, and two things quietly produce it — a stub that receives a callback and never fires it, and a matcher that ignores unexpected keys, so an assertion built on it can never notice one that stopped being written.
+Vacuity has five distinct causes and no single reading heuristic finds them all: matching an identifier that survives in an unused import rather than binding to the call; asserting against a fixture shape the real source never produces; comparing two values that both come from the same source, which is a tautology (see **Anti-rot guard**); a double that cannot represent the failure the test exists to catch, so a correct assertion describes a world the double never enters (see **Double fidelity**); and simply having no test on the guard at all, which a matcher blind to unexpected keys quietly produces for one property at a time.
+
+A **Mutation probe** catches the first three, because each has a test to revert and watch. The fourth splits: where a test exists but is unfalsifiable the probe catches it, and where the double leaves a path unreachable no test was ever written, so only the inverse sweep — start from the change's defensive lines, ask which test names each one — finds it. The fifth is that sweep's alone.
+
+### Double fidelity
+How much of the real dependency's behavior a test double reproduces — specifically, whether it can enter the states the code under test branches on. A double is unfaithful not when it is simple, but when some outcome the production code handles is unreachable through it; the test for that outcome is then written against an argument rather than a behavior, and passes for a reason unrelated to the code.
+
+Three shapes recur. A double whose reads hand back the objects its writes later mutate has no notion of a stale read, so any check-then-act race it is pointed at silently becomes a no-op. A double whose operations can only succeed leaves every error-handling path with no reachable caller. A stub that accepts a callback and never fires it makes everything downstream of that callback unreachable from any test in the file.
+
+None of the three is visible in the assertions. The first two are caught by a **Mutation probe** — a test that stays green under the mutation it was written to catch is reporting on the double, not on the code. The third usually is not, because it leaves no test to revert; it surfaces instead by asking, of each new callback, which test fires it. A failure the double simulates must also be a true no-op, or the assertions that read state afterwards pass for the wrong reason.
 
 ### Mutation probe
 *Avoid:* red-then-green

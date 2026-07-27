@@ -25,6 +25,7 @@ function functions(): ContentPipelineOperationFunctions {
       isCarousel: false,
       isAudio: false,
       contentData: { title: 'Story' },
+      isGraphicQueued: false,
     })),
     runCompliance: vi.fn(async () => ({
       runId: RUN_ID,

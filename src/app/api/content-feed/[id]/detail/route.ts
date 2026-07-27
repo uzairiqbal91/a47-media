@@ -138,6 +138,14 @@ export async function GET(
     // the same helper the Library composer uses, so blog / newsletter / thread
     // shapes (which need their sections assembled, not a single key lookup)
     // pre-fill identically on both surfaces.
+    //
+    // ENG-179 withheld a REGULATED workspace's graphic caption from this pre-fill, because
+    // `loadPieceArtifact` gave a graphic `scanContent: {}` and the disclaimer machinery therefore
+    // never saw the caption at all. ENG-185 closed that: the gate now scans the caption on
+    // `infographic_image`, injects the required disclaimer into it at submit, refuses to approve a
+    // caption that lacks it, and refuses at the publish chokepoint to ship one either. There is no
+    // longer un-scanned prose to withhold, so the regulated operator gets their pre-fill back — and
+    // it is the disclaimer-bearing caption, which is the one they should be posting.
     // Truthiness, not `??`: an empty-string carousel caption must fall through to
     // the assembled slide text, which is what the client helper this replaces did.
     defaultText:

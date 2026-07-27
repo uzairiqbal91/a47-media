@@ -210,7 +210,12 @@ export async function POST(req: NextRequest) {
         { status: 422 }
       )
     }
-    const captionToPublish = sourced.caption
+    // Truncate HERE, before the chokepoint — not inside the poster. LinkedIn's 3000-char cut takes
+    // the TAIL, which is exactly where ENG-185 appends a graphic's mandated disclaimer, so a guard
+    // that judged the untruncated string would clear a post whose disclaimer LinkedIn then removed.
+    // The guard must see the byte-identical string that ships; `truncateCommentaryForLinkedIn` is
+    // idempotent, so the poster's own call is now a no-op.
+    const captionToPublish = truncateCommentaryForLinkedIn(sourced.caption)
 
     // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
     // Pre-screens the sourced caption that will actually ship.

@@ -101,6 +101,16 @@ Three corollaries that each cost a review round:
   "The `empty_body` check will catch it" was wrong here for a precise reason: `empty_body`
   fires only for a body with *no* text at all, and a login wall carries nav and prompt copy.
 
+**A temporal corollary: line 1 has a tense.** "The exact body that will ship" is a claim about a
+*future* string, but lines 2–3 only test identity at the instant of the check. A gate can name the
+right resource, observe genuine evidence about it, pass all three lines — and still fail, if
+something transforms the value between the check and the wire: a truncation inside the poster, a
+thread split that sends only the first fragment with the media, a fallback that substitutes a stored
+value for an empty one. That variant is documented separately in
+[a publish gate must judge the byte-identical string that ships](a-publish-gate-must-judge-the-string-that-actually-ships.md)
+(ENG-185 / PR #468, three instances in one PR). When line 3 passes, ask line 4: **is it still that
+string when it leaves?**
+
 Then prove the guard is real: **revert it and watch the tests go red.** Not optional in
 this codebase — it has repeatedly shipped guards whose tests passed either way.
 
@@ -201,13 +211,13 @@ every test stayed green. The measured defect and the whole-word rule are pinned 
 
 ENG-176 B taught `read_image_url` to resolve a social post page to its underlying image via
 Apify, which makes `fetchUrl` diverge from the pasted `url`
-(`src/lib/agent/agent-tools.ts:2210-2218`). The magic-byte gate in `rehostExternalImage`
+(`src/lib/agent/agent-tools.ts:2229-2234`). The magic-byte gate in `rehostExternalImage`
 still proved raster bytes — but for the *resolved image*, while the code marked the *pasted
 page* `reference_routed`. A post the operator meant as a source would leave the gate with
 nothing read and nothing cited.
 
 ```ts
-// src/lib/agent/agent-tools.ts:2323
+// src/lib/agent/agent-tools.ts:2341
 if (!resolvedFrom) markTurnUrl(context?.urls, url, 'reference_routed')
 ```
 
@@ -320,6 +330,11 @@ other than the property it named.
 
 ## Related
 
+- [A publish gate must judge the byte-identical string that ships](a-publish-gate-must-judge-the-string-that-actually-ships.md)
+  — the **temporal twin**, and the closer of the two siblings. This doc: evidence about the wrong
+  *thing*. That one: correct evidence about the right thing, at the wrong *time* — the value is
+  transformed after the gate clears it. Read as a pair; that doc carries the review checklist for a
+  publish surface.
 - [A surface that accepts a source but only takes a query discards the source](a-surface-that-accepts-a-source-but-only-takes-a-query-discards-the-source.md)
   — the sibling from the same ENG-176 PRs, one layer upstream. That doc is about the source
   never reaching a tool at all; this one is about checks that *do* receive something and
