@@ -1,6 +1,6 @@
 # A47 Media
 
-*Last Updated: July 24, 2026*
+*Last Updated: July 27, 2026*
 
 The **agentic newsroom for digital publishers**: six AI agents run a publisher's content operation — source to verified, on-brand, multi-format story at $0.20 each, in the masthead's voice via the "House Lens" system, no editors in the loop.
 
@@ -92,6 +92,14 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 
 ### Durable Agent Runtime (Trigger.dev — planned; [details](docs/ARCHITECTURE.md))
 - **Trigger.dev is v4** (SDK 4.4.6 via the deprecated `@trigger.dev/sdk/v3` compat import) — `wait.forToken` is v4-only. **`idempotencyKey` ≠ exactly-once** — DB CAS claim on the stable `toolCallId` BEFORE the provider call.
+
+### Mission Control Routing Foundation (ENG-186)
+- **Two-stage routing, existing generators**: normalized intent first selects `text | carousel | image | audio | video`; non-video routes map to the existing `generate_full_pipeline` modality, while video maps to `generate_video` and then `paper_explainer | avatar | single_scene | multi_scene_storyboard`. Do NOT introduce parallel carousel, infographic, audio, text, or video generators.
+- **Safe rationale, never private reasoning**: route decisions use versioned candidates, reason codes, confidence, clarification state, and missing-information fields. Do not store or expose chain-of-thought.
+- **Phase A is intentionally dormant**: `src/lib/agent/routing/` policies and corpora are pure/offline and must not be imported by the live Mission Control runtime until the durable ENG-19 interfaces are stable. Phase B owns `decisionId → toolCallId → task events` correlation.
+- **Test both levels**: `npm run eval:agent-media-routing` covers the five top-level media families; `npm run eval:agent-video-routing` covers video sub-routing. The checked-in conversation text documents each label; current harnesses evaluate normalized inputs, not raw-chat LLM interpretation.
+- **Manual inspection**: `npm run eval:agent-media-routing -- --subject "Create a seven-slide LinkedIn carousel" --slides 7` prints the selected route, existing tool/modality mapping, candidates, reason codes, confidence, and clarification result without provider calls or credit spend.
+- **Reference assets do not choose output format**: a supplied image can guide carousel, image, or video production, but a reference alone must ask which output the operator wants.
 
 ### Git / Merge Safety
 - After pulling upstream, `git diff HEAD~1 HEAD --stat`; never "accept mine" wholesale on conflicts (recovery: `git show HEAD~1:<file>`).
