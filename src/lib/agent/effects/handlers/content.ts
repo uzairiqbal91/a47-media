@@ -422,7 +422,6 @@ export function createContentEffectHandlers(
           ? context.command.args.source_urls.map(String)
           : []
         return await runCheckpointed(context, {
-          submitted: true,
           run: async () => await capabilities.research({
             topic,
             sourceUrls,
@@ -594,13 +593,19 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         for (const url of input.sourceUrls) {
           markTurnUrl(turnState.urls, url, 'refused', result.error)
         }
+        if (
+          result.reason === 'no_survivors'
+          && turnState.research.outcome !== 'factual'
+        ) {
+          turnState.research.outcome = 'unverified'
+        }
         await saveAgentTurnState(
           input.client,
           input.context.task.id,
           input.context.workspaceId,
           turnState,
         )
-        throw new Error('Live research could not be completed.')
+        throw new Error(result.error)
       }
       turnState.research.outcome = result.article.sources.length > 0 ? 'factual' : 'unverified'
       for (const url of result.article.pinned_urls) {

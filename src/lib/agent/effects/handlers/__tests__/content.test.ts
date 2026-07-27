@@ -222,7 +222,7 @@ describe('content effect handlers', () => {
       { topic: 'Malaysia energy policy' },
       researchApi,
     ))
-    expect(researchApi.beginSubmission).toHaveBeenCalledTimes(1)
+    expect(researchApi.beginSubmission).not.toHaveBeenCalled()
     expect(researchApi.markSucceeded).toHaveBeenCalledWith({
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
