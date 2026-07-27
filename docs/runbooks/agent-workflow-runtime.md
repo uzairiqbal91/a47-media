@@ -38,10 +38,14 @@ Do not report a key as removed from WorkflowAgent access merely because it is st
 
 ## Embedded Setup
 
-1. Set `A47_DEPLOYMENT_ROLE=control-plane` in production. It may be omitted on localhost.
-2. Leave `AGENT_EFFECT_EXECUTOR_URL` unset or blank.
-3. Configure the provider credentials used by enabled effect tools on the main application.
-4. Restart the development server after changing environment variables.
+1. Generate a local wait-token secret with `openssl rand -hex 32`, store it as
+   `AGENT_WAIT_TOKEN_SECRET` in `.env.local`, and never commit the value.
+2. Add a different `AGENT_WAIT_TOKEN_SECRET` to the Vercel Preview environment before approval-wait
+   smoke tests. The first approval wait fails closed when this variable is absent.
+3. Set `A47_DEPLOYMENT_ROLE=control-plane` in production. It may be omitted on localhost.
+4. Leave `AGENT_EFFECT_EXECUTOR_URL` unset or blank.
+5. Configure the provider credentials used by enabled effect tools on the main application.
+6. Restart the development server after changing environment variables.
 
 The embedded path still calls `executeAgentEffectCommand()` and therefore retains task validation, per-call actor authorization, workspace tool policy, approval checks, spend limits, cancellation fencing, and the durable effect ledger.
 

@@ -154,7 +154,7 @@ END;
 $function$;
 
 REVOKE ALL ON FUNCTION public.create_agent_turn(uuid,uuid,uuid,uuid,text,jsonb,text,jsonb)
-  FROM PUBLIC, authenticated;
+  FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.create_agent_turn(uuid,uuid,uuid,uuid,text,jsonb,text,jsonb)
   TO service_role;
 ALTER FUNCTION public.create_agent_turn(uuid,uuid,uuid,uuid,text,jsonb,text,jsonb)

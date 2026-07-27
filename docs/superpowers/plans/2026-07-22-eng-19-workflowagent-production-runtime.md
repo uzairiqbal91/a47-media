@@ -8,6 +8,18 @@
 
 **Tech Stack:** Next.js 16.2.6, React 19.2.0, TypeScript, Vercel Workflow DevKit 4.6.0, `@ai-sdk/workflow` 1.0.32, AI SDK 7.0.32, Supabase/PostgreSQL, OpenRouter, Zod, `@vercel/oidc` 3.8.0, `jose` 6.2.4, Vitest 4.1.5.
 
+## As-Built Status (July 27, 2026)
+
+- Built: WorkflowAgent global cutover, task-ID reconnect, durable messages/events, waits and exact
+  approvals, cancellation/reconciliation, compare-and-set effect ledger, in-process/isolated effect
+  executor, boundary verification, and the production runbook.
+- Restored after the July 26 merge: ENG-176 URL fidelity, conversation switch/archive/search, archived
+  history reads, stable video assembly/reorder contracts, and single-fetch research persistence.
+- Operational before production promotion: set `AGENT_WAIT_TOKEN_SECRET` in Preview/Production and run
+  the runbook smoke checks (disconnect/reconnect, one paid effect, one approval wait).
+- The historical task checkboxes below record implementation sequence; this section is the current
+  source of truth for review status.
+
 ## Global Constraints
 
 - This is a global replacement. Do not introduce a runtime feature flag, workspace canary, shadow run, or long-lived dual path.
@@ -48,7 +60,8 @@
   - the same `(workspace, conversation, actor, clientRequestId)` returns one task and one user message;
   - parallel creates enforce one nonterminal task per conversation and at most three active-compute leases per workspace;
   - authenticated clients can select authorized rows but cannot insert/update/delete tasks, messages, events, approvals, inputs, effects, or credit transactions;
-  - staff can read a colleague-created workspace, unrelated users cannot, and archived conversations are excluded;
+  - staff can read a colleague-created workspace, unrelated users cannot, and authorized actors can
+    read archived conversations while new turns are refused;
   - staff can read a colleague's conversation but cannot append a turn when `started_by` is a different human;
   - duplicate credit deduction with the same effect identity produces one charge.
 
