@@ -32,7 +32,7 @@ export class AgentEffectClientError extends Error {
     readonly errorId?: string,
     readonly retryable = false,
   ) {
-    const messages: Record<AgentEffectClientErrorCode, string> = {
+    const messages: Record<string, string> = {
       CLIENT_MISCONFIGURED: 'Agent effect client is not configured.',
       EXECUTOR_AUTH_FAILED: 'Agent effect identity could not be created.',
       EXECUTOR_TIMEOUT: 'Agent effect executor timed out.',
@@ -40,7 +40,8 @@ export class AgentEffectClientError extends Error {
       INVALID_EXECUTOR_RESPONSE: 'Agent effect executor returned an invalid response.',
       EXECUTOR_REJECTED: 'Agent effect executor rejected the command.',
     }
-    super(messages[code as keyof typeof messages] ?? 'Agent effect executor rejected the command.')
+    const known = messages[code]
+    super(known ?? `Agent effect executor rejected the command (${code}).`)
     this.name = 'AgentEffectClientError'
   }
 }
@@ -128,22 +129,75 @@ async function readBoundedText(response: Response): Promise<string> {
   return text + decoder.decode()
 }
 
+function isFinalOperation(
+  registration: {
+    operationKeys: readonly string[]
+  },
+  operationKey: string,
+): boolean {
+  const keys = registration.operationKeys
+  if (keys.length === 0) return true
+  return keys[keys.length - 1] === operationKey
+}
+
+/**
+ * Handler failures that already settled the ledger (`EXECUTION_FAILED`) must not
+ * burn step retries — the same toolCallId is terminal after `failed`.
+ */
+function isRetryableExecutorError(error: {
+  code: string
+  status: number
+}): boolean {
+  if (
+    error.code === 'EFFECT_BUSY'
+    || error.code === 'LEDGER_UNAVAILABLE'
+    || error.code === 'DATABASE_UNAVAILABLE'
+    || error.code === 'EFFECT_RECONCILIATION_REQUIRED'
+  ) {
+    return true
+  }
+  if (error.code === 'EXECUTION_FAILED') return false
+  return error.status === 429 || error.status >= 500
+}
+
 function validateSuccessResponse(
   raw: unknown,
   registration: {
+    operationKeys: readonly string[]
+    operationCheckpoints: Readonly<Record<string, {
+      schema: {
+        safeParse(value: unknown):
+          | { success: true; data: unknown }
+          | { success: false }
+      }
+    }>>
     safeOutputSchema: {
       safeParse(value: unknown):
         | { success: true; data: unknown }
         | { success: false }
     }
   },
+  operationKey: string,
 ): AgentEffectSuccessResponse {
   const parsed = agentEffectResponseSchema.safeParse(raw)
   if (!parsed.success || !parsed.data.ok) {
     throw new AgentEffectClientError('INVALID_EXECUTOR_RESPONSE')
   }
   if (parsed.data.state === 'succeeded') {
-    const output = registration.safeOutputSchema.safeParse(parsed.data.result)
+    // Intermediate ops return projected checkpoints; only the final op carries
+    // the tool's safe output contract (ENG-191).
+    if (isFinalOperation(registration, operationKey)) {
+      const output = registration.safeOutputSchema.safeParse(parsed.data.result)
+      if (!output.success) {
+        throw new AgentEffectClientError('INVALID_EXECUTOR_RESPONSE')
+      }
+      return { ...parsed.data, result: output.data }
+    }
+    const checkpoint = registration.operationCheckpoints[operationKey]
+    if (!checkpoint) {
+      throw new AgentEffectClientError('INVALID_EXECUTOR_RESPONSE')
+    }
+    const output = checkpoint.schema.safeParse(parsed.data.result)
     if (!output.success) {
       throw new AgentEffectClientError('INVALID_EXECUTOR_RESPONSE')
     }
@@ -180,6 +234,7 @@ export async function sendAgentEffectCommand(
       return validateSuccessResponse(
         await execute(command.data),
         registration,
+        command.data.operationKey,
       )
     } catch (error) {
       if (error instanceof AgentEffectClientError) throw error
@@ -189,9 +244,7 @@ export async function sendAgentEffectCommand(
           error.code,
           error.status,
           error.errorId,
-          error.status === 429
-            || error.status >= 500
-            || error.code === 'EFFECT_BUSY',
+          isRetryableExecutorError(error),
         )
       }
       throw new AgentEffectClientError('EXECUTOR_REJECTED')
@@ -231,6 +284,9 @@ export async function sendAgentEffectCommand(
   } catch {
     throw new AgentEffectClientError(
       controller.signal.aborted ? 'EXECUTOR_TIMEOUT' : 'EXECUTOR_UNAVAILABLE',
+      0,
+      undefined,
+      true,
     )
   } finally {
     clearTimeout(timeout)
@@ -275,5 +331,5 @@ export async function sendAgentEffectCommand(
     if (error instanceof AgentEffectClientError) throw error
     throw new AgentEffectClientError('INVALID_EXECUTOR_RESPONSE')
   }
-  return validateSuccessResponse(raw, registration)
+  return validateSuccessResponse(raw, registration, command.data.operationKey)
 }
