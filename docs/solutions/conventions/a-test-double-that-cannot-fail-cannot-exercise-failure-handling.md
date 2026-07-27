@@ -206,5 +206,10 @@ reconciling that same run to `completed` rather than `failed`.
 - [adversarially-re-review-the-fixes-not-just-the-original-diff.md](../workflow-issues/adversarially-re-review-the-fixes-not-just-the-original-diff.md)
   — sibling on method rather than content; both gaps here surfaced during exactly that kind of multi-round
   re-review of the fixes.
+- [a-liveness-guard-must-read-evidence-that-survives-the-transitions-it-detects.md](a-liveness-guard-must-read-evidence-that-survives-the-transitions-it-detects.md)
+  — the same shape one layer down: there a *field* structurally could not carry the signal; here a *double*
+  structurally could not represent the failure. Note the recurrence — ENG-184 (PR #467) hit this doc's exact
+  failure twice more, in a *different* hand-rolled double (`src/app/api/cron/reap-stranded-tasks/route.test.ts`),
+  which now cites this doc by name in its header.
 - PR #462 — "Graphics off the request: render on the cron queue (ENG-179)", merged 2026-07-26. Both fixes
   landed in its review-hardening commits.
