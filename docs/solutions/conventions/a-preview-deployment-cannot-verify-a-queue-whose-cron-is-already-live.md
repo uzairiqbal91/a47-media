@@ -52,7 +52,7 @@ queue on production after merge. Do not plan a preview-based smoke test of the d
 Three consequences worth planning around:
 
 1. **Production wins every race, by design.** The drain claims rows with a compare-and-set
-   (`src/lib/content/graphics-queue.ts:158` — `.eq('status', RUN_STATUS_AWAITING_IMAGE)`), so
+   (`src/lib/content/graphics-queue.ts:259` — `.eq('status', RUN_STATUS_AWAITING_IMAGE)`), so
    whichever worker gets there first owns the row and every other worker correctly skips it.
    Production's cron ticks every 60 seconds; a human triggering a preview endpoint cannot reliably
    beat that. The preview is not broken when it returns `claimed: 0` — it is the CAS working.
@@ -147,5 +147,6 @@ Only the drain itself has moved out of reach.
 
 - [A harness that mirrors production inherits the bug it measures](a-harness-that-mirrors-production-inherits-the-bug-it-measures.md) — the sibling failure: there, the instrument was wrong; here, the instrument was correct but could never acquire the work.
 - [A test double that cannot fail cannot exercise failure handling](a-test-double-that-cannot-fail-cannot-exercise-failure-handling.md) — same family: a verification step that looks like it ran and did not.
+- [A liveness guard must read evidence that survives the transitions it is trying to detect](a-liveness-guard-must-read-evidence-that-survives-the-transitions-it-detects.md) — same module, next PR (#462 → #467). Its drain-liveness gate is exactly the kind of change this trap governs: it can only be exercised against production, never a preview.
 - PR #462 — the graphics queue (`awaiting_image` → `rendering` → `completed`, CAS-claimed).
 - PR #464 — the follow-up whose verification this trap disrupted.
