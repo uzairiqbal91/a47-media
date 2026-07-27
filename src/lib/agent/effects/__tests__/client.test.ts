@@ -33,7 +33,25 @@ const command = {
   args: { topic: 'Malaysia energy policy' },
 } as const
 
-const successResponse = {
+const persistCommand = {
+  ...command,
+  operationKey: 'persist_article',
+} as const
+
+/** Intermediate research op returns a projected checkpoint, not the final tool output. */
+const researchCheckpointResponse = {
+  version: AGENT_EFFECT_PROTOCOL_VERSION,
+  ok: true,
+  state: 'succeeded',
+  effectId: EFFECT_ID,
+  replayed: false,
+  result: {
+    articleId: 'article-1',
+    sourceIds: ['source-1'],
+  },
+} as const
+
+const finalSuccessResponse = {
   version: AGENT_EFFECT_PROTOCOL_VERSION,
   ok: true,
   state: 'succeeded',
@@ -101,13 +119,13 @@ describe('control-plane effect client', () => {
     env,
   ) => {
     const fetchImpl = vi.fn()
-    const localExecute = vi.fn(async () => successResponse)
+    const localExecute = vi.fn(async () => researchCheckpointResponse)
 
     await expect(sendAgentEffectCommand(command, {
       env,
       fetchImpl,
       localExecute,
-    })).resolves.toEqual(successResponse)
+    })).resolves.toEqual(researchCheckpointResponse)
 
     expect(localExecute).toHaveBeenCalledWith(command)
     expect(oidc.getVercelOidcToken).not.toHaveBeenCalled()
@@ -115,7 +133,7 @@ describe('control-plane effect client', () => {
   })
 
   it('does not allow an executor-role deployment to invoke embedded effects', async () => {
-    const localExecute = vi.fn(async () => successResponse)
+    const localExecute = vi.fn(async () => researchCheckpointResponse)
 
     await expect(sendAgentEffectCommand(command, {
       env: { A47_DEPLOYMENT_ROLE: 'agent-effect-executor' },
@@ -126,7 +144,7 @@ describe('control-plane effect client', () => {
   })
 
   it('does not downgrade partial remote configuration to embedded execution', async () => {
-    const localExecute = vi.fn(async () => successResponse)
+    const localExecute = vi.fn(async () => researchCheckpointResponse)
 
     await expect(sendAgentEffectCommand(command, {
       env: {
@@ -154,13 +172,28 @@ describe('control-plane effect client', () => {
     })
   })
 
+  it('treats settled EXECUTION_FAILED as non-retryable so steps FatalError immediately', async () => {
+    const localExecute = vi.fn(async () => {
+      throw new AgentEffectExecutorError('EXECUTION_FAILED', 500)
+    })
+
+    await expect(sendAgentEffectCommand(command, {
+      env: {},
+      localExecute,
+    })).rejects.toMatchObject({
+      code: 'EXECUTION_FAILED',
+      status: 500,
+      retryable: false,
+    })
+  })
+
   it('sends one short-lived audience token in both headers with no redirects', async () => {
-    const fetchImpl = vi.fn(async () => Response.json(successResponse))
+    const fetchImpl = vi.fn(async () => Response.json(researchCheckpointResponse))
 
     await expect(sendAgentEffectCommand(command, {
       env: clientEnv,
       fetchImpl,
-    })).resolves.toEqual(successResponse)
+    })).resolves.toEqual(researchCheckpointResponse)
 
     expect(oidc.getVercelOidcToken).toHaveBeenCalledWith({ audience: AUDIENCE })
     expect(fetchImpl).toHaveBeenCalledWith(
@@ -180,20 +213,41 @@ describe('control-plane effect client', () => {
 
   it('uses the registered tool timeout when the caller does not override it', async () => {
     const timeoutSpy = vi.spyOn(globalThis, 'setTimeout')
-    const fetchImpl = vi.fn(async () => Response.json(successResponse))
+    const fetchImpl = vi.fn(async () => Response.json(researchCheckpointResponse))
 
     await sendAgentEffectCommand(command, { env: clientEnv, fetchImpl })
 
     expect(timeoutSpy).toHaveBeenCalledWith(expect.any(Function), 180_000)
   })
 
-  it('rejects a succeeded HTTP result outside the strict safe output contract', async () => {
+  it('accepts a projected checkpoint for an intermediate multi-op result', async () => {
+    const fetchImpl = vi.fn(async () => Response.json(researchCheckpointResponse))
+
+    await expect(sendAgentEffectCommand(command, { env: clientEnv, fetchImpl }))
+      .resolves.toEqual(researchCheckpointResponse)
+  })
+
+  it('rejects a final tool-output shape on an intermediate operation', async () => {
+    const fetchImpl = vi.fn(async () => Response.json(finalSuccessResponse))
+
+    await expect(sendAgentEffectCommand(command, { env: clientEnv, fetchImpl }))
+      .rejects.toMatchObject({ code: 'INVALID_EXECUTOR_RESPONSE' })
+  })
+
+  it('accepts the strict safe output contract only on the final operation', async () => {
+    const fetchImpl = vi.fn(async () => Response.json(finalSuccessResponse))
+
+    await expect(sendAgentEffectCommand(persistCommand, { env: clientEnv, fetchImpl }))
+      .resolves.toEqual(finalSuccessResponse)
+  })
+
+  it('rejects a succeeded final HTTP result outside the strict safe output contract', async () => {
     const fetchImpl = vi.fn(async () => Response.json({
-      ...successResponse,
+      ...finalSuccessResponse,
       result: {
-        ...successResponse.result,
+        ...finalSuccessResponse.result,
         data: {
-          ...successResponse.result.data,
+          ...finalSuccessResponse.result.data,
           sources: [{
             url: 'https://example.com',
             title: 'Source',
@@ -203,7 +257,7 @@ describe('control-plane effect client', () => {
       },
     }))
 
-    await expect(sendAgentEffectCommand(command, { env: clientEnv, fetchImpl }))
+    await expect(sendAgentEffectCommand(persistCommand, { env: clientEnv, fetchImpl }))
       .rejects.toMatchObject({ code: 'INVALID_EXECUTOR_RESPONSE' })
   })
 
@@ -221,6 +275,7 @@ describe('control-plane effect client', () => {
     })
     const rejection = expect(pending).rejects.toMatchObject({
       code: 'EXECUTOR_TIMEOUT',
+      retryable: true,
     })
 
     await vi.advanceTimersByTimeAsync(101)
@@ -252,7 +307,7 @@ describe('control-plane effect client', () => {
   })
 
   it('allows a trusted Vercel deployment hostname without a custom allowlist', async () => {
-    const fetchImpl = vi.fn(async () => Response.json(successResponse))
+    const fetchImpl = vi.fn(async () => Response.json(researchCheckpointResponse))
     await expect(sendAgentEffectCommand(command, {
       env: {
         ...clientEnv,
@@ -260,7 +315,7 @@ describe('control-plane effect client', () => {
         AGENT_EFFECT_EXECUTOR_ALLOWED_HOSTS: undefined,
       },
       fetchImpl,
-    })).resolves.toEqual(successResponse)
+    })).resolves.toEqual(researchCheckpointResponse)
   })
 
   it('surfaces only a validated versioned non-2xx executor error', async () => {
@@ -282,6 +337,11 @@ describe('control-plane effect client', () => {
         errorId: '30000000-0000-4000-8000-000000000003',
         retryable: true,
       })
+  })
+
+  it('includes the executor error code in the client error message', () => {
+    const error = new AgentEffectClientError('INVALID_HANDLER_RESULT', 500)
+    expect(error.message).toContain('INVALID_HANDLER_RESULT')
   })
 
   it('keeps malformed and oversized non-2xx responses generic', async () => {
@@ -306,9 +366,9 @@ describe('control-plane effect client', () => {
   it.each([
     ['redirect', new Response(null, { status: 307, headers: { location: 'https://other.example' } })],
     ['malformed JSON', new Response('{nope', { headers: { 'content-type': 'application/json' } })],
-    ['wrong version', Response.json({ ...successResponse, version: 2 })],
+    ['wrong version', Response.json({ ...researchCheckpointResponse, version: 2 })],
     ['unversioned body', Response.json({ ok: true })],
-    ['misleading content type', new Response(JSON.stringify(successResponse), {
+    ['misleading content type', new Response(JSON.stringify(researchCheckpointResponse), {
       headers: { 'content-type': 'text/application/jsonfake' },
     })],
     ['oversized body', new Response(JSON.stringify({ padding: 'x'.repeat(70_000) }), {

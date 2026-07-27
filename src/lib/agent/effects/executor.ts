@@ -345,13 +345,45 @@ const handlerSafeErrorSchema = z.object({
   retryable: z.boolean().optional(),
 }).strict()
 
-function projectHandlerSafeError(value: unknown): Record<string, unknown> {
+/**
+ * Handlers commonly pass a raw `Error` into `markFailed`. Coerce that into the
+ * durable safe-error shape so a provider/runtime failure can still settle the
+ * ledger instead of leaving the effect stuck in `claimed` (ENG-191).
+ */
+export function coerceHandlerSafeError(value: unknown): {
+  code: string
+  message?: string
+  errorId?: string
+  retryable?: boolean
+} {
   const parsed = handlerSafeErrorSchema.safeParse(value)
-  if (!parsed.success) {
-    throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
+  if (parsed.success) return parsed.data
+  if (value instanceof AgentEffectExecutorError) {
+    return {
+      code: value.code,
+      message: value.message.slice(0, 8_000),
+      ...(value.errorId ? { errorId: value.errorId } : {}),
+      retryable: value.status === 429
+        || value.status >= 500
+        || value.code === 'EFFECT_BUSY',
+    }
   }
+  if (value instanceof Error) {
+    const message = value.message.trim().slice(0, 8_000)
+    return {
+      code: 'EXECUTION_FAILED',
+      ...(message.length > 0 ? { message } : {}),
+    }
+  }
+  return {
+    code: 'EXECUTION_FAILED',
+    message: 'The effect could not be executed.',
+  }
+}
+
+function projectHandlerSafeError(value: unknown): Record<string, unknown> {
   try {
-    return projectSafeEffectResult(parsed.data)
+    return projectSafeEffectResult(coerceHandlerSafeError(value))
   } catch {
     throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
   }

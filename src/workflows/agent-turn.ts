@@ -1,6 +1,6 @@
 import { WorkflowAgent, type ModelCallStreamPart } from '@ai-sdk/workflow'
 import { isStepCount, type ModelMessage, type StepResult } from 'ai'
-import { getWorkflowMetadata, getWritable, sleep } from 'workflow'
+import { FatalError, getWorkflowMetadata, getWritable, RetryableError, sleep } from 'workflow'
 import { z } from 'zod'
 
 import {
@@ -429,8 +429,23 @@ async function sendWorkflowEffectCommandFromStep(
   command: Parameters<SendWorkflowEffectCommand>[0],
 ): ReturnType<SendWorkflowEffectCommand> {
   'use step'
-  const { sendAgentEffectCommand } = await import('@/lib/agent/effects/client')
-  return await sendAgentEffectCommand(command)
+  const {
+    AgentEffectClientError,
+    sendAgentEffectCommand,
+  } = await import('@/lib/agent/effects/client')
+  try {
+    return await sendAgentEffectCommand(command)
+  } catch (error) {
+    // Permanent executor/client failures must not burn the step's default retries
+    // (ENG-191 — claim-then-abandon was amplified by 3 useless retries).
+    if (error instanceof AgentEffectClientError) {
+      if (error.retryable) {
+        throw new RetryableError(error.message)
+      }
+      throw new FatalError(`${error.code}: ${error.message}`)
+    }
+    throw error
+  }
 }
 
 function approvalSafeSummary(toolName: string, actionType: string): string {
