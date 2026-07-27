@@ -34,6 +34,8 @@ Two "fail-closed" guards in the Clients-section regulated-content pipeline were 
 **Instance A — regulated-video guard bypassed by derived-format precedence.** A regulated video piece must not be approvable/publishable until content-addressed video identity (#264) lands, because `video_url` is intentionally excluded from the approved-artifact hash (it legitimately swaps provider-CDN -> permanent Supabase reupload), so the hash cannot bind the served bytes — a post-approval byte swap is undetectable. The guard keyed on a *derived classification*, `format === 'video'`, where `format` is chosen by precedence in `loadPieceArtifact`:
 
 ```ts
+// as of PR #279. The ladder has since gained a `graphic` branch — see the 2026-07-27 addendum
+// under Rule 1, where the SAME expression produced a second instance of this exact bug.
 const format = isCarousel ? 'carousel' : data.video_url ? 'video' : data.audio_file ? 'audio' : 'text';
 ```
 
@@ -61,12 +63,11 @@ A smaller defect rode along: `regulated_video_unsupported` mapped to inconsisten
 **Instance A — gate on the condition, not the label.** Derive a `hasVideo` signal directly from byte presence, independent of the format precedence, and OR it into every guard site (submit, approve, publish backstop):
 
 ```ts
-// loadPieceArtifact — gate.ts
+// loadPieceArtifact — src/lib/compliance/gate.ts:208 (current)
 const hasVideo = data.video_url != null;   // independent of the format precedence below
-const format = isCarousel ? 'carousel' : data.video_url ? 'video' : data.audio_file ? 'audio' : 'text';
-// ...returned on PieceArtifact alongside format
+// ...returned on PieceArtifact alongside format (gate.ts:163)
 
-// submit + approve (gate.ts) AND publish backstop (publish-guard.ts) — same predicate
+// submit (gate.ts:420) + approve (gate.ts:520) AND publish backstop (publish-guard.ts:138) — same predicate
 if (isRegulatedVideoUnsupported(art.format) || art.hasVideo) {
   throw new GateError('regulated_video_unsupported', REGULATED_VIDEO_BLOCK_MESSAGE); // publish: PublishBlockedError
 }
@@ -113,6 +114,29 @@ await expect(approvePiece(client, { pieceId, userId })).rejects.toMatchObject({ 
 await expect(assertPublishAllowed(client, dualCarouselPlusVideoOutputId, actor)).rejects.toMatchObject({ code: 'regulated_video_unsupported' });
 ```
 
+> **Update (2026-07-27, PR #468 / ENG-185) — Rule 1 fired a SECOND time, on this same expression.**
+> ENG-185 added three caption controls for regulated **graphics** (submit-inject, approve-refuse,
+> publish-refuse) and keyed all three on `format === 'graphic'`. A graphic row that also carried
+> `audio_file` took the graphic branch but derived `format='audio'` — the label and the branch
+> disagreed — so all three controls silently disarmed while the caption still shipped
+> (`extractBestText` returns `infographic_image.caption` first, unconditionally). A dual-populated
+> `carousel_copy` row had the same effect through the carousel branch, which handed back
+> `graphicCaption: null`.
+>
+> The fix is Rule 1 applied verbatim: `PieceArtifact.isGraphic` (`gate.ts:174`, derived at `:198`
+> from the sentinel OR a populated stored caption) is now the guard signal, explicitly mirroring
+> `hasVideo` one field up; `isCarousel` became `!isGraphic && …` (`:204`); and `format` was demoted
+> to the ruleset dimension only. Enforcement sites: `gate.ts:434`/`:447` (submit), `gate.ts:534`
+> (approve), `publish-guard.ts:233` (publish). Regression tests:
+> `__tests__/lib/compliance/gate-graphic-caption-disclaimer.test.ts:385` and
+> `__tests__/lib/compliance/gate-graphic-caption.test.ts:76`.
+>
+> **`loadPieceArtifact`'s format ladder is now a named recurrence site.** Two of its five branches
+> have produced this bug. Treat any new guard that reads `art.format` as a defect until proven
+> otherwise: add a presence field to `PieceArtifact` instead. The ladder is ordered so the label
+> agrees with the branch taken, but that ordering is a comfort, not the guarantee — the guarantee is
+> that no safety check reads the label at all.
+
 **Rule 2 — Detection must be wired to ENFORCEMENT: a witness that detects tampering must revoke the trust artifact, not merely alert.** Any hot-path optimization that trusts a cached/checkpointed result is only safe if the process that can discover the cache is poisoned also *invalidates* it. A P0 log does not change what the hot path trusts.
 
 ```ts
@@ -133,6 +157,12 @@ expect(calls.updates).toContainEqual({ checkpoint_seq: 0, checkpoint_entry_hash:
 ## Related Issues
 
 - **Predecessor:** [`compliance-gate-ungated-social-caption-bypass.md`](./compliance-gate-ungated-social-caption-bypass.md) — that fix made `loadPieceArtifact` pass the *real* format; this learning shows the real format (`'carousel'` winning precedence) still wasn't enough for the video guard — you must gate on `hasVideo`, a presence signal independent of format precedence.
+- **Family index (this doc is class 1 and 2; the numbering is self-declared, not a taxonomy):**
+  class 3 — [`approval-void-wrong-column-legacy-review-status.md`](./approval-void-wrong-column-legacy-review-status.md),
+  two-store drift: the void writes store A while the gate reads store B.
+  class 4 — [`../conventions/a-publish-gate-must-judge-the-string-that-actually-ships.md`](../conventions/a-publish-gate-must-judge-the-string-that-actually-ships.md),
+  post-guard transformation: the gate judges the right value at the wrong *moment*, and the platform
+  receives a different string. Note class 4 lives under the conventions category, not this one.
 - **Adjacent:** [`social-media-posting-idor-cross-platform-hardening.md`](./social-media-posting-idor-cross-platform-hardening.md) — same publish chokepoint/routes; shared lesson that publish-time input must be validated server-side.
 - **Issues:** #264 (video-swap hash gap), #265 (full-chain re-verify hot-path), #266 (anchor cron genesis re-verify) — all closed by PR #279.
 - **Design:** `docs/plans/2026-06-19-001-feat-gcc-finance-content-platform-plan.md`.

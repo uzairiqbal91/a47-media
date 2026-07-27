@@ -78,6 +78,11 @@ The exact editorial content a human approver signed off, pinned by a content fin
 
 The fingerprint covers the editorial copy and the rendered media. Fields supplied at publish time — most notably the social caption — fall outside it and must be gated separately at the publish chokepoint, or they ship unreviewed.
 
+### Guard signal
+A field derived straight from the presence of the hazardous data itself, which every safety check reads *instead of* the piece's coarse format label. The label is chosen by precedence — one shape wins when a piece carries several — so populating an unrelated field silently changes it, and a check keyed on the label then disarms while the hazard is still there. A guard signal cannot be steered that way, because it asks the only question that matters: is the dangerous thing present?
+
+The distinction is not stylistic. The same bug has shipped twice off the same precedence expression, which is why the split is now absolute: the format label decides *which rules apply*, and never *whether a safety check runs*. A guard reading the label is treated as a defect until shown otherwise; the remedy is always to add another presence field, not to reorder the precedence.
+
 ### Publish chokepoint
 The single server-side check every publish path must call first. It refuses to publish a regulated piece without a live independent approval, an unchanged approved artifact, a fresh ruleset, and a caption clear of prohibited phrases; for non-regulated content it is a strict no-op.
 
