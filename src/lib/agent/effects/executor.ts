@@ -95,8 +95,10 @@ export class AgentEffectExecutorError extends Error {
     readonly code: AgentEffectExecutorErrorCode,
     readonly status: number,
     readonly errorId?: string,
+    detailMessage?: string,
   ) {
-    super(ERROR_MESSAGES[code])
+    const detail = detailMessage?.trim()
+    super(detail && detail.length > 0 ? detail : ERROR_MESSAGES[code])
     this.name = 'AgentEffectExecutorError'
   }
 }
@@ -311,7 +313,14 @@ function asExecutorError(
   error: unknown,
   fallback: AgentEffectExecutorError,
 ): AgentEffectExecutorError {
-  return error instanceof AgentEffectExecutorError ? error : fallback
+  if (error instanceof AgentEffectExecutorError) return error
+  if (error instanceof Error) {
+    const message = error.message.trim()
+    if (message.length > 0) {
+      return new AgentEffectExecutorError('EXECUTION_FAILED', 500, undefined, message)
+    }
+  }
+  return fallback
 }
 
 function projectRegisteredValue(

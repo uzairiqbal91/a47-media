@@ -81,6 +81,24 @@ export interface WorkflowToolAdapterDependencies {
 
 const MAX_SUBMITTED_OBSERVATIONS = 60
 
+function isToolFailureResult(result: unknown): result is { success: false; error: string } {
+  return typeof result === 'object'
+    && result !== null
+    && 'success' in result
+    && (result as { success: unknown }).success === false
+    && typeof (result as { error?: unknown }).error === 'string'
+}
+
+function effectExecutionFailure(error: unknown): ToolExecutionResult | null {
+  if (!(error instanceof Error) || error.name !== 'FatalError') return null
+  const message = error.message.trim()
+  if (!message.startsWith('EXECUTION_FAILED:')) return null
+  return {
+    success: false,
+    error: message.slice('EXECUTION_FAILED:'.length).trim(),
+  }
+}
+
 function isLocalExecutionClass(executionClass: ToolExecutionClass): boolean {
   return executionClass === 'read'
     || executionClass === 'local_cas'
@@ -179,17 +197,25 @@ export function createWorkflowToolAdapters(
           : registration.operationKeys
         for (const operationKey of operationKeys) {
           for (let attempt = 0; attempt <= MAX_SUBMITTED_OBSERVATIONS; attempt += 1) {
-            const response = await sendEffectCommand({
-              version: 1,
-              taskId: dependencies.task.id,
-              toolCallId: options.toolCallId,
-              toolName: registration.name,
-              toolVersion: registration.version,
-              operationKey,
-              args,
-            })
+            let response: AgentEffectSuccessResponse
+            try {
+              response = await sendEffectCommand({
+                version: 1,
+                taskId: dependencies.task.id,
+                toolCallId: options.toolCallId,
+                toolName: registration.name,
+                toolVersion: registration.version,
+                operationKey,
+                args,
+              })
+            } catch (error) {
+              const failure = effectExecutionFailure(error)
+              if (failure) return failure
+              throw error
+            }
             if (response.state === 'succeeded') {
               lastResult = response.result ?? null
+              if (isToolFailureResult(lastResult)) return lastResult
               break
             }
             if (!dependencies.waitForSubmittedEffect) {

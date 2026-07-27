@@ -31,6 +31,7 @@ export class AgentEffectClientError extends Error {
     readonly status = 0,
     readonly errorId?: string,
     readonly retryable = false,
+    detailMessage?: string,
   ) {
     const messages: Record<string, string> = {
       CLIENT_MISCONFIGURED: 'Agent effect client is not configured.',
@@ -40,8 +41,13 @@ export class AgentEffectClientError extends Error {
       INVALID_EXECUTOR_RESPONSE: 'Agent effect executor returned an invalid response.',
       EXECUTOR_REJECTED: 'Agent effect executor rejected the command.',
     }
+    const detail = detailMessage?.trim()
     const known = messages[code]
-    super(known ?? `Agent effect executor rejected the command (${code}).`)
+    super(
+      detail && detail.length > 0
+        ? detail
+        : (known ?? `Agent effect executor rejected the command (${code}).`),
+    )
     this.name = 'AgentEffectClientError'
   }
 }
@@ -245,6 +251,7 @@ export async function sendAgentEffectCommand(
           error.status,
           error.errorId,
           isRetryableExecutorError(error),
+          error.message,
         )
       }
       throw new AgentEffectClientError('EXECUTOR_REJECTED')
@@ -308,6 +315,7 @@ export async function sendAgentEffectCommand(
         response.status,
         parsed.data.error.errorId,
         parsed.data.error.retryable,
+        parsed.data.error.message,
       )
     } catch (error) {
       if (error instanceof AgentEffectClientError
