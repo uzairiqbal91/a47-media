@@ -21,6 +21,8 @@ import {
   REGULATED_VIDEO_BLOCK_MESSAGE,
 } from './gate';
 import { appendAuditAndTransition } from './audit-store';
+import { requiredDisclaimers } from './disclaimers';
+import { captionCarriesDisclaimers, stripDisclaimerTexts } from './graphic-caption';
 import type { ResolvedRuleset } from './ruleset';
 import { hashResolvedRules, loadResolvedRuleset } from './ruleset-store';
 
@@ -71,6 +73,17 @@ export async function assertPublishAllowed(
   contentOutputId: string,
   actorId: string,
   captionText?: string | null,
+  /**
+   * The portion of `captionText` that ships ALONGSIDE THE MEDIA, when a surface splits the caption.
+   * Only X does: it posts a thread, and `body.media` rides the first segment only, so a graphic's
+   * disclaimer sitting in segment 2 is a reply to the picture rather than a caption on it.
+   *
+   * Deliberately a SECOND input rather than a replacement for `captionText`: the prohibited-phrase
+   * pre-screen must still see the WHOLE thread (narrowing it would stop catching a banned phrase in
+   * segment 2), while the disclaimer check must see only what accompanies the image. Defaults to
+   * `captionText`, so every non-splitting surface is unchanged.
+   */
+  mediaCaptionText?: string | null,
 ): Promise<PublishClearance> {
   const { workspaceId, jurisdiction } = await resolveWorkspace(client, contentOutputId);
 
@@ -141,8 +154,18 @@ export async function assertPublishAllowed(
   // disclaimer rides in the rendered slides, not the caption — so without this a regulated piece
   // could ship a non-compliant caption ("guaranteed returns") alongside approved-clean slides.
   // Block on a 'fail'-severity prohibited phrase. ('warn' still ships — the advisory-only model.)
+  //
+  // ENG-185: for a graphic the shipping caption now CONTAINS the mandated disclaimer, so scan the
+  // editorial remainder — otherwise a firm whose disclaimer wording matches a phrase its own ruleset
+  // prohibits gets a `caption_prohibited` refusal for text the gate itself injected.
   if (captionText && captionText.trim() && jurisdiction && resolved) {
-    const report = runAdvisoryCheck(captionText, resolved, { jurisdiction, format: art.format, category: null });
+    const screened = art.isGraphic
+      ? stripDisclaimerTexts(
+          captionText,
+          requiredDisclaimers(resolved, { jurisdiction, format: art.format, category: null }),
+        )
+      : captionText;
+    const report = runAdvisoryCheck(screened, resolved, { jurisdiction, format: art.format, category: null });
     if (report.status === 'fail') {
       const phrases = Array.from(new Set(report.flags.filter((f) => f.severity === 'fail').map((f) => f.match)));
       throw new PublishBlockedError(
@@ -157,7 +180,13 @@ export async function assertPublishAllowed(
   // catches a newly-added prohibited-phrase rule or a tightened rule, not just a disclaimer-text
   // drift (a disclaimer-only check would let a fresh prohibited-phrase rule ship unenforced).
   // Only runs when the workspace still has a resolvable jurisdiction (config not cleared).
-  if (piece.status === 'approved' && jurisdiction && resolved) {
+  //
+  // Drift is computed for EVERY publishable state, but only `approved` is re-queued (the transition
+  // matrix has no published/partially_published → in_approval_queue edge, and adding one would change
+  // R9 multi-channel re-entry for every format). The re-entrant states still need to KNOW, so the
+  // graphic caption check below can name drift as drift instead of blaming the operator's caption.
+  let rulesetDrifted = false;
+  if (jurisdiction && resolved) {
     const currentRulesetHash = hashResolvedRules(resolved);
     const { data: snap } = await client
       .from('compliance_ruleset_snapshots')
@@ -165,7 +194,10 @@ export async function assertPublishAllowed(
       .eq('id', approval.ruleset_snapshot_id)
       .maybeSingle();
     const pinnedRulesetHash = (snap?.content_hash as string) ?? null;
-    if (pinnedRulesetHash && pinnedRulesetHash !== currentRulesetHash) {
+    rulesetDrifted = !!pinnedRulesetHash && pinnedRulesetHash !== currentRulesetHash;
+  }
+  if (piece.status === 'approved' && jurisdiction && resolved) {
+    if (rulesetDrifted) {
       await appendAuditAndTransition(client, {
         clientWorkspaceId: effWorkspaceId,
         compliancePieceId: piece.id,
@@ -179,13 +211,99 @@ export async function assertPublishAllowed(
     }
   }
 
+  // ENG-185 / R1: a regulated GRAPHIC must not ship a caption that lacks its required disclaimers.
+  //
+  // This is the binding control, and it deliberately does NOT trust what we stored. Five of the six
+  // publish surfaces take the caption from the request body, so the operator can retype or delete
+  // anything the gate injected at submit — the approved-artifact hash binds `infographic_image`, not
+  // the string in this request. What is checked here is the caption that is ABOUT TO SHIP.
+  //
+  // FAIL CLOSED, in both directions:
+  //   - no resolvable ruleset (jurisdiction cleared after the piece was created) → we cannot derive
+  //     what is required, so we refuse rather than publish an unscanned regulated caption;
+  //   - no caption at all → nothing carries the disclaimer, which is a refusal, not an exemption.
+  //
+  // `art.graphicCaption` is the fallback for the two surfaces that pass no caption of their own (the
+  // agent's publish_content and the content-feed dry run): they are not overriding the caption, so
+  // the stored one is what would ship, and checking it is honest rather than vacuous.
+  //
+  // LAST, deliberately: a ruleset that gained a disclaimer since approval is staleness, and the
+  // re-queue above is the actionable answer to it. Running this first would report the same drift as
+  // a caption defect and leave the piece sitting in 'approved' with nothing prompting a re-approval.
+  if (art.isGraphic) {
+    if (!resolved) {
+      throw new PublishBlockedError(
+        'caption_unscannable',
+        "the workspace has no resolvable compliance ruleset, so the graphic's caption cannot be checked for required disclaimers — refusing to publish",
+      );
+    }
+    const required = requiredDisclaimers(resolved, {
+      jurisdiction: resolved.jurisdiction,
+      format: art.format,
+      category: null,
+    });
+    if (required.length > 0) {
+      // Discriminate on PRESENCE, never on truthiness. `''` is not "this surface passed no caption",
+      // it is "this surface will post an empty caption" — and an empty post carries no disclaimer.
+      // The truthiness form silently substituted the STORED caption and cleared the publish: an
+      // operator who cleared the composer box shipped an image with no disclaimer while the audit
+      // trail recorded a clean clearance. `extractCaption` returns '' for a graphic, and
+      // UnifiedPostModal omits `text` entirely when the box is empty, so this was the ordinary path,
+      // not a crafted request. The two surfaces that genuinely pass nothing (the agent's
+      // publish_content and the content-feed dry run) call with three arguments and still fall back.
+      // `mediaCaptionText` narrows this to the part that accompanies the image where a surface
+      // splits the caption (X's thread). It defaults to `captionText`, so every other surface is
+      // unchanged — and `undefined` still means "this surface passed no caption of its own".
+      const shippedFull = captionText === undefined || captionText === null ? art.graphicCaption : captionText;
+      const shipped = mediaCaptionText === undefined || mediaCaptionText === null ? shippedFull : mediaCaptionText;
+      const check = captionCarriesDisclaimers(shipped, required);
+      if (!check.ok) {
+        // A re-entrant channel (published / partially_published / publish_failed) never reached the
+        // re-queue above, so a disclaimer the ruleset gained AFTER approval would arrive here looking
+        // like a caption defect — blaming the operator for a caption that is exactly what was
+        // approved, with no remediation they can perform. Name the real cause.
+        if (rulesetDrifted) {
+          throw new PublishBlockedError(
+            'ruleset_stale',
+            'ruleset changed since approval — this piece must be re-approved before publishing to a further channel',
+          );
+        }
+        // The caption DOES carry the disclaimer — it just did not land on the part that ships with
+        // the image. Saying "does not carry the required disclaimer" here would be false on its face:
+        // the operator is looking at the disclaimer in the composer. On X this is the ordinary
+        // outcome for any caption over roughly 200 characters, because a 280-char tweet cannot hold
+        // both the copy and the notice, so the message has to name the real constraint.
+        if (mediaCaptionText != null && captionCarriesDisclaimers(shippedFull, required).ok) {
+          throw new PublishBlockedError(
+            'caption_missing_disclaimer',
+            `the required disclaimer (${check.missing.join('; ')}) is in the caption but not in the part that posts with the image — on X the caption is split into a thread and only the first tweet carries the picture. A blank line starts a new tweet, and so does exceeding 280 characters: remove any blank line from the caption and shorten it so the copy and the disclaimer fit in one tweet.`,
+          );
+        }
+        throw new PublishBlockedError(
+          'caption_missing_disclaimer',
+          `the caption does not carry the required disclaimer (${check.missing.join('; ')}) — cannot publish a regulated graphic without it`,
+        );
+      }
+    }
+  }
+
   return { regulated: true, piece, workspaceId: effWorkspaceId, jurisdiction: jurisdiction ?? undefined };
 }
 
 /** Map a publish-guard error to an HTTP response shape (framework-agnostic). */
 export function publishBlockedToHttp(e: unknown): { status: number; body: { error: string; code?: string } } | null {
   if (e instanceof PublishBlockedError) {
-    const conflictCodes = new Set(['hash_mismatch', 'ruleset_stale', 'not_approved', 'caption_prohibited', 'regulated_video_unsupported']);
+    const conflictCodes = new Set([
+      'hash_mismatch',
+      'ruleset_stale',
+      'not_approved',
+      'caption_prohibited',
+      // ENG-185 — both are "this caption, in this state, cannot ship", i.e. a state conflict the
+      // operator resolves by fixing the caption. Same 409 class as caption_prohibited.
+      'caption_missing_disclaimer',
+      'caption_unscannable',
+      'regulated_video_unsupported',
+    ]);
     const status = conflictCodes.has(e.code) ? 409 : 403;
     return { status, body: { error: e.message, code: e.code } };
   }

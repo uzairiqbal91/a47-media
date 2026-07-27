@@ -1,0 +1,268 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+
+/**
+ * BEHAVIORAL proof that every live publishing surface enforces the editorial
+ * approval gate — i.e. that an unapproved client piece cannot reach a real
+ * platform.
+ *
+ * Why this file exists separately from publish-surface-coverage.test.ts:
+ * that file mocks `@/lib/social/verify-ownership` as a whole module and stubs
+ * `blockedByApprovalGate` permanently open, so by construction no test in it can
+ * observe a route dropping the gate. A structural grep for the identifier is not
+ * enough either — it matches the import line, so deleting the CALL still passes.
+ *
+ * So here the mock is PARTIAL: `blockedByApprovalGate` is the REAL
+ * implementation and only the ownership lookup is stubbed. Deleting the gate
+ * call from any route below fails these tests.
+ */
+
+vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceClient: vi.fn() }))
+
+// Partial mock — the approval gate itself stays REAL.
+vi.mock('@/lib/social/verify-ownership', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/social/verify-ownership')>()),
+  verifyContentOutputOwnership: vi.fn(),
+  verifyContentOutputWorkspace: vi.fn(),
+}))
+
+// Regulated lookup returns false, so the gate must BLOCK an unapproved piece.
+vi.mock('@/lib/compliance/regulated', () => ({ isRegulatedWorkspace: vi.fn(async () => false) }))
+
+vi.mock('@/lib/compliance/publish-guard', async (io) => ({
+  ...(await io<typeof import('@/lib/compliance/publish-guard')>()),
+  assertPublishAllowed: vi.fn(async () => ({ regulated: false })),
+}))
+vi.mock('@/lib/compliance/publish-state', () => ({
+  beginPublishing: vi.fn(),
+  rollupFromPosts: vi.fn(),
+}))
+vi.mock('@/lib/social/post-helpers', async (io) => ({
+  ...(await io<typeof import('@/lib/social/post-helpers')>()),
+  tryClaimPostUpload: vi.fn(async () => true),
+}))
+vi.mock('@/lib/social/postforme-client', () => ({
+  createPost: vi.fn(),
+  isTokenExpiredError: () => false,
+}))
+vi.mock('@/lib/social/prepare-media', () => ({ prepareMediaForPostForMe: vi.fn() }))
+vi.mock('@/lib/social/oauth-tokens-storage', () => ({
+  OAUTH_TOKENS_BUCKET: 'oauth_tokens',
+  downloadTokenData: vi.fn(async () => ({ access_token: 't', expires_at: 9_999_999_999 })),
+}))
+vi.mock('@/lib/social/wordpress/wordpress-connection-store', () => ({
+  getWordPressCredentials: vi.fn(async () => ({
+    siteUrl: 'https://client.example',
+    username: 'u',
+    applicationPassword: 'p',
+    config: { postStatus: 'publish' },
+  })),
+}))
+vi.mock('@/lib/social/wordpress/wordpress-client', () => ({ publishToWordPress: vi.fn() }))
+vi.mock('@/lib/content/claim-check', () => ({ checkClaims: vi.fn(async () => ({ ok: true })) }))
+vi.mock('@/lib/workspace/resolve-workspace-actor', async (io) => ({
+  ...(await io<typeof import('@/lib/workspace/resolve-workspace-actor')>()),
+  resolveWorkspaceActor: vi.fn(async () => ({
+    ok: true,
+    workspaceId: 'ws',
+    workspace: { onboarding_status: 'onboarded' },
+  })),
+}))
+vi.mock('sharp', () => ({ default: vi.fn() }))
+
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { verifyContentOutputOwnership } from '@/lib/social/verify-ownership'
+import { tryClaimPostUpload } from '@/lib/social/post-helpers'
+import { createPost } from '@/lib/social/postforme-client'
+import { publishToWordPress } from '@/lib/social/wordpress/wordpress-client'
+
+import { POST as socialPost } from '@/app/api/social/post/route'
+import { POST as liText } from '@/app/api/linkedin/post-text/route'
+import { POST as liImage } from '@/app/api/linkedin/post-image/route'
+import { POST as liMulti } from '@/app/api/linkedin/post-multi-image/route'
+import { POST as xPost } from '@/app/api/x/post/route'
+import { POST as wpPublish } from '@/app/api/social/wordpress/publish/route'
+
+/**
+ * An explicitly REJECTED client-workspace piece. Deliberately `creative` /
+ * non-research so the ENG-90 source gate passes and the approval gate is the
+ * thing under test. A single image makes it format-eligible for the
+ * Post for Me route and satisfies the LinkedIn image routes.
+ */
+/** Every route the behavioral cases below actually drive. */
+const COVERED_ROUTES = [
+  'social/post/route.ts',
+  'linkedin/post-text/route.ts',
+  'linkedin/post-image/route.ts',
+  'linkedin/post-multi-image/route.ts',
+  'x/post/route.ts',
+  'social/wordpress/publish/route.ts',
+]
+
+const REJECTED_CLIENT_PIECE = {
+  id: 'co',
+  run_id: 'run-1',
+  client_workspace_id: 'ws',
+  review_status: 'rejected',
+  content_class: 'creative',
+  research_derived: false,
+  sources: [],
+  content: { text: 'A piece the client rejected.' },
+  infographic_image: { image_url: 'https://cdn.example/a.png' },
+  generated_image_urls: ['https://cdn.example/a.png', 'https://cdn.example/b.png'],
+}
+
+/** Table-aware service double: a graphic/Infographic run, no social connection. */
+function service(outputRow: Record<string, unknown> | null = null) {
+  return {
+    from: (table: string) => {
+      const b: Record<string, unknown> = {}
+      b.select = () => b
+      b.eq = () => b
+      b.is = () => b
+      b.update = () => b
+      const row =
+        table === 'runs'
+          ? { format_specs: { format: 'graphic', spec_name: 'Infographic' } }
+          : table === 'content_outputs'
+            ? outputRow
+            : null
+      b.single = async () => ({ data: row, error: row ? null : { message: 'no rows' } })
+      b.maybeSingle = async () => ({ data: row, error: null })
+      return b
+    },
+    rpc: vi.fn(async () => ({ data: true, error: null })),
+  }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.mocked(createClient).mockResolvedValue({
+    auth: { getUser: async () => ({ data: { user: { id: 'user-1' } } }) },
+  } as never)
+  vi.mocked(createServiceClient).mockResolvedValue(service() as never)
+  vi.mocked(verifyContentOutputOwnership).mockResolvedValue(REJECTED_CLIENT_PIECE as never)
+})
+
+function jsonReq(url: string, body: Record<string, unknown>) {
+  return new NextRequest(url, { method: 'POST', body: JSON.stringify(body) })
+}
+
+describe('every live publishing surface refuses an unapproved client piece', () => {
+  it('POST /api/social/post (Post for Me, all six platforms)', async () => {
+    const res = await socialPost(
+      jsonReq('http://localhost/api/social/post', {
+        contentOutputId: 'co',
+        platform: 'instagram',
+        payload: { caption: 'A caption.' },
+      }),
+    )
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toMatchObject({ error: expect.stringMatching(/must be approved/) })
+    expect(tryClaimPostUpload).not.toHaveBeenCalled()
+    expect(createPost).not.toHaveBeenCalled()
+  })
+
+  const LEGACY = [
+    { name: 'POST /api/linkedin/post-text', handler: liText, url: 'http://localhost/api/linkedin/post-text' },
+    { name: 'POST /api/linkedin/post-image', handler: liImage, url: 'http://localhost/api/linkedin/post-image' },
+    { name: 'POST /api/linkedin/post-multi-image', handler: liMulti, url: 'http://localhost/api/linkedin/post-multi-image' },
+    { name: 'POST /api/x/post', handler: xPost, url: 'http://localhost/api/x/post' },
+  ]
+
+  for (const route of LEGACY) {
+    it(route.name, async () => {
+      const res = await route.handler(
+        jsonReq(route.url, { content_output_id: 'co', text: 'Body.', tweet_text: 'Body.' }),
+      )
+
+      expect(res.status).toBe(400)
+      await expect(res.json()).resolves.toMatchObject({
+        error: expect.stringMatching(/must be approved/),
+      })
+      expect(tryClaimPostUpload).not.toHaveBeenCalled()
+    })
+  }
+
+  it('POST /api/social/wordpress/publish (publishes to the CLIENT own live site)', async () => {
+    const svc = service(REJECTED_CLIENT_PIECE)
+    vi.mocked(createServiceClient).mockResolvedValue(svc as never)
+
+    const res = await wpPublish(
+      jsonReq('http://localhost/api/social/wordpress/publish', { contentOutputId: 'co' }),
+    )
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toMatchObject({
+      error: expect.stringMatching(/must be approved/),
+    })
+    expect(publishToWordPress).not.toHaveBeenCalled()
+    // And the CAS claim was never reached, so no content_output_posts row is
+    // stranded at 'uploading' -- which would 409 every later legitimate publish
+    // of this output. The other five routes assert this via tryClaimPostUpload.
+    expect(svc.rpc).not.toHaveBeenCalled()
+  })
+})
+
+describe('an APPROVED client piece is not blocked by the approval gate', () => {
+  it('POST /api/social/post proceeds past the gate (stops later, not with an approval 400)', async () => {
+    vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
+      ...REJECTED_CLIENT_PIECE,
+      review_status: 'approved',
+    } as never)
+
+    const res = await socialPost(
+      jsonReq('http://localhost/api/social/post', {
+        contentOutputId: 'co',
+        platform: 'instagram',
+        payload: { caption: 'A caption.' },
+      }),
+    )
+
+    // Assert the EXACT downstream refusal, not merely "not the approval error":
+    // a bare negative assertion would also be satisfied by a 500 or an early 404
+    // that never reached the gate, quietly turning this into a vacuous test.
+    // "not connected" comes from the social_connections lookup, which sits after
+    // the gate -- so seeing it proves the gate let an approved piece through.
+    const body = (await res.json()) as { error?: string }
+    expect(body.error).toMatch(/is not connected/)
+  })
+})
+
+/**
+ * Completeness: the six handlers driven above must BE the full set of
+ * platform-submitting routes. Without this, adding a seventh surface would only
+ * have to satisfy the structural grep in publish-surface-coverage.test.ts and
+ * could skip the behavioral proof entirely -- which is the weaker guarantee that
+ * let an ungated WordPress route ship in the first place.
+ */
+describe('the behavioral suite covers every platform-submitting route', () => {
+  it('matches the structurally discovered surface list', () => {
+    const API_ROOT = path.join(process.cwd(), 'src/app/api')
+    const MARKERS = [
+      /api\.(twitter|x)\.com\/2\/tweets/,
+      /rest\/posts|\/ugcPosts/,
+      /publishToWordPress\s*\(/,
+      /\bcreatePost\s*\(/,
+    ]
+    const walk = (dir: string): string[] =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        const full = path.join(dir, e.name)
+        if (e.isDirectory()) return walk(full)
+        return e.name === 'route.ts' ? [full] : []
+      })
+
+    const discovered = walk(API_ROOT)
+      .filter((f) => {
+        const src = fs.readFileSync(f, 'utf8')
+        return MARKERS.some((m) => m.test(src))
+      })
+      .map((f) => path.relative(API_ROOT, f).replace(/\\/g, '/'))
+      .sort()
+
+    expect(discovered).toEqual(COVERED_ROUTES.slice().sort())
+  })
+})

@@ -1,6 +1,6 @@
 import sharp from 'sharp'
 import { createServiceClient } from '@/lib/supabase/server'
-import { generateSingleImage } from '@/lib/ai/seedream'
+import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graphic-image'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
@@ -35,16 +35,19 @@ const TEXT_RENDER_TIMEOUT_MS = 8_000
  */
 export async function renderHeroImageBytes(
   prompt: string
-): Promise<{ bytes: Uint8Array; mimeType: 'image/png' }> {
-  const { tempUrl } = await generateSingleImage(prompt, '2K', false)
-  const res = await fetch(tempUrl, { signal: AbortSignal.timeout(30_000) })
-  if (!res.ok) throw new Error(`hero image download failed: ${res.status}`)
-  const raw = Buffer.from(await res.arrayBuffer())
+): Promise<{ bytes: Uint8Array; mimeType: 'image/png'; model: GraphicModel }> {
+  // ENG-176 C1: GPT Image 2 -> Nano Banana Pro -> Seedream. The entry point returns bytes, so the
+  // download the Seedream-only path needed is now internal to the rung that still needs it.
+  const { bytes: raw, model } = await generateGraphicImage({
+    prompt,
+    aspectRatio: '4:3',
+    seedreamSize: '2K',
+  })
   const cropped = await sharp(raw)
     .resize(HERO_WIDTH, HERO_HEIGHT, { fit: 'cover' })
     .png()
     .toBuffer()
-  return { bytes: new Uint8Array(cropped), mimeType: 'image/png' }
+  return { bytes: new Uint8Array(cropped), mimeType: 'image/png', model }
 }
 
 /** Parse a `#rrggbb` hex into an `{r,g,b}` triple; falls back to the given default on bad input. */
@@ -167,7 +170,7 @@ export async function generateHeroImageBackground(
   versionNumber: number
 ): Promise<void> {
   try {
-    const { bytes: imageBytes, mimeType } = await renderHeroImageBytes(prompt)
+    const { bytes: imageBytes, mimeType, model: imageModel } = await renderHeroImageBytes(prompt)
 
     const storagePath = `${runId}/hero-v${versionNumber}.png`
 
@@ -201,7 +204,9 @@ export async function generateHeroImageBackground(
           image_url: urlData.publicUrl,
           storage_path: storagePath,
           prompt_used: prompt,
-          model: SEEDREAM_MODEL,
+          // The model that ACTUALLY produced these bytes (ENG-176 C1). Recording the primary here
+          // would make a fallback invisible, which is how an unexplainable image reaches a client.
+          model: imageModel,
           mime_type: mimeType,
           generated_at: new Date().toISOString(),
         },

@@ -1,0 +1,301 @@
+import { z } from 'zod'
+import {
+  calculateAvatarCreditCost,
+  MAX_AVATAR_DURATION_SECONDS,
+  MAX_SCRIPT_CHARS,
+} from '@/lib/ai/ai-avatar-models'
+import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
+import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/constants'
+import {
+  READ_IMAGE_URL_CREDIT_COST,
+  WATCH_VIDEO_CREDIT_COST,
+} from '@/lib/agent/tool-costs'
+
+import type {
+  AgentToolRegistration,
+  RegistrationInput,
+} from './tool-registry-types'
+
+const id = (description: string) => z.string().trim().min(1).max(500).describe(description)
+// @ai-sdk/workflow's AJV instance rejects unregistered JSON Schema formats.
+// Keep equivalent validation while emitting only portable `pattern` rules.
+const UUID_PATTERN = /^([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/i
+const workflowUuid = (description?: string) => {
+  const schema = z.string().regex(UUID_PATTERN)
+  return description ? schema.describe(description) : schema
+}
+const workflowHttpUrl = (description?: string) => {
+  const schema = z.string().regex(/^https?:\/\/[^\s]+$/i)
+  return description ? schema.describe(description) : schema
+}
+
+export function createAgentToolRegistry(
+  register: (input: RegistrationInput) => AgentToolRegistration<unknown, unknown>,
+) {
+  return Object.freeze([
+    register({
+      name: 'research_topic',
+      description:
+        'Research a topic with LIVE WEB SEARCH and create a source article for content generation. This is your PRIMARY way to source content: it pulls current, real information from the open web (not the limited pre-indexed article library), so use it for any topic the operator names — including local, niche, or very recent stories the library would not have. Returns an article_id to pass to generate_full_pipeline.',
+      inputSchema: z.object({
+        topic: z.string().trim().min(3).max(200).describe(
+          'The specific topic, event, or question to research (3-200 characters). Be concrete — e.g. "Malaysia 2026 budget housing measures", not "trending news".',
+        ),
+        source_urls: z.array(workflowHttpUrl('An operator-pasted source URL to pin during research'))
+          .max(10)
+          .optional()
+          .describe('Operator-pasted source URLs that research must read and preserve as sources.'),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      maxCredits: 1, timeoutMs: 180_000, retry: 'proven_pre_submit_only',
+      operationKeys: ['research', 'persist_article'],
+    }),
+    register({
+      name: 'search_articles',
+      description:
+        'Search the pre-indexed article library for this client. NOTE: this library is a global editorial feed and is often missing local or very recent stories — for most requests prefer research_topic (live web search). Returns a list of matching articles.',
+      inputSchema: z.object({
+        keywords: z.string().max(500).describe('Search keywords or topic'),
+        recency_days: z.number().min(1).max(90).optional().default(7)
+          .describe('How recent (in days) articles should be. Default 7.'),
+      }),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
+    }),
+    register({
+      name: 'generate_full_pipeline',
+      description:
+        'Generate content from an article through the full pipeline (select angle, storyboard, generate). You choose the MODALITY (which machinery runs) and describe the exact format the operator asked for. For text (modality "text") you are NOT limited to a fixed list — produce ANY written form the operator wants. Put their request verbatim in format_description. Use "carousel" for multi-slide graphics, "image" for a single graphic/infographic, "audio" for a podcast/voice piece. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
+      inputSchema: z.object({
+        article_id: id('The news_id of the article to use'),
+        modality: z.enum(['text', 'carousel', 'audio', 'image']).describe(
+          'Which kind of content to produce — this selects the generation machinery, not the exact format.',
+        ),
+        format_description: z.string().describe(
+          'The operator\'s desired format, in your words, as specifically as they expressed it.',
+        ),
+        target_words: z.number().optional().describe(
+          'Optional approximate length in words for text.',
+        ),
+        target_slides: z.number().optional().describe(
+          'Optional slide count for a carousel.',
+        ),
+        target_seconds: z.number().optional().describe(
+          'Optional duration in seconds for audio.',
+        ),
+        reference_images: z.array(z.string().trim().min(1).max(4_000)).max(6).optional().describe(
+          'Optional workspace-owned attachment or brand-asset paths to guide generated visuals.',
+        ),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      maxCredits: 1, timeoutMs: 300_000, retry: 'observe_existing',
+      operationKeys: [
+        'prepare',
+        'generate-angles',
+        'select-angle',
+        'build-storyboard',
+        'generate-content',
+        'run-compliance',
+        'render-carousel',
+        'synthesize-audio',
+        'finalize',
+      ],
+    }),
+    register({
+      name: 'get_workspace_status',
+      description: 'Get current production status for this client workspace — counts of content by status, recent activity.',
+      inputSchema: z.object({}),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
+    }),
+    register({
+      name: 'review_content',
+      description: 'Approve or reject a content output. Use after reviewing content in the feed.',
+      inputSchema: z.object({
+        content_output_id: id('The content output ID to review'),
+        action: z.enum(['approve', 'reject']).describe('Whether to approve or reject'),
+        reason: z.string().trim().max(2_000).optional().describe('Reason for rejection (required when rejecting)'),
+      }),
+      executionClass: 'local_cas', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'none', operationKeys: ['review_status'],
+    }),
+    register({
+      name: 'list_content_feed',
+      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status.',
+      inputSchema: z.object({
+        status: z.enum(['all', 'draft', 'pending_review', 'approved', 'rejected', 'published']).optional()
+          .describe('Filter by review status. Default: all.'),
+        format: z.enum(['all', 'carousel', 'video', 'text', 'audio', 'infographic']).optional()
+          .describe('Filter by content format. Default: all.'),
+        limit: z.number().int().min(1).max(10).optional().describe('Max items to return (1-10). Default: 10.'),
+      }),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
+    }),
+    register({
+      name: 'publish_content',
+      description: 'Publish approved content to social media platforms.',
+      inputSchema: z.object({
+        content_output_id: id('The content output ID to publish'),
+        platforms: z.array(z.enum(['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x']))
+          .min(1).max(6).describe('Platforms to publish to'),
+      }),
+      executionClass: 'external_effect', approval: 'publish_exact_action', availability: 'gated',
+      maxCredits: 0, timeoutMs: 300_000, retry: 'observe_existing',
+      operationKeys: ['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'],
+    }),
+    register({
+      name: 'get_video_assembly',
+      description: 'Get the scene breakdown for a video content output. Returns stable scene IDs and the assembly version required by reorder_video_scenes.',
+      inputSchema: z.object({ content_output_id: id('The video content output ID') }),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
+    }),
+    register({
+      name: 'reorder_video_scenes',
+      version: 2,
+      description: 'Reorder all scenes in a video using the stable scene IDs and assembly version returned by get_video_assembly.',
+      inputSchema: z.object({
+        assemblyId: workflowUuid('The assembly/content output ID returned by get_video_assembly'),
+        expectedVersion: z.number().int().min(1).describe('The current assembly version returned by get_video_assembly'),
+        orderedSceneIds: z.array(workflowUuid()).min(1).max(100)
+          .refine((values) => new Set(values).size === values.length, 'orderedSceneIds must contain unique scene IDs')
+          .describe('Every scene ID exactly once, in the desired order'),
+      }),
+      executionClass: 'local_cas', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'none', operationKeys: ['reorder'],
+    }),
+    register({
+      name: 'render_video',
+      description: 'Trigger a re-render of a video with the current scene order. Returns immediately — rendering happens in the background.',
+      inputSchema: z.object({ content_output_id: id('The video content output ID to re-render') }),
+      executionClass: 'async_effect', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 300_000, retry: 'observe_existing',
+      operationKeys: ['submit_render', 'observe_render'],
+    }),
+    register({
+      name: 'generate_video',
+      description:
+        'Make a video for this client from chat. Reads the workspace Brand Kit video defaults and routes automatically to an avatar, a single scene, or a reviewable multi-scene storyboard. Defaults to 9:16 vertical unless overridden. The avatar route returns generationId; pass it as avatar_id to get_avatar_status. Returns immediately; poll generation status separately.',
+      inputSchema: z.object({
+        prompt: z.string().trim().min(1).max(8_000).describe('What the video is about — the subject/content. Required.'),
+        article_id: id('Optional backing research article ID for source citations').optional(),
+        script: z.string().max(20_000).optional().describe('Optional spoken script/narration.'),
+        length_seconds: z.number().positive().max(600).optional().describe('Optional desired length in seconds.'),
+        format: z.enum(['auto', 'avatar', 'scene']).optional().describe('Optional route override.'),
+        use_avatar: z.boolean().optional().describe('Optional explicit presenter/avatar request.'),
+        aspect_ratio: z.enum(['9:16', '16:9', '1:1']).optional().describe('Optional aspect-ratio override.'),
+      }),
+      executionClass: 'async_effect', approval: 'never', availability: 'default',
+      maxCredits: Math.max(
+        calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS),
+        calculateVideoCreditCost('seedance-2-0', MAX_SCENES * MAX_SCENE_SECONDS, '720p'),
+      ), timeoutMs: 300_000, retry: 'observe_existing',
+      operationKeys: ['route', 'submit_generation', 'observe_generation'],
+    }),
+    register({
+      name: 'generate_avatar',
+      description: 'Generate a 9:16 talking-avatar video from a short script, voiced by a chosen video voice. Uploading a real person\'s photo is not available to the agent.',
+      inputSchema: z.object({
+        avatar_source: z.enum(['preset', 'generated']).describe('Avatar face source.'),
+        preset_id: id('Required for a curated preset avatar').optional(),
+        portrait_url: workflowHttpUrl('Required for an AI-generated portrait').max(2_000).optional(),
+        script: z.string().min(1).max(MAX_SCRIPT_CHARS)
+          .describe(`The spoken script (≤${MAX_SCRIPT_CHARS} characters).`),
+        voice_slug: z.string().trim().min(1).max(200).describe('An active video voice slug.'),
+        article_id: id('Optional backing research article ID for source citations').optional(),
+      }),
+      executionClass: 'async_effect', approval: 'never', availability: 'default',
+      maxCredits: calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS),
+      timeoutMs: 300_000, retry: 'observe_existing',
+      operationKeys: ['synthesize_voice', 'submit_avatar', 'observe_avatar'],
+    }),
+    register({
+      name: 'get_avatar_status',
+      description: 'Poll the status of an avatar generation by id.',
+      inputSchema: z.object({
+        avatar_id: id(
+          'The avatar generation id returned by generate_avatar, or generationId from the generate_video avatar route',
+        ),
+      }),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
+    }),
+    register({
+      name: 'list_avatars',
+      description: 'List recent avatar generations for this client, newest first.',
+      inputSchema: z.object({
+        limit: z.number().int().min(1).max(20).optional().describe('Max items to return (1-20). Default 10.'),
+      }),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
+    }),
+    register({
+      name: 'delete_avatar',
+      description: 'Delete (or cancel, if still in progress) an avatar generation by id. Cancelling an in-progress render refunds its credits.',
+      inputSchema: z.object({ avatar_id: id('The avatar generation id to delete or cancel') }),
+      executionClass: 'external_effect', approval: 'destructive_external', availability: 'default',
+      maxCredits: 0, timeoutMs: 120_000, retry: 'observe_existing',
+      operationKeys: ['cancel_provider', 'refund', 'delete_asset'],
+    }),
+    register({
+      name: 'resolve_partial_video',
+      description:
+        'Resolve a partially rendered multi-scene video. retry_failed re-renders only failed scenes. accept_partial irreversibly stitches completed scenes and drops failed scenes. Only call after the human explicitly chooses the action.',
+      inputSchema: z.object({
+        content_output_id: id('The partial video content output ID'),
+        action: z.enum(['retry_failed', 'accept_partial']).describe('The exact partial-video resolution action'),
+        confirm: z.literal(true).describe('Must be true only after the human explicitly chose this action.'),
+      }),
+      executionClass: 'async_effect', approval: 'accept_partial', availability: 'default',
+      maxCredits: calculateVideoCreditCost(
+        'seedance-2-0',
+        MAX_SCENES * MAX_SCENE_SECONDS,
+        '720p',
+      ),
+      timeoutMs: 300_000, retry: 'observe_existing',
+      operationKeys: ['retry_failed_scenes', 'accept_partial_stitch'],
+    }),
+    register({
+      name: 'reframe_as_opinion',
+      description:
+        'After research returned a genuine no-survivors result, ask the attended operator whether to reframe the piece as clearly labelled opinion with no sources. Call only with confirm=true after explicit consent.',
+      inputSchema: z.object({
+        confirm: z.literal(true).describe('True only after the operator explicitly chose an opinion reframe.'),
+      }),
+      executionClass: 'control', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 10_000, retry: 'none', operationKeys: [],
+    }),
+    register({
+      name: 'read_image_url',
+      description:
+        'Read and describe a public image URL, re-hosting it into this workspace so it can be reused as a visual reference.',
+      inputSchema: z.object({
+        url: workflowHttpUrl('The public http(s) image URL').max(2_048),
+        question: z.string().trim().max(500).optional().describe('Optional focus for the visual analysis.'),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      maxCredits: READ_IMAGE_URL_CREDIT_COST, timeoutMs: 180_000,
+      retry: 'proven_pre_submit_only', operationKeys: ['analyze_image'],
+    }),
+    register({
+      name: 'watch_video',
+      description:
+        'Watch a public YouTube video and return an ephemeral transcript plus structural and visual breakdown.',
+      inputSchema: z.object({
+        url: workflowHttpUrl('The public YouTube URL').max(2_048),
+        focus: z.string().trim().max(500).optional().describe('Optional analysis focus.'),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: 210_000,
+      retry: 'proven_pre_submit_only', operationKeys: ['analyze_video'],
+    }),
+    register({
+      name: 'complete_task',
+      description: 'Signal that the current task is complete. Call this when you have finished all requested work and provided a summary.',
+      inputSchema: z.object({ summary: z.string().trim().min(1).max(4_000).describe('Brief summary of what was accomplished') }),
+      executionClass: 'control', approval: 'never', availability: 'always',
+      maxCredits: 0, timeoutMs: 10_000, retry: 'none', operationKeys: [],
+    }),
+  ] as const)
+}

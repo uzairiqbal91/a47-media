@@ -171,6 +171,14 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
     expect(rec.eqs).toEqual(expect.arrayContaining([['spec_name', 'Infographic']]))
   })
 
+  it('preserves the legacy format alias before registry validation', async () => {
+    const rec: { eqs?: Array<[string, unknown]> } = {}
+    const result = await run({ format: 'infographic', format_description: 'a stat card', article_id: 'a1' }, rec)
+    expect(result.error).toMatch(/^Content generation could not be prepared\. Reference: /)
+    expect(prepareRunMock).toHaveBeenCalledTimes(1)
+    expect(rec.eqs).toEqual(expect.arrayContaining([['spec_name', 'Infographic']]))
+  })
+
   it('rejects an unknown modality', async () => {
     const result = await run({ modality: 'hologram', format_description: 'x', article_id: 'a1' }, {})
     expect(result.success).toBe(false)

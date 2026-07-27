@@ -5,6 +5,26 @@ export type { ContentOutputDetails }
 
 export type SocialPlatform = 'youtube' | 'tiktok' | 'facebook' | 'x' | 'instagram' | 'linkedin' | 'wordpress'
 
+/**
+ * The six OAuth social destinations served by Post for Me.
+ *
+ * Single source of truth for request validation on every connect / disconnect /
+ * post route. `wordpress` is deliberately excluded: it is a per-client
+ * application-password connector, not a Post for Me OAuth platform.
+ *
+ * Keep `PFM_PLATFORMS` in src/app/api/cron/poll-postforme-posts/route.ts in
+ * sync with this set — a platform present here but missing there loses its
+ * poll-based recovery when a webhook delivery is dropped.
+ */
+export const VALID_SOCIAL_PLATFORMS: ReadonlySet<string> = new Set([
+  'youtube',
+  'tiktok',
+  'facebook',
+  'instagram',
+  'linkedin',
+  'x',
+])
+
 export type PostType =
   | 'video'
   | 'reel'
@@ -124,6 +144,12 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
         label: 'Publish as Instagram carousel',
         validator: hasCarouselImages,
       },
+      {
+        platform: 'linkedin',
+        postType: 'multi_image_li',
+        label: 'Post images to LinkedIn',
+        validator: hasCarouselImages,
+      },
     ]
   }
 
@@ -146,16 +172,28 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
         label: 'Publish image to Instagram',
         validator: hasSingleImage,
       },
+      {
+        platform: 'linkedin',
+        postType: 'single_image_li',
+        label: 'Post image to LinkedIn',
+        validator: hasSingleImage,
+      },
+      {
+        platform: 'x',
+        postType: 'image_tweet',
+        label: 'Post image to X',
+        validator: hasSingleImage,
+      },
     ]
   }
 
-  // Tweet threads only: X (fallback 'text' covers e.g. Tweet Thread 3, Tweet Thread 5)
+  // Text fallback: Post for Me publishes one X post (it does not create reply threads).
   const tweetThreadKey = 'text' as const
   POSTING_REGISTRY[tweetThreadKey] = [
     {
       platform: 'x',
-      postType: 'text_thread',
-      label: 'Post thread to X',
+      postType: 'text',
+      label: 'Post to X',
       validator: hasAnyText,
     },
   ]
@@ -250,4 +288,3 @@ export function getPostablePlatforms(
 
   return Array.from(byPlatform.values()).map(({ score: _score, ...rest }) => rest)
 }
-

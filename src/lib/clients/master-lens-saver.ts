@@ -112,7 +112,14 @@ export async function saveMasterLens(
     ...parsed.lensData,
     extraction_method: 'master',
     extracted_at: new Date().toISOString(),
-    is_definitive: current.is_definitive,
+    // NO `is_definitive` here. `lens_versions.is_definitive` is the COLUMN and the
+    // only source of truth (ENG-173). Copying it into the payload is what produced
+    // the bidirectional divergence: this save wrote the column's value into the blob,
+    // and then either a later `promote_master_to_definitive` (column-only) or the
+    // demote-siblings UPDATE below (column-only) moved the column while the blob
+    // stayed put. Measured on prod before the cleanup: 13 rows column-true /
+    // payload-not, and 5 rows payload-true / column-false — an unapproved Draft
+    // rendering as Definitive.
     card_summary: parsed.cardSummary ?? priorPayload.card_summary ?? null,
     master_lens_md: params.masterLensMd,
     signature_quotes:

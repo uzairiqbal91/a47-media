@@ -156,8 +156,8 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const successCount = results.filter((r) => r.ok && r.status === 'completed').length
-    console.log(`[AutomationExecute] Cycle complete: ${successCount}/${results.length} produced a draft`)
+    const successCount = results.filter((r) => r.ok && r.status === 'queued').length
+    console.log(`[AutomationExecute] Cycle complete: ${successCount}/${results.length} durable turn(s) queued`)
 
     return NextResponse.json({
       success: true,

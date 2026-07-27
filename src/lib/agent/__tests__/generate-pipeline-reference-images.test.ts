@@ -75,7 +75,7 @@ describe('U2 — carriage: the reference leaves on the run, not in memory', () =
       USER,
       makeClient(),
     )
-    expect(res.error).toBe('test-shortcircuit')
+    expect(res.error).toMatch(/^Content generation could not be prepared\. Reference: /)
     expect(prepareRunMock).toHaveBeenCalledTimes(1)
     const arg = prepareRunMock.mock.calls[0][0] as { adHocReferences?: string[] }
     expect(arg.adHocReferences).toEqual([attachment])

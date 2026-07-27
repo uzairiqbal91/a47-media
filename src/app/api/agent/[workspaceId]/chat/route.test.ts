@@ -1,155 +1,201 @@
-/**
- * U4 (plan 2026-07-22-004, R11/R12) — the chat route's attachment contract: the workspace guard
- * runs AFTER authorization, a sibling-workspace or foreign path 400s the whole send before any
- * task exists, the per-turn cap holds, and an attachment-only send is legal.
- */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const runAgentLoopMock = vi.fn(async (..._a: unknown[]) => {})
-vi.mock('@/lib/agent/agent-loop', () => ({
-  runAgentLoop: (...a: unknown[]) => runAgentLoopMock(...a),
+const mocks = vi.hoisted(() => ({
+  getUser: vi.fn(),
+  resolveWorkspaceActor: vi.fn(),
+  createAgentTurn: vi.fn(),
+  dispatchAgentTask: vi.fn(),
+  getRun: vi.fn(),
+  createUIMessageStreamResponse: vi.fn((input: { headers?: HeadersInit }) => {
+    return new Response('stream', { headers: input.headers })
+  }),
 }))
 
-const getUserMock = vi.fn()
-let serviceClient: Record<string, unknown>
 vi.mock('@/lib/supabase/server', () => ({
-  createClient: async () => ({ auth: { getUser: getUserMock } }),
-  createServiceClient: async () => serviceClient,
+  createClient: vi.fn(async () => ({ auth: { getUser: mocks.getUser } })),
 }))
-vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
-  const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
-  return { ...actual, resolveWorkspaceActor: vi.fn() }
-})
+vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+  resolveWorkspaceActor: mocks.resolveWorkspaceActor,
+  workspaceActorErrorResponse: vi.fn(() => Response.json({ error: 'denied' }, { status: 403 })),
+}))
+vi.mock('@/lib/agent/durable/task-store', () => ({
+  createAgentTurn: mocks.createAgentTurn,
+}))
+vi.mock('@/lib/agent/durable/dispatcher', () => ({
+  dispatchAgentTask: mocks.dispatchAgentTask,
+}))
+vi.mock('workflow/api', () => ({
+  getRun: mocks.getRun,
+}))
+vi.mock('@ai-sdk/workflow', () => ({
+  createModelCallToUIChunkTransform: vi.fn(() => new TransformStream()),
+}))
+vi.mock('ai', () => ({
+  createUIMessageStreamResponse: mocks.createUIMessageStreamResponse,
+}))
 
 import { POST } from './route'
-import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 
-const SUPABASE = 'https://projectref.supabase.co'
-const WS = '11111111-1111-1111-1111-111111111111'
-const SIBLING = '22222222-2222-2222-2222-222222222222'
-const USER = 'user-1'
-const BUCKET = 'agent-chat-attachments'
+const workspaceId = '11111111-1111-4111-8111-111111111111'
+const actorUserId = '22222222-2222-4222-8222-222222222222'
+const taskId = '33333333-3333-4333-8333-333333333333'
+const conversationId = '44444444-4444-4444-8444-444444444444'
+const clientRequestId = '55555555-5555-4555-8555-555555555555'
+const attachmentBucket = 'agent-chat-attachments'
 
-function makeServiceClient() {
-  const insertedTasks: Array<Record<string, unknown>> = []
-  const b: Record<string, unknown> = {}
-  let table = ''
-  b.from = (t: string) => { table = t; return b }
-  b.select = (_cols?: string, opts?: { count?: string; head?: boolean }) => {
-    b._countHead = Boolean(opts?.head)
-    return b
+function actorClient(archivedAt: string | null = null) {
+  const query = {
+    select: vi.fn(),
+    eq: vi.fn(),
+    maybeSingle: vi.fn(async () => ({ data: { archived_at: archivedAt }, error: null })),
   }
-  b.eq = () => b
-  b.in = () => b
-  b.is = () => b
-  b.order = () => b
-  b.limit = () => b
-  b.single = async () => {
-    if (table === 'agent_conversations') return { data: { id: 'conv-1', started_by: USER }, error: null }
-    if (table === 'agent_tasks') return { data: { id: 'task-1' }, error: null }
-    return { data: null, error: null }
-  }
-  // count query: .select('*', {count:'exact', head:true}) then terminal is the chain itself
-  Object.defineProperty(b, 'count', { get: () => 0 })
-  b.then = undefined
-  b.insert = (row: Record<string, unknown>) => {
-    if (table === 'agent_tasks') insertedTasks.push(row)
-    return {
-      select: () => ({ single: async () => ({ data: { id: table === 'agent_tasks' ? 'task-1' : 'conv-1' }, error: null }) }),
-    }
-  }
-  return { client: b, insertedTasks }
+  query.select.mockReturnValue(query)
+  query.eq.mockReturnValue(query)
+  return { from: vi.fn(() => query) }
 }
 
-let insertedTasks: Array<Record<string, unknown>>
-
-function req(body: unknown) {
+function body(message = 'Draft the post') {
   return {
-    json: async () => body,
-  } as never
+    clientRequestId,
+    conversation_id: conversationId,
+    messages: [{ role: 'user', parts: [{ type: 'text', text: message }] }],
+  }
 }
 
-const params = Promise.resolve({ workspaceId: WS })
-
-beforeEach(() => {
-  vi.clearAllMocks()
-  process.env.NEXT_PUBLIC_SUPABASE_URL = SUPABASE
-  getUserMock.mockResolvedValue({ data: { user: { id: USER } } })
-  const sc = makeServiceClient()
-  serviceClient = sc.client
-  insertedTasks = sc.insertedTasks
-  vi.mocked(resolveWorkspaceActor).mockResolvedValue({
-    ok: true,
-    client: serviceClient,
-    actorUserId: USER,
-    workspaceId: WS,
-    via: 'owner',
-  } as never)
-})
-afterEach(() => {
-  delete process.env.NEXT_PUBLIC_SUPABASE_URL
-})
-
-describe('POST chat — attachment guard (KTD3: AFTER authorization)', () => {
-  it('a SIBLING-workspace attachment 400s the whole send; no task, no loop', async () => {
-    const res = await POST(
-      req({ message: 'make it like this', attachments: [{ path: `${BUCKET}/${SIBLING}/stolen.png` }] }),
-      { params },
-    )
-    expect(res.status).toBe(400)
-    const body = await res.json()
-    expect(body.error).toMatch(/re-attach/)
-    expect(insertedTasks).toHaveLength(0)
-    expect(runAgentLoopMock).not.toHaveBeenCalled()
+describe('production agent chat route', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.getUser.mockResolvedValue({ data: { user: { id: actorUserId } } })
+    mocks.resolveWorkspaceActor.mockResolvedValue({
+      ok: true,
+      via: 'owner',
+      client: actorClient(),
+    })
+    mocks.createAgentTurn.mockResolvedValue({
+      id: taskId,
+      conversationId,
+      messageId: '66666666-6666-4666-8666-666666666666',
+      created: true,
+    })
+    mocks.dispatchAgentTask.mockResolvedValue({ taskId, runId: 'vendor-run-1', started: true, won: true })
+    const readable = Object.assign(new ReadableStream(), {
+      pipeThrough: vi.fn(() => new ReadableStream()),
+    })
+    mocks.getRun.mockReturnValue({ getReadable: vi.fn(() => readable) })
   })
 
-  it('a foreign (non-own-storage) attachment path 400s', async () => {
-    const res = await POST(
-      req({ message: 'use this', attachments: [{ path: 'ai-generated-images/someone/x.png' }] }),
-      { params },
+  it('requires a valid workspace actor before creating a durable turn', async () => {
+    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: false, reason: 'not_onboarded' })
+
+    const response = await POST(
+      new Request('http://localhost/api', { method: 'POST', body: JSON.stringify(body()) }),
+      { params: Promise.resolve({ workspaceId }) },
     )
-    expect(res.status).toBe(400)
-    expect(runAgentLoopMock).not.toHaveBeenCalled()
+
+    expect(response.status).toBe(403)
+    expect(mocks.createAgentTurn).not.toHaveBeenCalled()
   })
 
-  it('over the per-turn cap (5) → 400 before any validation work', async () => {
-    const res = await POST(
-      req({
-        message: 'x',
-        attachments: [1, 2, 3, 4, 5].map((n) => ({ path: `${BUCKET}/${WS}/a${n}.png` })),
+  it('returns 409 with a restore instruction when writing to archived history', async () => {
+    mocks.resolveWorkspaceActor.mockResolvedValue({
+      ok: true,
+      via: 'owner',
+      client: actorClient('2026-07-27T01:00:00.000Z'),
+    })
+
+    const response = await POST(
+      new Request('http://localhost/api', { method: 'POST', body: JSON.stringify(body()) }),
+      { params: Promise.resolve({ workspaceId }) },
+    )
+
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toEqual({
+      error: 'This conversation is archived. Restore it before replying.',
+    })
+    expect(mocks.createAgentTurn).not.toHaveBeenCalled()
+    expect(mocks.dispatchAgentTask).not.toHaveBeenCalled()
+  })
+
+  it('persists an idempotent durable turn, dispatches it, and returns the A47 task id as the public run handle', async () => {
+    const response = await POST(
+      new Request('http://localhost/api', { method: 'POST', body: JSON.stringify(body()) }),
+      { params: Promise.resolve({ workspaceId }) },
+    )
+
+    expect(response.status).toBe(200)
+    expect(mocks.createAgentTurn).toHaveBeenCalledWith({
+      workspaceId,
+      actorUserId,
+      conversationId,
+      clientRequestId,
+      instruction: 'Draft the post',
+    })
+    expect(mocks.dispatchAgentTask).toHaveBeenCalledWith(taskId)
+    expect(response.headers.get('x-workflow-run-id')).toBe(taskId)
+    expect(response.headers.get('x-a47-agent-task-id')).toBe(taskId)
+    expect(response.headers.get('x-a47-conversation-id')).toBe(conversationId)
+    expect(response.headers.get('x-vendor-workflow-run-id')).toBeNull()
+    expect(mocks.getRun).toHaveBeenCalledWith('vendor-run-1')
+  })
+
+  it('rejects messages over the 10K production limit before committing a turn', async () => {
+    const response = await POST(
+      new Request('http://localhost/api', {
+        method: 'POST',
+        body: JSON.stringify(body('x'.repeat(10_001))),
       }),
-      { params },
+      { params: Promise.resolve({ workspaceId }) },
     )
-    expect(res.status).toBe(400)
-    const body = await res.json()
-    expect(body.error).toMatch(/Too many attachments/)
+
+    expect(response.status).toBe(400)
+    expect(mocks.createAgentTurn).not.toHaveBeenCalled()
   })
 
-  it('an attachment-ONLY send (empty message) is legal and reaches the loop', async () => {
-    const res = await POST(
-      req({ message: '', attachments: [{ path: `${BUCKET}/${WS}/att-1.png`, name: 'look.png' }] }),
-      { params },
+  it('validates workspace attachments and carries them into the durable turn', async () => {
+    const attachment = {
+      path: `${attachmentBucket}/${workspaceId}/reference.png`,
+      name: 'reference.png',
+    }
+    const response = await POST(
+      new Request('http://localhost/api', {
+        method: 'POST',
+        body: JSON.stringify({
+          clientRequestId,
+          conversation_id: conversationId,
+          message: '',
+          attachments: [attachment],
+        }),
+      }),
+      { params: Promise.resolve({ workspaceId }) },
     )
-    expect(res.status).toBe(200)
-    expect(runAgentLoopMock).toHaveBeenCalledTimes(1)
-    const input = runAgentLoopMock.mock.calls[0][0] as unknown as { attachments?: Array<{ path: string; name?: string }> }
-    expect(input.attachments).toEqual([{ path: `${BUCKET}/${WS}/att-1.png`, name: 'look.png' }])
-    // …and the task audit row carries them too.
-    expect(insertedTasks[0]?.input).toMatchObject({
-      attachments: [{ path: `${BUCKET}/${WS}/att-1.png`, name: 'look.png' }],
+
+    expect(response.status).toBe(200)
+    expect(mocks.createAgentTurn).toHaveBeenCalledWith({
+      workspaceId,
+      actorUserId,
+      conversationId,
+      clientRequestId,
+      instruction: 'Attached 1 reference image.',
+      attachments: [attachment],
     })
   })
 
-  it('empty message AND no attachments → still 400 (message required)', async () => {
-    const res = await POST(req({ message: '   ' }), { params })
-    expect(res.status).toBe(400)
-    expect(runAgentLoopMock).not.toHaveBeenCalled()
-  })
+  it('rejects a sibling-workspace attachment after actor authorization', async () => {
+    const response = await POST(
+      new Request('http://localhost/api', {
+        method: 'POST',
+        body: JSON.stringify({
+          message: 'Use this',
+          attachments: [{
+            path: `${attachmentBucket}/99999999-9999-4999-8999-999999999999/stolen.png`,
+          }],
+        }),
+      }),
+      { params: Promise.resolve({ workspaceId }) },
+    )
 
-  it('a plain message without attachments passes NO attachments to the loop', async () => {
-    const res = await POST(req({ message: 'hello agent' }), { params })
-    expect(res.status).toBe(200)
-    const input = runAgentLoopMock.mock.calls[0][0] as unknown as { attachments?: unknown }
-    expect(input.attachments).toBeUndefined()
+    expect(response.status).toBe(400)
+    expect(mocks.resolveWorkspaceActor).toHaveBeenCalled()
+    expect(mocks.createAgentTurn).not.toHaveBeenCalled()
   })
 })

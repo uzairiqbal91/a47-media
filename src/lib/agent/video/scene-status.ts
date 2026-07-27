@@ -24,6 +24,7 @@ export type AssemblyState = 'draft' | 'rendering' | 'rendered' | 'partial_held' 
 
 export interface SceneStatusView {
   index: number
+  sceneId?: string
   title: string
   duration: number
   renderStatus: string | null
@@ -76,6 +77,7 @@ export function serializeVideoStatus(params: {
 }): VideoStatusView {
   const scenes: SceneStatusView[] = params.sections.map((s, index) => ({
     index,
+    ...(s.scene_id ? { sceneId: s.scene_id } : {}),
     title: s.title,
     duration: s.duration,
     renderStatus: s.render_status ?? null,

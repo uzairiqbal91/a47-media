@@ -104,6 +104,17 @@ function verifySvixSignature(
   return false
 }
 
+/** Post for Me's current documented webhook authentication header. */
+function verifySharedSecret(expected: string, actual: string | null): boolean {
+  if (!actual) return false
+  const expectedBuffer = Buffer.from(expected, 'utf8')
+  const actualBuffer = Buffer.from(actual, 'utf8')
+  return (
+    expectedBuffer.length === actualBuffer.length &&
+    timingSafeEqual(expectedBuffer, actualBuffer)
+  )
+}
+
 /**
  * POST /api/social/webhook
  *
@@ -131,18 +142,21 @@ export async function POST(req: NextRequest) {
     // signature). We parse manually below after verification.
     const rawBody = await req.text()
 
+    const documentedSecret = req.headers.get('post-for-me-webhook-secret')
+    const sharedSecretValid = verifySharedSecret(webhookSecret, documentedSecret)
+
+    // Backward compatibility for projects whose older webhook registration
+    // still delivers Svix signatures.
     const svixId = req.headers.get('svix-id')
     const svixTimestamp = req.headers.get('svix-timestamp')
     const svixSignature = req.headers.get('svix-signature')
+    const svixValid =
+      !!svixId &&
+      !!svixTimestamp &&
+      !!svixSignature &&
+      verifySvixSignature(webhookSecret, svixId, svixTimestamp, rawBody, svixSignature)
 
-    if (!svixId || !svixTimestamp || !svixSignature) {
-      return NextResponse.json(
-        { error: 'Missing Svix signature headers' },
-        { status: 401 }
-      )
-    }
-
-    if (!verifySvixSignature(webhookSecret, svixId, svixTimestamp, rawBody, svixSignature)) {
+    if (!sharedSecretValid && !svixValid) {
       return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
     }
 
@@ -152,21 +166,23 @@ export async function POST(req: NextRequest) {
     } catch {
       return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
     }
-    const { event, data } = body as {
-      event: string
+    const { event, event_type: eventType, data } = body as {
+      event?: string
+      event_type?: string
       data: Record<string, unknown>
     }
+    const resolvedEvent = eventType || event
 
-    if (!event || !data) {
+    if (!resolvedEvent || !data) {
       return NextResponse.json({ error: 'Invalid webhook payload' }, { status: 400 })
     }
 
     const serviceClient = await createServiceClient()
 
-    switch (event) {
+    switch (resolvedEvent) {
       case 'social.post.result.created':
       case 'social.post.updated': {
-        await handlePostUpdate(serviceClient, data)
+        await handlePostUpdate(serviceClient, data, resolvedEvent)
         break
       }
       case 'social.account.updated': {
@@ -178,6 +194,7 @@ export async function POST(req: NextRequest) {
         // notice schema drift or new Post for Me event types in telemetry.
         console.warn('[social-webhook] Unknown event', {
           event,
+          resolvedEvent,
           dataKeys: Object.keys(data),
         })
         break
@@ -192,28 +209,64 @@ export async function POST(req: NextRequest) {
 
 async function handlePostUpdate(
   serviceClient: ReturnType<typeof createServiceClient> extends Promise<infer T> ? T : never,
-  data: Record<string, unknown>
+  data: Record<string, unknown>,
+  eventType: string,
 ) {
   // Try to find the content_output_posts row via external_id (which we set to contentOutputId)
   const externalId = data.external_id as string | undefined
-  const postId = data.id as string | undefined
+  const postId = (
+    data.social_post_id ||
+    data.post_id ||
+    data.id
+  ) as string | undefined
   const status = data.status as string | undefined
-  const platform = mapPfmPlatform(data.platform as string)
-
-  if (!platform) return
+  const nestedAccount = data.social_account as Record<string, unknown> | undefined
+  let platform = mapPfmPlatform(
+    (data.platform || nestedAccount?.platform) as string | undefined,
+  )
+  const socialAccountId = (
+    data.social_account_id ||
+    nestedAccount?.id
+  ) as string | undefined
+  if (!platform && socialAccountId) {
+    const { data: connection } = await serviceClient
+      .from('social_connections')
+      .select('platform')
+      .eq('postforme_account_id', socialAccountId)
+      .maybeSingle()
+    platform = connection?.platform ?? null
+  }
 
   // Try matching by external_id first (our contentOutputId), then by postforme_post_id in payload
   let contentOutputId: string | null = null
   let publisherId: string | null = null
 
-  if (externalId) {
+  if (externalId && platform) {
     // external_id is the contentOutputId we passed when creating the post
     const { data: row } = await serviceClient
       .from('content_output_posts')
-      .select('content_output_id, publisher_id, status')
+      .select('content_output_id, publisher_id, status, external_id')
       .eq('content_output_id', externalId)
       .eq('platform', platform)
       .single()
+
+    // Cross-attempt guard. This path correlates on OUR contentOutputId, which is
+    // stable across retries, so a late or redelivered result for a PREVIOUS
+    // attempt would otherwise settle the row that is currently in flight for a
+    // NEW one — writing the old post's id and permalink over the live attempt.
+    // The row's external_id is the id of the attempt it belongs to; a mismatch
+    // means this event is about a submission we have already replaced.
+    // A null external_id means the current attempt has not been assigned one
+    // yet, so we cannot rule the event out and fall through as before.
+    if (row && postId && row.external_id && row.external_id !== postId) {
+      console.warn('[social-webhook] Ignoring result for a superseded attempt', {
+        contentOutputId: row.content_output_id,
+        platform,
+        eventPostId: postId,
+        currentPostId: row.external_id,
+      })
+      return
+    }
 
     if (row) {
       contentOutputId = row.content_output_id
@@ -235,15 +288,67 @@ async function handlePostUpdate(
     }
   }
 
+  // The documented `social.post.result.created` entity is a Post Result. Its
+  // correlation key may be `social_post_id` rather than our custom external_id.
+  // We stored the parent Post for Me id in content_output_posts.external_id at
+  // submission time, so this path resolves both the output and platform safely.
+  if ((!contentOutputId || !publisherId) && postId) {
+    let rowQuery = serviceClient
+      .from('content_output_posts')
+      .select('content_output_id, publisher_id, platform, status')
+      .eq('external_id', postId)
+    if (platform) rowQuery = rowQuery.eq('platform', platform)
+    const { data: row } = await rowQuery.maybeSingle()
+    if (row) {
+      contentOutputId = row.content_output_id
+      publisherId = row.publisher_id
+      platform = row.platform
+
+      // Same idempotency guard as the external_id path above. Without it a
+      // redelivery (or a webhook arriving after the poll cron already settled
+      // the row) re-runs markPostCompleted — which writes `url: opts.url ?? null`
+      // unconditionally, so a result payload carrying no URL would erase the
+      // stored permalink — and re-notifies the publisher a second time.
+      if (row.status === 'completed' && platform) {
+        const webhookUrl = extractUrlFromWebhook(data, platform)
+        if (webhookUrl) {
+          await serviceClient
+            .from('content_output_posts')
+            .update({ url: webhookUrl })
+            .eq('content_output_id', contentOutputId)
+            .eq('platform', platform)
+          console.log(`[social-webhook] Backfilled URL for ${platform}:`, webhookUrl)
+        }
+        return
+      }
+    }
+  }
+
   if (!contentOutputId || !publisherId) return
+  if (!platform) return
 
   const results = data.results as Array<{ platform: string; status: string; url?: string; error?: string }> | undefined
   const platformResult = results?.find(r => mapPfmPlatform(r.platform) === platform)
   const resolvedUrl = extractUrlFromWebhook(data, platform)
+  const success = typeof data.success === 'boolean' ? data.success : undefined
 
-  console.log('[social-webhook] Processing:', { event: data.event, platform, status, hasResults: !!results, resolvedUrl, dataKeys: Object.keys(data) })
+  console.log('[social-webhook] Processing:', {
+    event: eventType,
+    platform,
+    status,
+    success,
+    hasResults: !!results,
+    resolvedUrl,
+    dataKeys: Object.keys(data),
+  })
 
-  if (status === 'completed' || platformResult?.status === 'completed' || resolvedUrl) {
+  if (
+    success === true ||
+    status === 'completed' ||
+    status === 'processed' ||
+    platformResult?.status === 'completed' ||
+    resolvedUrl
+  ) {
     await markPostCompleted(serviceClient, {
       contentOutputId,
       platform: platform as SocialPlatform,
@@ -259,7 +364,7 @@ async function handlePostUpdate(
       message: `Your content was successfully posted to ${platformName}.`,
       previewData: resolvedUrl ? { url: resolvedUrl } : null,
     })
-  } else if (status === 'failed' || platformResult?.status === 'failed') {
+  } else if (success === false || status === 'failed' || platformResult?.status === 'failed') {
     const errorMsg = platformResult?.error || (data.error as string) || 'Post failed on the platform'
     await markPostFailed(serviceClient, contentOutputId, platform as SocialPlatform, errorMsg)
 
@@ -326,6 +431,12 @@ function pickUrlCandidate(data: Record<string, unknown>, platform: string): stri
   // Check nested result object (some webhook shapes use data.result instead of data.results)
   const result = data.result as { url?: string } | undefined
   if (result?.url) return result.url
+
+  const details = data.details as { url?: string } | undefined
+  if (details?.url) return details.url
+
+  const platformData = data.platform_data as { url?: string } | undefined
+  if (platformData?.url) return platformData.url
 
   return null
 }

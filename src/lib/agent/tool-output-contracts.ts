@@ -1,0 +1,526 @@
+import { z } from 'zod'
+
+import type { AgentToolName } from './tool-registry-types'
+
+const failureOutputSchema = z.object({
+  success: z.literal(false),
+  error: z.string().min(1).max(8_000),
+  errorId: z.string().uuid().optional(),
+})
+const sourceOutputSchema = z.looseObject({
+  url: z.string(),
+  title: z.string().optional(),
+  source_name: z.string().optional(),
+})
+const statusValue = z.union([z.string(), z.number(), z.boolean(), z.null()])
+const looseStatusObject = z.record(z.string(), statusValue)
+
+function outputSchema<D extends z.ZodTypeAny>(
+  data: D,
+  options?: { completed?: boolean },
+): z.ZodType<unknown> {
+  const success = z.object({
+    success: z.literal(true),
+    ...(options?.completed ? { completed: z.literal(true) } : {}),
+    data,
+  })
+  return z.union([success, failureOutputSchema])
+}
+
+export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
+  research_topic: outputSchema(z.object({
+    article_id: z.string(),
+    title: z.string(),
+    summary: z.string(),
+    source_count: z.number().int().nonnegative(),
+    sources: z.array(sourceOutputSchema),
+  })),
+  search_articles: outputSchema(z.object({
+    articles: z.array(z.looseObject({
+      id: z.string(),
+      title: z.string(),
+      summary: z.string().nullish(),
+      date: z.string().nullish(),
+    })),
+    count: z.number().int().nonnegative(),
+  })),
+  generate_full_pipeline: outputSchema(z.object({
+    runId: z.string(),
+    format: z.string(),
+    reviewStatus: z.string(),
+    confidenceScore: z.number(),
+    article: z.string(),
+    gatedForApproval: z.boolean(),
+  })),
+  get_workspace_status: outputSchema(z.object({
+    stats: looseStatusObject,
+    recentContent: z.array(z.looseObject({
+      id: z.string(),
+      title: z.string(),
+      format: z.string(),
+      status: z.string(),
+    })),
+  })),
+  review_content: outputSchema(z.object({
+    contentOutputId: z.string(),
+    action: z.enum(['approve', 'reject']),
+    newStatus: z.string(),
+    reason: z.string().nullable(),
+  })),
+  list_content_feed: outputSchema(z.object({
+    items: z.array(z.looseObject({
+      id: z.string(),
+      title: z.string(),
+      format: z.string(),
+      status: z.string(),
+    })),
+    count: z.number().int().nonnegative(),
+  })),
+  publish_content: outputSchema(z.object({
+    contentOutputId: z.string(),
+    platforms: z.array(z.string()),
+    status: z.string(),
+  })),
+  get_video_assembly: outputSchema(z.looseObject({
+    id: z.string(),
+    assemblyId: z.string(),
+    version: z.number().int().positive(),
+    title: z.string(),
+    format: z.string(),
+    videoUrl: z.string().nullable(),
+    totalDuration: z.number().nonnegative(),
+    sceneCount: z.number().int().nonnegative(),
+    reviewStatus: z.string().nullable(),
+    videoStatus: z.string().nullable(),
+    videoStage: z.string().nullable(),
+    assemblyState: z.string(),
+    scenes: z.array(z.looseObject({
+      index: z.number().int().nonnegative(),
+      sceneId: z.string().uuid(),
+    })),
+    sceneDetails: z.array(z.looseObject({
+      index: z.number().int().nonnegative(),
+      sceneId: z.string().uuid(),
+    })),
+  })),
+  reorder_video_scenes: outputSchema(z.object({
+    assemblyId: z.string(),
+    previousVersion: z.number().int().positive(),
+    version: z.number().int().positive(),
+    orderedSceneIds: z.array(z.string().uuid()),
+  })),
+  render_video: outputSchema(z.object({
+    contentOutputId: z.string(),
+    status: z.string(),
+  })),
+  generate_video: outputSchema(z.looseObject({
+    route: z.enum(['multi_scene', 'avatar', 'single_scene']),
+  })),
+  generate_avatar: outputSchema(z.object({
+    id: z.string(),
+    status: z.string(),
+  })),
+  get_avatar_status: outputSchema(z.looseObject({
+    id: z.string(),
+    status: z.string(),
+  })),
+  list_avatars: outputSchema(z.object({
+    avatars: z.array(z.looseObject({ id: z.string(), status: z.string() })),
+    count: z.number().int().nonnegative(),
+  })),
+  delete_avatar: outputSchema(z.union([
+    z.object({ id: z.string(), deleted: z.literal(true) }),
+    z.object({ id: z.string(), status: z.string() }),
+  ])),
+  resolve_partial_video: outputSchema(z.looseObject({
+    contentOutputId: z.string(),
+    action: z.enum(['retry_failed', 'accept_partial']),
+  })),
+  reframe_as_opinion: outputSchema(z.object({
+    reframed: z.literal(true),
+    research_derived: z.literal(false),
+    sources: z.array(sourceOutputSchema).max(0),
+    instruction: z.string(),
+  })),
+  read_image_url: outputSchema(z.object({
+    description: z.string(),
+    url: z.string(),
+    path: z.string(),
+    bytes: z.number().int().nonnegative(),
+    note: z.string(),
+  })),
+  watch_video: outputSchema(z.object({
+    transcript: z.string(),
+    breakdown: z.string(),
+    source_url: z.string(),
+    model: z.string(),
+    note: z.string(),
+  })),
+  complete_task: outputSchema(z.object({ summary: z.string() }), { completed: true }),
+}
+
+type SafeShape = Readonly<{
+  projection: z.ZodTypeAny
+  strict: z.ZodTypeAny
+}>
+
+type SafeOutputContract = Readonly<{
+  projectionSchema: z.ZodType<unknown>
+  safeOutputSchema: z.ZodType<unknown>
+}>
+
+function safeValue(schema: z.ZodTypeAny): SafeShape {
+  return { projection: schema, strict: schema }
+}
+
+function safeString(max: number, min = 0): SafeShape {
+  return {
+    projection: z.string().min(min).transform((value) => value.slice(0, max)),
+    strict: z.string().min(min).max(max),
+  }
+}
+
+function safeObject(fields: Readonly<Record<string, SafeShape>>): SafeShape {
+  const projection: Record<string, z.ZodTypeAny> = {}
+  const strict: Record<string, z.ZodTypeAny> = {}
+  for (const [key, field] of Object.entries(fields)) {
+    projection[key] = field.projection
+    strict[key] = field.strict
+  }
+  return {
+    projection: z.object(projection),
+    strict: z.object(strict).strict(),
+  }
+}
+
+function safeArray(item: SafeShape, max = 100): SafeShape {
+  return {
+    projection: z.array(item.projection).max(max),
+    strict: z.array(item.strict).max(max),
+  }
+}
+
+function safeOptional(item: SafeShape): SafeShape {
+  return {
+    projection: item.projection.optional(),
+    strict: item.strict.optional(),
+  }
+}
+
+function safeNullable(item: SafeShape): SafeShape {
+  return {
+    projection: item.projection.nullable(),
+    strict: item.strict.nullable(),
+  }
+}
+
+function safeNullish(item: SafeShape): SafeShape {
+  return {
+    projection: item.projection.nullish(),
+    strict: item.strict.nullish(),
+  }
+}
+
+function safeUnion(items: readonly SafeShape[]): SafeShape {
+  const projection = items.map((item) => item.projection)
+  const strict = items.map((item) => item.strict)
+  return {
+    projection: z.union(projection as [z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]]),
+    strict: z.union(strict as [z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]]),
+  }
+}
+
+function safeOutputContract(
+  data: SafeShape,
+  options?: { completed?: boolean },
+): SafeOutputContract {
+  const success = safeObject({
+    success: safeValue(z.literal(true)),
+    ...(options?.completed ? { completed: safeValue(z.literal(true)) } : {}),
+    data,
+  })
+  const failure = safeObject({
+    success: safeValue(z.literal(false)),
+    error: safeString(8_000, 1),
+    errorId: safeOptional(safeValue(z.string().uuid())),
+  })
+  return {
+    projectionSchema: z.union([success.projection, failure.projection]),
+    safeOutputSchema: z.union([success.strict, failure.strict]),
+  }
+}
+
+const safeId = safeString(500, 1)
+const safeStatus = safeString(500)
+const safeShortText = safeString(1_000)
+const safeText = safeString(8_000)
+const safeUrl = safeString(4_000)
+const safeCount = safeValue(z.number().int().nonnegative().max(1_000_000_000))
+const safeNumber = safeValue(z.number().finite())
+const safeBoolean = safeValue(z.boolean())
+const safeUuid = safeValue(z.string().uuid())
+const safeAvatarStatus = safeValue(z.enum([
+  'pending',
+  'processing',
+  'downloading',
+  'completed',
+  'failed',
+  'cancelled',
+]))
+
+const safeSource = safeObject({
+  url: safeUrl,
+  title: safeOptional(safeShortText),
+  source_name: safeOptional(safeShortText),
+})
+const safeArticleSummary = safeObject({
+  id: safeId,
+  title: safeShortText,
+  summary: safeNullish(safeText),
+  date: safeNullish(safeStatus),
+})
+const safeCreator = safeObject({
+  id: safeId,
+  name: safeString(80, 1),
+})
+const safeFeedItem = safeObject({
+  id: safeId,
+  title: safeShortText,
+  summary: safeOptional(safeShortText),
+  format: safeStatus,
+  status: safeStatus,
+  confidenceScore: safeNullish(safeNumber),
+  createdAt: safeNullish(safeStatus),
+  creator: safeNullable(safeCreator),
+})
+const safeRecentContent = safeObject({
+  id: safeId,
+  title: safeShortText,
+  format: safeStatus,
+  status: safeStatus,
+  confidenceScore: safeNullish(safeNumber),
+  createdAt: safeNullish(safeStatus),
+  creator: safeNullable(safeCreator),
+})
+const safeCounts = safeObject({
+  completed: safeCount,
+  failed: safeCount,
+  pending: safeCount,
+})
+const safePartialAccept = safeObject({
+  droppedIndexes: safeArray(safeValue(z.number().int().nonnegative()), 100),
+  acceptedBy: safeId,
+  acceptedAt: safeStatus,
+  via: safeValue(z.enum(['route', 'agent'])),
+  agentTaskId: safeNullish(safeId),
+})
+const safeVideoScene = safeObject({
+  index: safeValue(z.number().int().nonnegative()),
+  sceneId: safeUuid,
+  title: safeOptional(safeShortText),
+  duration: safeOptional(safeValue(z.number().nonnegative().finite())),
+  renderStatus: safeOptional(safeNullable(safeStatus)),
+  error: safeOptional(safeNullable(safeText)),
+  clipReady: safeOptional(safeBoolean),
+  narrationReady: safeOptional(safeBoolean),
+  clipUrl: safeOptional(safeNullable(safeUrl)),
+  narrationUrl: safeOptional(safeNullable(safeUrl)),
+})
+const safeVideoSceneDetails = safeObject({
+  index: safeValue(z.number().int().nonnegative()),
+  sceneId: safeUuid,
+  startTime: safeOptional(safeValue(z.number().nonnegative().finite())),
+  caption: safeOptional(safeShortText),
+  confidence: safeOptional(safeNullable(safeNumber)),
+})
+const safeGenerateVideo: SafeShape = {
+  projection: z.discriminatedUnion('route', [
+    z.object({
+      route: z.literal('avatar'),
+      id: safeId.projection,
+      status: safeAvatarStatus.projection,
+    }),
+    z.object({
+      route: z.literal('single_scene'),
+      generationId: safeId.projection,
+    }),
+    z.object({
+      route: z.literal('multi_scene'),
+      needsReview: z.literal(true),
+      contentOutputId: safeId.projection,
+      sceneCount: safeCount.projection,
+      reason: safeShortText.projection,
+      message: safeText.projection,
+    }),
+  ]).transform((value) => value.route === 'avatar'
+    ? {
+        route: value.route,
+        generationId: value.id,
+        status: value.status,
+      }
+    : value),
+  strict: z.discriminatedUnion('route', [
+    z.object({
+      route: z.literal('avatar'),
+      generationId: safeId.strict,
+      status: safeAvatarStatus.strict,
+    }).strict(),
+    z.object({
+      route: z.literal('single_scene'),
+      generationId: safeId.strict,
+    }).strict(),
+    z.object({
+      route: z.literal('multi_scene'),
+      needsReview: z.literal(true),
+      contentOutputId: safeId.strict,
+      sceneCount: safeCount.strict,
+      reason: safeShortText.strict,
+      message: safeText.strict,
+    }).strict(),
+  ]),
+}
+
+export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContract> = {
+  research_topic: safeOutputContract(safeObject({
+    article_id: safeId,
+    title: safeShortText,
+    summary: safeText,
+    source_count: safeCount,
+    sources: safeArray(safeSource),
+  })),
+  search_articles: safeOutputContract(safeObject({
+    articles: safeArray(safeArticleSummary),
+    count: safeCount,
+  })),
+  generate_full_pipeline: safeOutputContract(safeObject({
+    runId: safeId,
+    format: safeStatus,
+    reviewStatus: safeStatus,
+    confidenceScore: safeNumber,
+    article: safeText,
+    gatedForApproval: safeBoolean,
+  })),
+  get_workspace_status: safeOutputContract(safeObject({
+    stats: safeObject({
+      draft_count: safeNullish(safeCount),
+      pending_review_count: safeNullish(safeCount),
+      approved_count: safeNullish(safeCount),
+      published_count: safeNullish(safeCount),
+    }),
+    recentContent: safeArray(safeRecentContent, 10),
+  })),
+  review_content: safeOutputContract(safeObject({
+    contentOutputId: safeId,
+    action: safeValue(z.enum(['approve', 'reject'])),
+    newStatus: safeStatus,
+    reason: safeNullable(safeString(2_000)),
+  })),
+  list_content_feed: safeOutputContract(safeObject({
+    items: safeArray(safeFeedItem, 10),
+    count: safeCount,
+  })),
+  publish_content: safeOutputContract(safeObject({
+    contentOutputId: safeId,
+    platforms: safeArray(safeStatus, 6),
+    status: safeStatus,
+  })),
+  get_video_assembly: safeOutputContract(safeObject({
+    id: safeId,
+    assemblyId: safeId,
+    version: safeValue(z.number().int().positive()),
+    title: safeShortText,
+    format: safeStatus,
+    videoUrl: safeNullable(safeUrl),
+    totalDuration: safeValue(z.number().nonnegative().finite()),
+    sceneCount: safeCount,
+    reviewStatus: safeNullable(safeStatus),
+    videoStatus: safeNullable(safeStatus),
+    videoStage: safeNullable(safeStatus),
+    assemblyState: safeStatus,
+    counts: safeOptional(safeCounts),
+    partialAccept: safeOptional(safeNullable(safePartialAccept)),
+    scenes: safeArray(safeVideoScene),
+    sceneDetails: safeArray(safeVideoSceneDetails),
+  })),
+  reorder_video_scenes: safeOutputContract(safeObject({
+    assemblyId: safeId,
+    previousVersion: safeValue(z.number().int().positive()),
+    version: safeValue(z.number().int().positive()),
+    orderedSceneIds: safeArray(safeUuid),
+  })),
+  render_video: safeOutputContract(safeObject({
+    contentOutputId: safeId,
+    status: safeStatus,
+  })),
+  generate_video: safeOutputContract(safeGenerateVideo),
+  generate_avatar: safeOutputContract(safeObject({
+    id: safeId,
+    status: safeStatus,
+  })),
+  get_avatar_status: safeOutputContract(safeObject({
+    id: safeId,
+    status: safeStatus,
+    avatarSource: safeOptional(safeNullable(safeStatus)),
+    presetId: safeOptional(safeNullable(safeId)),
+    voiceSlug: safeOptional(safeNullable(safeId)),
+    videoUrl: safeOptional(safeNullable(safeUrl)),
+    thumbnailUrl: safeOptional(safeNullable(safeUrl)),
+    durationSec: safeOptional(safeNullable(safeValue(z.number().nonnegative().finite()))),
+    errorCode: safeOptional(safeNullable(safeStatus)),
+    errorMessage: safeOptional(safeNullable(safeText)),
+    createdAt: safeOptional(safeNullable(safeStatus)),
+    completedAt: safeOptional(safeNullable(safeStatus)),
+  })),
+  list_avatars: safeOutputContract(safeObject({
+    avatars: safeArray(safeObject({
+      id: safeId,
+      status: safeStatus,
+      avatarSource: safeOptional(safeNullable(safeStatus)),
+      presetId: safeOptional(safeNullable(safeId)),
+      voiceSlug: safeOptional(safeNullable(safeId)),
+      videoUrl: safeOptional(safeNullable(safeUrl)),
+      thumbnailUrl: safeOptional(safeNullable(safeUrl)),
+      createdAt: safeOptional(safeNullable(safeStatus)),
+    }), 20),
+    count: safeCount,
+  })),
+  delete_avatar: safeOutputContract(safeUnion([
+    safeObject({ id: safeId, deleted: safeValue(z.literal(true)) }),
+    safeObject({ id: safeId, status: safeStatus }),
+  ])),
+  resolve_partial_video: safeOutputContract(safeObject({
+    contentOutputId: safeId,
+    action: safeValue(z.enum(['retry_failed', 'accept_partial'])),
+    alreadyStitching: safeOptional(safeValue(z.boolean())),
+    stitchedScenes: safeOptional(safeCount),
+    droppedScenes: safeOptional(safeCount),
+    droppedIndexes: safeOptional(safeArray(safeValue(z.number().int().nonnegative()), 100)),
+    submitted: safeOptional(safeCount),
+    remaining: safeOptional(safeCount),
+    message: safeOptional(safeText),
+  })),
+  reframe_as_opinion: safeOutputContract(safeObject({
+    reframed: safeValue(z.literal(true)),
+    research_derived: safeValue(z.literal(false)),
+    sources: safeArray(safeSource, 0),
+    instruction: safeText,
+  })),
+  read_image_url: safeOutputContract(safeObject({
+    description: safeText,
+    url: safeUrl,
+    path: safeUrl,
+    bytes: safeValue(z.number().int().nonnegative().max(10 * 1024 * 1024)),
+    note: safeText,
+  })),
+  watch_video: safeOutputContract(safeObject({
+    transcript: safeText,
+    breakdown: safeText,
+    source_url: safeUrl,
+    model: safeStatus,
+    note: safeText,
+  })),
+  complete_task: safeOutputContract(
+    safeObject({ summary: safeString(4_000) }),
+    { completed: true },
+  ),
+}

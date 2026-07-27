@@ -2,6 +2,7 @@ import { createClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { SmartAssembly } from '@/components/video-assembly/SmartAssembly'
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 export default async function VideoAssemblyPage({
   params,
@@ -45,41 +46,42 @@ export default async function VideoAssemblyPage({
 
   // Extract scenes
   const sections = storyboard?.sections || storyboard?.graphic_structure?.sections || []
+  if (!Number.isInteger(storyboard?.assembly_version) || Number(storyboard.assembly_version) < 1) {
+    notFound()
+  }
+  if (sections.length === 0) notFound()
+  const sceneIds = sections.map((section: { scene_id?: unknown }) => section.scene_id)
+  if (
+    sections.length > 0
+    && (
+      sceneIds.some((sceneId: unknown) =>
+        typeof sceneId !== 'string' || sceneId !== sceneId.trim() || !UUID_RE.test(sceneId))
+      || new Set(sceneIds).size !== sceneIds.length
+    )
+  ) {
+    notFound()
+  }
   let currentTime = 0
-  const scenes = sections.length > 0
-    ? sections.map((section: any, i: number) => {
-        const duration = section.duration || section.estimated_duration || 12
-        const scene = {
-          index: i,
-          title: section.title || section.heading || `Scene ${i + 1}`,
-          duration,
-          startTime: currentTime,
-          caption: section.narration || section.script || section.caption || '',
-          narration: section.narration || section.script || section.caption || '',
-          imagePrompt: section.image_prompt || '',
-          renderStatus: section.render_status || null,
-          clipUrl: section.clip_url || null,
-          narrationUrl: section.narration_url || null,
-          thumbnailUrl: section.thumbnail_url || null,
-          confidence: section.confidence || null,
-        }
-        currentTime += duration
-        return scene
-      })
-    : [{
-        index: 0,
-        title: 'Full Video',
-        duration: 60,
-        startTime: 0,
-        caption: (contentOutput.content as any)?.script || '',
-        narration: '',
-        imagePrompt: '',
-        renderStatus: null,
-        clipUrl: null,
-        narrationUrl: null,
-        thumbnailUrl: null,
-        confidence: null,
-      }]
+  const scenes = sections.map((section: any, i: number) => {
+    const duration = section.duration || section.estimated_duration || 12
+    const scene = {
+      sceneId: section.scene_id,
+      index: i,
+      title: section.title || section.heading || `Scene ${i + 1}`,
+      duration,
+      startTime: currentTime,
+      caption: section.narration || section.script || section.caption || '',
+      narration: section.narration || section.script || section.caption || '',
+      imagePrompt: section.image_prompt || '',
+      renderStatus: section.render_status || null,
+      clipUrl: section.clip_url || null,
+      narrationUrl: section.narration_url || null,
+      thumbnailUrl: section.thumbnail_url || null,
+      confidence: section.confidence || null,
+    }
+    currentTime += duration
+    return scene
+  })
 
   const partialAccept =
     ((run?.metadata as { agent_video?: { partialAccept?: { droppedIndexes: number[]; acceptedAt: string } | null } } | null)
@@ -88,6 +90,7 @@ export default async function VideoAssemblyPage({
   return (
     <SmartAssembly
       contentOutputId={id}
+      initialVersion={Number(storyboard.assembly_version)}
       workspaceId={workspaceId}
       title={contentTitle ?? news?.title ?? 'Untitled Video'}
       scenes={scenes}

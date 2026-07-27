@@ -112,7 +112,31 @@ export function FinalContentDisplay({
   }
 
   // ===== A) INFOGRAPHIC =====
+  // ENG-179: the `infographic_image` jsonb now exists BEFORE the picture does, so the whole
+  // download/lightbox apparatus below — every part of which dereferences `image_url` — must not run
+  // until the render has landed. A queued or failed graphic says so instead of rendering a broken
+  // <img> with a Download button that fetches `undefined`.
+  if (infographicImage && !infographicImage.image_url) {
+    const failed = infographicImage.status === 'failed'
+    return (
+      <div
+        className={
+          failed
+            ? 'rounded-xl p-4 border border-destructive/30 bg-destructive/5 text-sm text-destructive'
+            : 'rounded-xl p-4 border border-border bg-editorial-callout text-sm text-muted-foreground'
+        }
+      >
+        {failed
+          ? `The image didn’t render${infographicImage.error ? ` — ${infographicImage.error}` : ''}. You can retry it from this piece’s card in the workspace feed.`
+          : 'Image queued — it will appear here once it has rendered.'}
+      </div>
+    )
+  }
   if (infographicImage) {
+    // Narrowed once, up here: the early return above proves the URL exists, but TS re-widens an
+    // optional property inside the onClick callbacks below, so bind it to a const rather than
+    // sprinkle non-null assertions through them.
+    const infographicUrl = infographicImage.image_url as string
     return (
       <>
         <div className="bg-editorial-callout rounded-xl p-4 border border-border mb-4">
@@ -133,7 +157,7 @@ export function FinalContentDisplay({
             onClick={() => openModal(0)}
           >
             <img
-              src={infographicImage.image_url}
+              src={infographicUrl}
               alt="Generated infographic"
               className="w-full h-auto"
               style={{ aspectRatio: '9/16' }}
@@ -142,7 +166,7 @@ export function FinalContentDisplay({
               <button
                 onClick={(e) => {
                   e.stopPropagation()
-                  handleDownloadSingle(infographicImage.image_url, 'infographic.png')
+                  handleDownloadSingle(infographicUrl, 'infographic.png')
                 }}
                 className="px-4 py-2 bg-white text-foreground rounded-lg text-sm font-semibold hover:bg-muted transition-colors flex items-center gap-2"
               >
@@ -183,12 +207,12 @@ export function FinalContentDisplay({
             </button>
             <div onClick={(e) => e.stopPropagation()} className="flex flex-col items-center gap-4">
               <img
-                src={infographicImage.image_url}
+                src={infographicUrl}
                 alt="Infographic full size"
                 className="max-h-[90vh] max-w-[90vw] object-contain rounded-lg"
               />
               <button
-                onClick={() => handleDownloadSingle(infographicImage.image_url, 'infographic.png')}
+                onClick={() => handleDownloadSingle(infographicUrl, 'infographic.png')}
                 className="px-4 py-2 bg-white text-foreground rounded-lg text-sm font-semibold hover:bg-muted transition-colors flex items-center gap-2"
               >
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">

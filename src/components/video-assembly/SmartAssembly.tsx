@@ -17,6 +17,7 @@ import { Play, ChevronLeft, ChevronRight, Loader2, Check, CheckCircle2, AlertCir
 
 /** A review scene = the SceneCard data + the editable prompt/narration + render state. */
 export interface ReviewScene extends SceneData {
+  sceneId: string
   narration: string
   imagePrompt: string
   renderStatus: 'queued' | 'submitted' | 'completed' | 'failed' | null
@@ -31,6 +32,7 @@ export interface PartialAcceptMarker {
 
 interface SmartAssemblyProps {
   contentOutputId: string
+  initialVersion: number
   workspaceId: string
   title: string
   scenes: ReviewScene[]
@@ -57,6 +59,7 @@ const RENDER_BADGE: Record<string, { label: string; className: string }> = {
 
 export function SmartAssembly({
   contentOutputId,
+  initialVersion,
   workspaceId,
   title,
   scenes: initialScenes,
@@ -68,6 +71,7 @@ export function SmartAssembly({
   partialAccept: initialPartialAccept = null,
 }: SmartAssemblyProps) {
   const [scenes, setScenes] = useState(initialScenes)
+  const [assemblyVersion, setAssemblyVersion] = useState(initialVersion)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [videoStatus, setVideoStatus] = useState(initialVideoStatus)
   const [videoStage, setVideoStage] = useState(initialVideoStage)
@@ -80,6 +84,7 @@ export function SmartAssembly({
   const [draftNarration, setDraftNarration] = useState('')
   const [draftPrompt, setDraftPrompt] = useState('')
   const [saving, setSaving] = useState(false)
+  const [reordering, setReordering] = useState(false)
 
   const isReviewable = reviewStatus !== 'approved' && reviewStatus !== 'published' && videoStatus === 'storyboarding'
   const isRendering = videoStatus === 'rendering'
@@ -131,29 +136,59 @@ export function SmartAssembly({
     }
   }, [isRendering, isStitching, workspaceId, contentOutputId])
 
+  const refreshAssembly = useCallback(async () => {
+    const res = await fetch(`/api/w/${workspaceId}/video/${contentOutputId}/assembly`)
+    if (!res.ok) return false
+    const data = await res.json()
+    if (!Array.isArray(data.scenes) || !Number.isInteger(data.version)) return false
+    setScenes(data.scenes as ReviewScene[])
+    setAssemblyVersion(data.version)
+    setReviewStatus(data.reviewStatus)
+    setVideoStatus(data.videoStatus)
+    setVideoStage(data.videoStage ?? null)
+    setPartialAccept(data.partialAccept ?? null)
+    setSelectedIndex((current) => Math.min(current, Math.max(data.scenes.length - 1, 0)))
+    return true
+  }, [workspaceId, contentOutputId])
+
   const handleReorder = useCallback(
-    (fromIndex: number, direction: 'left' | 'right') => {
-      if (!isReviewable || busy || saving) return
+    async (fromIndex: number, direction: 'left' | 'right') => {
+      if (!isReviewable || busy || saving || reordering) return
       const toIndex = direction === 'left' ? fromIndex - 1 : fromIndex + 1
       if (toIndex < 0 || toIndex >= scenes.length) return
 
       const newScenes = [...scenes]
       ;[newScenes[fromIndex], newScenes[toIndex]] = [newScenes[toIndex], newScenes[fromIndex]]
-      // Send each scene's CURRENT server index in its new visual order — the server applies
-      // `order.map(idx => sections[idx])`, so this must be the actual permutation, NOT [0..n-1]
-      // (which reindexing produces and which the server treats as a no-op, silently dropping the reorder).
-      const order = newScenes.map((s) => s.index)
+      const orderedSceneIds = newScenes.map((s) => s.sceneId)
       const reindexed = newScenes.map((s, i) => ({ ...s, index: i }))
       setScenes(reindexed)
       setSelectedIndex(toIndex)
-
-      fetch(`/api/w/${workspaceId}/video/${contentOutputId}/reorder`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ order }),
-      }).catch(() => toast.error('Failed to save scene order'))
+      setReordering(true)
+      try {
+        const res = await fetch(`/api/w/${workspaceId}/video/${contentOutputId}/reorder`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ expectedVersion: assemblyVersion, orderedSceneIds }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          await refreshAssembly()
+          toast.error(
+            res.status === 409
+              ? 'The storyboard changed elsewhere. Refreshed the latest version.'
+              : data.error || 'Failed to save scene order',
+          )
+          return
+        }
+        setAssemblyVersion(data.version)
+      } catch {
+        await refreshAssembly()
+        toast.error('Failed to save scene order')
+      } finally {
+        setReordering(false)
+      }
     },
-    [scenes, isReviewable, busy, saving, workspaceId, contentOutputId],
+    [scenes, isReviewable, busy, saving, reordering, workspaceId, contentOutputId, assemblyVersion, refreshAssembly],
   )
 
   const handleSaveScene = useCallback(async () => {
@@ -163,19 +198,34 @@ export function SmartAssembly({
       const res = await fetch(`/api/w/${workspaceId}/video/${contentOutputId}/scene`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ index: selectedIndex, narration: draftNarration, image_prompt: draftPrompt }),
+        body: JSON.stringify({
+          expectedVersion: assemblyVersion,
+          sceneId: selectedScene.sceneId,
+          narration: draftNarration,
+          image_prompt: draftPrompt,
+        }),
       })
       if (!res.ok) {
         const d = await res.json().catch(() => ({}))
-        toast.error(d.error || 'Failed to save scene')
+        if (res.status === 409) await refreshAssembly()
+        toast.error(
+          res.status === 409
+            ? 'The storyboard changed elsewhere. Refreshed the latest version.'
+            : d.error || 'Failed to save scene',
+        )
         return
       }
+      const data = await res.json()
+      setAssemblyVersion(data.version)
       setScenes((prev) => prev.map((s, i) => (i === selectedIndex ? { ...s, narration: draftNarration, caption: draftNarration, imagePrompt: draftPrompt } : s)))
       toast.success(`Scene ${selectedIndex + 1} saved`)
+    } catch {
+      await refreshAssembly()
+      toast.error('Unable to save scene. Refreshed the latest version.')
     } finally {
       setSaving(false)
     }
-  }, [isReviewable, saving, busy, workspaceId, contentOutputId, selectedIndex, draftNarration, draftPrompt])
+  }, [isReviewable, saving, busy, workspaceId, contentOutputId, selectedIndex, selectedScene, draftNarration, draftPrompt, assemblyVersion, refreshAssembly])
 
   const handleApproveRender = useCallback(async () => {
     if (!isReviewable || busy || saving) return
@@ -440,10 +490,10 @@ export function SmartAssembly({
                   Save scene
                 </Button>
                 <div className="flex gap-2">
-                  <Button variant="outline" className="flex-1 text-[12px]" disabled={busy || saving || selectedIndex === 0} onClick={() => handleReorder(selectedIndex, 'left')}>
+                   <Button variant="outline" className="flex-1 text-[12px]" disabled={busy || saving || reordering || selectedIndex === 0} onClick={() => void handleReorder(selectedIndex, 'left')}>
                     <ChevronLeft className="h-3.5 w-3.5 mr-1" /> Move left
                   </Button>
-                  <Button variant="outline" className="flex-1 text-[12px]" disabled={busy || saving || selectedIndex === scenes.length - 1} onClick={() => handleReorder(selectedIndex, 'right')}>
+                   <Button variant="outline" className="flex-1 text-[12px]" disabled={busy || saving || reordering || selectedIndex === scenes.length - 1} onClick={() => void handleReorder(selectedIndex, 'right')}>
                     Move right <ChevronRight className="h-3.5 w-3.5 ml-1" />
                   </Button>
                 </div>

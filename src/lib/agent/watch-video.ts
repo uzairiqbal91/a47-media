@@ -20,12 +20,13 @@ import {
   callOpenRouterVideo,
   OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO,
 } from '@/lib/ai/openrouter'
+import { WATCH_VIDEO_CREDIT_COST } from './tool-costs'
 import { WATCH_VIDEO_SYSTEM } from '@/lib/ai/youtube-prompts'
 
 /** Metered per call, before the vendor request (KTD4/R22). A native-video read is heavier than a
  *  single image read (10–50× the input tokens) but far cheaper than generation — see the plan's
  *  cost appendix. Flat: one Gemini call, no duration lookup. */
-export const WATCH_VIDEO_CREDIT_COST = 3
+export { WATCH_VIDEO_CREDIT_COST }
 
 /** The literal heading the model must emit; the transcript/breakdown split keys on it. */
 const BREAKDOWN_SENTINEL = '## BREAKDOWN'

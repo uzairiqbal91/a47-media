@@ -136,7 +136,6 @@ export async function generateMasterLensForClient(
     ...parsed.lensData,
     extraction_method: 'master',
     extracted_at: new Date().toISOString(),
-    is_definitive: false,
     card_summary: parsed.cardSummary,
     master_lens_md: aiOutput,
     signature_quotes: parsed.signatureQuotes,

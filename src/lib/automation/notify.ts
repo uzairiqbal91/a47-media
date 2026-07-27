@@ -33,7 +33,9 @@ export async function notifyAutomationOutcome(
   let title = ''
   let message = ''
 
-  if (outcome.ok && outcome.draftProduced) {
+  if (outcome.ok && outcome.status === 'queued') {
+    return
+  } else if (outcome.ok && outcome.draftProduced) {
     type = 'automation_complete'
     title = 'New automated draft ready'
     message = `"${name}" produced a new draft in the workspace feed for review.`

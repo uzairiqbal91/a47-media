@@ -35,6 +35,11 @@ function makeClient(singleData: unknown, listFor: (table: string) => unknown[]) 
   b.select = () => b
   b.eq = () => b
   b.in = () => b
+  // ENG-119: the conversations route now filters on `archived_at` (`.is(...)` for the active list,
+  // `.not(...)` for `?archived=1`). Both are pass-through here — the split's own behavior is pinned
+  // in src/app/api/agent/[workspaceId]/conversations/route.test.ts.
+  b.is = () => b
+  b.not = () => b
   b.order = () => b
   b.limit = () => b
   b.single = () => Promise.resolve({ data: singleData, error: singleData ? null : { message: 'nf' } })

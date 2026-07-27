@@ -12,7 +12,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
-import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 
 type RouteParams = { params: Promise<{ workspaceId: string; id: string }> }
 
@@ -31,9 +30,13 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const { client } = actor
 
   const body = await req.json().catch(() => null)
-  const index = body?.index
-  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) {
-    return NextResponse.json({ error: 'index (a scene index) is required' }, { status: 400 })
+  const expectedVersion = body?.expectedVersion
+  const sceneId = body?.sceneId
+  if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+    return NextResponse.json({ error: 'expectedVersion must be a positive integer' }, { status: 400 })
+  }
+  if (typeof sceneId !== 'string' || !sceneId.trim() || sceneId.length > 500) {
+    return NextResponse.json({ error: 'sceneId is required' }, { status: 400 })
   }
   const hasNarration = typeof body?.narration === 'string'
   const hasImagePrompt = typeof body?.image_prompt === 'string'
@@ -41,36 +44,31 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ error: 'nothing to update (provide narration and/or image_prompt)' }, { status: 400 })
   }
 
-  const { data: co } = await client
-    .from('content_outputs')
-    .select('id, review_status, runs!inner(id, storyboard)')
-    .eq('id', id)
-    .eq('client_workspace_id', workspaceId)
-    .eq('is_current', true)
-    .maybeSingle()
-  if (!co) return NextResponse.json({ error: 'Video not found in this workspace' }, { status: 404 })
-
-  // Only editable before approval — after approval the scenes are rendering against these prompts.
-  if (co.review_status === 'approved' || co.review_status === 'published') {
-    return NextResponse.json({ error: 'This storyboard is already approved and rendering; edits are locked.' }, { status: 409 })
+  if (hasNarration && body.narration.length > MAX_NARRATION) {
+    return NextResponse.json({ error: `narration must be ${MAX_NARRATION} characters or fewer` }, { status: 400 })
   }
-
-  const run = Array.isArray(co.runs) ? co.runs[0] : co.runs
-  const storyboard = (run?.storyboard as { sections?: StoryboardSection[] } | null) ?? null
-  const sections = storyboard?.sections
-  if (!Array.isArray(sections) || index >= sections.length) {
-    return NextResponse.json({ error: 'Scene index out of range' }, { status: 400 })
-  }
-
-  if (hasNarration) sections[index].narration = String(body.narration).slice(0, MAX_NARRATION)
+  let imagePrompt: string | null = null
   if (hasImagePrompt) {
-    const prompt = String(body.image_prompt).trim().slice(0, MAX_IMAGE_PROMPT)
-    if (!prompt) return NextResponse.json({ error: 'image_prompt cannot be empty' }, { status: 400 })
-    sections[index].image_prompt = prompt
+    imagePrompt = String(body.image_prompt).trim()
+    if (!imagePrompt) return NextResponse.json({ error: 'image_prompt cannot be empty' }, { status: 400 })
+    if (imagePrompt.length > MAX_IMAGE_PROMPT) {
+      return NextResponse.json({ error: `image_prompt must be ${MAX_IMAGE_PROMPT} characters or fewer` }, { status: 400 })
+    }
   }
 
-  const { error } = await client.from('runs').update({ storyboard: { ...storyboard, sections } }).eq('id', run.id)
-  if (error) return NextResponse.json({ error: 'Failed to save scene' }, { status: 500 })
+  const { data, error } = await client.rpc('edit_agent_video_scene', {
+    p_assembly_id: id,
+    p_workspace_id: workspaceId,
+    p_expected_version: expectedVersion,
+    p_scene_id: sceneId,
+    p_narration: hasNarration ? body.narration : null,
+    p_image_prompt: imagePrompt,
+  })
+  if (error || !data) {
+    const code = error?.code
+    const status = code === '40001' || code === '55000' ? 409 : code === 'P0002' ? 404 : code === '22023' ? 400 : 500
+    return NextResponse.json({ error: error?.message ?? 'Failed to save scene' }, { status })
+  }
 
-  return NextResponse.json({ success: true, index, scene: sections[index] })
+  return NextResponse.json(data)
 }

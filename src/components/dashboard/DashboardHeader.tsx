@@ -13,7 +13,7 @@ import {
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
-import { Settings, User, LogOut, Zap, Eye, Menu } from 'lucide-react'
+import { Settings, User, LogOut, Zap, Menu } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { NavSheetContent } from '@/components/dashboard/NavSheetContent'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
@@ -21,7 +21,6 @@ import type { User as SupabaseUser } from '@supabase/supabase-js'
 
 interface DashboardHeaderProps {
   user: SupabaseUser
-  lensCount?: number | null
   isStaff?: boolean
 }
 
@@ -56,7 +55,7 @@ function getPageTitle(pathname: string | null): string {
   return match ? match[1] : 'Dashboard'
 }
 
-export function DashboardHeader({ user, lensCount, isStaff = false }: DashboardHeaderProps) {
+export function DashboardHeader({ user, isStaff = false }: DashboardHeaderProps) {
   const router = useRouter()
   const pathname = usePathname()
   const pageTitle = getPageTitle(pathname)
@@ -181,30 +180,21 @@ export function DashboardHeader({ user, lensCount, isStaff = false }: DashboardH
 
           {/* Right Section */}
           <div className="flex items-center gap-3">
-            {/* Header Metrics */}
-            <div className="flex items-center gap-3 lg:gap-4">
-              <button
-                onClick={() => router.push('/dashboard/settings?tab=billing')}
-                className="flex items-center gap-1.5 text-gray-500 hover:text-primary transition-colors cursor-pointer"
+            {/* Header Metrics — Credits is the only one; the metrics wrapper collapsed with
+                the lens pill (ENG-123) since a lone child made its gap inert. */}
+            <button
+              onClick={() => router.push('/dashboard/settings?tab=billing')}
+              className="flex items-center gap-1.5 text-gray-500 hover:text-primary transition-colors cursor-pointer"
+            >
+              <Zap className="h-3.5 w-3.5" />
+              <span
+                className="text-xs font-semibold tabular-nums"
+                aria-label={creditBalance === null ? 'Credits loading' : `${creditBalance} credits`}
               >
-                <Zap className="h-3.5 w-3.5" />
-                <span
-                  className="text-xs font-semibold tabular-nums"
-                  aria-label={creditBalance === null ? 'Credits loading' : `${creditBalance} credits`}
-                >
-                  {formatCredits(creditBalance)}
-                </span>
-                <span className="text-[11px] text-gray-400 font-medium">Credits</span>
-              </button>
-              <div
-                className="flex items-center gap-1.5 text-gray-500"
-                aria-label={`${lensCount ?? 0} lenses`}
-              >
-                <Eye className="h-3.5 w-3.5" />
-                <span className="text-xs font-semibold tabular-nums">{lensCount ?? 0}</span>
-                <span className="text-[11px] text-gray-400 font-medium">Lenses</span>
-              </div>
-            </div>
+                {formatCredits(creditBalance)}
+              </span>
+              <span className="text-[11px] text-gray-400 font-medium">Credits</span>
+            </button>
 
             {/* Separator */}
             <div className="h-5 w-px bg-border" />

@@ -27,9 +27,10 @@ import {
   TRANSIENT_ATTACHMENT_BUCKET,
   transientAttachmentPath,
 } from '@/lib/workspace/workspace-references'
+import { READ_IMAGE_URL_CREDIT_COST } from './tool-costs'
 
 /** Metered per call, before the vision request (KTD4). */
-export const READ_IMAGE_URL_CREDIT_COST = 1
+export { READ_IMAGE_URL_CREDIT_COST }
 
 const BROWSER_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'

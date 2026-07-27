@@ -1,0 +1,53 @@
+/**
+ * The one social-host suffix list, and the one host test over it.
+ *
+ * ── Why it lives here rather than in verify-sources.ts ──
+ * Two callers now read it, and they answer different questions with the same list (ENG-176 U8/U9):
+ *
+ *   1. `verify-sources.ts` REJECTS a search-supplied candidate whose FINAL resolved host is on it.
+ *   2. `content-class.ts` asks whether a cited set contains any NON-social source, because content
+ *      whose only sources are social posts must not publish as verified fact.
+ *
+ * Splitting the list would let those two drift, and a host that one side treats as social while the
+ * other does not is precisely the gap either rule exists to close. `content-class.ts` is reachable
+ * from client components, so the shared home has to be import-free — it cannot be the server-only
+ * verifier. `verify-sources.ts` re-exports both names so every existing import path is unchanged.
+ *
+ * ── The list is a TRUST-CLASS instrument, not a blocklist ──
+ * ENG-90 KTD12 added it to stop a SEARCH-SUPPLIED URL redirecting into a social page whose "content"
+ * would be answered from model memory. ENG-176 KTD9 splits it by trust class: an operator-pasted URL
+ * carries `operator_pinned` and is exempt; a searched candidate — and a destination reached by
+ * FOLLOWING a link inside a post (KTD27) — is not. Same code, two trust classes. Collapsing them back
+ * into one rule looks like a simplification and silently re-opens the redirect path.
+ */
+
+/**
+ * Social-host suffixes. Suffix-matched, NOT the exact-map `detectSocialPlatform` (which misses
+ * `m.facebook.com`, `fb.watch`, `instagr.am`). `l.instagram.com` / `m.facebook.com` /
+ * `web.facebook.com` are covered by the `.`-subdomain rule on `instagram.com` / `facebook.com`;
+ * `instagr.am`, `fb.watch`, `fb.me`, `ig.me` need their own entries. Kept TIGHT so a legitimate news
+ * host (the negative control `reuters.com`) is never over-blocked.
+ */
+export const SOCIAL_HOST_SUFFIXES = [
+  'facebook.com',
+  'fb.com',
+  'fb.watch',
+  'fb.me',
+  'instagram.com',
+  'instagr.am',
+  'ig.me',
+  'tiktok.com',
+  'twitter.com',
+  'x.com',
+] as const
+
+/** Suffix-matched social-host check on a URL. Non-throwing; an unparseable URL is "not social". */
+export function isSocialHost(url: string): boolean {
+  let host: string
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/\.$/, '')
+  } catch {
+    return false
+  }
+  return SOCIAL_HOST_SUFFIXES.some((s) => host === s || host.endsWith('.' + s))
+}

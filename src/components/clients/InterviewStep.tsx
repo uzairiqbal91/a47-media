@@ -23,7 +23,7 @@ import {
 } from '@/components/ui/tooltip'
 import { ExtractedFromTranscriptBadge } from './ExtractedFromTranscriptBadge'
 import { InterviewExtractOverwriteDialog } from './InterviewExtractOverwriteDialog'
-import type { LensVersionLite } from './ClientDetailLayout'
+import type { LensVersionLite } from '@/lib/clients/lens-types'
 import type { ClientInterview } from '@/types/database'
 
 /**

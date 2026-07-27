@@ -25,6 +25,7 @@ export const PLATFORM_CONTENT_MATRIX: Record<PostContentKind, string[]> = {
 
 import type { ContentOutputDetails } from '@/types/content-output'
 import { markdownToPlainText } from './markdown-to-plain-text'
+import { isFormatSentinel } from '@/lib/content/article-body'
 import {
   isBlogPostOutput,
   isLinkedInPostOutput,
@@ -45,8 +46,17 @@ export type ContentOutputDetailsLike = Pick<
 export function extractBestText(details: ContentOutputDetailsLike | null | undefined): string {
   if (!details) return ''
 
+  // ENG-179 R9: a graphic's post text is its caption. The picture carries the message and `content`
+  // is only the `'INFOGRAPHIC_FORMAT'` discriminator, so without this the composer, the Copy button
+  // and the .txt download all pre-filled that literal marker — and the caption this change exists to
+  // produce reached the feed card and the detail panel but never the thing that actually publishes.
+  const graphicCaption = details.infographic_image?.caption
+  if (typeof graphicCaption === 'string' && graphicCaption.trim()) return graphicCaption
+
   const content = details.content
-  if (content) {
+  // A bare format marker is a discriminator, never prose. Falling through lets a carousel reach its
+  // assembled slide text below instead of returning `'CAROUSEL_FORMAT'`.
+  if (content && !isFormatSentinel(content)) {
     if (typeof content === 'string') return content
 
     // Use type guards to safely extract text from known AI output formats.

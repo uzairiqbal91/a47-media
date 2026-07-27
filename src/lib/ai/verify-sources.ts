@@ -41,6 +41,8 @@
 
 import { createHash } from 'node:crypto'
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { EXCERPT_MAX_CHARS } from '@/lib/content/source-budget'
+import { SOCIAL_HOST_SUFFIXES, isSocialHost } from '@/lib/net/social-hosts'
 import {
   judgeGrounded,
   type VerdictSchema,
@@ -66,9 +68,92 @@ const MAX_BATCH_BYTES = 4_000_000 // 4 MB
  *  resolve indefinitely otherwise). */
 const PER_SOURCE_TIMEOUT_MS = 15_000
 
-/** Bounded excerpt of the JUDGED text persisted for the publish-time claim check (R23). The full
- *  body is NEVER persisted. A few hundred chars is enough to tell what was verified. */
-const EXCERPT_MAX_CHARS = 500
+/**
+ * Bounded excerpt of the JUDGED text persisted for the publish-time claim check (R23).
+ *
+ * The definition MOVED to `src/lib/content/source-budget.ts` in ENG-176 (with its full rationale) and
+ * is re-exported here so every existing `import { EXCERPT_MAX_CHARS } from '@/lib/ai/verify-sources'`
+ * is unchanged. It had to move because `src/lib/content/sources.ts` now derives its own cap from the
+ * same budget and is reachable from client components, which cannot import this server-only module.
+ *
+ * Cost: ≈20KB per `content_outputs` row at the full cited set, and ≈20.2k of U8's 24k two-block judge
+ * budget (which is why `buildVerifiedSet` budgets per source — see claim-check.ts).
+ */
+export { EXCERPT_MAX_CHARS }
+
+/**
+ * Carriage marker written onto every excerpt persisted by THIS version of the verifier (ENG-135 U3).
+ * `checkClaims` skips the claim check entirely when no source carries `excerpt_v >= 2`, because a
+ * pre-fix row's evidence is a head-500 chrome slice that U8 was never calibrated for and would block
+ * forever. Bump this only if the persisted-evidence contract changes again.
+ */
+export const EXCERPT_VERSION = 2
+
+/**
+ * Minimum cleaned-text length a positive article-body candidate must reach before it beats the
+ * whole-body fallback (ENG-135 U1). 600 ≈ three or four real paragraphs' worth of prose — high enough
+ * that a stub `<article>` wrapping a teaser card or a share widget loses, low enough that a genuinely
+ * short news brief still wins. BOTH failure directions are safe: too high and we fall back to today's
+ * whole-body text, too low and we select a shorter-but-still-article element. Neither can produce an
+ * `empty_body` rejection, because the fallback is the pre-ENG-135 output verbatim.
+ */
+const MIN_ARTICLE_CHARS = 600
+
+/**
+ * Ordered positive main-content selector chain (ENG-135 U1 / KTD1). The FIRST matched element whose
+ * cleaned text reaches {@link MIN_ARTICLE_CHARS} wins; if none does, we return the stripped whole-body
+ * text — exactly today's behavior, so no page can become unverifiable because of this chain.
+ * Ordered most-specific first: a hand-marked article body beats `<main>`, which beats nothing.
+ */
+const ARTICLE_SELECTORS = [
+  'article',
+  '[itemprop="articleBody"]',
+  '[class*="article-body"]',
+  '[class*="story-body"]',
+  'main',
+] as const
+
+/** Bound on how many elements per selector we probe — a hostile page can carry thousands of
+ *  `<article>` cards, and we only need the first one that is actually long enough. */
+const MAX_ARTICLE_CANDIDATES = 20
+
+/**
+ * Cap on the headline we carry back onto the extracted text. A headline is one line; anything longer
+ * is a template abusing `<h1>`, and we are not going to let it spend the excerpt's budget.
+ */
+const MAX_HEADLINE_CHARS = 300
+
+/**
+ * Non-content nodes stripped before any text extraction. The ENG-135 additions (`aside`,
+ * `[role="navigation"]`, and the menu/promo/teaser/related/subscribe/newsletter/paywall class
+ * patterns) target the chrome that was poisoning the persisted excerpt. Kept deliberately
+ * CONSERVATIVE — `[class*="related"]` and `[class*="promo"]` are the two most likely to over-match a
+ * real newsroom template, which is why the whole-body fallback must stay provably reachable (see the
+ * `reuters` negative control test).
+ */
+const REMOVE_SELECTOR = [
+  'script',
+  'style',
+  'noscript',
+  'iframe',
+  'svg',
+  'template',
+  '[hidden]',
+  'nav',
+  'header',
+  'footer',
+  'aside',
+  '[role="navigation"]',
+  '[class*="cookie"]',
+  '[id*="cookie"]',
+  '[class*="menu"]',
+  '[class*="promo"]',
+  '[class*="teaser"]',
+  '[class*="related"]',
+  '[class*="subscribe"]',
+  '[class*="newsletter"]',
+  '[class*="paywall"]',
+].join(', ')
 
 const VERIFY_UA =
   'Mozilla/5.0 (compatible; A47-SourceVerifier/1.0; +https://a47media.com/bot)'
@@ -87,24 +172,13 @@ const VERIFY_VERDICT_SCHEMA: VerdictSchema = {
 }
 
 /**
- * Social-host suffixes rejected on the FINAL resolved URL (KTD12 belt-and-braces). Suffix-matched,
- * NOT the exact-map `detectSocialPlatform` (which misses `m.facebook.com`, `fb.watch`, `instagr.am`).
- * `l.instagram.com`/`m.facebook.com`/`web.facebook.com` are covered by the `.`-subdomain rule on
- * `instagram.com`/`facebook.com`; `instagr.am`, `fb.watch`, `fb.me`, `ig.me` need their own entries.
- * Kept tight so a legitimate news host (the negative control `reuters.com`) is never over-blocked.
+ * Social-host suffixes rejected on the FINAL resolved URL (KTD12 belt-and-braces).
+ *
+ * The list and its host test MOVED to `src/lib/net/social-hosts.ts` in ENG-176 so the class
+ * derivation can read the SAME list (a host one side calls social and the other does not is the gap
+ * either rule exists to close), and are re-exported here so every existing import path is unchanged.
  */
-const SOCIAL_HOST_SUFFIXES = [
-  'facebook.com',
-  'fb.com',
-  'fb.watch',
-  'fb.me',
-  'instagram.com',
-  'instagr.am',
-  'ig.me',
-  'tiktok.com',
-  'twitter.com',
-  'x.com',
-] as const
+export { SOCIAL_HOST_SUFFIXES, isSocialHost }
 
 // ── Public types ────────────────────────────────────────────────────────────────────────────────
 
@@ -136,15 +210,46 @@ class SourceRejection extends Error {
   }
 }
 
+/**
+ * What `extractHtmlText` returns. `text` is the article body exactly as it was before ENG-176 —
+ * unchanged byte-for-byte, which is why the search path is provably untouched. `headline` and
+ * `docTitle` are the page's OWN statements of its subject, carried out so an operator-pinned read can
+ * score its excerpt window against them (KTD26). Both are already bounded by MAX_HEADLINE_CHARS.
+ */
+interface ExtractedPageText {
+  text: string
+  headline: string
+  docTitle: string
+}
+
+/**
+ * One successfully fetched, validated and extracted page — the output of the shared fetch path that
+ * both the search verifier and the ENG-176 operator reader consume. The two callers differ ONLY in
+ * what they do next: the verifier judges the body and scores its excerpt against the caller's topic;
+ * the operator reader skips the judge and scores against `headline`/`docTitle` (KTD26).
+ */
+export interface FetchedSourcePage extends ExtractedPageText {
+  finalUrl: string
+  httpStatus: number
+}
+
 export interface VerifiedSource {
   /** The original candidate, carried through so the caller keeps title/outlet/score. */
   candidate: WebSource
   /** The FINAL URL after every redirect hop (R23). */
   finalUrl: string
-  /** A bounded excerpt of the text the judge actually saw (R23). Never the full body. */
+  /**
+   * A bounded, TOPIC-RELEVANT window of the text the judge saw (R23). Never the full body, and — since
+   * ENG-135 — never a blind head slice either (that persisted page chrome; see EXCERPT_MAX_CHARS).
+   */
   excerpt: string
   /** sha256 hex of `excerpt` — lets a later check tell what was verified without re-fetching. */
   excerptHash: string
+  /**
+   * {@link EXCERPT_VERSION} — the evidence-contract marker persisted alongside the excerpt so the
+   * publish-time claim check can tell post-fix evidence from a pre-ENG-135 head-500 chrome slice.
+   */
+  excerptVersion: number
   /** The judge's bounded integer support score. */
   score: number
 }
@@ -180,6 +285,16 @@ export interface VerifySourcesArgs {
   signal?: AbortSignal
   /** Per-source fetch+dns timeout. Defaults to {@link PER_SOURCE_TIMEOUT_MS}; overridable for tests. */
   perSourceTimeoutMs?: number
+  /**
+   * Shared batch byte budget (ENG-176). Omit for a fresh one — the pre-ENG-176 shape, and still what
+   * every search-only caller wants.
+   *
+   * It exists because one `researchTopicToArticle` call now fetches on TWO paths: the operator's
+   * pinned URLs and then search corroboration. Left with a budget each, that call downloads up to
+   * 2 x {@link MAX_BATCH_BYTES} while both halves believe they are honouring the cap — the bound
+   * silently becomes per-stage rather than per-invocation, which is not what it was written to mean.
+   */
+  budget?: ByteBudget
 }
 
 // ── Internal helpers ──────────────────────────────────────────────────────────────────────────────
@@ -189,21 +304,19 @@ interface ByteBudget {
   used: number
 }
 
-/** Suffix-matched social-host check on a resolved URL. Non-throwing; a bad URL is "not social". */
-function isSocialHost(url: string): boolean {
-  let host: string
-  try {
-    host = new URL(url).hostname.toLowerCase().replace(/\.$/, '')
-  } catch {
-    return false
-  }
-  return SOCIAL_HOST_SUFFIXES.some((s) => host === s || host.endsWith('.' + s))
-}
 
-/** Best-effort body cancel so a rejected response does not leak its socket. */
+/**
+ * Best-effort body cancel so a rejected response does not leak its socket.
+ *
+ * BOTH failure shapes are swallowed, and they are genuinely different: `cancel()` throws
+ * SYNCHRONOUSLY on some states and returns a REJECTED PROMISE on others (a locked or already
+ * disturbed stream). A bare `try/catch` cannot catch the second — `void` on a rejecting promise is an
+ * unhandled rejection, which in a worker pool surfaces as a process-level error unrelated to the
+ * request that caused it. Hence the `.catch` as well as the `try`.
+ */
 function cancelBody(res: Response): void {
   try {
-    void res.body?.cancel()
+    void res.body?.cancel().catch(() => {})
   } catch {
     /* already consumed / cancelled */
   }
@@ -225,13 +338,130 @@ function raceWithDeadline<T>(work: Promise<T>, ms: number, url: string, onTimeou
   return Promise.race([work, deadline]).finally(() => clearTimeout(timer))
 }
 
-/** Strip non-content nodes and return the body text — mirrors `extract-text.ts`. */
-async function extractHtmlText(html: string): Promise<string> {
+/**
+ * Strip non-content nodes and return the ARTICLE text — mirrors `extract-text.ts`' cheerio strip, then
+ * adds ENG-135's positive main-content selection.
+ *
+ * Three stages, all code-only (no model in the loop):
+ *   1. Capture the `<h1>` BEFORE anything is removed — see the headline note below.
+ *   2. Remove {@link REMOVE_SELECTOR} chrome. `html`/`body` are excluded from removal so a template
+ *      that puts e.g. `class="menu-open"` on `<body>` cannot delete the entire document and turn a
+ *      good page into an `empty_body` rejection.
+ *   3. Try {@link ARTICLE_SELECTORS} in order; the first element whose cleaned text reaches
+ *      {@link MIN_ARTICLE_CHARS} wins. Otherwise fall back to the stripped whole-body text, which is
+ *      byte-for-byte what this function returned before ENG-135.
+ *
+ * THE HEADLINE CARRY-BACK IS NOT COSMETIC — it is the fix for a measured U2 recall regression (plan
+ * risk R-A). Newsroom templates routinely put the article's `<h1>` inside the article's own
+ * `<header>` (which the chrome strip removes) and OUTSIDE the element the positive selector wins on.
+ * Both effects together silently deleted the single most topic-bearing line on the page. Measured on
+ * the ENG-135 repro pages: without the carry-back the ESPN 50-best page flipped
+ * `supports/9` → `does_not_support/1` on the same U2 question, i.e. the extraction improvement cost
+ * us the source. Re-attaching one headline restores that cue without restoring any nav/teaser text.
+ *
+ * The carry-back is applied ONLY when the text we are returning has no `<h1>` of its own. Newsroom
+ * templates — WordPress themes especially — routinely put the SITE BRAND in an `<h1>` in the
+ * masthead, so `$('h1').first()` in document order is the publisher's name, not the article's
+ * headline. Carrying that back onto an article that already has its own (different) `<h1>` prepends
+ * "The Star " to the excerpt: the `includes` guard cannot catch it, because the brand genuinely is
+ * absent from the body. Gating on "the returned text has no h1" keeps the R-A fix pointed at exactly
+ * the case it was built for — ESPN, where the article's h1 lived in a stripped `<header>` sibling
+ * OUTSIDE the winning element — and makes it inert everywhere else.
+ *
+ * The `text.includes(headline)` guard makes this a NO-OP whenever the headline already survived,
+ * and the `if (!text)` guard keeps the `empty_body` contract exactly as it was — a page with nothing
+ * but a headline must still be `empty_body`, or a keyword-matching title alone could satisfy the
+ * judge, which is the ENG-135 bug in miniature.
+ *
+ * The whitespace collapse and the `empty_body` contract (returns '' when there is nothing) are
+ * unchanged. This stays the single fetch→HTML→text branch KTD12 requires.
+ */
+async function extractHtmlText(html: string): Promise<ExtractedPageText> {
   const cheerio = await import('cheerio')
   const $ = cheerio.load(html)
-  $('script, style, noscript, iframe, svg, template, [hidden], nav, header, footer, [class*="cookie"], [id*="cookie"]').remove()
+
+  const collapse = (t: string) => t.replace(/\s+/g, ' ').trim()
+
+  // BEFORE the strip — the headline is frequently inside a container we are about to remove.
+  const headline = collapse($('h1').first().text()).slice(0, MAX_HEADLINE_CHARS)
+  // The document `<title>`, captured for the SAME reason and bounded the same way. It is the
+  // fallback subject line ENG-176 KTD26 selects a pinned source's excerpt against when a page has no
+  // `<h1>`; it is inert on the search path, which scores against the caller's topic.
+  const docTitle = collapse($('title').first().text()).slice(0, MAX_HEADLINE_CHARS)
+
+  // `.not('html, body')` keeps the fallback reachable: an over-matching class pattern on the document
+  // root would otherwise strip everything and produce a spurious `empty_body`.
+  $(REMOVE_SELECTOR).not('html, body').remove()
+
+  /**
+   * Re-attach the headline only when the returned text has NO `<h1>` of its own — otherwise the
+   * document-order `<h1>` we captured is a different element (typically the site brand in the
+   * masthead) and we would prepend the publisher's name to an article that already has its title.
+   * Never applied to empty text, so the `empty_body` contract is untouched.
+   */
+  const withHeadline = (text: string, hasOwnHeadline: boolean) => {
+    if (hasOwnHeadline || !text || !headline || text.includes(headline)) return text
+    return `${headline} ${text}`
+  }
+
+  for (const selector of ARTICLE_SELECTORS) {
+    const matches = $(selector)
+    const limit = Math.min(matches.length, MAX_ARTICLE_CANDIDATES)
+    for (let i = 0; i < limit; i++) {
+      const candidate = matches.eq(i)
+      const text = collapse(candidate.text())
+      if (text.length >= MIN_ARTICLE_CHARS) {
+        return { text: withHeadline(text, candidate.find('h1').length > 0), headline, docTitle }
+      }
+    }
+  }
+
   const body = $('body').length ? $('body').text() : $.root().text()
-  return body.replace(/\s+/g, ' ').trim()
+  return { text: withHeadline(collapse(body), $('h1').length > 0), headline, docTitle }
+}
+
+/**
+ * Deduped, lowercased content words of the caller's topic, length ≥ 4 (ENG-135 U2).
+ *
+ * Short words are dropped because they are the ones that match everywhere ("the", "with", "2026") and
+ * would flatten the window score. The topic is the CALLER's question — never attacker-controlled — so
+ * there is no injection surface here; this is pure string arithmetic used to pick a slice offset.
+ * A topic with no qualifying terms (all-short words, or a script without spaces) yields `[]`, which
+ * makes {@link selectRelevantExcerpt} deterministically return the head window rather than crash.
+ */
+export function topicTerms(topic: string): string[] {
+  const seen = new Set<string>()
+  for (const raw of topic.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+    if (raw.length >= 4) seen.add(raw)
+  }
+  return Array.from(seen)
+}
+
+/**
+ * Pick the `maxChars` window of `text` with the highest topic-term overlap (ENG-135 U2 / KTD2).
+ *
+ * This is the fix for the head-500 chrome problem: a news page's claims live in the middle of the
+ * body, so a blind head slice persists menus while the window scan persists the paragraphs that
+ * actually carry the facts. Deterministic and CODE-ONLY — no model returns a span, so KTD14 (enum +
+ * bounded integer verdicts only, no page-populated free text) is untouched.
+ *
+ * Scan is `maxChars / 4` steps with a strict `>` comparison, so ties keep the EARLIEST start (head
+ * bias, which is the right default when nothing matches). The winning start is snapped back to the
+ * preceding word boundary so we never persist a mid-token fragment.
+ */
+export function selectRelevantExcerpt(text: string, topic: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  const terms = topicTerms(topic)
+  const STEP = Math.max(1, Math.floor(maxChars / 4))
+  let best = { start: 0, score: -1 }
+  for (let start = 0; start < text.length; start += STEP) {
+    const window = text.slice(start, start + maxChars).toLowerCase()
+    let score = 0
+    for (const t of terms) if (window.includes(t)) score++
+    if (score > best.score) best = { start, score }
+  }
+  const wordStart = best.start === 0 ? 0 : text.lastIndexOf(' ', best.start) + 1
+  return text.slice(wordStart, wordStart + maxChars).trim()
 }
 
 /**
@@ -243,7 +473,10 @@ async function fetchAndExtract(
   url: string,
   signal: AbortSignal,
   budget: ByteBudget,
-): Promise<{ finalUrl: string; httpStatus: number; text: string }> {
+  /** ENG-176 U9 — see {@link FetchSourcePageOptions.exemptSocialHost}. Defaults to the search-path
+   *  behaviour, so every existing caller keeps the rejection exactly as it was. */
+  exemptSocialHost = false,
+): Promise<FetchedSourcePage> {
   let finalUrl = url
 
   let res: Response
@@ -275,7 +508,14 @@ async function fetchAndExtract(
 
   // FINAL-host social denylist (KTD12 belt-and-braces) — BEFORE reading any body, so a redirect to a
   // social host never reaches extraction or the judge.
-  if (isSocialHost(finalUrl)) {
+  //
+  // ENG-176 KTD9 splits this by TRUST CLASS, not by host. What ENG-90's KTD12 was defending against is
+  // a SEARCH-SUPPLIED URL redirecting into a social page whose "content" would be a model-memory
+  // answer; the hostname list was how it did that, not what it was for. An operator who pastes a post
+  // has named that exact resource, so the same host arrives under a different trust class and the
+  // check is skipped for THAT CANDIDATE ONLY. The flag rides the individual candidate, never the
+  // batch — see {@link FetchSourcePageOptions.exemptSocialHost}.
+  if (!exemptSocialHost && isSocialHost(finalUrl)) {
     cancelBody(res)
     throw new SourceRejection('social_host', finalUrl, httpStatus)
   }
@@ -314,10 +554,106 @@ async function fetchAndExtract(
   }
 
   const raw = new TextDecoder().decode(Buffer.concat(chunks))
-  const text = mime === 'text/html' ? await extractHtmlText(raw) : raw.replace(/\s+/g, ' ').trim()
-  if (!text) throw new SourceRejection('empty_body', finalUrl, httpStatus)
+  const extracted: ExtractedPageText =
+    mime === 'text/html'
+      ? await extractHtmlText(raw)
+      : { text: raw.replace(/\s+/g, ' ').trim(), headline: '', docTitle: '' }
+  if (!extracted.text) throw new SourceRejection('empty_body', finalUrl, httpStatus)
 
-  return { finalUrl, httpStatus, text }
+  return { finalUrl, httpStatus, ...extracted }
+}
+
+// ── Shared per-candidate fetch path (ENG-176 KTD13) ───────────────────────────────────────────────
+
+export interface FetchSourcePageOptions {
+  /** Optional caller abort. Combined with the per-item deadline (it does not cover dns.lookup). */
+  signal?: AbortSignal
+  /** Shared batch byte budget. Omit for a fresh single-item budget. */
+  budget?: ByteBudget
+  /** Per-item fetch+dns timeout. Defaults to {@link PER_SOURCE_TIMEOUT_MS}. */
+  timeoutMs?: number
+  /**
+   * Skip the FINAL-host social denylist for THIS candidate (ENG-176 U9 / KTD9).
+   *
+   * The marker is deliberately PER CANDIDATE and never per call. `verifySources` takes a flat array
+   * and a mixed batch — operator-pinned URLs plus searched corroboration — is the normal case once
+   * search fills the remaining cited slots. A call-level flag would exempt the searched candidates
+   * too, silently undoing the redirect defence ENG-90 built, and it would be invisible in review once
+   * it existed as a function signature.
+   *
+   * It skips {@link isSocialHost} and NOTHING else: the SSRF boundary, per-hop redirect validation,
+   * final-port revalidation, byte cap, batch budget, timeout race and content-type gate all still
+   * apply. A followed destination (ENG-176 U3) is search-class and never carries it — the operator
+   * named the post, not where it points (KTD27).
+   */
+  exemptSocialHost?: boolean
+}
+
+export type FetchSourcePageResult =
+  | { ok: true; page: FetchedSourcePage }
+  | { ok: false; rejected: RejectedSource }
+
+/** A fresh shared byte budget for one batch of fetches. */
+export function createByteBudget(): ByteBudget {
+  return { used: 0 }
+}
+
+/**
+ * Fetch + validate + extract ONE candidate, with every guard, and NEVER throw.
+ *
+ * This is the exact path `verifyOne` has always run — URL/port validation, the deadline race that
+ * covers `dns.lookup`, `safeFetch` with connect-time IP checking, final-port revalidation, the social
+ * denylist, the content-type gate, the streaming byte cap, and cheerio extraction — lifted out
+ * verbatim so the ENG-176 operator reader can reuse it instead of growing a second reader (KTD13).
+ * Corpus parity with the claim check is a property of THIS path; a parallel reader would have to
+ * re-earn it and would drift the first time either side changed.
+ *
+ * What it deliberately does NOT do is judge. The judge is the one step the two callers disagree
+ * about, so it stays in {@link verifyOne} rather than becoming a flag here.
+ */
+export async function fetchSourcePage(
+  url: string,
+  opts: FetchSourcePageOptions = {},
+): Promise<FetchSourcePageResult> {
+  const budget = opts.budget ?? createByteBudget()
+  const timeoutMs = opts.timeoutMs ?? PER_SOURCE_TIMEOUT_MS
+
+  // URL + port validation (ports 80/443 only). Default ports (empty string) are allowed.
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return { ok: false, rejected: { url, finalUrl: url, reason: 'invalid_url', httpStatus: null } }
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, rejected: { url, finalUrl: url, reason: 'invalid_url', httpStatus: null } }
+  }
+  if (parsed.port && parsed.port !== '80' && parsed.port !== '443') {
+    return { ok: false, rejected: { url, finalUrl: url, reason: 'invalid_url', httpStatus: null } }
+  }
+
+  // Per-item deadline covering fetch AND dns.lookup (a caller signal does not cover the resolve).
+  const controller = new AbortController()
+  const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal
+
+  try {
+    const page = await raceWithDeadline(
+      fetchAndExtract(url, signal, budget, opts.exemptSocialHost === true),
+      timeoutMs,
+      url,
+      () => controller.abort(),
+    )
+    return { ok: true, page }
+  } catch (e) {
+    if (e instanceof SourceRejection) {
+      return {
+        ok: false,
+        rejected: { url, finalUrl: e.finalUrl || url, reason: e.code, httpStatus: e.httpStatus },
+      }
+    }
+    // Defensive: any non-typed throw becomes a fetch failure rather than escaping the caller's pool.
+    return { ok: false, rejected: { url, finalUrl: url, reason: 'fetch_failed', httpStatus: null } }
+  }
 }
 
 /** A per-item outcome, carrying the judge verdict when the judge ran (for the outage canary). */
@@ -329,6 +665,8 @@ type ItemResult =
 async function verifyOne(
   candidate: WebSource,
   question: string,
+  /** The RAW caller topic (not the judge question) — scores the persisted excerpt window (U2). */
+  topic: string,
   model: string,
   callerSignal: AbortSignal | undefined,
   budget: ByteBudget,
@@ -336,39 +674,21 @@ async function verifyOne(
 ): Promise<ItemResult> {
   const url = candidate.url
 
-  // URL + port validation (ports 80/443 only). Default ports (empty string) are allowed.
-  let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
-    return { kind: 'rejected', rejected: { url, finalUrl: url, reason: 'invalid_url', httpStatus: null } }
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { kind: 'rejected', rejected: { url, finalUrl: url, reason: 'invalid_url', httpStatus: null } }
-  }
-  if (parsed.port && parsed.port !== '80' && parsed.port !== '443') {
-    return { kind: 'rejected', rejected: { url, finalUrl: url, reason: 'invalid_url', httpStatus: null } }
-  }
-
-  // Per-item deadline covering fetch AND dns.lookup (a caller signal does not cover the resolve).
-  const controller = new AbortController()
-  const signal = callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal
-
-  let network: { finalUrl: string; httpStatus: number; text: string }
-  try {
-    network = await raceWithDeadline(
-      fetchAndExtract(url, signal, budget),
-      timeoutMs,
-      url,
-      () => controller.abort(),
-    )
-  } catch (e) {
-    if (e instanceof SourceRejection) {
-      return { kind: 'rejected', rejected: { url, finalUrl: e.finalUrl || url, reason: e.code, httpStatus: e.httpStatus } }
-    }
-    // Defensive: any non-typed throw becomes a fetch failure rather than escaping the pool.
-    return { kind: 'rejected', rejected: { url, finalUrl: url, reason: 'fetch_failed', httpStatus: null } }
-  }
+  // Every guard — URL/port validation, the dns-covering deadline race, SSRF, the social denylist, the
+  // content-type gate, the streaming byte cap — lives in the shared path (ENG-176 KTD13).
+  //
+  // The exemption is read OFF THE CANDIDATE, never off a call argument (U9/KTD9). `candidates` is a
+  // flat array, so a call-level flag would exempt the searched entries in a mixed batch too and
+  // silently undo ENG-90's redirect defence. A search-supplied candidate never carries the marker —
+  // nothing on the retrieval path sets it — so its rejection is unchanged by construction.
+  const fetched = await fetchSourcePage(url, {
+    signal: callerSignal,
+    budget,
+    timeoutMs,
+    exemptSocialHost: candidate.operator_pinned === true,
+  })
+  if (!fetched.ok) return { kind: 'rejected', rejected: fetched.rejected }
+  const network = fetched.page
 
   // Judge the BODY ONLY (never the URL or outlet name — KTD14). Fail closed (KTD7). `judgeGrounded`
   // already never throws for a call/parse failure, but a throw here (a programming/contract error)
@@ -403,11 +723,20 @@ async function verifyOne(
     }
   }
 
-  const excerpt = network.text.slice(0, EXCERPT_MAX_CHARS)
+  // Persist the TOPIC-RELEVANT window, not the head (ENG-135). The hash covers the excerpt we actually
+  // return — hashing the old head slice here would make `excerpt_hash` describe text nobody stored.
+  const excerpt = selectRelevantExcerpt(network.text, topic, EXCERPT_MAX_CHARS)
   const excerptHash = createHash('sha256').update(excerpt).digest('hex')
   return {
     kind: 'verified',
-    verified: { candidate, finalUrl: network.finalUrl, excerpt, excerptHash, score: verdict.score },
+    verified: {
+      candidate,
+      finalUrl: network.finalUrl,
+      excerpt,
+      excerptHash,
+      excerptVersion: EXCERPT_VERSION,
+      score: verdict.score,
+    },
     verdict,
   }
 }
@@ -439,7 +768,7 @@ export async function verifySources(args: VerifySourcesArgs): Promise<VerifySour
   // judgeGrounded; outlet/URL are never included.
   const question = `Does the SOURCE TEXT substantiate this topic? Answer "supports" only if it clearly does. Topic: ${topic}`
 
-  const budget: ByteBudget = { used: 0 }
+  const budget: ByteBudget = args.budget ?? createByteBudget()
   const results: ItemResult[] = new Array(candidates.length)
 
   // Bounded worker pool — shared cursor, VERIFY_CONCURRENCY workers, per-item catch so one bad source
@@ -449,7 +778,7 @@ export async function verifySources(args: VerifySourcesArgs): Promise<VerifySour
     while (next < candidates.length) {
       const i = next++
       try {
-        results[i] = await verifyOne(candidates[i], question, model, signal, budget, timeoutMs)
+        results[i] = await verifyOne(candidates[i], question, topic, model, signal, budget, timeoutMs)
       } catch {
         results[i] = {
           kind: 'rejected',
