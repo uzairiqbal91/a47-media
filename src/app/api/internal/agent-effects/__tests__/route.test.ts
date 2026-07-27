@@ -168,6 +168,7 @@ const persistedResearchResult = {
 }
 
 const persistedResearchCheckpoint = {
+  articleId: 'article-1',
   sourceIds: ['source-1'],
 }
 
@@ -597,7 +598,10 @@ describe('executeAgentEffectCommand', () => {
   })
 
   it('returns the persisted safe result instead of the handler return value', async () => {
-    const persisted = { sourceIds: ['persisted-source'] }
+    const persisted = {
+      articleId: 'article-1',
+      sourceIds: ['persisted-source'],
+    }
     const effectLedger = ledger()
     ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
     ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)

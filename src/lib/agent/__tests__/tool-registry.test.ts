@@ -321,7 +321,7 @@ describe('production agent tool registry', () => {
   it('enforces an exact bounded contract for every registered operation', () => {
     const examples: Record<string, Record<string, unknown>> = {
       research_topic: {
-        research: { sourceIds: ['source-1'] },
+        research: { articleId: 'article-1', sourceIds: ['source-1'] },
         persist_article: { articleId: 'article-1' },
       },
       generate_full_pipeline: {
