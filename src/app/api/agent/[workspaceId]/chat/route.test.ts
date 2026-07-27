@@ -43,6 +43,17 @@ const conversationId = '44444444-4444-4444-8444-444444444444'
 const clientRequestId = '55555555-5555-4555-8555-555555555555'
 const attachmentBucket = 'agent-chat-attachments'
 
+function actorClient(archivedAt: string | null = null) {
+  const query = {
+    select: vi.fn(),
+    eq: vi.fn(),
+    maybeSingle: vi.fn(async () => ({ data: { archived_at: archivedAt }, error: null })),
+  }
+  query.select.mockReturnValue(query)
+  query.eq.mockReturnValue(query)
+  return { from: vi.fn(() => query) }
+}
+
 function body(message = 'Draft the post') {
   return {
     clientRequestId,
@@ -55,7 +66,11 @@ describe('production agent chat route', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.getUser.mockResolvedValue({ data: { user: { id: actorUserId } } })
-    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, via: 'owner' })
+    mocks.resolveWorkspaceActor.mockResolvedValue({
+      ok: true,
+      via: 'owner',
+      client: actorClient(),
+    })
     mocks.createAgentTurn.mockResolvedValue({
       id: taskId,
       conversationId,
@@ -79,6 +94,26 @@ describe('production agent chat route', () => {
 
     expect(response.status).toBe(403)
     expect(mocks.createAgentTurn).not.toHaveBeenCalled()
+  })
+
+  it('returns 409 with a restore instruction when writing to archived history', async () => {
+    mocks.resolveWorkspaceActor.mockResolvedValue({
+      ok: true,
+      via: 'owner',
+      client: actorClient('2026-07-27T01:00:00.000Z'),
+    })
+
+    const response = await POST(
+      new Request('http://localhost/api', { method: 'POST', body: JSON.stringify(body()) }),
+      { params: Promise.resolve({ workspaceId }) },
+    )
+
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toEqual({
+      error: 'This conversation is archived. Restore it before replying.',
+    })
+    expect(mocks.createAgentTurn).not.toHaveBeenCalled()
+    expect(mocks.dispatchAgentTask).not.toHaveBeenCalled()
   })
 
   it('persists an idempotent durable turn, dispatches it, and returns the A47 task id as the public run handle', async () => {

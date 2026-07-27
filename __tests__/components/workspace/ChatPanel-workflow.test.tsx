@@ -128,8 +128,14 @@ describe('ChatPanel durable workflow integration', () => {
     }) as never
   })
 
-  it('discovers an active task on load and reconnects through the durable transport', async () => {
+  async function openExistingConversation() {
+    fireEvent.click(screen.getByRole('button', { name: /Online/ }))
+    fireEvent.click(await screen.findByText('Morning brief'))
+  }
+
+  it('discovers an active task when its conversation is opened and reconnects through the durable transport', async () => {
     render(<ChatPanel />)
+    await openExistingConversation()
 
     expect(await screen.findByText(/Publish approved draft/)).toBeInTheDocument()
     await waitFor(() => expect(screen.getAllByText(/publish_content/).length).toBeGreaterThan(0))
@@ -198,6 +204,7 @@ describe('ChatPanel durable workflow integration', () => {
     }))
 
     render(<ChatPanel />)
+    await openExistingConversation()
     expect(await screen.findByText('First task output')).toBeInTheDocument()
 
     try {
@@ -307,6 +314,7 @@ describe('ChatPanel durable workflow integration', () => {
       },
     }))
     render(<ChatPanel />)
+    await openExistingConversation()
     fireEvent.click(await screen.findByRole('button', { name: /approve/i }))
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(
       '/api/agent/workspace-1/approvals/approval-1/decision',
@@ -338,6 +346,7 @@ describe('ChatPanel durable workflow integration', () => {
       },
     }
     render(<ChatPanel />)
+    await openExistingConversation()
 
     const input = await screen.findByPlaceholderText(/Reply to continue this task/)
     fireEvent.change(input, { target: { value: 'Here is the missing context' } })
@@ -357,6 +366,7 @@ describe('ChatPanel durable workflow integration', () => {
       },
     }))
     render(<ChatPanel />)
+    await openExistingConversation()
 
     fireEvent.click(await screen.findByTitle('Stop'))
 
@@ -381,6 +391,7 @@ describe('ChatPanel durable workflow integration', () => {
     })
 
     render(<ChatPanel />)
+    await openExistingConversation()
     fireEvent.click(await screen.findByTitle('Stop'))
     fireEvent.click(screen.getByTitle('New Chat'))
     const input = await screen.findByPlaceholderText(/Message Acme agent/)

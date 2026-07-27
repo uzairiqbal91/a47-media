@@ -82,6 +82,7 @@ function errorStatus(error: unknown): number {
   if (error instanceof ZodError) return 400
   if (/too long|required|invalid|uuid/i.test(message)) return 400
   if (/started by someone else|conversation starter/i.test(message)) return 403
+  if (/archived/i.test(message)) return 409
   if (/too many|active task|nonterminal|already has/i.test(message)) return 429
   if (/not found/i.test(message)) return 404
   return 500
@@ -126,6 +127,21 @@ export async function POST(
       path: `${checked.ref.bucket}/${checked.ref.path}`,
       ...(attachment.name ? { name: attachment.name } : {}),
     })
+  }
+
+  if (parsed.conversationId && actor.client) {
+    const { data: conversation } = await actor.client
+      .from('agent_conversations')
+      .select('archived_at')
+      .eq('id', parsed.conversationId)
+      .eq('workspace_id', workspaceId)
+      .maybeSingle()
+    if (conversation?.archived_at) {
+      return Response.json(
+        { error: 'This conversation is archived. Restore it before replying.' },
+        { status: 409 },
+      )
+    }
   }
 
   try {

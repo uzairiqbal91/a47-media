@@ -1641,90 +1641,83 @@ DROP POLICY IF EXISTS workspace_owner_all ON public.agent_tasks;
 CREATE POLICY agent_conversations_creator_or_staff_select
   ON public.agent_conversations FOR SELECT TO authenticated
   USING (
-    archived_at IS NULL AND (
-      public.is_staff((SELECT auth.uid())) OR EXISTS (
+    EXISTS (
       SELECT 1 FROM public.client_workspaces w
-       WHERE w.id = workspace_id AND w.archived_at IS NULL
-         AND w.created_by = (SELECT auth.uid())
-      )
+       WHERE w.id = workspace_id
+         AND w.archived_at IS NULL
+         AND (
+           w.created_by = (SELECT auth.uid())
+           OR public.is_staff((SELECT auth.uid()))
+         )
     )
   );
 CREATE POLICY agent_messages_creator_or_staff_select
   ON public.agent_messages FOR SELECT TO authenticated
   USING (
-    (public.is_staff((SELECT auth.uid())) OR EXISTS (
+    EXISTS (
       SELECT 1 FROM public.client_workspaces w
-       WHERE w.id = workspace_id AND w.archived_at IS NULL
-         AND w.created_by = (SELECT auth.uid())
-    ))
-    AND EXISTS (
-      SELECT 1 FROM public.agent_conversations c
-       WHERE c.id = conversation_id AND c.archived_at IS NULL
+       WHERE w.id = workspace_id
+         AND w.archived_at IS NULL
+         AND (
+           w.created_by = (SELECT auth.uid())
+           OR public.is_staff((SELECT auth.uid()))
+         )
     )
   );
 CREATE POLICY agent_tasks_creator_or_staff_select
   ON public.agent_tasks FOR SELECT TO authenticated
   USING (
-    (public.is_staff((SELECT auth.uid())) OR EXISTS (
+    EXISTS (
       SELECT 1 FROM public.client_workspaces w
-       WHERE w.id = workspace_id AND w.archived_at IS NULL
-         AND w.created_by = (SELECT auth.uid())
-    ))
-    AND (conversation_id IS NULL OR EXISTS (
-      SELECT 1 FROM public.agent_conversations c
-       WHERE c.id = conversation_id AND c.archived_at IS NULL
-    ))
+       WHERE w.id = workspace_id
+         AND w.archived_at IS NULL
+         AND (
+           w.created_by = (SELECT auth.uid())
+           OR public.is_staff((SELECT auth.uid()))
+         )
+    )
   );
 CREATE POLICY agent_task_events_creator_or_staff_select
   ON public.agent_task_events FOR SELECT TO authenticated
   USING (
-    (public.is_staff((SELECT auth.uid())) OR EXISTS (
+    EXISTS (
       SELECT 1 FROM public.client_workspaces w
-       WHERE w.id = agent_task_events.workspace_id AND w.archived_at IS NULL
-         AND w.created_by = (SELECT auth.uid())
-    ))
-    AND EXISTS (
-      SELECT 1 FROM public.agent_tasks t
-       WHERE t.id = agent_task_events.task_id
-         AND (t.conversation_id IS NULL OR EXISTS (
-           SELECT 1 FROM public.agent_conversations c
-            WHERE c.id = t.conversation_id AND c.archived_at IS NULL
-         ))
+       WHERE w.id = agent_task_events.workspace_id
+         AND w.archived_at IS NULL
+         AND (
+           w.created_by = (SELECT auth.uid())
+           OR public.is_staff((SELECT auth.uid()))
+         )
     )
+    AND EXISTS (SELECT 1 FROM public.agent_tasks t WHERE t.id = agent_task_events.task_id)
   );
 CREATE POLICY agent_approval_requests_creator_or_staff_select
   ON public.agent_approval_requests FOR SELECT TO authenticated
   USING (
-    (public.is_staff((SELECT auth.uid())) OR EXISTS (
+    EXISTS (
       SELECT 1 FROM public.client_workspaces w
-       WHERE w.id = agent_approval_requests.workspace_id AND w.archived_at IS NULL
-         AND w.created_by = (SELECT auth.uid())
-    ))
-    AND EXISTS (
-      SELECT 1 FROM public.agent_tasks t
-       WHERE t.id = agent_approval_requests.task_id
-         AND (t.conversation_id IS NULL OR EXISTS (
-           SELECT 1 FROM public.agent_conversations c
-            WHERE c.id = t.conversation_id AND c.archived_at IS NULL
-         ))
+       WHERE w.id = agent_approval_requests.workspace_id
+         AND w.archived_at IS NULL
+         AND (
+           w.created_by = (SELECT auth.uid())
+           OR public.is_staff((SELECT auth.uid()))
+         )
     )
+    AND EXISTS (SELECT 1 FROM public.agent_tasks t WHERE t.id = agent_approval_requests.task_id)
   );
 CREATE POLICY agent_task_inputs_creator_or_staff_select
   ON public.agent_task_inputs FOR SELECT TO authenticated
   USING (
-    (public.is_staff((SELECT auth.uid())) OR EXISTS (
+    EXISTS (
       SELECT 1 FROM public.client_workspaces w
-       WHERE w.id = agent_task_inputs.workspace_id AND w.archived_at IS NULL
-         AND w.created_by = (SELECT auth.uid())
-    ))
-    AND EXISTS (
-      SELECT 1 FROM public.agent_tasks t
-       WHERE t.id = agent_task_inputs.task_id
-         AND (t.conversation_id IS NULL OR EXISTS (
-           SELECT 1 FROM public.agent_conversations c
-            WHERE c.id = t.conversation_id AND c.archived_at IS NULL
-         ))
+       WHERE w.id = agent_task_inputs.workspace_id
+         AND w.archived_at IS NULL
+         AND (
+           w.created_by = (SELECT auth.uid())
+           OR public.is_staff((SELECT auth.uid()))
+         )
     )
+    AND EXISTS (SELECT 1 FROM public.agent_tasks t WHERE t.id = agent_task_inputs.task_id)
   );
 
 REVOKE ALL ON TABLE public.agent_conversations, public.agent_messages, public.agent_tasks,

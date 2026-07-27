@@ -819,7 +819,7 @@ describe('production WorkflowAgent task foundation', () => {
     })
   })
 
-  it('lets staff read colleague work, denies unrelated users, and hides archived conversations', async () => {
+  it('lets staff read colleague work and archived history while denying unrelated users', async () => {
     const fixture = await asAdmin(async (db) => {
       const owner = await seedUser(db, { isStaff: true })
       const colleague = await seedUser(db, { isStaff: true })
@@ -862,7 +862,7 @@ describe('production WorkflowAgent task foundation', () => {
         [workspace, taskId, crypto.randomUUID(), owner],
       )
       await db.query(`UPDATE agent_conversations SET archived_at = now() WHERE id = $1`, [archived])
-      return { colleague, unrelated, live, taskId }
+      return { colleague, unrelated, live, archived, taskId }
     })
 
     const staffRows = await asRole('authenticated', fixture.colleague, (db) =>
@@ -875,9 +875,11 @@ describe('production WorkflowAgent task foundation', () => {
     expect(unrelatedRows.rows).toHaveLength(0)
 
     const archived = await asRole('authenticated', fixture.colleague, (db) =>
-      db.query(`SELECT id FROM agent_conversations WHERE archived_at IS NOT NULL`),
+      db.query(`SELECT id FROM agent_conversations WHERE id = $1 AND archived_at IS NOT NULL`, [
+        fixture.archived,
+      ]),
     )
-    expect(archived.rows).toHaveLength(0)
+    expect(archived.rows).toHaveLength(1)
 
     for (const table of [
       'agent_tasks',
@@ -886,7 +888,7 @@ describe('production WorkflowAgent task foundation', () => {
       'agent_approval_requests',
       'agent_task_inputs',
     ] as const) {
-      const hidden = await asRole('authenticated', fixture.colleague, (db) =>
+      const readable = await asRole('authenticated', fixture.colleague, (db) =>
         db.query(
           table === 'agent_tasks'
             ? `SELECT id FROM agent_tasks WHERE id = $1`
@@ -894,7 +896,7 @@ describe('production WorkflowAgent task foundation', () => {
           [fixture.taskId],
         ),
       )
-      expect(hidden.rows, table).toHaveLength(0)
+      expect(readable.rows, table).toHaveLength(1)
     }
   })
 

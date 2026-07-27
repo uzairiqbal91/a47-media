@@ -56,10 +56,17 @@ function req(body: Record<string, unknown>) {
 const PARAMS = { params: Promise.resolve({ workspaceId: WS }) }
 
 function mockActor(via: 'owner' | 'staff') {
+  const conversationQuery = {
+    select: vi.fn(),
+    eq: vi.fn(),
+    maybeSingle: vi.fn(async () => ({ data: { archived_at: null }, error: null })),
+  }
+  conversationQuery.select.mockReturnValue(conversationQuery)
+  conversationQuery.eq.mockReturnValue(conversationQuery)
   mocks.resolveWorkspaceActor.mockResolvedValue({
     ok: true,
     workspace: { id: WS, created_by: via === 'owner' ? STAFF : OTHER, onboarding_status: 'onboarded' },
-    client: {} as never,
+    client: { from: vi.fn(() => conversationQuery) } as never,
     workspaceId: WS,
     actorUserId: STAFF,
     via,
