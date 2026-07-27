@@ -29,14 +29,38 @@ production tool registry to current `main`.
 
 1. Versioned decision schema.
 2. Stable application-level reason codes.
-3. Versioned video-routing policy.
-4. Versioned evaluation corpus.
-5. Offline evaluation harness and regression metrics.
+3. Versioned top-level media-routing policy.
+4. Versioned video sub-routing policy.
+5. Versioned media and video evaluation corpora.
+6. Offline evaluation harnesses and regression metrics.
 
 The capability deliverable is implemented as a derived routing view. It accepts
 the minimum canonical registration surface expected from ENG-19 and enriches it
 with product routing metadata. If a product capability references a tool absent
 from the canonical registry, it fails closed as disabled.
+
+## Two-stage routing model
+
+Phase A models two separate decisions:
+
+```text
+normalized request
+  -> text | carousel | image | audio | video
+  -> existing production entry point
+  -> optional video sub-route
+```
+
+The top-level policy maps to existing tools only:
+
+- `text`, `carousel`, `image`, and `audio` map to
+  `generate_full_pipeline` with the corresponding existing modality;
+- `video` maps to `generate_video`, after which the video policy can select
+  `paper_explainer`, `avatar`, `single_scene`, or
+  `multi_scene_storyboard`.
+
+The policy does not render content. Carousel copy, infographic structure,
+images, audio, and video remain owned by their established production
+pipelines.
 
 ## Boundary with ENG-19
 
@@ -65,5 +89,6 @@ ENG-19 interfaces are stable.
 - Replacing Vercel WorkflowAgent.
 - Adding OpenAI Agents SDK to production.
 - Rewriting `generate_video`.
+- Rewriting carousel, infographic, text, or audio generation.
 - Enabling the planned paper-explainer route.
 - Applying database migrations.
