@@ -48,10 +48,12 @@ export async function GET(
       .select('id, storage_path, kind, source_url, ingest_run_id, width, height, is_usable, created_at')
       .eq('client_workspace_id', workspaceId)
       .order('created_at', { ascending: false })
-      .limit(40),
+      .limit(120),
     client
       .from('brand_kit_ingest_runs')
-      .select('id, source_type, source_ref, status, item_count, failure_reason, created_at')
+      .select(
+        'id, source_type, source_ref, status, item_count, failure_reason, image_attempted_count, image_mirrored_count, image_reused_count, image_skipped_count, image_truncated_count, created_at',
+      )
       .eq('client_workspace_id', workspaceId)
       .order('created_at', { ascending: false })
       .limit(10),
@@ -83,6 +85,34 @@ export async function GET(
     width: number | null
     height: number | null
   }>
+  const assetIds = assets.map((asset) => asset.id)
+  const { data: sourceRows } =
+    assetIds.length === 0
+      ? { data: [] }
+      : await client
+          .from('brand_kit_asset_sources')
+          .select(
+            'asset_id, ingest_run_id, source_post_url, source_post_key, source_timestamp, caption, slide_index, slide_count',
+          )
+          .in('asset_id', assetIds)
+          .order('source_timestamp', { ascending: false, nullsFirst: false })
+          .order('slide_index', { ascending: true })
+          .limit(500)
+
+  const sources = (sourceRows ?? []) as Array<{
+    asset_id: string
+    ingest_run_id: string
+    source_post_url: string | null
+    source_post_key: string
+    source_timestamp: string | null
+    caption: string | null
+    slide_index: number
+    slide_count: number
+  }>
+  const latestSourceByAsset = new Map<string, (typeof sources)[number]>()
+  for (const source of sources) {
+    if (!latestSourceByAsset.has(source.asset_id)) latestSourceByAsset.set(source.asset_id, source)
+  }
 
   // Sign every path in one batch (up to 40) rather than N round-trips. `createSignedUrls` returns
   // one entry per input path; a path that fails to sign is dropped rather than shown broken.
@@ -95,6 +125,15 @@ export async function GET(
     usable: boolean
     width: number | null
     height: number | null
+    source: {
+      ingestRunId: string
+      postUrl: string | null
+      postKey: string
+      timestamp: string | null
+      caption: string | null
+      slideIndex: number
+      slideCount: number
+    } | null
   }> = []
   if (assets.length > 0) {
     const { data: signedList, error: signingError } = await client.storage
@@ -118,6 +157,22 @@ export async function GET(
     )
     signed = assets
       .map((a) => ({
+        ...(() => {
+          const source = latestSourceByAsset.get(a.id)
+          return {
+            source: source
+              ? {
+                  ingestRunId: source.ingest_run_id,
+                  postUrl: source.source_post_url,
+                  postKey: source.source_post_key,
+                  timestamp: source.source_timestamp,
+                  caption: source.caption,
+                  slideIndex: source.slide_index,
+                  slideCount: source.slide_count,
+                }
+              : null,
+          }
+        })(),
         id: a.id,
         url: urlByPath.get(a.storage_path) ?? '',
         kind: a.kind,
@@ -132,10 +187,63 @@ export async function GET(
       .filter((a) => a.url)
   }
 
+  const signedById = new Map(signed.map((asset) => [asset.id, asset]))
+  const carouselGroups = new Map<
+    string,
+    {
+      ingestRunId: string
+      postUrl: string | null
+      postKey: string
+      timestamp: string | null
+      caption: string | null
+      slideCount: number
+      slides: typeof signed
+    }
+  >()
+  for (const source of sources) {
+    if (source.slide_count <= 1) continue
+    const asset = signedById.get(source.asset_id)
+    if (!asset) continue
+    const occurrenceAsset = {
+      ...asset,
+      // A SHA-1-deduplicated asset may occur in multiple posts at different positions. The flat
+      // asset carries its latest source for compatibility; each group must carry THIS occurrence.
+      source: {
+        ingestRunId: source.ingest_run_id,
+        postUrl: source.source_post_url,
+        postKey: source.source_post_key,
+        timestamp: source.source_timestamp,
+        caption: source.caption,
+        slideIndex: source.slide_index,
+        slideCount: source.slide_count,
+      },
+    }
+    const key = `${source.ingest_run_id}:${source.source_post_key}`
+    const group = carouselGroups.get(key) ?? {
+      ingestRunId: source.ingest_run_id,
+      postUrl: source.source_post_url,
+      postKey: source.source_post_key,
+      timestamp: source.source_timestamp,
+      caption: source.caption,
+      slideCount: source.slide_count,
+      slides: [],
+    }
+    group.slides.push(occurrenceAsset)
+    carouselGroups.set(key, group)
+  }
+  const carousels = Array.from(carouselGroups.values())
+    .map((group) => ({
+      ...group,
+      slides: group.slides.sort(
+        (a, b) => (a.source?.slideIndex ?? 0) - (b.source?.slideIndex ?? 0),
+      ),
+    }))
+    .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))
+
   const visualIdentity =
     (kitRow as { visual_identity?: unknown } | null)?.visual_identity ?? null
 
-  return NextResponse.json({ assets: signed, runs: runRows ?? [], visualIdentity })
+  return NextResponse.json({ assets: signed, carousels, runs: runRows ?? [], visualIdentity })
 }
 
 const EXT_BY_TYPE: Record<string, string> = {

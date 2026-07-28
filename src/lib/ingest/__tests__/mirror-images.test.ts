@@ -19,9 +19,12 @@ import {
   isExpiringCdnUrl,
   mirrorAll,
   mirrorImage,
+  mirrorRunUpdate,
   persistAsset,
 } from '../mirror-images'
 import { collectImagesFromDataset } from '../collect-images'
+import instagramProfileSingle from './fixtures/instagram-profile-single.json'
+import instagramProfileCarousel from './fixtures/instagram-profile-carousel.json'
 
 const BRAND_KIT = 'kit-1'
 const WORKSPACE = 'ws-1'
@@ -41,10 +44,12 @@ function imageResponse(bytes = Buffer.from('fake-jpeg-bytes')) {
 function makeClient() {
   const uploads: Array<{ path: string; contentType: string }> = []
   const inserted: Array<Record<string, unknown>> = []
+  const sourceRows: Array<Record<string, unknown>> = []
 
   return {
     uploads,
     inserted,
+    sourceRows,
     client: {
       storage: {
         from: (bucket: string) => ({
@@ -55,12 +60,29 @@ function makeClient() {
           },
         }),
       },
-      from: () => ({
-        insert: async (row: Record<string, unknown>) => {
-          inserted.push(row)
-          return { error: null }
-        },
-      }),
+      from: (table: string) => {
+        if (table === 'brand_kit_asset_sources') {
+          return {
+            upsert: async (row: Record<string, unknown>) => {
+              sourceRows.push(row)
+              return { error: null }
+            },
+          }
+        }
+        return {
+          insert: (row: Record<string, unknown>) => {
+            inserted.push(row)
+            return {
+              select: () => ({
+                maybeSingle: async () => ({
+                  data: { id: `asset-${inserted.length}` },
+                  error: null,
+                }),
+              }),
+            }
+          },
+        }
+      },
     } as unknown as SupabaseClient,
   }
 }
@@ -133,6 +155,34 @@ describe('mirrorImage', () => {
     expect(inserted[0].source_url).toBe(IG_SIGNED_URL) // provenance; nothing renders from it
   })
 
+  it('stores carousel membership separately from the deduplicated physical asset', async () => {
+    const { client, sourceRows } = makeClient()
+    const carouselInput = {
+      ...input,
+      sourceType: 'instagram' as const,
+      sourcePostUrl: 'https://www.instagram.com/p/CAROUSEL01/',
+      sourcePostKey: 'https://www.instagram.com/p/CAROUSEL01/',
+      sourceTimestamp: '2026-07-27T10:00:00.000Z',
+      slideIndex: 1,
+      slideCount: 3,
+      caption: 'A three-slide carousel',
+    }
+
+    const asset = await mirrorImage(client, carouselInput)
+    await persistAsset(client, carouselInput, asset!)
+
+    expect(sourceRows).toEqual([
+      expect.objectContaining({
+        asset_id: 'asset-1',
+        source_type: 'instagram',
+        source_post_url: carouselInput.sourcePostUrl,
+        source_post_key: carouselInput.sourcePostKey,
+        slide_index: 1,
+        slide_count: 3,
+      }),
+    ])
+  })
+
   it('content-addresses by sha1, so the same image twice is one asset', async () => {
     const { client } = makeClient()
 
@@ -178,24 +228,123 @@ describe('mirrorAll', () => {
       { ...input, sourceUrl: 'https://cdn.example.com/3.jpg' },
     ])
 
-    expect(result).toEqual({ mirrored: 2, skipped: 1 })
+    expect(result).toEqual({
+      attempted: 3,
+      mirrored: 2,
+      reused: 0,
+      skipped: 1,
+      truncated: 0,
+    })
   })
 
   it('a webhook delivered twice mirrors once — the duplicate insert is expected, not an error', async () => {
     // Apify retries 11× over 32 hours. The sha1 unique index makes the second delivery a 23505,
     // and 23505 here means "already have it", not "something broke".
+    const duplicateInsert = {
+      select: () => ({
+        maybeSingle: async () => ({
+          data: null,
+          error: { code: '23505', message: 'duplicate key' },
+        }),
+      }),
+    }
+    const existingSelect = {
+      eq: () => existingSelect,
+      maybeSingle: async () => ({ data: { id: 'asset-existing' }, error: null }),
+    }
     const client = {
       storage: { from: () => ({ upload: async () => ({ error: null }) }) },
-      from: () => ({ insert: async () => ({ error: { code: '23505', message: 'duplicate key' } }) }),
+      from: () => ({
+        insert: () => duplicateInsert,
+        select: () => existingSelect,
+      }),
     } as unknown as SupabaseClient
 
     await expect(
       mirrorAll(client, [{ ...input, sourceUrl: 'https://cdn.example.com/1.jpg' }]),
-    ).resolves.toEqual({ mirrored: 1, skipped: 0 })
+    ).resolves.toEqual({
+      attempted: 1,
+      mirrored: 0,
+      reused: 1,
+      skipped: 0,
+      truncated: 0,
+    })
+  })
+
+  it('bounds concurrent downloads', async () => {
+    let active = 0
+    let maxActive = 0
+    safeFetchMock.mockImplementation(async (url: string) => {
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      active -= 1
+      return imageResponse(Buffer.from(url))
+    })
+
+    await mirrorAll(
+      makeClient().client,
+      Array.from({ length: 8 }, (_, index) => ({
+        ...input,
+        sourceUrl: `https://cdn.example.com/${index}.jpg`,
+      })),
+      { concurrency: 3 },
+    )
+
+    expect(maxActive).toBe(3)
+  })
+
+  it('never truncates halfway through a carousel', async () => {
+    const result = await mirrorAll(
+      makeClient().client,
+      [
+        { ...input, sourceUrl: 'https://cdn/1.jpg', sourcePostKey: 'post-1', slideIndex: 0, slideCount: 2 },
+        { ...input, sourceUrl: 'https://cdn/2.jpg', sourcePostKey: 'post-1', slideIndex: 1, slideCount: 2 },
+        { ...input, sourceUrl: 'https://cdn/3.jpg', sourcePostKey: 'post-2', slideIndex: 0, slideCount: 2 },
+        { ...input, sourceUrl: 'https://cdn/4.jpg', sourcePostKey: 'post-2', slideIndex: 1, slideCount: 2 },
+      ],
+      { maxDownloads: 3 },
+    )
+
+    expect(result.attempted).toBe(2)
+    expect(result.truncated).toBe(2)
+    expect(safeFetchMock).toHaveBeenCalledTimes(2)
+    expect(mirrorRunUpdate(result)).toEqual(
+      expect.objectContaining({
+        status: 'partial',
+        failure_reason: 'partial_images',
+        image_truncated_count: 2,
+      }),
+    )
   })
 })
 
 describe('collectImagesFromDataset', () => {
+  it('preserves every carousel slide in actor order without duplicating displayUrl', () => {
+    const images = collectImagesFromDataset('instagram', [instagramProfileCarousel])
+    const postImages = images.filter((image) => image.kind === 'image')
+
+    expect(postImages.map((image) => image.url)).toEqual([
+      'https://scontent.cdninstagram.com/v/carousel-cover.jpg',
+      'https://scontent.cdninstagram.com/v/carousel-slide-2.jpg',
+      'https://scontent.cdninstagram.com/v/carousel-slide-3.jpg',
+    ])
+    expect(postImages.map((image) => image.slideIndex)).toEqual([0, 1, 2])
+    expect(postImages.every((image) => image.slideCount === 3)).toBe(true)
+    expect(postImages.every((image) => image.sourcePostUrl === instagramProfileCarousel.latestPosts[0].url)).toBe(true)
+    expect(new Set(postImages.map((image) => image.sourcePostKey))).toEqual(
+      new Set([instagramProfileCarousel.latestPosts[0].url]),
+    )
+  })
+
+  it('keeps a single-image post as one image when displayUrl also appears in images', () => {
+    const images = collectImagesFromDataset('instagram', [instagramProfileSingle])
+
+    expect(images.filter((image) => image.kind === 'image').map((image) => image.url)).toEqual([
+      'https://scontent.cdninstagram.com/v/single-cover.jpg',
+    ])
+  })
+
   it('pulls the avatar as a logo and every post image, with its untrusted caption', () => {
     const images = collectImagesFromDataset('instagram', [
       {
@@ -211,8 +360,20 @@ describe('collectImagesFromDataset', () => {
 
     expect(images).toEqual([
       { url: 'https://cdn/avatar.jpg', kind: 'logo', caption: 'UAE health' },
-      { url: 'https://cdn/1.jpg', kind: 'image', caption: 'first' },
-      { url: 'https://cdn/2.jpg', kind: 'image', caption: 'second' },
+      expect.objectContaining({
+        url: 'https://cdn/1.jpg',
+        kind: 'image',
+        caption: 'first',
+        slideIndex: 0,
+        slideCount: 1,
+      }),
+      expect.objectContaining({
+        url: 'https://cdn/2.jpg',
+        kind: 'image',
+        caption: 'second',
+        slideIndex: 0,
+        slideCount: 1,
+      }),
     ])
   })
 

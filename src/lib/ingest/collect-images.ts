@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { instagramProfileSchema, youtubeVideoSchema } from './schemas'
 
 /**
@@ -13,6 +14,14 @@ export interface CollectedImage {
   kind: 'image' | 'logo' | 'video_thumbnail'
   /** UNTRUSTED. Wrapped before it reaches any model. */
   caption: string | null
+  /** Canonical Instagram post URL when the actor provides one. */
+  sourcePostUrl?: string | null
+  /** Stable grouping key even when the actor omits the post URL. */
+  sourcePostKey?: string | null
+  sourceTimestamp?: string | null
+  /** Zero-based within one Instagram post. Null for logos and non-carousel sources. */
+  slideIndex?: number | null
+  slideCount?: number | null
 }
 
 export function collectImagesFromDataset(sourceType: string, items: unknown[]): CollectedImage[] {
@@ -35,13 +44,43 @@ function fromInstagram(items: unknown[]): CollectedImage[] {
     }
 
     for (const post of profile.latestPosts ?? []) {
-      const url = post.displayUrl ?? post.images?.[0]
-      if (!url) continue
-      images.push({ url, kind: 'image', caption: post.caption ?? null })
+      const postImages = uniqueUrls([
+        ...(post.images ?? []),
+        ...(post.displayUrl ? [post.displayUrl] : []),
+      ])
+      if (postImages.length === 0) continue
+
+      const sourcePostKey =
+        post.url ??
+        `instagram:${createHash('sha1')
+          .update(
+            JSON.stringify([
+              profile.username,
+              post.timestamp ?? null,
+              post.displayUrl ?? null,
+              postImages,
+            ]),
+          )
+          .digest('hex')}`
+
+      postImages.forEach((url, slideIndex) => {
+        images.push({
+          url,
+          kind: 'image',
+          caption: post.caption ?? null,
+          sourcePostUrl: post.url ?? null,
+          sourcePostKey,
+          sourceTimestamp: post.timestamp ?? null,
+          slideIndex,
+          slideCount: postImages.length,
+        })
+      })
     }
   }
 
-  return dedupe(images)
+  // Do not URL-dedupe post images here. The same bytes/URL can legitimately occur in two posts,
+  // and each occurrence needs its own source membership. `mirrorAll` deduplicates physical assets.
+  return dedupeLogos(images)
 }
 
 function fromYouTube(items: unknown[]): CollectedImage[] {
@@ -67,6 +106,25 @@ function dedupe(images: CollectedImage[]): CollectedImage[] {
   return images.filter((img) => {
     if (seen.has(img.url)) return false
     seen.add(img.url)
+    return true
+  })
+}
+
+function dedupeLogos(images: CollectedImage[]): CollectedImage[] {
+  const seenLogos = new Set<string>()
+  return images.filter((image) => {
+    if (image.kind !== 'logo') return true
+    if (seenLogos.has(image.url)) return false
+    seenLogos.add(image.url)
+    return true
+  })
+}
+
+function uniqueUrls(urls: string[]): string[] {
+  const seen = new Set<string>()
+  return urls.filter((url) => {
+    if (seen.has(url)) return false
+    seen.add(url)
     return true
   })
 }

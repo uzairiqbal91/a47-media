@@ -36,6 +36,25 @@ interface Asset {
   usable: boolean
   width: number | null
   height: number | null
+  source?: {
+    ingestRunId: string
+    postUrl: string | null
+    postKey: string
+    timestamp: string | null
+    caption: string | null
+    slideIndex: number
+    slideCount: number
+  } | null
+}
+
+interface CarouselGroup {
+  ingestRunId: string
+  postUrl: string | null
+  postKey: string
+  timestamp: string | null
+  caption: string | null
+  slideCount: number
+  slides: Asset[]
 }
 
 interface IngestRun {
@@ -45,6 +64,8 @@ interface IngestRun {
   status: string
   item_count: number | null
   failure_reason: string | null
+  image_skipped_count?: number
+  image_truncated_count?: number
   created_at: string
 }
 
@@ -69,6 +90,14 @@ function runLabel(r: IngestRun): { text: string; tone: 'busy' | 'ok' | 'bad' } {
       return { text: `Scraping ${r.source_type} "${r.source_ref}"…`, tone: 'busy' }
     case 'completed':
       return { text: `${r.source_type} "${r.source_ref}" — ${r.item_count ?? 0} items`, tone: 'ok' }
+    case 'partial':
+      return {
+        text:
+          `${r.source_type} "${r.source_ref}" — saved available images` +
+          `${r.image_skipped_count ? `, ${r.image_skipped_count} failed` : ''}` +
+          `${r.image_truncated_count ? `, ${r.image_truncated_count} older slides omitted` : ''}`,
+        tone: 'bad',
+      }
     case 'failed':
       return {
         text: `${r.source_type} "${r.source_ref}" — ${
@@ -93,6 +122,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [triggering, setTriggering] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [assets, setAssets] = useState<Asset[]>([])
+  const [carousels, setCarousels] = useState<CarouselGroup[]>([])
   const [runs, setRuns] = useState<IngestRun[]>([])
   const [identity, setIdentity] = useState<VisualIdentity | null>(null)
   // U6: per-tile management. `confirmingDeleteId` arms the inline delete confirm (auto-disarmed
@@ -110,8 +140,12 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     try {
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`)
       if (!res.ok) return
-      const data: { assets: Asset[]; runs: IngestRun[]; visualIdentity: VisualIdentity | null } =
-        await res.json()
+      const data: {
+        assets: Asset[]
+        carousels?: CarouselGroup[]
+        runs: IngestRun[]
+        visualIdentity: VisualIdentity | null
+      } = await res.json()
       setRuns(data.runs ?? [])
       setIdentity(data.visualIdentity ?? null)
       // Only sync assets if no optimistic toggle/delete happened while this fetch was in flight —
@@ -119,6 +153,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       // (non-overlapping) refresh applies the authoritative set.
       if (mutationSeqRef.current === seqAtStart) {
         setAssets(data.assets ?? [])
+        setCarousels(data.carousels ?? [])
       }
     } catch {
       /* transient — the poll will try again */
@@ -253,6 +288,12 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     mutationSeqRef.current++ // an in-flight refresh must not clobber this optimistic write
     setBusy(asset.id, true)
     setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, usable: next } : a)))
+    setCarousels((prev) =>
+      prev.map((group) => ({
+        ...group,
+        slides: group.slides.map((a) => (a.id === asset.id ? { ...a, usable: next } : a)),
+      })),
+    )
     try {
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, {
         method: 'PATCH',
@@ -261,6 +302,12 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       })
       if (!res.ok) {
         setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, usable: !next } : a)))
+        setCarousels((prev) =>
+          prev.map((group) => ({
+            ...group,
+            slides: group.slides.map((a) => (a.id === asset.id ? { ...a, usable: !next } : a)),
+          })),
+        )
         const data = await res.json().catch(() => ({}))
         toast.error(data.error || 'Could not update the reference')
         return
@@ -268,6 +315,12 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       toast.success(next ? 'Reference back in rotation' : 'Reference off — future generations will skip it')
     } catch {
       setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, usable: !next } : a)))
+      setCarousels((prev) =>
+        prev.map((group) => ({
+          ...group,
+          slides: group.slides.map((a) => (a.id === asset.id ? { ...a, usable: !next } : a)),
+        })),
+      )
       toast.error('Could not update the reference')
     } finally {
       setBusy(asset.id, false)
@@ -292,12 +345,112 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         return
       }
       setAssets((prev) => prev.filter((a) => a.id !== asset.id))
+      setCarousels((prev) =>
+        prev
+          .map((group) => ({
+            ...group,
+            slides: group.slides.filter((a) => a.id !== asset.id),
+          }))
+          .filter((group) => group.slides.length > 0),
+      )
       toast.success('Reference deleted — past posts are unaffected')
     } catch {
       toast.error('Could not delete the reference')
     } finally {
       setBusy(asset.id, false)
     }
+  }
+
+  const carouselAssetIds = new Set(carousels.flatMap((group) => group.slides.map((slide) => slide.id)))
+  const ungroupedAssets = assets.filter((asset) => !carouselAssetIds.has(asset.id))
+
+  function renderAssetTile(asset: Asset) {
+    const href = asset.source?.postUrl ?? asset.sourceUrl ?? asset.url
+    return (
+      <div
+        key={asset.id}
+        className={`relative aspect-square rounded-md border border-border overflow-hidden bg-muted group transition-colors hover:border-foreground/30 ${
+          asset.usable ? '' : 'opacity-40'
+        }`}
+        title={asset.uploaded ? 'Uploaded' : asset.kind}
+      >
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="block h-full w-full"
+          tabIndex={-1}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={asset.url} alt={asset.kind} loading="lazy" className="h-full w-full object-cover" />
+        </a>
+        {asset.uploaded && (
+          <span className="absolute top-1 left-1 rounded bg-black/60 px-1 py-0.5 text-[9px] font-medium text-white">
+            Uploaded
+          </span>
+        )}
+        {!asset.usable && (
+          <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 text-[9px] font-medium text-white">
+            Off
+          </span>
+        )}
+
+        {confirmingDeleteId !== asset.id && (
+          <div className="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+            <button
+              type="button"
+              disabled={busyIds.has(asset.id)}
+              onClick={() => toggleUsable(asset)}
+              title={asset.usable ? 'Turn off — future generations skip this image' : 'Turn on — future generations may use this image'}
+              className="h-6 w-6 rounded bg-black/60 text-white flex items-center justify-center hover:bg-black/80 disabled:opacity-60"
+            >
+              {busyIds.has(asset.id) ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : asset.usable ? (
+                <Eye className="h-3 w-3" />
+              ) : (
+                <EyeOff className="h-3 w-3" />
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={busyIds.has(asset.id)}
+              onClick={() => setConfirmingDeleteId(asset.id)}
+              title="Delete this reference"
+              className="h-6 w-6 rounded bg-black/60 text-white flex items-center justify-center hover:bg-destructive disabled:opacity-60"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+
+        {confirmingDeleteId === asset.id && (
+          <div className="absolute inset-0 bg-black/80 flex flex-col items-center justify-center gap-1.5 p-2 text-center">
+            <p className="text-[10px] text-white leading-tight">
+              Delete? Can&apos;t be undone — past posts keep their images.
+            </p>
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                disabled={busyIds.has(asset.id)}
+                onClick={() => deleteAsset(asset)}
+                className="rounded bg-destructive px-2 py-1 text-[10px] font-medium text-white hover:opacity-90 disabled:opacity-60 flex items-center gap-1"
+              >
+                {busyIds.has(asset.id) && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
+                Delete
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingDeleteId(null)}
+                className="rounded bg-white/15 px-2 py-1 text-[10px] font-medium text-white hover:bg-white/25"
+              >
+                Keep
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    )
   }
 
   const active = SOURCES.find((s) => s.id === sourceType) ?? SOURCES[0]
@@ -454,102 +607,40 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         </div>
       ) : null}
 
-      {/* Mirrored gallery — with per-tile management (U6) */}
+      {/* Mirrored gallery — carousel membership is visible without duplicating tiles. */}
       {assets.length > 0 ? (
-        <div className="space-y-2">
+        <div className="space-y-4">
           <p className="font-sans text-xs text-muted-foreground">
             {assets.length} image{assets.length === 1 ? '' : 's'} in this client&apos;s brand kit
             {assets.some((a) => !a.usable) ? ` · ${assets.filter((a) => !a.usable).length} off` : ''}
           </p>
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
-            {assets.map((a) => (
-              <div
-                key={a.id}
-                className={`relative aspect-square rounded-md border border-border overflow-hidden bg-muted group transition-colors hover:border-foreground/30 ${
-                  a.usable ? '' : 'opacity-40'
-                }`}
-                title={a.uploaded ? 'Uploaded' : a.kind}
-              >
-                <a
-                  href={a.sourceUrl ?? a.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="block h-full w-full"
-                  tabIndex={-1}
-                >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={a.url} alt={a.kind} loading="lazy" className="h-full w-full object-cover" />
-                </a>
-                {a.uploaded && (
-                  <span className="absolute top-1 left-1 rounded bg-black/60 px-1 py-0.5 text-[9px] font-medium text-white">
-                    Uploaded
-                  </span>
-                )}
-                {!a.usable && (
-                  <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 text-[9px] font-medium text-white">
-                    Off
-                  </span>
-                )}
-
-                {/* Hover controls: usable toggle + delete (armed confirm) */}
-                {confirmingDeleteId !== a.id && (
-                  <div className="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                    <button
-                      type="button"
-                      disabled={busyIds.has(a.id)}
-                      onClick={() => toggleUsable(a)}
-                      title={a.usable ? 'Turn off — future generations skip this image' : 'Turn on — future generations may use this image'}
-                      className="h-6 w-6 rounded bg-black/60 text-white flex items-center justify-center hover:bg-black/80 disabled:opacity-60"
-                    >
-                      {busyIds.has(a.id) ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : a.usable ? (
-                        <Eye className="h-3 w-3" />
-                      ) : (
-                        <EyeOff className="h-3 w-3" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyIds.has(a.id)}
-                      onClick={() => setConfirmingDeleteId(a.id)}
-                      title="Delete this reference"
-                      className="h-6 w-6 rounded bg-black/60 text-white flex items-center justify-center hover:bg-destructive disabled:opacity-60"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                )}
-
-                {/* Inline delete confirm (R16): can't be undone; past posts unaffected */}
-                {confirmingDeleteId === a.id && (
-                  <div className="absolute inset-0 bg-black/80 flex flex-col items-center justify-center gap-1.5 p-2 text-center">
-                    <p className="text-[10px] text-white leading-tight">
-                      Delete? Can&apos;t be undone — past posts keep their images.
-                    </p>
-                    <div className="flex gap-1.5">
-                      <button
-                        type="button"
-                        disabled={busyIds.has(a.id)}
-                        onClick={() => deleteAsset(a)}
-                        className="rounded bg-destructive px-2 py-1 text-[10px] font-medium text-white hover:opacity-90 disabled:opacity-60 flex items-center gap-1"
-                      >
-                        {busyIds.has(a.id) && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
-                        Delete
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmingDeleteId(null)}
-                        className="rounded bg-white/15 px-2 py-1 text-[10px] font-medium text-white hover:bg-white/25"
-                      >
-                        Keep
-                      </button>
-                    </div>
-                  </div>
+          {carousels.map((carousel) => (
+            <div key={`${carousel.ingestRunId}:${carousel.postKey}`} className="space-y-2 rounded-md border border-border p-3">
+              <div className="flex items-center justify-between gap-3">
+                <p className="font-sans text-xs font-medium text-foreground">
+                  Instagram carousel · {carousel.slides.length} of {carousel.slideCount} slides
+                </p>
+                {carousel.postUrl && (
+                  <a
+                    href={carousel.postUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-sans text-xs text-primary hover:underline"
+                  >
+                    View post
+                  </a>
                 )}
               </div>
-            ))}
-          </div>
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
+                {carousel.slides.map(renderAssetTile)}
+              </div>
+            </div>
+          ))}
+          {ungroupedAssets.length > 0 && (
+            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
+              {ungroupedAssets.map(renderAssetTile)}
+            </div>
+          )}
         </div>
       ) : (
         // U6 empty state — the management surface reads as intended even with nothing to manage.

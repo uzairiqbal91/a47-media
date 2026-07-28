@@ -3,7 +3,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { fetchDatasetItems, fetchRun, isApifyConfigured } from '@/lib/ingest/apify'
 import { isUsableDataset } from '@/lib/ingest/schemas'
 import { collectImagesFromDataset } from '@/lib/ingest/collect-images'
-import { mirrorAll } from '@/lib/ingest/mirror-images'
+import { mirrorAll, mirrorRunUpdate } from '@/lib/ingest/mirror-images'
 import { storeVisualIdentityFromIngest } from '@/lib/ingest/store-visual-identity'
 import { scoreIngestRunAssets } from '@/lib/ingest/score-brand-asset'
 
@@ -133,7 +133,7 @@ export async function GET(req: NextRequest) {
       }
 
       const images = collectImagesFromDataset(row.source_type, items)
-      await mirrorAll(
+      const mirrorResult = await mirrorAll(
         service,
         images.map((img) => ({
           brandKitId: row.brand_kit_id,
@@ -142,6 +142,12 @@ export async function GET(req: NextRequest) {
           sourceUrl: img.url,
           kind: img.kind,
           caption: img.caption,
+          sourceType: row.source_type as 'instagram' | 'youtube' | 'website',
+          sourcePostUrl: img.sourcePostUrl,
+          sourcePostKey: img.sourcePostKey,
+          sourceTimestamp: img.sourceTimestamp,
+          slideIndex: img.slideIndex,
+          slideCount: img.slideCount,
         })),
       )
 
@@ -155,7 +161,7 @@ export async function GET(req: NextRequest) {
       await service
         .from('brand_kit_ingest_runs')
         .update({
-          status: 'completed',
+          ...mirrorRunUpdate(mirrorResult),
           item_count: items.length,
           cost_usd: run.usageTotalUsd,
           updated_at: new Date().toISOString(),

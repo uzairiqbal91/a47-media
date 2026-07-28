@@ -34,7 +34,9 @@ export async function buildBrandResearchForWorkspace(
       .from('brand_kit_ingest_runs')
       .select('source_type, source_ref, created_at')
       .eq('client_workspace_id', workspaceId)
-      .eq('status', 'completed')
+      // A partial run still has valid mirrored assets and visual identity; only the missing slides
+      // are excluded. Omitting it here would erase honest provenance for the assets we did retain.
+      .in('status', ['completed', 'partial'])
       .order('created_at', { ascending: false })
       .limit(10),
     client

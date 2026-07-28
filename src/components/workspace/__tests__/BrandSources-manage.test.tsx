@@ -54,6 +54,68 @@ describe('BrandSources management (U6)', () => {
     expect(screen.getByText(/1 off/)).toBeInTheDocument()
   })
 
+  it('groups carousel slides in actor order without duplicating them in the flat gallery', async () => {
+    const slides = [
+      {
+        ...ASSETS[0],
+        id: 'slide-1',
+        source: {
+          ingestRunId: 'run-1',
+          postUrl: 'https://instagram.com/p/CAROUSEL01/',
+          postKey: 'post-1',
+          timestamp: '2026-07-27T10:00:00.000Z',
+          caption: 'Carousel',
+          slideIndex: 0,
+          slideCount: 2,
+        },
+      },
+      {
+        ...ASSETS[1],
+        id: 'slide-2',
+        usable: true,
+        source: {
+          ingestRunId: 'run-1',
+          postUrl: 'https://instagram.com/p/CAROUSEL01/',
+          postKey: 'post-1',
+          timestamp: '2026-07-27T10:00:00.000Z',
+          caption: 'Carousel',
+          slideIndex: 1,
+          slideCount: 2,
+        },
+      },
+    ]
+    global.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          assets: slides,
+          carousels: [
+            {
+              ingestRunId: 'run-1',
+              postUrl: 'https://instagram.com/p/CAROUSEL01/',
+              postKey: 'post-1',
+              timestamp: '2026-07-27T10:00:00.000Z',
+              caption: 'Carousel',
+              slideCount: 2,
+              slides,
+            },
+          ],
+          runs: [],
+          visualIdentity: null,
+        }),
+        { status: 200 },
+      ),
+    ) as unknown as typeof fetch
+
+    render(<BrandSources workspaceId={WS} />)
+
+    await waitFor(() => expect(screen.getByText('Instagram carousel · 2 of 2 slides')).toBeInTheDocument())
+    expect(screen.getAllByRole('img')).toHaveLength(2)
+    expect(screen.getByRole('link', { name: 'View post' })).toHaveAttribute(
+      'href',
+      'https://instagram.com/p/CAROUSEL01/',
+    )
+  })
+
   it('the usable toggle PATCHes is_usable and flips the tile optimistically (R17)', async () => {
     const { calls } = mockFetch()
     render(<BrandSources workspaceId={WS} />)
