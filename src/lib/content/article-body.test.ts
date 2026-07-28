@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { replaceArticleBody, resolveArticleBody } from './article-body'
+import { replaceArticleBody, resolveArticleBody, stripInlineImagePlaceholders } from './article-body'
 
 /**
  * The resolver is the single source of truth for WHERE a text body lives — the U1 display, the
@@ -94,5 +94,43 @@ describe('replaceArticleBody', () => {
 
     expect(next.body).toBe('new root')
     expect(next.content).toEqual({ title: 'T' })
+  })
+})
+
+describe('stripInlineImagePlaceholders', () => {
+  it('removes the exact markers the writer emitted (the reported bug)', () => {
+    const body = [
+      '[Image 1: Hero - Elliot Anderson in Manchester City kit]',
+      '',
+      'Elliot Anderson completed his move this week.',
+      '',
+      '[Image 2: Financial graphic showing £35m acquisition, £116m sale, £81m profit]',
+      '',
+      'Newcastle banked the profit under PSR rules.',
+    ].join('\n')
+
+    expect(stripInlineImagePlaceholders(body)).toBe(
+      'Elliot Anderson completed his move this week.\n\nNewcastle banked the profit under PSR rules.',
+    )
+  })
+
+  it('handles the assorted keyword variants (Photo/Graphic/Visual/Figure) and a leading !', () => {
+    const body = 'A. [Photo: stadium] B. [Graphic: chart] C. ![Figure 3: the table] D.'
+    expect(stripInlineImagePlaceholders(body)).toBe('A.  B.  C.  D.')
+  })
+
+  it('PRESERVES real markdown image embeds and links (the ]( lookahead)', () => {
+    const body = 'Intro.\n\n![](https://cdn/RUN1/body-1.png)\n\nSee [Photo credit](https://x.com) too.'
+    expect(stripInlineImagePlaceholders(body)).toBe(body.trim())
+  })
+
+  it('leaves non-image brackets (citations, plain notes) alone', () => {
+    const body = 'A claim [1] and an aside [see note] stay.'
+    expect(stripInlineImagePlaceholders(body)).toBe('A claim [1] and an aside [see note] stay.')
+  })
+
+  it('is a no-op on clean prose and safe on empty input', () => {
+    expect(stripInlineImagePlaceholders('Just clean prose.')).toBe('Just clean prose.')
+    expect(stripInlineImagePlaceholders('')).toBe('')
   })
 })

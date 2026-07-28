@@ -31,6 +31,7 @@ import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-def
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
 import { normalizeSources, appendFootnoteToTextContent, type Source } from '@/lib/content/sources'
 import { generateBodyImages } from '@/lib/content/body-images'
+import { resolveArticleBody, replaceArticleBody, stripInlineImagePlaceholders } from '@/lib/content/article-body'
 import { derivePipelineContentClass } from '@/lib/content/content-class'
 import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
@@ -860,9 +861,25 @@ Transform this storyboard into publish-ready content that matches the creator's 
       responseFormat: { type: 'json_object' },
     })
 
-    const parsed = parseAIResponse(aiResponse)
+    let parsed = parseAIResponse(aiResponse)
     if (!parsed) {
       throw new Error('Failed to parse content: AI returned invalid JSON')
+    }
+
+    // Strip writer-emitted inline image placeholders (`[Image N: …]`, `[Photo: …]`) BEFORE anything
+    // persists or renders the body. The model art-directs with these bracketed notes despite the
+    // prompt's ban, and left in they show as literal text to the reader; the real in-body images are
+    // added downstream by `generateBodyImages` as `![](url)`. Text formats only, and only when the
+    // strip actually changes something (keeps carousel/audio/video bodies untouched). Runs BEFORE the
+    // Sources footnote so the strip's trailing-trim can't clip the appended `Sources:` block.
+    if (isTextFormat) {
+      const resolvedBody = resolveArticleBody(parsed)
+      if (resolvedBody) {
+        const cleaned = stripInlineImagePlaceholders(resolvedBody.body)
+        if (cleaned !== resolvedBody.body) {
+          parsed = replaceArticleBody(parsed, resolvedBody, cleaned) as typeof parsed
+        }
+      }
     }
 
     // #provenance: bake the Sources footnote INTO the text story body so it is part of the story

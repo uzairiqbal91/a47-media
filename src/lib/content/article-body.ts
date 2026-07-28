@@ -72,6 +72,39 @@ export function resolveArticleBody(content: unknown): ResolvedArticleBody | null
 }
 
 /**
+ * Matches a writer-emitted inline image DIRECTION — a bracketed art-direction note the model drops
+ * into prose despite the prompt's ban, e.g. `[Image 1: Hero - Elliot Anderson in Manchester City
+ * kit]`, `[Photo: the stadium]`, `[Graphic showing £35m acquisition]`. These are NOT real images;
+ * the actual in-body images are added later as markdown `![](url)` by `generateBodyImages`. Left in
+ * place they render as literal `[Image N: …]` text to the reader.
+ *
+ * Guardrails so we never eat legitimate content:
+ *   - the bracket must OPEN with an image keyword (image/photo/graphic/…), so ordinary bracketed
+ *     asides like `[note]` or `[1]` citations are untouched;
+ *   - a closing `]` immediately followed by `(` is a markdown link/image (`![](url)`,
+ *     `[Photo credit](https://…)`) — the negative lookahead preserves those;
+ *   - no `]` or newline inside, so it only ever spans a single bracketed marker.
+ */
+const INLINE_IMAGE_PLACEHOLDER =
+  /!?\[\s*(?:image|img|photo|pic|picture|hero|visual|graphic|figure|illustration|infographic|caption)\b[^\]\n]*\](?!\()/gi
+
+/**
+ * Strip writer-emitted inline image placeholders (`[Image N: …]`, `[Photo: …]`, `[Graphic: …]`) from
+ * a markdown body, collapsing the blank lines a removed standalone marker leaves behind. Preserves
+ * real markdown image embeds (`![](url)`) and links. Idempotent and safe on any string.
+ */
+export function stripInlineImagePlaceholders(body: string): string {
+  if (!body) return body
+  return body
+    .replace(INLINE_IMAGE_PLACEHOLDER, '')
+    // Trim trailing whitespace a mid-line removal leaves, then collapse the 3+ newlines a removed
+    // standalone-line marker creates back down to a single paragraph break.
+    .replace(/[ \t]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+/**
  * Return a copy of `content` with `newBody` written back to the same location
  * `resolveArticleBody` resolved — never a sibling field. For a bare-string body (`path: []`)
  * the new body string IS the new content value.
