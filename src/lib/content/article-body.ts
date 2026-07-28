@@ -36,10 +36,22 @@ const BODY_KEYS = ['body', 'full_text', 'conclusion'] as const
  */
 const FORMAT_SENTINELS = new Set(['CAROUSEL_FORMAT', 'INFOGRAPHIC_FORMAT'])
 
+/**
+ * Is this `content` a bare format marker rather than real text?
+ *
+ * Exported because `resolveArticleBody` is not the only place that must not mistake the marker for
+ * prose: `extractBestText` feeds the publish composer, the Copy button and the .txt download, and
+ * without this check a graphic's post text pre-filled as the literal string `INFOGRAPHIC_FORMAT`.
+ * One predicate, called — not a second copy of the list.
+ */
+export function isFormatSentinel(content: unknown): boolean {
+  return typeof content === 'string' && FORMAT_SENTINELS.has(content.trim())
+}
+
 export function resolveArticleBody(content: unknown): ResolvedArticleBody | null {
   if (typeof content === 'string') {
     const body = content.trim()
-    if (!body || FORMAT_SENTINELS.has(body)) return null
+    if (!body || isFormatSentinel(body)) return null
     return { body: content, path: [] }
   }
   if (!content || typeof content !== 'object' || Array.isArray(content)) return null

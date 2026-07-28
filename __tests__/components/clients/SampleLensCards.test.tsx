@@ -200,7 +200,9 @@ describe('<SampleLensCards> — save flow', () => {
     expect(
       screen.queryByRole('textbox', { name: /edit tone & style/i })
     ).not.toBeInTheDocument()
-    expect(onEditingChange).toHaveBeenLastCalledWith(false)
+    await waitFor(() => {
+      expect(onEditingChange).toHaveBeenLastCalledWith(false)
+    })
   })
 
   it('409 section_stale surfaces the conflict dialog (no silent discard)', async () => {

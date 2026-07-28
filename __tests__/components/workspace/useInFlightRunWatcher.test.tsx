@@ -76,8 +76,28 @@ describe('useInFlightRunWatcher', () => {
     await vi.advanceTimersByTimeAsync(5000)
 
     await waitFor(() => expect(onGenerationLanded).toHaveBeenCalledTimes(1))
-    expect(toastSpy.success).toHaveBeenCalledWith("Content ready — it's in the feed.")
+    expect(toastSpy.success).toHaveBeenCalledWith("Content ready — it's in the Content Library.")
     expect(setPendingGeneration).toHaveBeenLastCalledWith(false)
+  })
+
+  it('REGRESSION — stops polling at the give-up bound when the endpoint keeps failing', async () => {
+    // The poll's catch rescheduled unconditionally, and its own comment claimed "the give-up bound
+    // below ends it" — but that bound sits after the success path, so an endpoint that fails for
+    // the whole page's life was polled every 5s forever with no bound and no notification.
+    const fetchSpy = vi.fn().mockRejectedValue(new TypeError('network error'))
+    vi.stubGlobal('fetch', fetchSpy)
+    render()
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled())
+    await vi.advanceTimersByTimeAsync(16 * 60 * 1000) // past GIVE_UP_MS (15 min)
+
+    expect(toastSpy.error).toHaveBeenCalledWith(
+      'Still generating after 15 minutes — reload to check on it.',
+    )
+    // And it really stopped — no further polls after the bound fired.
+    const callsAtGiveUp = fetchSpy.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60 * 1000)
+    expect(fetchSpy).toHaveBeenCalledTimes(callsAtGiveUp)
   })
 
   it('does nothing when no run is in flight at mount (the common case)', async () => {
@@ -178,5 +198,53 @@ describe('useInFlightRunWatcher', () => {
     render({ enabled: false })
     await vi.advanceTimersByTimeAsync(20000)
     expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  /**
+   * ── What this hook must NOT adopt (ENG-179) ──
+   *
+   * Both of these landed as behavioural fixes with no test, so a revert of either passed the whole
+   * suite. They are the same mistake in two costumes: adopting a run whose clock this hook does not
+   * own, and then reporting healthy work as stalled 15 minutes later.
+   */
+  describe('adoption boundaries', () => {
+    it('ignores a parked `draft` storyboard — nothing is running, so nothing should spin', async () => {
+      mockPolls([{ id: 'run-draft', status: 'draft' }])
+      const { setPendingGeneration } = render()
+
+      await vi.advanceTimersByTimeAsync(20000)
+
+      // Never adopted → never announced as pending, and never toasted about.
+      expect(setPendingGeneration).not.toHaveBeenCalledWith(true)
+      expect(toastSpy.error).not.toHaveBeenCalled()
+    })
+
+    it('ignores a graphic already queued for its image at mount — the cron owns that clock', async () => {
+      mockPolls([{ id: 'run-q', status: 'awaiting_image' }])
+      const { setPendingGeneration } = render()
+
+      // Well past GIVE_UP_MS. A queued graphic drains at one render per minute globally, so it can
+      // honestly sit here this long; the old code adopted it and then called it stalled.
+      await vi.advanceTimersByTimeAsync(16 * 60 * 1000)
+
+      expect(setPendingGeneration).not.toHaveBeenCalledWith(true)
+      expect(toastSpy.error).not.toHaveBeenCalled()
+    })
+
+    it('hands off — does not strand — a run that reaches the image queue while being watched', async () => {
+      mockPolls(
+        [{ id: 'run-1', status: 'generating' }], // adopted at mount: its copy is being written
+        [{ id: 'run-1', status: 'awaiting_image' }], // copy landed; the picture is now the cron's job
+      )
+      const { onGenerationLanded } = render()
+
+      await vi.advanceTimersByTimeAsync(5000)
+      // The copy IS a landing — the row exists and the feed should refetch to show it.
+      await waitFor(() => expect(onGenerationLanded).toHaveBeenCalledTimes(1))
+
+      // And the watch is released, so the 15-minute give-up cannot fire against the queue's clock.
+      await vi.advanceTimersByTimeAsync(16 * 60 * 1000)
+      expect(toastSpy.error).not.toHaveBeenCalled()
+    })
   })
 })

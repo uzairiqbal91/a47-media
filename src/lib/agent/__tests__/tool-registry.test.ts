@@ -1,0 +1,743 @@
+import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
+
+import {
+  AGENT_TOOL_REGISTRY,
+  EXPECTED_AGENT_TOOLS,
+  getAgentToolRegistration,
+} from '@/lib/agent/tool-registry'
+import { AGENT_TOOL_DEFINITIONS } from '@/lib/agent/tool-definitions'
+import {
+  calculateAvatarCreditCost,
+  MAX_AVATAR_DURATION_SECONDS,
+} from '@/lib/ai/ai-avatar-models'
+import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
+import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
+
+const SAFE_SUCCESS_DATA: Record<string, unknown> = {
+  research_topic: {
+    article_id: 'a',
+    title: 't',
+    summary: 's',
+    source_count: 1,
+    sources: [{ url: 'https://example.com', title: 'Source', source_name: 'Example' }],
+  },
+  search_articles: {
+    articles: [{ id: 'a', title: 't', summary: 's', date: '2026-07-23' }],
+    count: 1,
+  },
+  generate_full_pipeline: {
+    runId: 'r',
+    format: 'text',
+    reviewStatus: 'draft',
+    confidenceScore: 1,
+    article: 'a',
+    gatedForApproval: false,
+  },
+  get_workspace_status: {
+    stats: {
+      draft_count: 1,
+      pending_review_count: 2,
+      approved_count: 3,
+      published_count: 4,
+    },
+    recentContent: [{
+      id: 'c',
+      title: 't',
+      format: 'text',
+      status: 'draft',
+      confidenceScore: 0.9,
+      createdAt: '2026-07-23T00:00:00.000Z',
+      creator: { id: 'publisher-1', name: 'Publisher' },
+    }],
+  },
+  review_content: {
+    contentOutputId: 'c',
+    action: 'approve',
+    newStatus: 'approved',
+    reason: null,
+  },
+  list_content_feed: {
+    items: [{
+      id: 'c',
+      title: 't',
+      summary: 's',
+      format: 'text',
+      status: 'draft',
+      confidenceScore: 0.9,
+      createdAt: '2026-07-23T00:00:00.000Z',
+      creator: { id: 'publisher-1', name: 'Publisher' },
+    }],
+    count: 1,
+  },
+  publish_content: { contentOutputId: 'c', platforms: ['x'], status: 'published' },
+  get_video_assembly: {
+    id: 'c',
+    assemblyId: 'c',
+    version: 1,
+    title: 't',
+    format: 'video',
+    videoUrl: null,
+    totalDuration: 1,
+    sceneCount: 1,
+    reviewStatus: 'draft',
+    videoStatus: 'storyboarding',
+    videoStage: null,
+    assemblyState: 'draft',
+    counts: { completed: 0, failed: 0, pending: 1 },
+    partialAccept: null,
+    scenes: [{
+      index: 0,
+      sceneId: '00000000-0000-4000-8000-000000000003',
+      title: 'Scene',
+      duration: 1,
+      renderStatus: null,
+      error: null,
+      clipReady: false,
+      narrationReady: false,
+      clipUrl: null,
+      narrationUrl: null,
+    }],
+    sceneDetails: [{
+      index: 0,
+      sceneId: '00000000-0000-4000-8000-000000000003',
+      startTime: 0,
+      caption: 'Caption',
+      confidence: null,
+    }],
+  },
+  reorder_video_scenes: {
+    assemblyId: '00000000-0000-4000-8000-000000000001',
+    previousVersion: 1,
+    version: 2,
+    orderedSceneIds: ['00000000-0000-4000-8000-000000000003'],
+  },
+  render_video: { contentOutputId: 'c', status: 'rendering' },
+  generate_video: {
+    route: 'single_scene',
+    generationId: 'g',
+    creditCost: 5,
+    durationSec: 5,
+    model: 'seedance-2-0',
+  },
+  generate_avatar: { id: 'a', status: 'pending' },
+  get_avatar_status: { id: 'a', status: 'pending' },
+  list_avatars: { avatars: [{ id: 'a', status: 'pending' }], count: 1 },
+  delete_avatar: { id: 'a', deleted: true },
+  resolve_partial_video: { contentOutputId: 'c', action: 'retry_failed' },
+  reframe_as_opinion: {
+    reframed: true,
+    research_derived: false,
+    sources: [],
+    instruction: 'Label it as opinion.',
+  },
+  read_image_url: {
+    description: 'A newsroom image.',
+    url: 'https://example.com/signed-image',
+    path: 'chat-attachments/ws/image.png',
+    bytes: 1024,
+    note: 'Temporary reference.',
+  },
+  watch_video: {
+    transcript: 'Transcript',
+    breakdown: 'Breakdown',
+    source_url: 'https://www.youtube.com/watch?v=abc',
+    model: 'google/gemini',
+    note: 'Ephemeral.',
+  },
+  complete_task: { summary: 'done' },
+}
+
+function injectUnknownFields(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(injectUnknownFields)
+  if (!value || typeof value !== 'object') return value
+  return {
+    ...Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, injectUnknownFields(item)]),
+    ),
+    providerPayloadMarker: 'must-never-survive',
+  }
+}
+
+describe('production agent tool registry', () => {
+  it('is the exact duplicate-free 20-tool inventory', () => {
+    const names = AGENT_TOOL_REGISTRY.map((tool) => tool.name)
+
+    expect(names).toEqual(EXPECTED_AGENT_TOOLS)
+    expect(new Set(names).size).toBe(EXPECTED_AGENT_TOOLS.length)
+  })
+
+  it('declares versioned validation, approval, effect, retry, limits, and redaction metadata', () => {
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      expect(tool.version).toBeGreaterThanOrEqual(1)
+      expect(tool.inputSchema).toBeInstanceOf(z.ZodType)
+      expect(tool.outputSchema).toBeInstanceOf(z.ZodType)
+      expect(tool.safeOutputSchema).toBeInstanceOf(z.ZodType)
+      expect(['read', 'local_cas', 'external_effect', 'async_effect', 'control']).toContain(tool.executionClass)
+      expect(['never', 'publish_exact_action', 'destructive_external', 'accept_partial']).toContain(tool.approval)
+      expect(['bounded_read', 'proven_pre_submit_only', 'observe_existing', 'none']).toContain(tool.retry)
+      expect(tool.maxCredits).toBeGreaterThanOrEqual(0)
+      expect(tool.timeoutMs).toBeGreaterThan(0)
+      expect(Array.isArray(tool.operationKeys)).toBe(true)
+      expect(Object.keys(tool.operationCheckpoints)).toEqual(tool.operationKeys)
+      expect(tool.privateArgAllowedFields).toEqual([])
+      expect(typeof tool.renderSafeResult).toBe('function')
+      for (const operationKey of tool.operationKeys) {
+        expect(tool.operationCheckpoints[operationKey]?.schema).toBeInstanceOf(z.ZodType)
+        expect(typeof tool.operationCheckpoints[operationKey]?.renderSafeCheckpoint).toBe('function')
+      }
+    }
+  })
+
+  it('generates the model definitions from the same schemas', () => {
+    expect(AGENT_TOOL_DEFINITIONS.map((definition) => definition.function.name)).toEqual(
+      EXPECTED_AGENT_TOOLS,
+    )
+
+    const reorder = AGENT_TOOL_DEFINITIONS.find(
+      (definition) => definition.function.name === 'reorder_video_scenes',
+    )
+    expect(reorder?.function.parameters).toMatchObject({
+      type: 'object',
+      required: ['assemblyId', 'expectedVersion', 'orderedSceneIds'],
+      properties: {
+        assemblyId: { type: 'string' },
+        expectedVersion: { type: 'integer' },
+        orderedSceneIds: { type: 'array' },
+      },
+    })
+  })
+
+  it('keeps workflow tool inputs free of unsupported JSON Schema formats', () => {
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      const jsonSchema = z.toJSONSchema(tool.inputSchema, { target: 'draft-7' })
+      expect(JSON.stringify(jsonSchema)).not.toMatch(/"format":"[^"]+"/)
+    }
+  })
+
+  it('looks up only registered names and strips sensitive result fields', () => {
+    expect(getAgentToolRegistration('not_a_tool')).toBeUndefined()
+    const research = getAgentToolRegistration('research_topic')
+    expect(research).toBeDefined()
+    expect(
+      research?.renderSafeResult({
+        success: true,
+        data: {
+          article_id: 'article-1',
+          title: 'Safe title',
+          summary: 'Safe summary',
+          source_count: 0,
+          sources: [],
+          apiKey: 'must-not-survive',
+        },
+      }),
+    ).toEqual({
+      success: true,
+      data: {
+        article_id: 'article-1',
+        title: 'Safe title',
+        summary: 'Safe summary',
+        source_count: 0,
+        sources: [],
+      },
+    })
+  })
+
+  it('classifies effect retries without granting blind post-contact reclaim', () => {
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      if (tool.executionClass === 'external_effect' || tool.executionClass === 'async_effect') {
+        expect(['proven_pre_submit_only', 'observe_existing']).toContain(tool.retry)
+      }
+    }
+  })
+
+  it('declares the exact replay checkpoints Task 6 will implement', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    expect(pipeline.operationKeys).toEqual([
+      'prepare',
+      'generate-angles',
+      'select-angle',
+      'build-storyboard',
+      'generate-content',
+      'run-compliance',
+      'render-carousel',
+      'synthesize-audio',
+      'finalize',
+    ])
+
+    const examples: Record<string, unknown> = {
+      prepare: { runId: 'run-1' },
+      'generate-angles': { runId: 'run-1', angleIds: ['angle-1'] },
+      'select-angle': { runId: 'run-1', selectedAngleId: 'angle-1' },
+      'build-storyboard': { runId: 'run-1', storyboardId: 'storyboard-1' },
+      'generate-content': { runId: 'run-1', contentOutputId: 'content-1' },
+      'run-compliance': {
+        runId: 'run-1',
+        contentOutputId: 'content-1',
+        compliancePieceId: 'compliance-1',
+      },
+      'render-carousel': {
+        runId: 'run-1',
+        contentOutputId: 'content-1',
+        artifactId: 'carousel-1',
+      },
+      'synthesize-audio': {
+        runId: 'run-1',
+        contentOutputId: 'content-1',
+        skipped: true,
+      },
+      finalize: { runId: 'run-1', contentOutputId: 'content-1' },
+    }
+
+    for (const operationKey of pipeline.operationKeys) {
+      const contract = pipeline.operationCheckpoints[operationKey]!
+      expect(contract.schema.safeParse(examples[operationKey]).success, operationKey).toBe(true)
+      expect(contract.renderSafeCheckpoint(examples[operationKey])).toEqual(examples[operationKey])
+      // Extra working-payload keys are stripped into the ledger, not rejected. Handlers from
+      // `createDefaultContentPipelineOperations` return them; `.strict()` left those ops
+      // unsettled after the fence fix (ENG-193).
+      const withExtra = { ...examples[operationKey] as object, extra: true }
+      const stripped = contract.schema.safeParse(withExtra)
+      expect(stripped.success, operationKey).toBe(true)
+      expect(stripped.data).toEqual(examples[operationKey])
+      expect(stripped.data).not.toHaveProperty('extra')
+    }
+
+    const prepare = pipeline.operationCheckpoints.prepare!
+    // Unknown sibling keys strip away — only `runId` lands in the durable checkpoint.
+    expect(prepare.schema.safeParse({
+      runId: 'run-1',
+      id: 'provider-1',
+      status: 'completed',
+      output: { unsafe: true },
+      usage: { credits: 1 },
+    }).success).toBe(true)
+    expect(prepare.schema.safeParse({
+      runId: 'run-1',
+      id: 'provider-1',
+      status: 'completed',
+      output: { unsafe: true },
+      usage: { credits: 1 },
+    }).data).toEqual({ runId: 'run-1' })
+    // A wholly wrong shape (tool output wrapping) still fails — required keys missing.
+    expect(prepare.schema.safeParse({
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'text',
+        reviewStatus: 'draft',
+        confidenceScore: 1,
+        article: 'article',
+        gatedForApproval: false,
+      },
+    }).success).toBe(false)
+  })
+
+  it('enforces an exact bounded contract for every registered operation', () => {
+    const examples: Record<string, Record<string, unknown>> = {
+      research_topic: {
+        research: { articleId: 'article-1', sourceIds: ['source-1'] },
+        persist_article: { articleId: 'article-1' },
+      },
+      generate_full_pipeline: {
+        prepare: { runId: 'run-1' },
+        'generate-angles': { runId: 'run-1', angleIds: ['angle-1'] },
+        'select-angle': { runId: 'run-1', selectedAngleId: 'angle-1' },
+        'build-storyboard': { runId: 'run-1', storyboardId: 'storyboard-1' },
+        'generate-content': { runId: 'run-1', contentOutputId: 'content-1' },
+        'run-compliance': {
+          runId: 'run-1',
+          contentOutputId: 'content-1',
+          compliancePieceId: null,
+        },
+        'render-carousel': {
+          runId: 'run-1',
+          contentOutputId: 'content-1',
+          skipped: true,
+        },
+        'synthesize-audio': {
+          runId: 'run-1',
+          contentOutputId: 'content-1',
+          artifactId: 'audio-1',
+        },
+        finalize: { runId: 'run-1', contentOutputId: 'content-1' },
+      },
+      review_content: {
+        review_status: { contentOutputId: 'content-1', newStatus: 'approved' },
+      },
+      publish_content: Object.fromEntries(
+        ['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'].map((platform) => [
+          platform,
+          { platform, status: 'published', postId: `post-${platform}` },
+        ]),
+      ),
+      reorder_video_scenes: {
+        reorder: { assemblyId: 'assembly-1', version: 2 },
+      },
+      render_video: {
+        submit_render: { resourceId: 'render-1' },
+        observe_render: { resourceId: 'render-1' },
+      },
+      generate_video: {
+        route: { route: 'single_scene' },
+        submit_generation: { resourceId: 'video-1' },
+        observe_generation: { resourceId: 'video-1' },
+      },
+      generate_avatar: {
+        synthesize_voice: { resourceId: 'audio-1' },
+        submit_avatar: { resourceId: 'avatar-1' },
+        observe_avatar: { resourceId: 'avatar-1' },
+      },
+      delete_avatar: {
+        cancel_provider: { resourceId: 'avatar-1', cancelled: true },
+        refund: { resourceId: 'avatar-1', refundedCredits: 1 },
+        delete_asset: { resourceId: 'avatar-1', deleted: true },
+      },
+      resolve_partial_video: {
+        retry_failed_scenes: {
+          contentOutputId: 'content-1',
+          action: 'retry_failed',
+        },
+        accept_partial_stitch: {
+          contentOutputId: 'content-1',
+          action: 'accept_partial',
+        },
+      },
+      read_image_url: {
+        analyze_image: { completed: true },
+      },
+      watch_video: {
+        analyze_video: { completed: true },
+      },
+    }
+
+    for (const registration of AGENT_TOOL_REGISTRY) {
+      for (const operationKey of registration.operationKeys) {
+        const example = examples[registration.name]?.[operationKey]
+        expect(example, `${registration.name}:${operationKey}`).toBeDefined()
+        const contract = registration.operationCheckpoints[operationKey]!
+        expect(contract.schema.safeParse(example).success).toBe(true)
+        expect(contract.renderSafeCheckpoint(example)).toEqual(example)
+        const withUnexpected = { ...example as object, unexpected: true }
+        const parsedExtra = contract.schema.safeParse(withUnexpected)
+        if (registration.name === 'generate_full_pipeline') {
+          // Pipeline handlers return working payloads alongside identity fields; strip, don't reject.
+          expect(parsedExtra.success).toBe(true)
+          expect(parsedExtra.data).toEqual(example)
+        } else {
+          expect(parsedExtra.success).toBe(false)
+        }
+      }
+    }
+  })
+
+  it('uses a distinct, meaningful output contract for every tool', () => {
+    const schemas = AGENT_TOOL_REGISTRY.map((tool) => z.toJSONSchema(tool.outputSchema))
+    expect(schemas.every((schema) => JSON.stringify(schema).includes('"success"'))).toBe(true)
+    expect(new Set(schemas.map((schema) => JSON.stringify(schema))).size).toBe(EXPECTED_AGENT_TOOLS.length)
+
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      expect(tool.outputSchema.safeParse({}).success).toBe(false)
+      expect(tool.outputSchema.safeParse({ success: false, error: 'safe refusal' }).success).toBe(true)
+      expect(tool.renderSafeResult({ apiKey: 'secret' } as never)).toEqual({
+        success: false,
+        error: 'Tool result did not match its registered output contract.',
+      })
+    }
+  })
+
+  it('validates representative success and invalid success results for all 20 tools', () => {
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      const envelope = {
+        success: true,
+        ...(tool.name === 'complete_task' ? { completed: true } : {}),
+        data: SAFE_SUCCESS_DATA[tool.name],
+      }
+      expect(tool.outputSchema.safeParse(envelope).success, tool.name).toBe(true)
+      expect(tool.outputSchema.safeParse({ success: true, data: { wrong: true } }).success, tool.name).toBe(false)
+    }
+  })
+
+  it('strictly projects every tool result through an exhaustive nested safe contract', () => {
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      const envelope = {
+        success: true,
+        ...(tool.name === 'complete_task' ? { completed: true } : {}),
+        data: SAFE_SUCCESS_DATA[tool.name],
+      }
+      const adversarial = injectUnknownFields(envelope)
+      const rendered = tool.renderSafeResult(adversarial as never)
+      const safeOutputSchema = (tool as unknown as {
+        safeOutputSchema?: z.ZodType<unknown>
+      }).safeOutputSchema
+
+      expect(safeOutputSchema, tool.name).toBeInstanceOf(z.ZodType)
+      if (!safeOutputSchema) continue
+      expect(safeOutputSchema.safeParse(rendered).success, tool.name).toBe(true)
+      expect(JSON.stringify(rendered), tool.name).not.toContain('providerPayloadMarker')
+      expect(JSON.stringify(rendered), tool.name).not.toContain('must-never-survive')
+      expect(safeOutputSchema.safeParse(adversarial).success, tool.name).toBe(false)
+
+      const failed = tool.renderSafeResult({
+        success: false,
+        error: 'safe refusal',
+        providerPayloadMarker: 'must-never-survive',
+      } as never)
+      expect(safeOutputSchema.safeParse(failed).success, `${tool.name}:failure`).toBe(true)
+      expect(JSON.stringify(failed)).not.toContain('providerPayloadMarker')
+    }
+  })
+
+  it('drops raw provider envelope fields from every external and async tool result', () => {
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      if (tool.executionClass !== 'external_effect' && tool.executionClass !== 'async_effect') {
+        continue
+      }
+      const rendered = tool.renderSafeResult({
+        success: true,
+        data: {
+          ...SAFE_SUCCESS_DATA[tool.name] as object,
+          id: 'provider-id',
+          status: 'provider-completed',
+          output: { raw: true },
+          usage: { tokens: 1000 },
+        },
+      } as never)
+      const safeOutputSchema = (tool as unknown as {
+        safeOutputSchema?: z.ZodType<unknown>
+      }).safeOutputSchema
+      expect(safeOutputSchema, tool.name).toBeInstanceOf(z.ZodType)
+      if (!safeOutputSchema) continue
+      expect(safeOutputSchema.safeParse(rendered).success, tool.name).toBe(true)
+      expect(JSON.stringify(rendered), tool.name).not.toContain('"output"')
+      expect(JSON.stringify(rendered), tool.name).not.toContain('"usage"')
+      if (tool.name === 'generate_video') {
+        expect(rendered).toEqual({
+          success: true,
+          data: {
+            route: 'single_scene',
+            generationId: 'g',
+          },
+        })
+      }
+    }
+  })
+
+  it('normalizes actual generate_video route outputs through discriminated safe contracts', () => {
+    const registration = getAgentToolRegistration('generate_video')!
+    const safeOutputSchema = registration.safeOutputSchema
+
+    const avatar = registration.renderSafeResult({
+      success: true,
+      data: {
+        route: 'avatar',
+        id: 'avatar-generation-1',
+        status: 'processing',
+        output: { provider: 'private' },
+        usage: { credits: 5 },
+      },
+    })
+    expect(avatar).toEqual({
+      success: true,
+      data: {
+        route: 'avatar',
+        generationId: 'avatar-generation-1',
+        status: 'processing',
+      },
+    })
+    expect(safeOutputSchema.safeParse(avatar).success).toBe(true)
+    expect(safeOutputSchema.safeParse({
+      success: true,
+      data: { route: 'avatar', id: 'avatar-generation-1', status: 'processing' },
+    }).success).toBe(false)
+
+    const singleScene = registration.renderSafeResult({
+      success: true,
+      data: {
+        route: 'single_scene',
+        generationId: 'video-generation-1',
+        creditCost: 5,
+        durationSec: 5,
+        model: 'seedance-2-0',
+        id: 'injected-provider-id',
+        status: 'provider-completed',
+        output: { provider: 'private' },
+        usage: { tokens: 1_000 },
+      },
+    })
+    expect(singleScene).toEqual({
+      success: true,
+      data: {
+        route: 'single_scene',
+        generationId: 'video-generation-1',
+      },
+    })
+    expect(safeOutputSchema.safeParse(singleScene).success).toBe(true)
+
+    const multiScene = registration.renderSafeResult({
+      success: true,
+      data: {
+        route: 'multi_scene',
+        needsReview: true,
+        contentOutputId: 'content-output-1',
+        sceneCount: 2,
+        reason: 'non-trivial → storyboard review',
+        scenes: [
+          { index: 0, title: 'Opening', durationSec: 6, narration: 'Line one.' },
+          { index: 1, title: 'Close', durationSec: 6, narration: 'Line two.' },
+        ],
+        message: 'Storyboard ready for review: 2 scenes, nothing charged yet.',
+        id: 'injected-provider-id',
+        status: 'provider-completed',
+        output: { provider: 'private' },
+        usage: { tokens: 1_000 },
+      },
+    })
+    expect(multiScene).toEqual({
+      success: true,
+      data: {
+        route: 'multi_scene',
+        needsReview: true,
+        contentOutputId: 'content-output-1',
+        sceneCount: 2,
+        reason: 'non-trivial → storyboard review',
+        message: 'Storyboard ready for review: 2 scenes, nothing charged yet.',
+      },
+    })
+    expect(safeOutputSchema.safeParse(multiScene).success).toBe(true)
+    expect(JSON.stringify([singleScene, multiScene])).not.toContain('injected-provider-id')
+    expect(JSON.stringify([singleScene, multiScene])).not.toContain('"status"')
+    expect(JSON.stringify([avatar, singleScene, multiScene])).not.toContain('"output"')
+    expect(JSON.stringify([avatar, singleScene, multiScene])).not.toContain('"usage"')
+  })
+
+  it('allows only bounded avatar statuses in the generate_video handoff', () => {
+    const registration = getAgentToolRegistration('generate_video')!
+    const statuses = ['pending', 'processing', 'downloading', 'completed', 'failed', 'cancelled']
+
+    for (const status of statuses) {
+      expect(registration.renderSafeResult({
+        success: true,
+        data: { route: 'avatar', id: 'avatar-generation-1', status },
+      })).toEqual({
+        success: true,
+        data: { route: 'avatar', generationId: 'avatar-generation-1', status },
+      })
+    }
+    expect(registration.renderSafeResult({
+      success: true,
+      data: {
+        route: 'avatar',
+        id: 'avatar-generation-1',
+        status: 'provider-private-state',
+      },
+    })).toEqual({
+      success: false,
+      error: 'Tool result did not match its registered output contract.',
+    })
+  })
+
+  it('documents how the avatar route generationId feeds get_avatar_status', () => {
+    const generateVideo = getAgentToolRegistration('generate_video')!
+    const getAvatarStatus = getAgentToolRegistration('get_avatar_status')!
+    const statusInput = z.toJSONSchema(getAvatarStatus.inputSchema) as {
+      properties?: { avatar_id?: { description?: string } }
+    }
+
+    expect(generateVideo.description).toMatch(/avatar.*generationId.*get_avatar_status/i)
+    expect(statusInput.properties?.avatar_id?.description)
+      .toMatch(/generationId.*generate_video/i)
+  })
+
+  it('keeps only intended citation fields in nested research sources', () => {
+    const research = getAgentToolRegistration('research_topic')!
+    const safeOutputSchema = (research as unknown as {
+      safeOutputSchema?: z.ZodType<unknown>
+    }).safeOutputSchema
+    const rendered = research.renderSafeResult({
+      success: true,
+      data: {
+        ...SAFE_SUCCESS_DATA.research_topic as object,
+        sources: [{
+          url: 'https://example.com',
+          title: 'Source',
+          source_name: 'Example',
+          providerPayload: { raw: true },
+          credentialLabel: 'internal',
+        }],
+      },
+    }) as Record<string, unknown>
+
+    expect(rendered).toEqual({
+      success: true,
+      data: SAFE_SUCCESS_DATA.research_topic,
+    })
+    expect(safeOutputSchema).toBeInstanceOf(z.ZodType)
+    expect(safeOutputSchema?.safeParse(rendered).success).toBe(true)
+  })
+
+  it('derives media credit ceilings from enforced domain constants', () => {
+    const avatarCap = calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS)
+    const storyboardCap = calculateVideoCreditCost(
+      'seedance-2-0',
+      MAX_SCENES * MAX_SCENE_SECONDS,
+      '720p',
+    )
+    expect(getAgentToolRegistration('generate_avatar')?.maxCredits).toBe(avatarCap)
+    expect(getAgentToolRegistration('generate_video')?.maxCredits).toBe(
+      Math.max(avatarCap, storyboardCap),
+    )
+    expect(getAgentToolRegistration('resolve_partial_video')?.maxCredits).toBe(
+      storyboardCap,
+    )
+    expect(getAgentToolRegistration('render_video')?.maxCredits).toBe(0)
+  })
+
+  it('requires canonical UUID scene identities in reorder and assembly contracts', () => {
+    const reorder = getAgentToolRegistration('reorder_video_scenes')!
+    expect(reorder.inputSchema.safeParse({
+      assemblyId: '00000000-0000-4000-8000-000000000001',
+      expectedVersion: 1,
+      orderedSceneIds: [' scene-a '],
+    }).success).toBe(false)
+
+    const assembly = getAgentToolRegistration('get_video_assembly')!
+    expect(assembly.outputSchema.safeParse({
+      success: true,
+      data: {
+        id: 'c',
+        assemblyId: '00000000-0000-4000-8000-000000000002',
+        version: 1,
+        title: 't',
+        format: 'video',
+        videoUrl: null,
+        totalDuration: 1,
+        sceneCount: 1,
+        reviewStatus: null,
+        videoStatus: 'storyboarding',
+        videoStage: null,
+        assemblyState: 'storyboarding',
+        scenes: [{ index: 0, sceneId: 'not-a-uuid' }],
+        sceneDetails: [{ index: 0, sceneId: 'not-a-uuid' }],
+      },
+    }).success).toBe(false)
+  })
+
+  it('keeps oversized successful results successful while bounding and redacting them', () => {
+    const registration = getAgentToolRegistration('generate_video')!
+    const secret = 'should-never-reach-the-model'
+    const rendered = registration.renderSafeResult({
+      success: true,
+      data: {
+        route: 'single_scene',
+        generationId: 'video-generation-1',
+        diagnostics: 'x'.repeat(80_000),
+        apiKey: secret,
+      },
+    }) as Record<string, unknown>
+
+    expect(rendered.success).toBe(true)
+    expect(JSON.stringify(rendered)).not.toContain(secret)
+    expect(Buffer.byteLength(JSON.stringify(rendered), 'utf8')).toBeLessThanOrEqual(32 * 1024)
+  })
+})

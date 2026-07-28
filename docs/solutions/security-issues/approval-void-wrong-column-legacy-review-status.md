@@ -48,14 +48,14 @@ Approval lives in **two disjoint stores**, and only regulated content uses the n
 `onContentEdited` only ever reads and writes `compliance_pieces`:
 
 ```ts
-// src/lib/compliance/gate.ts:493
+// src/lib/compliance/gate.ts:647 (line refs current at 824e563c)
 export async function onContentEdited(client, contentOutputId, userId) {
   const { data } = await client
-    .from('compliance_pieces')                         // :499 — the ONLY store it touches
+    .from('compliance_pieces')                         // :653 — the ONLY store it touches
     .select('...status...')
     .eq('content_output_id', contentOutputId)
     .maybeSingle();
-  if (!data) return { voided: false, reason: 'no_piece' };   // :503 — non-regulated: no-op
+  if (!data) return { voided: false, reason: 'no_piece' };   // :657 — non-regulated: no-op
   // ... EDIT_VOIDABLE_STATES.has(status) -> voidApprovalForEdit ...
 }
 ```
@@ -63,7 +63,7 @@ export async function onContentEdited(client, contentOutputId, userId) {
 The publish route's own approval gate for non-regulated content reads the *other* column (this check sits in the route, ahead of `assertPublishAllowed`, which is a strict no-op for non-regulated content):
 
 ```ts
-// src/app/api/content-feed/[id]/publish/route.ts:81
+// src/app/api/content-feed/[id]/publish/route.ts:93
 if (co.review_status !== 'approved' && co.review_status !== 'published') {
   return NextResponse.json({ error: 'This content must be approved before it can be published.' }, { status: 400 })
 }
@@ -114,10 +114,13 @@ await POST(req({ body: edited }), ctx)
 expect(updates[0].vals.review_status).toBe('draft')   // the REAL legacy void, not onContentEdited's return
 ```
 
-**Latent sibling — `regenerate-slide` shares the same gap.** `src/app/api/content-feed/[id]/regenerate-slide/route.ts:80` calls `onContentEdited(service, co.id, null)` with the identical single-store void and no `review_status` reset. It was out of scope for PR #422 (it mutates carousel slides, a narrower surface), but the same edit-then-publish bypass applies to a non-regulated approved carousel. Apply the same `review_status -> draft` reset there in a follow-up.
+**Latent sibling — `regenerate-slide` shares the same gap, and as of 2026-07-27 it is STILL OPEN.** `src/app/api/content-feed/[id]/regenerate-slide/route.ts:86` calls `onContentEdited(service, co.id, null)` with the identical single-store void and no `review_status` reset. It was out of scope for PR #422 (it mutates carousel slides, a narrower surface), and no issue or plan tracks the follow-up.
+
+Its blast radius has since widened. When this was written the only consumer of the stale `'approved'` was the content-feed publish route (an internal dry run). ENG-89 then shipped `blockedByApprovalGate`, which reads **the same legacy column** — `src/lib/social/verify-ownership.ts:57`: `if (output.review_status === 'approved' || output.review_status === 'published')`. All six outward-posting publish surfaces now gate on it (see [`publish-surfaces-must-all-enforce-the-approval-gate.md`](../conventions/publish-surfaces-must-all-enforce-the-approval-gate.md)). So a regenerated slide on an approved non-regulated carousel is one click from a client's live social accounts, not just from an internal status flip. Apply the same `review_status -> draft` reset there.
 
 ## Related Issues
 
 - **Sibling (same family):** [`fail-closed-compliance-guards-two-bypass-classes.md`](./fail-closed-compliance-guards-two-bypass-classes.md) — bypass classes one and two (derived-classification precedence; detection-without-enforcement). This is class three: **two-store drift** — the void and the gate read different approval columns. Shared lesson across all three: verify the guard/void reads or writes the *actual* enforced state, not a proxy (class 1), a log (class 2), or the wrong store (class 3).
+- **Class four (different directory):** [`../conventions/a-publish-gate-must-judge-the-string-that-actually-ships.md`](../conventions/a-publish-gate-must-judge-the-string-that-actually-ships.md) — post-guard transformation: the gate judges the right value about the right piece, but a truncation/split/substitution between the gate and the wire means the platform receives a different string. Filed under the conventions category rather than this one. Its shape is *temporal* (right value, wrong moment) where classes 1-3 are all *identity* (wrong label, wrong signal, wrong store).
 - **Predecessor:** [`compliance-gate-ungated-social-caption-bypass.md`](./compliance-gate-ungated-social-caption-bypass.md) — the original "a field outside the guarded artifact carries content past the gate" bypass in this pipeline.
 - **Source:** PR #422 (text content editing surface, ENG-31/32/33) — this was one of 10 P1s found in review and fixed before merge; the multi-agent review comment on that PR has the full set.

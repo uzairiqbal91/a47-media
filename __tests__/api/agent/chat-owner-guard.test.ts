@@ -1,35 +1,50 @@
-/**
- * U9 — the staff post-guardrail (R13) + conversation-owner stamping (R12) in the chat route.
- *
- * A STAFF actor (via:'staff') may only post into a conversation they started; posting into a
- * conversation started by anyone else (the client or another staffer) is 403'd before any task is
- * created. The workspace owner (via:'owner') is unaffected on their own conversations, and a legacy
- * NULL-owner thread is treated as open (bounded fail-open). A NEW conversation is stamped
- * started_by = the sender. We mock only the DB/loop; this proves the wiring.
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
-vi.mock('@/lib/supabase/server', () => ({
-  createClient: vi.fn(),
-  createServiceClient: vi.fn(),
+const mocks = vi.hoisted(() => ({
+  getUser: vi.fn(),
+  resolveWorkspaceActor: vi.fn(),
+  createAgentTurn: vi.fn(),
+  dispatchAgentTask: vi.fn(),
+  getRun: vi.fn(),
+  createUIMessageStreamResponse: vi.fn((input: { headers?: HeadersInit }) => {
+    return new Response('stream', { headers: input.headers })
+  }),
 }))
-vi.mock('@/lib/agent/agent-loop', () => ({ runAgentLoop: vi.fn() }))
+
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: vi.fn(async () => ({ auth: { getUser: mocks.getUser } })),
+}))
 vi.mock('@/lib/workspace/resolve-workspace-actor', async () => {
   const actual = await vi.importActual<typeof import('@/lib/workspace/resolve-workspace-actor')>(
     '@/lib/workspace/resolve-workspace-actor',
   )
-  return { ...actual, resolveWorkspaceActor: vi.fn() }
+  return { ...actual, resolveWorkspaceActor: mocks.resolveWorkspaceActor }
 })
+vi.mock('@/lib/agent/durable/task-store', () => ({
+  createAgentTurn: mocks.createAgentTurn,
+}))
+vi.mock('@/lib/agent/durable/dispatcher', () => ({
+  dispatchAgentTask: mocks.dispatchAgentTask,
+}))
+vi.mock('workflow/api', () => ({
+  getRun: mocks.getRun,
+}))
+vi.mock('@ai-sdk/workflow', () => ({
+  createModelCallToUIChunkTransform: vi.fn(() => new TransformStream()),
+}))
+vi.mock('ai', () => ({
+  createUIMessageStreamResponse: mocks.createUIMessageStreamResponse,
+}))
 
-import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { POST } from '@/app/api/agent/[workspaceId]/chat/route'
 
-const WS = '11111111-1111-1111-1111-111111111111'
-const STAFF = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
-const OTHER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
-const getUser = vi.fn()
+const WS = '11111111-1111-4111-8111-111111111111'
+const STAFF = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const OTHER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const TASK = '22222222-2222-4222-8222-222222222222'
+const CONVERSATION = '33333333-3333-4333-8333-333333333333'
+const MESSAGE = '44444444-4444-4444-8444-444444444444'
 
 function req(body: Record<string, unknown>) {
   return new NextRequest(`http://localhost/api/agent/${WS}/chat`, {
@@ -40,45 +55,18 @@ function req(body: Record<string, unknown>) {
 }
 const PARAMS = { params: Promise.resolve({ workspaceId: WS }) }
 
-/** A chainable service client: agent_tasks count → 0; agent_conversations select → `conversation`;
- *  inserts capture their row + return an id. */
-function makeServiceClient(cfg: {
-  conversation?: { id: string; started_by: string | null } | null
-  onConvInsert?: (row: Record<string, unknown>) => void
-  onTaskInsert?: (row: Record<string, unknown>) => void
-}) {
-  const state = { table: '', op: 'select' as 'select' | 'insert' }
-  const b: Record<string, unknown> = {}
-  b.from = (t: string) => { state.table = t; state.op = 'select'; return b }
-  b.select = () => b
-  b.eq = () => b
-  b.in = () => Promise.resolve({ count: 0 }) // agent_tasks concurrency check terminal
-  b.insert = (row: Record<string, unknown>) => {
-    state.op = 'insert'
-    if (state.table === 'agent_conversations') cfg.onConvInsert?.(row)
-    if (state.table === 'agent_tasks') cfg.onTaskInsert?.(row)
-    return b
-  }
-  b.single = () => {
-    if (state.table === 'agent_conversations' && state.op === 'select') {
-      return Promise.resolve({ data: cfg.conversation ?? null, error: cfg.conversation ? null : { message: 'nf' } })
-    }
-    if (state.table === 'agent_conversations' && state.op === 'insert') {
-      return Promise.resolve({ data: { id: 'new-conv' }, error: null })
-    }
-    if (state.table === 'agent_tasks' && state.op === 'insert') {
-      return Promise.resolve({ data: { id: 'task-1' }, error: null })
-    }
-    return Promise.resolve({ data: null, error: null })
-  }
-  return b
-}
-
 function mockActor(via: 'owner' | 'staff') {
-  vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+  const conversationQuery = {
+    select: vi.fn(),
+    eq: vi.fn(),
+    maybeSingle: vi.fn(async () => ({ data: { archived_at: null }, error: null })),
+  }
+  conversationQuery.select.mockReturnValue(conversationQuery)
+  conversationQuery.eq.mockReturnValue(conversationQuery)
+  mocks.resolveWorkspaceActor.mockResolvedValue({
     ok: true,
     workspace: { id: WS, created_by: via === 'owner' ? STAFF : OTHER, onboarding_status: 'onboarded' },
-    client: {} as never,
+    client: { from: vi.fn(() => conversationQuery) } as never,
     workspaceId: WS,
     actorUserId: STAFF,
     via,
@@ -87,76 +75,66 @@ function mockActor(via: 'owner' | 'staff') {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  getUser.mockResolvedValue({ data: { user: { id: STAFF } } })
-  vi.mocked(createClient).mockResolvedValue({ auth: { getUser } } as never)
+  mocks.getUser.mockResolvedValue({ data: { user: { id: STAFF } } })
+  mocks.createAgentTurn.mockResolvedValue({
+    id: TASK,
+    conversationId: CONVERSATION,
+    messageId: MESSAGE,
+    created: true,
+  })
+  mocks.dispatchAgentTask.mockResolvedValue({ taskId: TASK, runId: 'vendor-run-1', started: true, won: true })
+  const readable = Object.assign(new ReadableStream(), {
+    pipeThrough: vi.fn(() => new ReadableStream()),
+  })
+  mocks.getRun.mockReturnValue({ getReadable: vi.fn(() => readable) })
 })
 
-describe('agent chat — staff post-guardrail (R13)', () => {
-  it('403s a staffer posting into a conversation the CLIENT started', async () => {
+describe('agent chat conversation ownership guard', () => {
+  it('maps the create_agent_turn conversation-owner guard to 403 before dispatching', async () => {
     mockActor('staff')
-    const onTaskInsert = vi.fn()
-    vi.mocked(createServiceClient).mockResolvedValue(
-      makeServiceClient({ conversation: { id: 'c1', started_by: OTHER }, onTaskInsert }) as never,
+    mocks.createAgentTurn.mockRejectedValue(
+      new Error('conversation was started by someone else; start a new chat'),
     )
-    const res = await POST(req({ conversation_id: 'c1' }), PARAMS)
+
+    const res = await POST(req({ conversation_id: CONVERSATION }), PARAMS)
+
     expect(res.status).toBe(403)
     expect((await res.json()).error).toMatch(/start a new chat/i)
-    expect(onTaskInsert).not.toHaveBeenCalled() // rejected before any task/charge
+    expect(mocks.dispatchAgentTask).not.toHaveBeenCalled()
   })
 
-  it('403s a staffer posting into ANOTHER staffer’s conversation', async () => {
+  it('delegates an existing staff-started conversation to the durable turn RPC', async () => {
     mockActor('staff')
-    const onTaskInsert = vi.fn()
-    vi.mocked(createServiceClient).mockResolvedValue(
-      makeServiceClient({ conversation: { id: 'c2', started_by: 'cccccccc-cccc-cccc-cccc-cccccccccccc' }, onTaskInsert }) as never,
-    )
-    const res = await POST(req({ conversation_id: 'c2' }), PARAMS)
-    expect(res.status).toBe(403)
-    expect(onTaskInsert).not.toHaveBeenCalled()
-  })
 
-  it('lets a staffer continue a conversation they STARTED (→ task created, 200)', async () => {
-    mockActor('staff')
-    const onTaskInsert = vi.fn()
-    vi.mocked(createServiceClient).mockResolvedValue(
-      makeServiceClient({ conversation: { id: 'c3', started_by: STAFF }, onTaskInsert }) as never,
-    )
-    const res = await POST(req({ conversation_id: 'c3' }), PARAMS)
+    const res = await POST(req({ conversation_id: CONVERSATION }), PARAMS)
+
     expect(res.status).toBe(200)
-    expect(onTaskInsert).toHaveBeenCalledTimes(1)
+    expect(mocks.createAgentTurn).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceId: WS,
+      actorUserId: STAFF,
+      conversationId: CONVERSATION,
+      instruction: 'hello',
+    }))
+    expect(mocks.dispatchAgentTask).toHaveBeenCalledWith(TASK)
   })
 
-  it('does NOT block a legacy NULL-owner conversation (bounded fail-open)', async () => {
+  it('lets the durable turn RPC create and stamp a new conversation', async () => {
     mockActor('staff')
-    const onTaskInsert = vi.fn()
-    vi.mocked(createServiceClient).mockResolvedValue(
-      makeServiceClient({ conversation: { id: 'c4', started_by: null }, onTaskInsert }) as never,
-    )
-    const res = await POST(req({ conversation_id: 'c4' }), PARAMS)
-    expect(res.status).toBe(200)
-    expect(onTaskInsert).toHaveBeenCalledTimes(1)
-  })
+    mocks.createAgentTurn.mockResolvedValue({
+      id: TASK,
+      conversationId: CONVERSATION,
+      messageId: MESSAGE,
+      created: true,
+    })
 
-  it('lets the workspace OWNER post into any conversation in their workspace', async () => {
-    mockActor('owner')
-    const onTaskInsert = vi.fn()
-    vi.mocked(createServiceClient).mockResolvedValue(
-      makeServiceClient({ conversation: { id: 'c5', started_by: OTHER }, onTaskInsert }) as never,
-    )
-    const res = await POST(req({ conversation_id: 'c5' }), PARAMS)
-    expect(res.status).toBe(200)
-    expect(onTaskInsert).toHaveBeenCalledTimes(1)
-  })
-
-  it('stamps started_by = the sender on a NEW conversation (R12)', async () => {
-    mockActor('staff')
-    const onConvInsert = vi.fn()
-    vi.mocked(createServiceClient).mockResolvedValue(
-      makeServiceClient({ onConvInsert }) as never, // no conversation_id → create branch
-    )
     const res = await POST(req({}), PARAMS)
+
     expect(res.status).toBe(200)
-    expect(onConvInsert).toHaveBeenCalledTimes(1)
-    expect(onConvInsert.mock.calls[0][0]).toMatchObject({ workspace_id: WS, started_by: STAFF })
+    expect(mocks.createAgentTurn).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceId: WS,
+      actorUserId: STAFF,
+      conversationId: undefined,
+    }))
+    expect(res.headers.get('x-a47-conversation-id')).toBe(CONVERSATION)
   })
 })

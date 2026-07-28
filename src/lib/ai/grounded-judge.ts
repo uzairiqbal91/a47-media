@@ -67,6 +67,22 @@ const JUDGE_MAX_TOKENS = 200
  *  bytes, but a defensive cap here keeps a runaway body out of the prompt. */
 const MAX_JUDGE_BODY_LENGTH = 12_000
 
+/**
+ * Cap for the `untrustedText` slot on the TWO-BLOCK (U8) path only — symmetric with
+ * {@link MAX_CHECKED_BODY_LENGTH} below.
+ *
+ * WHY ASYMMETRIC (ENG-135 U4). The single-block U2 caller sends ONE page, so 12k is generous. The
+ * two-block U8 caller sends N verified excerpts concatenated — at MAX_SOURCES = 5 × EXCERPT_MAX_CHARS
+ * = 4,000 that is ≈20.2k, which the 12k cap would silently truncate, dropping the LAST sources out of
+ * the judge's view entirely. A source the judge cannot see is a claim it will call unsupported: a
+ * fail-closed block caused by our own budget. `buildVerifiedSet` additionally budgets PER SOURCE
+ * against this number, so N excerpts always fit whatever it is — the two guards are deliberately
+ * belt-and-braces, since a future MAX_SOURCES bump would otherwise re-open the silent drop.
+ * Residual: a set that somehow exceeds this is still truncated at the tail, exactly as
+ * MAX_CHECKED_BODY_LENGTH truncates an over-long body.
+ */
+export const MAX_MULTI_SOURCE_BODY_LENGTH = 24_000
+
 /** Cap for the optional `checkedText` slot (U8's shipping article body). Larger than the source cap
  *  because a long-form blog/newsletter body is the thing being checked and must not be truncated to a
  *  fragment the way the 12k source cap would; the claim check runs ONCE per publish, so the extra
@@ -207,7 +223,10 @@ export async function judgeGrounded(args: JudgeGroundedArgs): Promise<GroundedVe
   // inner sanitisation BEFORE this real wrapper is appended.
   const nonce = randomBytes(6).toString('hex')
   const tag = `${SOURCE_BODY_BASE_TAG}_${nonce}`
-  const wrappedSource = wrapUserContent(tag, untrustedText, MAX_JUDGE_BODY_LENGTH)
+  // Cap by PATH: the single-block (U2) path keeps 12k byte-identically; the two-block (U8) path
+  // carries N verified excerpts rather than one page and gets the larger budget (ENG-135 U4).
+  const sourceCap = typeof checkedText === 'string' ? MAX_MULTI_SOURCE_BODY_LENGTH : MAX_JUDGE_BODY_LENGTH
+  const wrappedSource = wrapUserContent(tag, untrustedText, sourceCap)
 
   // OPTIONAL second block (U8): the semi-trusted text to CHECK against the source text. It gets its
   // OWN nonce-suffixed, strip-list-registered wrap so an injected directive in the body can't break

@@ -11,7 +11,8 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
-  MAX_BATCH_SIZE,
+  IMAGE_CREDITS_PER_IMAGE,
+  maxBatchFor,
   MAX_REFERENCE_IMAGE_SIZE,
   STORAGE_BUCKET,
   VALID_MODELS,
@@ -126,7 +127,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Validate count — GPT Image 2 limited to 1 per request (takes 60-200s per image)
-    const maxBatch = isGpt ? 1 : MAX_BATCH_SIZE
+    const maxBatch = maxBatchFor(model as ImageModelId)
     const batchCount = Math.min(Math.max(Math.floor(count), 1), maxBatch)
 
     // Validate negative prompt
@@ -159,7 +160,7 @@ export async function POST(request: NextRequest) {
 
     // Deduct credits before generation (1 credit per image, atomic)
     const serviceClient = await createServiceClient()
-    const creditCost = batchCount  // 1 credit per image
+    const creditCost = batchCount * IMAGE_CREDITS_PER_IMAGE
 
     const { error: deductError } = await serviceClient.rpc('deduct_credits', {
       p_publisher_id: user.id,

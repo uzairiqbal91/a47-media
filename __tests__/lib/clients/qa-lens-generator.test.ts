@@ -214,11 +214,15 @@ describe('generateQaLensForClient', () => {
         createdByUserId: USER_ID,
         jsonPayload: expect.objectContaining({
           extraction_method: 'qa',
-          is_definitive: false,
           qa_lens_md: VALID_LENS_MARKDOWN,
         }),
       })
     )
+    // ENG-173: `is_definitive` is a COLUMN. The payload must NOT carry a copy —
+    // `objectContaining` ignores extra keys, so assert the absence explicitly or
+    // a reintroduced duplicate sails through.
+    const [, args] = vi.mocked(insertLensVersion).mock.calls[0]
+    expect(args.jsonPayload).not.toHaveProperty('is_definitive')
   })
 
   it('includes captured answers in the AI user prompt', async () => {

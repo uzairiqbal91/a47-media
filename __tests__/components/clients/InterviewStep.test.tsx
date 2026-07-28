@@ -15,7 +15,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import type { ClientInterview } from '@/types/database'
-import type { LensVersionLite } from '@/components/clients/ClientDetailLayout'
+import type { LensVersionLite } from '@/lib/clients/lens-types'
 
 const { toastSpy } = vi.hoisted(() => ({
   toastSpy: { success: vi.fn(), error: vi.fn() },

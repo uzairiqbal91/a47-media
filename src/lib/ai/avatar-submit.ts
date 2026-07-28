@@ -24,6 +24,7 @@ import {
   isAvatarStudioEnabled,
   getPresetById,
   calculateAvatarCreditCost,
+  assertAvatarDurationWithinLimit,
   MAX_SCRIPT_CHARS,
   AVATAR_MIN_CREDIT_FLOOR,
   MAX_HEYGEN_CONCURRENT,
@@ -248,10 +249,17 @@ export async function submitAvatarGeneration(
     const tts = new ElevenLabsProvider()
     wav = await tts.synthesize(tts.prepareText(script), voiceRow.elevenlabs_voice_id)
   } catch (err) {
-    console.error('[avatar-submit] TTS failed:', err instanceof Error ? err.message : err)
+    console.error('[avatar-submit] TTS failed', {
+      errorClass: err instanceof Error ? err.name : typeof err,
+    })
     throw new AvatarSubmitError('Voice synthesis failed. Try a different voice or a shorter script.', 502)
   }
   const audioSec = wavDurationSeconds(wav)
+  try {
+    assertAvatarDurationWithinLimit(audioSec)
+  } catch {
+    throw new AvatarSubmitError('Synthesized audio duration is invalid or exceeds the 5-minute limit.', 400)
+  }
   const credits = calculateAvatarCreditCost(audioSec)
 
   // ---- insert row first, pre-stamped with the amount we are about to charge ----
@@ -287,7 +295,7 @@ export async function submitAvatarGeneration(
     throw new AvatarSubmitError('Studio busy — all avatar slots are in use. Try again shortly.', 429)
   }
   if (claim.kind === 'insert_failed') {
-    console.error('[avatar-submit] insert failed:', claim.message)
+    console.error('[avatar-submit] insert failed', { failureClass: 'database_insert' })
     throw new AvatarSubmitError('Could not start generation', 500)
   }
   const rowId = claim.rowId
@@ -313,7 +321,7 @@ export async function submitAvatarGeneration(
     if (insufficient) {
       throw new AvatarSubmitError(INSUFFICIENT_CREDITS_ERROR, 402, { required: credits })
     }
-    console.error('[avatar-submit] deduct failed:', deductErr.message)
+    console.error('[avatar-submit] deduct failed', { failureClass: 'credit_deduction' })
     throw new AvatarSubmitError('Credit deduction failed', 500)
   }
 
@@ -386,7 +394,7 @@ export async function submitAvatarGeneration(
     if (code === 'retryable') {
       throw new AvatarSubmitError('Studio busy — try again shortly.', 429)
     }
-    console.error('[avatar-submit] submit failed:', message)
+    console.error('[avatar-submit] submit failed', { failureClass: code })
     throw new AvatarSubmitError('Avatar generation failed', 502)
   }
 }

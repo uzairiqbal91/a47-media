@@ -1,155 +1,199 @@
-# Agent Architecture — Loop, Tools, Memory & Streaming
+# Agent Architecture
 
-**Last Updated: March 18, 2026**
+Last updated: July 24, 2026
 
-## Overview
+The production agent runtime is WorkflowAgent on Vercel Workflow, backed by Supabase task, message, wait, approval, event, and effect-ledger tables. One human chat instruction creates one durable `agent_tasks` row and one Workflow run. The browser streams through the A47 task ID, not a vendor run ID, so work can continue after the initiating browser disconnects.
 
-Each client workspace has an AI agent that operators interact with via natural language chat. The agent executes multi-step content pipelines (search → angle → storyboard → content) autonomously, streaming progress via SSE.
+WorkflowAgent is the only active agent runtime. The request-bound loop, developer spike workflow, spike API routes, and spike UI are removed; there is no feature flag or workspace selector that can reactivate a second chat runtime.
 
-## Architecture
+## Runtime Flow
 
-```
-Operator sends message
-    ↓
-POST /api/agent/[workspaceId]/chat (SSE, maxDuration=300)
-    ↓
-Create agent_task (status: processing)
-    ↓
-CAS claim: processing → executing (TRIAGE #298)
-    ↓
-Build system prompt (workspace context)
-    ↓
-Agent Loop (max 15 iterations):
-    ├── Call OpenRouter (Claude Sonnet 4.5) with tools
-    ├── If text response → stream via SSE, persist to agent_messages
-    ├── If tool_call → execute tool, stream result, add to messages
-    ├── If complete_task called → mark task completed, stop
-    ├── If no tool_calls → set task to "paused" (multi-turn)
-    └── Check cancellation (AbortSignal + DB status check)
-    ↓
-SSE: done event
+```text
+Operator message
+  -> POST /api/agent/[workspaceId]/chat
+  -> create/bind agent_conversation, agent_message, agent_task
+  -> dispatch WorkflowAgent run
+  -> bind external_run_id to the A47 task
+  -> stream UI chunks through /tasks/[taskId]/stream
+  -> persist assistant/tool events to Supabase
+  -> wait for approval/input/effect observation when needed
+  -> mark completed, failed, cancelled, or needs_reconciliation
 ```
 
-## Agent Tools
+The chat UI uses `src/lib/agent/client/a47-workflow-chat-transport.ts`, an A47 wrapper around `WorkflowChatTransport`. It stores only:
 
-| Tool | Description | Maps To |
-|------|-------------|---------|
-| `search_articles` | Find trending articles for client | `news` table query with LIKE + recency filter |
-| `generate_full_pipeline` | Full content pipeline (angle → storyboard → content) | `prepareRun()` + `routeByFormat()` from orchestrator.ts |
-| `get_workspace_status` | Production status for this workspace | `workspace_content_stats` + recent content query |
-| `complete_task` | Signal task completion | Sets task status to `completed` |
+- A47 task ID,
+- conversation ID,
+- stream tail index.
 
-Tool definitions use OpenAI-compatible function schemas for OpenRouter. LLM arguments are validated server-side (enum checks, LIKE metachar escaping).
+It never stores raw vendor run IDs. Reconnect maps the A47 task ID to `/api/agent/[workspaceId]/tasks/[taskId]/stream`.
 
-## SSE Event Protocol
+## Tool Surfaces
 
-```typescript
-type AgentSSEEvent =
-  | { type: 'text_delta'; content: string }
-  | { type: 'tool_call_start'; toolName: string; toolCallId: string }
-  | { type: 'tool_call_result'; toolCallId: string; result: unknown; success: boolean }
-  | { type: 'status'; message: string }
-  | { type: 'error'; message: string; recoverable: boolean }
-  | { type: 'done'; messageId: string }
-```
+The canonical tool registry is `src/lib/agent/tool-registry.ts`. It declares exactly 20 tools:
 
-First `status` event contains `{ conversationId, taskId }` as JSON for client to track.
+1. `research_topic`
+2. `search_articles`
+3. `generate_full_pipeline`
+4. `get_workspace_status`
+5. `review_content`
+6. `list_content_feed`
+7. `publish_content`
+8. `get_video_assembly`
+9. `reorder_video_scenes`
+10. `render_video`
+11. `generate_video`
+12. `generate_avatar`
+13. `get_avatar_status`
+14. `list_avatars`
+15. `delete_avatar`
+16. `resolve_partial_video`
+17. `complete_task`
 
-## Task Status Flow
+Every registry entry has:
 
-```
-pending → processing → executing → completed
-                                  → failed
-                                  → cancelled
-         processing → paused (multi-turn: agent returns text without complete_task)
-```
+- input/output schema,
+- safe output projection,
+- execution class,
+- approval policy,
+- retry policy,
+- operation keys,
+- credit ceiling.
 
-- **CAS guard** (TRIAGE #298): `processing → executing` transition prevents double-execution
-- **Pause/resume** (TRIAGE #290): paused tasks resume when next user message creates new task on same `conversation_id`
-- **Two-phase cancellation**: client AbortController + DB status check per iteration
+Workflow adapters are built by `src/workflows/agent-tool-adapters.ts` from the registry. Executor handlers are aggregated by `src/lib/agent/effects/handlers/default.ts`. Parity is enforced by `__tests__/integration/agent-tool-parity.test.ts`.
 
-## System Prompt Construction
+## Execution Classes
 
-Built by `workspace-context.ts`:
+| Class | Executes Where | Examples |
+| --- | --- | --- |
+| `read` | Control plane | `search_articles`, `get_workspace_status`, `list_content_feed` |
+| `local_cas` | Control plane | `review_content`, `reorder_video_scenes` |
+| `control` | Workflow/control plane | `complete_task` |
+| `external_effect` | Embedded executor or optional isolated executor | `research_topic`, `publish_content`, `delete_avatar` |
+| `async_effect` | Embedded/isolated executor + observation | `render_video`, `generate_video`, `generate_avatar`, `resolve_partial_video` |
 
-1. **Identity** — agent role, capabilities, safety rules
-2. **House Lens** — brand voice from lens markdown (via `lensDataToMarkdown`)
-3. **Brand Kit** — primary/secondary colors
-4. **Brand Documents** — RAG retrieval via `fetchBrandContext()` (max 2000 chars)
-5. **Recent Content History** — last 10 items with status counts
-6. **Custom Instructions** — operator-editable (max 2000 chars, delimited with `<operator_instructions>` tags per TRIAGE #292)
+Local tools may intentionally have no executor handler. Effect tools must have one default executor handler.
 
-## Conversation Windowing
+## Approval And Input Waits
 
-- **History loading**: Most recent 20 messages (fetched DESC, reversed)
-- **In-loop cap**: 40 messages max — trims to system prompt + tail when exceeded
-- **Token cost estimate**: ~$0.25-0.70 per task (5-15 iterations average)
+Approvals and user input use private hook tokens derived server-side from:
 
-## Security
+- task ID,
+- wait type,
+- wait sequence,
+- `AGENT_WAIT_TOKEN_SECRET`.
 
-- **Workspace ID from URL** — never from LLM tool call output
-- **Per-tool authorization re-verification** — `resolveWorkspaceActor()` (`created_by = actor OR is_staff(actor)`) runs at the start of *every* `executeAgentTool()` call, not once per turn: authorizing at claim time would widen the revocation window from one tool call to the whole turn plus queue latency
-- **The actor is the human who sent the message** (`agent_tasks.triggered_by`) — never the workspace creator, never an anonymous service identity
-- **Tool policy** — `agent_config.enabledTools` gates which tools exist for a workspace, and `publish_content` is **off by default** (`src/lib/agent/tool-policy.ts`). Enforced twice: the definitions sent to the model are filtered, *and* the executor re-checks, because a model can call a tool it was never offered
-- **Rate limiting** — max 3 concurrent tasks per workspace, 10K char message limit
-- **Error sanitization** — OpenRouter errors replaced with generic message; non-OpenRouter errors truncated to 200 chars
+Browsers receive only safe wait summaries:
+
+- approval ID,
+- safe action summary,
+- quoted max credits,
+- wait sequence for user input.
+
+Approval decisions go through `/api/agent/[workspaceId]/approvals/[approvalId]/decision`. User input goes through `/api/agent/[workspaceId]/tasks/[taskId]/input`. Neither route accepts or exposes hook tokens.
+
+`publish_content`, destructive avatar deletion, and accepting partial video output require exact action-bound approval. The action hash binds current resource versions, platform/account, and quoted credits.
+
+## Effect Executor
+
+The effect executor is an execution layer, not necessarily a second deployment. By default, the control plane calls `executeDefaultAgentEffectCommand()` in-process. When `AGENT_EFFECT_EXECUTOR_URL` is configured, the control plane instead sends the same typed command to `/api/internal/agent-effects` on an isolated deployment, where the route verifies Vercel OIDC before calling the shared default executor.
+
+Executor command safety:
+
+- command schema versioned by `AGENT_EFFECT_PROTOCOL_VERSION`,
+- task must be `workflow-agent-v1`,
+- actor reauthorization runs for every side effect,
+- workspace tool policy is rechecked,
+- approval is revalidated against the current action,
+- deterministic ledger identity prevents duplicate paid submissions,
+- submitted effects are observed instead of resubmitted.
+
+`src/lib/agent/effects/default-executor.ts` is the single audited composition root for provider handlers in both modes. `executeAgentEffectCommand()` owns the `PostgresEffectLedger` and all authorization and policy checks. Workflow and public agent routes cannot import provider handlers or the ledger directly; `scripts/verify-agent-runtime-boundaries.mjs` enforces that boundary.
+
+## Cancellation
+
+Stop is two-phase:
+
+1. Browser calls `/api/agent/[workspaceId]/tasks/[taskId]/cancel`.
+2. UI aborts only its local stream reader.
+
+The task enters `cancelling`. It is marked `cancelled` only when the cancellation settlement proves every effect is terminal and no effect is indeterminate. Unresolved effects move the task to `needs_reconciliation`.
+
+## Reconciliation
+
+`/api/cron/agent-reconcile` runs every minute under `CRON_SECRET`. It repairs known cross-system windows:
+
+- committed task with no run dispatch,
+- unbound candidate run,
+- terminal Workflow state missing from DB,
+- approval/input wake retry,
+- stale pre-submit claim reclaim,
+- submitted effect observation,
+- cancellation settlement,
+- stale capacity release,
+- Mission Control escalation.
+
+The reconciler never resubmits an external provider effect.
+
+## Mission Control
+
+Mission Control lists human-actionable agent exceptions across all clients:
+
+- `agent_dispatch_stuck`
+- `agent_wait_stuck`
+- `agent_effect_indeterminate`
+- `agent_cancel_pending`
+- `agent_partial_publish`
+- `agent_configuration_failed`
+
+Rows link to `/w/[workspaceId]?task=[taskId]` and include safe detail fields only: status/reason/stage/workflow/error identifiers, never hook tokens or raw provider payloads.
 
 ## Database Tables
 
-### `agent_conversations`
-| Column | Type |
-|--------|------|
-| `id` | uuid PK |
-| `workspace_id` | uuid FK → client_workspaces |
-| `created_at` | timestamptz |
+Core tables:
 
-### `agent_messages`
-| Column | Type |
-|--------|------|
-| `id` | uuid PK |
-| `conversation_id` | uuid FK → agent_conversations (CASCADE) |
-| `workspace_id` | uuid FK → client_workspaces |
-| `role` | text (user, agent, system) |
-| `message_type` | text (text, status, content_preview, structured_choice, error, tool_call) |
-| `content` | text |
-| `metadata` | jsonb (taskId, toolName, toolCallId, args, iteration) |
+- `agent_conversations`
+- `agent_messages`
+- `agent_tasks`
+- `agent_task_events`
+- `agent_approval_requests`
+- `agent_task_inputs`
+- `agent_runtime.effects`
+- `agent_runtime.effect_operations`
 
-Broadcast trigger on INSERT for Realtime notifications.
+Important invariants:
 
-### `agent_tasks`
-| Column | Type |
-|--------|------|
-| `id` | uuid PK |
-| `workspace_id` | uuid FK → client_workspaces |
-| `triggered_by` | uuid FK → auth.users |
-| `trigger_type` | text (chat, automation, cron) |
-| `conversation_id` | uuid FK → agent_conversations |
-| `status` | text — this codebase writes `pending, processing, executing, paused, completed, failed, cancelled` |
-| `task_type` | text |
-| `input` | jsonb |
-| `output` | jsonb |
-| `error` | text |
-| `steps` | jsonb array |
+- `agent_tasks.triggered_by` is the human actor.
+- `agent_tasks.external_run_id` is server-managed.
+- `agent_task_events` are unique by `(task_id, event_key)`.
+- approvals are unique by task/tool call/action state.
+- task input rows are idempotent by wait sequence and client request ID.
+- effect operations are idempotent by canonical tool args and operation key.
 
-Partial indexes on `(workspace_id, status)` and `(status, created_at)` for drain queries.
+## Security
 
-> **`agent_tasks_status_check` is a superset, not this list.** The live DB constraint additionally
-> tolerates the durable-runtime lifecycle present in prod rows (`queued, dispatching, cancelling,
-> in_flight, done, incomplete, running, waiting, needs_reconciliation`). The constraint is deliberately
-> a UNION of both vocabularies so neither this codebase nor the (separately-owned) durable runtime
-> 23514s — see `supabase/migrations/20260723_fix_agent_tasks_status_check.sql`. Application code in this
-> repo still only reads/writes the seven values above.
+- Workspace authorization is `created_by = actor OR is_staff(actor)` through `resolveWorkspaceActor()`.
+- Side-effect executors reauthorize the human actor on every call.
+- `agent_config.enabledTools` is enforced in the model tool list and again in executor code.
+- `publish_content` is gated and off by default.
+- Raw provider request bodies, private args, authorization headers, and hook tokens must not be logged.
+- Public agent routes must not import private wait-token or Postgres effect-ledger primitives.
 
 ## File Locations
 
 | Purpose | Path |
-|---------|------|
-| Core agent loop | `src/lib/agent/agent-loop.ts` |
-| Tool definitions + executors | `src/lib/agent/agent-tools.ts` |
-| System prompt builder | `src/lib/agent/workspace-context.ts` |
-| Confidence scorer | `src/lib/agent/confidence-scorer.ts` |
-| Chat SSE endpoint | `src/app/api/agent/[workspaceId]/chat/route.ts` |
-| Pipeline orchestrator | `src/lib/automation/orchestrator.ts` |
-| Chat UI | `src/components/workspace/ChatPanel.tsx` |
-| Chat messages | `src/components/workspace/ChatMessage.tsx` |
-| Chat persistence wrapper | `src/components/workspace/ChatPanelWrapper.tsx` |
+| --- | --- |
+| Workflow turn | `src/workflows/agent-turn.ts` |
+| Workflow tool adapters | `src/workflows/agent-tool-adapters.ts` |
+| Tool registry | `src/lib/agent/tool-registry.ts` |
+| Effect client | `src/lib/agent/effects/client.ts` |
+| Effect executor | `src/lib/agent/effects/executor.ts` |
+| Default executor composition | `src/lib/agent/effects/default-executor.ts` |
+| Default executor handlers | `src/lib/agent/effects/handlers/default.ts` |
+| Task store | `src/lib/agent/durable/task-store.ts` |
+| Wait resume helpers | `src/lib/agent/durable/waits.ts` |
+| Reconciler | `src/lib/agent/durable/reconciler.ts` |
+| Chat route | `src/app/api/agent/[workspaceId]/chat/route.ts` |
+| Task stream route | `src/app/api/agent/[workspaceId]/tasks/[taskId]/stream/route.ts` |
+| Executor route | `src/app/api/internal/agent-effects/route.ts` |
+| Runtime runbook | `docs/runbooks/agent-workflow-runtime.md` |

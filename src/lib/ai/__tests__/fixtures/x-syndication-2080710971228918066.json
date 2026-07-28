@@ -1,0 +1,31 @@
+{
+  "__typename": "Tweet",
+  "created_at": "2026-07-24T17:45:27.000Z",
+  "display_text_range": [
+    0,
+    184
+  ],
+  "entities": {
+    "urls": [
+      {
+        "display_url": "x.com/i/article/2080\u2026",
+        "expanded_url": "http://x.com/i/article/2080703729385512960",
+        "indices": [
+          161,
+          184
+        ],
+        "url": "https://t.co/6DZwSrZjE9"
+      }
+    ]
+  },
+  "id_str": "2080710971228918066",
+  "text": "We removed ~80% of the Claude Code system prompt for our newest models, this is what we've learned about writing system prompts, skills and Claude.MDs for them. https://t.co/6DZwSrZjE9",
+  "user": {
+    "id_str": "352806502",
+    "name": "Thariq",
+    "screen_name": "trq212",
+    "verified": false
+  },
+  "lang": "en",
+  "possibly_sensitive": false
+}

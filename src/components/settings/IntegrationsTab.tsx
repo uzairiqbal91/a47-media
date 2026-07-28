@@ -73,10 +73,13 @@ export function IntegrationsTab({ publisher_id, socialConnections }: Integration
 
     const refreshConnections = async () => {
       const supabase = createClient()
+      // Personal scope only — see use-social-connections.ts. `select('*')` also
+      // shipped postforme_account_id to the browser; enumerate public columns.
       const { data } = await supabase
         .from('social_connections')
-        .select('*')
+        .select('id, platform, connected, connected_at, platform_username, platform_user_id')
         .eq('publisher_id', publisher_id)
+        .is('client_workspace_id', null)
 
       if (data) setLocalConnections(data)
     }

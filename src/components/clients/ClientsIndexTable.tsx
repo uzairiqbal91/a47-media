@@ -56,7 +56,7 @@ export function ClientsIndexTable({ clients }: ClientsIndexTableProps) {
     <div className="space-y-4">
       <div className="flex items-center justify-end gap-3">
         <Link
-          href="/dashboard/clients/archived"
+          href="/mission-control/archived"
           className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors"
         >
           <Archive className="w-4 h-4" />

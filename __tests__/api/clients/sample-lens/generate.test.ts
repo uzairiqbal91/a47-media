@@ -253,7 +253,10 @@ describe('generateSampleLensForClient — happy path persistence', () => {
     expect(persistArgs.jsonPayload.extraction_method).toBe('samples')
     expect(persistArgs.jsonPayload.sample_count).toBe(3)
     expect(persistArgs.jsonPayload.sample_lens_md).toBe(VALID_LENS_MARKDOWN)
-    expect(persistArgs.jsonPayload.is_definitive).toBe(false)
+    // ENG-173: `is_definitive` is a COLUMN on `lens_versions`. The payload used to
+    // carry a generate-time copy that nothing kept in sync; it is deleted, and a
+    // sample lens has no Definitive concept at all.
+    expect(persistArgs.jsonPayload).not.toHaveProperty('is_definitive')
     // Spot-check that parsed lens fields landed in the payload.
     expect(persistArgs.jsonPayload.brand_voice).toMatch(/Confident/)
     expect(persistArgs.jsonPayload.target_audience).toMatch(/SaaS founders/)

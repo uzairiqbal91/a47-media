@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { verifyContentOutputOwnership } from '@/lib/social/verify-ownership'
+import {
+  APPROVAL_REQUIRED_MESSAGE,
+  blockedByApprovalGate,
+  verifyContentOutputOwnership,
+  verifyContentOutputWorkspace,
+} from '@/lib/social/verify-ownership'
 import type { ContentOutputDetails } from '@/types/content-output'
 import {
   tryClaimPostUpload,
@@ -11,11 +16,21 @@ import {
 import { createPost, isTokenExpiredError, type PlatformConfigurations } from '@/lib/social/postforme-client'
 import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { applyCaptionSources } from '@/lib/content/publish-sources'
-import { beginPublishing, rollupFromPosts } from '@/lib/compliance/publish-state'
+import { beginPublishing } from '@/lib/compliance/publish-state'
+import {
+  resolveWorkspaceActor,
+  workspaceActorErrorResponse,
+} from '@/lib/workspace/resolve-workspace-actor'
+import { getPostablePlatforms } from '@/lib/social/posting-registry'
 
 export const maxDuration = 120
 
+// Typed twin of VALID_SOCIAL_PLATFORMS (src/lib/social/posting-registry.ts).
+// Kept local because this route needs the Set to narrow `platform` to
+// SocialPlatform; the shared constant is a ReadonlySet<string> and cannot.
+// Same six members — update both together.
 const VALID_PLATFORMS = new Set<SocialPlatform>(['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'])
 
 const PLATFORM_NAMES: Record<string, string> = {
@@ -43,11 +58,12 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json()
-    const { contentOutputId, platform, postType, payload } = body as {
+    const { contentOutputId, platform, postType, payload, workspaceId } = body as {
       contentOutputId: string
       platform: SocialPlatform
       postType?: string
       payload?: Record<string, unknown>
+      workspaceId?: string
     }
 
     if (!contentOutputId || !platform || !VALID_PLATFORMS.has(platform)) {
@@ -56,17 +72,54 @@ export async function POST(req: NextRequest) {
 
     const serviceClient = await createServiceClient()
 
-    // IDOR protection: verify the content output belongs to this user
-    const output = await verifyContentOutputOwnership(serviceClient, contentOutputId, user.id)
+    if (workspaceId) {
+      const actor = await resolveWorkspaceActor(
+        workspaceId,
+        user.id,
+        serviceClient,
+        { requireOnboarded: true },
+      )
+      if (!actor.ok) return workspaceActorErrorResponse(actor)
+    }
+
+    // IDOR protection: workspace publishes bind the output to the exact client;
+    // legacy/self-serve publishes retain their run-owner check.
+    const output = workspaceId
+      ? await verifyContentOutputWorkspace(serviceClient, contentOutputId, workspaceId)
+      : await verifyContentOutputOwnership(serviceClient, contentOutputId, user.id)
     if (!output) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    }
+
+    // Enforce the same format-aware matrix server-side. Hiding a button in the
+    // UI is not an authorization/content-validity boundary; a crafted request
+    // must not send a text-only output to YouTube or Instagram.
+    const { data: runFormat } = await serviceClient
+      .from('runs')
+      .select('format_specs!runs_format_spec_id_fkey(spec_name, format)')
+      .eq('id', output.run_id)
+      .single()
+    const rawFormatSpec = runFormat?.format_specs
+    const formatSpec = (Array.isArray(rawFormatSpec) ? rawFormatSpec[0] : rawFormatSpec) as
+      | { spec_name?: string; format?: string }
+      | null
+      | undefined
+    const eligible = getPostablePlatforms(
+      formatSpec?.format ?? '',
+      formatSpec?.spec_name ?? '',
+      output,
+    ).find((entry) => entry.platform === platform)
+    if (!eligible || (postType && postType !== eligible.postType)) {
+      return NextResponse.json(
+        { error: `${PLATFORM_NAMES[platform]} is not available for this output format.` },
+        { status: 422 },
+      )
     }
 
     // Compliance chokepoint (U6/KTD7): a regulated piece cannot publish without a valid
     // independent approval, an unchanged artifact, and a fresh ruleset. The caption that will
     // actually ship is pre-screened for prohibited phrases here (it is NOT covered by the approved
-    // artifact hash). No-op for non-regulated. LinkedIn/X re-run the chokepoint with their own
-    // caption inside the delegated routes below.
+    // artifact hash). No-op for non-regulated.
     // Research-source provenance gate (#provenance): a research-derived piece must ship its sources
     // with it — a full `Sources` footnote for text, a compact `Sources:` caption block (sized to the
     // platform limit) for video/graphic/audio. Refuse the publish if a derived piece has no
@@ -81,6 +134,30 @@ export async function POST(req: NextRequest) {
       )
     }
     const captionToPublish = sourced.caption
+    // Editorial approval gate — client-workspace content ONLY.
+    // `/api/content-feed/[id]/publish` already refuses anything not 'approved'
+    // or 'published', and this route is now a live posting surface for the very
+    // same client content (the workspace PublishDialog calls it), so without
+    // this a staff operator could post a client's draft or an explicitly
+    // REJECTED piece to their real social accounts.
+    //
+    // Keys on `output.client_workspace_id` — SERVER state — not the request's
+    // `workspaceId`. Gating on the request field would let a caller skip the
+    // check by omitting it: the request then falls to
+    // verifyContentOutputOwnership, which succeeds for the run's publisher, and
+    // a workspace owner is normally exactly that publisher.
+    //
+    // Placed AFTER the source-provenance 422 (never shadows it) but BEFORE the
+    // compliance chokepoint, whose beginPublishing would otherwise strand a
+    // refused regulated piece in the 'publishing' state.
+    // Self-serve content (NULL workspace) has no review workflow and is exempt.
+    const approval = await blockedByApprovalGate(output, (wsId) =>
+      isRegulatedWorkspace(serviceClient, wsId),
+    )
+    if (approval.blocked) {
+      return NextResponse.json({ error: approval.blocked }, { status: 400 })
+    }
+
     let clearance
     try {
       clearance = await assertPublishAllowed(serviceClient, contentOutputId, user.id, captionToPublish)
@@ -91,54 +168,34 @@ export async function POST(req: NextRequest) {
       throw e
     }
 
-    // LinkedIn: fall back to direct integration (Post for Me's LinkedIn OAuth is broken)
-    if (platform === 'linkedin') {
-      const linkedinEndpoint = postType === 'single_image_li'
-        ? '/api/linkedin/post-image'
-        : postType === 'multi_image_li'
-          ? '/api/linkedin/post-multi-image'
-          : '/api/linkedin/post-text'
-      const res = await fetch(new URL(linkedinEndpoint, req.url), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', cookie: req.headers.get('cookie') || '' },
-        body: JSON.stringify({ content_output_id: contentOutputId, text: captionToPublish }),
+    // Fail closed when the approval gate exempted this piece as regulated but the
+    // compliance guard does not treat it as regulated -- the two resolve the
+    // workspace from different columns, so a divergence would pass a piece that
+    // neither gate approved.
+    if (approval.exemptedAsRegulated && !clearance.regulated) {
+      console.error('[social-post] Approval gate exempted a piece the compliance guard does not treat as regulated', {
+        contentOutputId,
+        workspaceId: output.client_workspace_id,
       })
-      const data = await res.json()
-      // LinkedIn/X settle content_output_posts synchronously → roll up the piece now.
-      if (clearance.regulated) await rollupFromPosts(serviceClient, contentOutputId, user.id)
-      return NextResponse.json(data, { status: res.status })
-    }
-
-    // X (Twitter): fall back to direct Twitter API for thread support.
-    // Post for Me posts the entire caption as a single tweet; the direct route
-    // splits text into 280-char segments and posts them as a reply chain.
-    if (platform === 'x') {
-      const res = await fetch(new URL('/api/x/post', req.url), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', cookie: req.headers.get('cookie') || '' },
-        body: JSON.stringify({
-          content_output_id: contentOutputId,
-          tweet_text: captionToPublish,
-        }),
-      })
-      const data = await res.json()
-      // LinkedIn/X settle content_output_posts synchronously → roll up the piece now.
-      if (clearance.regulated) await rollupFromPosts(serviceClient, contentOutputId, user.id)
-      return NextResponse.json(data, { status: res.status })
+      return NextResponse.json({ error: APPROVAL_REQUIRED_MESSAGE }, { status: 400 })
     }
 
     // Look up Post for Me account ID for this platform
-    const { data: connection } = await serviceClient
+    let connectionQuery = serviceClient
       .from('social_connections')
       .select('postforme_account_id')
-      .eq('publisher_id', user.id)
       .eq('platform', platform)
       .eq('connected', true)
-      .single()
+    connectionQuery = workspaceId
+      ? connectionQuery.eq('client_workspace_id', workspaceId)
+      : connectionQuery.eq('publisher_id', user.id).is('client_workspace_id', null)
+    const { data: connection } = await connectionQuery.maybeSingle()
 
     if (!connection?.postforme_account_id) {
       return NextResponse.json(
-        { error: `${PLATFORM_NAMES[platform] || platform} is not connected. Please connect it in Settings.` },
+        {
+          error: `${PLATFORM_NAMES[platform] || platform} is not connected. Please connect it in the client's Connectors tab.`,
+        },
         { status: 400 }
       )
     }
@@ -149,7 +206,7 @@ export async function POST(req: NextRequest) {
       publisherId: user.id,
       contentOutputId,
       platform,
-      postType,
+      postType: eligible.postType,
       payload: payload ?? undefined,
     })
     if (!claimed) {
@@ -157,6 +214,28 @@ export async function POST(req: NextRequest) {
         { error: 'A post is already in progress for this platform' },
         { status: 409 }
       )
+    }
+
+    // Invalidate the PREVIOUS attempt's identifiers. `try_claim_post_upload`
+    // re-claims the existing (content_output_id, platform) row on retry and does
+    // not clear these, so without this the reconciliation cron would poll the
+    // prior attempt's Post for Me id and settle this row from the wrong
+    // submission — and the webhook's completed-guard would then swallow the
+    // correct result. A stale `url` would likewise outlive a failed re-post.
+    // `.eq('status','uploading')` scopes this to the row THIS request just
+    // claimed. Without it, a webhook redelivery that settles the row to
+    // 'completed' in the window between the claim and this write would have its
+    // permalink nulled out.
+    const { error: clearError } = await serviceClient
+      .from('content_output_posts')
+      .update({ external_id: null, url: null })
+      .eq('content_output_id', contentOutputId)
+      .eq('platform', platform)
+      .eq('status', 'uploading')
+    if (clearError) {
+      // Not fatal, but the reconciler could now settle this row from the prior
+      // attempt's post id, so make it visible rather than silently degrading.
+      console.error('[social-post] Failed to clear prior attempt identifiers:', clearError)
     }
 
     // Fire-and-forget: submit to Post for Me in background
@@ -198,11 +277,14 @@ export async function POST(req: NextRequest) {
       } catch (error) {
         // Check for auth errors → auto-disconnect
         if (isTokenExpiredError(error)) {
-          await serviceClient
+          let disconnectQuery = serviceClient
             .from('social_connections')
             .update({ connected: false, connected_at: null })
-            .eq('publisher_id', userId)
             .eq('platform', platform)
+          disconnectQuery = workspaceId
+            ? disconnectQuery.eq('client_workspace_id', workspaceId)
+            : disconnectQuery.eq('publisher_id', userId).is('client_workspace_id', null)
+          await disconnectQuery
         }
 
         const platformName = PLATFORM_NAMES[platform] || platform
@@ -214,6 +296,7 @@ export async function POST(req: NextRequest) {
           notificationTitle: `${platformName} post failed`,
           notificationMessage: `Failed to post to ${platformName}.`,
           logPrefix: 'social-post',
+          workspaceId,
         })
       }
     })
@@ -296,6 +379,12 @@ function extractCaption(
   const carouselCaption = output.carousel_copy?.caption
   if (typeof carouselCaption === 'string' && carouselCaption.trim()) return carouselCaption
 
+  // NOTE (ENG-185): deliberately NO `infographic_image.caption` fallback here. `UnifiedPostModal`
+  // omits `text` entirely when the operator clears the caption box, so an absent key means "post the
+  // image alone" — a real, common choice on the non-regulated path. Substituting the stored caption
+  // would publish AI-authored copy to a client's live account against an explicit edit, and would
+  // hand X (280) a caption clamped only to the graphic ceiling (2,200). The regulated case needs no
+  // fallback either: the publish chokepoint refuses an empty caption outright.
   return ''
 }
 

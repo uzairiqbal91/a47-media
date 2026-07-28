@@ -59,7 +59,7 @@ describe('research fan-out rate limit — WIRING at the wizard route', () => {
     vi.mocked(createServiceClient).mockResolvedValue({} as never)
     vi.mocked(researchTopicToArticle).mockResolvedValue({
       ok: true,
-      article: { news_id: 'n', title: 't', summary: 's', deep_research_article: 'a'.repeat(120), sources: [] },
+      article: { news_id: 'n', title: 't', summary: 's', deep_research_article: 'a'.repeat(120), sources: [], pinned_urls: [] },
     } as never)
   })
 
@@ -84,5 +84,64 @@ describe('research fan-out rate limit — WIRING at the wizard route', () => {
     expect(blocked.headers.get('Retry-After')).toBeTruthy()
     // The refused request never reached the expensive, fetch-fanning engine.
     expect(researchTopicToArticle).toHaveBeenCalledTimes(5)
+  })
+})
+
+// ── Review round: the wizard route speaks to a HUMAN ─────────────────────────────────────────────
+
+/**
+ * ENG-176 added a `url_in_topic` refusal whose message is written for the MODEL: it names the
+ * `source_urls` tool argument and forbids inventing a search. This route is the wizard's thin HTTP
+ * wrapper and renders `result.error` straight to a person — who has no `source_urls` to send and no
+ * idea what one is. Passing it through verbatim turned "paste a link in the topic box" from a bad
+ * search into an incomprehensible 400.
+ */
+describe('ENG-176 — url_in_topic is translated for the wizard, not passed through', () => {
+  beforeEach(() => {
+    __resetRateLimitForTests()
+    vi.clearAllMocks()
+    const getUser = vi.fn().mockResolvedValue({ data: { user: { id: 'msg-user' } } })
+    vi.mocked(createClient).mockResolvedValue({ auth: { getUser } } as never)
+    vi.mocked(createServiceClient).mockResolvedValue({} as never)
+  })
+
+  const post = (topic: string) =>
+    topicPost(
+      new NextRequest('http://localhost/api/search/topic', {
+        method: 'POST',
+        body: JSON.stringify({ topic }),
+      }),
+    )
+
+  it('replaces the model-facing text and never mentions the tool argument', async () => {
+    vi.mocked(researchTopicToArticle).mockResolvedValue({
+      ok: false,
+      reason: 'url_in_topic',
+      error: 'The topic argument carried a URL (https://news.example/a). Pass it in `source_urls` …',
+      status: 400,
+    } as never)
+
+    const res = await post('https://news.example/a')
+    expect(res.status).toBe(400)
+    const body = await res.json()
+    expect(body.reason).toBe('url_in_topic')
+    expect(body.error).not.toMatch(/source_urls/)
+    // It still tells the person what to do instead.
+    expect(body.error).toMatch(/workspace chat/i)
+  })
+
+  it('every other refusal reason is still surfaced verbatim', async () => {
+    vi.mocked(researchTopicToArticle).mockResolvedValue({
+      ok: false,
+      reason: 'no_survivors',
+      error: "We couldn't verify reliable sources for this topic. Try a more specific description.",
+      status: 422,
+    } as never)
+
+    const res = await post('a research topic')
+    const body = await res.json()
+    expect(body.error).toBe(
+      "We couldn't verify reliable sources for this topic. Try a more specific description.",
+    )
   })
 })

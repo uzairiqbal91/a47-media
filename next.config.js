@@ -1,3 +1,5 @@
+const { withWorkflow } = require('workflow/next')
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: false, // Disabled to prevent double-calling effects during angle generation
@@ -11,7 +13,12 @@ const nextConfig = {
     NEXT_PUBLIC_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
     NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
   },
-  serverExternalPackages: ['jszip', 'mammoth', '@volcengine/tos-sdk'],
+  serverExternalPackages: [
+    'jszip',
+    'mammoth',
+    '@volcengine/tos-sdk',
+    '@vercel/oidc',
+  ],
   experimental: {
     serverActions: {
       bodySizeLimit: '100mb',
@@ -73,4 +80,4 @@ const nextConfig = {
   },
 }
 
-module.exports = nextConfig
+module.exports = withWorkflow(nextConfig)

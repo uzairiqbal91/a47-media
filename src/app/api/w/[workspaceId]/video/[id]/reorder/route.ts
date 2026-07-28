@@ -1,15 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
-import { isFullPermutation } from '@/lib/agent/video/permutation'
 
 type RouteParams = { params: Promise<{ workspaceId: string; id: string }> }
 
 /**
  * POST /api/w/[workspaceId]/video/[id]/reorder
  *
- * Reorder scenes in a video's storyboard. Body: { order: number[] } — a FULL permutation of the
- * existing scene indices in the desired order.
+ * Reorder scenes in a video's storyboard using the immutable IDs and assembly version returned by
+ * GET /assembly. The database owns validation, row locking, reorder, and version increment.
  *
  * Auth: the canonical owner-OR-staff gate (`resolveWorkspaceActor`), matching the sibling /scene and
  * /approve-render routes — NOT the bare workspace-existence check + user RLS this route used before
@@ -29,46 +28,32 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const { client } = actor
 
   const body = await req.json().catch(() => null)
-  const order = body?.order
-  if (!Array.isArray(order)) {
-    return NextResponse.json({ error: 'order must be an array of scene indices' }, { status: 400 })
+  const expectedVersion = body?.expectedVersion
+  const orderedSceneIds = body?.orderedSceneIds
+  if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+    return NextResponse.json({ error: 'expectedVersion must be a positive integer' }, { status: 400 })
+  }
+  if (
+    !Array.isArray(orderedSceneIds)
+    || orderedSceneIds.length < 1
+    || orderedSceneIds.length > 100
+    || orderedSceneIds.some((sceneId) => typeof sceneId !== 'string' || !sceneId.trim() || sceneId.length > 500)
+    || new Set(orderedSceneIds).size !== orderedSceneIds.length
+  ) {
+    return NextResponse.json({ error: 'orderedSceneIds must be 1-100 unique scene IDs' }, { status: 400 })
   }
 
-  const { data: contentOutput } = await client
-    .from('content_outputs')
-    .select('id, review_status, runs!inner(id, storyboard)')
-    .eq('id', id)
-    .eq('client_workspace_id', workspaceId)
-    .eq('is_current', true)
-    .maybeSingle()
-
-  if (!contentOutput) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-
-  if (contentOutput.review_status === 'approved' || contentOutput.review_status === 'published') {
-    return NextResponse.json({ error: 'This storyboard is already approved and rendering; scene order is locked.' }, { status: 409 })
+  const { data, error } = await client.rpc('reorder_agent_video_scenes', {
+    p_assembly_id: id,
+    p_workspace_id: workspaceId,
+    p_expected_version: expectedVersion,
+    p_ordered_scene_ids: orderedSceneIds,
+  })
+  if (error || !data) {
+    const code = error?.code
+    const status = code === '40001' || code === '55000' ? 409 : code === 'P0002' ? 404 : code === '22023' ? 400 : 500
+    return NextResponse.json({ error: error?.message ?? 'Failed to save scene order' }, { status })
   }
 
-  const run = Array.isArray(contentOutput.runs) ? contentOutput.runs[0] : contentOutput.runs
-  const storyboard = run?.storyboard as Record<string, unknown> | null
-  if (!storyboard) return NextResponse.json({ error: 'No storyboard data' }, { status: 400 })
-
-  const graphic = storyboard.graphic_structure as Record<string, unknown> | undefined
-  const sections = (storyboard.sections || graphic?.sections || []) as unknown[]
-
-  // A subset/duplicate/out-of-range order would drop, clone, or hole scenes (and their billing state).
-  if (!isFullPermutation(order, sections.length)) {
-    return NextResponse.json({ error: `order must be a permutation of 0..${sections.length - 1}` }, { status: 400 })
-  }
-
-  const reordered = order.map((idx) => sections[idx])
-  const updatedStoryboard = {
-    ...storyboard,
-    sections: reordered,
-    ...(graphic ? { graphic_structure: { ...graphic, sections: reordered } } : {}),
-  }
-
-  const { error } = await client.from('runs').update({ storyboard: updatedStoryboard }).eq('id', run.id)
-  if (error) return NextResponse.json({ error: 'Failed to save scene order' }, { status: 500 })
-
-  return NextResponse.json({ success: true, sceneCount: reordered.length })
+  return NextResponse.json(data)
 }

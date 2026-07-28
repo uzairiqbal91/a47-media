@@ -32,13 +32,14 @@ import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
 import { normalizeSources, appendFootnoteToTextContent, type Source } from '@/lib/content/sources'
 import { generateBodyImages } from '@/lib/content/body-images'
 import { resolveArticleBody, replaceArticleBody, stripInlineImagePlaceholders } from '@/lib/content/article-body'
-import { derivePipelineContentClass } from '@/lib/content/content-class'
-import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
+import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
+import { buildQueuedInfographicMetadata, resolveGraphicCaption } from '@/lib/content/infographic-image'
+import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
+import { metadataForAwaitingImage } from '@/lib/content/graphics-queue'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
-import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import {
   isAudioScriptOutput,
@@ -46,7 +47,10 @@ import {
 } from '@/types/audio-content'
 import type { AudioFileMetadata } from '@/types/database'
 import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-audio'
-import { CAROUSEL_FORMATS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
+// The aspect-ratio resolution these fed moved to the graphics-queue worker with the render itself
+// (ENG-179) — it is only needed at render time, and keeping it here would leave one more await on
+// the chat turn for no benefit.
+import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
 import { readFormatIntent, clampSlideCount } from '@/lib/content/format-intent'
 
 // How many slides each carousel spec produces (native path — no templates to count).
@@ -279,7 +283,10 @@ IMPORTANT: Based on the FORMAT TYPE above, generate the appropriate format-speci
 - If VIDEO: Generate "video_structure" with acts/beats, timing, shot descriptions
 - If AUDIO: Generate "audio_structure" with segments, scripts/points, timing
 - If TEXT: Generate "text_structure" with heading hierarchy, word counts
-- If GRAPHIC: Generate "graphic_structure" with slides/sections, visual specs
+- If GRAPHIC: Generate "graphic_structure" with slides/sections, visual specs, AND a "caption" field
+  inside graphic_structure: the social post caption that will be published beside the finished
+  graphic — a hook line, then 3-6 relevant hashtags, under 2200 characters. Ground it in the article;
+  never introduce a claim the sections do not already make.
 
 ---
 
@@ -335,6 +342,12 @@ export interface ContentResult {
   format: string
   isCarousel: boolean
   isAudio: boolean
+  /**
+   * ENG-179 (R2): the row landed with its copy and caption, and the PICTURE is queued for the
+   * graphics-queue worker. The run is `awaiting_image`, not `completed`, and the caller must say
+   * "queued" rather than describe a finished piece.
+   */
+  isGraphicQueued: boolean
 }
 
 /**
@@ -468,62 +481,40 @@ export async function generateContentForRun(
 
   let contentData: any
   let insertPayload: Record<string, any>
+  // ENG-179: set by the infographic branch only. Drives the terminal status below — `awaiting_image`
+  // instead of `completed`, because the piece is not finished until its picture is attached.
+  let queuedForImage = false
 
   if (isInfographicFormat) {
-    // INFOGRAPHIC: AI image generation
+    // INFOGRAPHIC — copy now, PICTURE LATER (ENG-179 U1).
+    //
+    // The render used to run right here, before the insert, which made the image a precondition of
+    // the row: a graphic takes ~3m41s against a 300s function ceiling, so the function was killed
+    // holding the finished image and the run stayed `generating` forever, pinning the workspace at
+    // its concurrency ceiling. The row is now written the moment the copy exists — caption included —
+    // and `/api/cron/graphics-queue` renders and attaches the image out of band.
+    //
+    // `content` stays the `'INFOGRAPHIC_FORMAT'` sentinel (KD5): `gate.ts` classifies the row by it
+    // and `resolveArticleBody` refuses it, so the edit-text path cannot overwrite a graphic's format
+    // signal with prose. The caption rides the `infographic_image` jsonb BESIDE it, never in place
+    // of it.
     const graphicStructure = storyboard.graphic_structure
     if (!graphicStructure) {
       throw new Error('Storyboard must have graphic_structure for infographic generation.')
     }
 
-    // #069: Resolve aspect ratio from automation config (if this is an automated run)
-    let aspectRatio = '9:16'
-    if (run.automation_id) {
-      const { data: automation } = await client
-        .from('automations')
-        .select('selection_criteria')
-        .eq('id', run.automation_id)
-        .single()
-      const configuredRatio = automation?.selection_criteria?.aspect_ratio
-      if (configuredRatio && VALID_ASPECT_RATIOS.includes(configuredRatio)) {
-        aspectRatio = configuredRatio
-      }
-    }
-    // #346: shared native renderer (Seedream text-free field + sharp-typeset text, brand refs).
-    // The pipeline runs service-role, so brand loading and the storage upload share `client`.
-    // Plan 2026-07-22-004 (R9): the ad-hoc chat attachment reaches the infographic too — read
-    // back off the run (KTD2) and RE-VALIDATED against the run's own workspace, because
-    // runs.metadata is client-writable under runs_update_own RLS.
-    const rendered = await generateInfographicImage({
-      graphicStructure,
-      newsTitle: news?.title || 'Untitled Article',
-      newsSummary: news?.summary || '',
-      ratio: aspectRatio,
-      clientWorkspaceId: run.client_workspace_id ?? null,
-      serviceClient: client,
-      uploadClient: client,
-      storagePath: `${runId}/v1.png`,
-      styleGuidance: intent?.description, // #369: free-form style guidance for the image
-      adHocReferences: run.client_workspace_id
-        ? sanitizeAdHocReferencePaths(
-            (run.metadata as { ad_hoc_references?: unknown } | null)?.ad_hoc_references,
-            run.client_workspace_id,
-          )
-        : undefined,
-    })
+    // R9: from the copy pass that already ran (KTD5) — no second model call, no added latency on the
+    // one path this change exists to shorten.
+    const caption = resolveGraphicCaption(storyboard, { title: news?.title })
 
-    if (!rendered.ok) {
-      // Moderation rejection: fail this run gracefully with the actionable message —
-      // automation error handling records it; there is no user to 4xx.
-      throw new Error(`Infographic moderation rejection: ${rendered.message}`)
-    }
-
-    const infographicImage = buildInfographicImageMetadata(rendered, {
+    const infographicImage = buildQueuedInfographicMetadata({
       newsId: news?.id || '',
       artifactId: storyboardArtifact.id,
       styleGuidance: intent?.description ?? null,
+      caption,
     })
 
+    queuedForImage = true
     contentData = { infographic_image: infographicImage }
     insertPayload = {
       run_id: runId,
@@ -922,9 +913,14 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // (the backing article's source_type), NEVER from a model argument. A research run (user_topic /
   // user_search) with NO surviving sources lands `factual_unverified` (blocks at publish, AE6) rather
   // than creative; the editorial feed with no sources stays creative (publishes freely, as today).
+  // ENG-176 U8: a piece whose ONLY sources are social posts must not ship as verified fact. Derived
+  // from the PERSISTED sources rather than threaded through the pipeline, so it is read off the same
+  // array the publish gate and the claim check will see, and reuses the verifier's suffix list so one
+  // list governs both the search-path rejection and this check.
   insertPayload.content_class = derivePipelineContentClass(
     (news as { source_type?: string | null } | null)?.source_type,
     provenanceSources.length > 0,
+    hasNonSocialSource(provenanceSources),
   )
 
   // Insert content output
@@ -950,12 +946,19 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // absent. This mirrors the text/audio path in generate-text-audio.ts, which
   // already flips before the hero. Compliance intake is unaffected — it runs in
   // routeByFormat AFTER this function returns, i.e. after completion either way.
+  //
+  // ENG-179: a graphic stops one step short. Its row is saved and its copy is publishable, but the
+  // picture is still outstanding, so the run goes to `awaiting_image` — the state the graphics-queue
+  // worker claims from. The reaper sweeps it on its own longer window if the cron never picks it up
+  // (ENG-184). `completed_at` stays null until the image actually lands; stamping it now would record
+  // a completion that has not happened.
   const { error: completionFlipError } = await client
     .from('runs')
-    .update({
-      status: 'completed',
-      completed_at: new Date().toISOString(),
-    })
+    .update(
+      queuedForImage
+        ? { status: RUN_STATUS_AWAITING_IMAGE, metadata: metadataForAwaitingImage(run.metadata) }
+        : { status: 'completed', completed_at: new Date().toISOString() },
+    )
     .eq('id', runId)
   if (completionFlipError) {
     // This flip is the sole completion signal — a silent failure here recreates
@@ -1112,6 +1115,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
     format: format.spec_name,
     isCarousel: isCarouselFormat,
     isAudio: isAudioFormat,
+    isGraphicQueued: queuedForImage,
   }
 }
 

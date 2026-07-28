@@ -9,11 +9,11 @@ import { LensStatusBadge } from './ClientsIndexTable'
 import type { ArchivedClientListItem } from '@/lib/clients/archive-workspace'
 
 /**
- * Archived clients list view for `/dashboard/clients/archived`.
+ * Archived clients list view for `/mission-control/archived`.
  *
  * Each row has an Unarchive button that POSTs to /api/clients/[id]/unarchive
  * and then refreshes the Server Component so the restored client disappears
- * from this list (it'll reappear in the main /dashboard/clients table).
+ * from this list (it'll reappear in the Mission Control client roster).
  */
 export function ArchivedClientsTable({
   clients,

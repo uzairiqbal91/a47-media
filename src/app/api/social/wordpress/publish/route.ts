@@ -5,6 +5,7 @@ import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connec
 import { publishToWordPress, type WordPressFeaturedImage } from '@/lib/social/wordpress/wordpress-client'
 import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
+import { blockedByApprovalGate } from '@/lib/social/verify-ownership'
 import { checkClaims } from '@/lib/content/claim-check'
 import { formatSourceFootnote, normalizeSources, STRUCTURAL_SOURCES_MARKER } from '@/lib/content/sources'
 import { safeFetch } from '@/lib/net/safe-fetch'
@@ -81,6 +82,8 @@ async function fetchFeaturedImage(imageUrl: string, title: string): Promise<Word
  */
 export async function POST(req: NextRequest) {
   try {
+    // rpc-trycatch-ok: this route-level catch covers JSON, storage, image, and WordPress failures;
+    // the try_claim_post_upload RPC still checks its returned `error` explicitly below.
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -149,6 +152,21 @@ export async function POST(req: NextRequest) {
       )
     }
 
+    // Editorial approval gate. This route is workspace-EXCLUSIVE (it refuses NULL
+    // client_workspace_id above) and publishes the article body to the CLIENT's own
+    // live site, from the same PublishDialog that offers the social buttons — so of
+    // all the publishing surfaces it is the one that most needs the check.
+    //
+    // No regulated exemption here, unlike the social routes: this route has no
+    // compliance chokepoint (`assertPublishAllowed` is never called), so exempting a
+    // regulated workspace would leave the piece governed by nothing at all. Requiring
+    // approval is the safe direction; wiring the compliance gate here is the follow-up
+    // that would let regulated clients publish to WordPress.
+    const approval = await blockedByApprovalGate(details, async () => false)
+    if (approval.blocked) {
+      return NextResponse.json({ error: approval.blocked }, { status: 400 })
+    }
+
     // Publish-time claim check (U8 / AE7): this route ships the FULL article body to a live blog, so
     // the same wrong-outlet / over-claim guard the agent's executePublishContent runs must gate it
     // here too — not only the source-existence check above. CHECK THE EXACT TEXT THAT SHIPS:
@@ -164,6 +182,8 @@ export async function POST(req: NextRequest) {
       body: wpContent.markdown,
       sources: details.sources,
       contentClass: details.content_class,
+      // Log key only (never persisted, never sent to the judge) — makes a block diagnosable.
+      outputId: contentOutputId,
     })
     if (!claim.ok) {
       return NextResponse.json(

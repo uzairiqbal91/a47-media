@@ -25,7 +25,13 @@ export default async function SettingsPage() {
     supabase.from('user_preferences').select('*').eq('publisher_id', user.id).single(),
     supabase.from('lenses').select('id, name, publisher_id, created_at').eq('publisher_id', user.id).is('archived_at', null),
     supabase.from('format_specs').select('id, format, spec_name, is_active').eq('is_active', true),
-    supabase.from('social_connections').select('*').eq('publisher_id', user.id),
+    // Personal scope only — per-client (ENG-89) bindings carry a non-NULL
+    // client_workspace_id and belong to the workspace Connectors tab, not here.
+    supabase
+      .from('social_connections')
+      .select('id, platform, connected, connected_at, platform_username, platform_user_id')
+      .eq('publisher_id', user.id)
+      .is('client_workspace_id', null),
   ])
 
   return (

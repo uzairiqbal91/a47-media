@@ -1,0 +1,148 @@
+import { z } from 'zod'
+
+import type { AgentToolName } from './tool-registry-types'
+
+const checkpointId = z.string().trim().min(1).max(500)
+const checkpointIdList = z.array(checkpointId).max(100)
+
+/**
+ * Pipeline checkpoints keep a bounded identity set in the ledger. Handler returns from
+ * `createDefaultContentPipelineOperations` also carry working payloads (`storyboardData`,
+ * `contentData`, modality flags, …). Those fields must NOT live in the durable checkpoint —
+ * but `.strict()` rejects them and leaves the operation unsettled (`INVALID_HANDLER_RESULT`),
+ * which is exactly how research→content died after ENG-193 unblocked the fence (ENG-193).
+ * Zod's default object parse strips unrecognized keys; that is the intended contract here.
+ */
+const pipelineCheckpoint = <T extends z.ZodRawShape>(shape: T) => z.object(shape)
+
+const skippedArtifactCheckpoint = z.union([
+  pipelineCheckpoint({
+    runId: checkpointId,
+    contentOutputId: checkpointId,
+    artifactId: checkpointId,
+  }),
+  pipelineCheckpoint({
+    runId: checkpointId,
+    contentOutputId: checkpointId,
+    skipped: z.literal(true),
+  }),
+])
+
+export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
+  AgentToolName,
+  Readonly<Record<string, z.ZodType<unknown>>>
+> = {
+  research_topic: {
+    research: z.object({
+      articleId: checkpointId,
+      sourceIds: checkpointIdList,
+    }).strict(),
+    persist_article: z.object({ articleId: checkpointId }).strict(),
+  },
+  search_articles: {},
+  generate_full_pipeline: {
+    prepare: pipelineCheckpoint({ runId: checkpointId }),
+    'generate-angles': pipelineCheckpoint({
+      runId: checkpointId,
+      angleIds: checkpointIdList.min(1),
+    }),
+    'select-angle': pipelineCheckpoint({
+      runId: checkpointId,
+      selectedAngleId: checkpointId,
+    }),
+    'build-storyboard': pipelineCheckpoint({
+      runId: checkpointId,
+      storyboardId: checkpointId,
+    }),
+    'generate-content': pipelineCheckpoint({
+      runId: checkpointId,
+      contentOutputId: checkpointId,
+    }),
+    'run-compliance': pipelineCheckpoint({
+      runId: checkpointId,
+      contentOutputId: checkpointId,
+      compliancePieceId: checkpointId.nullable(),
+    }),
+    'render-carousel': skippedArtifactCheckpoint,
+    'synthesize-audio': skippedArtifactCheckpoint,
+    finalize: pipelineCheckpoint({
+      runId: checkpointId,
+      contentOutputId: checkpointId,
+    }),
+  },
+  get_workspace_status: {},
+  review_content: {
+    review_status: z.object({
+      contentOutputId: checkpointId,
+      newStatus: checkpointId,
+    }).strict(),
+  },
+  list_content_feed: {},
+  publish_content: Object.fromEntries(
+    ['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'].map((platform) => [
+      platform,
+      z.object({
+        platform: z.literal(platform),
+        status: z.enum(['published', 'already_published', 'skipped']),
+        postId: checkpointId.nullish(),
+      }).strict(),
+    ]),
+  ),
+  get_video_assembly: {},
+  reorder_video_scenes: {
+    reorder: z.object({
+      assemblyId: checkpointId,
+      version: z.number().int().positive(),
+    }).strict(),
+  },
+  render_video: {
+    submit_render: z.object({ resourceId: checkpointId }).strict(),
+    observe_render: z.object({ resourceId: checkpointId }).strict(),
+  },
+  generate_video: {
+    route: z.object({
+      route: z.enum(['multi_scene', 'avatar', 'single_scene']),
+    }).strict(),
+    submit_generation: z.object({ resourceId: checkpointId }).strict(),
+    observe_generation: z.object({ resourceId: checkpointId }).strict(),
+  },
+  generate_avatar: {
+    synthesize_voice: z.object({ resourceId: checkpointId }).strict(),
+    submit_avatar: z.object({ resourceId: checkpointId }).strict(),
+    observe_avatar: z.object({ resourceId: checkpointId }).strict(),
+  },
+  get_avatar_status: {},
+  list_avatars: {},
+  delete_avatar: {
+    cancel_provider: z.object({
+      resourceId: checkpointId,
+      cancelled: z.boolean(),
+    }).strict(),
+    refund: z.object({
+      resourceId: checkpointId,
+      refundedCredits: z.number().int().nonnegative(),
+    }).strict(),
+    delete_asset: z.object({
+      resourceId: checkpointId,
+      deleted: z.boolean(),
+    }).strict(),
+  },
+  resolve_partial_video: {
+    retry_failed_scenes: z.object({
+      contentOutputId: checkpointId,
+      action: z.literal('retry_failed'),
+    }).strict(),
+    accept_partial_stitch: z.object({
+      contentOutputId: checkpointId,
+      action: z.literal('accept_partial'),
+    }).strict(),
+  },
+  reframe_as_opinion: {},
+  read_image_url: {
+    analyze_image: z.object({ completed: z.literal(true) }).strict(),
+  },
+  watch_video: {
+    analyze_video: z.object({ completed: z.literal(true) }).strict(),
+  },
+  complete_task: {},
+}
