@@ -121,23 +121,29 @@ describe('rehostInBodyImages', () => {
   const OVER_CEILING = 31 * 1024 * 1024
 
   it('accepts a realistically-sized (10 MB) in-body image — the ceiling is not the 5 MB cap', async () => {
+    // Body images are the same full-resolution 2880x2160 watermarked PNGs as the hero and measure
+    // ~10 MB, so a 5 MB bound rejected every real one and silently disabled rehosting. A REAL image
+    // body with a 10 MB declared Content-Length exercises the size branch that used to reject.
+    const png = await sharp({
+      create: { width: 1200, height: 900, channels: 3, background: { r: 10, g: 20, b: 30 } },
+    }).png().toBuffer()
     mockedFetch.mockResolvedValue({
       ok: true,
       headers: {
         get: (h: string) => {
           const k = h.toLowerCase()
           if (k === 'content-type') return 'image/png'
-          if (k === 'content-length') return String(10 * 1024 * 1024)
+          if (k === 'content-length') return String(10 * 1024 * 1024) // over the old 5 MB cap
           return null
         },
       },
-      arrayBuffer: async () => new ArrayBuffer(10 * 1024 * 1024),
+      arrayBuffer: async () => png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength),
     } as unknown as Response)
-    const upload = vi.fn(async () => 'https://example.com/up/body-1.png')
+    const upload = vi.fn(async () => 'https://example.com/up/body-1.jpg')
     const out = await rehostInBodyImages('<img src="https://cdn.supa.co/run/body-1.png" />', DOMAIN, upload)
     expect(upload).toHaveBeenCalledTimes(1)
-    expect(out).toContain('https://example.com/up/body-1.png')
-  })
+    expect(out).toContain('https://example.com/up/body-1.jpg')
+  }, 20_000)
 
   it('rejects an image over the ceiling instead of buffering it (byte cap)', async () => {
     mockedFetch.mockResolvedValue({
@@ -169,6 +175,35 @@ describe('rehostInBodyImages', () => {
     const out = await rehostInBodyImages('<img src="https://cdn.supa.co/run/body-1.png" />', DOMAIN, upload)
     expect(upload).not.toHaveBeenCalled()
     expect(out).toContain('cdn.supa.co')
+  })
+
+  it('stops rehosting once the aggregate budget is spent, leaving the rest hotlinked', async () => {
+    // Each image can take up to 2 x WORDPRESS_MEDIA_TIMEOUT_MS; seven of them far exceed the publish
+    // route's 300s ceiling, and a hard kill mid-loop strands the publish claim row at 'uploading'.
+    // Simulate slow images by advancing the clock inside the download.
+    const realNow = Date.now
+    let clock = realNow()
+    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      mockedFetch.mockImplementation(async () => {
+        clock += 70_000 // each image burns 70s of the 120s budget
+        return imageResponse()
+      })
+      const upload = vi.fn(async (img: WordPressFeaturedImage) => `https://example.com/up/${img.filename}`)
+      const html = ['body-1', 'body-2', 'body-3', 'body-4']
+        .map((n) => `<img src="https://cdn.supa.co/run/${n}.png" />`)
+        .join('')
+
+      const out = await rehostInBodyImages(html, DOMAIN, upload)
+
+      // It yields rather than running all four to completion past the budget…
+      expect(upload.mock.calls.length).toBeLessThan(4)
+      expect(upload.mock.calls.length).toBeGreaterThan(0)
+      // …and every image it did not reach keeps its original URL, so the post still publishes.
+      expect(out).toContain('cdn.supa.co/run/body-4.png')
+    } finally {
+      vi.mocked(Date.now).mockRestore()
+    }
   })
 
   it('downscales a real PNG to a web-sized JPEG before upload', async () => {

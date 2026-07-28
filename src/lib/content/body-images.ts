@@ -58,6 +58,11 @@ const RENDER_CONCURRENCY = 3
  * and ship whatever images already rendered, so a slow story degrades instead of losing the write.
  */
 const BODY_IMAGES_TOTAL_BUDGET_MS = 90_000
+/**
+ * Don't start an AI render with less than this left. A generator handed a near-zero budget fails the
+ * way a provider outage does, so the log would blame the vendor for our own budget decision.
+ */
+const MIN_AI_RENDER_MS = 20_000
 
 /** Count whitespace-delimited words. */
 export function countWords(text: string): number {
@@ -354,8 +359,14 @@ export async function generateBodyImages(
       try {
         // A source-photo crop is local and cheap (the bytes are already downloaded), so it still runs
         // past the deadline; an AI render is a fresh remote generation and is the work worth dropping.
-        if (plan.kind === 'ai' && outOfTime()) {
-          console.warn(`[Body Images] run ${runId}: budget spent, skipping AI render for chunk ${bodyChunkIdx[k]}`)
+        // Skip an AI render we cannot finish. The floor is a MEANINGFUL amount of time, not 1ms:
+        // handing the generator a near-zero budget makes it fail as though the provider were down,
+        // which reads as an outage in the logs instead of the budget decision it actually is.
+        const remainingMs = deadline - Date.now()
+        if (plan.kind === 'ai' && remainingMs < MIN_AI_RENDER_MS) {
+          console.warn(
+            `[Body Images] run ${runId}: budget spent (${remainingMs}ms left), skipping AI render for chunk ${bodyChunkIdx[k]}`,
+          )
           return null
         }
         const bytes =
@@ -364,7 +375,7 @@ export async function generateBodyImages(
             // Hand the render our REMAINING budget. Checking the clock before the call only bounds
             // when work STARTS; the generator otherwise applies its own 150s default, so a render
             // begun just under the deadline could run far past it and outlive the invocation.
-            : (await renderHeroImageBytes(plan.prompt, Math.max(1_000, deadline - Date.now()))).bytes
+            : (await renderHeroImageBytes(plan.prompt, remainingMs)).bytes
         const watermarked = await applyHeroWatermark(bytes, watermark)
         const storagePath = `${runId}/body-${bodyChunkIdx[k]}.png`
         const { error } = await client.storage

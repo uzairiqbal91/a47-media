@@ -31,6 +31,7 @@ import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-def
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
 import { normalizeSources, appendFootnoteToTextContent, type Source } from '@/lib/content/sources'
 import { generateBodyImages } from '@/lib/content/body-images'
+import { isArticleTextRequest } from '@/lib/automation/article-text-format'
 import { resolveArticleBody, replaceArticleBody, stripInlineImagePlaceholders } from '@/lib/content/article-body'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { buildQueuedInfographicMetadata, resolveGraphicCaption } from '@/lib/content/infographic-image'
@@ -472,12 +473,8 @@ export async function generateContentForRun(
   // for video scripts, shot lists, sonnets and captions as well as articles (#369). Two features here
   // are article-only and actively damage the others: threading photos through the body turns a script
   // into an illustrated document, and the placeholder strip deletes the bracketed cues a script needs
-  // (`[VISUAL: drone shot of the stadium]`). Bias toward EXCLUDING — a missed image on an article is a
-  // cosmetic gap, whereas a spliced photo or a deleted stage direction is content corruption.
-  const NON_ARTICLE_TEXT_REQUEST =
-    /\b(script|screenplay|storyboard|shot ?list|voice ?over|teleprompter|sonnet|poem|poetry|haiku|verse|lyrics|caption|tweet|thread)\b/i
-  const isArticleTextFormat =
-    isTextFormat && !(intent?.description ? NON_ARTICLE_TEXT_REQUEST.test(intent.description) : false)
+  // (`[VISUAL: drone shot of the stadium]`). See `article-text-format.ts` for the predicate.
+  const isArticleTextFormat = isTextFormat && isArticleTextRequest(intent?.description)
 
   console.log(`[generateContentForRun] Format debug:`, {
     format_id: format.id,
@@ -486,6 +483,11 @@ export async function generateContentForRun(
     freeform: !!intent,
     modality: m ?? null,
     isAudioFormat,
+    isTextFormat,
+    // Whether this text piece gets in-body images + placeholder stripping. Logged because the gate
+    // is a keyword veto over the operator's own wording: when a piece unexpectedly has no images,
+    // this line is what distinguishes "classified as a script" from "the pass failed".
+    isArticleTextFormat,
     isCarouselFormat,
     isInfographicFormat,
   })

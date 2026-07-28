@@ -570,6 +570,17 @@ const MAX_REHOST_IMAGE_SIZE = 30 * 1024 * 1024
  *  tight `post_max_size` can accept it. */
 const REHOST_MAX_WIDTH = 1600
 const REHOST_JPEG_QUALITY = 82
+/**
+ * Total wall-clock allowance for rehosting ALL of a post's in-body images, leaving the rest of the
+ * 300s route budget for the featured image, term lookups and the post create itself.
+ */
+const REHOST_TOTAL_BUDGET_MS = 120_000
+/**
+ * When sharp cannot process the download we fall back to the original bytes — but only if they are
+ * small enough to actually upload. A 30 MB original base64'd over XML-RPC will be refused by most
+ * hosts' `post_max_size`, so past this size we degrade to the hotlinked URL instead.
+ */
+const MAX_REHOST_FALLBACK_SIZE = 8 * 1024 * 1024
 
 /** Download one of our images so it can be re-uploaded into the WP media library. Returns null on
  *  any failure (bad status, non-image, empty or oversized body) so rehosting degrades to leaving the
@@ -603,6 +614,7 @@ async function fetchImageForRehost(url: string): Promise<WordPressFeaturedImage 
         altText: 'Story image',
       }
     } catch {
+      if (original.length > MAX_REHOST_FALLBACK_SIZE) return null
       return { bytes: new Uint8Array(original), filename: sanitizeFilename(tail), contentType, altText: 'Story image' }
     }
   } catch {
@@ -650,8 +662,21 @@ export async function rehostInBodyImages(
   }
   if (urls.size === 0) return html
 
+  // Aggregate deadline across ALL images. Each one is individually bounded at up to
+  // 2 x WORDPRESS_MEDIA_TIMEOUT_MS (download + upload), and there can be up to 7 in a story, which
+  // far exceeds the route's own 300s ceiling — whose comment says it exists precisely so a slow host
+  // cannot get the function killed mid-publish and strand the `try_claim_post_upload` row at
+  // 'uploading'. Rehosting is a nice-to-have, so it yields: once the budget is spent the remaining
+  // images keep their original URLs (hotlinked, exactly the pre-feature behaviour) and the post
+  // still publishes.
+  const deadline = Date.now() + REHOST_TOTAL_BUDGET_MS
   let out = html
+  let skipped = 0
   for (const url of urls) {
+    if (Date.now() >= deadline) {
+      skipped++
+      continue
+    }
     const image = await fetchImageForRehost(url)
     if (!image) continue
     let hostedUrl: string | null = null
@@ -670,6 +695,13 @@ export async function rehostInBodyImages(
     for (const spelling of Array.from(new Set([url, url.replace(/&/g, '&amp;')]))) {
       out = out.split(`src="${spelling}"`).join(`src="${escapeXml(hostedUrl)}"`)
     }
+  }
+  if (skipped > 0) {
+    console.warn('[wordpress] in-body image rehost budget spent; leaving remaining images hotlinked.', {
+      domain,
+      skipped,
+      total: urls.size,
+    })
   }
   return out
 }
