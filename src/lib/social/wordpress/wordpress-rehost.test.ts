@@ -206,6 +206,39 @@ describe('rehostInBodyImages', () => {
     }
   })
 
+  it('shrinks each image’s own timeout to the REMAINING budget, not just skipping late starts', async () => {
+    // The defect this guards: checking the clock between awaits bounds when work STARTS, not how
+    // long it runs, so an image begun just under the deadline could still burn its own full 120s.
+    // Assert the per-call bound actually shrinks as the shared budget is consumed.
+    const realNow = Date.now
+    let clock = realNow()
+    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      const uploadTimeouts: number[] = []
+      mockedFetch.mockImplementation(async () => {
+        clock += 50_000 // each download eats 50s of the 120s budget
+        return imageResponse()
+      })
+      const html = ['body-1', 'body-2', 'body-3']
+        .map((n) => `<img src="https://cdn.supa.co/run/${n}.png" />`)
+        .join('')
+
+      await rehostInBodyImages(html, DOMAIN, async (img, timeoutMs) => {
+        uploadTimeouts.push(timeoutMs)
+        return `https://example.com/up/${img.filename}`
+      })
+
+      // The upload bound is passed, and it tightens as the budget drains rather than staying 120s.
+      expect(uploadTimeouts.length).toBeGreaterThan(0)
+      expect(uploadTimeouts[0]).toBeLessThanOrEqual(120_000)
+      if (uploadTimeouts.length > 1) {
+        expect(uploadTimeouts[1]).toBeLessThan(uploadTimeouts[0])
+      }
+    } finally {
+      vi.mocked(Date.now).mockRestore()
+    }
+  })
+
   it('downscales a real PNG to a web-sized JPEG before upload', async () => {
     // The 4-byte fixtures elsewhere always fall back (sharp rejects them), so this is the only case
     // that exercises the downscale the WP upload actually depends on.

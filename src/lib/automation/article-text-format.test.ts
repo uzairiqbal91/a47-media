@@ -34,7 +34,7 @@ describe('isArticleTextRequest', () => {
       'a shot list for the stadium package',
       'a shotlist for the stadium package',
       'a two-minute voice over',
-      'a two-minute VO',
+      'a two-minute voiceover',
       'a monologue for the presenter',
       'a storyboard for the explainer',
       'a sonnet about the derby',
@@ -48,6 +48,28 @@ describe('isArticleTextRequest', () => {
     }
   })
 
+  it('vetoes the PLURAL forms too — the natural way an operator asks for several', () => {
+    // A singular-only word list silently lets "two video scripts" through, and letting a script
+    // through is the corrupting direction: photos get spliced in and `[VISUAL: …]` cues deleted.
+    for (const d of [
+      'two 60-second video scripts',
+      'three screenplays',
+      'shot lists for both packages',
+      'a couple of voice overs',
+      'two monologues for the presenter',
+      'storyboards for the series',
+      'a few sonnets',
+      'some haikus',
+      'Instagram captions for the carousel',
+      'five tweets',
+      'two threads about the match',
+      'teleprompters for both anchors',
+      'verses for the chorus',
+    ]) {
+      expect(isArticleTextRequest(d)).toBe(false)
+    }
+  })
+
   it('does NOT veto articles whose SUBJECT happens to be dialogue or narration', () => {
     // These are ordinary article topics. Vetoing them would strip a real article of its images —
     // the over-correction direction, caught in review.
@@ -55,6 +77,7 @@ describe('isArticleTextRequest', () => {
       'an article on the dialogue between the two nations',
       'a piece about the narration of the war in state media',
       'a feature on picture framing in the old city',
+      'a profile of Vo Nguyen Giap', // bare `vo` would have vetoed this
     ]) {
       expect(isArticleTextRequest(d)).toBe(true)
     }
