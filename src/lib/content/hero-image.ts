@@ -9,6 +9,12 @@ import type { WatermarkConfig } from '@/lib/brand/watermark-defaults'
 /** Hero images are 4:3 landscape (matches the prior Gemini output shape). */
 const HERO_WIDTH = 2880
 const HERO_HEIGHT = 2160
+/**
+ * Decoded-pixel ceiling for a third-party source photo (~40 MP — comfortably above any real editorial
+ * press image, far below a decompression bomb). sharp's own default is 268 MP, which a 5 MB download
+ * can still reach.
+ */
+const MAX_SOURCE_INPUT_PIXELS = 40_000_000
 
 /** Model label stored on a hero that came from a source photo (not AI-generated). */
 export const SOURCE_HERO_MODEL = 'source-photo'
@@ -160,7 +166,11 @@ export async function renderSourceHeroBytes(
  * validated via `fetchUsableSourcePhoto` — cropping it directly instead of re-downloading the URL.
  */
 export async function cropSourceBufferToHero(raw: Buffer): Promise<Uint8Array> {
-  const cropped = await sharp(raw)
+  // Bound the DECODED pixel count, not just the compressed bytes. The download cap is on the wire
+  // size, and a highly-compressible image (a "decompression bomb") stays tiny on the wire while
+  // expanding to gigabytes in memory — with up to RENDER_CONCURRENCY of these decoding at once.
+  // Both callers already catch and degrade, so exceeding the bound throws into their fallback.
+  const cropped = await sharp(raw, { limitInputPixels: MAX_SOURCE_INPUT_PIXELS })
     .resize(HERO_WIDTH, HERO_HEIGHT, { fit: 'cover', position: 'attention' })
     .png()
     .toBuffer()

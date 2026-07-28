@@ -8,7 +8,7 @@
  * Application Passwords on REST. Server-only — credentials never reach the browser.
  */
 
-import { safeFetch, assertUrlSafeToFetch } from '@/lib/net/safe-fetch'
+import { safeFetch, assertUrlSafeToFetch, MAX_IMAGE_SIZE } from '@/lib/net/safe-fetch'
 
 const WORDPRESS_READ_TIMEOUT_MS = 30_000
 const WORDPRESS_WRITE_TIMEOUT_MS = 60_000
@@ -525,17 +525,53 @@ async function uploadWordPressMediaWithXmlRpc(
 // In-body image rehosting
 // ---------------------------------------------------------------------------
 
-/** Download an off-site image so it can be re-uploaded into the WP media library. Returns null on
- *  any failure (bad status, non-image, empty body) so rehosting degrades to leaving the original
- *  URL in place. safeFetch re-runs the SSRF guard on every redirect hop. */
+/** The configured Supabase storage host, read per call (tests set the env without a module reload). */
+function supabaseStorageHost(): string | null {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+  if (!url) return null
+  try {
+    return new URL(url).hostname.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Is this an image WE host (our Supabase storage), i.e. one this pipeline actually produced?
+ *
+ * Rehosting copies bytes into the CLIENT'S live media library under the client's credentials, so it
+ * is restricted to our own storage origin. A body can carry an arbitrary `![](url)` — an operator
+ * edit, or a source-derived string — and uploading that into a customer's WordPress would make us a
+ * fetch-and-store proxy for any third-party URL. Anything else stays hotlinked, which is the
+ * strictly safer default.
+ */
+function isOwnStorageUrl(raw: string): boolean {
+  const host = supabaseStorageHost()
+  if (!host) return false
+  try {
+    const u = new URL(raw)
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false
+    return u.hostname.toLowerCase() === host
+  } catch {
+    return false
+  }
+}
+
+/** Download one of our images so it can be re-uploaded into the WP media library. Returns null on
+ *  any failure (bad status, non-image, empty or oversized body) so rehosting degrades to leaving the
+ *  original URL in place. safeFetch re-runs the SSRF guard on every redirect hop. */
 async function fetchImageForRehost(url: string): Promise<WordPressFeaturedImage | null> {
   try {
     const res = await safeFetch(url, { method: 'GET', signal: AbortSignal.timeout(WORDPRESS_MEDIA_TIMEOUT_MS) })
     if (!res.ok) return null
     const contentType = (res.headers.get('content-type') || '').split(';')[0].trim() || 'image/png'
     if (!contentType.startsWith('image/')) return null
+    // Bound the download. A declared Content-Length is a cheap early reject, but a server can lie
+    // about it (or omit it), so the buffered length is re-checked — the authoritative bound.
+    const declared = Number(res.headers.get('content-length'))
+    if (Number.isFinite(declared) && declared > MAX_IMAGE_SIZE) return null
     const bytes = new Uint8Array(await res.arrayBuffer())
-    if (bytes.length === 0) return null
+    if (bytes.length === 0 || bytes.length > MAX_IMAGE_SIZE) return null
     const tail = url.split('?')[0].split('/').filter(Boolean).pop() || 'body-image.png'
     return { bytes, filename: sanitizeFilename(tail), contentType, altText: 'Story image' }
   } catch {
@@ -555,13 +591,31 @@ export async function rehostInBodyImages(
   domain: string,
   upload: (image: WordPressFeaturedImage) => Promise<string | null>,
 ): Promise<string> {
+  const wpHost = (() => {
+    try {
+      return new URL(`https://${domain}`).hostname.toLowerCase()
+    } catch {
+      return domain.toLowerCase()
+    }
+  })()
+  /** Already on the client's own site? Compare parsed hostnames — a substring test on the bare domain
+   *  both misses `sub.example.com` and wrongly skips `example.com.attacker.net`. */
+  const isOnWpHost = (raw: string): boolean => {
+    try {
+      const host = new URL(raw).hostname.toLowerCase()
+      return host === wpHost || host.endsWith(`.${wpHost}`)
+    } catch {
+      return false
+    }
+  }
+
   const urls = new Set<string>()
   const re = /<img\b[^>]*?\ssrc="([^"]+)"/gi
   let m: RegExpExecArray | null
   while ((m = re.exec(html))) {
     const raw = m[1].replace(/&amp;/g, '&')
-    // Only off-site http(s) images — skip anything already on the WP host (e.g. an inlined featured image).
-    if (/^https?:\/\//i.test(raw) && !raw.includes(domain)) urls.add(raw)
+    // Only images WE host, and never one already on the client's site (e.g. an inlined featured image).
+    if (isOwnStorageUrl(raw) && !isOnWpHost(raw)) urls.add(raw)
   }
   if (urls.size === 0) return html
 
@@ -579,10 +633,12 @@ export async function rehostInBodyImages(
       })
     }
     if (!hostedUrl) continue
-    // Rewrite both the raw and the HTML-escaped (&amp;) forms actually present in the content.
-    out = out.split(url).join(hostedUrl)
-    const escaped = url.replace(/&/g, '&amp;')
-    if (escaped !== url) out = out.split(escaped).join(hostedUrl)
+    // Rewrite the `src` ATTRIBUTE only, in both the raw and HTML-escaped (`&amp;`) spellings that can
+    // appear in the markup. A bare global string replace also rewrote the URL where it appeared as
+    // ordinary article text or in an `href`, silently editing prose the author wrote.
+    for (const spelling of Array.from(new Set([url, url.replace(/&/g, '&amp;')]))) {
+      out = out.split(`src="${spelling}"`).join(`src="${hostedUrl}"`)
+    }
   }
   return out
 }

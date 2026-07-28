@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest'
 import sharp from 'sharp'
 import { cropSourceBufferToHero, applyHeroWatermark } from './hero-image'
@@ -7,6 +8,11 @@ import { cropSourceBufferToHero, applyHeroWatermark } from './hero-image'
  * uses — crop a source photo to the 2880×2160 hero canvas, then paint the branded watermark bar —
  * produces valid, correctly-sized PNG bytes. Exercises the true image code, unlike the orchestrator
  * test which mocks the render boundary.
+ *
+ * Runs in the NODE environment (see the docblock above), not the repo-default jsdom. jsdom is a
+ * separate realm, so the typed array `@vercel/og` hands to sharp fails sharp's input check and
+ * `applyHeroWatermark` silently returns the un-watermarked crop — an environment artifact that made
+ * the watermark assertion below untestable, and which production (plain Node) never hits.
  */
 
 /** A synthetic photo-like buffer (gradient + shapes) that passes the source-photo density guards. */
@@ -37,7 +43,7 @@ describe('body/hero real render pipeline (smoke)', () => {
     expect(meta.height).toBe(2160)
   })
 
-  it('keeps valid hero-sized PNG bytes when watermarking is requested', async () => {
+  it('actually paints the watermark bar onto the hero', async () => {
     const cropped = await cropSourceBufferToHero(await syntheticPhoto())
     const watermarked = await applyHeroWatermark(cropped, {
       enabled: true,
@@ -46,16 +52,23 @@ describe('body/hero real render pipeline (smoke)', () => {
       barOpacity: 0.85,
       textColor: '#626060',
     })
-    // The production contract is "never throw, always hand back valid hero-sized PNG bytes":
-    // on a successful render the bar+text is composited; if satori/sharp can't paint in a given
-    // environment (e.g. the font-less vitest runtime) the try/catch returns the un-watermarked
-    // crop rather than failing the pipeline. Either way the output must stay a decodable 2880×2160
-    // PNG that the reader/editor can consume.
+
+    // Still a decodable hero-sized PNG…
     const meta = await sharp(watermarked).metadata()
     expect(meta.format).toBe('png')
     expect(meta.width).toBe(2880)
     expect(meta.height).toBe(2160)
-    expect(watermarked.length).toBeGreaterThan(0)
+
+    // …and the bar is REALLY there. `applyHeroWatermark` catches its own errors and returns the
+    // un-watermarked crop, so asserting only "valid PNG of the right size" passes just as happily
+    // when satori threw and nothing was painted — it cannot distinguish success from silent failure.
+    // Compare the bottom strip (where the bar goes) against the un-watermarked original instead.
+    const strip = (buf: Uint8Array | Buffer) =>
+      sharp(Buffer.from(buf))
+        .extract({ left: 0, top: 2160 - 120, width: 2880, height: 120 })
+        .raw()
+        .toBuffer()
+    expect(Buffer.from(await strip(watermarked)).equals(Buffer.from(await strip(cropped)))).toBe(false)
   }, 20_000)
 
   it('returns the bytes unchanged when the watermark is disabled', async () => {

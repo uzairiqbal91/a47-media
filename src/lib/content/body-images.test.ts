@@ -58,6 +58,22 @@ describe('splitBodyAndFootnote', () => {
     const body = words(30)
     expect(splitBodyAndFootnote(body)).toEqual({ prose: body, footnote: '' })
   })
+
+  it('IGNORES a bare "Sources:" in prose with no structural rule (the unsafe-substring trap)', () => {
+    // `hasSourcesBlock` is a deliberately unsafe bare `includes('Sources:')` — splitting on it cut the
+    // article at a word the writer used and silently excluded every later paragraph from images.
+    // Only OUR structural `---\nSources:` footnote counts.
+    const body = `Sources: close to the deal say talks collapsed.\n\n${words(50)}`
+    expect(splitBodyAndFootnote(body)).toEqual({ prose: body, footnote: '' })
+  })
+
+  it('splits at the LAST structural marker when the prose also quotes one', () => {
+    const quoted = `The style guide says to end with\n\n---\nSources:\nlike so.`
+    const real = '\n\n---\nSources:\n1. Reuters — https://reuters.com/x'
+    const { prose, footnote } = splitBodyAndFootnote(quoted + real)
+    expect(footnote).toBe('---\nSources:\n1. Reuters — https://reuters.com/x')
+    expect(prose).toContain('like so.')
+  })
 })
 
 describe('splitProseIntoChunks', () => {

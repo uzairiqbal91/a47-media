@@ -1,7 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 
-// safeFetch downloads the off-site image bytes; mock it so no network is touched.
-vi.mock('@/lib/net/safe-fetch', () => ({
+// safeFetch downloads the off-site image bytes; mock it so no network is touched. Spread the REAL
+// module first so constants (MAX_IMAGE_SIZE, …) stay real and this factory cannot drift out of sync
+// with the module under test — a missing export throws on access, and because that access happens
+// inside a try/catch the only symptom is rehosting silently doing nothing.
+vi.mock('@/lib/net/safe-fetch', async (importActual) => ({
+  ...(await importActual<typeof import('@/lib/net/safe-fetch')>()),
   safeFetch: vi.fn(),
   assertUrlSafeToFetch: vi.fn(async () => {}),
 }))
@@ -11,6 +15,17 @@ import { rehostInBodyImages } from './wordpress-client'
 import type { WordPressFeaturedImage } from './wordpress-client'
 
 const mockedFetch = vi.mocked(safeFetch)
+
+// Rehosting is restricted to images WE host, so the tests must run with a configured storage origin.
+// `cdn.supa.co` is the fixture host used throughout this file.
+const ORIGINAL_SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL
+beforeEach(() => {
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://cdn.supa.co'
+})
+afterAll(() => {
+  if (ORIGINAL_SUPABASE_URL === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+  else process.env.NEXT_PUBLIC_SUPABASE_URL = ORIGINAL_SUPABASE_URL
+})
 
 /** A fake image response for a given URL. */
 function imageResponse(bytes = new Uint8Array([1, 2, 3, 4])) {
@@ -74,6 +89,73 @@ describe('rehostInBodyImages', () => {
       throw new Error('media write blocked')
     })
     expect(out).toContain('https://cdn.supa.co/run/body-1.png')
+  })
+
+  it('NEVER uploads a third-party image into the client media library', async () => {
+    // Rehosting copies bytes into the customer's live WordPress under their credentials. Restricting
+    // it to our own storage origin stops an arbitrary `![](url)` in the body — an operator edit, or a
+    // source-derived string — from turning publish into a fetch-and-store proxy for any URL.
+    const upload = vi.fn(async () => 'https://example.com/up/evil.png')
+    const html = '<figure><img src="https://evil.example.net/tracker.png" alt="x" /></figure>'
+    const out = await rehostInBodyImages(html, DOMAIN, upload)
+    expect(out).toBe(html) // left hotlinked, untouched
+    expect(upload).not.toHaveBeenCalled()
+    expect(mockedFetch).not.toHaveBeenCalled()
+  })
+
+  it('does not treat an attacker domain that merely CONTAINS the site domain as on-host', async () => {
+    // The old check was `!raw.includes(domain)`. It is now a parsed-hostname comparison, so this URL
+    // is judged on its real host — and rejected because it is not our storage origin either.
+    const upload = vi.fn(async () => 'https://example.com/up/x.png')
+    const html = '<img src="https://example.com.attacker.net/x.png" />'
+    const out = await rehostInBodyImages(html, DOMAIN, upload)
+    expect(out).toBe(html)
+    expect(upload).not.toHaveBeenCalled()
+  })
+
+  it('rejects an oversized image instead of buffering it (byte cap)', async () => {
+    // 6 MB against the 5 MB MAX_IMAGE_SIZE. A declared Content-Length is the cheap reject.
+    mockedFetch.mockResolvedValue({
+      ok: true,
+      headers: {
+        get: (h: string) => {
+          const k = h.toLowerCase()
+          if (k === 'content-type') return 'image/png'
+          if (k === 'content-length') return String(6 * 1024 * 1024)
+          return null
+        },
+      },
+      arrayBuffer: async () => new ArrayBuffer(6 * 1024 * 1024),
+    } as unknown as Response)
+    const upload = vi.fn(async () => 'https://example.com/up/big.png')
+    const html = '<img src="https://cdn.supa.co/run/body-1.png" />'
+    const out = await rehostInBodyImages(html, DOMAIN, upload)
+    expect(out).toContain('https://cdn.supa.co/run/body-1.png') // original kept, non-fatal
+    expect(upload).not.toHaveBeenCalled()
+  })
+
+  it('rejects an oversized body even when Content-Length lies', async () => {
+    mockedFetch.mockResolvedValue({
+      ok: true,
+      headers: { get: (h: string) => (h.toLowerCase() === 'content-type' ? 'image/png' : null) },
+      arrayBuffer: async () => new ArrayBuffer(6 * 1024 * 1024),
+    } as unknown as Response)
+    const upload = vi.fn(async () => 'https://example.com/up/big.png')
+    const out = await rehostInBodyImages('<img src="https://cdn.supa.co/run/body-1.png" />', DOMAIN, upload)
+    expect(upload).not.toHaveBeenCalled()
+    expect(out).toContain('cdn.supa.co')
+  })
+
+  it('rewrites the src attribute only, never the same URL appearing as article text', async () => {
+    mockedFetch.mockResolvedValue(imageResponse())
+    const html =
+      '<p>We published it at https://cdn.supa.co/run/body-1.png last week.</p>' +
+      '<figure><img src="https://cdn.supa.co/run/body-1.png" /></figure>'
+    const out = await rehostInBodyImages(html, DOMAIN, async () => 'https://example.com/up/body-1.png')
+    // The <img> got rehosted…
+    expect(out).toContain('src="https://example.com/up/body-1.png"')
+    // …and the sentence the author wrote is untouched.
+    expect(out).toContain('at https://cdn.supa.co/run/body-1.png last week')
   })
 
   it('rewrites every occurrence of a repeated image URL', async () => {

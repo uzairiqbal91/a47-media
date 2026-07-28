@@ -468,6 +468,17 @@ export async function generateContentForRun(
   const isAudioFormat       = m ? m === 'audio'    : format.format === 'audio'
   const isTextFormat        = m ? m === 'text'     : (format.format || '').toLowerCase() === 'text'
 
+  // `isTextFormat` is true for EVERY free-form `modality:"text"` request — the agent is told to use it
+  // for video scripts, shot lists, sonnets and captions as well as articles (#369). Two features here
+  // are article-only and actively damage the others: threading photos through the body turns a script
+  // into an illustrated document, and the placeholder strip deletes the bracketed cues a script needs
+  // (`[VISUAL: drone shot of the stadium]`). Bias toward EXCLUDING — a missed image on an article is a
+  // cosmetic gap, whereas a spliced photo or a deleted stage direction is content corruption.
+  const NON_ARTICLE_TEXT_REQUEST =
+    /\b(script|screenplay|storyboard|shot ?list|voice ?over|teleprompter|sonnet|poem|poetry|haiku|verse|lyrics|caption|tweet|thread)\b/i
+  const isArticleTextFormat =
+    isTextFormat && !(intent?.description ? NON_ARTICLE_TEXT_REQUEST.test(intent.description) : false)
+
   console.log(`[generateContentForRun] Format debug:`, {
     format_id: format.id,
     spec_name: format.spec_name,
@@ -863,7 +874,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // added downstream by `generateBodyImages` as `![](url)`. Text formats only, and only when the
     // strip actually changes something (keeps carousel/audio/video bodies untouched). Runs BEFORE the
     // Sources footnote so the strip's trailing-trim can't clip the appended `Sources:` block.
-    if (isTextFormat) {
+    if (isArticleTextFormat) {
       const resolvedBody = resolveArticleBody(parsed)
       if (resolvedBody) {
         const cleaned = stripInlineImagePlaceholders(resolvedBody.body)
@@ -1086,26 +1097,33 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // with the paragraph it's most relevant to (matched to a cited source, AI fallback) and
     // watermarked like the hero. The hero counts as image #1, so this adds ceil(words/200) − 1 more.
     // Runs after the hero, best-effort — a failure leaves the saved body (with its hero) untouched.
-    try {
-      const brand = await loadBrandIdentity(run.client_workspace_id ?? null, client)
-      const overrides = await loadWatermarkOverrides(run.client_workspace_id ?? null, client)
-      const watermark = watermarkConfigFor(brand.name, overrides)
-      const bodyResult = await generateBodyImages({
-        content: contentData,
-        sources: (news?.sources as Source[]) ?? [],
-        watermark,
-        heroImageUrl: heroImageUrlForBody,
-        title: news?.title || contentData?.title || contentData?.headline || 'Untitled',
-        lensMarkdown,
-        runId,
-        rowId: insertedRow.id,
-        client,
-      })
-      if (bodyResult.updated) {
-        console.log(`[generateContentForRun] Added ${bodyResult.bodyImageCount} in-body image(s) for run ${runId}`)
+    // ARTICLES ONLY: a video script or a poem is also `modality:"text"`, and splicing photos into one
+    // corrupts it (see `isArticleTextFormat`).
+    if (isArticleTextFormat) {
+      try {
+        const brand = await loadBrandIdentity(run.client_workspace_id ?? null, client)
+        const overrides = await loadWatermarkOverrides(run.client_workspace_id ?? null, client)
+        const watermark = watermarkConfigFor(brand.name, overrides)
+        const bodyResult = await generateBodyImages({
+          content: contentData,
+          // The CITED set — the same array the `Sources:` footnote and the publish gate read (ENG-170:
+          // one set, not a second read of `news.sources`). Illustrating from a source the piece does
+          // not cite would credit a photo to research the reader is never shown.
+          sources: provenanceSources as Source[],
+          watermark,
+          heroImageUrl: heroImageUrlForBody,
+          title: news?.title || contentData?.title || contentData?.headline || 'Untitled',
+          lensMarkdown,
+          runId,
+          rowId: insertedRow.id,
+          client,
+        })
+        if (bodyResult.updated) {
+          console.log(`[generateContentForRun] Added ${bodyResult.bodyImageCount} in-body image(s) for run ${runId}`)
+        }
+      } catch (bodyErr) {
+        console.warn(`[generateContentForRun] Body images failed for run ${runId}:`, bodyErr)
       }
-    } catch (bodyErr) {
-      console.warn(`[generateContentForRun] Body images failed for run ${runId}:`, bodyErr)
     }
   }
 

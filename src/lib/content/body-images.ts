@@ -37,7 +37,12 @@ import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import type { WatermarkConfig } from '@/lib/brand/watermark-defaults'
 import { resolveArticleBody, replaceArticleBody } from '@/lib/content/article-body'
 import { extractSourceImageUrl } from '@/lib/content/source-image'
-import { hasSourcesBlock, hostnameOf, SOURCES_MARKER, type Source } from '@/lib/content/sources'
+import {
+  hasStructuredSourcesBlock,
+  hostnameOf,
+  STRUCTURAL_SOURCES_MARKER,
+  type Source,
+} from '@/lib/content/sources'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 
 /** The hard ratio: one image per this many words (hero counts as the first). */
@@ -46,6 +51,13 @@ export const WORDS_PER_IMAGE = 200
 const MAX_IMAGES_PER_STORY = 8
 /** How many render+upload jobs run at once (Seedream calls dominate latency). */
 const RENDER_CONCURRENCY = 3
+/**
+ * Wall-clock ceiling for the whole in-body pass — source probing AND renders. Mirrors the hero
+ * cascade's `CASCADE_TOTAL_BUDGET_MS` (`source-image.ts`), which exists for the identical failure:
+ * third-party publishers that hang rather than refuse. Past the deadline we stop starting new work
+ * and ship whatever images already rendered, so a slow story degrades instead of losing the write.
+ */
+const BODY_IMAGES_TOTAL_BUDGET_MS = 90_000
 
 /** Count whitespace-delimited words. */
 export function countWords(text: string): number {
@@ -64,13 +76,18 @@ export function targetImageCount(wordCount: number): number {
 /**
  * Split the appended `Sources:` footnote off the end of a body so image insertion only touches the
  * article prose (we never want an image dropped in front of the sources list).
+ *
+ * Detects ONLY our own footnote, via the STRUCTURAL marker (`---\nSources:`) that
+ * `appendFootnoteToTextContent` emits. The bare `hasSourcesBlock` substring test is deliberately
+ * unsafe for a boundary decision like this one (see its docstring in `sources.ts` and
+ * `docs/solutions/security-issues/bare-substring-dedupe-drops-verified-sources.md`): a story whose
+ * PROSE legitimately contains the literal "Sources:" would otherwise be cut at that word, and every
+ * paragraph after it silently excluded from image placement. `lastIndexOf` so a body that quotes the
+ * rule earlier still splits at the real trailing footnote.
  */
 export function splitBodyAndFootnote(body: string): { prose: string; footnote: string } {
-  if (!hasSourcesBlock(body)) return { prose: body, footnote: '' }
-  // The footnote is `\n\n---\nSources:\n…`; split at the rule that precedes the marker when present,
-  // else at the marker itself, so the prose keeps its trailing content and the footnote stays whole.
-  const ruleIdx = body.indexOf(`---\n${SOURCES_MARKER}`)
-  const cut = ruleIdx >= 0 ? ruleIdx : body.indexOf(SOURCES_MARKER)
+  if (!hasStructuredSourcesBlock(body)) return { prose: body, footnote: '' }
+  const cut = body.lastIndexOf(STRUCTURAL_SOURCES_MARKER)
   if (cut < 0) return { prose: body, footnote: '' }
   return { prose: body.slice(0, cut).replace(/\s+$/, ''), footnote: body.slice(cut) }
 }
@@ -238,11 +255,19 @@ export async function generateBodyImages(
     const resolved = resolveArticleBody(content)
     if (!resolved) return { updated: false, bodyImageCount: 0 }
 
+    // The whole pass is best-effort work running AFTER the run is already flipped complete, inside the
+    // same invocation. Bound it the way the sibling hero cascade bounds itself (`CASCADE_TOTAL_BUDGET_MS`
+    // in `source-image.ts`): without a deadline, N slow/unreachable publishers plus up to
+    // MAX_IMAGES_PER_STORY-1 AI renders can outlive the function budget and the body update never lands.
+    const deadline = Date.now() + BODY_IMAGES_TOTAL_BUDGET_MS
+    const outOfTime = () => Date.now() >= deadline
+
     const { prose, footnote } = splitBodyAndFootnote(resolved.body)
     const chunks = splitProseIntoChunks(prose)
     // Chunk 0 is the hero's (image #1). Body images are one per remaining chunk. Nothing to do when
-    // the story fits in a single ~200-word chunk.
-    const bodyChunkCount = Math.min(chunks.length - 1, MAX_IMAGES_PER_STORY - 1)
+    // the story fits in a single ~200-word chunk. `targetImageCount` is the single definition of the
+    // ratio+cap — called, not re-derived, so the arithmetic and its unit tests can never disagree.
+    const bodyChunkCount = Math.min(chunks.length - 1, targetImageCount(countWords(prose)) - 1)
     if (bodyChunkCount <= 0) return { updated: false, bodyImageCount: 0 }
 
     const bodyChunkIdx = Array.from({ length: bodyChunkCount }, (_, k) => k + 1)
@@ -277,6 +302,9 @@ export async function generateBodyImages(
       const chunkText = chunks[bodyChunkIdx[k]]
       let plan: ChunkPlan | null = null
       for (const sourceIdx of ranked[k]) {
+        // Out of budget: stop probing publishers and let the remaining chunks fall to AI (which the
+        // render stage then also skips if the deadline is spent).
+        if (outOfTime()) break
         if (usedSources.has(sourceIdx)) continue
         const og = await ogFor(sourceIdx)
         if (!og) continue
@@ -324,6 +352,12 @@ export async function generateBodyImages(
     // ── Render + watermark + upload each planned image (bounded concurrency). ──
     const uploaded = await mapPool(plans, RENDER_CONCURRENCY, async (plan, k) => {
       try {
+        // A source-photo crop is local and cheap (the bytes are already downloaded), so it still runs
+        // past the deadline; an AI render is a fresh remote generation and is the work worth dropping.
+        if (plan.kind === 'ai' && outOfTime()) {
+          console.warn(`[Body Images] run ${runId}: budget spent, skipping AI render for chunk ${bodyChunkIdx[k]}`)
+          return null
+        }
         const bytes =
           plan.kind === 'source'
             ? await cropSourceBufferToHero(plan.buffer)
@@ -352,21 +386,51 @@ export async function generateBodyImages(
     const rebuiltProse = chunks
       .map((chunk, i) => (imageByChunk.has(i) ? `${imageByChunk.get(i)}\n\n${chunk}` : chunk))
       .join('\n\n')
-    const newBody = footnote ? `${rebuiltProse}\n${footnote.startsWith('\n') ? footnote.slice(1) : footnote}` : rebuiltProse
+    // Rejoin with a BLANK line. A single `\n` before the footnote's `---` rule makes CommonMark read
+    // `last paragraph` + `---` as a SETEXT H2: the closing paragraph renders as a headline and the
+    // rule disappears. That also destroys STRUCTURAL_SOURCES_MARKER once an editor save round-trips
+    // the body, and the WordPress publish path reads that marker as provenance.
+    const newBody = footnote ? `${rebuiltProse}\n\n${footnote.replace(/^\n+/, '')}` : rebuiltProse
     const newContent = replaceArticleBody(content, resolved, newBody)
+
+    // ── Optimistic concurrency (mirrors `content-feed/[id]/edit-text`). ──
+    // Everything above ran off an in-memory snapshot taken before a pass that can span minutes of
+    // downloads and AI renders. An operator editing the piece in that window would otherwise have
+    // their save silently reverted by this blind overwrite. Re-read and bail unless the stored body
+    // is still the one the chunks were computed from; the write is also pinned to the live version so
+    // it can never rewrite a superseded row's history.
+    const { data: fresh, error: reReadError } = await client
+      .from('content_outputs')
+      .select('content, is_current')
+      .eq('id', rowId)
+      .single()
+    if (reReadError || !fresh) {
+      console.warn(`[Body Images] run ${runId}: re-read before write failed, body left unchanged:`, reReadError?.message)
+      return { updated: false, bodyImageCount: 0 }
+    }
+    if (fresh.is_current === false) {
+      console.warn(`[Body Images] run ${runId}: row is no longer the current version, body left unchanged`)
+      return { updated: false, bodyImageCount: 0 }
+    }
+    const freshResolved = resolveArticleBody(fresh.content)
+    if (!freshResolved || freshResolved.body !== resolved.body) {
+      console.warn(`[Body Images] run ${runId}: body changed during image generation (concurrent edit), skipping write`)
+      return { updated: false, bodyImageCount: 0 }
+    }
 
     const { error: updateError } = await client
       .from('content_outputs')
       .update({ content: newContent })
       .eq('id', rowId)
+      .eq('is_current', true)
     if (updateError) {
-      console.warn('[Body Images] content update failed:', updateError.message)
+      console.warn(`[Body Images] run ${runId}: content update failed:`, updateError.message)
       return { updated: false, bodyImageCount: 0 }
     }
 
     return { updated: true, bodyImageCount: imageByChunk.size }
   } catch (err) {
-    console.warn('[Body Images] generation failed, body left unchanged:', err)
+    console.warn(`[Body Images] run ${params.runId}: generation failed, body left unchanged:`, err)
     return { updated: false, bodyImageCount: 0 }
   }
 }

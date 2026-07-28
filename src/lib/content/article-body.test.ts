@@ -133,4 +133,23 @@ describe('stripInlineImagePlaceholders', () => {
     expect(stripInlineImagePlaceholders('Just clean prose.')).toBe('Just clean prose.')
     expect(stripInlineImagePlaceholders('')).toBe('')
   })
+
+  it('PRESERVES prose that merely begins with an image word (the over-deletion direction)', () => {
+    // A keyword-prefix match ate all of these. They are ordinary bracketed prose, not art direction:
+    // the marker shape we strip is `[Keyword]`, `[Keyword N]`, or `[Keyword…: …]`.
+    for (const body of [
+      'The [Hero mural] dominates the square.',
+      'See [Figure showing a 12% rise in exports] for detail.',
+      'He is a [Visual storyteller] by trade.',
+      'The [picture of health] cliche again.',
+    ]) {
+      expect(stripInlineImagePlaceholders(body)).toBe(body)
+    }
+  })
+
+  it('still strips the bare and numbered marker forms', () => {
+    expect(stripInlineImagePlaceholders('A [Image] B')).toBe('A  B')
+    expect(stripInlineImagePlaceholders('A [Image 2] B')).toBe('A  B')
+    expect(stripInlineImagePlaceholders('A [Images: one, two] B')).toBe('A  B')
+  })
 })

@@ -90,15 +90,20 @@ export function resolveArticleBody(content: unknown): ResolvedArticleBody | null
  * the actual in-body images are added later as markdown `![](url)` by `generateBodyImages`. Left in
  * place they render as literal `[Image N: …]` text to the reader.
  *
- * Guardrails so we never eat legitimate content:
- *   - the bracket must OPEN with an image keyword (image/photo/graphic/…), so ordinary bracketed
- *     asides like `[note]` or `[1]` citations are untouched;
+ * Guardrails so we never eat legitimate content. This deletes reader-visible prose, so it is tuned
+ * for PRECISION over recall — a surviving placeholder is a cosmetic blemish, a deleted sentence is
+ * content loss:
+ *   - the bracket must open with an image keyword AND then be either the whole bracket
+ *     (`[Image]`, `[Image 2]`) or followed by a colon (`[Image 1: …]`, `[Photo: …]`). A keyword that
+ *     merely begins a phrase is ordinary prose and is kept — `[Hero mural]`, `[Visual storyteller]`
+ *     and `[Figure showing a 12% rise]` all survive, where a bare keyword-prefix match ate them;
+ *   - ordinary bracketed asides like `[note]` or `[1]` citations never match;
  *   - a closing `]` immediately followed by `(` is a markdown link/image (`![](url)`,
  *     `[Photo credit](https://…)`) — the negative lookahead preserves those;
  *   - no `]` or newline inside, so it only ever spans a single bracketed marker.
  */
 const INLINE_IMAGE_PLACEHOLDER =
-  /!?\[\s*(?:image|img|photo|pic|picture|hero|visual|graphic|figure|illustration|infographic|caption)\b[^\]\n]*\](?!\()/gi
+  /!?\[\s*(?:image|img|photo|pic|picture|hero|visual|graphic|figure|illustration|infographic|caption)s?\b\s*\d*\s*(?::[^\]\n]*)?\](?!\()/gi
 
 /**
  * Strip writer-emitted inline image placeholders (`[Image N: …]`, `[Photo: …]`, `[Graphic: …]`) from

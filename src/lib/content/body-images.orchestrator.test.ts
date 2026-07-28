@@ -13,7 +13,14 @@ vi.mock('@/lib/content/source-photo-validation', () => ({ fetchUsableSourcePhoto
 vi.mock('@/lib/content/hero-image', () => ({
   SOURCE_HERO_MODEL: 'source-photo',
   cropSourceBufferToHero: vi.fn(async () => new Uint8Array([1, 2, 3])),
-  renderHeroImageBytes: vi.fn(async () => ({ bytes: new Uint8Array([9, 9, 9]), mimeType: 'image/png' as const })),
+  // Must mirror the REAL return shape — `renderHeroImageBytes` resolves `{ bytes, mimeType, model }`.
+  // Omitting `model` is a type error the repo-wide `next build` check fails on, and a mock that has
+  // drifted from its subject proves nothing about production.
+  renderHeroImageBytes: vi.fn(async () => ({
+    bytes: new Uint8Array([9, 9, 9]),
+    mimeType: 'image/png' as const,
+    model: 'seedream' as const,
+  })),
   applyHeroWatermark: vi.fn(async (b: Uint8Array) => b),
 }))
 
@@ -49,14 +56,27 @@ const SOURCES: Source[] = [
   { url: 'https://b.com/article', title: 'Bravo story', source_name: 'Bravo' },
 ]
 
-/** A fake Supabase client capturing the storage uploads and the content update. */
-function makeClient() {
+/**
+ * A fake Supabase client capturing the storage uploads and the content update.
+ *
+ * `opts` exists so the double can FAIL: a test double that always succeeds cannot exercise the
+ * failure handling it is supposed to cover (see
+ * `docs/solutions/conventions/a-test-double-that-cannot-fail-cannot-exercise-failure-handling.md`).
+ * `stored` is what the pre-write CAS re-read observes — pass a DIFFERENT body than the one handed to
+ * `generateBodyImages` to simulate a concurrent operator edit landing mid-pass.
+ */
+function makeClient(
+  /** What the row holds when the pre-write CAS re-read runs — normally the same content passed in. */
+  stored: unknown,
+  opts: { uploadError?: string; updateError?: string; isCurrent?: boolean } = {},
+) {
   const uploads: string[] = []
   let updatedContent: unknown = undefined
   const client = {
     storage: {
       from: () => ({
         upload: vi.fn(async (path: string) => {
+          if (opts.uploadError) return { error: { message: opts.uploadError } }
           uploads.push(path)
           return { error: null }
         }),
@@ -64,10 +84,21 @@ function makeClient() {
       }),
     },
     from: () => ({
+      select: () => ({
+        eq: () => ({
+          single: vi.fn(async () => ({
+            data: { content: stored, is_current: opts.isCurrent ?? true },
+            error: null,
+          })),
+        }),
+      }),
       update: (obj: { content: unknown }) => ({
-        eq: vi.fn(async () => {
-          updatedContent = obj.content
-          return { error: null }
+        eq: () => ({
+          eq: vi.fn(async () => {
+            if (opts.updateError) return { error: { message: opts.updateError } }
+            updatedContent = obj.content
+            return { error: null }
+          }),
         }),
       }),
     }),
@@ -80,7 +111,7 @@ beforeEach(() => {
   mockedExtract.mockReset()
   mockedFetchUsable.mockReset()
   mockedRenderAI.mockReset()
-  mockedRenderAI.mockResolvedValue({ bytes: new Uint8Array([9, 9, 9]), mimeType: 'image/png' })
+  mockedRenderAI.mockResolvedValue({ bytes: new Uint8Array([9, 9, 9]), mimeType: 'image/png', model: 'seedream' })
 })
 
 describe('generateBodyImages orchestrator (beta)', () => {
@@ -97,7 +128,7 @@ describe('generateBodyImages orchestrator (beta)', () => {
     )
     mockedFetchUsable.mockResolvedValue(Buffer.from('photo')) // both sources have usable photos
 
-    const { client, uploads, getUpdated } = makeClient()
+    const { client, uploads, getUpdated } = makeClient({ content: { body: FIVE_PARA } })
     const result = await generateBodyImages({
       content: { content: { body: FIVE_PARA } },
       sources: SOURCES,
@@ -139,7 +170,7 @@ describe('generateBodyImages orchestrator (beta)', () => {
     )
     mockedFetchUsable.mockResolvedValue(Buffer.from('photo'))
 
-    const { client, uploads } = makeClient()
+    const { client, uploads } = makeClient({ content: { body: FIVE_PARA } })
     const result = await generateBodyImages({
       content: { content: { body: FIVE_PARA } },
       sources: SOURCES,
@@ -172,7 +203,7 @@ describe('generateBodyImages orchestrator (beta)', () => {
     )
     mockedFetchUsable.mockResolvedValue(Buffer.from('photo'))
 
-    const { client } = makeClient()
+    const { client } = makeClient({ content: { body: FIVE_PARA } })
     await generateBodyImages({
       content: { content: { body: FIVE_PARA } },
       sources: SOURCES,
@@ -204,7 +235,7 @@ describe('generateBodyImages orchestrator (beta)', () => {
       url.includes('a.com') ? Buffer.from('photo') : null,
     )
 
-    const { client, uploads } = makeClient()
+    const { client, uploads } = makeClient({ content: { body: FIVE_PARA } })
     const result = await generateBodyImages({
       content: { content: { body: FIVE_PARA } },
       sources: SOURCES,
@@ -233,7 +264,7 @@ describe('generateBodyImages orchestrator (beta)', () => {
     mockedFetchUsable.mockResolvedValue(Buffer.from('photo'))
 
     const footnote = '\n\n---\nSources:\n1. Alpha — https://a.com/article'
-    const { client, getUpdated } = makeClient()
+    const { client, getUpdated } = makeClient({ content: { body: FIVE_PARA + footnote } })
     await generateBodyImages({
       content: { content: { body: FIVE_PARA + footnote } },
       sources: SOURCES,
@@ -249,10 +280,132 @@ describe('generateBodyImages orchestrator (beta)', () => {
     // The footnote stays at the very end — after the last image and paragraph.
     expect(md.indexOf('body-2.png')).toBeLessThan(md.indexOf('Sources:'))
     expect(md.lastIndexOf('![]')).toBeLessThan(md.indexOf('Sources:'))
+
+    // The SEPARATOR, not just the ordering. A single `\n` before the `---` rule is read by CommonMark
+    // as a SETEXT H2 underline: the closing paragraph silently becomes a headline and the rule
+    // disappears, taking STRUCTURAL_SOURCES_MARKER (which the WordPress publish path reads) with it.
+    // Every assertion above is satisfied by that corrupted output, which is why this one exists.
+    expect(md).toContain('\n\n---\nSources:')
+    expect(md).not.toMatch(/[^\n]\n---\nSources:/)
+    // And the last prose paragraph is still prose, still immediately before the rule.
+    expect(md).toContain(`p4_99\n\n---\nSources:`)
+  })
+
+  it('does NOT overwrite a body an operator edited while images were generating', async () => {
+    mockedEmbed.mockResolvedValue([
+      [1, 0],
+      [0, 1],
+      [1, 0],
+      [0, 1],
+    ])
+    mockedExtract.mockResolvedValue('https://a.com/og.jpg')
+    mockedFetchUsable.mockResolvedValue(Buffer.from('photo'))
+
+    // The row now holds a DIFFERENT body than the one the chunks were computed from — a concurrent
+    // edit-text save landed during the pass. The blind write would silently revert it.
+    const { client, uploads, getUpdated } = makeClient({
+      content: { body: `${FIVE_PARA}\n\nAn operator added this sentence.` },
+    })
+    const result = await generateBodyImages({
+      content: { content: { body: FIVE_PARA } },
+      sources: SOURCES,
+      watermark: WATERMARK,
+      title: 'T',
+      runId: 'RUNCAS',
+      rowId: 'row-cas',
+      client,
+    })
+
+    expect(result).toEqual({ updated: false, bodyImageCount: 0 })
+    expect(getUpdated()).toBeUndefined() // no write reached the row at all
+    // The images were still rendered/uploaded before the conflict was detected — that is fine and
+    // costs only storage; what must never happen is the content overwrite.
+    expect(uploads.length).toBeGreaterThan(0)
+  })
+
+  it('does not write when the row is no longer the current version', async () => {
+    mockedEmbed.mockResolvedValue([
+      [1, 0],
+      [0, 1],
+      [1, 0],
+      [0, 1],
+    ])
+    mockedExtract.mockResolvedValue('https://a.com/og.jpg')
+    mockedFetchUsable.mockResolvedValue(Buffer.from('photo'))
+
+    const { client, getUpdated } = makeClient({ content: { body: FIVE_PARA } }, { isCurrent: false })
+    const result = await generateBodyImages({
+      content: { content: { body: FIVE_PARA } },
+      sources: SOURCES,
+      watermark: WATERMARK,
+      title: 'T',
+      runId: 'RUNSUP',
+      rowId: 'row-sup',
+      client,
+    })
+
+    expect(result).toEqual({ updated: false, bodyImageCount: 0 })
+    expect(getUpdated()).toBeUndefined()
+  })
+
+  it('reports not-updated when the final content write fails', async () => {
+    mockedEmbed.mockResolvedValue([
+      [1, 0],
+      [0, 1],
+      [1, 0],
+      [0, 1],
+    ])
+    mockedExtract.mockResolvedValue('https://a.com/og.jpg')
+    mockedFetchUsable.mockResolvedValue(Buffer.from('photo'))
+
+    const { client } = makeClient(
+      { content: { body: FIVE_PARA } },
+      { updateError: 'row is locked' },
+    )
+    const result = await generateBodyImages({
+      content: { content: { body: FIVE_PARA } },
+      sources: SOURCES,
+      watermark: WATERMARK,
+      title: 'T',
+      runId: 'RUNERR',
+      rowId: 'row-err',
+      client,
+    })
+
+    expect(result).toEqual({ updated: false, bodyImageCount: 0 })
+  })
+
+  it('skips a chunk whose upload fails rather than aborting the whole pass', async () => {
+    mockedEmbed.mockResolvedValue([
+      [1, 0],
+      [0, 1],
+      [1, 0],
+      [0, 1],
+    ])
+    mockedExtract.mockResolvedValue('https://a.com/og.jpg')
+    mockedFetchUsable.mockResolvedValue(Buffer.from('photo'))
+
+    const { client, getUpdated } = makeClient(
+      { content: { body: FIVE_PARA } },
+      { uploadError: 'storage unavailable' },
+    )
+    const result = await generateBodyImages({
+      content: { content: { body: FIVE_PARA } },
+      sources: SOURCES,
+      watermark: WATERMARK,
+      title: 'T',
+      runId: 'RUNUP',
+      rowId: 'row-up',
+      client,
+    })
+
+    // Every image failed to upload → nothing to embed → the body is left exactly as it was.
+    expect(result).toEqual({ updated: false, bodyImageCount: 0 })
+    expect(getUpdated()).toBeUndefined()
   })
 
   it('is a no-op for a short single-chunk article (hero alone satisfies the ratio)', async () => {
-    const { client, uploads } = makeClient()
+    const { client, uploads } = makeClient({ content: { body: para('only_') } })
     const result = await generateBodyImages({
       content: { content: { body: para('only_') } }, // 100 words → 1 chunk
       sources: SOURCES,
@@ -268,7 +421,7 @@ describe('generateBodyImages orchestrator (beta)', () => {
   })
 
   it('leaves the body unchanged when there is no resolvable article body', async () => {
-    const { client, uploads } = makeClient()
+    const { client, uploads } = makeClient('CAROUSEL_FORMAT')
     const result = await generateBodyImages({
       content: 'CAROUSEL_FORMAT', // a format sentinel, not a text body
       sources: SOURCES,
