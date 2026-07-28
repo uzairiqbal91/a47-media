@@ -24,7 +24,12 @@ const WS = 'ws-1'
 const getUser = vi.fn()
 const createSignedUrls = vi.fn()
 
-function serviceClient(assetRows: unknown[], runRows: unknown[], visualIdentity: unknown = null) {
+function serviceClient(
+  assetRows: unknown[],
+  runRows: unknown[],
+  visualIdentity: unknown = null,
+  errors: Partial<Record<'assets' | 'runs' | 'kit', { message: string }>> = {},
+) {
   return {
     from(table: string) {
       const b: Record<string, unknown> = {}
@@ -35,10 +40,14 @@ function serviceClient(assetRows: unknown[], runRows: unknown[], visualIdentity:
       b.limit = () =>
         Promise.resolve({
           data: table === 'brand_kit_assets' ? assetRows : runRows,
-          error: null,
+          error: table === 'brand_kit_assets' ? errors.assets ?? null : errors.runs ?? null,
         })
       // The brand_kits visual-identity read (Stage 2b) uses maybeSingle().
-      b.maybeSingle = () => Promise.resolve({ data: { visual_identity: visualIdentity }, error: null })
+      b.maybeSingle = () =>
+        Promise.resolve({
+          data: { visual_identity: visualIdentity },
+          error: errors.kit ?? null,
+        })
       return b
     },
     storage: {
@@ -97,7 +106,7 @@ describe('GET brand-kit assets', () => {
     expect(body.runs[0]).toMatchObject({ status: 'completed', item_count: 3 })
   })
 
-  it('drops an asset whose url failed to sign rather than showing it broken', async () => {
+  it('fails explicitly when any stored object cannot be signed', async () => {
     vi.mocked(resolveWorkspaceActor).mockResolvedValue({
       ok: true,
       client: serviceClient(
@@ -118,8 +127,23 @@ describe('GET brand-kit assets', () => {
 
     const res = await GET(req(), { params })
     const body = await res.json()
-    expect(body.assets).toHaveLength(1)
-    expect(body.assets[0].id).toBe('a1')
+    expect(res.status).toBe(502)
+    expect(body.error).toBe('Failed to load brand asset files')
+  })
+
+  it('fails explicitly when a gallery database read fails', async () => {
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: true,
+      client: serviceClient([], [], null, {
+        assets: { message: 'brand_kit_assets unavailable' },
+      }),
+    } as never)
+
+    const res = await GET(req(), { params })
+    const body = await res.json()
+    expect(res.status).toBe(500)
+    expect(body.error).toBe('Failed to load brand assets')
+    expect(createSignedUrls).not.toHaveBeenCalled()
   })
 
   it('returns the extracted visual identity when the brand kit has one', async () => {

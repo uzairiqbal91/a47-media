@@ -42,7 +42,7 @@ export async function GET(
   if (!actor.ok) return workspaceActorErrorResponse(actor)
   const { client } = actor // service client — authorization already done
 
-  const [{ data: assetRows }, { data: runRows }, { data: kitRow }] = await Promise.all([
+  const [assetResult, runResult, kitResult] = await Promise.all([
     client
       .from('brand_kit_assets')
       .select('id, storage_path, kind, source_url, ingest_run_id, width, height, is_usable, created_at')
@@ -63,6 +63,15 @@ export async function GET(
       .eq('client_workspace_id', workspaceId)
       .maybeSingle(),
   ])
+  if (assetResult.error || runResult.error || kitResult.error) {
+    const error = assetResult.error ?? runResult.error ?? kitResult.error
+    console.error('[brand-kit/assets] failed to load gallery:', error?.message)
+    return NextResponse.json({ error: 'Failed to load brand assets' }, { status: 500 })
+  }
+
+  const assetRows = assetResult.data
+  const runRows = runResult.data
+  const kitRow = kitResult.data
 
   const assets = (assetRows ?? []) as Array<{
     id: string
@@ -88,12 +97,20 @@ export async function GET(
     height: number | null
   }> = []
   if (assets.length > 0) {
-    const { data: signedList } = await client.storage
+    const { data: signedList, error: signingError } = await client.storage
       .from(BRAND_KIT_BUCKET)
       .createSignedUrls(
         assets.map((a) => a.storage_path),
         3600,
       )
+    const failedEntries = (signedList ?? []).filter((entry) => entry.error || !entry.signedUrl)
+    if (signingError || failedEntries.length > 0) {
+      console.error(
+        '[brand-kit/assets] failed to sign gallery assets:',
+        signingError?.message ?? `${failedEntries.length} object(s) could not be signed`,
+      )
+      return NextResponse.json({ error: 'Failed to load brand asset files' }, { status: 502 })
+    }
     const urlByPath = new Map(
       (signedList ?? [])
         .filter((s) => s.signedUrl && !s.error)
@@ -241,6 +258,15 @@ export async function POST(
       )
     } catch (persistError) {
       console.error('[brand-kit/assets] persist failed:', (persistError as Error).message)
+      const { error: cleanupError } = await client.storage
+        .from(BRAND_KIT_BUCKET)
+        .remove([storagePath])
+      if (cleanupError) {
+        console.error(
+          '[brand-kit/assets] failed to roll back uploaded object:',
+          cleanupError.message,
+        )
+      }
       return NextResponse.json({ error: 'Failed to save image' }, { status: 500 })
     }
 
