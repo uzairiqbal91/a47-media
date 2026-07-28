@@ -15,14 +15,20 @@ export const AGENT_TOOL_DEFINITIONS = [
     function: {
       name: 'research_topic',
       description:
-        'Research a topic with LIVE WEB SEARCH and create a source article for content generation. This is your PRIMARY way to source content: it pulls current, real information from the open web (not the limited pre-indexed article library), so use it for any topic the operator names — including local, niche, or very recent stories the library would not have. Returns an article_id to pass to generate_full_pipeline.',
+        'Research a topic with LIVE WEB SEARCH and create a source article for content generation. This is your PRIMARY way to source content: it pulls current, real information from the open web (not the limited pre-indexed article library), so use it for any topic the operator names — including local, niche, or very recent stories the library would not have. If the operator supplies specific article URLs and asks you to use ONLY those (e.g. "use these sources only"), pass them in source_urls — the tool will then verify and build the article from exactly those pages instead of running its own web search. Returns an article_id to pass to generate_full_pipeline.',
       parameters: {
         type: 'object',
         properties: {
           topic: {
             type: 'string',
             description:
-              'The specific topic, event, or question to research (3-200 characters). Be concrete — e.g. "Malaysia 2026 budget housing measures", not "trending news".',
+              'The specific topic, event, or question to research (3-200 characters). Be concrete — e.g. "Malaysia 2026 budget housing measures", not "trending news". When source_urls is supplied, this is still required — it is the subject the supplied pages must substantiate.',
+          },
+          source_urls: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'OPTIONAL. Only set this when the operator explicitly pastes article URLs and wants those exact sources used (not your own web search). Provide the full http(s) URLs, up to 10. The tool fetches and verifies each page against the topic and builds the article from the ones that substantiate it — so the piece is illustrated with those sources\' own photos. Leave unset for normal live-web research.',
           },
         },
         required: ['topic'],

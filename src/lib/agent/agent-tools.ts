@@ -259,6 +259,29 @@ async function executeResearchTopic(
     return { success: false, error: 'Provide a topic of at least 3 characters to research.' }
   }
 
+  // Operator-pinned sources (R "use these sources only"): when the model forwards the operator's
+  // pasted URLs, honor EXACTLY those instead of running our own web search. Untrusted model output —
+  // re-validate each entry to a syntactically valid http(s) URL, dedupe, and cap the fan-out at 10
+  // (the verify batch is bounded the same as the search path). An empty/all-invalid array falls
+  // through to normal live-web research rather than erroring, so a stray `source_urls: []` is a no-op.
+  const sourceUrls = Array.isArray(args.source_urls)
+    ? Array.from(
+        new Set(
+          args.source_urls
+            .filter((u): u is string => typeof u === 'string')
+            .map((u) => u.trim())
+            .filter((u) => {
+              try {
+                const { protocol } = new URL(u)
+                return protocol === 'http:' || protocol === 'https:'
+              } catch {
+                return false
+              }
+            }),
+        ),
+      ).slice(0, 10)
+    : []
+
   // Cap the research fan-out per user BEFORE any outbound fetch (U12/R24). Shares the wizard route's
   // per-user key so the 8-fetch + 8-judge fan-out is bounded across BOTH entry points, not each alone.
   const rl = checkRateLimit(`research:topic:${userId}`, 5, 60_000)
@@ -269,7 +292,12 @@ async function executeResearchTopic(
     }
   }
 
-  const result = await researchTopicToArticle({ topic, userId, serviceClient })
+  const result = await researchTopicToArticle({
+    topic,
+    userId,
+    serviceClient,
+    ...(sourceUrls.length > 0 ? { sourceUrls } : {}),
+  })
   if (!result.ok) {
     // Record the SERVER-SIDE outcome for the turn (U10 / R21) from THIS verified result — never from a
     // tool argument. A real no_survivors verdict means the piece expected sources but none survived, so

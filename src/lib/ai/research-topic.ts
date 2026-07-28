@@ -287,6 +287,16 @@ export async function researchTopicToArticle(params: {
   topic: string
   userId: string
   serviceClient: SupabaseClient
+  /**
+   * Operator-pinned sources ("use these sources only"). When present and non-empty, retrieval is
+   * SKIPPED entirely — we build candidates from exactly these URLs and let `verifySources` fetch and
+   * judge each one against `topic`, exactly as it does for search results. The survivors become the
+   * article's sources, so the piece is illustrated with THESE pages' own photos, not our search's.
+   * Callers must pre-validate to http(s) URLs; anything that fails verification is dropped, and if
+   * none substantiate the topic the normal `no_survivors` verdict is returned (we do NOT silently
+   * fall back to web search — the operator asked for these sources only).
+   */
+  sourceUrls?: string[]
 }): Promise<ResearchTopicResult> {
   const topic = sanitizeForPrompt(params.topic, 200)
   if (topic.length < 3) {
@@ -308,14 +318,28 @@ export async function researchTopicToArticle(params: {
     status: 503,
   })
 
-  // ── Step 1: live web research — Tavily primary (news topic → dated results), Grok :online fallback ──
-  // Research-only knobs: prefilter by relevance score and pull raw page bodies. Both are scoped to
-  // THIS caller — `searchWeb` (brand deep-research) passes no options, so its recall is unchanged.
-  const webSources =
-    (await tavilySearch(topic, 'news', {
-      includeRawContent: true,
-      scoreFloor: RESEARCH_SCORE_FLOOR,
-    })) ?? (await grokSearch(topic, { timeout: GROK_FALLBACK_TIMEOUT_MS, maxRetries: 1 }))
+  // ── Step 1: gather candidate sources ────────────────────────────────────────────────────────────
+  // Two paths. When the operator pinned specific URLs ("use these sources only"), we build candidates
+  // from EXACTLY those and skip web search — verification (Step 1.5) still fetches and judges each one,
+  // so a pasted page that doesn't substantiate the topic is dropped just like a search result would be.
+  // Otherwise: live web research — Tavily primary (news topic → dated results), Grok :online fallback.
+  // The research-only knobs (score prefilter, raw page bodies) are scoped to THIS caller — `searchWeb`
+  // (brand deep-research) passes no options, so its recall is unchanged.
+  const pinnedUrls = Array.from(new Set((params.sourceUrls ?? []).filter(isHttpUrl)))
+  const webSources = pinnedUrls.length
+    ? pinnedUrls.map<WebSource>((url) => ({
+        // Minimal candidate: the verifier fetches the page body itself, so title/summary here are just
+        // placeholders it overwrites from the real page. source_name drives the citation label.
+        title: sourceNameFromUrl(url),
+        summary: '',
+        url,
+        source_name: sourceNameFromUrl(url),
+        key_facts: [],
+      }))
+    : (await tavilySearch(topic, 'news', {
+        includeRawContent: true,
+        scoreFloor: RESEARCH_SCORE_FLOOR,
+      })) ?? (await grokSearch(topic, { timeout: GROK_FALLBACK_TIMEOUT_MS, maxRetries: 1 }))
   // Retrieval-empty is an OUTAGE, not a no-survivors verdict (KTD8): we never got to judge anything,
   // so "we couldn't verify sources" would be a lie — both backends simply failed to return.
   if (!webSources || webSources.length === 0) {
@@ -336,11 +360,15 @@ export async function researchTopicToArticle(params: {
   }
   if (verification.verified.length === 0) {
     // Candidates existed but NONE substantiated the topic — a real "nothing verified" verdict. No
-    // `news` row is written; the writer never runs on unverified retrieval.
+    // `news` row is written; the writer never runs on unverified retrieval. The pinned-sources path
+    // gets a tailored message: the operator supplied the URLs, so "be more specific" is wrong advice —
+    // the pages themselves didn't back the topic (or couldn't be fetched).
     return {
       ok: false,
       reason: 'no_survivors',
-      error: "We couldn't verify reliable sources for this topic. Try a more specific description.",
+      error: pinnedUrls.length
+        ? "None of the supplied source URLs could be verified for this topic — the pages either couldn't be fetched or didn't substantiate it. Check the links, or let me research the topic instead."
+        : "We couldn't verify reliable sources for this topic. Try a more specific description.",
       status: 422,
     }
   }
@@ -409,7 +437,11 @@ Synthesize the above into a structured reference article about "${topic}".
   // copy into `content_outputs.sources`.
   const persistedSources = survivors
     .filter((sv) => (sv.finalUrl || sv.candidate.url) && sv.candidate.title)
-    .slice(0, 5)
+    // Cap kept in lock-step with `MAX_SOURCES` in content/sources.ts (the copy into
+    // content_outputs.sources): the two together bound how many source photos body-image generation
+    // can draw on. At 8 a ~1,200-word piece (hero + 5 body images) can be illustrated ENTIRELY from
+    // source photos with headroom, instead of forcing ≥1 AI fallback the way a cap of 5 did.
+    .slice(0, 8)
     .map((sv) => {
       const s = sv.candidate
       const url = sv.finalUrl || s.url

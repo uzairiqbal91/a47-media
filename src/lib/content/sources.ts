@@ -30,8 +30,11 @@ export interface Source {
   final_url?: string
 }
 
-/** news.sources caps at 5 upstream; we re-cap here so any consumer path is bounded. */
-const MAX_SOURCES = 5
+/** news.sources caps at 8 upstream (research-topic.ts persistedSources); we re-cap here to the same
+ *  bound so any consumer path is bounded. Kept in lock-step with that slice — at 8, a ~1,200-word
+ *  piece can be illustrated entirely from source photos (hero + 5 body) instead of forcing an AI
+ *  fallback the way a cap of 5 did. */
+const MAX_SOURCES = 8
 
 /**
  * Per-platform caption character budgets. Used to decide the full-vs-domains compact fallback for
