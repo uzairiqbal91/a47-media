@@ -86,7 +86,7 @@ export function resolveArticleBody(content: unknown): ResolvedArticleBody | null
 /**
  * Matches a writer-emitted inline image DIRECTION — a bracketed art-direction note the model drops
  * into prose despite the prompt's ban, e.g. `[Image 1: Hero - Elliot Anderson in Manchester City
- * kit]`, `[Photo: the stadium]`, `[Graphic showing £35m acquisition]`. These are NOT real images;
+ * kit]`, `[Photo: the stadium]`, `[Graphic: £35m acquisition]`. These are NOT real images;
  * the actual in-body images are added later as markdown `![](url)` by `generateBodyImages`. Left in
  * place they render as literal `[Image N: …]` text to the reader.
  *
@@ -97,13 +97,23 @@ export function resolveArticleBody(content: unknown): ResolvedArticleBody | null
  *     (`[Image]`, `[Image 2]`) or followed by a colon (`[Image 1: …]`, `[Photo: …]`). A keyword that
  *     merely begins a phrase is ordinary prose and is kept — `[Hero mural]`, `[Visual storyteller]`
  *     and `[Figure showing a 12% rise]` all survive, where a bare keyword-prefix match ate them;
+ *   - words that are ALSO ordinary nouns (`hero`, `figure`, `visual`, `picture`) only match in the
+ *     explicit `keyword:` form. `[Figure 3]` and `[Hero]` are far more likely to be a real
+ *     cross-reference or a pull-quote label than art direction, and deleting one loses prose;
  *   - ordinary bracketed asides like `[note]` or `[1]` citations never match;
  *   - a closing `]` immediately followed by `(` is a markdown link/image (`![](url)`,
  *     `[Photo credit](https://…)`) — the negative lookahead preserves those;
  *   - no `]` or newline inside, so it only ever spans a single bracketed marker.
  */
-const INLINE_IMAGE_PLACEHOLDER =
-  /!?\[\s*(?:image|img|photo|pic|picture|hero|visual|graphic|figure|illustration|infographic|caption)s?\b\s*\d*\s*(?::[^\]\n]*)?\](?!\()/gi
+const INLINE_IMAGE_PLACEHOLDER = new RegExp(
+  [
+    // Unambiguous art-direction words: bare, numbered, or with a colon.
+    String.raw`!?\[\s*(?:image|img|photo|graphic|illustration|infographic)s?\b\s*\d*\s*(?::[^\]\n]*)?\](?!\()`,
+    // Words that double as ordinary nouns: ONLY the explicit `keyword:` form.
+    String.raw`!?\[\s*(?:pic|picture|hero|visual|figure|caption)s?\b\s*\d*\s*:[^\]\n]*\](?!\()`,
+  ].join('|'),
+  'gi',
+)
 
 /**
  * Strip writer-emitted inline image placeholders (`[Image N: …]`, `[Photo: …]`, `[Graphic: …]`) from

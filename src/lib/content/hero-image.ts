@@ -40,7 +40,14 @@ const TEXT_RENDER_TIMEOUT_MS = 8_000
  * failure so each caller's existing catch marks the row failed.
  */
 export async function renderHeroImageBytes(
-  prompt: string
+  prompt: string,
+  /**
+   * Optional wall-clock ceiling for the generation ladder. Omitted, `generateGraphicImage` applies
+   * its own `DEFAULT_BUDGET_MS` (150s) — far longer than a caller working to a shorter deadline can
+   * afford, so the in-body pass passes its REMAINING budget here. Without it a caller can only check
+   * the clock BEFORE the call and then block well past its own limit.
+   */
+  budgetMs?: number,
 ): Promise<{ bytes: Uint8Array; mimeType: 'image/png'; model: GraphicModel }> {
   // ENG-176 C1: GPT Image 2 -> Nano Banana Pro -> Seedream. The entry point returns bytes, so the
   // download the Seedream-only path needed is now internal to the rung that still needs it.
@@ -48,6 +55,7 @@ export async function renderHeroImageBytes(
     prompt,
     aspectRatio: '4:3',
     seedreamSize: '2K',
+    ...(budgetMs !== undefined ? { budgetMs } : {}),
   })
   const cropped = await sharp(raw)
     .resize(HERO_WIDTH, HERO_HEIGHT, { fit: 'cover' })

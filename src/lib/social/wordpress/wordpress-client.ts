@@ -8,7 +8,8 @@
  * Application Passwords on REST. Server-only — credentials never reach the browser.
  */
 
-import { safeFetch, assertUrlSafeToFetch, MAX_IMAGE_SIZE } from '@/lib/net/safe-fetch'
+import { safeFetch, assertUrlSafeToFetch } from '@/lib/net/safe-fetch'
+import sharp from 'sharp'
 
 const WORDPRESS_READ_TIMEOUT_MS = 30_000
 const WORDPRESS_WRITE_TIMEOUT_MS = 60_000
@@ -557,6 +558,19 @@ function isOwnStorageUrl(raw: string): boolean {
   }
 }
 
+/**
+ * Ceiling for a rehosted in-body image. Deliberately NOT `MAX_IMAGE_SIZE` (the 5 MB generic
+ * download cap): in-body images are the same full-resolution 2880x2160 watermarked PNGs as the hero,
+ * which measure ~10 MB, so a 5 MB bound rejects every real image and silently turns rehosting off.
+ * Matches `MAX_WP_IMAGE_SIZE` in `src/app/api/social/wordpress/publish/route.ts`, whose comment
+ * records the same measurement for the featured image.
+ */
+const MAX_REHOST_IMAGE_SIZE = 30 * 1024 * 1024
+/** Downscale target before upload — same as the featured-image path, so XML-RPC/base64 hosts with a
+ *  tight `post_max_size` can accept it. */
+const REHOST_MAX_WIDTH = 1600
+const REHOST_JPEG_QUALITY = 82
+
 /** Download one of our images so it can be re-uploaded into the WP media library. Returns null on
  *  any failure (bad status, non-image, empty or oversized body) so rehosting degrades to leaving the
  *  original URL in place. safeFetch re-runs the SSRF guard on every redirect hop. */
@@ -569,11 +583,28 @@ async function fetchImageForRehost(url: string): Promise<WordPressFeaturedImage 
     // Bound the download. A declared Content-Length is a cheap early reject, but a server can lie
     // about it (or omit it), so the buffered length is re-checked — the authoritative bound.
     const declared = Number(res.headers.get('content-length'))
-    if (Number.isFinite(declared) && declared > MAX_IMAGE_SIZE) return null
-    const bytes = new Uint8Array(await res.arrayBuffer())
-    if (bytes.length === 0 || bytes.length > MAX_IMAGE_SIZE) return null
+    if (Number.isFinite(declared) && declared > MAX_REHOST_IMAGE_SIZE) return null
+    const original = Buffer.from(await res.arrayBuffer())
+    if (original.length === 0 || original.length > MAX_REHOST_IMAGE_SIZE) return null
+
     const tail = url.split('?')[0].split('/').filter(Boolean).pop() || 'body-image.png'
-    return { bytes, filename: sanitizeFilename(tail), contentType, altText: 'Story image' }
+    // Downscale + recompress exactly as the featured-image path does. Falls back to the original
+    // bytes when sharp can't process the input (an unusual format), matching that sibling.
+    try {
+      const jpeg = await sharp(original)
+        .rotate()
+        .resize({ width: REHOST_MAX_WIDTH, withoutEnlargement: true })
+        .jpeg({ quality: REHOST_JPEG_QUALITY, mozjpeg: true })
+        .toBuffer()
+      return {
+        bytes: new Uint8Array(jpeg),
+        filename: sanitizeFilename(tail.replace(/\.[a-z0-9]+$/i, '') + '.jpg'),
+        contentType: 'image/jpeg',
+        altText: 'Story image',
+      }
+    } catch {
+      return { bytes: new Uint8Array(original), filename: sanitizeFilename(tail), contentType, altText: 'Story image' }
+    }
   } catch {
     return null
   }
@@ -637,7 +668,7 @@ export async function rehostInBodyImages(
     // appear in the markup. A bare global string replace also rewrote the URL where it appeared as
     // ordinary article text or in an `href`, silently editing prose the author wrote.
     for (const spelling of Array.from(new Set([url, url.replace(/&/g, '&amp;')]))) {
-      out = out.split(`src="${spelling}"`).join(`src="${hostedUrl}"`)
+      out = out.split(`src="${spelling}"`).join(`src="${escapeXml(hostedUrl)}"`)
     }
   }
   return out

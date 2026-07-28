@@ -361,7 +361,10 @@ export async function generateBodyImages(
         const bytes =
           plan.kind === 'source'
             ? await cropSourceBufferToHero(plan.buffer)
-            : (await renderHeroImageBytes(plan.prompt)).bytes
+            // Hand the render our REMAINING budget. Checking the clock before the call only bounds
+            // when work STARTS; the generator otherwise applies its own 150s default, so a render
+            // begun just under the deadline could run far past it and outlive the invocation.
+            : (await renderHeroImageBytes(plan.prompt, Math.max(1_000, deadline - Date.now()))).bytes
         const watermarked = await applyHeroWatermark(bytes, watermark)
         const storagePath = `${runId}/body-${bodyChunkIdx[k]}.png`
         const { error } = await client.storage
@@ -391,8 +394,6 @@ export async function generateBodyImages(
     // rule disappears. That also destroys STRUCTURAL_SOURCES_MARKER once an editor save round-trips
     // the body, and the WordPress publish path reads that marker as provenance.
     const newBody = footnote ? `${rebuiltProse}\n\n${footnote.replace(/^\n+/, '')}` : rebuiltProse
-    const newContent = replaceArticleBody(content, resolved, newBody)
-
     // ── Optimistic concurrency (mirrors `content-feed/[id]/edit-text`). ──
     // Everything above ran off an in-memory snapshot taken before a pass that can span minutes of
     // downloads and AI renders. An operator editing the piece in that window would otherwise have
@@ -418,13 +419,27 @@ export async function generateBodyImages(
       return { updated: false, bodyImageCount: 0 }
     }
 
-    const { error: updateError } = await client
+    // Build the payload from the FRESHLY-READ row, not the stale snapshot. Only the body is ours to
+    // change; another writer may legitimately have touched a SIBLING field of the same JSONB blob
+    // (the compliance gate injects a disclaimer this way), and rebuilding from the stale copy would
+    // silently revert it even though the body-equality check above passed.
+    const newContent = replaceArticleBody(fresh.content, freshResolved, newBody)
+
+    // `.select('id')` so a zero-row match is detectable: PostgREST reports an UPDATE that matched
+    // nothing as `error: null`, so without it the `is_current` predicate failing would be logged as
+    // a successful write. `edit-text/route.ts` checks the returned rows for exactly this reason.
+    const { data: updatedRows, error: updateError } = await client
       .from('content_outputs')
       .update({ content: newContent })
       .eq('id', rowId)
       .eq('is_current', true)
+      .select('id')
     if (updateError) {
       console.warn(`[Body Images] run ${runId}: content update failed:`, updateError.message)
+      return { updated: false, bodyImageCount: 0 }
+    }
+    if (!updatedRows || updatedRows.length === 0) {
+      console.warn(`[Body Images] run ${runId}: update matched no current row (superseded mid-pass), body left unchanged`)
       return { updated: false, bodyImageCount: 0 }
     }
 

@@ -10,6 +10,7 @@ vi.mock('@/lib/net/safe-fetch', async (importActual) => ({
   assertUrlSafeToFetch: vi.fn(async () => {}),
 }))
 
+import sharp from 'sharp'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { rehostInBodyImages } from './wordpress-client'
 import type { WordPressFeaturedImage } from './wordpress-client'
@@ -113,19 +114,43 @@ describe('rehostInBodyImages', () => {
     expect(upload).not.toHaveBeenCalled()
   })
 
-  it('rejects an oversized image instead of buffering it (byte cap)', async () => {
-    // 6 MB against the 5 MB MAX_IMAGE_SIZE. A declared Content-Length is the cheap reject.
+  // The ceiling is 30 MB, NOT the 5 MB generic download cap: in-body images are the same
+  // full-resolution 2880x2160 watermarked PNGs as the hero and measure ~10 MB, so a 5 MB bound
+  // rejects every real image and silently turns rehosting off. These fixtures must therefore be
+  // over 30 MB to exercise the reject path at all.
+  const OVER_CEILING = 31 * 1024 * 1024
+
+  it('accepts a realistically-sized (10 MB) in-body image — the ceiling is not the 5 MB cap', async () => {
     mockedFetch.mockResolvedValue({
       ok: true,
       headers: {
         get: (h: string) => {
           const k = h.toLowerCase()
           if (k === 'content-type') return 'image/png'
-          if (k === 'content-length') return String(6 * 1024 * 1024)
+          if (k === 'content-length') return String(10 * 1024 * 1024)
           return null
         },
       },
-      arrayBuffer: async () => new ArrayBuffer(6 * 1024 * 1024),
+      arrayBuffer: async () => new ArrayBuffer(10 * 1024 * 1024),
+    } as unknown as Response)
+    const upload = vi.fn(async () => 'https://example.com/up/body-1.png')
+    const out = await rehostInBodyImages('<img src="https://cdn.supa.co/run/body-1.png" />', DOMAIN, upload)
+    expect(upload).toHaveBeenCalledTimes(1)
+    expect(out).toContain('https://example.com/up/body-1.png')
+  })
+
+  it('rejects an image over the ceiling instead of buffering it (byte cap)', async () => {
+    mockedFetch.mockResolvedValue({
+      ok: true,
+      headers: {
+        get: (h: string) => {
+          const k = h.toLowerCase()
+          if (k === 'content-type') return 'image/png'
+          if (k === 'content-length') return String(OVER_CEILING)
+          return null
+        },
+      },
+      arrayBuffer: async () => new ArrayBuffer(OVER_CEILING),
     } as unknown as Response)
     const upload = vi.fn(async () => 'https://example.com/up/big.png')
     const html = '<img src="https://cdn.supa.co/run/body-1.png" />'
@@ -138,13 +163,39 @@ describe('rehostInBodyImages', () => {
     mockedFetch.mockResolvedValue({
       ok: true,
       headers: { get: (h: string) => (h.toLowerCase() === 'content-type' ? 'image/png' : null) },
-      arrayBuffer: async () => new ArrayBuffer(6 * 1024 * 1024),
+      arrayBuffer: async () => new ArrayBuffer(OVER_CEILING),
     } as unknown as Response)
     const upload = vi.fn(async () => 'https://example.com/up/big.png')
     const out = await rehostInBodyImages('<img src="https://cdn.supa.co/run/body-1.png" />', DOMAIN, upload)
     expect(upload).not.toHaveBeenCalled()
     expect(out).toContain('cdn.supa.co')
   })
+
+  it('downscales a real PNG to a web-sized JPEG before upload', async () => {
+    // The 4-byte fixtures elsewhere always fall back (sharp rejects them), so this is the only case
+    // that exercises the downscale the WP upload actually depends on.
+    const png = await sharp({
+      create: { width: 2880, height: 2160, channels: 3, background: { r: 30, g: 90, b: 160 } },
+    }).png().toBuffer()
+    mockedFetch.mockResolvedValue({
+      ok: true,
+      headers: { get: (h: string) => (h.toLowerCase() === 'content-type' ? 'image/png' : null) },
+      arrayBuffer: async () => png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength),
+    } as unknown as Response)
+
+    const uploaded: WordPressFeaturedImage[] = []
+    await rehostInBodyImages('<img src="https://cdn.supa.co/run/body-1.png" />', DOMAIN, async (img) => {
+      uploaded.push(img)
+      return 'https://example.com/up/body-1.jpg'
+    })
+
+    expect(uploaded).toHaveLength(1)
+    expect(uploaded[0].contentType).toBe('image/jpeg')
+    expect(uploaded[0].filename).toBe('body-1.jpg')
+    const meta = await sharp(Buffer.from(uploaded[0].bytes)).metadata()
+    expect(meta.format).toBe('jpeg')
+    expect(meta.width).toBe(1600) // downscaled from 2880
+  }, 20_000)
 
   it('rewrites the src attribute only, never the same URL appearing as article text', async () => {
     mockedFetch.mockResolvedValue(imageResponse())

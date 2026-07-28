@@ -152,4 +152,13 @@ describe('stripInlineImagePlaceholders', () => {
     expect(stripInlineImagePlaceholders('A [Image 2] B')).toBe('A  B')
     expect(stripInlineImagePlaceholders('A [Images: one, two] B')).toBe('A  B')
   })
+
+  it('keeps ordinary-noun keywords unless written in the explicit `keyword:` form', () => {
+    // `[Figure 3]` / `[Hero]` read as a cross-reference or a pull-quote label far more often than as
+    // art direction, so they only strip with a colon. Deleting one would lose real prose.
+    expect(stripInlineImagePlaceholders('See [Figure 3] above.')).toBe('See [Figure 3] above.')
+    expect(stripInlineImagePlaceholders('The [Hero] section.')).toBe('The [Hero] section.')
+    expect(stripInlineImagePlaceholders('A [Figure 3: the table] B')).toBe('A  B')
+    expect(stripInlineImagePlaceholders('A [Visual: wide shot] B')).toBe('A  B')
+  })
 })

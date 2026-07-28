@@ -68,7 +68,13 @@ const SOURCES: Source[] = [
 function makeClient(
   /** What the row holds when the pre-write CAS re-read runs — normally the same content passed in. */
   stored: unknown,
-  opts: { uploadError?: string; updateError?: string; isCurrent?: boolean } = {},
+  opts: {
+    uploadError?: string
+    updateError?: string
+    isCurrent?: boolean
+    /** Simulate an UPDATE that matched no row: PostgREST reports that as `error: null`. */
+    updateMatchesNoRow?: boolean
+  } = {},
 ) {
   const uploads: string[] = []
   let updatedContent: unknown = undefined
@@ -94,10 +100,13 @@ function makeClient(
       }),
       update: (obj: { content: unknown }) => ({
         eq: () => ({
-          eq: vi.fn(async () => {
-            if (opts.updateError) return { error: { message: opts.updateError } }
-            updatedContent = obj.content
-            return { error: null }
+          eq: () => ({
+            select: vi.fn(async () => {
+              if (opts.updateError) return { data: null, error: { message: opts.updateError } }
+              if (opts.updateMatchesNoRow) return { data: [], error: null }
+              updatedContent = obj.content
+              return { data: [{ id: 'row-1' }], error: null }
+            }),
           }),
         }),
       }),
@@ -346,6 +355,64 @@ describe('generateBodyImages orchestrator (beta)', () => {
 
     expect(result).toEqual({ updated: false, bodyImageCount: 0 })
     expect(getUpdated()).toBeUndefined()
+  })
+
+  it('preserves a concurrent write to a SIBLING field of the same content blob', async () => {
+    mockedEmbed.mockResolvedValue([
+      [1, 0],
+      [0, 1],
+      [1, 0],
+      [0, 1],
+    ])
+    mockedExtract.mockResolvedValue('https://a.com/og.jpg')
+    mockedFetchUsable.mockResolvedValue(Buffer.from('photo'))
+
+    // The body is unchanged (so the CAS check passes) but another writer — the compliance gate
+    // injects a disclaimer exactly like this — added a sibling key. Building the write payload from
+    // the stale snapshot would silently drop it.
+    const { client, getUpdated } = makeClient({
+      content: { body: FIVE_PARA, disclaimer: 'Capital at risk.' },
+    })
+    const result = await generateBodyImages({
+      content: { content: { body: FIVE_PARA } },
+      sources: SOURCES,
+      watermark: WATERMARK,
+      title: 'T',
+      runId: 'RUNSIB',
+      rowId: 'row-sib',
+      client,
+    })
+
+    expect(result.updated).toBe(true)
+    const written = getUpdated() as { content: { body: string; disclaimer?: string } }
+    expect(written.content.disclaimer).toBe('Capital at risk.') // sibling survived
+    expect(written.content.body).toContain('![](https://cdn/RUNSIB/body-1.png)') // and the body was still illustrated
+  })
+
+  it('reports not-updated when the update matches no current row', async () => {
+    mockedEmbed.mockResolvedValue([
+      [1, 0],
+      [0, 1],
+      [1, 0],
+      [0, 1],
+    ])
+    mockedExtract.mockResolvedValue('https://a.com/og.jpg')
+    mockedFetchUsable.mockResolvedValue(Buffer.from('photo'))
+
+    // PostgREST reports a zero-row UPDATE as `error: null`. Without inspecting the returned rows the
+    // `is_current` predicate failing would be logged as a successful write.
+    const { client } = makeClient({ content: { body: FIVE_PARA } }, { updateMatchesNoRow: true })
+    const result = await generateBodyImages({
+      content: { content: { body: FIVE_PARA } },
+      sources: SOURCES,
+      watermark: WATERMARK,
+      title: 'T',
+      runId: 'RUNZERO',
+      rowId: 'row-zero',
+      client,
+    })
+
+    expect(result).toEqual({ updated: false, bodyImageCount: 0 })
   })
 
   it('reports not-updated when the final content write fails', async () => {
