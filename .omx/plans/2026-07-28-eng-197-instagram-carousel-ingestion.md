@@ -198,6 +198,15 @@ Stop condition: all targeted tests pass, build/type validation passes or has a d
 - No change to image/carousel content generation; this ticket improves source asset ingestion and provenance.
 - ENG-194 can consume the richer asset pool after this lands, but ENG-197 does not depend on ENG-194 or the Mission Control runtime.
 
+## Manual release gates
+
+These gates override the normal “implementation complete → open PR” workflow for ENG-197:
+
+1. **Do not create or reopen a pull request until Ken has inspected the local/dev result and explicitly agreed that the change is ready for production review.**
+2. `supabase/migrations/20260728_brand_kit_asset_sources.sql` is a **manual SQL migration**. Code must not attempt to apply it automatically.
+3. Before requesting production review, test the migration and the complete carousel path against a non-production/local or dev Supabase environment.
+4. Production readiness requires Ken’s explicit approval after the real-carousel acceptance evidence is available.
+
 ## Risk controls
 
 - Third-party URLs still pass through `safeFetch`; redirect-hop SSRF protection remains mandatory.
