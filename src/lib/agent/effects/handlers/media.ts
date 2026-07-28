@@ -208,11 +208,14 @@ export function createMediaEffectHandlers(
       const client = serviceClientFromContext(context)
       if (context.operationKey === 'route') {
         const owned = await executeOwnedEffect(capabilities, context, client, (result) => {
-          const route = resultData(result).route
+          const data = resultData(result)
+          const route = data.route
+          const decisionId = typeof data.decisionId === 'string' ? data.decisionId : 'unknown'
           return {
             route: route === 'multi_scene' || route === 'avatar' || route === 'single_scene'
               ? route
               : 'single_scene',
+            decisionId,
           }
         })
         if (owned) return owned
@@ -397,7 +400,11 @@ async function executeMediaTool(
     input.context.actorUserId,
     input.client,
     input.context.task.conversationId,
-    agentToolContextFromTurnState(input.context.task.id, state),
+    agentToolContextFromTurnState(
+      input.context.task.id,
+      state,
+      input.context.command.toolCallId,
+    ),
   )
   await saveAgentTurnState(
     input.client,
