@@ -12,7 +12,9 @@ component:
 related_features:
   - clients-section
   - pipeline-stepper
+last_refreshed: 2026-07-25
 related_solutions:
+  - ui-bugs/master-lens-definitive-flag-reads-stale-json-payload-not-column.md
   - integration-issues/schema-driven-ui-stale-state-on-data-switch-and-warn-only-validators.md
   - logic-errors/use-callback-stale-closure-video-autosave-failure.md
 symptoms:
@@ -99,12 +101,17 @@ The contract holds because *successful generation always produces a new versionI
 ## Prevention
 
 - **Treat `useState(prop)` as a code smell.** It's the React "derived state" anti-pattern in disguise. Acceptable only when the prop is genuinely a *seed* (immutable after mount). When the prop tracks server state that can update mid-session, you need either (a) a `useEffect` to sync, (b) a `key` to remount on identity change, or (c) read the prop in render and use local state only for transient overrides.
-- **Audit sibling step components.** `SampleStep.tsx` (`useState(currentLens)`) and `MasterLensStep.tsx` (`useState(masterLens)`) have the same anti-pattern. They don't hit the bug today because their lenses are generated *from within their own step* (so `setDisplayed(...)` fires explicitly on success), but any future flow that generates them from a sibling step — agent-driven generation, async cron, "Re-generate all" affordance — will reproduce this bug class. Worth a proactive sweep.
+- **All three of those remedies presuppose the server actually returns the field you are syncing.** They fix *when* a value arrives, never *whether* it exists. Before reaching for any of them, confirm the query that builds the prop selects the field you care about — if it does not, every one of these fixes is inert, and the bug is a data-model mismatch wearing a lifecycle bug's symptoms. See the `MasterLensStep` case below.
+- **Audit sibling step components — and note that this prediction has since landed.** `SampleStep.tsx` (`useState(currentLens)`) and `MasterLensStep.tsx` (`useState(masterLens)`) carry the same anti-pattern. This bullet originally called for a proactive sweep; the sweep did not happen, and `MasterLensStep` reproduced the bug class on 2026-07-25 as ENG-122 (see Related Issues) — though via a deeper cause than predicted here. Current state of the three siblings:
+  - `QaLensStep.tsx` — versionId-guarded sync effect (this doc's fix). Correct.
+  - `MasterLensStep.tsx` — has a sync effect, but an **unconditional** one keyed on prop identity (`useEffect(() => setDisplayed(masterLens), [masterLens])`), not versionId-guarded like the fix above. That shape re-runs on every `router.refresh()`, which is what silently discarded an optimistic local write during ENG-122. If you add local overrides to this component, guard the effect first.
+  - `SampleStep.tsx` — still `useState(currentLens)` with **no sync effect at all**. It remains unswept, and is the live instance of the original bug shape: it does not hit the bug today only because its lens is generated from within its own step.
 - **Reach for `key` when the data identity, not just the value, changes.** If the parent's prop represents "which thing am I editing," a `key={thing.id}` on the child is more robust than a sync effect — it forces a clean mount whenever identity flips. Use sync effects only when local state needs to survive identity changes (e.g., optimistic-update overrides).
 - **Watch for "empty state shown alongside populated list" as a UI tell.** The empty-state branch and `LensVersionHistoryList` both rendered simultaneously — the contradiction was visible to the user before any logs were checked. Build that pattern into design-review checklists; it's a high-signal indicator of cross-component data-flow staleness.
 
 ## Related Issues
 
+- [master-lens-definitive-flag-reads-stale-json-payload-not-column.md](master-lens-definitive-flag-reads-stale-json-payload-not-column.md) — **the sibling-step prediction in Prevention, landing.** `MasterLensStep` did reproduce a stale-display bug, but the cause was one layer below React: the UI read a `json_payload` copy of a column that only the column's writer ever updates, so the value it was syncing was `false` on every row in the database. All three remedies this doc prescribes are inert against that, which is why the fix moved the state up to the non-unmounting parent instead. Read that doc when a stale-display fix in this family does not take.
 - [schema-driven-ui-stale-state-on-data-switch-and-warn-only-validators.md](../integration-issues/schema-driven-ui-stale-state-on-data-switch-and-warn-only-validators.md) — same React anti-pattern (lazy initializer not re-running on prop change) in `VideoCommandBuilder.tsx`. That doc uses the `key`-reset solution; this one uses the `useEffect` sync. Both are valid; the choice depends on whether you want to keep local overrides across identity changes.
 - [use-callback-stale-closure-video-autosave-failure.md](../logic-errors/use-callback-stale-closure-video-autosave-failure.md) — adjacent "captured-at-mount" hook bug, `useCallback` flavor.
 - `docs/solutions/ui-bugs/wizard-back-nav-keepalive-generation-state.md` — wizard/multi-step state preservation, related cross-step concern.

@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { getPostablePlatforms } from '@/lib/social/posting-registry'
+import { extractBestText } from '@/lib/social/post-capabilities'
+import type { ContentOutputDetails } from '@/types/content-output'
 
 export const maxDuration = 30
 
@@ -69,6 +72,48 @@ export async function GET(
     | { title?: string; summary?: string }
     | undefined
 
+  const outputDetails: ContentOutputDetails = {
+    id: row.id as string,
+    run_id: row.run_id as string,
+    content: row.content,
+    carousel_copy: row.carousel_copy as ContentOutputDetails['carousel_copy'],
+    generated_image_urls: (row.generated_image_urls as string[] | null) ?? [],
+    infographic_image: row.infographic_image as ContentOutputDetails['infographic_image'],
+    hero_image: row.hero_image as ContentOutputDetails['hero_image'],
+    audio_file: audioFile,
+    video_url: row.video_url as string | null,
+    video_status: row.video_status as ContentOutputDetails['video_status'],
+  }
+  const publishOptions = getPostablePlatforms(
+    fmt?.format ?? '',
+    fmt?.spec_name ?? '',
+    outputDetails,
+  )
+
+  // A failed query here is indistinguishable from "nothing connected / nothing
+  // posted" once it collapses to [], which would silently render the publish
+  // dialog as if the client had no social accounts. Log so it is diagnosable.
+  const [{ data: connections, error: connectionsError }, { data: posts, error: postsError }] = row.client_workspace_id
+    ? await Promise.all([
+        service
+          .from('social_connections')
+          .select('platform, connected, platform_username')
+          .eq('client_workspace_id', row.client_workspace_id)
+          .eq('connected', true),
+        service
+          .from('content_output_posts')
+          .select('platform, status, url, error_message')
+          .eq('content_output_id', row.id),
+      ])
+    : [{ data: [], error: null }, { data: [], error: null }]
+
+  if (connectionsError) {
+    console.error('[content-feed detail] social_connections query failed:', connectionsError)
+  }
+  if (postsError) {
+    console.error('[content-feed detail] content_output_posts query failed:', postsError)
+  }
+
   return NextResponse.json({
     id: row.id,
     runId: row.run_id,
@@ -82,8 +127,30 @@ export async function GET(
     carouselCopy: row.carousel_copy ?? null,
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
     infographicImage: row.infographic_image ?? null,
+    heroImage: row.hero_image ?? null,
     audioFile,
     videoUrl: row.video_url ?? null,
     videoStatus: row.video_status ?? null,
+    publishOptions,
+    socialConnections: connections ?? [],
+    socialPosts: posts ?? [],
+    // Canonical default caption for the publish composer. Computed here with
+    // the same helper the Library composer uses, so blog / newsletter / thread
+    // shapes (which need their sections assembled, not a single key lookup)
+    // pre-fill identically on both surfaces.
+    //
+    // ENG-179 withheld a REGULATED workspace's graphic caption from this pre-fill, because
+    // `loadPieceArtifact` gave a graphic `scanContent: {}` and the disclaimer machinery therefore
+    // never saw the caption at all. ENG-185 closed that: the gate now scans the caption on
+    // `infographic_image`, injects the required disclaimer into it at submit, refuses to approve a
+    // caption that lacks it, and refuses at the publish chokepoint to ship one either. There is no
+    // longer un-scanned prose to withhold, so the regulated operator gets their pre-fill back — and
+    // it is the disclaimer-bearing caption, which is the one they should be posting.
+    // Truthiness, not `??`: an empty-string carousel caption must fall through to
+    // the assembled slide text, which is what the client helper this replaces did.
+    defaultText:
+      typeof outputDetails.carousel_copy?.caption === 'string' && outputDetails.carousel_copy.caption.trim()
+        ? outputDetails.carousel_copy.caption
+        : extractBestText(outputDetails),
   })
 }

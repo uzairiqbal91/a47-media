@@ -178,9 +178,27 @@ describe('refusals — no spend, no store', () => {
     safeFetchMock.mockResolvedValue(bodyResponse(html))
     const res = await executeAgentTool('read_image_url', { url: 'https://example.com/fake.jpg' }, WS, USER, currentClient)
     expect(res.success).toBe(false)
-    expect(res.error).toMatch(/did not return a supported image/)
+    // ENG-176 B2: name WHICH thing it is. "did not return a supported image" reads as "your image is
+    // broken" when the real answer is "that is a web page" — and the operator's next move differs.
+    expect(res.error).toMatch(/web page, not an image file/)
     expect(callLog).toHaveLength(0)
     expect(visionMock).not.toHaveBeenCalled()
+  })
+
+  it('a social POST that could not be resolved says so specifically, and asks for the image', async () => {
+    safeFetchMock.mockReset()
+    safeFetchMock.mockResolvedValue(bodyResponse(Buffer.from('<html>login wall</html>')))
+    const res = await executeAgentTool(
+      'read_image_url',
+      { url: 'https://www.instagram.com/p/Da2NuNXD4iD/' },
+      WS,
+      USER,
+      currentClient,
+    )
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/social post could not be read/)
+    expect(res.error).toMatch(/screenshot/)
+    expect(callLog).toHaveLength(0)
   })
 
   it('a persistent 403 on BOTH header sets is a clean fetch_failed', async () => {

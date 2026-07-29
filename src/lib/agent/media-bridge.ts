@@ -22,9 +22,11 @@
  * feed-linking miss is logged, never fatal.
  */
 
+import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { categoryForModality, type ContentModality } from '@/lib/content/format-intent'
 import type { Source } from '@/lib/content/sources'
+import type { ContentClass } from '@/lib/content/content-class'
 import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 
 export type MediaGenerationTable = 'ai_avatar_generations' | 'ai_video_generations'
@@ -150,8 +152,12 @@ export async function linkGenerationToWorkspace(params: {
    *  was generated from research. Persisted so the publish gate can require them in the caption. */
   sources?: Source[]
   researchDerived?: boolean
+  /** Internal content class (U5 / R18) — derived from server-side turn state by the media executor.
+   *  Absent only on the reconciler backfill leg, which has no research context (lands NULL → the gate
+   *  treats a post-migration NULL as unverified, the safe/blocking direction). */
+  contentClass?: ContentClass | null
 }): Promise<LinkGenerationResult> {
-  const { serviceClient, workspaceId, actorUserId, generationRef, modality, conversationId, title, sources, researchDerived } = params
+  const { serviceClient, workspaceId, actorUserId, generationRef, modality, conversationId, title, sources, researchDerived, contentClass } = params
   const genId = generationRef.id
 
   // 1. Stamp the workspace id on the generation row (idempotent, best-effort). A stamp miss leaves
@@ -231,6 +237,9 @@ export async function linkGenerationToWorkspace(params: {
       video_status: videoStatus,
       ...(videoUrl ? { video_url: videoUrl } : {}),
       ...(researchDerived ? { sources: sources ?? [], research_derived: true } : {}),
+      // Every new row carries an explicit class (U5 / R18) — from server-side turn state, not source
+      // length. Always written (null on the context-less backfill leg) so a missed site can't slip.
+      content_class: contentClass ?? null,
       review_status: 'draft',
       is_current: true,
     })
@@ -280,10 +289,18 @@ export async function createStoryboardFeedItem(params: {
    *  was generated from research (the agent passed an `article_id`). */
   sources?: Source[]
   researchDerived?: boolean
+  /** Internal content class (U5 / R18) — derived from server-side turn state by the media executor. */
+  contentClass?: ContentClass | null
 }): Promise<CreateStoryboardResult> {
-  const { serviceClient, workspaceId, actorUserId, sections, title, aspectRatio, visualStyle, language, conversationId, sources, researchDerived } = params
+  const { serviceClient, workspaceId, actorUserId, sections, title, aspectRatio, visualStyle, language, conversationId, sources, researchDerived, contentClass } = params
 
   if (!sections.length) return { ok: false, reason: 'storyboard has no scenes' }
+  // Defense in depth for callers/tests that construct sections outside buildAgentStoryboard.
+  // Once assigned, IDs survive every whole-array rewrite and are never derived from position.
+  const versionedSections = sections.map((section) => ({
+    ...section,
+    scene_id: section.scene_id || randomUUID(),
+  }))
 
   const { lensVersionId, formatSpecId } = await resolveRunAnchors(serviceClient, workspaceId, 'video')
   if (!lensVersionId || !formatSpecId) {
@@ -302,7 +319,7 @@ export async function createStoryboardFeedItem(params: {
       status: 'draft',
       client_workspace_id: workspaceId,
       ...(conversationId ? { conversation_id: conversationId } : {}),
-      storyboard: { sections },
+      storyboard: { assembly_version: 1, sections: versionedSections },
       metadata: { agent_video: { storyboard: true, aspectRatio: aspectRatio ?? null, visualStyle: visualStyle ?? null } },
     })
     .select('id')
@@ -327,6 +344,9 @@ export async function createStoryboardFeedItem(params: {
       review_status: 'pending_review',
       ...(language ? { language } : {}),
       ...(researchDerived ? { sources: sources ?? [], research_derived: true } : {}),
+      // Every new row carries an explicit class (U5 / R18) — from server-side turn state, not source
+      // length. Always written so the storyboard→render path can't slip through unclassified.
+      content_class: contentClass ?? null,
       is_current: true,
     })
     .select('id')

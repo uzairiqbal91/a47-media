@@ -2,9 +2,12 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { OAUTH_TOKENS_BUCKET, downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
-import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
+import { APPROVAL_REQUIRED_MESSAGE, blockedByApprovalGate, verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
+import { isRegulatedWorkspace } from "@/lib/compliance/regulated"
 import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/publish-guard"
+import { splitIntoTweetSegments } from "@/lib/social/x-tweet-segments"
 import { beginPublishing } from "@/lib/compliance/publish-state"
+import { applyCaptionSources } from "@/lib/content/publish-sources"
 import { isTweetThreadOutput, TweetThreadOutput } from "@/types/text-content"
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
@@ -122,14 +125,90 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Content output not found" }, { status: 404 })
     }
 
+    // Research-source provenance gate (#provenance / AE9): a research-derived piece must ship its
+    // sources. Runs BEFORE the compliance chokepoint (matching the /api/social/post reference) so a
+    // derived piece with no attachable sources 422s here and never transitions the compliance piece
+    // to 'publishing' — and so the compliance caption pre-screen below sees the exact sourced caption
+    // that will ship. The X route takes CLIENT-SUPPLIED tweet text, so applyCaptionSources is the only
+    // hook that makes the sources ride the thread: it refuses a derived piece with no attachable
+    // sources, and otherwise appends a footnote/compact block. The appended tail is split into
+    // 280-char segments alongside the tweet body (structured-thread path pushes it as trailing
+    // segments). Do NOT add a hasSourcesBlock short-circuit here — a client caption containing the
+    // literal "Sources:" would be a one-line bypass; applyCaptionSources checks sources.length BEFORE
+    // its idempotency test.
+    const baseTweet = String(tweet_text ?? "")
+    const sourced = applyCaptionSources(owned, baseTweet, "x")
+    if (sourced.blocked) {
+      return NextResponse.json(
+        { error: `Cannot publish: ${sourced.reason}.`, code: "sources_required" },
+        { status: 422 }
+      )
+    }
+    const sourcedTweet = sourced.caption
+    // The portion applyCaptionSources appended (empty for non-research or already-blocked content).
+    const sourcesTail = sourcedTweet.slice(baseTweet.length)
+
     // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
+    // Pre-screens the sourced caption that will actually ship.
+    // Editorial approval gate (shared with /api/social/post). This legacy route
+    // reaches the SAME content_output, so without it an operator blocked on the
+    // unified route could publish an unapproved client piece here instead.
+    //
+    // Placed AFTER the source-provenance 422 (so it never shadows it) but BEFORE
+    // the compliance chokepoint: assertPublishAllowed's `beginPublishing` moves a
+    // regulated piece to 'publishing', and refusing after that would strand it
+    // in flight with no channels to settle it.
+    const approval = await blockedByApprovalGate(owned, (wsId) =>
+      isRegulatedWorkspace(serviceClient, wsId),
+    )
+    if (approval.blocked) return NextResponse.json({ error: approval.blocked }, { status: 400 })
+
+    // ENG-185: judge the segment that CARRIES THE IMAGE, not the concatenation.
+    //
+    // X is a thread, not a single post. `splitIntoTweetSegments` breaks on blank lines FIRST — before
+    // any length test — and `body.media` is attached only to the first segment. So a regulated
+    // graphic shipped in a tweet carrying the editorial claim with the mandated disclaimer demoted to
+    // a reply, while the guard, handed the whole string, saw the disclaimer and cleared it. Same
+    // class as the LinkedIn truncation: a post-guard transformation the guard never sees.
+    //
+    // `composeDisclosedCaption` no longer contributes the blank line (it joins with a single `\n`),
+    // but the split still happens two other ways — a blank line anywhere in the body, which is how
+    // `resolveGraphicCaption` composes hook + body, and any caption over 280 characters. Both leave
+    // the disclaimer in tweet 2, so this narrowing is not dead defence.
+    //
+    // Segment 1 is what the picture rides, so segment 1 is what has to carry the disclaimer. A
+    // caption that cannot fit both is refused — the honest answer, not a silently split one; the
+    // chokepoint's message names the two causes. Non-regulated posting is untouched: the guard is a
+    // no-op there.
+    const shippedFirstSegment = splitIntoTweetSegments(sourcedTweet)[0] ?? sourcedTweet
+
+    let clearanceRegulated = false
     try {
-      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, String(tweet_text ?? ''))
+      const clearance = await assertPublishAllowed(
+        serviceClient,
+        String(content_output_id),
+        user.id,
+        sourcedTweet, // whole thread — the prohibited-phrase pre-screen must still see all of it
+        shippedFirstSegment, // …but the disclaimer has to be on the tweet the picture rides
+      )
+      clearanceRegulated = clearance.regulated
       if (clearance.regulated) await beginPublishing(serviceClient, String(content_output_id), user.id)
     } catch (e) {
       const mapped = publishBlockedToHttp(e)
       if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
       throw e
+    }
+
+    // Fail closed when the approval gate exempted this piece as regulated but the
+    // compliance guard does not treat it as regulated -- the two resolve the
+    // workspace from different columns, so a divergence would pass a piece that
+    // neither gate approved.
+    if (approval.exemptedAsRegulated && !clearanceRegulated) {
+      console.error('[publish] Approval gate exempted a piece the compliance guard does not treat as regulated', {
+        contentOutputId: String(content_output_id),
+        workspaceId: owned.client_workspace_id,
+      })
+      return NextResponse.json({ error: APPROVAL_REQUIRED_MESSAGE }, { status: 400 })
     }
 
     const video_url = owned.video_url ?? null
@@ -156,7 +235,7 @@ export async function POST(req: NextRequest) {
       publisherId: user.id,
       contentOutputId: String(content_output_id),
       platform: "x",
-      payload: { tweet_text: tweet_text ?? "" },
+      payload: { tweet_text: sourcedTweet },
     })
     if (!claimed) {
       return NextResponse.json(
@@ -165,7 +244,7 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    after(postToX(user.id, content_output_id, tweet_text ?? "", video_url, uniqueImageUrls))
+    after(postToX(user.id, content_output_id, sourcedTweet, video_url, uniqueImageUrls, sourcesTail))
 
     return NextResponse.json({ message: "X post started." })
   } catch (err) {
@@ -195,43 +274,15 @@ async function postToX(
   contentOutputId: string,
   tweetText: string,
   videoUrl: string | null,
-  imageUrls: string[]
+  imageUrls: string[],
+  // Research-sources footnote/compact block already appended to `tweetText` (used by the video +
+  // fallback-split paths). The structured-thread path ignores tweetText, so it appends this tail as
+  // its own trailing thread segments — the sources ride the thread either way (#provenance / AE9).
+  sourcesTail = ""
 ): Promise<void> {
   const serviceClient = await createServiceClient()
   // Note: the uploading slot was already claimed by the synchronous handler
   // via tryClaimPostUpload before this background task was scheduled.
-
-  // Helper to split long text into 280-char segments (roughly per tweet), preferring to break on whitespace.
-  const splitIntoTweetSegments = (text: string, maxLen = 280): string[] => {
-    const cleaned = text.trim()
-    if (!cleaned) return []
-
-    // If the user already separated tweets with blank lines, respect that first.
-    const paragraphs = cleaned.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean)
-    const segments: string[] = []
-
-    const pushChunked = (chunk: string) => {
-      let remaining = chunk
-      while (remaining.length > maxLen) {
-        let sliceEnd = maxLen
-        const lastSpace = remaining.lastIndexOf(" ", maxLen)
-        if (lastSpace > maxLen * 0.6) {
-          sliceEnd = lastSpace
-        }
-        segments.push(remaining.slice(0, sliceEnd).trim())
-        remaining = remaining.slice(sliceEnd).trim()
-      }
-      if (remaining.length) segments.push(remaining)
-    }
-
-    if (paragraphs.length > 1) {
-      for (const p of paragraphs) pushChunked(p)
-    } else {
-      pushChunked(cleaned)
-    }
-
-    return segments
-  }
 
   // Helper to upload a single image to X (returns media_id_string). Used for text-only tweets.
   const uploadImageToX = async (access_token: string, imageUrl: string): Promise<string> => {
@@ -436,8 +487,11 @@ async function postToX(
     } else {
       // New behavior: text-only post (thread support).
       // Prefer structured Tweet Thread segments when available; otherwise fall back to 280-char splitting.
+      // Structured segments come straight from the DB and ignore `tweetText`, so the research-sources
+      // tail (already baked into `tweetText` for the fallback path) is appended here as its own
+      // segment(s), split to the 280-char budget — the sources ride the thread tail (#provenance).
       const segments = structuredSegments && structuredSegments.length > 0
-        ? structuredSegments
+        ? [...structuredSegments, ...(sourcesTail.trim() ? splitIntoTweetSegments(sourcesTail) : [])]
         : splitIntoTweetSegments(tweetText)
       if (!segments.length) throw new Error("Tweet text is empty")
 

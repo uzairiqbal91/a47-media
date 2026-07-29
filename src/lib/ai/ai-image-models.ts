@@ -91,12 +91,22 @@ export const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3
 export const MAX_PROMPT_LENGTH = 1000
 export const MAX_NEGATIVE_PROMPT_LENGTH = 500
 export const MAX_BATCH_SIZE = 4
+/** Credits charged per generated image, model-independent. Single source of truth for the
+ *  route's deduction and for help content, which must never hand-copy a price. */
+export const IMAGE_CREDITS_PER_IMAGE = 1
 export const MAX_REFERENCE_IMAGE_SIZE = 10 * 1024 * 1024 // 10MB
 export const MAX_REFERENCE_IMAGES = 14
 /** Pro hard-errors above 10 refs (BytePlus contract). */
 export const SEEDREAM_PRO_MAX_REFERENCE_IMAGES = 10
 /** GPT Image 2 accepts up to 10 input images. */
 export const GPT_IMAGE_2_MAX_REFERENCE_IMAGES = 10
+
+/** Per-model batch cap — single source of truth for route validation, UI gating, and help content.
+ *  GPT Image 2 returns one image per request; Seedream accepts a full batch. Help content MUST
+ *  derive from this rather than quoting `MAX_BATCH_SIZE`, which is only the Seedream ceiling. */
+export function maxBatchFor(model: ImageModelId): number {
+  return model === 'gpt-image-2' ? 1 : MAX_BATCH_SIZE
+}
 
 /** Per-model reference-image cap — single source of truth for route validation and UI gating.
  *  Seedream 5.0 accepts 14; Pro hard-errors above 10 (BytePlus contract); GPT is sliced server-side at 10. */

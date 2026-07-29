@@ -1,0 +1,414 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  sendMessages: vi.fn(),
+  reconnectToStream: vi.fn(),
+  createTransport: vi.fn(),
+  bumpFeedRefresh: vi.fn(),
+  setPendingGeneration: vi.fn(),
+  setActiveConversationId: vi.fn(),
+}))
+
+vi.mock('@/components/workspace/WorkspaceProvider', () => ({
+  useWorkspace: () => ({
+    workspace: { id: 'workspace-1', name: 'Acme' },
+    viewerName: 'Ada',
+    bumpFeedRefresh: mocks.bumpFeedRefresh,
+    setPendingGeneration: mocks.setPendingGeneration,
+    setActiveConversationId: mocks.setActiveConversationId,
+  }),
+}))
+vi.mock('@/lib/agent/client/a47-workflow-chat-transport', () => ({
+  createA47WorkflowChatTransport: mocks.createTransport,
+}))
+
+import { ChatPanel } from '@/components/workspace/ChatPanel'
+
+let activeTaskPayload: unknown
+let cancelStatus: 'cancelling' | 'failed'
+let pendingCancelResponse: Promise<Response> | null
+
+function chunkStream(chunks: unknown[]): ReadableStream<unknown> {
+  return new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk)
+      controller.close()
+    },
+  })
+}
+
+function jsonResponse(body: unknown, init?: ResponseInit): Response {
+  return new Response(JSON.stringify(body), {
+    headers: { 'Content-Type': 'application/json' },
+    ...init,
+  })
+}
+
+describe('ChatPanel durable workflow integration', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    cancelStatus = 'cancelling'
+    pendingCancelResponse = null
+    activeTaskPayload = {
+      task: {
+        id: 'task-1',
+        status: 'waiting',
+        waitReason: 'approval',
+        currentStage: 'publish_content',
+        waitSequence: 4,
+        pendingApprovals: [{
+          id: 'approval-1',
+          actionType: 'publish_content',
+          safeSummary: 'Publish approved draft',
+          quotedMaxCredits: 0,
+          expiresAt: '2026-07-24T00:00:00.000Z',
+        }],
+      },
+    }
+    mocks.createTransport.mockReturnValue({
+      sendMessages: mocks.sendMessages,
+      reconnectToStream: mocks.reconnectToStream,
+    })
+    mocks.sendMessages.mockResolvedValue(chunkStream([
+      { type: 'text-start', id: 'text-1' },
+      { type: 'text-delta', id: 'text-1', delta: 'Durable hello' },
+      { type: 'finish', finishReason: 'stop' },
+    ]))
+    mocks.reconnectToStream.mockResolvedValue(chunkStream([
+      { type: 'text-start', id: 'text-resume' },
+      { type: 'text-delta', id: 'text-resume', delta: 'Resumed text' },
+    ]))
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/conversations?limit=20')) {
+        return jsonResponse({ conversations: [{
+          id: 'conversation-1',
+          title: 'Morning brief',
+          created_at: '2026-07-23T00:00:00.000Z',
+          canReply: true,
+        }] })
+      }
+      if (url.endsWith('/conversations/conversation-1/messages')) {
+        return jsonResponse({ messages: [{
+          id: 'db-user-1',
+          role: 'user',
+          message_type: 'text',
+          content: 'Existing',
+          metadata: null,
+          senderName: 'Ada',
+        }] })
+      }
+      if (url.endsWith('/conversations/conversation-1/active-task')) {
+        return jsonResponse(activeTaskPayload)
+      }
+      if (url.endsWith('/approvals/approval-1/decision')) {
+        expect(JSON.parse(String(init?.body))).toEqual({ decision: 'approved' })
+        return jsonResponse({ success: true })
+      }
+      if (url.endsWith('/tasks/task-1/input')) {
+        const body = JSON.parse(String(init?.body))
+        expect(body).toEqual({
+          clientRequestId: expect.any(String),
+          waitSequence: 5,
+          message: 'Here is the missing context',
+        })
+        expect(body.hookToken).toBeUndefined()
+        return jsonResponse({ success: true })
+      }
+      if (url.endsWith('/tasks/task-1/cancel')) {
+        if (pendingCancelResponse) return pendingCancelResponse
+        return jsonResponse({
+          taskId: 'task-1',
+          status: cancelStatus,
+          workflowCancelDelivered: true,
+        }, { status: 202 })
+      }
+      return jsonResponse({ error: `Unhandled ${url}` }, { status: 404 })
+    }) as never
+  })
+
+  async function openExistingConversation() {
+    fireEvent.click(screen.getByRole('button', { name: /Online/ }))
+    fireEvent.click(await screen.findByText('Morning brief'))
+  }
+
+  it('discovers an active task when its conversation is opened and reconnects through the durable transport', async () => {
+    render(<ChatPanel />)
+    await openExistingConversation()
+
+    expect(await screen.findByText(/Publish approved draft/)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getAllByText(/publish_content/).length).toBeGreaterThan(0))
+    await waitFor(() => expect(mocks.reconnectToStream).toHaveBeenCalledWith(expect.objectContaining({
+      chatId: 'task-1',
+      startIndex: -50,
+    })))
+    expect(mocks.createTransport).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: 'conversation-1',
+      initialStartIndex: -50,
+    }))
+    expect(await screen.findByText(/Resumed text/)).toBeInTheDocument()
+  })
+
+  it('sends new turns through WorkflowChatTransport instead of posting custom SSE by hand', async () => {
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Draft a post' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalledWith(expect.objectContaining({
+      chatId: expect.stringMatching(/^new-/),
+      trigger: 'submit-message',
+    })))
+    expect(await screen.findByText(/Durable hello/)).toBeInTheDocument()
+    expect(vi.mocked(fetch)).not.toHaveBeenCalledWith(
+      '/api/agent/workspace-1/chat',
+      expect.anything(),
+    )
+  })
+
+  it('promotes a dispatching task to running when agent text starts streaming', async () => {
+    mocks.sendMessages.mockImplementation(async () => {
+      const options = mocks.createTransport.mock.calls.at(-1)?.[0] as {
+        onTaskId?: (taskId: string) => void
+      }
+      options.onTaskId?.('task-streaming')
+      return chunkStream([
+        { type: 'text-start', id: 'text-streaming' },
+        { type: 'text-delta', id: 'text-streaming', delta: 'Work has started' },
+      ])
+    })
+
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Start the work' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    expect(await screen.findByText('Work has started')).toBeInTheDocument()
+    expect(screen.getByText('running')).toBeInTheDocument()
+    expect(screen.queryByText('dispatching')).not.toBeInTheDocument()
+  })
+
+  it('starts a new chat while the previous durable task keeps running', async () => {
+    const firstStream: {
+      controller?: ReadableStreamDefaultController<unknown>
+    } = {}
+    mocks.reconnectToStream.mockResolvedValue(new ReadableStream({
+      start(controller) {
+        firstStream.controller = controller
+        controller.enqueue({ type: 'text-start', id: 'first' })
+        controller.enqueue({ type: 'text-delta', id: 'first', delta: 'First task output' })
+      },
+    }))
+
+    render(<ChatPanel />)
+    await openExistingConversation()
+    expect(await screen.findByText('First task output')).toBeInTheDocument()
+
+    try {
+      fireEvent.click(screen.getByTitle('New Chat'))
+      const input = await screen.findByPlaceholderText(/Message Acme agent/)
+      expect(input).toBeEnabled()
+
+      await act(async () => {
+        firstStream.controller?.enqueue({
+          type: 'text-delta',
+          id: 'first',
+          delta: 'stale background output',
+        })
+        await Promise.resolve()
+      })
+      expect(screen.queryByText(/stale background output/)).not.toBeInTheDocument()
+
+      fireEvent.change(input, { target: { value: 'Run a second task' } })
+      fireEvent.click(screen.getByTitle('Send'))
+
+      await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalled())
+      expect(vi.mocked(fetch)).not.toHaveBeenCalledWith(
+        '/api/agent/workspace-1/tasks/task-1/cancel',
+        expect.anything(),
+      )
+    } finally {
+      firstStream.controller?.close()
+    }
+  })
+
+  it('refreshes the conversation list as soon as a new running chat is bound', async () => {
+    const runningStream: {
+      controller?: ReadableStreamDefaultController<unknown>
+    } = {}
+    mocks.sendMessages.mockImplementation(async () => {
+      const options = mocks.createTransport.mock.calls.at(-1)?.[0] as {
+        onConversationId?: (conversationId: string) => void
+      }
+      options.onConversationId?.('conversation-new')
+      return new ReadableStream({
+        start(controller) {
+          runningStream.controller = controller
+          controller.enqueue({ type: 'text-start', id: 'new-running' })
+          controller.enqueue({
+            type: 'text-delta',
+            id: 'new-running',
+            delta: 'Still working in the new chat',
+          })
+        },
+      })
+    })
+
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Start background work' } })
+    fireEvent.click(screen.getByTitle('Send'))
+    expect(await screen.findByText('Still working in the new chat')).toBeInTheDocument()
+
+    try {
+      await waitFor(() => {
+        const listCalls = vi.mocked(fetch).mock.calls.filter(([request]) => (
+          String(request).endsWith('/conversations?limit=20')
+        ))
+        expect(listCalls).toHaveLength(2)
+      })
+    } finally {
+      runningStream.controller?.close()
+    }
+  })
+
+  it('renders one tool row when start and available chunks share a tool call id', async () => {
+    mocks.sendMessages.mockResolvedValue(chunkStream([
+      {
+        type: 'tool-input-start',
+        toolCallId: 'tool-call-1',
+        toolName: 'research_topic',
+      },
+      {
+        type: 'tool-input-available',
+        toolCallId: 'tool-call-1',
+        toolName: 'research_topic',
+        input: { topic: 'markets' },
+      },
+      {
+        type: 'tool-output-available',
+        toolCallId: 'tool-call-1',
+        output: { sources: [] },
+      },
+    ]))
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Research markets' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Researching the topic')).toHaveLength(1)
+    })
+  })
+
+  it('submits approvals without hook tokens and Stop immediately aborts the browser stream', async () => {
+    mocks.reconnectToStream.mockResolvedValue(new ReadableStream({
+      start(controller) {
+        controller.enqueue({ type: 'text-start', id: 'text-resume' })
+        controller.enqueue({ type: 'text-delta', id: 'text-resume', delta: 'Still streaming' })
+      },
+    }))
+    render(<ChatPanel />)
+    await openExistingConversation()
+    fireEvent.click(await screen.findByRole('button', { name: /approve/i }))
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      '/api/agent/workspace-1/approvals/approval-1/decision',
+      expect.objectContaining({ method: 'POST' }),
+    ))
+
+    fireEvent.click(screen.getByTitle('Stop'))
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      '/api/agent/workspace-1/tasks/task-1/cancel',
+      expect.objectContaining({ method: 'POST' }),
+    ))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const reconnectOptions = mocks.reconnectToStream.mock.calls[0]?.[0] as {
+      abortSignal?: AbortSignal
+    }
+    expect(reconnectOptions.abortSignal?.aborted).toBe(true)
+  })
+
+  it('continues user-input waits with a client request id and wait sequence only', async () => {
+    activeTaskPayload = {
+      task: {
+        id: 'task-1',
+        status: 'waiting',
+        waitReason: 'user_input',
+        currentStage: 'clarify',
+        waitSequence: 5,
+        inputWaitSequence: 5,
+        pendingApprovals: [],
+      },
+    }
+    render(<ChatPanel />)
+    await openExistingConversation()
+
+    const input = await screen.findByPlaceholderText(/Reply to continue this task/)
+    fireEvent.change(input, { target: { value: 'Here is the missing context' } })
+    fireEvent.click(screen.getByTitle('Send input'))
+
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      '/api/agent/workspace-1/tasks/task-1/input',
+      expect.objectContaining({ method: 'POST' }),
+    ))
+  })
+
+  it('clears a task when Stop discovers that its workflow already failed', async () => {
+    cancelStatus = 'failed'
+    mocks.reconnectToStream.mockResolvedValue(new ReadableStream({
+      start(controller) {
+        controller.enqueue({ type: 'text-start', id: 'text-resume' })
+      },
+    }))
+    render(<ChatPanel />)
+    await openExistingConversation()
+
+    fireEvent.click(await screen.findByTitle('Stop'))
+
+    await waitFor(() => expect(screen.queryByTitle('Stop')).not.toBeInTheDocument())
+    expect(screen.getByTitle('Send')).toBeInTheDocument()
+  })
+
+  it('does not let an old Stop response clear a newly opened task', async () => {
+    let resolveCancel!: (response: Response) => void
+    pendingCancelResponse = new Promise<Response>((resolve) => {
+      resolveCancel = resolve
+    })
+    mocks.sendMessages.mockImplementation(async () => {
+      const options = mocks.createTransport.mock.calls.at(-1)?.[0] as {
+        onTaskId?: (taskId: string) => void
+      }
+      options.onTaskId?.('task-2')
+      return chunkStream([
+        { type: 'text-start', id: 'second-task' },
+        { type: 'text-delta', id: 'second-task', delta: 'Second task is running' },
+      ])
+    })
+
+    render(<ChatPanel />)
+    await openExistingConversation()
+    fireEvent.click(await screen.findByTitle('Stop'))
+    fireEvent.click(screen.getByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Start the second task' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    expect(await screen.findByText('Second task is running')).toBeInTheDocument()
+    expect(screen.getByTitle('Stop')).toBeInTheDocument()
+
+    await act(async () => {
+      resolveCancel(jsonResponse({
+        taskId: 'task-1',
+        status: 'failed',
+        workflowCancelDelivered: true,
+      }, { status: 202 }))
+      await Promise.resolve()
+    })
+    expect(screen.getByTitle('Stop')).toBeInTheDocument()
+  })
+})

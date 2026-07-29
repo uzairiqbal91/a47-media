@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { replaceArticleBody, resolveArticleBody } from './article-body'
+import { replaceArticleBody, resolveArticleBody, stripInlineImagePlaceholders } from './article-body'
 
 /**
  * The resolver is the single source of truth for WHERE a text body lives — the U1 display, the
@@ -94,5 +94,71 @@ describe('replaceArticleBody', () => {
 
     expect(next.body).toBe('new root')
     expect(next.content).toEqual({ title: 'T' })
+  })
+})
+
+describe('stripInlineImagePlaceholders', () => {
+  it('removes the exact markers the writer emitted (the reported bug)', () => {
+    const body = [
+      '[Image 1: Hero - Elliot Anderson in Manchester City kit]',
+      '',
+      'Elliot Anderson completed his move this week.',
+      '',
+      '[Image 2: Financial graphic showing £35m acquisition, £116m sale, £81m profit]',
+      '',
+      'Newcastle banked the profit under PSR rules.',
+    ].join('\n')
+
+    expect(stripInlineImagePlaceholders(body)).toBe(
+      'Elliot Anderson completed his move this week.\n\nNewcastle banked the profit under PSR rules.',
+    )
+  })
+
+  it('handles the assorted keyword variants (Photo/Graphic/Visual/Figure) and a leading !', () => {
+    const body = 'A. [Photo: stadium] B. [Graphic: chart] C. ![Figure 3: the table] D.'
+    expect(stripInlineImagePlaceholders(body)).toBe('A.  B.  C.  D.')
+  })
+
+  it('PRESERVES real markdown image embeds and links (the ]( lookahead)', () => {
+    const body = 'Intro.\n\n![](https://cdn/RUN1/body-1.png)\n\nSee [Photo credit](https://x.com) too.'
+    expect(stripInlineImagePlaceholders(body)).toBe(body.trim())
+  })
+
+  it('leaves non-image brackets (citations, plain notes) alone', () => {
+    const body = 'A claim [1] and an aside [see note] stay.'
+    expect(stripInlineImagePlaceholders(body)).toBe('A claim [1] and an aside [see note] stay.')
+  })
+
+  it('is a no-op on clean prose and safe on empty input', () => {
+    expect(stripInlineImagePlaceholders('Just clean prose.')).toBe('Just clean prose.')
+    expect(stripInlineImagePlaceholders('')).toBe('')
+  })
+
+  it('PRESERVES prose that merely begins with an image word (the over-deletion direction)', () => {
+    // A keyword-prefix match ate all of these. They are ordinary bracketed prose, not art direction:
+    // the marker shape we strip is `[Keyword]`, `[Keyword N]`, or `[Keyword…: …]`.
+    for (const body of [
+      'The [Hero mural] dominates the square.',
+      'See [Figure showing a 12% rise in exports] for detail.',
+      'He is a [Visual storyteller] by trade.',
+      'The [picture of health] cliche again.',
+    ]) {
+      expect(stripInlineImagePlaceholders(body)).toBe(body)
+    }
+  })
+
+  it('still strips the bare and numbered marker forms', () => {
+    expect(stripInlineImagePlaceholders('A [Image] B')).toBe('A  B')
+    expect(stripInlineImagePlaceholders('A [Image 2] B')).toBe('A  B')
+    expect(stripInlineImagePlaceholders('A [Images: one, two] B')).toBe('A  B')
+  })
+
+  it('keeps ordinary-noun keywords unless written in the explicit `keyword:` form', () => {
+    // `[Figure 3]` / `[Hero]` read as a cross-reference or a pull-quote label far more often than as
+    // art direction, so they only strip with a colon. Deleting one would lose real prose.
+    expect(stripInlineImagePlaceholders('See [Figure 3] above.')).toBe('See [Figure 3] above.')
+    expect(stripInlineImagePlaceholders('The [Hero] section.')).toBe('The [Hero] section.')
+    expect(stripInlineImagePlaceholders('A [Figure 3: the table] B')).toBe('A  B')
+    expect(stripInlineImagePlaceholders('A [Visual: wide shot] B')).toBe('A  B')
   })
 })

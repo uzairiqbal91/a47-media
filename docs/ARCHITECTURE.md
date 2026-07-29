@@ -17,7 +17,7 @@ This doc is the **hub**: system-level map, data-model overview, integration inve
 | [AI-VIDEOS.md](AI-VIDEOS.md) | AI video studio: providers (Seedance/Wan/HappyHorse/HeyGen/Gemini Omni Flash), credits, CAS claims, SSRF allowlist |
 | [STORY-STUDIO.md](STORY-STUDIO.md) | Idea→beats→scenes→references→shots→episode; wizard + node-canvas; model auto-routing; CDN re-sync trap |
 | [UGC-REELS.md](UGC-REELS.md) | `ugc_ad`/`faceless`/`paper_explainer` reels; status-gated ready; ElevenLabs v3 measured timing; local ffmpeg handover |
-| [SOCIAL-POSTING.md](SOCIAL-POSTING.md) | Post for Me (5 platforms) + direct LinkedIn; `content_output_posts` source of truth |
+| [SOCIAL-POSTING.md](SOCIAL-POSTING.md) | Post for Me (all 6 platforms), workspace-scoped via `client_workspace_id`; `content_output_posts` source of truth |
 | [VIDEO-PIPELINE.md](VIDEO-PIPELINE.md) | VPS worker: FFmpeg pipeline, TTS, B-roll acquisition, Remotion overlays |
 | [CAROUSEL.md](CAROUSEL.md) | ⚠️ Largely retired (Jul 2026) — only the external n8n bridge routes survive |
 | [DESIGN.md](../DESIGN.md) | Single Editorial design system (cream/ink/rust, Fraunces + Inter) — prescriptive for all UI |
@@ -62,8 +62,7 @@ graph TB
     subgraph "External Systems"
         Worker["VPS video worker<br/>(FFmpeg/Remotion pipeline)"]
         n8n["n8n — legacy carousel images"]
-        PFM["Post for Me — 5 social platforms"]
-        LinkedIn["LinkedIn OAuth (direct)"]
+        PFM["Post for Me — all 6 social platforms"]
         Stripe["Stripe — checkout + webhooks"]
     end
 
@@ -92,7 +91,6 @@ graph TB
     API --> Worker
     API --> n8n
     API --> PFM
-    API --> LinkedIn
     API --> Stripe
 
     BytePlus -. "webhook /api/webhook/byteplus-video" .-> API
@@ -102,7 +100,7 @@ graph TB
     n8n --> Storage
 ```
 
-**Runtime shape**: one Next.js 16 deployment on Vercel (team `a47-media`), one Supabase project (`cfsktcwxalknmohpuocg`), one VPS running the video worker (`/worker`, Express + FFmpeg + Remotion), plus scheduled work through Vercel Cron hitting `/api/cron/*`. All LLM/vision/search goes through OpenRouter; video/image/TTS providers are called direct. There is **no Trigger.dev deployment in this repo today** (see [Durable Agent Runtime](#durable-agent-runtime-triggerdev--planned-not-yet-built-extracted-from-claudemd-jul-2026)).
+**Runtime shape**: one Next.js 16 deployment on Vercel (team `a47-media`), one Supabase project (`cfsktcwxalknmohpuocg`), one VPS running the video worker (`/worker`, Express + FFmpeg + Remotion), plus scheduled work through Vercel Cron hitting `/api/cron/*`. All LLM/vision/search goes through OpenRouter; video/image/TTS providers are called direct. Agent chat runs as one durable Vercel WorkflowAgent run per human instruction; see [Durable Agent Runtime](#durable-agent-runtime-workflowagent-jul-2026).
 
 ---
 
@@ -140,7 +138,7 @@ The dashboard was split into two audiences (plan `docs/plans/2026-07-21-002-*.md
 | Classic video pipeline | `/dashboard/video` | VPS worker (Express + FFmpeg + Remotion) | `videos`, `video_types`, `video_overlay_templates`, `presenters`, `video_voices` | VIDEO-PIPELINE.md |
 | Feed (articles → clusters → idea cards) | `/dashboard/articles`, workspace feed | crons: `feed-ingest`, `feed-embed`, `feed-cluster`, `feed-build`, `classify-articles` | `feed_articles`, `feed_cluster_centroids`, `feed_idea_cards` | this doc |
 | Graphics (Seedream-native) | workspace + studio | `render-native-graphic`, `infographic-image`, server-side text overlays | `content_outputs` | CAROUSEL.md (surviving path) |
-| Social publishing | workspace library publish modal | Post for Me + direct LinkedIn | `social_connections`, `content_output_posts` | SOCIAL-POSTING.md |
+| Social publishing | library publish modal + workspace publish dialog | Post for Me (6 platforms) | `social_connections` (workspace-scoped), `content_output_posts` | SOCIAL-POSTING.md |
 | Compliance review | workspace (regulated clients) | rulesets + approvals + HMAC audit chain + WORM export | `compliance_*` (9 tables) | this doc |
 | Brand identity | workspace Brand tab | brand-kit ingest + research + editorial guidelines | `brand_kits`, `brand_kit_assets`, `brand_kit_ingest_runs`, `brand_research_runs`, `brand_documents`, `brand_memory`, `editorial_guidelines(+_versions)` | WORKSPACE-MODEL.md |
 
@@ -363,7 +361,8 @@ The House Lens is the brand-voice filter that turns generic news into masthead-s
 
 ### Storage & versioning
 
-- JSON-first in `lens_versions.json_payload`; bidirectional markdown ↔ JSON conversion for AI compatibility; `is_definitive` flag; draft → test → refine → definitive workflow. Always filter `.is('archived_at', null)` (soft delete).
+- JSON-first in `lens_versions.json_payload`; bidirectional markdown ↔ JSON conversion for AI compatibility; draft → test → refine → definitive workflow. Always filter `.is('archived_at', null)` (soft delete).
+- **`is_definitive` is a COLUMN on `lens_versions`, never a payload key.** It used to be duplicated into `json_payload` at generate time; nothing kept the copy in sync (both writers that move the column — `promote_master_to_definitive` and `master-lens-saver`'s sibling-demote — are column-only), so it drifted in both directions on prod, including rows where an unapproved Draft rendered as Definitive. ENG-173 deleted the copy; do not reintroduce it.
 
 ### Where lenses live now (Jul 2026)
 
@@ -561,7 +560,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 | Agent research | Tavily | `research_topic` tool |
 | Payments | Stripe | Checkout + webhooks |
 | Email | Resend | Transactional (investor inquiries, notifications) |
-| Social posting | Post for Me + direct LinkedIn | 5 platforms + LinkedIn fallback |
+| Social posting | Post for Me | 6 platforms (YouTube/TikTok/Facebook/Instagram/LinkedIn/X) |
 | Legacy automation | n8n | Carousel image generation only |
 | Video rendering | VPS worker (Express + FFmpeg + Remotion) | Classic pipeline |
 
@@ -616,7 +615,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 │   ├── feed/                      # build, rank, localize, sources
 │   ├── compliance/                # gate, audit-chain, audit-store, publish-guard, disclaimers
 │   ├── credits/                   # constants + credit helpers
-│   ├── social/                    # Post for Me + LinkedIn clients
+│   ├── social/                    # Post for Me client + shared posting helpers
 │   ├── clients/  mission-control/  content/  search/  podcast/  audio/  ingest/  email/
 │   ├── net/                       # safe-fetch (SSRF guard — relocated from RAG)
 │   ├── storage/                   # video upload, TOS client, completion handler
@@ -650,7 +649,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 | HeyGen | Avatar IV | I2V presenter video |
 | ElevenLabs | multilingual v2 / v3 with-timestamps | TTS + cloned voices |
 | Tavily | API | Agent research |
-| Post for Me | `postforme.dev` | YouTube/TikTok/Facebook/Instagram/X posting |
+| Post for Me | `postforme.dev` | YouTube/TikTok/Facebook/Instagram/LinkedIn/X posting |
 | Stripe | API + webhook | Billing |
 | VPS video worker | `VIDEO_WORKER_URL` | Classic video pipeline |
 | VPS stitch worker | `VIDEO_STITCH_WORKER_URL` | Agent-native video stitch |
@@ -779,13 +778,31 @@ Media generation (video/image/TTS) is provider-metered and credit-gated — see 
 
 ---
 
-## Durable Agent Runtime (Trigger.dev — planned, not yet built; extracted from CLAUDE.md, Jul 2026)
+## Durable Agent Runtime (WorkflowAgent, Jul 2026)
 
-> Plan: `docs/plans/2026-07-14-003-feat-mission-control-agent-runtime-brand-kit-plan.md`. This repo does **not** run Trigger.dev today; the plan introduces it. These gotchas broke a prior draft of that plan and cost real money if rediscovered late.
+The shipped runtime is Vercel WorkflowAgent. One human instruction creates one durable
+`agent_tasks` row and one Workflow run. The browser reconnects by the A47 task ID; vendor run IDs stay
+private. Supabase owns conversations, messages, task/audit state, approvals, and the external-effect
+ledger, while Workflow owns replayable execution checkpoints and waits.
 
-- **Trigger.dev is v4 everywhere in this workspace, not v3.** `a47-trigger` pins SDK **4.4.6** (`a47news-nextjs`: 4.4.5) — it merely *imports* through the deprecated `@trigger.dev/sdk/v3` compat subpath, which is why it is widely mislabelled v3. This is load-bearing: **`wait.forToken`** (suspend a run for days awaiting a human approval, unbilled, exempt from `maxDuration`) is **v4-only**. A reader who believes "v3" will wrongly conclude the human-in-the-loop design is impossible.
-- **Trigger's `idempotencyKey` does NOT give exactly-once for a paid tool call.** It caches **success only** — *"when a run with an idempotency key fails, the key is automatically cleared."* So the one scenario that costs money (provider charges us → our task dies before persisting → retry) is precisely the one it does not cover. Exactly-once must be a **DB CAS claim taken BEFORE the provider call** (`agent_tool_calls(tool_call_id PK)`, `pending → in_flight`), keyed on the stable `toolCallId`, never on a per-invocation row id. Same shape as the AI-video `processing → downloading` CAS + `p_dedupe_id`. Do not "simplify" this away by trusting the vendor.
-- **Trigger does not checkpoint mid-execution, and a `CRASHED` run is never retried** (only *thrown-error* failures are). A LangGraph checkpointer only helps if something calls `run()` again — so crash-resume needs an explicit `machine` preset, `retry.outOfMemory`, and a reconciler that re-triggers `CRASHED`/`SYSTEM_FAILURE` runs on the same `thread_id`. The default machine (`small-1x`, 0.5 GB) will not hold a long agent turn plus a `pg` pool.
+- **Tool ownership:** read/local-CAS/control tools execute in Workflow steps. Paid or externally
+  visible tools cross the effect executor and its compare-and-set ledger before any provider call.
+  The default executor is in-process; the same repository can be deployed as an OIDC-isolated
+  executor without changing tool contracts.
+- **Human approvals:** approval action hashes and wait tokens are derived server-side. Approval is a
+  durable Workflow wait, never a browser-held HTTP request. `AGENT_WAIT_TOKEN_SECRET` is required on
+  local, Preview, and Production control planes.
+- **Authorization:** every side-effecting call re-runs
+  `resolveWorkspaceActor(workspaceId, agent_tasks.triggered_by)` and bills/attributes work to that
+  human. The service-role client never replaces the workspace and publisher filters.
+- **Effect safety:** each model `toolCallId` identifies one parent effect with bounded child
+  operations. Provider submission is fenced before contact; ambiguous post-contact failures become
+  `indeterminate` and are observed/reconciled rather than blindly retried.
+- **Reconnect:** chat streams are scoped to both task and conversation. Disconnect detaches the
+  browser only; the explicit Stop endpoint requests cancellation.
+
+Operational setup, secret ownership, reconciliation, rollback, and smoke tests live in
+`docs/runbooks/agent-workflow-runtime.md`.
 
 ---
 
@@ -965,7 +982,7 @@ Media generation (video/image/TTS) is provider-metered and credit-gated — see 
 - [AI-VIDEOS.md](./AI-VIDEOS.md) — AI video providers, credits, CAS claims
 - [STORY-STUDIO.md](./STORY-STUDIO.md) — Story Studio pipeline
 - [UGC-REELS.md](./UGC-REELS.md) — reels + paper-explainer
-- [SOCIAL-POSTING.md](./SOCIAL-POSTING.md) — Post for Me + LinkedIn
+- [SOCIAL-POSTING.md](./SOCIAL-POSTING.md) — Post for Me (6 platforms), workspace-scoped
 - [VIDEO-PIPELINE.md](./VIDEO-PIPELINE.md) — VPS worker
 - [CAROUSEL.md](./CAROUSEL.md) — carousel (largely retired; n8n bridge survives)
 - [HISTORY.md](./HISTORY.md) — version history and session summaries
@@ -979,7 +996,10 @@ Media generation (video/image/TTS) is provider-metered and credit-gated — see 
 ## Component & File Path Index
 
 ### Workspace & Agent
-- `/src/lib/agent/agent-loop.ts` — agent turn loop (SSE via `/api/agent/[workspaceId]/chat`, `maxDuration=300`)
+- `/src/workflows/agent-turn.ts` — the agent turn, as a Vercel Workflow DevKit workflow (`WorkflowAgent`). Replaced the deleted request-bound `agent-loop.ts` in the 2026-07-23 cutover; `/api/agent/[workspaceId]/chat` and the automation runner both only `dispatchAgentTask`. See [runbook](runbooks/agent-workflow-runtime.md).
+- `/src/lib/agent/durable/` — durable turn state: effect ledger (incl. the `indeterminate` state), dispatcher, approvals, cancellation, message store; reconciled by the `/api/cron/agent-reconcile` cron
+- `/src/lib/agent/effects/` — typed effect commands + executor and per-domain handlers; runs in-process by default, or against a private executor over Vercel OIDC when `AGENT_EFFECT_EXECUTOR_URL` is set
+- `/src/lib/agent/tool-registrations.ts` + `tool-registry-types.ts` + `tool-operation-checkpoints.ts` — the tool registry. `maxCredits`/`timeoutMs` are REQUIRED fields and the checkpoint map is an exhaustive `Record`, so a tool cannot silently omit either
 - `/src/lib/agent/agent-tools.ts` + `tool-definitions.ts` + `tool-policy.ts` — tool executors (re-verify `resolveWorkspaceActor` per side-effecting call); `publish_content` is OFF by default (`agent_config.enabledTools`)
 - `/src/lib/agent/workspace-context.ts` — workspace system-prompt assembly
 - `/src/lib/agent/video/` — agent-native multi-scene video (phase 1)

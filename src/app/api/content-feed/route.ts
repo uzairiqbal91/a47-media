@@ -265,7 +265,11 @@ export async function GET(req: NextRequest) {
     // Real thumbnail: the actual produced image, in priority order (infographic → first carousel
     // slide → completed hero → the source article image). Falls back to null → the card shows a
     // format icon rather than a meaningless colour swatch.
-    const infographic = item.infographic_image as { image_url?: string } | null
+    // ENG-179: `infographic_image` is present from the moment the copy lands, so "has a graphic" is
+    // `image_url`, NEVER the object's presence. `thumbnailUrl` below already asks the right question.
+    const infographic = item.infographic_image as
+      | { image_url?: string; status?: string; caption?: string | null; error?: string | null }
+      | null
     const genUrls = (item.generated_image_urls as string[] | null) ?? []
     const hero = item.hero_image as { status?: string; image_url?: string } | null
     const thumbnailUrl =
@@ -307,6 +311,13 @@ export async function GET(req: NextRequest) {
       // Agent multi-scene video (U5): the review surface links off `kind` + `videoStatus`.
       videoStatus: item.video_status ?? null,
       kind: content?.kind ?? null,
+      // ENG-179: the graphic's render lifecycle, so the card can show "rendering…" or a retryable
+      // failure instead of an empty thumbnail with no explanation. A pre-ENG-179 row carries no
+      // status and has its image already, so it reads as 'completed'.
+      graphicStatus: infographic ? infographic.status ?? 'completed' : null,
+      graphicError: infographic?.error ?? null,
+      // R9: the graphic's social caption, visible with the piece.
+      caption: infographic?.caption ?? null,
     }
   })
 

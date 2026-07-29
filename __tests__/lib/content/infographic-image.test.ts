@@ -16,11 +16,18 @@ import { renderAbsoluteTextLayer } from '@/lib/content/overlay-text-layer'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { GraphicStructure } from '@/types/database'
 
-const generateSingleImage = vi.fn()
+// ENG-176 C1: the pipeline now goes through the graphics LADDER (GPT Image 2 -> Nano Banana Pro ->
+// Seedream) rather than calling Seedream directly, and the ladder returns BYTES rather than a temp
+// URL — so there is no download step left to stub here.
+const generateGraphicImage = vi.fn()
 const loadBrandIdentity = vi.fn()
 
+vi.mock('@/lib/ai/generate-graphic-image', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ai/generate-graphic-image')>()
+  return { ...actual, generateGraphicImage: (...args: unknown[]) => generateGraphicImage(...args) }
+})
 vi.mock('@/lib/ai/seedream', () => ({
-  generateSingleImage: (...args: unknown[]) => generateSingleImage(...args),
+  generateSingleImage: vi.fn(),
 }))
 vi.mock('@/lib/brand/brand-identity', () => ({
   loadBrandIdentity: (...args: unknown[]) => loadBrandIdentity(...args),
@@ -97,7 +104,15 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   vi.clearAllMocks()
-  generateSingleImage.mockResolvedValue({ tempUrl: 'https://cdn.example/img.png' })
+  generateGraphicImage.mockResolvedValue({
+    bytes: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    ),
+    contentType: 'image/png',
+    model: 'gpt-image-2',
+    fellBackFrom: [],
+  })
   loadBrandIdentity.mockResolvedValue(brand())
   const png = await tinyPng()
   vi.stubGlobal(
@@ -125,6 +140,16 @@ function callParams(overrides: Record<string, unknown> = {}) {
   } as Parameters<typeof generateInfographicImage>[0]
 }
 
+/** The options object the ladder was called with — named fields, not argument positions. */
+function graphicOpts(): {
+  prompt: string
+  seedreamSize?: string
+  aspectRatio?: string
+  referenceImageUrls?: string[]
+} {
+  return generateGraphicImage.mock.calls[0][0]
+}
+
 describe('generateInfographicImage', () => {
   it('uses uploaded refs and records refTier uploaded', async () => {
     loadBrandIdentity.mockResolvedValue(
@@ -134,7 +159,7 @@ describe('generateInfographicImage', () => {
     expect(res.ok).toBe(true)
     if (res.ok) expect(res.refTier).toBe('uploaded')
     // refs threaded into the Seedream call (5th positional arg)
-    expect(generateSingleImage.mock.calls[0][4]).toEqual([
+    expect(graphicOpts().referenceImageUrls).toEqual([
       'https://sb.example/a.jpg',
       'https://sb.example/b.jpg',
     ])
@@ -153,7 +178,7 @@ describe('generateInfographicImage', () => {
     const res = await generateInfographicImage(callParams({ clientWorkspaceId: null }))
     if (!res.ok) throw new Error('expected success')
     expect(res.refTier).toBe('none')
-    expect(generateSingleImage.mock.calls[0][4]).toBeUndefined()
+    expect(graphicOpts().referenceImageUrls).toBeUndefined()
     expect(res.imageUrl).toContain('run-1/v1.png')
   })
 
@@ -162,36 +187,42 @@ describe('generateInfographicImage', () => {
       brand({ paletteDirective: 'BRAND LOOK (match this client): #112233 warm editorial.' }),
     )
     await generateInfographicImage(callParams())
-    const prompt = generateSingleImage.mock.calls[0][0] as string
+    const prompt = graphicOpts().prompt
     expect(prompt).toContain('BRAND LOOK (match this client)')
     expect(prompt).not.toContain('#0E2A47') // storyboard palette suppressed
   })
 
   it('falls back to the storyboard palette when there is no brand directive', async () => {
     await generateInfographicImage(callParams())
-    const prompt = generateSingleImage.mock.calls[0][0] as string
+    const prompt = graphicOpts().prompt
     expect(prompt).toContain('#0E2A47')
   })
 
   it('passes the probe-proven exact pixel size for the ratio', async () => {
     await generateInfographicImage(callParams({ ratio: '16:9' }))
-    expect(generateSingleImage.mock.calls[0][1]).toBe('3840x2160')
+    expect(graphicOpts().seedreamSize).toBe('3840x2160')
   })
 
   it('falls back to 9:16 dimensions on an unknown ratio', async () => {
     await generateInfographicImage(callParams({ ratio: 'bogus' }))
-    expect(generateSingleImage.mock.calls[0][1]).toBe('2160x3840')
+    expect(graphicOpts().seedreamSize).toBe('2160x3840')
   })
 
-  it('the field prompt forbids model-drawn text (Arm B)', async () => {
+  it('the prompt now REQUIRES model-drawn text, verbatim (2026-07-26)', async () => {
     await generateInfographicImage(callParams())
-    const prompt = generateSingleImage.mock.calls[0][0] as string
-    expect(prompt).toMatch(/NO text/i)
-    expect(prompt).toMatch(/ABSOLUTE RULE/)
+    // The inverse of the old Arm B assertion, and deliberately kept as a test rather than deleted:
+    // this is the exact instruction that flipped, and a silent flip back would restore the corporate
+    // card look an operator rejected three times.
+    const prompt = graphicOpts().prompt
+    expect(prompt).toMatch(/reproduce every word EXACTLY as written/)
+    expect(prompt).toMatch(/The typography IS the design/)
+    expect(prompt).not.toMatch(/NO text of any kind/)
   })
 
-  it('maps a Seedream moderation 400 to a typed result instead of throwing (R8)', async () => {
-    generateSingleImage.mockRejectedValue(
+  it('maps a provider moderation refusal to a typed result instead of throwing (R8)', async () => {
+    // Since ENG-176 C1 the ladder itself stops on a moderation refusal rather than shopping the
+    // prompt to the next vendor, so what arrives here is that decision — not a Seedream-shaped error.
+    generateGraphicImage.mockRejectedValue(
       new Error('Seedream API error 400: {"error":{"code":"OutputImageSensitiveContentDetected"}}'),
     )
     const res = await generateInfographicImage(callParams())
@@ -203,7 +234,7 @@ describe('generateInfographicImage', () => {
   })
 
   it('throws non-moderation generation errors so callers can refund', async () => {
-    generateSingleImage.mockRejectedValue(new Error('Seedream API error 500: upstream exploded'))
+    generateGraphicImage.mockRejectedValue(new Error('Image generation failed on every provider: gpt-image-2 (500 upstream exploded)'))
     await expect(generateInfographicImage(callParams())).rejects.toThrow('500')
   })
 

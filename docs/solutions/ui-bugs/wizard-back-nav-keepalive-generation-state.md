@@ -263,7 +263,7 @@ Enter step 6 (spinner visible). Before completion, navigate back to step 4. Navi
 
 ## Related Documentation
 
-- [`_archived/ui-bugs/react-accordion-unmount-aborting-async-content-generation.md`](../_archived/ui-bugs/react-accordion-unmount-aborting-async-content-generation.md) — **Archived precursor fix** that first introduced `keepAliveStepIds` for Step 6. PR #136 supersedes its `handleStepClick` guard approach and extends keepAlive to Steps 4/5.
+- [`react-accordion-unmount-aborting-async-content-generation.md`](./react-accordion-unmount-aborting-async-content-generation.md) — **Precursor fix** that first introduced `keepAliveStepIds` for Step 6. PR #136 supersedes its `handleStepClick` guard approach and extends keepAlive to Steps 4/5. (Was under `_archived/` until 2026-07-27; restored because its component still exists and eight docs cite it.)
 - [`architecture-decisions/wizard-step1-ux-redesign-tile-consolidation-state-persistence.md`](../architecture-decisions/wizard-step1-ux-redesign-tile-consolidation-state-persistence.md) — **Established the `isActive` + `syncRightPanel` pattern** for keepAlive steps. PR #136 extends this pattern to generation steps.
 - [`architecture-decisions/wizard-right-panel-context-redesign.md`](../architecture-decisions/wizard-right-panel-context-redesign.md) — **Established the `onRightPanelUpdate` callback architecture** that `isActive` guards protect.
 - [`logic-errors/use-callback-stale-closure-video-autosave-failure.md`](../logic-errors/use-callback-stale-closure-video-autosave-failure.md) — **Same problem class**: async work broken by component lifecycle; solved by lifting state and guarding closures.

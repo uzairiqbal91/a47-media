@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { AlertTriangle, ShieldCheck, Eye, ArrowRight } from 'lucide-react'
+import { AlertTriangle, Bot, CircleStop, Eye, RadioTower, ShieldCheck, Wrench, ArrowRight } from 'lucide-react'
 import type { ExceptionKind, WorkspaceException } from '@/lib/mission-control/exceptions'
 
 /**
@@ -32,6 +32,41 @@ const KIND_META: Record<
   failed_run: {
     icon: AlertTriangle,
     label: 'Failed',
+    className: 'text-destructive',
+  },
+  failed_task: {
+    icon: AlertTriangle,
+    label: 'Failed',
+    className: 'text-destructive',
+  },
+  agent_dispatch_stuck: {
+    icon: RadioTower,
+    label: 'Agent',
+    className: 'text-destructive',
+  },
+  agent_wait_stuck: {
+    icon: Bot,
+    label: 'Agent',
+    className: 'text-primary',
+  },
+  agent_effect_indeterminate: {
+    icon: AlertTriangle,
+    label: 'Effect',
+    className: 'text-destructive',
+  },
+  agent_cancel_pending: {
+    icon: CircleStop,
+    label: 'Cancel',
+    className: 'text-amber-600',
+  },
+  agent_partial_publish: {
+    icon: AlertTriangle,
+    label: 'Publish',
+    className: 'text-destructive',
+  },
+  agent_configuration_failed: {
+    icon: Wrench,
+    label: 'Config',
     className: 'text-destructive',
   },
 }

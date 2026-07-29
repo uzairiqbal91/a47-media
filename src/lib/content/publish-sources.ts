@@ -1,27 +1,123 @@
 /**
  * Publish-time research-source emission + gate.
  *
- * A piece produced from research (content_outputs.research_derived) MUST carry its sources when it
- * publishes: text formats get a full `Sources` footnote appended to the body; non-text
- * (video/graphic/audio) get a compact `Sources:` block fitted to the platform's caption limit. When
- * a research-derived piece has no attachable sources this reports `blocked` and the caller refuses
- * the publish (the hard gate). Source-less creative/user-fact content (research_derived=false)
- * passes through untouched.
+ * The gate keys off the piece's CONTENT CLASS (`content_outputs.content_class`) — what the piece
+ * EXPECTS of itself — rather than off `research_derived` + the length of its source array. Keying on
+ * the class means the gate can no longer be steered by whether a search happened to return rows
+ * (U7 / R19). Text formats get a full `Sources` footnote appended to the body; non-text
+ * (video/graphic/audio) get a compact `Sources:` block fitted to the platform's caption limit.
  *
- * See docs/plans/2026-07-21-001-feat-research-source-provenance-plan.md.
+ * Class dispositions (see {@link classifyDisposition}):
+ *  - `creative`            → FREE: publishes untouched, nothing appended (AE5).
+ *  - `factual`             → NEEDS-SOURCES: must carry its verified sources; append them, and BLOCK if
+ *                            the source set is empty (AE6) or (for non-text) won't fit the caption.
+ *  - `factual_unverified`  → BLOCKED always: research ran and nothing verified — never publishes,
+ *                            regardless of any sources on the row.
+ *  - NULL                  → the TIME-BOUNDED GRANDFATHER (KTD6): a genuine pre-migration row falls
+ *                            back to the old `research_derived` behavior; a post-migration NULL (or a
+ *                            row with a missing/unparseable `created_at`) is refused, because RLS lets
+ *                            a client mint a NULL-class row through PostgREST and it must NOT read as
+ *                            permissive.
+ *
+ * This is a SIBLING assertion to `assertPublishAllowed` (KTD9) — deliberately NOT folded into it:
+ * folding would inherit the agent tool's `isRegulatedWorkspace` conditional and silently disable the
+ * gate for every non-regulated workspace.
+ *
+ * See docs/plans/2026-07-23-001-feat-source-verification-plan.md (### U7.) and
+ * docs/plans/2026-07-21-001-feat-research-source-provenance-plan.md.
  */
 
 import {
   normalizeSources,
   formatSourceFootnote,
   formatSourceCaption,
-  hasSourcesBlock,
+  hasStructuredSourcesBlock,
   platformCaptionLimit,
 } from './sources'
+import type { ContentClass } from './content-class'
+
+/**
+ * The migration timestamp that bounds the NULL-class grandfather (KTD6). A NULL class on a row
+ * created BEFORE this instant is a genuine pre-feature row and keeps the old `research_derived`
+ * behavior; a NULL class AT/AFTER it — or a row whose `created_at` is missing or unparseable — is
+ * refused, because after the column exists a NULL is client-mintable via PostgREST and reading it as
+ * "legacy, publishes freely" would fail open.
+ *
+ * DEPLOY-GATE: set the `CONTENT_CLASS_MIGRATION_TS` ENV VAR to the instant the class-POPULATING code
+ * (U5) goes live in prod — NOT merely the migration's apply time. The column is added by the hand-run
+ * migration first, but nothing writes `content_class` until U5 deploys; a row created in that window
+ * (column exists, no writer yet) has a legitimately-NULL class and MUST be grandfathered, not refused.
+ * So set the env to the U5 code-deploy timestamp (>= the migration apply time). Too early → legit
+ * pre-deploy rows wrongly refused; too late → a genuine post-deploy client-minted NULL wrongly
+ * grandfathered. Reading it from the env means the exact deploy instant is set at release without a
+ * code edit.
+ *
+ * Fallback when the env is unset = PROD'S MEASURED DEPLOY-READY INSTANT (2026-07-24T13:45:00.000Z),
+ * which is also the value set in the env on Vercel Production. Deliberately NOT the migration-apply
+ * instant (2026-07-24T10:32:31Z), which this constant used to carry: that was 3h13m before the
+ * classifier went live, so an unset/cleared env silently re-created ENG-175 — it blocked the 4
+ * legitimately-NULL prod rows created in the migration→deploy gap, including the one ENG-175 exists
+ * to unblock. Enumerated on prod 2026-07-25: `content_class IS NULL AND created_at >= 10:32:31Z`
+ * returns 4 rows; `>= 13:45Z` returns 0.
+ *
+ * That is NOT a fail-open. Every row this widens the grandfather over predates the classifier
+ * deploy, and the DDL trigger (20260724_add_content_output_class.sql) forces `created_at := now()`
+ * on every non-service INSERT — so a client cannot mint a NULL-class row with a backdated timestamp
+ * to land inside the window. Anything a client creates today is stamped far after the boundary and
+ * still refused. The env stays the mechanism for setting the boundary per environment; the default
+ * just no longer disagrees with the value prod actually runs.
+ *
+ * SET IT FROM THE DEPLOYMENT'S READY INSTANT, NOT THE MERGE COMMIT'S. ENG-175: this env was
+ * stamped at 12:51:12.800Z, ~66s after PR #435 merged — but the build still had to finish. The
+ * deployed classifier's first output lands at 13:50Z, and the last NULL-class row at 13:07Z, so the
+ * live boundary is somewhere in between and 13:45Z sits inside it. (A single `factual` row exists at
+ * 10:53Z, before #435 merged at all — a local dev run against prod, not the deployed path; don't
+ * read it as the classifier going live early.) Read the boundary off the deployment that went live,
+ * or off the first row the DEPLOYED path actually classified.
+ *
+ * `.trim()` is load-bearing, not cosmetic. `Date.parse` returns NaN for a value with a trailing
+ * newline or space — and a `printf`-less `vercel env add`, or a dashboard paste, produces exactly
+ * that. Untrimmed, one invisible character routes every NULL-class row down the fail-CLOSED path
+ * below. Fails closed rather than open, but it is still a self-inflicted outage of the same shape
+ * ENG-175 documents.
+ *
+ * `||` rather than `??` is deliberate: an env set to the empty string (a cleared dashboard field, a
+ * botched `vercel env add`) is indistinguishable in intent from unset, so it takes the documented
+ * unset fallback instead of parsing to NaN and blocking EVERY NULL-class row. That is not a
+ * fail-open — the fallback is prod's measured deploy-ready instant, and the trigger-forced
+ * `created_at` means no row a client creates now can reach it. A genuinely malformed value
+ * (`"yesterday"`, an epoch int, a placeholder) is still non-empty, still parses to NaN, and still
+ * fails closed loudly below, which is the case that check exists for.
+ */
+export const CONTENT_CLASS_MIGRATION_TS =
+  process.env.CONTENT_CLASS_MIGRATION_TS?.trim() || '2026-07-24T13:45:00.000Z'
+
+/**
+ * The grandfather boundary as epoch-ms, parsed ONCE. `CONTENT_CLASS_MIGRATION_TS` is an operator-set
+ * env string; a typo (`2026-07-24 10:32 UTC`, an epoch, a placeholder) makes `Date.parse` return NaN.
+ * A NaN right-hand side would make the gate's `rowTs >= NaN` comparison ALWAYS false, silently
+ * grandfathering every post-migration NULL-class row — a fail-OPEN of the exact bypass this gate
+ * exists to close. So a non-finite boundary is treated as fail-CLOSED in {@link classifyDisposition}
+ * (every NULL-class row is refused), and we log loudly at module load so the misconfiguration is not
+ * silent. The valid fallback default keeps this finite in normal operation.
+ */
+const CONTENT_CLASS_MIGRATION_TS_MS = Date.parse(CONTENT_CLASS_MIGRATION_TS)
+if (!Number.isFinite(CONTENT_CLASS_MIGRATION_TS_MS)) {
+  console.error(
+    `[publish-sources] CONTENT_CLASS_MIGRATION_TS is not a parseable timestamp (${JSON.stringify(
+      CONTENT_CLASS_MIGRATION_TS,
+    )}); the NULL-class grandfather now fails CLOSED — every NULL-class row is blocked. ` +
+      'Set CONTENT_CLASS_MIGRATION_TS to the U5 code-deploy instant (an ISO-8601 timestamp).',
+  )
+}
 
 export interface SourcedOutput {
   sources?: unknown
   research_derived?: boolean | null
+  /** What the piece EXPECTS of itself (U5). The gate predicate keys off THIS, not the source array. */
+  content_class?: ContentClass | null
+  /** Row creation time — the grandfather branch needs it; a missing value fails CLOSED (blocks). */
+  created_at?: string | null
   // Positive media signals used to tell a text output from a video/graphic/audio one.
   carousel_copy?: unknown
   infographic_image?: unknown
@@ -43,10 +139,59 @@ function isNonTextOutput(o: SourcedOutput): boolean {
   )
 }
 
+const BLOCKED_UNVERIFIED_REASON =
+  'this piece was researched but no source could be verified — it cannot be published; regenerate it so its claims are backed by verifiable sources'
+const BLOCKED_POST_MIGRATION_NULL_REASON =
+  'this piece has no content classification and was created after the classification rolled out — it cannot be published; regenerate it so its class and sources are recorded'
+const EMPTY_SOURCES_REASON =
+  'this piece is research-derived but has no attachable sources'
+const EMPTY_SOURCES_GATE_REASON =
+  'this piece is research-derived but has no sources attached — regenerate it so its research sources are captured before publishing'
+
+/**
+ * The publish disposition for a row, derived ONLY from its content class (with the NULL grandfather).
+ *  - `free`          → publishes untouched.
+ *  - `needs-sources` → must carry verified sources (append them; block if none / won't fit).
+ *  - `blocked`       → never publishes, whatever sources it carries.
+ */
+type PublishDisposition =
+  | { kind: 'free' }
+  | { kind: 'needs-sources' }
+  | { kind: 'blocked'; reason: string }
+
+function classifyDisposition(output: SourcedOutput): PublishDisposition {
+  switch (output.content_class ?? null) {
+    case 'creative':
+      return { kind: 'free' }
+    case 'factual':
+      return { kind: 'needs-sources' }
+    case 'factual_unverified':
+      // Research ran and nothing verified — a hard BLOCK, regardless of any sources on the row (AE6).
+      return { kind: 'blocked', reason: BLOCKED_UNVERIFIED_REASON }
+    default: {
+      // NULL class → the time-bounded grandfather (KTD6).
+      const ts = output.created_at ? Date.parse(output.created_at) : NaN
+      // Fail CLOSED on ANY of: a missing/unparseable row created_at; an unparseable boundary constant
+      // (NaN would make `ts >= NaN` always false → grandfather everything, the fail-open we guard
+      // against); OR a row created at/after the migration — a post-migration NULL is client-mintable
+      // via PostgREST and must not be read as permissive. Only a genuine pre-migration row falls back.
+      if (
+        !Number.isFinite(ts) ||
+        !Number.isFinite(CONTENT_CLASS_MIGRATION_TS_MS) ||
+        ts >= CONTENT_CLASS_MIGRATION_TS_MS
+      ) {
+        return { kind: 'blocked', reason: BLOCKED_POST_MIGRATION_NULL_REASON }
+      }
+      // A genuine pre-feature row → fall back to the OLD `research_derived`-based behavior.
+      return output.research_derived ? { kind: 'needs-sources' } : { kind: 'free' }
+    }
+  }
+}
+
 export interface CaptionSourcesResult {
   /** The caption to actually publish (base + appended sources, when applicable). */
   caption: string
-  /** True when a research-derived piece could not carry its sources — the caller MUST refuse. */
+  /** True when the piece must not ship as-is — the caller MUST refuse. */
   blocked: boolean
   reason?: string
 }
@@ -60,23 +205,32 @@ export function applyCaptionSources(
   baseCaption: string,
   platform: string | null | undefined
 ): CaptionSourcesResult {
-  // Not research-derived → strict no-op (source-less creative/user-fact content publishes freely).
-  if (!output.research_derived) return { caption: baseCaption, blocked: false }
+  const disposition = classifyDisposition(output)
 
-  const sources = normalizeSources(output.sources)
-  if (sources.length === 0) {
-    // research_derived but no attachable sources — a persistence bug; refuse rather than ship
-    // uncited "research" content.
-    return { caption: baseCaption, blocked: true, reason: 'this piece is research-derived but has no attachable sources' }
+  // Creative / grandfathered-non-research → strict no-op (publishes untouched).
+  if (disposition.kind === 'free') return { caption: baseCaption, blocked: false }
+
+  // factual_unverified / post-migration NULL → never publishes, whatever sources it carries.
+  if (disposition.kind === 'blocked') {
+    return { caption: baseCaption, blocked: true, reason: disposition.reason }
   }
 
-  // Already carries a rendered block (idempotent re-publish, or a body that baked the footnote in) →
-  // ship as-is (never double-append).
-  if (hasSourcesBlock(baseCaption)) return { caption: baseCaption, blocked: false }
+  // needs-sources (factual, or a grandfathered research-derived row): must carry its sources.
+  const sources = normalizeSources(output.sources)
+  if (sources.length === 0) {
+    // Expected to carry sources but has none attached — refuse rather than ship uncited "research"
+    // content (AE6).
+    return { caption: baseCaption, blocked: true, reason: EMPTY_SOURCES_REASON }
+  }
 
   if (isNonTextOutput(output)) {
     const maxChars = platformCaptionLimit(platform) - baseCaption.length
     const block = formatSourceCaption(sources, { maxChars })
+    // Idempotent re-publish: OUR exact rendered block is already present → ship as-is (never
+    // double-append). Deduping on the EXACT emitted block — NOT a bare "Sources:" substring — means
+    // a fabricated "Sources:" line in the client caption can no longer suppress the real verified
+    // block (the bypass that let a research-derived piece ship uncited).
+    if (block && baseCaption.includes(block)) return { caption: baseCaption, blocked: false }
     if (!block) {
       return {
         caption: baseCaption,
@@ -87,19 +241,26 @@ export function applyCaptionSources(
     return { caption: baseCaption + block, blocked: false }
   }
 
-  // Text: full footnote (generous platforms; X's thread splitter carries a long tail).
+  // Text: full footnote (generous platforms; X's thread splitter carries a long tail). Dedupe on
+  // OUR structural `---\nSources:` marker (what the footnote / appendFootnoteToTextContent emit), NOT
+  // a bare "Sources:" substring — a fabricated bare "Sources:" line must not suppress the real
+  // verified footnote. Matches the WordPress route's structural dedupe.
+  if (hasStructuredSourcesBlock(baseCaption)) return { caption: baseCaption, blocked: false }
   return { caption: baseCaption + formatSourceFootnote(sources), blocked: false }
 }
 
 /**
  * Existence gate for publish paths that don't build a per-platform caption (the agent's
- * executePublishContent, which only queues posts). Returns a reason string when the piece is
- * research-derived but has no sources persisted; null when publishing may proceed.
+ * executePublishContent + the internal content-feed publish, which only queue posts / flip
+ * review_status). Returns a reason string when the piece may NOT publish; null when publishing may
+ * proceed. Keys off the same class disposition as {@link applyCaptionSources}, so the two stay
+ * consistent.
  */
 export function sourcesGateReason(output: SourcedOutput): string | null {
-  if (!output.research_derived) return null
-  if (normalizeSources(output.sources).length === 0) {
-    return 'this piece is research-derived but has no sources attached — regenerate it so its research sources are captured before publishing'
-  }
+  const disposition = classifyDisposition(output)
+  if (disposition.kind === 'free') return null
+  if (disposition.kind === 'blocked') return disposition.reason
+  // needs-sources → require at least one persisted source.
+  if (normalizeSources(output.sources).length === 0) return EMPTY_SOURCES_GATE_REASON
   return null
 }

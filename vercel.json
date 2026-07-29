@@ -1,6 +1,10 @@
 {
   "crons": [
     {
+      "path": "/api/cron/reap-stranded-tasks",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/cron/automation",
       "schedule": "* * * * *"
     },
@@ -29,11 +33,19 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/graphics-queue",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/reels-drain",
       "schedule": "* * * * *"
     },
     {
       "path": "/api/cron/agent-video-drain",
+      "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/agent-reconcile",
       "schedule": "* * * * *"
     },
     {

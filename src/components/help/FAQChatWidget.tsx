@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useRef, useEffect, useCallback } from 'react'
+import { usePathname } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { MessageCircle, X, Send, Loader2, Plus } from 'lucide-react'
@@ -18,6 +19,7 @@ export function FAQChatWidget() {
   const [isLoading, setIsLoading] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const pathname = usePathname()
 
   // Auto-scroll to bottom on new messages
   useEffect(() => {
@@ -48,6 +50,9 @@ export function FAQChatWidget() {
         body: JSON.stringify({
           message: trimmed,
           history: messages,
+          // A hint about which page the user is on, so "how do I do this here?" can be answered.
+          // The route validates it; privilege is resolved server-side and never sent from here.
+          pathname,
         }),
       })
 
@@ -65,7 +70,7 @@ export function FAQChatWidget() {
     } finally {
       setIsLoading(false)
     }
-  }, [messages, isLoading])
+  }, [messages, isLoading, pathname])
 
   const handleSend = () => {
     sendMessage(input)
@@ -122,13 +127,13 @@ export function FAQChatWidget() {
               <div className="text-center py-8">
                 <MessageCircle className="w-8 h-8 text-muted-foreground/40 mx-auto mb-3" />
                 <p className="text-sm text-muted-foreground font-sans">
-                  Ask me anything about A47 Media Workbench
+                  Ask me anything about A47 Media
                 </p>
                 <div className="mt-4 space-y-2">
                   {[
                     'How do I generate an AI video?',
                     'How do credits work?',
-                    'Tell me about the Seedance hackathon',
+                    'What is Story Studio?',
                   ].map((q) => (
                     <button
                       key={q}

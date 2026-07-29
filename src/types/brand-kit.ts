@@ -66,6 +66,8 @@ export interface BrandKitUpdateRequest {
   avatar_url?: string
   /** Raw video defaults; the route canonicalizes via resolveVideoConfig → serializeVideoConfig. */
   video_config?: unknown
+  /** Raw watermark settings; the route canonicalizes via serializeWatermarkSettings. */
+  watermark?: unknown
 }
 
 export interface BrandKitResponse {

@@ -27,6 +27,7 @@ type Tables = {
   compliance_pieces?: Array<Record<string, unknown>>
   content_outputs?: Array<Record<string, unknown>>
   runs?: Array<Record<string, unknown>>
+  agent_tasks?: Array<Record<string, unknown>>
 }
 
 /**
@@ -259,6 +260,58 @@ describe('listExceptions', () => {
     for (const e of exceptions) {
       expect(e.href).toMatch(new RegExp(`^/(w|dashboard/clients)/${WS_A}`))
     }
+  })
+
+  it('surfaces durable agent runtime exceptions with safe task deep links and no secrets', async () => {
+    const mock = makeClient({
+      client_workspaces: [{ id: WS_A, name: 'Pure Health' }],
+      agent_tasks: [
+        {
+          id: 'task-dispatch',
+          workspace_id: WS_A,
+          status: 'needs_reconciliation',
+          reconciliation_reason: 'workflow_start_failed',
+          current_stage: 'dispatch',
+          external_run_id: 'wf_123',
+          error_id: 'err-dispatch',
+          last_error_code: 'workflow_start_failed',
+          last_error_message: 'Provider token sk-live-secret must never render',
+          created_at: '2026-07-01T00:00:00Z',
+        },
+        {
+          id: 'task-wait',
+          workspace_id: WS_A,
+          status: 'waiting',
+          status_reason: 'approval',
+          reconciliation_reason: 'hook_resume_failed',
+          current_stage: 'publish_content',
+          external_run_id: 'wf_456',
+          error_id: 'err-wait',
+          last_error_code: 'hook_resume_failed',
+          last_error_message: 'raw hook token a47-agent-wait:v1:approval:task-wait:7',
+          created_at: '2026-07-02T00:00:00Z',
+        },
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+
+    const { exceptions } = await listExceptions(STAFF)
+
+    expect(exceptions.map((exception) => exception.kind).sort()).toEqual([
+      'agent_dispatch_stuck',
+      'agent_wait_stuck',
+    ])
+    const dispatch = exceptions.find((exception) => exception.kind === 'agent_dispatch_stuck')
+    const wait = exceptions.find((exception) => exception.kind === 'agent_wait_stuck')
+    expect(dispatch).toMatchObject({
+      id: 'agent-task:task-dispatch',
+      workspaceId: WS_A,
+      href: `/w/${WS_A}?task=task-dispatch`,
+      title: 'Agent dispatch stuck',
+    })
+    expect(dispatch?.detail).toContain('workflow_start_failed')
+    expect(dispatch?.detail).not.toContain('sk-live-secret')
+    expect(wait?.detail).not.toContain('a47-agent-wait')
   })
 })
 

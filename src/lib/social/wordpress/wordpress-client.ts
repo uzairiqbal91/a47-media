@@ -9,6 +9,7 @@
  */
 
 import { safeFetch, assertUrlSafeToFetch } from '@/lib/net/safe-fetch'
+import sharp from 'sharp'
 
 const WORDPRESS_READ_TIMEOUT_MS = 30_000
 const WORDPRESS_WRITE_TIMEOUT_MS = 60_000
@@ -99,6 +100,9 @@ export function markdownToHtml(markdown: string): string {
   // published post and stops the browser from dropping text it mis-parses as a tag.
   const inlineFormat = (text: string) =>
     escapeHtml(text)
+      // Images before links: `![alt](url)` contains `[alt](url)`, so the link rule would otherwise
+      // eat it. Alt may be empty (the in-body pipeline emits `![](url)`), hence `[^\]]*`.
+      .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, '<img src="$2" alt="$1" style="max-width:100%;height:auto;" />')
       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
       .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
       .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
@@ -113,6 +117,18 @@ export function markdownToHtml(markdown: string): string {
       if (inList) { html.push('</ul>'); inList = false }
       const level = heading[1].length
       html.push(`<h${level}>${inlineFormat(heading[2])}</h${level}>`)
+      continue
+    }
+
+    // A line that is only an image (the in-body pipeline emits `![](url)` on its own line): render a
+    // full-width <figure> block rather than trapping the raw markdown inside a <p> (which showed the
+    // URL as literal text). Empty alt is allowed.
+    const image = line.trimStart().match(/^!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)$/)
+    if (image) {
+      if (inList) { html.push('</ul>'); inList = false }
+      html.push(
+        `<figure style="margin:1.5rem 0;"><img src="${escapeXml(image[2])}" alt="${escapeXml(image[1] || 'Story image')}" style="display:block;width:100%;height:auto;max-width:100%;" /></figure>`,
+      )
       continue
     }
 
@@ -413,6 +429,9 @@ async function uploadWordPressMedia(
   domain: string,
   auth: string,
   image: WordPressFeaturedImage,
+  /** Caller-supplied bound; the in-body rehost passes its REMAINING budget so one slow image
+   *  cannot consume the whole publish. */
+  timeoutMs = WORDPRESS_MEDIA_TIMEOUT_MS,
 ): Promise<{ id: number; url: string | null }> {
   const endpoint = `https://${domain}/wp-json/wp/v2/media`
   const filename = sanitizeFilename(image.filename)
@@ -423,7 +442,7 @@ async function uploadWordPressMedia(
       'Content-Disposition': `attachment; filename="${filename}"`,
       'Content-Type': image.contentType || 'image/jpeg',
     },
-    signal: AbortSignal.timeout(WORDPRESS_MEDIA_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
     body: Buffer.from(image.bytes),
   })
   const result = (await response.json().catch(() => ({}))) as Record<string, unknown>
@@ -446,7 +465,9 @@ async function uploadWordPressMedia(
     await safeFetch(`${endpoint}/${mediaId}`, {
       method: 'POST',
       headers: { Authorization: auth, 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(WORDPRESS_WRITE_TIMEOUT_MS),
+      // Bounded by the caller's remaining budget too — this second POST is part of the same upload,
+      // so letting it run the full write timeout would spend budget the caller already accounted for.
+      signal: AbortSignal.timeout(Math.min(WORDPRESS_WRITE_TIMEOUT_MS, timeoutMs)),
       body: JSON.stringify(updatePayload),
     }).catch(() => null)
   }
@@ -460,6 +481,8 @@ async function uploadWordPressMediaWithXmlRpc(
   username: string,
   appPassword: string,
   image: WordPressFeaturedImage,
+  /** Caller-supplied bound; the in-body rehost passes its REMAINING budget. */
+  timeoutMs = WORDPRESS_MEDIA_TIMEOUT_MS,
 ): Promise<{ id: string; url: string | null }> {
   const filename = sanitizeFilename(image.filename)
   const xmlBody = `<?xml version="1.0"?>
@@ -482,7 +505,7 @@ async function uploadWordPressMediaWithXmlRpc(
     method: 'POST',
     headers: { 'Content-Type': 'text/xml' },
     body: xmlBody,
-    signal: AbortSignal.timeout(WORDPRESS_MEDIA_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   })
   const text = await response.text()
 
@@ -504,6 +527,211 @@ async function uploadWordPressMediaWithXmlRpc(
 
   if (!id) throw new Error('WordPress XML-RPC media upload succeeded but returned no media ID.')
   return { id, url }
+}
+
+// ---------------------------------------------------------------------------
+// In-body image rehosting
+// ---------------------------------------------------------------------------
+
+/** The configured Supabase storage host, read per call (tests set the env without a module reload). */
+function supabaseStorageHost(): string | null {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+  if (!url) return null
+  try {
+    return new URL(url).hostname.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Is this an image WE host (our Supabase storage), i.e. one this pipeline actually produced?
+ *
+ * Rehosting copies bytes into the CLIENT'S live media library under the client's credentials, so it
+ * is restricted to our own storage origin. A body can carry an arbitrary `![](url)` — an operator
+ * edit, or a source-derived string — and uploading that into a customer's WordPress would make us a
+ * fetch-and-store proxy for any third-party URL. Anything else stays hotlinked, which is the
+ * strictly safer default.
+ */
+function isOwnStorageUrl(raw: string): boolean {
+  const host = supabaseStorageHost()
+  if (!host) return false
+  try {
+    const u = new URL(raw)
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false
+    return u.hostname.toLowerCase() === host
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Ceiling for a rehosted in-body image. Deliberately NOT `MAX_IMAGE_SIZE` (the 5 MB generic
+ * download cap): in-body images are the same full-resolution 2880x2160 watermarked PNGs as the hero,
+ * which measure ~10 MB, so a 5 MB bound rejects every real image and silently turns rehosting off.
+ * Matches `MAX_WP_IMAGE_SIZE` in `src/app/api/social/wordpress/publish/route.ts`, whose comment
+ * records the same measurement for the featured image.
+ */
+const MAX_REHOST_IMAGE_SIZE = 30 * 1024 * 1024
+/** Downscale target before upload — same as the featured-image path, so XML-RPC/base64 hosts with a
+ *  tight `post_max_size` can accept it. */
+const REHOST_MAX_WIDTH = 1600
+const REHOST_JPEG_QUALITY = 82
+/**
+ * Total wall-clock allowance for rehosting ALL of a post's in-body images, leaving the rest of the
+ * 300s route budget for the featured image, term lookups and the post create itself.
+ */
+const REHOST_TOTAL_BUDGET_MS = 120_000
+/** Don't start an image with less than this left — a near-zero slice only produces a timeout. */
+const MIN_REHOST_IMAGE_MS = 10_000
+/**
+ * When sharp cannot process the download we fall back to the original bytes — but only if they are
+ * small enough to actually upload. A 30 MB original base64'd over XML-RPC will be refused by most
+ * hosts' `post_max_size`, so past this size we degrade to the hotlinked URL instead.
+ */
+const MAX_REHOST_FALLBACK_SIZE = 8 * 1024 * 1024
+
+/** Download one of our images so it can be re-uploaded into the WP media library. Returns null on
+ *  any failure (bad status, non-image, empty or oversized body) so rehosting degrades to leaving the
+ *  original URL in place. safeFetch re-runs the SSRF guard on every redirect hop. */
+async function fetchImageForRehost(url: string, timeoutMs = WORDPRESS_MEDIA_TIMEOUT_MS): Promise<WordPressFeaturedImage | null> {
+  try {
+    const res = await safeFetch(url, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) })
+    if (!res.ok) return null
+    const contentType = (res.headers.get('content-type') || '').split(';')[0].trim() || 'image/png'
+    if (!contentType.startsWith('image/')) return null
+    // Bound the download. A declared Content-Length is a cheap early reject, but a server can lie
+    // about it (or omit it), so the buffered length is re-checked — the authoritative bound.
+    const declared = Number(res.headers.get('content-length'))
+    if (Number.isFinite(declared) && declared > MAX_REHOST_IMAGE_SIZE) return null
+    const original = Buffer.from(await res.arrayBuffer())
+    if (original.length === 0 || original.length > MAX_REHOST_IMAGE_SIZE) return null
+
+    const tail = url.split('?')[0].split('/').filter(Boolean).pop() || 'body-image.png'
+    // Downscale + recompress exactly as the featured-image path does. Falls back to the original
+    // bytes when sharp can't process the input (an unusual format), matching that sibling.
+    try {
+      const jpeg = await sharp(original)
+        .rotate()
+        .resize({ width: REHOST_MAX_WIDTH, withoutEnlargement: true })
+        .jpeg({ quality: REHOST_JPEG_QUALITY, mozjpeg: true })
+        .toBuffer()
+      return {
+        bytes: new Uint8Array(jpeg),
+        filename: sanitizeFilename(tail.replace(/\.[a-z0-9]+$/i, '') + '.jpg'),
+        contentType: 'image/jpeg',
+        altText: 'Story image',
+      }
+    } catch {
+      if (original.length > MAX_REHOST_FALLBACK_SIZE) return null
+      return { bytes: new Uint8Array(original), filename: sanitizeFilename(tail), contentType, altText: 'Story image' }
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Rehost every off-site in-body `<img>` into the WordPress media library so the published post is
+ * self-contained rather than hotlinking our CDN. Each distinct external image URL is downloaded,
+ * uploaded via `upload`, and its every occurrence in the HTML rewritten to the returned WP URL. An
+ * image that can't be fetched or uploaded keeps its original URL — non-fatal, matching the
+ * featured-image policy (a publish never fails because an in-body image couldn't be rehosted).
+ */
+export async function rehostInBodyImages(
+  html: string,
+  domain: string,
+  upload: (image: WordPressFeaturedImage, timeoutMs: number) => Promise<string | null>,
+  /**
+   * Shared epoch-ms deadline for ALL rehosting in this publish. Passed in by `publishToWordPress` so
+   * the REST attempt and its XML-RPC fallback spend ONE allowance between them rather than a fresh
+   * budget each. Defaults to a full budget from now for direct callers.
+   */
+  deadline = Date.now() + REHOST_TOTAL_BUDGET_MS,
+): Promise<string> {
+  const wpHost = (() => {
+    try {
+      return new URL(`https://${domain}`).hostname.toLowerCase()
+    } catch {
+      return domain.toLowerCase()
+    }
+  })()
+  /** Already on the client's own site? Compare parsed hostnames — a substring test on the bare domain
+   *  both misses `sub.example.com` and wrongly skips `example.com.attacker.net`. */
+  const isOnWpHost = (raw: string): boolean => {
+    try {
+      const host = new URL(raw).hostname.toLowerCase()
+      return host === wpHost || host.endsWith(`.${wpHost}`)
+    } catch {
+      return false
+    }
+  }
+
+  const urls = new Set<string>()
+  const re = /<img\b[^>]*?\ssrc="([^"]+)"/gi
+  let m: RegExpExecArray | null
+  while ((m = re.exec(html))) {
+    const raw = m[1].replace(/&amp;/g, '&')
+    // Only images WE host, and never one already on the client's site (e.g. an inlined featured image).
+    if (isOwnStorageUrl(raw) && !isOnWpHost(raw)) urls.add(raw)
+  }
+  if (urls.size === 0) return html
+
+  // Aggregate deadline across ALL images. Each one is individually bounded at up to
+  // 2 x WORDPRESS_MEDIA_TIMEOUT_MS (download + upload), and there can be up to 7 in a story, which
+  // far exceeds the route's own 300s ceiling — whose comment says it exists precisely so a slow host
+  // cannot get the function killed mid-publish and strand the `try_claim_post_upload` row at
+  // 'uploading'. Rehosting is a nice-to-have, so it yields: once the budget is spent the remaining
+  // images keep their original URLs (hotlinked, exactly the pre-feature behaviour) and the post
+  // still publishes.
+  //
+  // The remaining budget is threaded INTO each call, not merely checked before it. Checking the
+  // clock between awaits bounds when work STARTS, not how long it runs — an image begun just under
+  // the deadline could still burn its own full 240s and blow the very ceiling this protects.
+  let out = html
+  let skipped = 0
+  for (const url of urls) {
+    const remaining = deadline - Date.now()
+    // Don't start an image we cannot plausibly finish; a near-zero slice just fails as a timeout.
+    if (remaining < MIN_REHOST_IMAGE_MS) {
+      skipped++
+      continue
+    }
+    const slice = Math.min(WORDPRESS_MEDIA_TIMEOUT_MS, remaining)
+    const image = await fetchImageForRehost(url, slice)
+    if (!image) continue
+    // The download may itself have consumed the rest of the window. Don't start an upload we cannot
+    // finish — a sub-floor POST just burns the connection and fails as a timeout.
+    const uploadRemaining = deadline - Date.now()
+    if (uploadRemaining < MIN_REHOST_IMAGE_MS) {
+      skipped++
+      continue
+    }
+    let hostedUrl: string | null = null
+    try {
+      hostedUrl = await upload(image, Math.min(WORDPRESS_MEDIA_TIMEOUT_MS, uploadRemaining))
+    } catch (error) {
+      console.warn('[wordpress] in-body image upload failed; leaving original URL.', {
+        domain,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+    if (!hostedUrl) continue
+    // Rewrite the `src` ATTRIBUTE only, in both the raw and HTML-escaped (`&amp;`) spellings that can
+    // appear in the markup. A bare global string replace also rewrote the URL where it appeared as
+    // ordinary article text or in an `href`, silently editing prose the author wrote.
+    for (const spelling of Array.from(new Set([url, url.replace(/&/g, '&amp;')]))) {
+      out = out.split(`src="${spelling}"`).join(`src="${escapeXml(hostedUrl)}"`)
+    }
+  }
+  if (skipped > 0) {
+    console.warn('[wordpress] in-body image rehost budget spent; leaving remaining images hotlinked.', {
+      domain,
+      skipped,
+      total: urls.size,
+    })
+  }
+  return out
 }
 
 // ---------------------------------------------------------------------------
@@ -535,17 +763,21 @@ export async function publishToWordPress(input: WordPressPublishInput): Promise<
   }
 
   const postStatus = sanitized.postStatus === 'publish' ? 'publish' : 'draft'
+  // ONE rehost allowance for the whole publish. Computed here, before the REST attempt, so a
+  // fallback to XML-RPC continues spending the same budget instead of being granted a fresh one —
+  // two full budgets back to back would blow the route's 300s ceiling on their own.
+  const rehostDeadline = Date.now() + REHOST_TOTAL_BUDGET_MS
   try {
-    return await publishWithRest({ ...sanitized, siteId: domain, postStatus })
+    return await publishWithRest({ ...sanitized, siteId: domain, postStatus, rehostDeadline })
   } catch (restError) {
     const restMsg = restError instanceof Error ? restError.message : 'Unknown REST error'
     console.warn('[wordpress] REST publish failed; falling back to XML-RPC.', { domain, error: restMsg })
-    return await publishWithXmlRpc({ ...sanitized, siteId: domain, postStatus, restError: restMsg })
+    return await publishWithXmlRpc({ ...sanitized, siteId: domain, postStatus, restError: restMsg, rehostDeadline })
   }
 }
 
 async function publishWithRest(
-  input: WordPressPublishInput & { siteId: string; postStatus: 'draft' | 'publish' },
+  input: WordPressPublishInput & { siteId: string; postStatus: 'draft' | 'publish'; rehostDeadline?: number },
 ): Promise<WordPressPublishResult> {
   const domain = input.siteId
   const auth = basicAuthHeader(input.username, input.appPassword)
@@ -611,6 +843,19 @@ async function publishWithRest(
       content = prependFeaturedImageHtml(content, input.featuredImage, featuredMediaUrl)
     }
   }
+
+  // Rehost the in-body article images (the ceil(words/200) images) from our CDN into the WP media
+  // library so the post is self-contained. Runs after the slug-recovery early-return, so a retry
+  // that recovers an existing post never re-uploads them.
+  content = await rehostInBodyImages(
+    content,
+    domain,
+    async (img, timeoutMs) => {
+      const up = await uploadWordPressMedia(domain, auth, img, timeoutMs)
+      return up.url
+    },
+    input.rehostDeadline,
+  )
 
   const categoryIds: number[] = []
   if (input.category && input.category.trim() && input.category !== 'Uncategorized') {
@@ -679,7 +924,12 @@ async function publishWithRest(
 }
 
 async function publishWithXmlRpc(
-  input: WordPressPublishInput & { siteId: string; postStatus: 'draft' | 'publish'; restError: string },
+  input: WordPressPublishInput & {
+    siteId: string
+    postStatus: 'draft' | 'publish'
+    restError: string
+    rehostDeadline?: number
+  },
 ): Promise<WordPressPublishResult> {
   const domain = input.siteId
   const title = input.title || 'Untitled'
@@ -703,6 +953,19 @@ async function publishWithXmlRpc(
       console.warn('[wordpress] XML-RPC featured image upload failed; publishing without it.', { domain, error: mediaUploadError })
     }
   }
+
+  // Rehost in-body article images into the WP media library over XML-RPC too (REST media writes may
+  // be blocked for the same reason we're on this path). Non-fatal per image.
+  content = await rehostInBodyImages(
+    content,
+    domain,
+    async (img, timeoutMs) => {
+      const up = await uploadWordPressMediaWithXmlRpc(domain, input.username, input.appPassword, img, timeoutMs)
+      return up.url
+    },
+    input.rehostDeadline,
+  )
+
   const thumbnailXml =
     featuredMediaId && !input.inlineFeaturedImage
       ? `<member><name>post_thumbnail</name><value><int>${escapeXml(featuredMediaId)}</int></value></member>`

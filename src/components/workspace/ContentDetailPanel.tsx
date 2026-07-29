@@ -40,7 +40,15 @@ interface ContentDetail {
   content: unknown
   carouselCopy: { slides?: DetailSlide[]; caption?: string } | null
   generatedImageUrls: string[]
-  infographicImage: { image_url?: string } | null
+  /** ENG-179: present from the moment the copy lands, so `image_url` — never the object — is what
+   *  says a picture exists. `caption` (R9) is there first; `status`/`error` describe the render. */
+  infographicImage: {
+    image_url?: string
+    status?: string
+    caption?: string | null
+    error?: string | null
+  } | null
+  heroImage: { image_url?: string; status?: string } | null
   audioFile: { file_url?: string; mime_type?: string } | null
   videoUrl: string | null
   videoStatus: string | null
@@ -158,11 +166,36 @@ function DetailBody({
     )
   }
 
-  if (detail.infographicImage?.image_url) {
+  // GRAPHIC. The row exists before its picture does (ENG-179), so this branch is entered on the
+  // presence of the `infographic_image` jsonb and then decides what to SHOW — the finished image, a
+  // queued placeholder, or a failure. Keying it on `image_url` instead would drop a queued graphic
+  // through to the text branch below, which would render `"INFOGRAPHIC_FORMAT"` as raw JSON.
+  if (detail.infographicImage) {
+    const graphic = detail.infographicImage
+    const graphicCaption = graphic.caption?.trim()
     return (
-      <div className="max-w-[520px] mx-auto">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={detail.infographicImage.image_url} alt={detail.title} className="w-full rounded-xl border border-black/10" />
+      <div className="max-w-[520px] mx-auto space-y-3">
+        {graphic.image_url ? (
+          /* eslint-disable-next-line @next/next/no-img-element */
+          <img src={graphic.image_url} alt={detail.title} className="w-full rounded-xl border border-black/10" />
+        ) : graphic.status === 'failed' ? (
+          <div className="w-full rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-[13px] text-destructive">
+            The image didn’t render{graphic.error ? ` — ${graphic.error}` : ''}. The copy below is saved; you
+            can retry the image from this piece’s card in the feed.
+          </div>
+        ) : (
+          <div className="w-full aspect-[4/5] rounded-xl border border-black/10 bg-muted flex flex-col items-center justify-center gap-2 text-[13px] text-muted-foreground">
+            <Loader2 className="h-5 w-5 animate-spin" />
+            Image queued — it will appear here when it is rendered.
+          </div>
+        )}
+        {/* R9: the caption is the piece's other half — it exists before the picture and is what
+            actually gets posted beside it. A legacy graphic has none and renders as it always did. */}
+        {graphicCaption && (
+          <div className="text-[13px] whitespace-pre-wrap text-foreground bg-muted/40 rounded-xl p-4">
+            {graphicCaption}
+          </div>
+        )}
       </div>
     )
   }
@@ -181,6 +214,15 @@ function DetailBody({
   const article = resolveArticleBody(detail.content)
   return (
     <div className="max-w-[640px] mx-auto space-y-3">
+      {detail.heroImage?.image_url && (
+        // Hero photo — a watermarked source photo (#hero-from-source) or the AI fallback.
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={detail.heroImage.image_url}
+          alt={detail.title}
+          className="w-full rounded-xl border border-black/10"
+        />
+      )}
       {detail.audioFile?.file_url && <audio src={detail.audioFile.file_url} controls className="w-full" />}
       {article ? (
         editing ? (

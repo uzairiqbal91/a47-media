@@ -27,23 +27,28 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
-import { INFOGRAPHIC_FIELD_PROMPT, type ReservedTextZone } from '@/lib/ai/infographic-prompts'
+import { INFOGRAPHIC_COMPLETE_PROMPT, type ReservedTextZone } from '@/lib/ai/infographic-prompts'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
-import { generateSingleImage } from '@/lib/ai/seedream'
+import { generateGraphicImage, GraphicModerationError } from '@/lib/ai/generate-graphic-image'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
+import { GRAPHIC_CAPTION_MAX_CHARS } from '@/lib/content/caption-limits'
 import { pickAccent } from '@/lib/content/overlay-slide-text'
 import { wrapAndClampLines, ellipsizeToWidth } from '@/lib/content/text-metrics'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
 import { ASPECT_RATIO_DIMENSIONS } from '@/lib/wizard/format-config'
 import { classifyImageRenderError, isSeedreamModerationError, reportSlideRenderFailure } from '@/lib/content/image-render-telemetry'
-import type { GraphicStructure } from '@/types/database'
+import type { GraphicStructure, InfographicImageMetadata } from '@/types/database'
 
 // Re-exported for existing importers (the infographic-image test) that referenced it here before
 // #347 moved the classifier + moderation check into the shared telemetry module.
 export { isSeedreamModerationError } from '@/lib/content/image-render-telemetry'
 
 export type InfographicRefTier = 'uploaded' | 'scraped' | 'none'
+
+/** The encodings we will store. JPEG is the fallback for a PNG too large for the bucket — see
+ *  {@link encodeWithinBudget} for why it is JPEG and not WebP. */
+export type InfographicMimeType = 'image/png' | 'image/jpeg'
 
 export interface InfographicRenderSuccess {
   ok: true
@@ -52,8 +57,22 @@ export interface InfographicRenderSuccess {
   model: string
   refTier: InfographicRefTier
   promptUsed: string
-  mimeType: 'image/png'
+  /** What was ACTUALLY stored — `image/jpeg` when the PNG had to be compressed to fit. */
+  mimeType: InfographicMimeType
 }
+
+/**
+ * The finished image cannot be made to fit the storage bucket.
+ *
+ * A VERDICT, not an outage — the same prompt and model produce a similarly-sized image every time,
+ * so a retry burns another paid render to be refused identically. Callers treat it as terminal, the
+ * way they treat a moderation refusal.
+ *
+ * This should now be unreachable in practice: {@link encodeWithinBudget} steps the encoding down
+ * until it fits, and only gives up when even the most aggressive setting cannot. It stays as the
+ * honest failure for a bucket limit lowered under our feet.
+ */
+export class InfographicTooLargeError extends Error {}
 
 /** Seedream refused the request on content-moderation grounds — an actionable client error
  *  (the operator can rephrase), NOT a retryable server fault. Callers refund and 4xx. */
@@ -77,7 +96,13 @@ export interface GenerateInfographicImageParams {
   /** The client STORAGE uploads go through. The wizard passes its user-RLS client (preserving
    *  the pre-migration behavior + storage policy); the pipeline passes service-role. */
   uploadClient: SupabaseClient
-  /** Full storage path inside the `infographics` bucket, e.g. `${runId}/v2.png`. */
+  /**
+   * Storage path inside the `infographics` bucket WITHOUT an extension, e.g. `${runId}/v2`.
+   *
+   * The extension is chosen by the encoder, not the caller: which one is correct is not knowable
+   * until the image has been encoded and measured (a busy graphic falls back from PNG to JPEG), and
+   * a caller-supplied `.png` on a JPEG body is a file whose name lies about its contents.
+   */
   storagePath: string
   /** #369 free-form style guidance (agent runs) / accumulated refine instructions. */
   styleGuidance?: string
@@ -95,6 +120,99 @@ export interface GenerateInfographicImageParams {
  *  whole render finishes (or THROWS, and callers refund) inside ≤270s of the 300s budget. */
 const SEEDREAM_DEADLINE_MS = 210_000
 const POSTPROCESS_DEADLINE_MS = 60_000
+
+/**
+ * The byte ceiling an encoded graphic must fit under, and the ladder that gets it there.
+ *
+ * ── The failure this exists for ──
+ * Measured on production 2026-07-26, minutes after ENG-179 shipped: a MrBeast-style thumbnail
+ * rendered fine three times and was REJECTED on upload all three — `The object exceeded the maximum
+ * allowed size`. The `infographics` bucket caps objects at 10 MB, and a 2160x3840 PNG of a busy,
+ * high-contrast image blows straight through it. The same census showed the ceiling was never
+ * comfortable: of 34 stored graphics the largest was 9.6 MB, i.e. it cleared the limit by 175 KB.
+ * Graphics were not "under the limit", they were scraping it, and the busy ones failed outright.
+ *
+ * ── Why a budget below the real limit ──
+ * 8 MB against a 10 MB bucket. The number that matters is the one the STORE enforces, and we want to
+ * fall back to a smaller encoding before it refuses us, not discover the ceiling by hitting it.
+ *
+ * ── Why JPEG and not WebP ──
+ * The bucket permits both, and WebP compresses better. But `infographic_image.image_url` is handed
+ * to the social publishers, and JPEG is the one raster format every platform API accepts without
+ * qualification. A smaller file that a client's Instagram post cannot use is not an improvement.
+ * There is no transparency to preserve — the graphic is full-bleed.
+ */
+export const INFOGRAPHIC_MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+
+/**
+ * JPEG quality steps, tried in order once PNG has proven too big.
+ *
+ * 92 first because the model draws its own lettering now, and text edges are where JPEG artifacts
+ * show; at 92 they are not visible at any sane viewing size, and a 2160x3840 frame lands around
+ * 1-2 MB. The lower rungs exist so the ladder terminates on pathological input rather than throwing
+ * while a usable option was still untried.
+ */
+const JPEG_QUALITY_LADDER = [92, 85, 78] as const
+
+export interface EncodedInfographic {
+  buffer: Buffer
+  mimeType: InfographicMimeType
+  /** File extension, WITHOUT the dot — the storage path is built from this. */
+  extension: 'png' | 'jpg'
+}
+
+/**
+ * Encode the composed graphic so it fits {@link INFOGRAPHIC_MAX_UPLOAD_BYTES}.
+ *
+ * PNG first, at maximum compression: it is lossless, it is what every existing graphic already is,
+ * and roughly nine in ten fit comfortably — so the common path is unchanged apart from being
+ * smaller. Only when PNG genuinely will not fit does this fall back to JPEG, stepping quality down
+ * until it does.
+ *
+ * Pure apart from `sharp`, and exported so the ladder is testable without a storage round trip.
+ */
+export async function encodeWithinBudget(
+  composed: Buffer,
+  budgetBytes: number = INFOGRAPHIC_MAX_UPLOAD_BYTES,
+): Promise<EncodedInfographic> {
+  // `effort: 10` / `compressionLevel: 9` is zlib working as hard as it can. It costs a second or two
+  // of CPU on a canvas this size and typically takes 10-20% off — not enough on its own for the
+  // busy images that fail, which is why the JPEG rung exists, but free bytes for everything else.
+  const png = await sharp(composed).png({ compressionLevel: 9, effort: 10 }).toBuffer()
+  if (png.byteLength <= budgetBytes) return { buffer: png, mimeType: 'image/png', extension: 'png' }
+
+  let smallest: Buffer | null = null
+  for (const quality of JPEG_QUALITY_LADDER) {
+    const jpeg = await sharp(composed).jpeg({ quality, mozjpeg: true }).toBuffer()
+    if (jpeg.byteLength <= budgetBytes) return { buffer: jpeg, mimeType: 'image/jpeg', extension: 'jpg' }
+    smallest = jpeg
+  }
+
+  // Every rung overshot. Report the smallest we achieved, so the operator-facing failure can say how
+  // far over it was rather than "too big" with no scale.
+  const overBy = ((smallest?.byteLength ?? png.byteLength) - budgetBytes) / (1024 * 1024)
+  throw new InfographicTooLargeError(
+    `the rendered graphic is ${overBy.toFixed(1)} MB larger than the ${Math.round(budgetBytes / (1024 * 1024))} MB storage limit even at the lowest quality setting`,
+  )
+}
+
+/**
+ * Does this storage error mean "the object was too big"?
+ *
+ * A BACKSTOP, not the defence — {@link encodeWithinBudget} is what keeps us under the limit, and
+ * this only classifies a rejection that arrives anyway (a bucket limit lowered beneath our budget).
+ * Matching vendor prose is brittle by nature, which is exactly why it is not load-bearing: get it
+ * wrong and a size failure is merely retried twice more, the behaviour we had before.
+ */
+export function isStorageSizeRejection(message: string): boolean {
+  const m = message.toLowerCase()
+  return (
+    m.includes('maximum allowed size') ||
+    m.includes('payload too large') ||
+    m.includes('entity too large') ||
+    m.includes('exceeded the maximum')
+  )
+}
 
 function withDeadline<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
   return Promise.race([
@@ -114,7 +232,7 @@ function withDeadline<T>(work: Promise<T>, ms: number, label: string): Promise<T
 export function buildInfographicImageMetadata(
   rendered: InfographicRenderSuccess,
   extra: { newsId: string; artifactId: string | null; styleGuidance?: string | null },
-): import('@/types/database').InfographicImageMetadata {
+): InfographicImageMetadata {
   return {
     image_url: rendered.imageUrl,
     storage_path: rendered.storagePath,
@@ -127,7 +245,102 @@ export function buildInfographicImageMetadata(
     news_id: extra.newsId,
     artifact_id: extra.artifactId,
     text_response: null,
+    status: 'completed',
   }
+}
+
+/* ═══════════════════ ENG-179: the row lands before the image ═══════════════════ */
+
+/** Instagram's caption ceiling, and the clamp the carousel copy pass already applies.
+ *  Defined in `caption-limits.ts` so the compliance gate can share it without importing `sharp`
+ *  (ENG-185); re-exported here because this is where every existing caller looks for it. */
+export { GRAPHIC_CAPTION_MAX_CHARS }
+
+/**
+ * The `infographic_image` jsonb for a graphic whose picture has NOT been rendered yet (U1).
+ *
+ * Everything the worker needs to render later, plus the caption, which exists from the first
+ * instant — the operator can read and post the words while the picture is still queued.
+ */
+export function buildQueuedInfographicMetadata(extra: {
+  newsId: string
+  artifactId: string | null
+  styleGuidance?: string | null
+  caption: string | null
+}): InfographicImageMetadata {
+  return {
+    news_id: extra.newsId,
+    artifact_id: extra.artifactId,
+    style_guidance: extra.styleGuidance ?? null,
+    caption: extra.caption,
+    status: 'pending',
+    attempts: 0,
+  }
+}
+
+/**
+ * Merge a completed render into the queued jsonb, PRESERVING the caption and the queue bookkeeping.
+ *
+ * Spelling this out rather than overwriting the column with `buildInfographicImageMetadata` alone is
+ * the whole point: the caption was written minutes earlier by a different process, and a wholesale
+ * replace at attach time would silently delete it — R9's "a caption is written but never shown"
+ * failure, one step worse.
+ */
+export function attachRenderedInfographic(
+  existing: InfographicImageMetadata | null | undefined,
+  rendered: InfographicRenderSuccess,
+  extra: { newsId: string; artifactId: string | null; styleGuidance?: string | null },
+): InfographicImageMetadata {
+  return {
+    ...(existing ?? {}),
+    ...buildInfographicImageMetadata(rendered, extra),
+    caption: existing?.caption ?? null,
+    attempts: existing?.attempts ?? 0,
+    error: null,
+  }
+}
+
+/**
+ * The graphic's social caption (R9), from the copy that already exists.
+ *
+ * Preferred source is the storyboard's own `caption` — the graphic's copy pass produces it in the
+ * SAME structured response as `graphic_structure` (KTD5), so it costs no extra model call and no
+ * extra second on a turn this plan exists to shorten. When the model omits the field we compose one
+ * from the sections it DID return: that is the same copy the picture will letter, re-used, never
+ * new claims invented for the caption (which would be un-sourced text on a verified piece).
+ *
+ * Returns null only when there is no copy at all to work from.
+ */
+export function resolveGraphicCaption(
+  storyboard: unknown,
+  fallback?: { title?: string | null },
+): string | null {
+  const sb = (storyboard ?? {}) as Record<string, unknown>
+  const gs = (sb.graphic_structure ?? {}) as Record<string, unknown>
+
+  const modelCaption = firstNonEmptyString([gs.caption, sb.caption])
+  if (modelCaption) return clampCaption(modelCaption)
+
+  const sections = Array.isArray((gs as { slides_or_sections?: unknown }).slides_or_sections)
+    ? ((gs as { slides_or_sections: unknown[] }).slides_or_sections as Record<string, unknown>[])
+    : []
+  const lead = sections[0] ?? {}
+  const hook = firstNonEmptyString([lead.headline, lead.section_name, fallback?.title])
+  const body = firstNonEmptyString([lead.body_text, sections[1]?.body_text, sections[1]?.headline])
+
+  const composed = [hook, body].filter(Boolean).join('\n\n')
+  return composed ? clampCaption(composed) : null
+}
+
+function firstNonEmptyString(candidates: unknown[]): string | null {
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim()
+  }
+  return null
+}
+
+function clampCaption(text: string): string {
+  return text.slice(0, GRAPHIC_CAPTION_MAX_CHARS)
 }
 
 /**
@@ -153,17 +366,13 @@ export async function generateInfographicImage(
     adHocReferences,
   })
 
-  // U4: the layout is deterministic from (structure, dims, credit), so the SAME text-zone
-  // geometry the overlay will paint can steer the background FIRST — the prompt carries the
-  // reserved rects as keep-calm regions and detail clusters in the visible gutters.
-  const promptLayout = computeInfographicLayout({
-    graphicStructure, width: dims.width, height: dims.height, credit: brand.name,
-  })
-  const prompt = INFOGRAPHIC_FIELD_PROMPT(
+  // 2026-07-26, operator-directed: the model now draws the WHOLE graphic, lettering included,
+  // rather than background art with opaque text cards stamped over it. U4's reserved-zone geometry
+  // is gone with it — it existed to keep the art calm UNDER the cards, and there are no cards now.
+  const prompt = INFOGRAPHIC_COMPLETE_PROMPT(
     graphicStructure, newsTitle, newsSummary, ratio,
     brand.paletteDirective || undefined,
     styleGuidance,
-    reservedTextZones(promptLayout, dims.width, dims.height),
   )
 
   // #347 — a non-moderation failure THROWS (the caller refunds, per the wizard's
@@ -180,24 +389,32 @@ export async function generateInfographicImage(
       context: { storagePath, clientWorkspaceId },
     })
 
-  let tempUrl: string
+  // ENG-176 C1: GPT Image 2 -> Nano Banana Pro -> Seedream, behind one entry point that reports
+  // which model actually answered. Seedream's exact-pixel-size contract is preserved on its own rung.
+  let raw: Buffer
+  let imageModel: string
   try {
-    // Probe-proven contract: exact pixel size string; refs via `image: [urls]`.
     const result = await withDeadline(
-      generateSingleImage(
+      generateGraphicImage({
         prompt,
-        `${dims.width}x${dims.height}`,
-        false,
-        undefined,
-        brand.referenceImageUrls.length ? brand.referenceImageUrls : undefined,
-      ),
+        aspectRatio: dims.width === dims.height ? '1:1' : dims.width > dims.height ? '16:9' : '9:16',
+        seedreamSize: `${dims.width}x${dims.height}`,
+        referenceImageUrls: brand.referenceImageUrls.length ? brand.referenceImageUrls : undefined,
+        // The ladder's budget IS this deadline. Two independent numbers is how the 2026-07-26 hang
+        // happened: `withDeadline` said 210s while GPT Image 2 quietly allowed itself 270s twice
+        // over, so the race was lost before it started and the function died holding the image.
+        budgetMs: SEEDREAM_DEADLINE_MS,
+      }),
       SEEDREAM_DEADLINE_MS,
-      'Seedream render',
+      'graphic render',
     )
-    tempUrl = result.tempUrl
+    raw = result.bytes
+    imageModel = result.model
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
-    if (isSeedreamModerationError(message)) {
+    // A provider REFUSED on content grounds. The ladder already stopped rather than shopping the
+    // prompt to the next vendor, so this is a verdict to report, not an outage to retry.
+    if (err instanceof GraphicModerationError || isSeedreamModerationError(message)) {
       return {
         ok: false,
         kind: 'moderation',
@@ -214,10 +431,14 @@ export async function generateInfographicImage(
   // COMPOSES to a hard ceiling: render(210) + post(60) = 270 ≤ maxDuration(300). Two separate
   // 60s deadlines summed to 330 > 300, which let Vercel kill the function mid-upload AFTER
   // deduct_credits without any withDeadline firing (the deduct-first stranded-charge window).
+  // Assigned by the upload leg below — the extension is not knowable until the image is encoded.
+  let storedPath = `${storagePath}.png`
+  let storedMime: InfographicMimeType = 'image/png'
+
   const postProcessAndUpload = async (): Promise<void> => {
-    const res = await fetch(tempUrl, { signal: AbortSignal.timeout(30_000) })
-    if (!res.ok) throw new Error(`infographic download failed: ${res.status}`)
-    const raw = Buffer.from(await res.arrayBuffer())
+    // CREDIT ONLY. The copy is already inside the generated image; all that is stamped here is the
+    // masthead credit, which is deliberately still ours — a misspelled client name is a different
+    // order of mistake from a misspelled headline, and it costs one small composite to be sure of.
     const composed = await overlayInfographicText(raw, {
       graphicStructure,
       width: dims.width,
@@ -226,13 +447,30 @@ export async function generateInfographicImage(
         ? brand.palette
         : (graphicStructure.design_specs?.color_palette ?? []),
       credit: brand.name,
+      creditOnly: true,
     })
-    // upsert: a failed DB write AFTER a successful upload orphans `v{N}.png`; the retry (same
-    // next version) must overwrite that orphan, not 409 on it forever.
+    // Encode to fit the bucket BEFORE offering it to the bucket. This is the fix for the measured
+    // 2026-07-26 production failure: three good renders thrown away by an upload the store was
+    // always going to refuse.
+    const encoded = await encodeWithinBudget(composed)
+    storedPath = `${storagePath}.${encoded.extension}`
+    storedMime = encoded.mimeType
+
+    // upsert: a failed DB write AFTER a successful upload orphans the object; the retry (same
+    // version) must overwrite that orphan, not 409 on it forever. A retry that lands on a DIFFERENT
+    // extension leaves the first one behind — a few stray bytes, and far cheaper than teaching this
+    // function to enumerate and delete siblings it may not own.
     const { error: uploadError } = await uploadClient.storage
       .from('infographics')
-      .upload(storagePath, composed, { contentType: 'image/png', upsert: true })
-    if (uploadError) throw new Error(`infographic upload failed: ${uploadError.message}`)
+      .upload(storedPath, encoded.buffer, { contentType: encoded.mimeType, upsert: true })
+    if (uploadError) {
+      // Should be unreachable now that the encoder respects a budget below the bucket's own limit.
+      // If it happens anyway the limit moved, and retrying re-renders into the same refusal.
+      if (isStorageSizeRejection(uploadError.message)) {
+        throw new InfographicTooLargeError(`the storage bucket refused the image: ${uploadError.message}`)
+      }
+      throw new Error(`infographic upload failed: ${uploadError.message}`)
+    }
   }
   try {
     await withDeadline(postProcessAndUpload(), POSTPROCESS_DEADLINE_MS, 'infographic post-processing')
@@ -241,16 +479,19 @@ export async function generateInfographicImage(
     throw err
   }
 
-  const { data: urlData } = uploadClient.storage.from('infographics').getPublicUrl(storagePath)
+  const { data: urlData } = uploadClient.storage.from('infographics').getPublicUrl(storedPath)
 
   return {
     ok: true,
     imageUrl: urlData.publicUrl,
-    storagePath,
-    model: SEEDREAM_MODEL,
+    // The path that was actually WRITTEN, extension included — the caller persists this, and a
+    // stored path that disagrees with the stored object is an image nothing can find again.
+    storagePath: storedPath,
+    // The model that ACTUALLY produced the image, never the one tried first (ENG-176 C1).
+    model: imageModel,
     refTier: brand.referenceTier,
     promptUsed: prompt,
-    mimeType: 'image/png',
+    mimeType: storedMime,
   }
 }
 
@@ -266,6 +507,13 @@ interface OverlayInfographicOptions {
   height: number
   palette: string[]
   credit?: string
+  /**
+   * Draw ONLY the masthead credit and skip every section card (2026-07-26).
+   *
+   * The graphic now arrives with its own lettering, so painting cards over it would hide exactly the
+   * design the operator asked for — which is the defect this change exists to fix.
+   */
+  creditOnly?: boolean
 }
 
 interface LayoutText {
@@ -529,7 +777,7 @@ export async function overlayInfographicText(
   if (sections.length === 0) return base
 
   const layout = computeInfographicLayout(opts)
-  if (layout.droppedSections.length > 0) {
+  if (!opts.creditOnly && layout.droppedSections.length > 0) {
     console.warn(
       `[infographic-image] ${layout.droppedSections.length} section(s) did not fit the ${width}x${height} canvas: ${layout.droppedSections.join(', ')}`,
     )
@@ -575,20 +823,25 @@ export async function overlayInfographicText(
   // gradient scrim + rgba(0.55) cards let the art bleed through and collide with the copy.
   const zoneColor = deriveZoneColor(opts.palette)
   const rectParts: string[] = []
-  if (layout.titleZone.h > 0) {
+  if (layout.titleZone.h > 0 && !opts.creditOnly) {
     rectParts.push(
       `<rect x="0" y="0" width="${width}" height="${layout.titleZone.h}" fill="${zoneColor}"/>`,
     )
   }
-  for (const t of layout.titleTexts) pushText(t)
-  rectParts.push(
-    `<rect x="${Math.round(layout.accentBar.x)}" y="${layout.accentBar.y}" width="${Math.round(layout.accentBar.w)}" height="${Math.round(layout.accentBar.h)}" fill="${accent}"/>`,
-  )
-  for (const card of layout.cards) {
+  // Everything above the credit — the title band, the accent bar and the section cards — is the
+  // composition the graphic no longer needs: the model has already lettered the copy into the image
+  // itself. Painting these over it would hide exactly the design the operator asked for.
+  if (!opts.creditOnly) {
+    for (const t of layout.titleTexts) pushText(t)
     rectParts.push(
-      `<rect x="${Math.round(card.x)}" y="${card.y}" width="${card.w}" height="${card.h}" rx="${Math.round(10 * S)}" fill="${zoneColor}"/>`,
+      `<rect x="${Math.round(layout.accentBar.x)}" y="${layout.accentBar.y}" width="${Math.round(layout.accentBar.w)}" height="${Math.round(layout.accentBar.h)}" fill="${accent}"/>`,
     )
-    for (const t of card.texts) pushText(t)
+    for (const card of layout.cards) {
+      rectParts.push(
+        `<rect x="${Math.round(card.x)}" y="${card.y}" width="${card.w}" height="${card.h}" rx="${Math.round(10 * S)}" fill="${zoneColor}"/>`,
+      )
+      for (const t of card.texts) pushText(t)
+    }
   }
   if (layout.creditZone) {
     rectParts.push(

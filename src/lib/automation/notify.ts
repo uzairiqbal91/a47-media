@@ -33,15 +33,21 @@ export async function notifyAutomationOutcome(
   let title = ''
   let message = ''
 
-  if (outcome.ok && outcome.draftProduced) {
+  if (outcome.ok && outcome.status === 'queued') {
+    return
+  } else if (outcome.ok && outcome.draftProduced) {
     type = 'automation_complete'
     title = 'New automated draft ready'
     message = `"${name}" produced a new draft in the workspace feed for review.`
   } else if (outcome.ok && !outcome.draftProduced) {
-    // Ran but produced nothing usable (iteration-exhausted, paused-for-input, or timed out).
+    // Ran but produced nothing usable (iteration-exhausted, paused-for-input, timed out, or a task
+    // failure such as U6's no-survivors stop). Surface the task's own reason when it carried one, so a
+    // "could not verify sources" failure reaches the owner rather than a bare "(incomplete)".
     type = 'automation_failed'
     title = 'Automation produced no draft'
-    message = `"${name}" ran but did not produce a draft (${outcome.status}). Review its instruction and try again.`
+    message = outcome.failureReason
+      ? `"${name}" ran but did not produce a draft: ${outcome.failureReason}`
+      : `"${name}" ran but did not produce a draft (${outcome.status}). Review its instruction and try again.`
   } else if (!outcome.ok && outcome.reason === 'infra_error') {
     type = 'automation_failed'
     title = 'Automation run failed'

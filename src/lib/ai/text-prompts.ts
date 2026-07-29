@@ -387,7 +387,9 @@ Hard rules:
    Lens. Respect every red line and boundary. Apply signature phrasing.
 3) Ground every claim in the source article — do not invent facts.
 4) Production-ready: no placeholders like "[hook here]". The result must be
-   copy-paste ready.
+   copy-paste ready. Do NOT write image or art-direction notes such as
+   "[Image 1: ...]", "[Photo: ...]", or "[Graphic: ...]" — images are added
+   automatically after writing; output ONLY the prose itself.
 
 Formatting:
 - Put the finished piece in "body" as clean, readable text. You MAY use markdown

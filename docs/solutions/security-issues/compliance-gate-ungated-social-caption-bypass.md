@@ -1,7 +1,7 @@
 ---
 title: "Compliance gate bypass: approved-artifact hash didn't cover the social caption"
 date: 2026-06-23
-last_updated: 2026-06-24
+last_updated: 2026-07-27
 category: security-issues
 module: compliance / publish-guard
 problem_type: security_issue
@@ -107,11 +107,20 @@ const format = isCarousel ? 'carousel' : data.video_url ? 'video' : data.audio_f
 
 > **Update (2026-06-24, PR #279):** this same `format` precedence later proved unsafe to *gate* on — a row with both `carousel_copy` and `video_url` derives `'carousel'`, slipping past the video guard. `loadPieceArtifact` now also returns a `hasVideo = video_url != null` signal, and safety guards key off that, not the derived `format`. The caption pre-screen above still uses the derived format correctly (rule selection, not a safety gate). See [`fail-closed-compliance-guards-two-bypass-classes.md`](./fail-closed-compliance-guards-two-bypass-classes.md).
 
-Caption threaded from **all five** publish routes:
+Caption threaded from the **five** chokepoint callers that supply a request-body caption. Do not read
+"five" as the total: `assertPublishAllowed` has **seven** non-test callers — the content-feed dry run
+(`src/app/api/content-feed/[id]/publish/route.ts`) and the agent's `publish_content`
+(`src/lib/agent/agent-tools.ts`) pass no caption and fall back to the stored one. And the **six**
+surfaces enumerated in
+[`publish-surfaces-must-all-enforce-the-approval-gate.md`](../conventions/publish-surfaces-must-all-enforce-the-approval-gate.md)
+are a *different* set, keyed on `blockedByApprovalGate`: it includes the WordPress route, which
+deliberately never calls this chokepoint at all.
 
 ```ts
 // social/post/route.ts — derive the actual to-publish caption
-const captionToPublish = extractCaption(output, payload)
+const baseCaption = extractCaption(output, payload)
+const sourced = applyCaptionSources(output, baseCaption, platform)   // 422s a source-less derived piece
+const captionToPublish = sourced.caption
 clearance = await assertPublishAllowed(serviceClient, contentOutputId, user.id, captionToPublish)
 
 // linkedin/post-{text,image,multi-image}/route.ts
@@ -121,7 +130,39 @@ await assertPublishAllowed(serviceClient, String(content_output_id), user.id, St
 await assertPublishAllowed(serviceClient, String(content_output_id), user.id, String(tweet_text ?? ''))
 ```
 
-Verified: `tsc --noEmit` clean, full Vitest suite 1048 pass, 15 new gate-orchestration tests. Committed in `2c179492`.
+> **⚠️ Update (2026-07-27, PR #468 / ENG-185): the two `String(… ?? '')` lines above are the exact
+> expressions a P0 rode — do NOT copy them into a new route.** They were correct for a
+> prohibited-phrase pre-screen and wrong the moment the chokepoint also had to judge *required* text.
+> Two defects, one shape: the guard read one string and the platform received another.
+>
+> - **LinkedIn** truncated inside the poster, after the gate cleared. `truncateCommentaryForLinkedIn`
+>   is a **tail** cut and the disclaimer is appended last, so the gate confirmed text LinkedIn then
+>   removed. All three routes now truncate *before* the call
+>   (`src/app/api/linkedin/post-text/route.ts` lines 142 and 161, and the image/multi-image siblings):
+>
+>   ```ts
+>   const captionToPublish = truncateCommentaryForLinkedIn(sourced.caption)
+>   const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, captionToPublish)
+>   ```
+>
+> - **X** splits the caption into a thread and attaches `body.media` to segment 1 only, so a
+>   disclaimer in segment 2 is a *reply to* the picture. The call now takes a **fifth** argument
+>   (`src/app/api/x/post/route.ts`, lines 183 and 187-193) — two inputs, not a narrowed one, because the
+>   prohibited-phrase pre-screen must still see the whole thread:
+>
+>   ```ts
+>   const shippedFirstSegment = splitIntoTweetSegments(sourcedTweet)[0] ?? sourcedTweet
+>   const clearance = await assertPublishAllowed(
+>     serviceClient, String(content_output_id), user.id,
+>     sourcedTweet,         // whole thread — the prohibited-phrase pre-screen must see all of it
+>     shippedFirstSegment,  // …but the disclaimer has to be on the tweet the picture rides
+>   )
+>   ```
+>
+> The full class — including the truthiness-fallback P0 inside the guard itself — is
+> [`a-publish-gate-must-judge-the-string-that-actually-ships.md`](../conventions/a-publish-gate-must-judge-the-string-that-actually-ships.md).
+
+Verified: `tsc --noEmit` clean, full Vitest suite 1048 pass, 15 new gate-orchestration tests. Shipped in PR #279. (The original commit SHA cited here was rebased away on merge — cite PRs, not SHAs.)
 
 ## Why This Works
 
@@ -133,7 +174,8 @@ Verified: `tsc --noEmit` clean, full Vitest suite 1048 pass, 15 new gate-orchest
 ## Prevention
 
 - **Enumerate the full published surface for every sign-off gate.** A hash over "the document" is insufficient the moment a channel adds fields at send time. For any approval/sign-off control, list *every* field that reaches the output (caption, title, commentary, thumbnail, alt text, link preview) and ensure the approved-artifact identity either **covers** it (in the hash) or **explicitly gates** it at the chokepoint. A field that is neither is a bypass.
-- **Every new publish route must pass its caption to `assertPublishAllowed`.** The param is optional for non-regulated no-op compatibility, so omitting it silently reopens the hole. A CI grep-guard asserting each publish route calls the chokepoint with a caption argument (not the 3-arg form) would catch a future route that wires the gate but omits the caption.
+- **Every new publish route that composes its own caption must pass it to `assertPublishAllowed` — and must pass the string that actually ships.** The param is optional for non-regulated no-op compatibility, so omitting it silently reopens the hole. A blanket "no 3-arg calls" CI grep would now be *wrong*: two callers (the content-feed dry run and the agent's `publish_content`) pass no caption **by design** and rely on the stored-caption fallback. The guards that exist instead are behavioral and route-specific: `__tests__/lib/compliance/linkedin-caption-truncation-order.test.ts` (the guard's string is byte-identical to the poster's) and `__tests__/lib/compliance/x-media-caption-guard-arg.test.ts` (args 4 and 5 are two *different* values).
+- **Never let a transformation sit between the gate and the wire.** Truncation, thread splitting, template wrapping and appended sources all belong *before* the chokepoint call, or must be passed in as an explicit extra argument. And a fallback inside a gate must discriminate on argument **presence**, never truthiness — `''` is "this surface posts an empty caption", not "this surface passed none".
 - **Watch "matches everything" defaults in dimension/scope filters.** A null/wildcard dimension that means "match all rules" is an over-enforcement footgun — derive the concrete value instead of passing null.
 
 ## Related Issues
@@ -141,3 +183,4 @@ Verified: `tsc --noEmit` clean, full Vitest suite 1048 pass, 15 new gate-orchest
 - `docs/solutions/security-issues/social-media-posting-idor-cross-platform-hardening.md` — same publish routes and `content_outputs`→`runs` ownership model; different vulnerability class (cross-user IDOR), but the shared lesson is "untrusted publish-time input must be validated server-side." Its Known-Gap #4 (server-side caption validation) is now partially addressed *for regulated content* at this chokepoint (prohibited-phrase screening, not length).
 - `docs/solutions/security-issues/fail-closed-compliance-guards-two-bypass-classes.md` — the **successor** to the Issue #264 sibling noted here. `video_url` is excluded from the approved-artifact hash for the same "hash doesn't cover everything that publishes" reason, so #264 added a fail-closed video guard (fixed in PR #279). That guard then revealed a deeper bug: keying on the *derived* `format` (see the snippet above) was bypassable because `'carousel'` wins precedence over `'video'` when both columns are populated — so the real fix gates on a `hasVideo` presence signal, not the format label. Read that doc when touching the format-derivation logic below.
 - `docs/plans/2026-06-19-001-feat-gcc-finance-content-platform-plan.md` — the originating design (single publish chokepoint + pinned ruleset version + artifact hash) this learning hardens.
+- `docs/solutions/conventions/a-publish-gate-must-judge-the-string-that-actually-ships.md` — the **successor** (2026-07-27, PR #468 / ENG-185). It generalizes this learning's remaining half: gating the caption is necessary but not sufficient, because the gate must judge the *byte-identical* string the platform receives. The `String(text ?? '')` call-site snippets above are the exact expressions its P0/P1s rode. Read it before adding a publish surface or any per-platform payload transformation.

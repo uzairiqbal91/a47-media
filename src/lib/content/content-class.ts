@@ -1,0 +1,129 @@
+/**
+ * Content classification (U5 / R14, R21) — the internal signal the Phase-2 publish gate keys off.
+ *
+ * A `content_outputs` row's class records what the piece EXPECTS, derived from SERVER-SIDE state and
+ * never from the length of its source array or a model-supplied argument:
+ *
+ *  - `creative`            — no research step backed this piece. Never gated; nothing is rendered to
+ *                            the reader (R15) — the class is internal only.
+ *  - `factual`             — research ran and produced verified sources. Gated: must carry them.
+ *  - `factual_unverified`  — research ran but produced NO verified sources. A BLOCK state, never
+ *                            creative (AE6) — this is the case the whole feature exists to catch.
+ *
+ * The class is written at every `content_outputs` insert site (the automation pipeline funnel + the
+ * two agent media-bridge sites) and read at every publish/gate select. A NULL class on a row created
+ * after the U4 migration is treated as unverified by the gate (KTD6) — this module only derives a
+ * value; the grandfather lives in the gate.
+ */
+import { isSocialHost } from '@/lib/net/social-hosts'
+
+export type ContentClass = 'creative' | 'factual' | 'factual_unverified'
+
+/**
+ * `news.source_type` values where a per-run research step was EXPECTED to produce sources (the user
+ * asked a question / searched a topic / pasted a URL), as opposed to the curated editorial feed. An
+ * empty source set on one of these means research ran and found nothing verifiable → the block state.
+ *
+ * `user_url` (ENG-176 KTD19) is registered in the SAME change that introduced it. An unregistered
+ * value takes the `creative` arm below — a source-less run publishing UNGATED — so the two must never
+ * be separated: adding a `source_type` without adding it here is a fail-open, and it is a quiet one,
+ * because the row looks perfectly normal.
+ */
+const RESEARCH_SOURCE_TYPES: ReadonlySet<string> = new Set(['user_topic', 'user_search', 'user_url'])
+
+/**
+ * Derive the class for the AUTOMATION / cron pipeline path (`generateContentForRun`). This path is NOT
+ * model-steerable, so the class comes from the run's research linkage — the backing `news` article's
+ * `source_type` — plus whether any source survived, never from `sources.length` alone:
+ *
+ *  - sources present                       → `factual`            (unchanged from prior gate behavior)
+ *  - no sources, research source_type      → `factual_unverified` (the fix: research ran, nothing survived — BLOCK)
+ *  - no sources, editorial / no linkage    → `creative`           (curated feed publishes freely, as today)
+ *
+ * The block direction is the safe one: any run whose backing article came from a research source
+ * (`user_topic` / `user_search`) but carries no sources is treated as unverified, never creative.
+ */
+export function derivePipelineContentClass(
+  sourceType: string | null | undefined,
+  hasSources: boolean,
+  /**
+   * ENG-176 U8 / KTD8 — whether the cited set holds at least one NON-social source.
+   *
+   * Omitted (the pre-ENG-176 call shape) means "not evaluated", which keeps every existing caller's
+   * behaviour byte-identical: a run whose sources were never checked for social-only-ness is treated
+   * exactly as it was. Only a caller that has actually looked passes `false`.
+   *
+   * The rule binds SOCIAL PASTES ONLY, and asymmetrically on purpose. A pasted news article is
+   * exactly as good a source as a searched one, so requiring corroboration for it would make "write
+   * from this Reuters piece" harder than "research this topic" — the wrong incentive, and it would
+   * punish the operator for being specific. A social POST is different: it is one account's
+   * assertion, and a piece whose only evidence is a post must not ship as verified fact. Following
+   * the post's own outbound link (U3) usually satisfies this for free, which is why the two units
+   * land together.
+   */
+  hasNonSocialSource?: boolean,
+): ContentClass {
+  // A social-only cited set BLOCKS. Never `creative` — the sources exist, they are just all posts,
+  // and dropping to creative would publish it ungated, which is the fail-open direction.
+  if (hasSources && hasNonSocialSource === false) return 'factual_unverified'
+  if (hasSources) return 'factual'
+  if (sourceType != null && RESEARCH_SOURCE_TYPES.has(sourceType)) return 'factual_unverified'
+  return 'creative'
+}
+
+/**
+ * True when at least one cited source is NOT on a social host (ENG-176 U8 / R23).
+ *
+ * Reads the SAME suffix list as the verifier's search-path rejection, so one list governs both — a
+ * host that one side calls social and the other does not is the gap either rule exists to close. A
+ * destination reached by following a post's outbound link is an ordinary source here: if it is
+ * non-social, it corroborates, which is exactly what makes the common "post pointing at a Reuters
+ * article" case classify `factual` (AE3).
+ */
+export function hasNonSocialSource(sources: ReadonlyArray<{ url?: string | null }>): boolean {
+  return sources.some((s) => isCorroboratingUrl(s.url))
+}
+
+/**
+ * A source URL counts as corroboration only if it is a REAL http(s) URL that is not social.
+ *
+ * The parse check is the fail-closed half and it is not theoretical: `isSocialHost` answers "not
+ * social" for anything it cannot parse (its own contract — a bad URL is not a social host), so
+ * without this a garbage entry like `"not-a-url"` would satisfy the corroboration requirement and let
+ * a social-only piece classify `factual`. Corroboration has to be something we could actually have
+ * read, not merely something that failed to look like a post.
+ */
+function isCorroboratingUrl(url: string | null | undefined): boolean {
+  if (typeof url !== 'string' || !url) return false
+  try {
+    const { protocol } = new URL(url)
+    if (protocol !== 'http:' && protocol !== 'https:') return false
+  } catch {
+    return false
+  }
+  return !isSocialHost(url)
+}
+
+/**
+ * Derive the class for the AGENT media path (`generate_video` / `generate_avatar`), from U10's
+ * server-side per-turn research outcome — never from a model-supplied `article_id`:
+ *
+ *  - outcome `'factual'`    → `factual`
+ *  - outcome `'unverified'` → `factual_unverified`
+ *  - no outcome this turn   → mirror `researchDerived`: an article-backed cross-message write (sources
+ *                             present → researchDerived true) stays `factual` so the class never
+ *                             disagrees with `research_derived` in a fail-open direction; a genuinely
+ *                             source-less write is `creative`.
+ *
+ * `researchDerived` here is the value {@link resolveArticleSources} already computed — when an outcome
+ * was recorded this turn it is always `true`, so the outcome branches decide those cases; the fallback
+ * only governs the same-turn-boundary case where no research ran in THIS turn.
+ */
+export function deriveMediaContentClass(
+  outcome: 'factual' | 'unverified' | null | undefined,
+  researchDerived: boolean,
+): ContentClass {
+  if (outcome === 'unverified') return 'factual_unverified'
+  if (outcome === 'factual') return 'factual'
+  return researchDerived ? 'factual' : 'creative'
+}

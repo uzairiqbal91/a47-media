@@ -25,14 +25,22 @@ import {
   buildHeroImagePrompt,
 } from '@/lib/ai'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
-import { renderHeroImageBytes } from '@/lib/content/hero-image'
-import { normalizeSources, appendFootnoteToTextContent } from '@/lib/content/sources'
-import { generateInfographicImage, buildInfographicImageMetadata } from '@/lib/content/infographic-image'
+import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL } from '@/lib/content/hero-image'
+import { resolveSourceImageUrl } from '@/lib/content/source-image'
+import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
+import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
+import { normalizeSources, appendFootnoteToTextContent, type Source } from '@/lib/content/sources'
+import { generateBodyImages } from '@/lib/content/body-images'
+import { isArticleTextRequest } from '@/lib/automation/article-text-format'
+import { resolveArticleBody, replaceArticleBody, stripInlineImagePlaceholders } from '@/lib/content/article-body'
+import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
+import { buildQueuedInfographicMetadata, resolveGraphicCaption } from '@/lib/content/infographic-image'
+import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
+import { metadataForAwaitingImage } from '@/lib/content/graphics-queue'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
-import { resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
-import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
+import { loadBrandIdentity, resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import {
   isAudioScriptOutput,
@@ -40,7 +48,10 @@ import {
 } from '@/types/audio-content'
 import type { AudioFileMetadata } from '@/types/database'
 import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-audio'
-import { CAROUSEL_FORMATS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
+// The aspect-ratio resolution these fed moved to the graphics-queue worker with the render itself
+// (ENG-179) — it is only needed at render time, and keeping it here would leave one more await on
+// the chat turn for no benefit.
+import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
 import { readFormatIntent, clampSlideCount } from '@/lib/content/format-intent'
 
 // How many slides each carousel spec produces (native path — no templates to count).
@@ -273,7 +284,10 @@ IMPORTANT: Based on the FORMAT TYPE above, generate the appropriate format-speci
 - If VIDEO: Generate "video_structure" with acts/beats, timing, shot descriptions
 - If AUDIO: Generate "audio_structure" with segments, scripts/points, timing
 - If TEXT: Generate "text_structure" with heading hierarchy, word counts
-- If GRAPHIC: Generate "graphic_structure" with slides/sections, visual specs
+- If GRAPHIC: Generate "graphic_structure" with slides/sections, visual specs, AND a "caption" field
+  inside graphic_structure: the social post caption that will be published beside the finished
+  graphic — a hook line, then 3-6 relevant hashtags, under 2200 characters. Ground it in the article;
+  never introduce a claim the sections do not already make.
 
 ---
 
@@ -329,6 +343,12 @@ export interface ContentResult {
   format: string
   isCarousel: boolean
   isAudio: boolean
+  /**
+   * ENG-179 (R2): the row landed with its copy and caption, and the PICTURE is queued for the
+   * graphics-queue worker. The run is `awaiting_image`, not `completed`, and the caller must say
+   * "queued" rather than describe a finished piece.
+   */
+  isGraphicQueued: boolean
 }
 
 /**
@@ -391,7 +411,7 @@ export async function generateContentForRun(
         id, spec_name, format, spec_details
       ),
       news!runs_news_id_fkey (
-        id, title, summary, deep_research_article, image_scrape_url, sources
+        id, title, summary, deep_research_article, image_scrape_url, sources, source_type
       )
     `)
     .eq('id', runId)
@@ -449,6 +469,13 @@ export async function generateContentForRun(
   const isAudioFormat       = m ? m === 'audio'    : format.format === 'audio'
   const isTextFormat        = m ? m === 'text'     : (format.format || '').toLowerCase() === 'text'
 
+  // `isTextFormat` is true for EVERY free-form `modality:"text"` request — the agent is told to use it
+  // for video scripts, shot lists, sonnets and captions as well as articles (#369). Two features here
+  // are article-only and actively damage the others: threading photos through the body turns a script
+  // into an illustrated document, and the placeholder strip deletes the bracketed cues a script needs
+  // (`[VISUAL: drone shot of the stadium]`). See `article-text-format.ts` for the predicate.
+  const isArticleTextFormat = isTextFormat && isArticleTextRequest(intent?.description)
+
   console.log(`[generateContentForRun] Format debug:`, {
     format_id: format.id,
     spec_name: format.spec_name,
@@ -456,68 +483,51 @@ export async function generateContentForRun(
     freeform: !!intent,
     modality: m ?? null,
     isAudioFormat,
+    isTextFormat,
+    // Whether this text piece gets in-body images + placeholder stripping. Logged because the gate
+    // is a keyword veto over the operator's own wording: when a piece unexpectedly has no images,
+    // this line is what distinguishes "classified as a script" from "the pass failed".
+    isArticleTextFormat,
     isCarouselFormat,
     isInfographicFormat,
   })
 
   let contentData: any
   let insertPayload: Record<string, any>
+  // ENG-179: set by the infographic branch only. Drives the terminal status below — `awaiting_image`
+  // instead of `completed`, because the piece is not finished until its picture is attached.
+  let queuedForImage = false
 
   if (isInfographicFormat) {
-    // INFOGRAPHIC: AI image generation
+    // INFOGRAPHIC — copy now, PICTURE LATER (ENG-179 U1).
+    //
+    // The render used to run right here, before the insert, which made the image a precondition of
+    // the row: a graphic takes ~3m41s against a 300s function ceiling, so the function was killed
+    // holding the finished image and the run stayed `generating` forever, pinning the workspace at
+    // its concurrency ceiling. The row is now written the moment the copy exists — caption included —
+    // and `/api/cron/graphics-queue` renders and attaches the image out of band.
+    //
+    // `content` stays the `'INFOGRAPHIC_FORMAT'` sentinel (KD5): `gate.ts` classifies the row by it
+    // and `resolveArticleBody` refuses it, so the edit-text path cannot overwrite a graphic's format
+    // signal with prose. The caption rides the `infographic_image` jsonb BESIDE it, never in place
+    // of it.
     const graphicStructure = storyboard.graphic_structure
     if (!graphicStructure) {
       throw new Error('Storyboard must have graphic_structure for infographic generation.')
     }
 
-    // #069: Resolve aspect ratio from automation config (if this is an automated run)
-    let aspectRatio = '9:16'
-    if (run.automation_id) {
-      const { data: automation } = await client
-        .from('automations')
-        .select('selection_criteria')
-        .eq('id', run.automation_id)
-        .single()
-      const configuredRatio = automation?.selection_criteria?.aspect_ratio
-      if (configuredRatio && VALID_ASPECT_RATIOS.includes(configuredRatio)) {
-        aspectRatio = configuredRatio
-      }
-    }
-    // #346: shared native renderer (Seedream text-free field + sharp-typeset text, brand refs).
-    // The pipeline runs service-role, so brand loading and the storage upload share `client`.
-    // Plan 2026-07-22-004 (R9): the ad-hoc chat attachment reaches the infographic too — read
-    // back off the run (KTD2) and RE-VALIDATED against the run's own workspace, because
-    // runs.metadata is client-writable under runs_update_own RLS.
-    const rendered = await generateInfographicImage({
-      graphicStructure,
-      newsTitle: news?.title || 'Untitled Article',
-      newsSummary: news?.summary || '',
-      ratio: aspectRatio,
-      clientWorkspaceId: run.client_workspace_id ?? null,
-      serviceClient: client,
-      uploadClient: client,
-      storagePath: `${runId}/v1.png`,
-      styleGuidance: intent?.description, // #369: free-form style guidance for the image
-      adHocReferences: run.client_workspace_id
-        ? sanitizeAdHocReferencePaths(
-            (run.metadata as { ad_hoc_references?: unknown } | null)?.ad_hoc_references,
-            run.client_workspace_id,
-          )
-        : undefined,
-    })
+    // R9: from the copy pass that already ran (KTD5) — no second model call, no added latency on the
+    // one path this change exists to shorten.
+    const caption = resolveGraphicCaption(storyboard, { title: news?.title })
 
-    if (!rendered.ok) {
-      // Moderation rejection: fail this run gracefully with the actionable message —
-      // automation error handling records it; there is no user to 4xx.
-      throw new Error(`Infographic moderation rejection: ${rendered.message}`)
-    }
-
-    const infographicImage = buildInfographicImageMetadata(rendered, {
+    const infographicImage = buildQueuedInfographicMetadata({
       newsId: news?.id || '',
       artifactId: storyboardArtifact.id,
       styleGuidance: intent?.description ?? null,
+      caption,
     })
 
+    queuedForImage = true
     contentData = { infographic_image: infographicImage }
     insertPayload = {
       run_id: runId,
@@ -855,9 +865,25 @@ Transform this storyboard into publish-ready content that matches the creator's 
       responseFormat: { type: 'json_object' },
     })
 
-    const parsed = parseAIResponse(aiResponse)
+    let parsed = parseAIResponse(aiResponse)
     if (!parsed) {
       throw new Error('Failed to parse content: AI returned invalid JSON')
+    }
+
+    // Strip writer-emitted inline image placeholders (`[Image N: …]`, `[Photo: …]`) BEFORE anything
+    // persists or renders the body. The model art-directs with these bracketed notes despite the
+    // prompt's ban, and left in they show as literal text to the reader; the real in-body images are
+    // added downstream by `generateBodyImages` as `![](url)`. Text formats only, and only when the
+    // strip actually changes something (keeps carousel/audio/video bodies untouched). Runs BEFORE the
+    // Sources footnote so the strip's trailing-trim can't clip the appended `Sources:` block.
+    if (isArticleTextFormat) {
+      const resolvedBody = resolveArticleBody(parsed)
+      if (resolvedBody) {
+        const cleaned = stripInlineImagePlaceholders(resolvedBody.body)
+        if (cleaned !== resolvedBody.body) {
+          parsed = replaceArticleBody(parsed, resolvedBody, cleaned) as typeof parsed
+        }
+      }
     }
 
     // #provenance: bake the Sources footnote INTO the text story body so it is part of the story
@@ -896,6 +922,19 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // = sources present; the publish gate requires these to ride the caption/body for a derived piece.
   insertPayload.sources = provenanceSources
   insertPayload.research_derived = provenanceSources.length > 0
+  // Content class (U5 / R14, R21) — the internal Phase-2 gate signal, from the run's research LINKAGE
+  // (the backing article's source_type), NEVER from a model argument. A research run (user_topic /
+  // user_search) with NO surviving sources lands `factual_unverified` (blocks at publish, AE6) rather
+  // than creative; the editorial feed with no sources stays creative (publishes freely, as today).
+  // ENG-176 U8: a piece whose ONLY sources are social posts must not ship as verified fact. Derived
+  // from the PERSISTED sources rather than threaded through the pipeline, so it is read off the same
+  // array the publish gate and the claim check will see, and reuses the verifier's suffix list so one
+  // list governs both the search-path rejection and this check.
+  insertPayload.content_class = derivePipelineContentClass(
+    (news as { source_type?: string | null } | null)?.source_type,
+    provenanceSources.length > 0,
+    hasNonSocialSource(provenanceSources),
+  )
 
   // Insert content output
   const { data: insertedRow, error: contentError } = await client
@@ -920,12 +959,19 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // absent. This mirrors the text/audio path in generate-text-audio.ts, which
   // already flips before the hero. Compliance intake is unaffected — it runs in
   // routeByFormat AFTER this function returns, i.e. after completion either way.
+  //
+  // ENG-179: a graphic stops one step short. Its row is saved and its copy is publishable, but the
+  // picture is still outstanding, so the run goes to `awaiting_image` — the state the graphics-queue
+  // worker claims from. The reaper sweeps it on its own longer window if the cron never picks it up
+  // (ENG-184). `completed_at` stays null until the image actually lands; stamping it now would record
+  // a completion that has not happened.
   const { error: completionFlipError } = await client
     .from('runs')
-    .update({
-      status: 'completed',
-      completed_at: new Date().toISOString(),
-    })
+    .update(
+      queuedForImage
+        ? { status: RUN_STATUS_AWAITING_IMAGE, metadata: metadataForAwaitingImage(run.metadata) }
+        : { status: 'completed', completed_at: new Date().toISOString() },
+    )
     .eq('id', runId)
   if (completionFlipError) {
     // This flip is the sole completion signal — a silent failure here recreates
@@ -937,6 +983,9 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // it completes within the invocation's remaining budget on the happy path; a
   // failure or a mid-hero kill can no longer strand the run (flipped above).
   if (isTextFormat && insertedRow.id) {
+    // The image URL the hero consumed (its source og:image), shared with the in-body pass below so
+    // no paragraph repeats the hero. Stays null when the hero was AI-generated.
+    let heroImageUrlForBody: string | null = null
     try {
       const headline = contentData?.title || contentData?.headline || news?.title || 'Untitled'
       const themes: string[] = contentData?.tags || contentData?.key_themes || []
@@ -948,7 +997,59 @@ Transform this storyboard into publish-ready content that matches the creator's 
         lensMarkdown
       )
 
-      const { bytes: imageBytes, mimeType } = await renderHeroImageBytes(prompt)
+      // Prefer the REAL source photo (#hero-from-source): the article's share image captured on
+      // `news.image_scrape_url` during research. Falls back to the Seedream AI illustration when
+      // there's no source photo or it isn't usable (too small, a logo, download/SSRF failure), so a
+      // story never ends up without a hero.
+      let imageBytes: Uint8Array
+      let mimeType: 'image/png'
+      let heroModel = SEEDREAM_MODEL
+      let heroSourceUrl: string | null = null
+
+      let sourceHero: { bytes: Uint8Array; mimeType: 'image/png' } | null = null
+      // The URL the source hero was actually rendered from — either the pre-captured share image or
+      // whichever cited source the cascade landed on. Threaded into body dedup so no paragraph reuses it.
+      let heroPhotoUrl: string | null = null
+      if (news?.image_scrape_url) {
+        sourceHero = await renderSourceHeroBytes(news.image_scrape_url)
+        if (sourceHero) heroPhotoUrl = news.image_scrape_url
+      }
+      // No pre-captured share image (or it wasn't a usable photo): walk the cited sources in order for
+      // a real og:image before falling back to an AI illustration (#hero-from-source cascade).
+      if (!sourceHero && news?.sources?.length) {
+        const cascadeUrl = await resolveSourceImageUrl(news.sources as Source[])
+        if (cascadeUrl) {
+          sourceHero = await renderSourceHeroBytes(cascadeUrl)
+          if (sourceHero) heroPhotoUrl = cascadeUrl
+        }
+      }
+
+      if (sourceHero) {
+        imageBytes = sourceHero.bytes
+        mimeType = sourceHero.mimeType
+        heroModel = SOURCE_HERO_MODEL
+        heroSourceUrl = heroPhotoUrl
+        heroImageUrlForBody = heroPhotoUrl
+      } else {
+        const generated = await renderHeroImageBytes(prompt)
+        imageBytes = generated.bytes
+        mimeType = generated.mimeType
+      }
+
+      // Paint the client's branded credit bar on EVERY hero — source photo AND AI illustration —
+      // using the masthead name + per-client colour/opacity overrides. Load the (cheap) overrides
+      // first and skip the heavier brand-identity load + compositing entirely when the watermark is
+      // disabled, so a client that opted out pays no extra round trips on the timeout-sensitive hero
+      // step.
+      const wsId = run.client_workspace_id ?? null
+      const overrides = await loadWatermarkOverrides(wsId, client)
+      const watermarkEnabled = overrides?.enabled ?? DEFAULT_WATERMARK.enabled
+      if (watermarkEnabled) {
+        const brand = await loadBrandIdentity(wsId, client)
+        const watermark = watermarkConfigFor(brand.name, overrides)
+        imageBytes = await applyHeroWatermark(imageBytes, watermark)
+      }
+
       const storagePath = `${runId}/hero-v1.png`
 
       const { error: uploadError } = await client.storage
@@ -965,18 +1066,21 @@ Transform this storyboard into publish-ready content that matches the creator's 
         .from('content_outputs')
         .update({
           hero_image: {
-            status: 'completed',
+            status: 'completed' as const,
             image_url: urlData.publicUrl,
             storage_path: storagePath,
-            prompt_used: prompt,
-            model: SEEDREAM_MODEL,
+            // A source-photo hero records its origin URL; an AI hero records the prompt.
+            ...(heroSourceUrl ? { source_url: heroSourceUrl } : { prompt_used: prompt }),
+            model: heroModel,
             mime_type: mimeType,
             generated_at: new Date().toISOString(),
           },
         })
         .eq('id', insertedRow.id)
 
-      console.log(`[generateContentForRun] Hero image generated for run ${runId}`)
+      console.log(
+        `[generateContentForRun] Hero image ${heroModel === SOURCE_HERO_MODEL ? 'from source photo' : 'AI-generated'} for run ${runId}`
+      )
     } catch (heroErr) {
       console.error(`[generateContentForRun] Hero image failed for run ${runId}:`, heroErr)
       await client
@@ -990,6 +1094,39 @@ Transform this storyboard into publish-ready content that matches the creator's 
         .eq('id', insertedRow.id)
       // Don't throw — text content was saved successfully
     }
+
+    // In-body images (#body-images): thread one image per ~200 words through the article, each placed
+    // with the paragraph it's most relevant to (matched to a cited source, AI fallback) and
+    // watermarked like the hero. The hero counts as image #1, so this adds ceil(words/200) − 1 more.
+    // Runs after the hero, best-effort — a failure leaves the saved body (with its hero) untouched.
+    // ARTICLES ONLY: a video script or a poem is also `modality:"text"`, and splicing photos into one
+    // corrupts it (see `isArticleTextFormat`).
+    if (isArticleTextFormat) {
+      try {
+        const brand = await loadBrandIdentity(run.client_workspace_id ?? null, client)
+        const overrides = await loadWatermarkOverrides(run.client_workspace_id ?? null, client)
+        const watermark = watermarkConfigFor(brand.name, overrides)
+        const bodyResult = await generateBodyImages({
+          content: contentData,
+          // The CITED set — the same array the `Sources:` footnote and the publish gate read (ENG-170:
+          // one set, not a second read of `news.sources`). Illustrating from a source the piece does
+          // not cite would credit a photo to research the reader is never shown.
+          sources: provenanceSources as Source[],
+          watermark,
+          heroImageUrl: heroImageUrlForBody,
+          title: news?.title || contentData?.title || contentData?.headline || 'Untitled',
+          lensMarkdown,
+          runId,
+          rowId: insertedRow.id,
+          client,
+        })
+        if (bodyResult.updated) {
+          console.log(`[generateContentForRun] Added ${bodyResult.bodyImageCount} in-body image(s) for run ${runId}`)
+        }
+      } catch (bodyErr) {
+        console.warn(`[generateContentForRun] Body images failed for run ${runId}:`, bodyErr)
+      }
+    }
   }
 
   return {
@@ -998,6 +1135,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
     format: format.spec_name,
     isCarousel: isCarouselFormat,
     isAudio: isAudioFormat,
+    isGraphicQueued: queuedForImage,
   }
 }
 

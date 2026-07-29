@@ -9,6 +9,7 @@ import {
   platformCaptionLimit,
   type Source,
 } from './sources'
+import { MAX_CITED_SET_SIZE } from './source-budget'
 
 const S = (over: Partial<Source> = {}): Source => ({
   url: 'https://reuters.com/a',
@@ -40,16 +41,68 @@ describe('normalizeSources', () => {
     expect(out).toHaveLength(1)
     expect(out[0].url).toBe('https://reuters.com/a')
   })
-  it('dedupes by URL and caps at 5', () => {
-    const many = Array.from({ length: 8 }, (_, i) => S({ url: `https://site${i}.com/a` }))
+  it('dedupes by URL and caps at the DERIVED cited-set size, not a flat 5 (ENG-176 KTD18)', () => {
+    // The cap moved from 5 to `MAX_CITED_SET_SIZE` because an operator's pasted URLs are pinned into
+    // the cited set OUTSIDE the searched cap. While this was flat, a six-URL paste lost its tail on
+    // this hop: the writer drafted from six excerpts and the publish-time claim check judged five.
+    const many = Array.from({ length: MAX_CITED_SET_SIZE + 3 }, (_, i) =>
+      S({ url: `https://site${i}.com/a` }),
+    )
     many.push(S({ url: 'https://site0.com/a' })) // dup of first
     const out = normalizeSources(many)
-    expect(out).toHaveLength(5)
-    expect(new Set(out.map((s) => s.url)).size).toBe(5)
+    expect(out).toHaveLength(MAX_CITED_SET_SIZE)
+    expect(new Set(out.map((s) => s.url)).size).toBe(MAX_CITED_SET_SIZE)
   })
   it('returns [] for non-array', () => {
     expect(normalizeSources(null)).toEqual([])
     expect(normalizeSources({})).toEqual([])
+  })
+  it('preserves the verification carriage (excerpt/hash/final_url) through the copy hop (U3/R23)', () => {
+    // news.sources → content_outputs.sources runs through this normalizer; if it dropped these,
+    // R23 would be inert and the fail-closed U8 claim check would block every factual publish.
+    const out = normalizeSources([
+      {
+        url: 'https://reuters.com/a',
+        title: 'T',
+        source_name: 'Reuters',
+        excerpt: 'The verified sentence.',
+        excerpt_hash: 'sha-123',
+        final_url: 'https://reuters.com/a-canonical',
+      },
+    ])
+    expect(out).toHaveLength(1)
+    expect(out[0]).toMatchObject({
+      excerpt: 'The verified sentence.',
+      excerpt_hash: 'sha-123',
+      final_url: 'https://reuters.com/a-canonical',
+    })
+  })
+  it('leaves the new fields undefined on a legacy citation-only entry (no error)', () => {
+    const out = normalizeSources([{ url: 'https://reuters.com/a', source_name: 'Reuters' }])
+    expect(out[0].excerpt).toBeUndefined()
+    expect(out[0].excerpt_hash).toBeUndefined()
+    expect(out[0].final_url).toBeUndefined()
+  })
+  it('preserves the numeric excerpt_v evidence marker through the copy hop (ENG-135 U3)', () => {
+    // R-D: this is the specific guard. If the whitelist dropped `excerpt_v`, EVERY new row would look
+    // pre-fix to `checkClaims`, which would take the legacy skip and silently disable U8 entirely.
+    const out = normalizeSources([
+      { url: 'https://reuters.com/a', source_name: 'Reuters', excerpt: 'E', excerpt_v: 2 },
+    ])
+    expect(out[0].excerpt_v).toBe(2)
+  })
+  it('leaves excerpt_v undefined for a legacy entry and for a non-numeric value', () => {
+    const legacy = normalizeSources([{ url: 'https://reuters.com/a', excerpt: 'E' }])
+    expect(legacy[0].excerpt_v).toBeUndefined()
+    // A string "2" is treated as absent — the fail-safe direction (skip U8 rather than judge chrome).
+    const bogus = normalizeSources([{ url: 'https://reuters.com/b', excerpt: 'E', excerpt_v: '2' }])
+    expect(bogus[0].excerpt_v).toBeUndefined()
+  })
+  it('drops unknown keys (whitelist, not passthrough)', () => {
+    const out = normalizeSources([
+      { url: 'https://reuters.com/a', source_name: 'Reuters', secret_field: 'nope' },
+    ])
+    expect(out[0]).not.toHaveProperty('secret_field')
   })
 })
 

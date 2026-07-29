@@ -155,7 +155,6 @@ export async function generateSampleLensForClient(
     total_words_analyzed: totalWords,
     avg_words_per_sample: Math.round(totalWords / validSamples.length),
     extracted_at: new Date().toISOString(),
-    is_definitive: false,
     // Keep the raw markdown so U10's UI can render via GuideRenderer without
     // re-stitching from the structured fields.
     sample_lens_md: aiOutput,

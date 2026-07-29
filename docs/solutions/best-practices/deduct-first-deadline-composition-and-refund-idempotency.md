@@ -46,13 +46,14 @@ must be provably `≤ maxDuration - headroom`. Adding a per-leg timer does not h
 timers add up past the wall clock. Timing out THROWS, which is what lets the refund run —
 a Vercel kill does not.
 
-**Agent-tool corollary.** The same "provably `≤ maxDuration`" bound applies to *agent tools*
-reachable from the headless automation runner, but there it is enforced by the
-`PAID_TOOL_MIN_MS` deadline-budget registry (`paidToolExceedsDeadline`) instead of a per-route
-`withDeadline`. That registry is fail-open — a paid tool omitted from it is never gated, so it
-can start late in a turn and let its own vendor timeout outlive the function ceiling: same
-stranded-charge outcome, different surface. See
-[`paid-agent-tool-missing-from-headless-deadline-budget`](../logic-errors/paid-agent-tool-missing-from-headless-deadline-budget.md).
+**Agent-tool corollary.** The same "provably `≤ maxDuration`" bound applies to *agent tools*, but on
+that surface there is currently **nothing enforcing it**. A deduct-first paid tool is bounded only by
+its own vendor timeout, which no caller derives from a remaining budget — so the bound has to be
+established by construction (a vendor timeout provably shorter than a *declared* enclosing ceiling)
+rather than by a guard. This used to be gated by a `PAID_TOOL_MIN_MS` registry in
+`src/lib/agent/agent-loop.ts`; that file and registry were deleted by the 2026-07-23 WorkflowAgent
+cutover and have no successor gate. See
+[`paid-agent-tool-bounded-only-by-its-own-timeout`](../logic-errors/paid-agent-tool-bounded-only-by-its-own-timeout.md).
 
 ## 2. Do NOT retry a refund RPC that has no dedupe key
 

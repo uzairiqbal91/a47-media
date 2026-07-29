@@ -286,7 +286,6 @@ describe('generateMasterLensForClient', () => {
         createdByUserId: USER_ID,
         jsonPayload: expect.objectContaining({
           extraction_method: 'master',
-          is_definitive: false,
           master_lens_md: VALID_MASTER_MD,
           client_metadata: expect.objectContaining({
             publication_name: 'Acme',
@@ -296,6 +295,14 @@ describe('generateMasterLensForClient', () => {
         }),
       })
     )
+    // ENG-173: `is_definitive` is a COLUMN and the only source of truth. The
+    // generate-time payload copy is deleted — it was never updated by a later
+    // promotion, so it diverged in both directions on prod (13 rows showing a
+    // Definitive lens as Draft, 5 showing an unapproved Draft as Definitive).
+    // `objectContaining` ignores extra keys, so this absence check is what actually
+    // guards the reintroduction.
+    const [, args] = vi.mocked(insertLensVersion).mock.calls[0]
+    expect(args.jsonPayload).not.toHaveProperty('is_definitive')
   })
 
   it('forwards sample/qa markdown into the AI user prompt', async () => {

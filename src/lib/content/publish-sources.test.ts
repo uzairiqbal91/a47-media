@@ -1,20 +1,30 @@
-import { describe, it, expect } from 'vitest'
-import { applyCaptionSources, sourcesGateReason, type SourcedOutput } from './publish-sources'
+import { describe, it, expect, vi } from 'vitest'
+import {
+  applyCaptionSources,
+  sourcesGateReason,
+  CONTENT_CLASS_MIGRATION_TS,
+  type SourcedOutput,
+} from './publish-sources'
 
 const SOURCES = [
   { url: 'https://reuters.com/a', source_name: 'Reuters' },
   { url: 'https://bloomberg.com/b', source_name: 'Bloomberg' },
 ]
 
+// Grandfather boundary fixtures (KTD6): the gate reads `created_at` against CONTENT_CLASS_MIGRATION_TS.
+const BEFORE_MIGRATION = new Date(Date.parse(CONTENT_CLASS_MIGRATION_TS) - 86_400_000).toISOString()
+const AFTER_MIGRATION = new Date(Date.parse(CONTENT_CLASS_MIGRATION_TS) + 86_400_000).toISOString()
+
+// ─── applyCaptionSources — caption emission per class ───
 describe('applyCaptionSources', () => {
-  it('no-ops for non-research content', () => {
-    const out: SourcedOutput = { research_derived: false, sources: SOURCES }
+  it('creative → publishes with NOTHING appended (AE5)', () => {
+    const out: SourcedOutput = { content_class: 'creative', sources: SOURCES }
     const r = applyCaptionSources(out, 'my caption', 'x')
     expect(r).toEqual({ caption: 'my caption', blocked: false })
   })
 
-  it('appends a full footnote for a text output', () => {
-    const out: SourcedOutput = { research_derived: true, sources: SOURCES } // no media fields → text
+  it('factual text output → appends a full footnote', () => {
+    const out: SourcedOutput = { content_class: 'factual', research_derived: true, sources: SOURCES }
     const r = applyCaptionSources(out, 'body', 'linkedin')
     expect(r.blocked).toBe(false)
     expect(r.caption).toContain('body')
@@ -22,17 +32,28 @@ describe('applyCaptionSources', () => {
     expect(r.caption).toContain('1. Reuters — https://reuters.com/a')
   })
 
-  it('appends a compact caption block for a non-text (carousel) output', () => {
-    const out: SourcedOutput = { research_derived: true, sources: SOURCES, carousel_copy: { caption: 'x' } }
+  it('factual non-text (carousel) → appends a compact caption block', () => {
+    const out: SourcedOutput = { content_class: 'factual', sources: SOURCES, carousel_copy: { caption: 'x' } }
     const r = applyCaptionSources(out, 'promo caption', 'linkedin')
     expect(r.blocked).toBe(false)
     expect(r.caption.startsWith('promo caption')).toBe(true)
     expect(r.caption).toContain('Sources:')
   })
 
-  it('uses domains-only fallback for a video output on a tight platform (X)', () => {
-    const out: SourcedOutput = { research_derived: true, sources: SOURCES, video_url: 'https://cdn/v.mp4' }
-    // Base caption already near the 280 budget → only domains fit.
+  it('factual → attaches EXACTLY the row sources (AE2: only survivors appear, nothing else)', () => {
+    // The row's `sources` are already only the survivors from U3; assert the append uses exactly them.
+    const survivorOnly = [{ url: 'https://reuters.com/a', source_name: 'Reuters' }]
+    const rejected = 'https://tabloid.example/fake'
+    const out: SourcedOutput = { content_class: 'factual', research_derived: true, sources: survivorOnly }
+    const r = applyCaptionSources(out, 'body', 'linkedin')
+    expect(r.blocked).toBe(false)
+    expect(r.caption).toContain('https://reuters.com/a')
+    expect(r.caption).not.toContain('bloomberg.com') // a source NOT on the row never appears
+    expect(r.caption).not.toContain(rejected)
+  })
+
+  it('factual video on a tight platform (X) → domains-only fallback', () => {
+    const out: SourcedOutput = { content_class: 'factual', sources: SOURCES, video_url: 'https://cdn/v.mp4' }
     const base = 'a'.repeat(230)
     const r = applyCaptionSources(out, base, 'x')
     expect(r.blocked).toBe(false)
@@ -40,38 +61,271 @@ describe('applyCaptionSources', () => {
     expect(r.caption).not.toContain('https://reuters.com/a')
   })
 
-  it('blocks a research-derived non-text piece when no sources fit', () => {
-    const out: SourcedOutput = { research_derived: true, sources: SOURCES, audio_file: { file_url: 'u' } }
-    const base = 'a'.repeat(279) // leaves 1 char on X — nothing fits
+  it('factual non-text → blocks when no sources fit the caption', () => {
+    const out: SourcedOutput = { content_class: 'factual', sources: SOURCES, audio_file: { file_url: 'u' } }
+    const base = 'a'.repeat(279)
     const r = applyCaptionSources(out, base, 'x')
     expect(r.blocked).toBe(true)
     expect(r.reason).toBeTruthy()
   })
 
-  it('blocks a research-derived piece with no sources persisted', () => {
-    const out: SourcedOutput = { research_derived: true, sources: [] }
+  it('factual with an EMPTY source set → refused (AE6), not read as creative', () => {
+    const out: SourcedOutput = { content_class: 'factual', sources: [] }
     const r = applyCaptionSources(out, 'body', 'linkedin')
     expect(r.blocked).toBe(true)
+    expect(r.reason).toBeTruthy()
   })
 
-  it('does not double-append when the body already carries a block', () => {
-    const out: SourcedOutput = { research_derived: true, sources: SOURCES }
+  it('factual_unverified → ALWAYS blocked, even with sources present', () => {
+    const out: SourcedOutput = { content_class: 'factual_unverified', sources: SOURCES }
+    const r = applyCaptionSources(out, 'body', 'linkedin')
+    expect(r.blocked).toBe(true)
+    expect(r.reason).toBeTruthy()
+    // Nothing is appended to a blocked caption.
+    expect(r.caption).toBe('body')
+  })
+
+  it('factual → does not double-append when the body already carries OUR structural footnote', () => {
+    const out: SourcedOutput = { content_class: 'factual', research_derived: true, sources: SOURCES }
+    const withFootnote = 'body\n\n---\nSources:\n1. Reuters — https://reuters.com/a\n2. Bloomberg — https://bloomberg.com/b'
+    const r = applyCaptionSources(out, withFootnote, 'linkedin')
+    expect(r.blocked).toBe(false)
+    expect(r.caption).toBe(withFootnote)
+  })
+
+  it('factual → a fabricated bare "Sources:" line does NOT suppress the real verified footnote', () => {
+    const out: SourcedOutput = { content_class: 'factual', research_derived: true, sources: SOURCES }
     const r = applyCaptionSources(out, 'body\n\nSources: reuters.com', 'linkedin')
     expect(r.blocked).toBe(false)
-    expect(r.caption).toBe('body\n\nSources: reuters.com')
+    expect(r.caption.startsWith('body\n\nSources: reuters.com')).toBe(true)
+    expect(r.caption).toContain('---\nSources:')
+    expect(r.caption).toContain('https://reuters.com/a')
+    expect(r.caption).toContain('https://bloomberg.com/b')
+  })
+
+  // ── NULL class → time-bounded grandfather (KTD6) ──
+  describe('NULL content_class grandfather', () => {
+    it('pre-migration NULL + research_derived=false → publishes untouched (legacy creative)', () => {
+      const out: SourcedOutput = { content_class: null, research_derived: false, sources: SOURCES, created_at: BEFORE_MIGRATION }
+      const r = applyCaptionSources(out, 'legacy caption', 'x')
+      expect(r).toEqual({ caption: 'legacy caption', blocked: false })
+    })
+
+    it('pre-migration NULL + research_derived=true + sources → appends (legacy needs-sources)', () => {
+      const out: SourcedOutput = { content_class: null, research_derived: true, sources: SOURCES, created_at: BEFORE_MIGRATION }
+      const r = applyCaptionSources(out, 'body', 'linkedin')
+      expect(r.blocked).toBe(false)
+      expect(r.caption).toContain('---\nSources:')
+    })
+
+    it('pre-migration NULL + research_derived=true + NO sources → blocked (legacy)', () => {
+      const out: SourcedOutput = { content_class: null, research_derived: true, sources: [], created_at: BEFORE_MIGRATION }
+      const r = applyCaptionSources(out, 'body', 'linkedin')
+      expect(r.blocked).toBe(true)
+    })
+
+    it('AT/AFTER-migration NULL → refused (AE13: a client-minted post-migration NULL is not grandfathered)', () => {
+      const out: SourcedOutput = { content_class: null, research_derived: false, sources: SOURCES, created_at: AFTER_MIGRATION }
+      const r = applyCaptionSources(out, 'sneaky caption', 'x')
+      expect(r.blocked).toBe(true)
+      expect(r.reason).toBeTruthy()
+      expect(r.caption).toBe('sneaky caption')
+    })
+
+    it('NULL with MISSING created_at → refused (fail closed)', () => {
+      const out: SourcedOutput = { content_class: null, research_derived: false, sources: SOURCES }
+      const r = applyCaptionSources(out, 'caption', 'x')
+      expect(r.blocked).toBe(true)
+    })
+
+    it('NULL with UNPARSEABLE created_at → refused (fail closed)', () => {
+      const out: SourcedOutput = { content_class: null, research_derived: false, sources: SOURCES, created_at: 'not-a-date' }
+      const r = applyCaptionSources(out, 'caption', 'x')
+      expect(r.blocked).toBe(true)
+    })
   })
 })
 
+// ─── sourcesGateReason — existence gate for the queue/dry-run paths ───
 describe('sourcesGateReason', () => {
-  it('is null for non-research content', () => {
-    expect(sourcesGateReason({ research_derived: false })).toBeNull()
-    expect(sourcesGateReason({ research_derived: false, sources: [] })).toBeNull()
+  it('creative → null (publishes)', () => {
+    expect(sourcesGateReason({ content_class: 'creative' })).toBeNull()
+    expect(sourcesGateReason({ content_class: 'creative', sources: [] })).toBeNull()
   })
-  it('is null when a research piece has sources', () => {
-    expect(sourcesGateReason({ research_derived: true, sources: SOURCES })).toBeNull()
+
+  it('factual with sources → null', () => {
+    expect(sourcesGateReason({ content_class: 'factual', sources: SOURCES })).toBeNull()
   })
-  it('returns a reason when a research piece has no sources', () => {
-    expect(sourcesGateReason({ research_derived: true, sources: [] })).toBeTruthy()
-    expect(sourcesGateReason({ research_derived: true })).toBeTruthy()
+
+  it('factual with no sources → reason (AE6)', () => {
+    expect(sourcesGateReason({ content_class: 'factual', sources: [] })).toBeTruthy()
+    expect(sourcesGateReason({ content_class: 'factual' })).toBeTruthy()
+  })
+
+  it('factual_unverified → reason, ALWAYS (even with sources)', () => {
+    expect(sourcesGateReason({ content_class: 'factual_unverified', sources: SOURCES })).toBeTruthy()
+    expect(sourcesGateReason({ content_class: 'factual_unverified', sources: [] })).toBeTruthy()
+  })
+
+  it('pre-migration NULL → legacy research_derived behavior', () => {
+    expect(sourcesGateReason({ content_class: null, research_derived: false, created_at: BEFORE_MIGRATION })).toBeNull()
+    expect(sourcesGateReason({ content_class: null, research_derived: true, sources: SOURCES, created_at: BEFORE_MIGRATION })).toBeNull()
+    expect(sourcesGateReason({ content_class: null, research_derived: true, sources: [], created_at: BEFORE_MIGRATION })).toBeTruthy()
+  })
+
+  it('post-migration NULL → reason (AE13)', () => {
+    expect(sourcesGateReason({ content_class: null, research_derived: false, created_at: AFTER_MIGRATION })).toBeTruthy()
+  })
+
+  it('NULL with missing/unparseable created_at → reason (fail closed)', () => {
+    expect(sourcesGateReason({ content_class: null, research_derived: false })).toBeTruthy()
+    expect(sourcesGateReason({ content_class: null, research_derived: false, created_at: 'nope' })).toBeTruthy()
+  })
+})
+
+// ─── Unparseable boundary env → fail CLOSED (no NaN grandfather) ───
+// A typo'd CONTENT_CLASS_MIGRATION_TS makes Date.parse → NaN. A NaN right-hand side would make the
+// gate's `rowTs >= NaN` comparison ALWAYS false, silently grandfathering EVERY NULL-class row
+// (fail-open). The gate must instead fail CLOSED on a non-finite boundary — block every NULL-class
+// row, even one with an ancient created_at — and log loudly. Re-imported with a stubbed env.
+describe('unparseable CONTENT_CLASS_MIGRATION_TS → fail closed', () => {
+  it('blocks a NULL-class row (even with an old, otherwise-grandfatherable created_at) when the boundary env is garbage', async () => {
+    vi.resetModules()
+    vi.stubEnv('CONTENT_CLASS_MIGRATION_TS', 'not-a-real-timestamp')
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const mod = await import('./publish-sources')
+      // Loud misconfig signal fired at module load.
+      expect(errSpy).toHaveBeenCalled()
+      // A NULL-class row that, under a VALID boundary + this pre-migration created_at, would publish
+      // freely. With an unparseable boundary it must be REFUSED (fail closed), not grandfathered.
+      const out = {
+        content_class: null,
+        research_derived: false,
+        sources: SOURCES,
+        created_at: '2020-01-01T00:00:00Z',
+      }
+      expect(mod.applyCaptionSources(out, 'sneaky caption', 'x').blocked).toBe(true)
+      expect(mod.sourcesGateReason(out)).toBeTruthy()
+    } finally {
+      errSpy.mockRestore()
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
+  })
+})
+
+// ─── Whitespace on the boundary env must not fail the gate closed (ENG-175) ───
+// `Date.parse('2026-07-24T13:45:00.000Z\n')` is NaN — and a trailing newline is exactly what a
+// `printf`-less `vercel env add` or a dashboard paste produces. Untrimmed, one invisible character
+// routes every NULL-class row down the fail-CLOSED path above: not a security hole, but a
+// self-inflicted outage. The env value is trimmed before parsing.
+describe('CONTENT_CLASS_MIGRATION_TS whitespace tolerance (ENG-175)', () => {
+  // Sanity anchor: proves the trim is load-bearing rather than decorative. If Date.parse ever
+  // started tolerating trailing whitespace, this test would go green for the wrong reason and the
+  // cases below would stop proving anything.
+  it('Date.parse itself rejects a trailing newline — the trim is why the gate survives one', () => {
+    expect(Number.isFinite(Date.parse('2026-07-24T13:45:00.000Z\n'))).toBe(false)
+    expect(Number.isFinite(Date.parse('2026-07-24T13:45:00.000Z'))).toBe(true)
+  })
+
+  it.each([
+    ['trailing newline', '2026-07-24T13:45:00.000Z\n'],
+    ['leading + trailing spaces', '  2026-07-24T13:45:00.000Z  '],
+  ])('parses a boundary with %s and still grandfathers a pre-boundary NULL row', async (_label, raw) => {
+    vi.resetModules()
+    vi.stubEnv('CONTENT_CLASS_MIGRATION_TS', raw)
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const mod = await import('./publish-sources')
+      // No misconfiguration log — the value is valid once trimmed.
+      expect(errSpy).not.toHaveBeenCalled()
+      expect(mod.CONTENT_CLASS_MIGRATION_TS).toBe('2026-07-24T13:45:00.000Z')
+      // A NULL-class row created BEFORE the boundary is grandfathered, not refused.
+      const out = {
+        content_class: null,
+        research_derived: false,
+        sources: SOURCES,
+        created_at: '2026-07-24T13:07:21.885Z',
+      }
+      expect(mod.sourcesGateReason(out)).toBeFalsy()
+    } finally {
+      errSpy.mockRestore()
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
+  })
+
+  it('treats an EMPTY env as unset (documented fallback) rather than parsing "" to NaN and blocking everything', async () => {
+    vi.resetModules()
+    vi.stubEnv('CONTENT_CLASS_MIGRATION_TS', '   ')
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const mod = await import('./publish-sources')
+      expect(errSpy).not.toHaveBeenCalled()
+      expect(mod.CONTENT_CLASS_MIGRATION_TS).toBe('2026-07-24T13:45:00.000Z')
+      // Still fail-CLOSED in the direction that matters: a POST-migration NULL is refused.
+      expect(
+        mod.sourcesGateReason({
+          content_class: null,
+          research_derived: false,
+          sources: SOURCES,
+          created_at: '2026-07-25T00:00:00Z',
+        }),
+      ).toBeTruthy()
+    } finally {
+      errSpy.mockRestore()
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
+  })
+
+  /**
+   * The default is the OTHER half of ENG-175. The `||` branch above exists precisely for a cleared
+   * dashboard field or a botched `vercel env add` — so whatever the default is, it is what the gate
+   * runs on the day someone clears the env. It used to be the migration-APPLY instant
+   * (2026-07-24T10:32:31Z), 3h13m before the classifier deployed, which silently re-created the
+   * exact outage this ticket is about: enumerated on prod, `content_class IS NULL AND created_at >=
+   * 10:32:31Z` returns 4 legitimately-NULL gap rows, including `cfa295c6` (13:07:21.885Z) — the row
+   * ENG-175 exists to unblock. It is now prod's measured deploy-ready instant, matching the env
+   * actually set on Vercel Production.
+   *
+   * Both directions are asserted, because "grandfather more" is only safe if the fail-closed arm
+   * still holds: a client-minted NULL cannot reach the widened window, since the DDL trigger forces
+   * `created_at := now()` on every non-service INSERT.
+   */
+  it('with NO env at all, grandfathers the ENG-175 gap row and still refuses a post-deploy NULL', async () => {
+    vi.resetModules()
+    vi.stubEnv('CONTENT_CLASS_MIGRATION_TS', undefined as unknown as string)
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const mod = await import('./publish-sources')
+      expect(errSpy).not.toHaveBeenCalled()
+
+      // The real blocked row: NULL class, created inside the migration→deploy gap.
+      expect(
+        mod.sourcesGateReason({
+          content_class: null,
+          research_derived: true,
+          sources: SOURCES,
+          created_at: '2026-07-24T13:07:21.885Z',
+        }),
+      ).toBeNull()
+
+      // ...and the fail-closed arm is untouched: anything created after the boundary is refused,
+      // which is every row a client can mint today (trigger-forced `created_at := now()`).
+      expect(
+        mod.sourcesGateReason({
+          content_class: null,
+          research_derived: true,
+          sources: SOURCES,
+          created_at: '2026-07-24T13:45:00.001Z',
+        }),
+      ).toBeTruthy()
+    } finally {
+      errSpy.mockRestore()
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
   })
 })

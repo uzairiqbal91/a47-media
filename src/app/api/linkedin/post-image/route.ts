@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { downloadTokenData } from "@/lib/social/oauth-tokens-storage"
-import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
+import { APPROVAL_REQUIRED_MESSAGE, blockedByApprovalGate, verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
+import { isRegulatedWorkspace } from "@/lib/compliance/regulated"
 import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/publish-guard"
 import { beginPublishing } from "@/lib/compliance/publish-state"
+import { applyCaptionSources } from "@/lib/content/publish-sources"
 import { downloadImageBuffer } from "@/lib/social/image-utils"
 import {
   getErrorMessage,
@@ -195,14 +197,62 @@ export async function POST(req: NextRequest) {
     const owned = await verifyContentOutputOwnership(serviceClient, String(content_output_id), user.id)
     if (!owned) return NextResponse.json({ error: "Content output not found" }, { status: 404 })
 
+    // Research-source provenance gate (#provenance / AE9): client-supplied caption, so the sources
+    // (a compact block sized to LinkedIn's limit for an image output) are appended here. Runs BEFORE
+    // the compliance chokepoint (matching the /api/social/post reference) so a derived piece with no
+    // attachable sources 422s here and never transitions the compliance piece to 'publishing' — and so
+    // the compliance caption pre-screen below sees the exact sourced caption that will ship. No
+    // hasSourcesBlock short-circuit — applyCaptionSources checks sources.length first.
+    const sourced = applyCaptionSources(owned, typeof text === "string" ? text : "", "linkedin")
+    if (sourced.blocked) {
+      return NextResponse.json(
+        { error: `Cannot publish: ${sourced.reason}.`, code: "sources_required" },
+        { status: 422 }
+      )
+    }
+    // Truncate HERE, before the chokepoint — not inside the poster. LinkedIn's 3000-char cut takes
+    // the TAIL, which is exactly where ENG-185 appends a graphic's mandated disclaimer, so a guard
+    // that judged the untruncated string would clear a post whose disclaimer LinkedIn then removed.
+    // The guard must see the byte-identical string that ships; `truncateCommentaryForLinkedIn` is
+    // idempotent, so the poster's own call is now a no-op.
+    const captionToPublish = truncateCommentaryForLinkedIn(sourced.caption)
+
     // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
+    // Pre-screens the sourced caption that will actually ship.
+    // Editorial approval gate (shared with /api/social/post). This legacy route
+    // reaches the SAME content_output, so without it an operator blocked on the
+    // unified route could publish an unapproved client piece here instead.
+    //
+    // Placed AFTER the source-provenance 422 (so it never shadows it) but BEFORE
+    // the compliance chokepoint: assertPublishAllowed's `beginPublishing` moves a
+    // regulated piece to 'publishing', and refusing after that would strand it
+    // in flight with no channels to settle it.
+    const approval = await blockedByApprovalGate(owned, (wsId) =>
+      isRegulatedWorkspace(serviceClient, wsId),
+    )
+    if (approval.blocked) return NextResponse.json({ error: approval.blocked }, { status: 400 })
+
+    let clearanceRegulated = false
     try {
-      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, typeof text === 'string' ? text : '')
+      const clearance = await assertPublishAllowed(serviceClient, String(content_output_id), user.id, captionToPublish)
+      clearanceRegulated = clearance.regulated
       if (clearance.regulated) await beginPublishing(serviceClient, String(content_output_id), user.id)
     } catch (e) {
       const mapped = publishBlockedToHttp(e)
       if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
       throw e
+    }
+
+    // Fail closed when the approval gate exempted this piece as regulated but the
+    // compliance guard does not treat it as regulated -- the two resolve the
+    // workspace from different columns, so a divergence would pass a piece that
+    // neither gate approved.
+    if (approval.exemptedAsRegulated && !clearanceRegulated) {
+      console.error('[publish] Approval gate exempted a piece the compliance guard does not treat as regulated', {
+        contentOutputId: String(content_output_id),
+        workspaceId: owned.client_workspace_id,
+      })
+      return NextResponse.json({ error: APPROVAL_REQUIRED_MESSAGE }, { status: 400 })
     }
 
     // Select image from owned data (infographic, hero_image for text formats, or first generated)
@@ -230,7 +280,7 @@ export async function POST(req: NextRequest) {
       platform: "linkedin",
       postType: "single_image_li",
       payload: {
-        text: typeof text === "string" ? text : "",
+        text: captionToPublish,
         visibility: visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC",
         kind: "single_image",
       },
@@ -246,7 +296,7 @@ export async function POST(req: NextRequest) {
       postSingleImageToLinkedIn(
         user.id,
         String(content_output_id),
-        typeof text === "string" ? text : "",
+        captionToPublish,
         visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC",
         chosenImage
       )

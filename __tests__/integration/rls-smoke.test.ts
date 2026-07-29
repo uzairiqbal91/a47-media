@@ -1359,6 +1359,73 @@ describe('agent chat attribution — server-managed (U8)', () => {
     ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
   })
 
+  // ─── ENG-119: the archive columns, and the FKs' own ON DELETE SET NULL ───
+
+  it('blocks the owner forging archived_by', async () => {
+    const { owner, other, conversationId } = await seed()
+    await asAdmin((db) =>
+      db.query(`UPDATE agent_conversations SET archived_at = now(), archived_by = $1 WHERE id = $2`,
+        [owner, conversationId]))
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE agent_conversations SET archived_by = $1 WHERE id = $2`, [other, conversationId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('blocks the owner clearing archived_at (the un-audited un-archive)', async () => {
+    const { owner, conversationId } = await seed()
+    await asAdmin((db) =>
+      db.query(`UPDATE agent_conversations SET archived_at = now(), archived_by = $1 WHERE id = $2`,
+        [owner, conversationId]))
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE agent_conversations SET archived_at = NULL WHERE id = $1`, [conversationId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  /**
+   * REGRESSION (ce-code-review, PR #445). `started_by` and `archived_by` are both
+   * `REFERENCES publishers(id) ON DELETE SET NULL`, so deleting a publisher makes Postgres run the
+   * referential action as a real `UPDATE ... SET <col> = NULL` — which this BEFORE UPDATE trigger
+   * sees. With a plain `IS DISTINCT FROM` test it REJECTED that action, aborting the publisher DELETE
+   * with 42501 and making anyone who had started or archived a chat undeletable. `publishers_delete_own`
+   * deliberately permits self-delete (it is step 1 of the exploit chain above, which dies at the
+   * INSERT), so this broke a supported capability — and it is the exact breakage KTD4 avoided in the
+   * CHECK constraint, reintroduced through the trigger.
+   *
+   * The guard now admits that one transition by shape: NULL-ing a column whose referent is already
+   * gone. A client cannot fake it — to null the column it would have to delete a publisher that still
+   * exists, and then the referential action would have nulled it anyway.
+   */
+  it('a publisher who STARTED and ARCHIVED a chat can still be deleted (RI action not blocked)', async () => {
+    const { owner, conversationId } = await seed()
+    await asAdmin((db) =>
+      db.query(`UPDATE agent_conversations SET archived_at = now(), archived_by = $1 WHERE id = $2`,
+        [owner, conversationId]))
+
+    // Self-delete, as the owner, through the same role a PostgREST request would use — this is the
+    // statement that used to raise 42501 from the BEFORE UPDATE guard via the referential action.
+    const deleted = await asRole('authenticated', owner, async (db) => {
+      const res = await db.query(`DELETE FROM publishers WHERE id = $1`, [owner])
+      // Read the cascade back in the SAME transaction (asRole rolls back on exit), but as the
+      // superuser: deleting the owner's publishers row makes `is_staff(auth.uid())` false, so
+      // `workspace_owner_all` would now filter the conversation out and the read would see nothing.
+      // RESET ROLE only affects visibility here — the DELETE above already ran under the guard.
+      await db.query('RESET ROLE')
+      const { rows } = await db.query<{ archived_at: string | null; archived_by: string | null; started_by: string | null }>(
+        `SELECT archived_at, archived_by, started_by FROM agent_conversations WHERE id = $1`,
+        [conversationId],
+      )
+      return { rowCount: res.rowCount, row: rows[0] }
+    })
+
+    expect(deleted.rowCount).toBe(1)
+    // KTD4's intended degradation: the chat stays archived, it just loses the names.
+    expect(deleted.row.archived_at).not.toBeNull()
+    expect(deleted.row.archived_by).toBeNull()
+    expect(deleted.row.started_by).toBeNull()
+  })
+
   it('blocks the owner forging a message sender_id', async () => {
     const { owner, other, messageId } = await seed()
     await expect(
@@ -1383,14 +1450,14 @@ describe('agent chat attribution — server-managed (U8)', () => {
     ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
   })
 
-  it('still lets the owner write NON-attribution columns (not a blanket block)', async () => {
+  it('keeps conversation and message writes on the server-managed runtime path', async () => {
     const { owner, conversationId, messageId } = await seed()
-    const t = await asRole('authenticated', owner, (db) =>
-      db.query(`UPDATE agent_conversations SET title = 'renamed' WHERE id = $1`, [conversationId]))
-    expect(t.rowCount).toBe(1)
-    const c = await asRole('authenticated', owner, (db) =>
-      db.query(`UPDATE agent_messages SET content = 'edited' WHERE id = $1`, [messageId]))
-    expect(c.rowCount).toBe(1)
+    await expect(asRole('authenticated', owner, (db) =>
+      db.query(`UPDATE agent_conversations SET title = 'renamed' WHERE id = $1`, [conversationId])))
+      .rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    await expect(asRole('authenticated', owner, (db) =>
+      db.query(`UPDATE agent_messages SET content = 'edited' WHERE id = $1`, [messageId])))
+      .rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
   })
 
   it('still lets the real service-role path stamp attribution (proven the other way)', async () => {
@@ -1738,5 +1805,248 @@ describe('publishers privileged-column guards cover INSERT (P0 — ENG-40 securi
       )
       expect(rows[0].is_staff).toBe(true)
     })
+  })
+})
+
+// U4 — content_outputs.content_class is a server-managed column recording what a produced piece
+// expects of itself (creative / factual / factual_unverified). It shares the existing
+// content_outputs_block_sources_writes() guard (20260721 extended by 20260724) rather than adding a
+// second trigger, so these tests ALSO re-prove the pre-existing sources/research_derived arms still
+// reject forged writes after the CREATE OR REPLACE. The forge threat is the run's own publisher: the
+// content_outputs_{insert,update}_own policies let them write their own rows via PostgREST, so the
+// owner acts as `authenticated` with an OWNING userId (a run they own) — otherwise RLS filters the
+// row out and a BEFORE trigger that never fires reads as a false "guard permits" (db.ts SET-ROLE
+// note). NULL is deliberately client-writable at the DB layer (KTD6): the grandfather that makes a
+// legacy NULL safe is time-bounded in the U7 gate code, not in this DDL.
+describe('content_outputs content_class — server-managed (U4)', () => {
+  /** A content_outputs row on a run the returned user OWNS, so RLS matches their PostgREST writes. */
+  async function seedOwnedOutput(over: { contentClass?: string | null } = {}) {
+    return asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      const { runId } = await seedRun(db, owner)
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, content_class)
+           VALUES ($1, '"draft"'::jsonb, 1, true, 'final', $2) RETURNING id`,
+        [runId, over.contentClass ?? null],
+      )
+      return { owner, runId, outputId: rows[0].id }
+    })
+  }
+
+  it('lets the service role WRITE content_class — the real generation-pipeline path', async () => {
+    // Both verbs, service-role: INSERT a classified row, then re-classify it.
+    const runId = await asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      return (await seedRun(db, owner)).runId
+    })
+    const res = await asRole('service_role', null, async (db) => {
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, content_class)
+           VALUES ($1, '"draft"'::jsonb, 1, true, 'final', 'factual') RETURNING id`,
+        [runId],
+      )
+      return db.query(`UPDATE content_outputs SET content_class = 'factual_unverified' WHERE id = $1`, [
+        rows[0].id,
+      ])
+    })
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('blocks a client UPDATE changing content_class (42501)', async () => {
+    const { owner, outputId } = await seedOwnedOutput({ contentClass: 'factual' })
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET content_class = 'creative' WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('blocks a client UPDATE clearing content_class to NULL (the re-grandfather bypass)', async () => {
+    // IS DISTINCT FROM is NULL-safe, so clearing an assigned class is caught where a plain <> would
+    // wave it through — this is the door a client would use to make a post-migration row look legacy.
+    const { owner, outputId } = await seedOwnedOutput({ contentClass: 'factual_unverified' })
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET content_class = NULL WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('blocks a client INSERT carrying a non-NULL content_class (42501)', async () => {
+    const { owner, runId } = await seedOwnedOutput()
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(
+          `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, content_class)
+             VALUES ($1, '"forged"'::jsonb, 2, false, 'final', 'creative')`,
+          [runId],
+        )),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('ALLOWS a client INSERT with a NULL content_class at the DB layer — the gate time-bounds it (AE13)', async () => {
+    // The guard only stops a client MINTING a class; a NULL-class client row is legal DDL-side. The
+    // U7 gate is what refuses a post-migration NULL — this migration must NOT block it here, or a
+    // legitimate fresh client insert 500s.
+    const { owner, runId } = await seedOwnedOutput()
+    const res = await asRole('authenticated', owner, (db) =>
+      db.query(
+        `INSERT INTO content_outputs (run_id, content, version_number, is_current, status)
+           VALUES ($1, '"legit"'::jsonb, 2, false, 'final')`,
+        [runId],
+      ))
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('STILL rejects a forged sources / research_derived write after the function was replaced', async () => {
+    // The pre-existing 20260721 arms must survive the CREATE OR REPLACE. Prove both verbs.
+    const { owner, runId, outputId } = await seedOwnedOutput()
+    // UPDATE arm: flip research_derived / tamper sources.
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET research_derived = true WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET sources = '[{"url":"x"}]'::jsonb WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    // INSERT arm: supply provenance on a fresh client row.
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(
+          `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, research_derived)
+             VALUES ($1, '"forged"'::jsonb, 3, false, 'final', true)`,
+          [runId],
+        )),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('still lets a client write a NON-guarded column — not a blanket block', async () => {
+    const { owner, outputId } = await seedOwnedOutput()
+    const res = await asRole('authenticated', owner, (db) =>
+      db.query(`UPDATE content_outputs SET status = 'reviewed' WHERE id = $1`, [outputId]))
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('OVERWRITES a client-forged backdated created_at on INSERT — the grandfather cannot be forged', async () => {
+    // The U7 grandfather trusts created_at to tell a genuine legacy row from a client-minted one.
+    // created_at is otherwise plain + client-writable, so a client could INSERT a NULL-class row with
+    // a backdated created_at and be grandfathered past the whole gate. The guard forces now() on every
+    // non-service INSERT, so the forged timestamp never lands.
+    const { runId } = await seedOwnedOutput()
+    const owner = await asAdmin(async (db) => {
+      const { rows } = await db.query<{ publisher_id: string }>(
+        `SELECT publisher_id FROM runs WHERE id = $1`, [runId])
+      return rows[0].publisher_id
+    })
+    const res = await asRole('authenticated', owner, (db) =>
+      db.query<{ created_at: string }>(
+        `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, created_at)
+           VALUES ($1, '"forged"'::jsonb, 9, false, 'final', '2000-01-01T00:00:00Z') RETURNING created_at`,
+        [runId],
+      ))
+    // The insert SUCCEEDS (created_at isn't rejected, just overwritten) but the stored timestamp is the
+    // server clock — years after 2000, so classifyDisposition will treat this NULL-class row as
+    // post-migration and REFUSE it, not grandfather it.
+    expect(new Date(res.rows[0].created_at).getUTCFullYear()).toBeGreaterThan(2020)
+  })
+
+  it('blocks a client UPDATE that moves created_at — no re-grandfathering an existing row (42501)', async () => {
+    const { owner, outputId } = await seedOwnedOutput()
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET created_at = '2000-01-01T00:00:00Z' WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+})
+
+/**
+ * `story_studio_block_client_writes` vs. `story_shots.video_generation_id`'s ON DELETE SET NULL.
+ *
+ * Same defect as the chat-attribution guards above: the column is in the guard's server-managed set
+ * AND carries an `ON DELETE SET NULL` FK to `ai_video_generations`, so Postgres runs the referential
+ * action as a real `UPDATE ONLY story_shots SET video_generation_id = NULL`, the BEFORE UPDATE guard
+ * sees it like any other UPDATE, and the parent DELETE aborts with 42501. Reproduced on prod before
+ * the fix; `ai_video_generations` grants DELETE to `authenticated` with an `auth.uid() = publisher_id`
+ * policy, so PostgREST reaches it without going through any app route.
+ *
+ * Fixed by supabase/migrations/20260725_extend_story_block_client_writes_ri_detach.sql (an
+ * `is_ri_detach` carve-out admitting the NULL-ing only when the referenced generation is already gone).
+ *
+ * Only the first test fails when that migration is reverted. The second is not redundant, though: it
+ * fails under the plausible WRONG fix — dropping `video_generation_id` out of the guarded set
+ * altogether — which the first test cannot distinguish from the correct one.
+ */
+describe('story_shots video_generation_id — guard vs. its own FK referential action', () => {
+  async function seedShot() {
+    return asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      const { rows: proj } = await db.query<{ id: string }>(
+        `INSERT INTO story_projects (publisher_id, name, genre, idea_text)
+           VALUES ($1, 'P', 'brand_story', 'an idea long enough') RETURNING id`,
+        [owner],
+      )
+      const { rows: ep } = await db.query<{ id: string }>(
+        `INSERT INTO story_episodes (project_id, publisher_id) VALUES ($1, $2) RETURNING id`,
+        [proj[0].id, owner],
+      )
+      const { rows: scene } = await db.query<{ id: string }>(
+        `INSERT INTO story_scenes (episode_id, publisher_id, scene_number) VALUES ($1, $2, 1) RETURNING id`,
+        [ep[0].id, owner],
+      )
+      const { rows: gen } = await db.query<{ id: string }>(
+        `INSERT INTO ai_video_generations (publisher_id, prompt, model)
+           VALUES ($1, 'a prompt', 'seedance-2-0') RETURNING id`,
+        [owner],
+      )
+      const { rows: otherGen } = await db.query<{ id: string }>(
+        `INSERT INTO ai_video_generations (publisher_id, prompt, model)
+           VALUES ($1, 'another prompt', 'seedance-2-0') RETURNING id`,
+        [owner],
+      )
+      const { rows: shot } = await db.query<{ id: string }>(
+        `INSERT INTO story_shots (scene_id, episode_id, publisher_id, shot_number, video_generation_id)
+           VALUES ($1, $2, $3, 1, $4) RETURNING id`,
+        [scene[0].id, ep[0].id, owner, gen[0].id],
+      )
+      return { owner, genId: gen[0].id, otherGenId: otherGen[0].id, shotId: shot[0].id }
+    })
+  }
+
+  it('lets the owner delete their own generation, nulling the referencing shot (RI action not blocked)', async () => {
+    const { owner, genId, shotId } = await seedShot()
+
+    const res = await asRole('authenticated', owner, async (db) => {
+      const del = await db.query(`DELETE FROM ai_video_generations WHERE id = $1`, [genId])
+      const { rows } = await db.query<{ video_generation_id: string | null }>(
+        `SELECT video_generation_id FROM story_shots WHERE id = $1`,
+        [shotId],
+      )
+      return { rowCount: del.rowCount, videoGenerationId: rows[0].video_generation_id }
+    })
+
+    expect(res.rowCount).toBe(1)
+    expect(res.videoGenerationId).toBeNull()
+  })
+
+  it('still blocks the owner forging a DIFFERENT live generation id onto a shot', async () => {
+    const { owner, otherGenId, shotId } = await seedShot()
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE story_shots SET video_generation_id = $1 WHERE id = $2`, [otherGenId, shotId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('still blocks the owner nulling video_generation_id while the generation is alive', async () => {
+    const { owner, shotId } = await seedShot()
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE story_shots SET video_generation_id = NULL WHERE id = $1`, [shotId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('still lets the owner write an UNGUARDED shot column (not a blanket block)', async () => {
+    const { owner, shotId } = await seedShot()
+    const res = await asRole('authenticated', owner, (db) =>
+      db.query(`UPDATE story_shots SET video_prompt = 'still writable' WHERE id = $1`, [shotId]))
+    expect(res.rowCount).toBe(1)
   })
 })

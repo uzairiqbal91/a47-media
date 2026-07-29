@@ -1,0 +1,241 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { UIMessage } from 'ai'
+
+import {
+  A47_AGENT_TASK_STORAGE_PREFIX,
+  a47AgentTaskStorageKeys,
+  createA47WorkflowChatTransport,
+} from '../a47-workflow-chat-transport'
+
+const workspaceId = '11111111-1111-4111-8111-111111111111'
+const conversationId = '22222222-2222-4222-8222-222222222222'
+const taskId = '33333333-3333-4333-8333-333333333333'
+
+function sseStream(chunks: unknown[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder()
+  return new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`))
+      }
+      controller.close()
+    },
+  })
+}
+
+async function readAll(stream: ReadableStream<unknown> | null): Promise<unknown[]> {
+  if (!stream) return []
+  const reader = stream.getReader()
+  const chunks: unknown[] = []
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) return chunks
+    chunks.push(value)
+  }
+}
+
+describe('A47 WorkflowChatTransport wrapper', () => {
+  beforeEach(() => {
+    sessionStorage.clear()
+    vi.clearAllMocks()
+  })
+
+  it('captures the A47 task id from start headers and never stores a vendor workflow run id', async () => {
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(
+      sseStream([{ type: 'finish', finishReason: 'stop' }]),
+      {
+        headers: {
+          'x-workflow-run-id': taskId,
+          'x-a47-agent-task-id': taskId,
+          'x-a47-conversation-id': conversationId,
+          'x-vendor-workflow-run-id': 'vendor-run-private',
+        },
+      },
+    ))
+    const transport = createA47WorkflowChatTransport({ workspaceId, conversationId, fetch: fetchImpl })
+
+    await readAll(await transport.sendMessages({
+      chatId: conversationId,
+      messages: [{
+        id: 'user-1',
+        role: 'user',
+        parts: [{ type: 'text', text: 'hello' }],
+      }] as UIMessage[],
+      trigger: 'submit-message',
+      messageId: undefined,
+      abortSignal: undefined,
+    }))
+
+    const keys = a47AgentTaskStorageKeys(workspaceId)
+    expect(fetchImpl).toHaveBeenCalledWith(`/api/agent/${workspaceId}/chat`, expect.objectContaining({
+      method: 'POST',
+    }))
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toMatchObject({
+      conversation_id: conversationId,
+      messages: [{ role: 'user' }],
+    })
+    expect(sessionStorage.getItem(keys.taskId)).toBe(taskId)
+    expect(sessionStorage.getItem(keys.conversationId)).toBe(conversationId)
+    expect(JSON.stringify(sessionStorage)).not.toContain('vendor-run-private')
+    expect(Object.keys(sessionStorage).every((key) => key.startsWith(A47_AGENT_TASK_STORAGE_PREFIX))).toBe(true)
+  })
+
+  it('does not reuse a stored conversation when explicit null requests a new chat', async () => {
+    const keys = a47AgentTaskStorageKeys(workspaceId)
+    sessionStorage.setItem(keys.conversationId, conversationId)
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(
+      sseStream([{ type: 'finish', finishReason: 'stop' }]),
+      { headers: { 'x-workflow-run-id': taskId } },
+    ))
+    const transport = createA47WorkflowChatTransport({
+      workspaceId,
+      conversationId: null,
+      fetch: fetchImpl,
+    })
+
+    await readAll(await transport.sendMessages({
+      chatId: 'new-request',
+      messages: [{
+        id: 'user-new',
+        role: 'user',
+        parts: [{ type: 'text', text: 'start fresh' }],
+      }] as UIMessage[],
+      trigger: 'submit-message',
+      messageId: undefined,
+      abortSignal: undefined,
+    }))
+
+    const body = JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))
+    expect(body).not.toHaveProperty('conversation_id')
+  })
+
+  it('forwards pending attachment references with the durable turn request', async () => {
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(
+      sseStream([{ type: 'finish', finishReason: 'stop' }]),
+      { headers: { 'x-workflow-run-id': taskId } },
+    ))
+    const transport = createA47WorkflowChatTransport({
+      workspaceId,
+      conversationId,
+      attachments: [{
+        path: `${workspaceId}/uploads/reference.png`,
+        name: 'reference.png',
+      }],
+      fetch: fetchImpl,
+    })
+
+    await readAll(await transport.sendMessages({
+      chatId: conversationId,
+      messages: [{
+        id: 'user-attachment',
+        role: 'user',
+        parts: [{ type: 'text', text: 'use this image' }],
+      }] as UIMessage[],
+      trigger: 'submit-message',
+      messageId: undefined,
+      abortSignal: undefined,
+    }))
+
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toMatchObject({
+      attachments: [{
+        path: `${workspaceId}/uploads/reference.png`,
+        name: 'reference.png',
+      }],
+    })
+  })
+
+  it('reconnects through the task-addressed stream endpoint using the stored tail index', async () => {
+    const keys = a47AgentTaskStorageKeys(workspaceId)
+    sessionStorage.setItem(keys.taskId, taskId)
+    sessionStorage.setItem(keys.streamTailIndex, '42')
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(
+      sseStream([{ type: 'finish', finishReason: 'stop' }]),
+      { headers: { 'x-workflow-stream-tail-index': '77', 'x-workflow-run-id': taskId } },
+    ))
+    const transport = createA47WorkflowChatTransport({ workspaceId, fetch: fetchImpl })
+
+    await readAll(await transport.reconnectToStream({
+      chatId: taskId,
+      abortSignal: undefined,
+    }))
+
+    expect(String(fetchImpl.mock.calls[0][0])).toBe(
+      `/api/agent/${workspaceId}/tasks/${taskId}/stream?startIndex=42`,
+    )
+    expect(sessionStorage.getItem(keys.streamTailIndex)).toBe('77')
+  })
+
+  it('ignores another conversation stored in the workspace when given an explicit start index', async () => {
+    const keys = a47AgentTaskStorageKeys(workspaceId)
+    sessionStorage.setItem(keys.taskId, taskId)
+    sessionStorage.setItem(keys.streamTailIndex, '42')
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(
+      sseStream([{ type: 'finish', finishReason: 'stop' }]),
+      { headers: { 'x-workflow-run-id': taskId } },
+    ))
+    const transport = createA47WorkflowChatTransport({
+      workspaceId,
+      initialStartIndex: -50,
+      fetch: fetchImpl,
+    })
+
+    await readAll(await transport.reconnectToStream({
+      chatId: taskId,
+      abortSignal: undefined,
+    }))
+
+    expect(String(fetchImpl.mock.calls[0][0])).toBe(
+      `/api/agent/${workspaceId}/tasks/${taskId}/stream?startIndex=-50`,
+    )
+  })
+
+  it('does not log an intentional reconnect body abort as an error', async () => {
+    const keys = a47AgentTaskStorageKeys(workspaceId)
+    sessionStorage.setItem(keys.taskId, taskId)
+    const controller = new AbortController()
+    const encoder = new TextEncoder()
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.signal?.aborted) throw init.signal.reason
+      return new Response(new ReadableStream<Uint8Array>({
+        start(streamController) {
+          streamController.enqueue(encoder.encode(
+            `data: ${JSON.stringify({ type: 'text-start', id: 'text-1' })}\n\n`,
+          ))
+          init?.signal?.addEventListener('abort', () => {
+            streamController.error(new DOMException(
+              'BodyStreamBuffer was aborted',
+              'AbortError',
+            ))
+          }, { once: true })
+        },
+      }), {
+        headers: {
+          'x-workflow-run-id': taskId,
+          'x-workflow-stream-tail-index': '0',
+        },
+      })
+    })
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const transport = createA47WorkflowChatTransport({ workspaceId, fetch: fetchImpl })
+
+    try {
+      const stream = await transport.reconnectToStream({
+        chatId: taskId,
+        abortSignal: controller.signal,
+      })
+      const reader = stream!.getReader()
+      await expect(reader.read()).resolves.toMatchObject({
+        done: false,
+        value: { type: 'text-start', id: 'text-1' },
+      })
+
+      const pendingRead = reader.read()
+      controller.abort()
+
+      await expect(pendingRead).rejects.toMatchObject({ name: 'AbortError' })
+      expect(consoleError).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+})

@@ -147,3 +147,74 @@ STRICT REQUIREMENTS:
 9. The design should look professional and publication-ready
 10. Render text accurately — no misspellings or garbled characters`
 }
+
+/**
+ * The COMPLETE-GRAPHIC prompt (2026-07-26, operator-directed).
+ *
+ * ── Why this replaces the field prompt for every graphic ──
+ * {@link INFOGRAPHIC_FIELD_PROMPT} asks for BACKGROUND ART ONLY — "NO text of any kind" — and
+ * reserves rectangles that a sharp/satori typesetter later fills with opaque cards. That guaranteed
+ * the copy was exact, on-brand and always legible, which is the right trade for an unattended
+ * pipeline and was ENG-71's deliberate choice.
+ *
+ * It is also why an operator who attached a hand-drawn doodle got a corporate infographic: the
+ * reference could only ever reach the art BEHIND the cards, and the cards themselves came from the
+ * brand palette. Measured 2026-07-26 across three separate runs — the doodle is visible behind the
+ * boxes in every one.
+ *
+ * So the graphic is now ONE image, lettering included, drawn by the image model. The operator
+ * accepted the cost explicitly: an AI that draws its own words can misspell or reword them, and
+ * there is no verification step and no fallback. That risk is real on unattended scheduled runs.
+ *
+ * ── What still comes from us ──
+ * The COPY is passed verbatim and the model is told to reproduce it exactly; the palette and style
+ * guidance still steer; the masthead credit is still stamped by us afterwards rather than drawn,
+ * because a misspelled client name is a different order of mistake from a misspelled headline.
+ */
+export const INFOGRAPHIC_COMPLETE_PROMPT = (
+  graphicStructure: GraphicStructure,
+  articleTitle: string,
+  articleSummary: string,
+  ratioLabel: string,
+  /** Brand palette directive from `loadClientImageBranding` — takes precedence when non-empty. */
+  paletteDirective?: string,
+  /** The operator's free-form format/style request, when this is an agent free-form run. */
+  styleGuidance?: string,
+): string => {
+  const sections = graphicStructure.slides_or_sections ?? []
+  const palette = graphicStructure.design_specs?.color_palette ?? []
+  const typography = graphicStructure.design_specs?.typography
+
+  // The copy, verbatim and numbered, so the model has no reason to invent or reorder it.
+  const copyBlock = sections
+    .map((s, i) => {
+      const head = (s.headline ?? s.section_name ?? '').trim()
+      const body = (s.body_text ?? '').trim()
+      return [`${i + 1}. HEADING: ${head}`, body ? `   BODY: ${body}` : null]
+        .filter(Boolean)
+        .join('\n')
+    })
+    .join('\n')
+
+  return [
+    `Design ONE complete ${ratioLabel} social graphic about: ${articleTitle}`,
+    articleSummary ? `Context: ${articleSummary}` : null,
+    '',
+    'TEXT TO RENDER IN THE IMAGE — reproduce every word EXACTLY as written, spelled correctly. Do not paraphrase, translate, shorten, or add words of your own:',
+    copyBlock,
+    '',
+    'Design requirements:',
+    '- This is a FINISHED graphic, not a background. The typography IS the design: set every line above into the layout yourself.',
+    '- Lay the sections out in order, top to bottom, with clear visual hierarchy and generous breathing room.',
+    '- Text must be crisp, high-contrast against whatever sits behind it, and comfortably readable at phone size.',
+    '- Illustration and lettering are ONE artwork. Do not paint a background and drop plain rectangles of text on top of it.',
+    '- Leave the very bottom edge clear: a small masthead credit is stamped there afterwards.',
+    '- No logos, wordmarks, watermarks, UI chrome, or stock-photo faces.',
+    paletteDirective ? `\nBrand palette: ${paletteDirective}` : palette.length ? `\nPalette: ${palette.join(', ')}` : null,
+    typography ? `Typography feel: ${typography}` : null,
+    styleGuidance ? `\nOperator's request — this outranks the defaults above: ${styleGuidance}` : null,
+    '\nIf reference images are supplied, match their style closely: linework, palette, lettering, character and composition. Reproduce the STYLE, never their words.',
+  ]
+    .filter((l) => l !== null)
+    .join('\n')
+}

@@ -1,0 +1,71 @@
+'use client'
+
+import { useState } from 'react'
+import { Send } from 'lucide-react'
+
+interface AgentTaskInputCardProps {
+  workspaceId: string
+  taskId: string
+  waitSequence: number
+  onSubmitted?: () => void
+}
+
+export function AgentTaskInputCard({
+  workspaceId,
+  taskId,
+  waitSequence,
+  onSubmitted,
+}: AgentTaskInputCardProps) {
+  const [message, setMessage] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const trimmed = message.trim()
+
+  const submitInput = async () => {
+    if (!trimmed || submitting) return
+    setSubmitting(true)
+    try {
+      const response = await fetch(`/api/agent/${workspaceId}/tasks/${taskId}/input`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientRequestId: crypto.randomUUID(),
+          waitSequence,
+          message: trimmed,
+        }),
+      })
+      if (!response.ok) throw new Error('Task input failed')
+      setMessage('')
+      onSubmitted?.()
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div className="mx-4 mt-3 rounded-lg border border-black/10 bg-background px-3 py-3">
+      <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+        Agent needs input
+      </div>
+      <div className="flex items-end gap-2">
+        <textarea
+          value={message}
+          onChange={(event) => setMessage(event.target.value)}
+          rows={2}
+          maxLength={10_000}
+          className="min-h-16 flex-1 resize-none rounded-lg border border-black/10 px-3 py-2 text-[13px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:bg-muted/40"
+          placeholder="Reply to continue this task..."
+          disabled={submitting}
+        />
+        <button
+          type="button"
+          onClick={submitInput}
+          disabled={!trimmed || submitting}
+          title="Send input"
+          className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-primary text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <Send className="h-4 w-4" />
+        </button>
+      </div>
+    </div>
+  )
+}
