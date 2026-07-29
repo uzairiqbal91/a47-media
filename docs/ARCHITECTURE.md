@@ -996,7 +996,10 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 ## Component & File Path Index
 
 ### Workspace & Agent
-- `/src/lib/agent/agent-loop.ts` — agent turn loop (SSE via `/api/agent/[workspaceId]/chat`, `maxDuration=300`)
+- `/src/workflows/agent-turn.ts` — the agent turn, as a Vercel Workflow DevKit workflow (`WorkflowAgent`). Replaced the deleted request-bound `agent-loop.ts` in the 2026-07-23 cutover; `/api/agent/[workspaceId]/chat` and the automation runner both only `dispatchAgentTask`. See [runbook](runbooks/agent-workflow-runtime.md).
+- `/src/lib/agent/durable/` — durable turn state: effect ledger (incl. the `indeterminate` state), dispatcher, approvals, cancellation, message store; reconciled by the `/api/cron/agent-reconcile` cron
+- `/src/lib/agent/effects/` — typed effect commands + executor and per-domain handlers; runs in-process by default, or against a private executor over Vercel OIDC when `AGENT_EFFECT_EXECUTOR_URL` is set
+- `/src/lib/agent/tool-registrations.ts` + `tool-registry-types.ts` + `tool-operation-checkpoints.ts` — the tool registry. `maxCredits`/`timeoutMs` are REQUIRED fields and the checkpoint map is an exhaustive `Record`, so a tool cannot silently omit either
 - `/src/lib/agent/agent-tools.ts` + `tool-definitions.ts` + `tool-policy.ts` — tool executors (re-verify `resolveWorkspaceActor` per side-effecting call); `publish_content` is OFF by default (`agent_config.enabledTools`)
 - `/src/lib/agent/workspace-context.ts` — workspace system-prompt assembly
 - `/src/lib/agent/video/` — agent-native multi-scene video (phase 1)
