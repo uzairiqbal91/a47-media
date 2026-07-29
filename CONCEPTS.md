@@ -236,6 +236,11 @@ The produced piece a Run yields — its copy, caption, and the metadata describi
 
 A run may accumulate several outputs across regenerations, of which exactly one is current; readers resolve the current one rather than the newest row, and writers that attach media or move approval state must target that same one. Where the media is constitutive rather than decorative, the output lands *before* the media does — so an output existing is not evidence that the piece is finished, and treating the two as equivalent is what lets a run report success with nothing to show.
 
+### Best-effort
+A decorative step that runs after the thing it decorates is already committed, and whose contract is that failing costs only itself. A best-effort step never blocks the write it follows, never fails the Run, and leaves the artifact exactly as it found it — so illustration, media linking, and archival cleanup are best-effort, while a step the piece is meaningless without is constitutive and is not.
+
+Being best-effort is a property of the step's *failure handling*, not of its intent, and it holds only while the step is genuinely bounded. Work that can outlive the invocation it runs in has no way to degrade: the process dies mid-step, and the Run it promised not to endanger is Stranded anyway. So the guarantee is only as real as the ceiling — an unbounded best-effort step is a constitutive one that has not noticed yet. Bounding it means the step yields when its allowance is spent, shipping whatever it finished, rather than being cut off partway.
+
 ### Stranded
 Work left in an in-flight state that nothing remaining will ever move. It is not slowness: the process that owed the transition is gone — killed at a serverless ceiling, deployed over, or never scheduled — so no amount of waiting resolves it. Stranded work is doubly costly because in-flight states are usually counted: they hold concurrency slots and suppress the guards that would start replacement work, so one stranded row can quietly halt a whole workspace's automation rather than merely losing its own piece.
 
@@ -369,6 +374,18 @@ None of the three is visible in the assertions. The first two are caught by a **
 The house check that a guard is not vacuous: change exactly one thing in the source that removes the guard, run the tests that should cover it, confirm the *predicted* test goes red, then restore and re-confirm green. It is a targeted manual check scoped to the change under review, not a mutation-testing framework or a codebase-wide sweep.
 
 The bar is isolation, not redness. A probe that removes a whole mechanism and reddens several tests at once proves only that those tests touch it — one mutation per behavior is what proves each test holds a distinct one. Because the probe starts from a test and asks whether it binds, it structurally cannot see a guard that has **no** test; that gap needs the inverse sweep, which starts from the change's defensive lines and asks which test names each one.
+
+## Durable agent runtime
+
+### Effect
+A side-effecting step an agent turn performs against the outside world — spending credits, calling a vendor, writing to a third-party surface — recorded in a durable ledger rather than left implicit in the turn. Distinct from an ordinary tool call: a tool that only reads or computes needs no ledger row, while an Effect is exactly the work whose outcome must survive the process that started it.
+
+An Effect advances through a fixed state machine, and the states are not interchangeable with a plain success/failure pair. It is claimed before submission, submitted once the outside world has been told to do something, and only then resolves. Because a durable turn can be retried, an Effect carries a stable identity derived from the operation rather than the attempt, so replaying a step cannot duplicate the spend it represents.
+
+### Indeterminate
+The state of an **Effect** that was submitted and whose outcome is unknown — the process died between telling the outside world to act and learning whether it did. It is deliberately not Failed: Failed asserts the work did not happen, whereas Indeterminate asserts only that we cannot say, so it is the one terminal-looking state that may still resolve either way.
+
+The distinction is load-bearing on the money path. Treating an Indeterminate paid Effect as Failed invites a refund for work that may have been delivered and charged; treating it as Succeeded hides a charge for work that never happened. The **Reconciler** therefore escalates an Indeterminate Effect for a human rather than resolving it automatically — detection, not self-healing. A charge in this state is bounded (the Effect's stable identity prevents a retry adding a second one) but not returned.
 
 ## Platform & hosts
 
