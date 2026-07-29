@@ -26,9 +26,13 @@ import {
 } from '@/lib/ai'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL } from '@/lib/content/hero-image'
+import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
-import { normalizeSources, appendFootnoteToTextContent } from '@/lib/content/sources'
+import { normalizeSources, appendFootnoteToTextContent, type Source } from '@/lib/content/sources'
+import { generateBodyImages } from '@/lib/content/body-images'
+import { isArticleTextRequest } from '@/lib/automation/article-text-format'
+import { resolveArticleBody, replaceArticleBody, stripInlineImagePlaceholders } from '@/lib/content/article-body'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { buildQueuedInfographicMetadata, resolveGraphicCaption } from '@/lib/content/infographic-image'
 import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
@@ -465,6 +469,13 @@ export async function generateContentForRun(
   const isAudioFormat       = m ? m === 'audio'    : format.format === 'audio'
   const isTextFormat        = m ? m === 'text'     : (format.format || '').toLowerCase() === 'text'
 
+  // `isTextFormat` is true for EVERY free-form `modality:"text"` request — the agent is told to use it
+  // for video scripts, shot lists, sonnets and captions as well as articles (#369). Two features here
+  // are article-only and actively damage the others: threading photos through the body turns a script
+  // into an illustrated document, and the placeholder strip deletes the bracketed cues a script needs
+  // (`[VISUAL: drone shot of the stadium]`). See `article-text-format.ts` for the predicate.
+  const isArticleTextFormat = isTextFormat && isArticleTextRequest(intent?.description)
+
   console.log(`[generateContentForRun] Format debug:`, {
     format_id: format.id,
     spec_name: format.spec_name,
@@ -472,6 +483,11 @@ export async function generateContentForRun(
     freeform: !!intent,
     modality: m ?? null,
     isAudioFormat,
+    isTextFormat,
+    // Whether this text piece gets in-body images + placeholder stripping. Logged because the gate
+    // is a keyword veto over the operator's own wording: when a piece unexpectedly has no images,
+    // this line is what distinguishes "classified as a script" from "the pass failed".
+    isArticleTextFormat,
     isCarouselFormat,
     isInfographicFormat,
   })
@@ -849,9 +865,25 @@ Transform this storyboard into publish-ready content that matches the creator's 
       responseFormat: { type: 'json_object' },
     })
 
-    const parsed = parseAIResponse(aiResponse)
+    let parsed = parseAIResponse(aiResponse)
     if (!parsed) {
       throw new Error('Failed to parse content: AI returned invalid JSON')
+    }
+
+    // Strip writer-emitted inline image placeholders (`[Image N: …]`, `[Photo: …]`) BEFORE anything
+    // persists or renders the body. The model art-directs with these bracketed notes despite the
+    // prompt's ban, and left in they show as literal text to the reader; the real in-body images are
+    // added downstream by `generateBodyImages` as `![](url)`. Text formats only, and only when the
+    // strip actually changes something (keeps carousel/audio/video bodies untouched). Runs BEFORE the
+    // Sources footnote so the strip's trailing-trim can't clip the appended `Sources:` block.
+    if (isArticleTextFormat) {
+      const resolvedBody = resolveArticleBody(parsed)
+      if (resolvedBody) {
+        const cleaned = stripInlineImagePlaceholders(resolvedBody.body)
+        if (cleaned !== resolvedBody.body) {
+          parsed = replaceArticleBody(parsed, resolvedBody, cleaned) as typeof parsed
+        }
+      }
     }
 
     // #provenance: bake the Sources footnote INTO the text story body so it is part of the story
@@ -951,6 +983,9 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // it completes within the invocation's remaining budget on the happy path; a
   // failure or a mid-hero kill can no longer strand the run (flipped above).
   if (isTextFormat && insertedRow.id) {
+    // The image URL the hero consumed (its source og:image), shared with the in-body pass below so
+    // no paragraph repeats the hero. Stays null when the hero was AI-generated.
+    let heroImageUrlForBody: string | null = null
     try {
       const headline = contentData?.title || contentData?.headline || news?.title || 'Untitled'
       const themes: string[] = contentData?.tags || contentData?.key_themes || []
@@ -972,15 +1007,29 @@ Transform this storyboard into publish-ready content that matches the creator's 
       let heroSourceUrl: string | null = null
 
       let sourceHero: { bytes: Uint8Array; mimeType: 'image/png' } | null = null
+      // The URL the source hero was actually rendered from — either the pre-captured share image or
+      // whichever cited source the cascade landed on. Threaded into body dedup so no paragraph reuses it.
+      let heroPhotoUrl: string | null = null
       if (news?.image_scrape_url) {
         sourceHero = await renderSourceHeroBytes(news.image_scrape_url)
+        if (sourceHero) heroPhotoUrl = news.image_scrape_url
+      }
+      // No pre-captured share image (or it wasn't a usable photo): walk the cited sources in order for
+      // a real og:image before falling back to an AI illustration (#hero-from-source cascade).
+      if (!sourceHero && news?.sources?.length) {
+        const cascadeUrl = await resolveSourceImageUrl(news.sources as Source[])
+        if (cascadeUrl) {
+          sourceHero = await renderSourceHeroBytes(cascadeUrl)
+          if (sourceHero) heroPhotoUrl = cascadeUrl
+        }
       }
 
       if (sourceHero) {
         imageBytes = sourceHero.bytes
         mimeType = sourceHero.mimeType
         heroModel = SOURCE_HERO_MODEL
-        heroSourceUrl = news.image_scrape_url
+        heroSourceUrl = heroPhotoUrl
+        heroImageUrlForBody = heroPhotoUrl
       } else {
         const generated = await renderHeroImageBytes(prompt)
         imageBytes = generated.bytes
@@ -1044,6 +1093,39 @@ Transform this storyboard into publish-ready content that matches the creator's 
         })
         .eq('id', insertedRow.id)
       // Don't throw — text content was saved successfully
+    }
+
+    // In-body images (#body-images): thread one image per ~200 words through the article, each placed
+    // with the paragraph it's most relevant to (matched to a cited source, AI fallback) and
+    // watermarked like the hero. The hero counts as image #1, so this adds ceil(words/200) − 1 more.
+    // Runs after the hero, best-effort — a failure leaves the saved body (with its hero) untouched.
+    // ARTICLES ONLY: a video script or a poem is also `modality:"text"`, and splicing photos into one
+    // corrupts it (see `isArticleTextFormat`).
+    if (isArticleTextFormat) {
+      try {
+        const brand = await loadBrandIdentity(run.client_workspace_id ?? null, client)
+        const overrides = await loadWatermarkOverrides(run.client_workspace_id ?? null, client)
+        const watermark = watermarkConfigFor(brand.name, overrides)
+        const bodyResult = await generateBodyImages({
+          content: contentData,
+          // The CITED set — the same array the `Sources:` footnote and the publish gate read (ENG-170:
+          // one set, not a second read of `news.sources`). Illustrating from a source the piece does
+          // not cite would credit a photo to research the reader is never shown.
+          sources: provenanceSources as Source[],
+          watermark,
+          heroImageUrl: heroImageUrlForBody,
+          title: news?.title || contentData?.title || contentData?.headline || 'Untitled',
+          lensMarkdown,
+          runId,
+          rowId: insertedRow.id,
+          client,
+        })
+        if (bodyResult.updated) {
+          console.log(`[generateContentForRun] Added ${bodyResult.bodyImageCount} in-body image(s) for run ${runId}`)
+        }
+      } catch (bodyErr) {
+        console.warn(`[generateContentForRun] Body images failed for run ${runId}:`, bodyErr)
+      }
     }
   }
 

@@ -2,6 +2,7 @@ import { Editor } from '@tiptap/core'
 import type { JSONContent } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { TableKit } from '@tiptap/extension-table'
+import Image from '@tiptap/extension-image'
 import { Markdown } from '@tiptap/markdown'
 
 /**
@@ -12,6 +13,10 @@ import { Markdown } from '@tiptap/markdown'
  * headings/lists/emphasis/link (v3 bundles Link + lists), TableKit covers GFM tables, and the
  * official `@tiptap/markdown` extension provides marked-based parse/serialize with GFM on.
  *
+ * Image is registered so the in-body article images (`![](url)` — one per ~200 words, added by the
+ * generation pipeline) survive an edit: StarterKit has no image node, so without this the markdown
+ * round-trip would silently drop every body image on the first save.
+ *
  * Plan note (KTD1): the plan named the community `tiptap-markdown` package; its author now
  * defers to this official extension ("Tiptap released a markdown extension in 3.7.0, please
  * prefer using the official extension"), which is what we use — same intent, maintained path.
@@ -20,6 +25,7 @@ export function createTextArticleExtensions() {
   return [
     StarterKit,
     TableKit,
+    Image,
     Markdown.configure({
       markedOptions: { gfm: true },
     }),

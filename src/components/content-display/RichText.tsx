@@ -45,6 +45,7 @@ export const RICH_TEXT_CLASSES = [
   '[&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3',
   '[&_pre_code]:bg-transparent [&_pre_code]:p-0',
   '[&_hr]:my-5 [&_hr]:border-editorial-rule',
+  '[&_img]:my-5 [&_img]:w-full [&_img]:rounded-md [&_img]:border [&_img]:border-editorial-rule',
   '[&_table]:my-3 [&_table]:w-full [&_table]:border-collapse [&_table]:text-sm',
   '[&_th]:border [&_th]:border-editorial-rule [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-semibold',
   '[&_td]:border [&_td]:border-editorial-rule [&_td]:px-2 [&_td]:py-1',

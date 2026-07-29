@@ -84,6 +84,54 @@ export function resolveArticleBody(content: unknown): ResolvedArticleBody | null
 }
 
 /**
+ * Matches a writer-emitted inline image DIRECTION — a bracketed art-direction note the model drops
+ * into prose despite the prompt's ban, e.g. `[Image 1: Hero - Elliot Anderson in Manchester City
+ * kit]`, `[Photo: the stadium]`, `[Graphic: £35m acquisition]`. These are NOT real images;
+ * the actual in-body images are added later as markdown `![](url)` by `generateBodyImages`. Left in
+ * place they render as literal `[Image N: …]` text to the reader.
+ *
+ * Guardrails so we never eat legitimate content. This deletes reader-visible prose, so it is tuned
+ * for PRECISION over recall — a surviving placeholder is a cosmetic blemish, a deleted sentence is
+ * content loss:
+ *   - the bracket must open with an image keyword AND then be either the whole bracket
+ *     (`[Image]`, `[Image 2]`) or followed by a colon (`[Image 1: …]`, `[Photo: …]`). A keyword that
+ *     merely begins a phrase is ordinary prose and is kept — `[Hero mural]`, `[Visual storyteller]`
+ *     and `[Figure showing a 12% rise]` all survive, where a bare keyword-prefix match ate them;
+ *   - words that are ALSO ordinary nouns (`hero`, `figure`, `visual`, `picture`) only match in the
+ *     explicit `keyword:` form. `[Figure 3]` and `[Hero]` are far more likely to be a real
+ *     cross-reference or a pull-quote label than art direction, and deleting one loses prose;
+ *   - ordinary bracketed asides like `[note]` or `[1]` citations never match;
+ *   - a closing `]` immediately followed by `(` is a markdown link/image (`![](url)`,
+ *     `[Photo credit](https://…)`) — the negative lookahead preserves those;
+ *   - no `]` or newline inside, so it only ever spans a single bracketed marker.
+ */
+const INLINE_IMAGE_PLACEHOLDER = new RegExp(
+  [
+    // Unambiguous art-direction words: bare, numbered, or with a colon.
+    String.raw`!?\[\s*(?:image|img|photo|graphic|illustration|infographic)s?\b\s*\d*\s*(?::[^\]\n]*)?\](?!\()`,
+    // Words that double as ordinary nouns: ONLY the explicit `keyword:` form.
+    String.raw`!?\[\s*(?:pic|picture|hero|visual|figure|caption)s?\b\s*\d*\s*:[^\]\n]*\](?!\()`,
+  ].join('|'),
+  'gi',
+)
+
+/**
+ * Strip writer-emitted inline image placeholders (`[Image N: …]`, `[Photo: …]`, `[Graphic: …]`) from
+ * a markdown body, collapsing the blank lines a removed standalone marker leaves behind. Preserves
+ * real markdown image embeds (`![](url)`) and links. Idempotent and safe on any string.
+ */
+export function stripInlineImagePlaceholders(body: string): string {
+  if (!body) return body
+  return body
+    .replace(INLINE_IMAGE_PLACEHOLDER, '')
+    // Trim trailing whitespace a mid-line removal leaves, then collapse the 3+ newlines a removed
+    // standalone-line marker creates back down to a single paragraph break.
+    .replace(/[ \t]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+/**
  * Return a copy of `content` with `newBody` written back to the same location
  * `resolveArticleBody` resolved — never a sibling field. For a bare-string body (`path: []`)
  * the new body string IS the new content value.

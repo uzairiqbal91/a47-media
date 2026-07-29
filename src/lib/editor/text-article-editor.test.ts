@@ -127,6 +127,19 @@ describe('text-article editor markdown round-trip (U5 spike)', () => {
     expect(got.has('https://fed.example.com/minutes')).toBe(true)
   })
 
+  it('round-trips in-body images without dropping them (body-images)', () => {
+    // The generation pipeline threads `![](url)` images through the article (one per ~200 words).
+    // StarterKit has no image node, so without the Image extension these vanish on the first edit.
+    const withImage = `## Section one
+
+![](https://cdn.example.com/hero/body-1.png)
+
+Body copy that follows the image and keeps flowing.`
+    const out = roundTrip(withImage)
+    expect(out).toContain('https://cdn.example.com/hero/body-1.png')
+    expect(out).toMatch(/!\[[^\]]*\]\(https:\/\/cdn\.example\.com\/hero\/body-1\.png\)/)
+  })
+
   it('survives an unrelated prose edit with table and sources intact (AE1 shape)', () => {
     const edited = ARTICLE_WITH_SOURCES.replace('Stocks climbed', 'Stocks soared')
     const out = roundTrip(edited)

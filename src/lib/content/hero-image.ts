@@ -9,6 +9,12 @@ import type { WatermarkConfig } from '@/lib/brand/watermark-defaults'
 /** Hero images are 4:3 landscape (matches the prior Gemini output shape). */
 const HERO_WIDTH = 2880
 const HERO_HEIGHT = 2160
+/**
+ * Decoded-pixel ceiling for a third-party source photo (~40 MP — comfortably above any real editorial
+ * press image, far below a decompression bomb). sharp's own default is 268 MP, which a 5 MB download
+ * can still reach.
+ */
+const MAX_SOURCE_INPUT_PIXELS = 40_000_000
 
 /** Model label stored on a hero that came from a source photo (not AI-generated). */
 export const SOURCE_HERO_MODEL = 'source-photo'
@@ -34,7 +40,14 @@ const TEXT_RENDER_TIMEOUT_MS = 8_000
  * failure so each caller's existing catch marks the row failed.
  */
 export async function renderHeroImageBytes(
-  prompt: string
+  prompt: string,
+  /**
+   * Optional wall-clock ceiling for the generation ladder. Omitted, `generateGraphicImage` applies
+   * its own `DEFAULT_BUDGET_MS` (150s) — far longer than a caller working to a shorter deadline can
+   * afford, so the in-body pass passes its REMAINING budget here. Without it a caller can only check
+   * the clock BEFORE the call and then block well past its own limit.
+   */
+  budgetMs?: number,
 ): Promise<{ bytes: Uint8Array; mimeType: 'image/png'; model: GraphicModel }> {
   // ENG-176 C1: GPT Image 2 -> Nano Banana Pro -> Seedream. The entry point returns bytes, so the
   // download the Seedream-only path needed is now internal to the rung that still needs it.
@@ -42,6 +55,7 @@ export async function renderHeroImageBytes(
     prompt,
     aspectRatio: '4:3',
     seedreamSize: '2K',
+    ...(budgetMs !== undefined ? { budgetMs } : {}),
   })
   const cropped = await sharp(raw)
     .resize(HERO_WIDTH, HERO_HEIGHT, { fit: 'cover' })
@@ -147,15 +161,28 @@ export async function renderSourceHeroBytes(
   try {
     const raw = await fetchUsableSourcePhoto(imageUrl)
     if (!raw) return null
-    const cropped = await sharp(raw)
-      .resize(HERO_WIDTH, HERO_HEIGHT, { fit: 'cover', position: 'attention' })
-      .png()
-      .toBuffer()
-    return { bytes: new Uint8Array(cropped), mimeType: 'image/png' }
+    return { bytes: await cropSourceBufferToHero(raw), mimeType: 'image/png' }
   } catch (err) {
     console.warn('[Hero Image] Source photo render failed, will fall back to AI:', err)
     return null
   }
+}
+
+/**
+ * Crop an already-downloaded source photo buffer to the hero canvas (2880×2160, attention-centred).
+ * Split out from `renderSourceHeroBytes` so the body-image path can reuse a buffer it has ALREADY
+ * validated via `fetchUsableSourcePhoto` — cropping it directly instead of re-downloading the URL.
+ */
+export async function cropSourceBufferToHero(raw: Buffer): Promise<Uint8Array> {
+  // Bound the DECODED pixel count, not just the compressed bytes. The download cap is on the wire
+  // size, and a highly-compressible image (a "decompression bomb") stays tiny on the wire while
+  // expanding to gigabytes in memory — with up to RENDER_CONCURRENCY of these decoding at once.
+  // Both callers already catch and degrade, so exceeding the bound throws into their fallback.
+  const cropped = await sharp(raw, { limitInputPixels: MAX_SOURCE_INPUT_PIXELS })
+    .resize(HERO_WIDTH, HERO_HEIGHT, { fit: 'cover', position: 'attention' })
+    .png()
+    .toBuffer()
+  return new Uint8Array(cropped)
 }
 
 /**
