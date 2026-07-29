@@ -44,6 +44,7 @@ import { resolveArticleBody } from '@/lib/content/article-body'
 import { submitAvatarGeneration, AvatarSubmitError } from '@/lib/ai/avatar-submit'
 import { getPresetById } from '@/lib/ai/ai-avatar-models'
 import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
+import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import { linkGenerationToWorkspace, createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
 import { loadBrandIdentity, resolveWorkspaceVoiceSlug } from '@/lib/brand/brand-identity'
 import { resolveWorkspaceReferences, TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-references'
@@ -1381,7 +1382,7 @@ async function executeReviewContent(
   // Verify content belongs to this workspace
   const { data: contentOutput } = await scoped.client
     .from('content_outputs')
-    .select('id, review_status, client_workspace_id')
+    .select('id, review_status, client_workspace_id, content')
     .eq('id', contentOutputId)
     .eq('client_workspace_id', scoped.workspaceId)
     .single()
@@ -1407,6 +1408,17 @@ async function executeReviewContent(
 
   if (error) {
     return { success: false, error: 'Failed to update review status' }
+  }
+
+  if (action === 'reject' && reason) {
+    void recordRejectionLearning({
+      client: serviceClient,
+      workspaceId: scoped.workspaceId,
+      contentOutputId,
+      createdBy: userId,
+      rejectionReason: reason,
+      content: contentOutput.content,
+    })
   }
 
   return {

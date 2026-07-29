@@ -15,6 +15,10 @@ import { PRESET_AVATARS, isAvatarStudioEnabled } from '@/lib/ai/ai-avatar-models
 // option can never drift (O7). An unmapped code falls back to the raw code (still a valid, if
 // terse, instruction).
 import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
+import {
+  formatAppliedRulesForPrompt,
+  loadAppliedLearningRules,
+} from '@/lib/learning/rule-actions'
 
 interface RecentContentRow {
   review_status: string | null
@@ -254,6 +258,18 @@ ${viLines.join('\n')}`)
     sections.push(`## Editorial Guideline (this client's rulebook — follow it)
 
 ${brand.editorialGuideline}`)
+  }
+
+  // 4b. Operator-approved learning rules — durable distillations from rejections (ENG-39).
+  // Loaded from workspace_learning_rules (applied status), not raw feedback alone.
+  const appliedRules = await loadAppliedLearningRules(client, workspaceId)
+  const rulesBlock = formatAppliedRulesForPrompt(appliedRules)
+  if (rulesBlock) {
+    sections.push(`## Learned rules (operator-approved)
+
+These rules were distilled from prior rejections and explicitly approved by an operator. Follow them.
+
+${rulesBlock}`)
   }
 
   // 5. Recent production AND the feedback on it — so the agent learns from corrections.
