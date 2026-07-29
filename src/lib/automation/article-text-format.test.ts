@@ -60,13 +60,34 @@ describe('isArticleTextRequest', () => {
       'storyboards for the series',
       'a few sonnets',
       'some haikus',
-      'Instagram captions for the carousel',
       'five tweets',
       'two threads about the match',
       'teleprompters for both anchors',
-      'verses for the chorus',
+      'some captions for the carousel',
     ]) {
       expect(isArticleTextRequest(d)).toBe(false)
+    }
+  })
+
+  it('handles hyphenated spellings and the all-caps VO abbreviation', () => {
+    for (const d of ['a two-minute voice-over', 'a shot-list for the package', 'a story-board', 'a 30s VO']) {
+      expect(isArticleTextRequest(d)).toBe(false)
+    }
+  })
+
+  it('does NOT veto ordinary article topics that merely contain a deliverable noun in the plural', () => {
+    // A bare plural vetoed 15 of 24 realistic article descriptions in review — silently stripping
+    // real articles of their images. The plural only counts when the operator is ordering several.
+    for (const d of [
+      'a feature on the Python scripts behind the outage',
+      'an explainer on closed captions and accessibility law',
+      'a piece about Quran verses quoted in the ruling',
+      'coverage of the president tweets on tariffs',
+      'an article about Meta Threads and its growth',
+      'a profile of the poems of Mahmoud Darwish',
+      'a review of the screenwriter’s captions and credits',
+    ]) {
+      expect(isArticleTextRequest(d)).toBe(true)
     }
   })
 

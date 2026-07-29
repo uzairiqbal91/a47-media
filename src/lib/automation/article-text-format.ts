@@ -25,19 +25,46 @@
  *
  * Excluded on purpose: `dialogue` and `narration`, both of which are ordinary article subject matter
  * ("the dialogue between the two nations", "the narration of the war in state media") and would
- * wrongly veto real articles. Bare `vo` is excluded too — it matches the surname/place "Vo"
- * ("a profile of Vo Nguyen Giap"); `voice ?over` already covers the script sense.
+ * wrongly veto real articles.
  *
- * EVERY noun carries an optional plural. "two video scripts" and "some captions" are the natural way
- * an operator asks for these, and a singular-only list silently lets them through — which is the
- * corrupting direction, not the harmless one.
+ * The word list is split by how ambiguous each noun is (see the three patterns below). Both error
+ * directions have now been demonstrated in review, so neither a blanket-plural nor a singular-only
+ * list is right: a bare plural over-vetoed 15 of 24 realistic article topics, while singular-only
+ * let "two video scripts" through.
  *
  * A structural `format_intent.text_kind` supplied by the agent would beat inferring from prose, and
  * is the right fix when the intent schema next changes; this keyword veto is the version that works
  * against today's free-text `description`.
  */
-const NON_ARTICLE_TEXT_REQUEST =
-  /\b(scripts?|screenplays?|storyboards?|shot ?lists?|voice ?overs?|monologues?|teleprompters?|sonnets?|poems?|poetry|haikus?|verses?|lyrics?|captions?|tweets?|threads?)\b/i
+/**
+ * Words that only ever name a deliverable, never ordinary article subject matter. Safe in both
+ * singular and plural, and with the hyphenated spellings ("voice-over", "shot-list").
+ */
+const UNAMBIGUOUS_NON_ARTICLE =
+  /\b(screenplays?|story[- ]?boards?|shot[- ]?lists?|voice[- ]?overs?|monologues?|teleprompters?|sonnets?|haikus?|lyrics)\b/i
+
+/**
+ * Words that name a deliverable in the SINGULAR ("a video script", "an Instagram caption") but are
+ * ordinary article subject matter in the plural: "Python scripts", "closed captions", "Quran verses",
+ * "the president tweets", "Meta Threads", "poems of Mahmoud Darwish". Matching their bare plural
+ * vetoed 15 of 24 realistic article descriptions in review, silently stripping real articles of their
+ * images — so the plural only counts when the operator is plainly ordering several of them.
+ */
+const AMBIGUOUS_NON_ARTICLE_SINGULAR = /\b(script|caption|verse|tweet|thread|poem|poetry)\b/i
+const AMBIGUOUS_NON_ARTICLE_PLURAL =
+  /\b(?:\d+|a few|a couple of|some|several|two|three|four|five|six|ten|multiple|various)\s+(?:[\w-]+\s+){0,3}(scripts|captions|verses|tweets|threads|poems)\b/i
+
+/** True when the operator's wording marks the piece as a non-article written form. */
+function isNonArticleRequest(description: string): boolean {
+  return (
+    UNAMBIGUOUS_NON_ARTICLE.test(description) ||
+    AMBIGUOUS_NON_ARTICLE_SINGULAR.test(description) ||
+    AMBIGUOUS_NON_ARTICLE_PLURAL.test(description) ||
+    // Case-SENSITIVE so the abbreviation "VO" vetoes while the surname "Vo" (as in Vo Nguyen Giap)
+    // does not. It cannot live in the /i patterns above for exactly that reason.
+    /\bVO\b/.test(description)
+  )
+}
 
 /**
  * True when a text-modality piece should be treated as an article.
@@ -48,5 +75,5 @@ const NON_ARTICLE_TEXT_REQUEST =
  */
 export function isArticleTextRequest(description: string | null | undefined): boolean {
   if (!description) return true
-  return !NON_ARTICLE_TEXT_REQUEST.test(description)
+  return !isNonArticleRequest(description)
 }

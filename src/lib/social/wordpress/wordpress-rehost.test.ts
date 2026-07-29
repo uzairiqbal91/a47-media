@@ -234,6 +234,8 @@ describe('rehostInBodyImages', () => {
       if (uploadTimeouts.length > 1) {
         expect(uploadTimeouts[1]).toBeLessThan(uploadTimeouts[0])
       }
+      // And no upload is ever started below the skip floor — a sub-floor POST only times out.
+      expect(uploadTimeouts.every((t) => t >= 10_000)).toBe(true)
     } finally {
       vi.mocked(Date.now).mockRestore()
     }

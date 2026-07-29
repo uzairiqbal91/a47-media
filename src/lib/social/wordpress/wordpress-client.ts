@@ -698,9 +698,16 @@ export async function rehostInBodyImages(
     const slice = Math.min(WORDPRESS_MEDIA_TIMEOUT_MS, remaining)
     const image = await fetchImageForRehost(url, slice)
     if (!image) continue
+    // The download may itself have consumed the rest of the window. Don't start an upload we cannot
+    // finish — a sub-floor POST just burns the connection and fails as a timeout.
+    const uploadRemaining = deadline - Date.now()
+    if (uploadRemaining < MIN_REHOST_IMAGE_MS) {
+      skipped++
+      continue
+    }
     let hostedUrl: string | null = null
     try {
-      hostedUrl = await upload(image, Math.min(WORDPRESS_MEDIA_TIMEOUT_MS, Math.max(1_000, deadline - Date.now())))
+      hostedUrl = await upload(image, Math.min(WORDPRESS_MEDIA_TIMEOUT_MS, uploadRemaining))
     } catch (error) {
       console.warn('[wordpress] in-body image upload failed; leaving original URL.', {
         domain,
