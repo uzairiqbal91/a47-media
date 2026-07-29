@@ -213,6 +213,15 @@ describe('rehostInBodyImages', () => {
     const realNow = Date.now
     let clock = realNow()
     vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    // Spy on AbortSignal.timeout so the DOWNLOAD's bound is observable too. Asserting only the value
+    // handed to the upload callback would leave the download half unproven — the mocked fetch
+    // ignores the signal, so nothing else in the test can see it.
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal)
+    const signalTimeouts: number[] = []
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+      signalTimeouts.push(ms)
+      return realTimeout(ms)
+    })
     try {
       const uploadTimeouts: number[] = []
       mockedFetch.mockImplementation(async () => {
@@ -236,7 +245,14 @@ describe('rehostInBodyImages', () => {
       }
       // And no upload is ever started below the skip floor — a sub-floor POST only times out.
       expect(uploadTimeouts.every((t) => t >= 10_000)).toBe(true)
+
+      // The DOWNLOAD is bounded too, and by a value that shrinks with the budget — not a constant
+      // 120s. Without this the "threads the budget in" claim covers only half the work per image.
+      expect(signalTimeouts.length).toBeGreaterThan(0)
+      expect(signalTimeouts.every((t) => t <= 120_000)).toBe(true)
+      expect(Math.min(...signalTimeouts)).toBeLessThan(120_000)
     } finally {
+      vi.mocked(AbortSignal.timeout).mockRestore()
       vi.mocked(Date.now).mockRestore()
     }
   })

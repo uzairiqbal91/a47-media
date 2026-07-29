@@ -465,7 +465,9 @@ async function uploadWordPressMedia(
     await safeFetch(`${endpoint}/${mediaId}`, {
       method: 'POST',
       headers: { Authorization: auth, 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(WORDPRESS_WRITE_TIMEOUT_MS),
+      // Bounded by the caller's remaining budget too — this second POST is part of the same upload,
+      // so letting it run the full write timeout would spend budget the caller already accounted for.
+      signal: AbortSignal.timeout(Math.min(WORDPRESS_WRITE_TIMEOUT_MS, timeoutMs)),
       body: JSON.stringify(updatePayload),
     }).catch(() => null)
   }
