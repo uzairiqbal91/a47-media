@@ -1,26 +1,19 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 
-import type { VideoRoute } from '@/lib/agent/video/route-video'
+import { routeDecisionSchema, type RouteDecision } from './decision-schema'
+import type { VideoRoutingResult } from './video-routing-policy'
 
-import {
-  routeDecisionOutcomeSchema,
-  sanitizedVideoRouteInputSchema,
-  structuredVideoRouteDecisionSchema,
-  type RouteDecisionOutcome,
-  type SanitizedVideoRouteInput,
-  type StructuredVideoRouteDecision,
-} from './decision-types'
-import { sanitizeVideoRouteInput } from './video-route-policy'
-import type { DecideVideoRouteInput } from '@/lib/agent/video/route-video'
+export const routeDecisionOutcomeSchema = z.enum(['succeeded', 'failed', 'cancelled', 'route_mismatch'])
+export type RouteDecisionOutcome = z.infer<typeof routeDecisionOutcomeSchema>
 
 const persistDecisionInputSchema = z.strictObject({
   workspaceId: z.string().uuid(),
   taskId: z.string().uuid().nullable().optional(),
   conversationId: z.string().uuid().nullable().optional(),
   toolCallId: z.string().trim().min(1).max(500),
-  decision: structuredVideoRouteDecisionSchema,
-  decisionInput: sanitizedVideoRouteInputSchema,
+  decision: routeDecisionSchema,
+  decisionInput: z.record(z.string(), z.unknown()),
   latencyMs: z.number().int().min(0).max(3_600_000).optional(),
   inputTokens: z.number().int().min(0).max(5_000_000).optional(),
   outputTokens: z.number().int().min(0).max(5_000_000).optional(),
@@ -31,13 +24,46 @@ export type PersistRouteDecisionInput = z.infer<typeof persistDecisionInputSchem
 
 export type PersistedRouteDecision = Readonly<{
   id: string
-  decision: StructuredVideoRouteDecision
+  decision: RouteDecision
 }>
 
 function assertResult<T>(result: { data: T | null; error: { message: string } | null }): T {
   if (result.error) throw new Error(result.error.message)
   if (result.data === null) throw new Error('route decision store returned no row')
   return result.data
+}
+
+/** Map Phase A policy route names onto production `generate_video` routes. */
+export function toProductionVideoRoute(
+  selectedRoute: VideoRoutingResult['selectedRoute'],
+): 'avatar' | 'single_scene' | 'multi_scene' | null {
+  if (selectedRoute === null) return null
+  switch (selectedRoute) {
+    case 'avatar':
+      return 'avatar'
+    case 'single_scene':
+      return 'single_scene'
+    case 'multi_scene_storyboard':
+      return 'multi_scene'
+    case 'paper_explainer':
+      // Planned route — production still falls through to multi_scene storyboard review.
+      return 'multi_scene'
+    default: {
+      const _exhaustive: never = selectedRoute
+      return _exhaustive
+    }
+  }
+}
+
+export function assertExecutedRouteMatches(
+  selectedProductionRoute: 'avatar' | 'single_scene' | 'multi_scene',
+  executedRoute: 'avatar' | 'single_scene' | 'multi_scene',
+): void {
+  if (selectedProductionRoute !== executedRoute) {
+    throw new Error(
+      `Route mismatch: decision selected ${selectedProductionRoute} but executed ${executedRoute}`,
+    )
+  }
 }
 
 export async function persistRouteDecision(
@@ -56,11 +82,11 @@ export async function persistRouteDecision(
       selected_route: parsed.decision.selectedRoute,
       candidate_routes: parsed.decision.candidates,
       reason_codes: parsed.decision.reasonCodes,
-      evidence: parsed.decision.evidence,
+      evidence: parsed.decision.signalSummaries.map((signal) => ({ signal })),
       missing_information: parsed.decision.missingInformation,
-      needs_clarification: parsed.decision.needsClarification,
+      needs_clarification: parsed.decision.clarificationRequired,
       confidence: parsed.decision.confidence,
-      rationale: parsed.decision.rationale,
+      rationale: parsed.decision.reasonCodes.join(', '),
       model_id: parsed.decision.modelId,
       prompt_version: parsed.decision.promptVersion,
       routing_policy_version: parsed.decision.policyVersion,
@@ -82,7 +108,7 @@ export async function recordRouteDecisionOutcome(
   input: Readonly<{
     decisionId: string
     outcome: RouteDecisionOutcome
-    outcomeRoute: VideoRoute
+    outcomeRoute: string
     reviewerLabel?: string | null
   }>,
 ): Promise<void> {
@@ -90,7 +116,7 @@ export async function recordRouteDecisionOutcome(
   const { error } = await client
     .from('agent_route_decisions')
     .update({
-      outcome,
+      outcome: outcome === 'route_mismatch' ? 'failed' : outcome === 'cancelled' ? 'failed' : outcome,
       outcome_route: input.outcomeRoute,
       executed_at: new Date().toISOString(),
       reviewer_label: input.reviewerLabel ?? null,
@@ -98,23 +124,4 @@ export async function recordRouteDecisionOutcome(
     })
     .eq('id', input.decisionId)
   if (error) throw new Error(error.message)
-}
-
-export function buildPersistableDecisionInput(
-  input: DecideVideoRouteInput,
-): SanitizedVideoRouteInput {
-  return sanitizeVideoRouteInput(input)
-}
-
-export async function getRouteDecisionById(
-  client: SupabaseClient,
-  decisionId: string,
-): Promise<Record<string, unknown> | null> {
-  const { data, error } = await client
-    .from('agent_route_decisions')
-    .select('*')
-    .eq('id', decisionId)
-    .maybeSingle()
-  if (error) throw new Error(error.message)
-  return data
 }

@@ -14,19 +14,15 @@ This spike ships three deliverables against ENG-186:
 
 ## Scope A — Decision ledger
 
+Uses Ken’s Phase A `RouteDecision` schema (`decision-schema.ts`) + `evaluateVideoRoute`.
+Phase B adds:
+
 | Field | Source |
 | --- | --- |
-| `decision_type` | `video_route` |
-| `selected_route` | `evaluateVideoRoutePolicy().selectedRoute` |
-| `candidate_routes` | Normalized scores for avatar / single_scene / multi_scene |
-| `reason_codes` | Stable enum (`avatar_feasible`, `script_over_avatar_cap`, …) |
-| `evidence` | Grounded signals (`script_length_N`, `explicit_format_scene`, …) |
-| `missing_information` | e.g. `spoken_script_for_avatar`, `video_length_or_format_intent` |
-| `confidence` | Margin-based score with ambiguity penalty |
-| `model_id` | `rule-based` (deterministic policy) |
-| `prompt_version` | `generate-video-tool-v1` |
-| `routing_policy_version` | `video-route-v1` |
-| Linkage | `workspace_id`, `task_id`, `conversation_id`, `tool_call_id` |
+| Persisted row | `agent_route_decisions` |
+| Schema | Phase A `routeDecisionSchema` |
+| Production mapping | `multi_scene_storyboard` → `multi_scene` |
+| Execution | still `decideVideoRoute` (fail closed if Phase A mapping disagrees) |
 
 Sensitive-data posture:
 

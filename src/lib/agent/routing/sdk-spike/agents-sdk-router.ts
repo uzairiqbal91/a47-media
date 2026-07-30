@@ -8,8 +8,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 
-import { evaluateVideoRoutePolicy } from '../video-route-policy'
-import type { DecideVideoRouteInput } from '@/lib/agent/video/route-video'
+import { evaluateVideoRoute } from '../video-routing-policy'
 
 export const AGENTS_SDK_SPIKE_VERSION = 'eng-186-sdk-spike-v1' as const
 
@@ -54,15 +53,16 @@ export async function probeAgentsSdkCompatibility(
     notes.push('No OpenRouter key in env — skipping live SDK invocation.')
   }
 
-  const sampleInput: DecideVideoRouteInput = {
-    videoConfig: { presenterAvatarId: 'preset-1', voiceSlug: 'ali' },
-    script: 'Quick update.',
-  }
-  const ruleDecision = evaluateVideoRoutePolicy(sampleInput)
+  const ruleDecision = evaluateVideoRoute({
+    subject: 'Quick update.',
+    sourceKind: 'article',
+    presenterConfigured: true,
+    scriptCharacterCount: 20,
+  })
   const deterministicParityWithRulePolicy = ruleDecision.selectedRoute === 'avatar'
 
   notes.push(
-    'Production routing remains rule-based (video-route-v1); SDK would add orchestration/tracing only.',
+    'Production routing remains rule-based (Phase A video-routing/1.0.0); SDK would add orchestration/tracing only.',
   )
   notes.push(
     'Durable runtime controls (workspace auth, effect CAS, credit dedupe) must stay in Supabase — not in SDK.',

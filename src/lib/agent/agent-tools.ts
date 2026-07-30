@@ -63,13 +63,14 @@ import {
 import { callOpenRouterVision, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
 import {
   assertExecutedRouteMatches,
-} from './routing/decision-types'
-import {
-  buildPersistableDecisionInput,
   persistRouteDecision,
   recordRouteDecisionOutcome,
 } from './routing/decision-store'
-import { evaluateVideoRoutePolicy } from './routing/video-route-policy'
+import {
+  buildVideoRouteDecision,
+  decideVideoRoutingInputFromToolArgs,
+} from './routing/video-decision-adapter'
+import { decideVideoRoute } from './video/route-video'
 import { submitSingleScene } from './video/submit-single-scene'
 import { buildAgentStoryboard, StoryboardError } from './video/build-storyboard'
 import { renderApprovedScenes } from './video/render-scenes'
@@ -2101,8 +2102,24 @@ async function executeGenerateVideo(
     wantsAvatar,
   }
   const startedAt = Date.now()
-  const structuredDecision = evaluateVideoRoutePolicy(routeInput)
-  const decision = { route: structuredDecision.selectedRoute, reason: structuredDecision.rationale }
+  // Production executor remains decideVideoRoute. Phase A evaluateVideoRoute is persisted in
+  // parallel for audit; the adapter maps Ken route names onto production routes and we fail
+  // closed if the two disagree (policy drift).
+  const decision = decideVideoRoute(routeInput)
+  const audit = buildVideoRouteDecision({
+    workspaceId,
+    conversationId: conversationId ?? context?.agentTaskId ?? workspaceId,
+    taskId: context?.agentTaskId ?? null,
+    toolCallId: context?.toolCallId ?? null,
+    routingInput: decideVideoRoutingInputFromToolArgs({
+      prompt,
+      script,
+      requestedSeconds,
+      explicitFormat,
+      wantsAvatar,
+      presenterConfigured: Boolean(video.presenterAvatarId && video.voiceSlug),
+    }),
+  })
 
   let decisionId: string | null = null
   if (context?.toolCallId) {
@@ -2111,8 +2128,14 @@ async function executeGenerateVideo(
       taskId: context.agentTaskId ?? null,
       conversationId: conversationId ?? null,
       toolCallId: context.toolCallId,
-      decision: structuredDecision,
-      decisionInput: buildPersistableDecisionInput(routeInput),
+      decision: audit.decision,
+      decisionInput: {
+        presenterConfigured: Boolean(video.presenterAvatarId && video.voiceSlug),
+        scriptLength: script?.trim().length ?? 0,
+        requestedSeconds,
+        explicitFormat,
+        wantsAvatar,
+      },
       latencyMs: Date.now() - startedAt,
     })
     decisionId = persisted.id
@@ -2130,8 +2153,18 @@ async function executeGenerateVideo(
     })
   }
 
+  if (audit.productionRoute == null) {
+    await finalizeRouteOutcome(decision.route, 'route_mismatch')
+    return {
+      success: false,
+      error: audit.policy.clarificationRequired
+        ? `Clarification required: ${audit.policy.missingInformation.join(', ') || 'missing video inputs'}`
+        : 'Routing policy did not select an executable video route.',
+    }
+  }
+
   try {
-    assertExecutedRouteMatches(structuredDecision, decision.route)
+    assertExecutedRouteMatches(audit.productionRoute, decision.route)
   } catch (error) {
     await finalizeRouteOutcome(decision.route, 'route_mismatch')
     return {
