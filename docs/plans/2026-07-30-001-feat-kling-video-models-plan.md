@@ -47,6 +47,8 @@ A second, non-price reason: Seedance 2.0 gates real or AI faces behind BytePlus 
 
 - **Ship `hidden: true` until live-validated.** Matches Gemini Omni Flash and `seedance-2-0-fast`.
 
+- **Kling is prepaid, not consumption-billed, so utilisation is a margin input.** Kling sells expiring unit packages — 100 or 1,000 units at $0.098/unit with 30-day validity, or 5,000 to 60,000 units at $0.140 falling to $0.126/unit with 180-day validity. There is no pay-as-you-go tier and no rollover or extension. Effective cost is therefore `unit price / utilisation`, unlike BytePlus and DashScope which bill only what we consume. Buy in sizes we expect to consume at least 70% of inside the validity window, and start on the $9.80 trial.
+
 ### Requirements
 
 **Model exposure**
@@ -61,27 +63,28 @@ A second, non-price reason: Seedance 2.0 gates real or AI faces behind BytePlus 
 
 - R6. Kling generations bill on the existing resolution-only rate — 1 credit per second at 720p, 2 at 1080p — with no change to `calculateVideoCreditCost`.
 - R7. Seedance 2.0 remains 720p-only; this brief does not add a 1080p option to it.
-- R8. Every exposed Kling configuration clears a positive margin at the Enterprise per-credit rate.
+- R8. Every exposed Kling configuration clears a positive margin at the Enterprise per-credit rate, assessed at the *effective* unit price after breakage rather than the purchased unit price.
+- R9. Kling submissions respect the package's bundled concurrency ceiling — 5 on trial, 20 on standard — through the same global queue that bounds BytePlus jobs.
 
 **Integration safety**
 
-- R9. Kling's CDN hostname is added to the SSRF allowlist, `media-src`, and `connect-src`. All three, or the failure is silent.
-- R10. A widening migration for the model and provider CHECK constraints on `ai_video_generations` is written for manual application before any Kling row is inserted.
-- R11. Provider behavior is driven by config flags (`requiresImage`, `requiresReferences`, `supportsAudio`, `provider`), never by hardcoded model-ID string comparisons in route or form code.
-- R12. Credits deduct upfront and refund on failure, and completion is claimed by compare-and-swap so webhook and poll paths cannot double-process a row.
-- R13. If Kling's output URL expires or embeds our credential, the video is reuploaded to our storage before the row is marked `completed`.
-- R14. If Kling's API has no negative-prompt field, negatives ride inline through the shared Seedance prompt kit rather than a second bespoke path.
+- R10. Kling's CDN hostname is added to the SSRF allowlist, `media-src`, and `connect-src`. All three, or the failure is silent.
+- R11. A widening migration for the model and provider CHECK constraints on `ai_video_generations` is written for manual application before any Kling row is inserted.
+- R12. Provider behavior is driven by config flags (`requiresImage`, `requiresReferences`, `supportsAudio`, `provider`), never by hardcoded model-ID string comparisons in route or form code.
+- R13. Credits deduct upfront and refund on failure, and completion is claimed by compare-and-swap so webhook and poll paths cannot double-process a row.
+- R14. If Kling's output URL expires or embeds our credential, the video is reuploaded to our storage before the row is marked `completed`.
+- R15. If Kling's API has no negative-prompt field, negatives ride inline through the shared Seedance prompt kit rather than a second bespoke path.
 
 **Non-regression**
 
-- R15. `autoModel`, Story Studio shot routing, and reel b-roll defaults are unchanged — Seedance and HappyHorse remain the routed models everywhere.
+- R16. `autoModel`, Story Studio shot routing, and reel b-roll defaults are unchanged — Seedance and HappyHorse remain the routed models everywhere.
 
 ### Acceptance Examples
 
 - AE1. Audio default. **Covers R3.** **Given** a user selects Kling 3.0 with no options changed, **when** they submit, **then** the request is silent and billed at 1 credit per second at 720p.
 - AE2. Audio opt-in. **Covers R3, R6.** **Given** a user enables the audio toggle on Kling 3.0, **when** they submit at 720p, **then** audio is requested and the credit charge is unchanged, absorbing the higher provider cost into margin.
 - AE3. Resolution asymmetry. **Covers R4, R7.** **Given** a user opens the model picker, **when** they select Seedance 2.0, **then** only 720p is offered; **when** they select any Kling model, **then** 720p and 1080p are both offered.
-- AE4. Missing migration. **Covers R10.** **Given** the CHECK-constraint migration has not been applied, **when** a Kling generation is submitted, **then** the insert fails and the user's credits are refunded rather than silently consumed.
+- AE4. Missing migration. **Covers R11.** **Given** the CHECK-constraint migration has not been applied, **when** a Kling generation is submitted, **then** the insert fails and the user's credits are refunded rather than silently consumed.
 
 ### Success Criteria
 
@@ -107,7 +110,8 @@ A second, non-price reason: Seedance 2.0 gates real or AI faces behind BytePlus 
 ### Dependencies and Assumptions
 
 - **Kling API access is a hard prerequisite.** Signup is self-serve; nothing below it can start.
-- **The published rates are list prices.** Both Kling and BytePlus negotiate volume and committed-spend discounts, so real per-second cost may be lower than every figure here. Discounts only improve the case.
+- **Kling's effective unit price depends on which package we buy, and on how much of it we use.** $0.140/unit at list (Standard 1-2), $0.126 at Standard 3-5, $0.098 on the first-buy trial. Every per-second figure below is quoted at the $0.140 list rate, so the realistic steady state is roughly 10% cheaper. Breakage cuts the other way: a package consumed at 60% costs `$0.126 / 0.6 = $0.21` per used unit, which pushes the most expensive Kling configuration negative at Enterprise. Breakeven utilisation at Enterprise is about 45% for Kling 3.0 silent and about 68% for the worst configuration.
+- **BytePlus rates are also list.** Its concurrency and creation rights are negotiated against annual spend, so real cost there may also be lower. Discounts on either side only improve the case.
 - **Seedance's per-second figures assume 24fps.** Its cost is token-based on width x height x fps x duration, and we send no fps parameter anywhere in the video path, so the BytePlus default applies. At 30fps, Seedance 720p would rise to roughly $0.19/s. Kling bills flat per second and is unaffected.
 - **Aspect ratio does not change cost.** 9:16 at 720p is 720x1280, the same pixel count as 1280x720.
 - **Capability assumptions, all unverified.** The Kling docs site is a client-rendered shell with no scrapable API content, so first-and-last-frame support, submit shape, auth model, output-URL behavior, CDN hostname, failed-generation billing, concurrency limits, duration bounds, and aspect-ratio support are all unknown. R13 and R14 are written conditionally for this reason.
@@ -132,7 +136,21 @@ Key Flows are omitted: the submit, poll, and completion sequence depends entirel
 
 ### Sources and Research
 
-- Kling rate card: `kling.ai/dev/pricing`, read as server-rendered JSON. Billing basis 1 Unit = $0.14, per second. Every row cross-checks against Units x $0.14.
+- Kling rate card: `kling.ai/dev/pricing`, read as server-rendered JSON. Billing basis 1 Unit = $0.14 per second at list. Every row cross-checks against Units x $0.14.
+- Kling purchasing is prepaid packages only — no pay-as-you-go tier:
+
+  | Package | Price | Units | $/unit | Validity | Concurrency |
+  |---|---|---|---|---|---|
+  | Trial | 9.80 | 100 | 0.098 | 30 days | 5 |
+  | Trial | 98 | 1,000 | 0.098 | 30 days | 5 |
+  | Standard 1 | 700 | 5,000 | 0.140 | 180 days | 20 |
+  | Standard 2 | 2,100 | 15,000 | 0.140 | 180 days | 20 |
+  | Standard 3 | 3,780 | 30,000 | 0.126 | 180 days | 20 |
+  | Standard 4 | 5,670 | 45,000 | 0.126 | 180 days | 20 |
+  | Standard 5 | 7,560 | 60,000 | 0.126 | 180 days | 20 |
+
+  Trial discount is first-buy only, capped at 5 purchases. No rollover or extension on either tier. The $9.80 trial buys roughly 167 seconds of 720p silent Kling 3.0 at 0.6 units per second, which is enough to resolve the capability unknowns above.
+- The package header reads "Full Video Capabilities Included" and lists Text-to-Video, Image-to-Video, Multi-image-to-Video, Multi-element Video Editing, Video Extension, Avatar, and Lip Sync. Capability access therefore appears bundled into the package rather than sold as a separate licence, unlike BytePlus Advanced Creation Rights. This does not settle whether real-person likenesses are permitted, which is a moderation question the pricing page cannot answer.
 - Seedance 2.0 rate card: BytePlus ModelArk pricing docs. Token-based at $7.0/M tokens for 720p without video input, $7.7/M for 1080p. Their published per-second figures reproduce from their own formula: 720p 5s = 108,000 tokens = $0.756 against a published $0.76.
 - Verified per-second cost, USD:
 
