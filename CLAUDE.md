@@ -1,6 +1,6 @@
 # A47 Media
 
-*Last Updated: July 24, 2026*
+*Last Updated: July 27, 2026*
 
 The **agentic newsroom for digital publishers**: six AI agents run a publisher's content operation — source to verified, on-brand, multi-format story at $0.20 each, in the masthead's voice via the "House Lens" system, no editors in the loop.
 
@@ -96,6 +96,16 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - **Side-effecting work goes through the durable effect ledger**, not a plain tool call. `indeterminate` is a real state and is NOT `failed`: it means submitted-outcome-unknown, so it may still resolve either way. The reconcile cron **escalates an `indeterminate` effect for a human and never refunds** — only the media handler populates `refundedCredits`. Detection, not self-healing.
 - **`idempotencyKey` ≠ exactly-once** — the deduct carries a stable `p_dedupe_id` derived from the operation (not the attempt), so a step retry can't double-charge. That bounds a stranded charge to one; it does not return it.
 - **No remaining-budget gate exists.** `registration.timeoutMs` is a per-call ceiling enforced only on the isolated-executor HTTP path — the default embedded topology skips it and the executor reads it not at all. A deduct-first handler's vendor timeout must be provably shorter than a **declared** enclosing ceiling — [convention](docs/solutions/conventions/a-budget-checked-between-awaits-does-not-bound-the-call.md) · [instance](docs/solutions/logic-errors/paid-agent-tool-bounded-only-by-its-own-timeout.md).
+
+### Mission Control Routing Foundation (ENG-186)
+- **Two-stage routing, existing generators**: normalized intent first selects `text | carousel | image | audio | video`; non-video routes map to the existing `generate_full_pipeline` modality, while video maps to `generate_video` and then `paper_explainer | avatar | single_scene | multi_scene_storyboard`. Do NOT introduce parallel carousel, infographic, audio, text, or video generators.
+- **Safe rationale, never private reasoning**: route decisions use versioned candidates, reason codes, confidence, clarification state, and missing-information fields. Do not store or expose chain-of-thought.
+- **Phase A is intentionally dormant**: `src/lib/agent/routing/` policies and corpora are pure/offline and must not be imported by the live Mission Control runtime until the durable ENG-19 interfaces are stable. Phase B owns `decisionId → toolCallId → task events` correlation.
+- **Route names are NOT production names — the Phase B adapter must map them.** The policy's `multi_scene_storyboard` is production `decideVideoRoute`'s **`multi_scene`**; the other three (`paper_explainer`, `avatar`, `single_scene`) match by name. Wiring the adapter on string equality will silently drop every storyboard route.
+- **`avatar` requires a real script, not just a presenter.** Eligibility is `presenter && 0 < scriptCharacterCount <= AVATAR_SCRIPT_CHARACTER_LIMIT` — both bounds. `scriptCharacterCount` defaults to `0`, so an upper-bound-only check made a scriptless presenter avatar-eligible while production falls through to multi-scene; the corpora passed 16/16 without catching it. When a presenter is in play but no script is supplied, the multi-scene fallback emits `avatar_script_missing` so the trace explains the skip.
+- **Test both levels**: `npm run eval:agent-media-routing` covers the five top-level media families; `npm run eval:agent-video-routing` covers video sub-routing. The checked-in conversation text documents each label; current harnesses evaluate normalized inputs, not raw-chat LLM interpretation.
+- **Manual inspection**: `npm run eval:agent-media-routing -- --subject "Create a seven-slide LinkedIn carousel" --slides 7` prints the selected route, existing tool/modality mapping, candidates, reason codes, confidence, and clarification result without provider calls or credit spend.
+- **Reference assets do not choose output format**: a supplied image can guide carousel, image, or video production, but a reference alone must ask which output the operator wants.
 
 ### Git / Merge Safety
 - After pulling upstream, `git diff HEAD~1 HEAD --stat`; never "accept mine" wholesale on conflicts (recovery: `git show HEAD~1:<file>`).
