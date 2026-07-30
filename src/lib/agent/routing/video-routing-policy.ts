@@ -50,8 +50,13 @@ export function evaluateVideoRoute(input: VideoRoutingInput): VideoRoutingResult
   const subject = input.subject.trim()
   const scriptLength = input.scriptCharacterCount ?? 0
   const paperEligible = input.sourceKind === 'paper' && input.paperExplainerEnabled === true
+  // A presenter alone is not enough: production decideVideoRoute needs a real script and
+  // falls through to multi_scene without one, so avatar requires BOTH bounds. Checking only
+  // the upper bound made scriptCharacterCount's `?? 0` default silently avatar-eligible.
+  const presenterInPlay = input.presenterRequested === true || input.presenterConfigured === true
   const avatarEligible = (
-    (input.presenterRequested === true || input.presenterConfigured === true)
+    presenterInPlay
+    && scriptLength > 0
     && scriptLength <= AVATAR_SCRIPT_CHARACTER_LIMIT
   )
   const singleSceneEligible = (
@@ -80,9 +85,11 @@ export function evaluateVideoRoute(input: VideoRoutingInput): VideoRoutingResult
       [
         ...(input.presenterRequested ? ['presenter_requested'] as const : []),
         ...(input.presenterConfigured ? ['presenter_configured'] as const : []),
-        scriptLength <= AVATAR_SCRIPT_CHARACTER_LIMIT
-          ? 'avatar_script_within_limit'
-          : 'avatar_script_too_long',
+        scriptLength === 0
+          ? 'avatar_script_missing'
+          : scriptLength <= AVATAR_SCRIPT_CHARACTER_LIMIT
+            ? 'avatar_script_within_limit'
+            : 'avatar_script_too_long',
       ],
     ),
     candidate(
@@ -154,6 +161,16 @@ export function evaluateVideoRoute(input: VideoRoutingInput): VideoRoutingResult
     candidates,
     'multi_scene_storyboard',
     [
+      // Explain why avatar was skipped when a presenter WAS in play — otherwise the trace
+      // for a scriptless presenter request never mentions the presenter at all.
+      ...(presenterInPlay && scriptLength === 0
+        ? [
+            input.presenterRequested === true
+              ? ('presenter_requested' as const)
+              : ('presenter_configured' as const),
+            'avatar_script_missing' as const,
+          ]
+        : []),
       ...(scriptLength > AVATAR_SCRIPT_CHARACTER_LIMIT
         ? ['avatar_script_too_long'] as const
         : []),

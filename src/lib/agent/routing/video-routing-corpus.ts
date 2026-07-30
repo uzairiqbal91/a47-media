@@ -180,6 +180,28 @@ export const VIDEO_ROUTING_CORPUS: VideoRoutingCorpus = {
       },
     },
     {
+      id: 'configured-presenter-no-script',
+      description: 'A configured presenter without a script does not enter the avatar route.',
+      tags: ['clear', 'safety'],
+      conversation: [
+        { role: 'user', content: 'Put together a video about the new funding round.' },
+      ],
+      input: {
+        subject: 'Put together a video about the new funding round.',
+        sourceKind: 'article',
+        presenterConfigured: true,
+      },
+      expected: {
+        acceptableRoutes: ['multi_scene_storyboard'],
+        clarificationRequired: false,
+        requiredReasonCodes: [
+          'presenter_configured',
+          'avatar_script_missing',
+          'long_or_multiscene_request',
+        ],
+      },
+    },
+    {
       id: 'avatar-script-too-long',
       description: 'A long script does not silently enter the avatar route.',
       tags: ['clear', 'safety'],
