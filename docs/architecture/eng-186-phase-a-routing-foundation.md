@@ -80,8 +80,10 @@ ENG-19 owns:
 - effect claims and paid-tool idempotency;
 - retry, resume, and reconciliation.
 
-Phase B will attach a committed `decisionId` to the durable tool call after the
-ENG-19 interfaces are stable.
+Phase B attaches a committed video `RouteDecision` to `generate_video` when a
+`toolCallId` is present (`agent_route_decisions`), while execution remains on
+production `decideVideoRoute` with fail-closed drift checks. Top-level media
+routing stays offline until a dedicated wiring PR.
 
 ## Non-goals
 
@@ -91,4 +93,3 @@ ENG-19 interfaces are stable.
 - Rewriting `generate_video`.
 - Rewriting carousel, infographic, text, or audio generation.
 - Enabling the planned paper-explainer route.
-- Applying database migrations.

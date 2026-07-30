@@ -86,7 +86,9 @@ export async function persistRouteDecision(
       missing_information: parsed.decision.missingInformation,
       needs_clarification: parsed.decision.clarificationRequired,
       confidence: parsed.decision.confidence,
-      rationale: parsed.decision.reasonCodes.join(', '),
+      rationale: parsed.decision.reasonCodes.length > 0
+        ? parsed.decision.reasonCodes.join(', ')
+        : (parsed.decision.clarificationRequired ? 'clarification_required' : 'route_selected'),
       model_id: parsed.decision.modelId,
       prompt_version: parsed.decision.promptVersion,
       routing_policy_version: parsed.decision.policyVersion,
@@ -113,10 +115,12 @@ export async function recordRouteDecisionOutcome(
   }>,
 ): Promise<void> {
   const outcome = routeDecisionOutcomeSchema.parse(input.outcome)
+  const persistedOutcome =
+    outcome === 'cancelled' ? 'failed' : outcome
   const { error } = await client
     .from('agent_route_decisions')
     .update({
-      outcome: outcome === 'route_mismatch' ? 'failed' : outcome === 'cancelled' ? 'failed' : outcome,
+      outcome: persistedOutcome,
       outcome_route: input.outcomeRoute,
       executed_at: new Date().toISOString(),
       reviewer_label: input.reviewerLabel ?? null,

@@ -10,7 +10,10 @@ CREATE TABLE public.agent_route_decisions (
   conversation_id uuid REFERENCES public.agent_conversations(id) ON DELETE SET NULL,
   tool_call_id text NOT NULL CHECK (length(btrim(tool_call_id)) > 0 AND length(tool_call_id) <= 500),
   decision_type text NOT NULL CHECK (length(btrim(decision_type)) > 0 AND length(decision_type) <= 100),
-  selected_route text NOT NULL CHECK (length(btrim(selected_route)) > 0 AND length(selected_route) <= 100),
+  selected_route text CHECK (
+    selected_route IS NULL
+    OR (length(btrim(selected_route)) > 0 AND length(selected_route) <= 100)
+  ),
   candidate_routes jsonb NOT NULL DEFAULT '[]'::jsonb,
   reason_codes text[] NOT NULL DEFAULT '{}',
   evidence jsonb NOT NULL DEFAULT '[]'::jsonb,
@@ -31,7 +34,11 @@ CREATE TABLE public.agent_route_decisions (
   cost_usd numeric(12, 6) CHECK (cost_usd IS NULL OR cost_usd >= 0),
   created_at timestamptz NOT NULL DEFAULT now(),
   executed_at timestamptz,
-  reviewed_at timestamptz
+  reviewed_at timestamptz,
+  CHECK (
+    (needs_clarification = true AND selected_route IS NULL)
+    OR (needs_clarification = false AND selected_route IS NOT NULL)
+  )
 );
 
 CREATE UNIQUE INDEX agent_route_decisions_task_tool_type_unique
