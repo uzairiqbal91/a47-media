@@ -7,7 +7,7 @@
  * dispatch ternary cannot reintroduce that class of bug for Kling.
  */
 import { describe, it, expect } from 'vitest'
-import { buildKlingEnhanceSystemPrompt } from '@/app/api/ai-videos/enhance-prompt/route'
+import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
 
 describe('buildKlingEnhanceSystemPrompt', () => {
   it('embeds the Kling guide, not a Seedance one', () => {
