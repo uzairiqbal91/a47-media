@@ -552,7 +552,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       <div className="px-6 py-4 border-b border-border">
         <div className="flex items-center justify-between mb-2">
           <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
-            {isGoogleEdit ? 'Describe the edit' : isI2V ? 'Describe the motion' : isR2V ? 'Describe the scene' : 'Describe your video'}
+            {isGoogleEdit ? 'Describe the edit' : isI2V ? 'Describe the motion' : isR2V ? 'Describe the scene' : klingMotion ? 'Describe outfit, scene & extras' : 'Describe your video'}
           </label>
           <div className="flex items-center gap-2">
             {/* Camera-move picker — inserts a validated CAMERA_VOCAB move into the prompt. */}
@@ -612,9 +612,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           onChange={e => setPrompt(e.target.value)}
           placeholder={
             isGoogleEdit ? 'Make the mirror ripple when she touches it. Keep everything else the same...'
+            : klingMotion ? 'A man in an emerald green suit, dancing in a sunlit plaza, palm trees behind... (motion comes from your video)'
             : isI2V ? 'The subject slowly turns to face the camera, hair blowing in the wind...'
             : isR2V ? 'The character walks through a neon-lit cyberpunk street at night...'
             : isGoogleModel ? 'A cinematic aerial push-in over a newsroom at night, warm light, ambient hum — single unbroken shot...'
+            : isKlingProvider ? 'One continuous take: a young chef in a white apron plates a dish in a warm bistro kitchen, camera slowly pushing in...'
             : 'A cinematic aerial shot of a newsroom at night, warm lights glowing through glass windows...'
           }
           className={cn(
@@ -627,9 +629,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           maxLength={maxPromptChars + 100}
         />
 
-        {/* Enhance prompt button — Seedance only (Wan uses DashScope's native prompt_extend) */}
+        {/* Enhance prompt button — Seedance + Kling (Wan uses DashScope's native prompt_extend).
+            Kling gets its own model-aware system prompt server-side: single-continuous-take
+            rules for 3.0/Turbo/Omni, wardrobe/scene-only rules for Motion Control. */}
         {/* Disabled when video/audio refs are attached — can't analyze those, would produce blind guesses */}
-        {(isSeedance || isSeedance2Model) && prompt.trim().length > 0 && (() => {
+        {(isSeedance || isSeedance2Model || isKlingProvider) && prompt.trim().length > 0 && (() => {
           const hasVideoOrAudioRefs = s2References.some(r => r.type === 'video' || r.type === 'audio')
           return (
             <div className="flex items-center justify-end gap-2 mt-2">

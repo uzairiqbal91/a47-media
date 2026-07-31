@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterVision } from '@/lib/ai/openrouter'
 import { loadSeedanceGuide } from '@/lib/ai/load-seedance-guide'
+import { loadKlingGuide } from '@/lib/ai/load-kling-guide'
+import { AI_VIDEO_MODELS, getModelProvider, getModelAudioDefault, isValidModelId, type ModelId } from '@/lib/ai/ai-video-models'
 import { condensePromptIfNeeded } from '@/lib/ai/condense-prompt'
 import { needsWebSearch } from '@/lib/ai/topic-classifier'
 import { searchTopicContext } from '@/lib/ai/search-topic-context'
@@ -104,6 +106,50 @@ IMPORTANT: Only use @Image/@Video/@Audio N references if the user mentions refer
 Return ONLY the enhanced prompt text. No explanations, no markdown, no quotes around it. Just the prompt itself.`
 }
 
+/**
+ * Kling system prompt (ENG-205) — built from the distilled official guide
+ * (docs/kling-prompt-guide.md). Model-aware via registry flags, not model-ID strings in
+ * spirit: Motion Control gets the wardrobe/scene-only contract (the motion video owns all
+ * movement), everything else gets the single-continuous-take contract (we submit
+ * multi_shot:false, so shot-list grammar is banned).
+ */
+function buildKlingEnhanceSystemPrompt(modelStr: string, charLimit: number): string {
+  const guide = loadKlingGuide()
+  const config = isValidModelId(modelStr) ? AI_VIDEO_MODELS[modelStr] : undefined
+  const isMotionControl = !!config && 'motionControl' in config && config.motionControl === true
+  const label = config?.label ?? 'Kling'
+
+  if (isMotionControl) {
+    return `You are an expert prompt writer for ${label} (Kling Motion Control), where a motion reference video drives ALL character movement and a reference image defines the character.
+
+<kling_guide>
+${guide}
+</kling_guide>
+
+## Your contract (Motion Control)
+The prompt must NOT describe motion, actions, dance moves, or expressions — the motion video owns those entirely. Enhance the user's idea into:
+1. Wardrobe/appearance details (concrete colours and garments)
+2. The scene/background where the performance happens
+3. Optionally ONE added element (e.g. "a corgi runs in, circling her feet")
+Keep it short — official examples are one or two sentences. Strip any motion verbs the user wrote for the main character.
+
+## Output
+Return ONLY the enhanced prompt text, under ${charLimit} characters. No explanations, no markdown, no quotes.`
+  }
+
+  return `You are an expert video prompt engineer for ${label}, a video generation model by Kling.
+
+<kling_guide>
+${guide}
+</kling_guide>
+
+## Your contract
+Enhance the user's idea into ONE continuous single take (we disable multi-shot): scene + atmosphere → subject with concrete appearance → action as one continuous flow → camera moves as part of the take. NEVER write shot lists, cuts, or transitions. Simple and concrete beats elaborate — clarify and structure the user's idea, don't inflate it.
+
+## Output
+Return ONLY the enhanced prompt text, under ${charLimit} characters. No explanations, no markdown, no quotes.`
+}
+
 export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -126,13 +172,18 @@ export async function POST(request: NextRequest) {
   const modelStr = typeof model === 'string' ? model : 'seedance-1-5'
   const isWanModel = modelStr.startsWith('wan')
   const isSeedance2 = modelStr.startsWith('seedance-2-0')
+  const isKlingModel = getModelProvider(modelStr) === 'kling'
+  const isKlingMotion = isKlingModel && isValidModelId(modelStr)
+    && 'motionControl' in AI_VIDEO_MODELS[modelStr] && (AI_VIDEO_MODELS[modelStr] as { motionControl?: boolean }).motionControl === true
   const videoDuration = typeof duration === 'number' && duration >= 2 && duration <= 15 ? duration : 5
   // The model's real prompt-char budget (matches ai-video-models maxPromptChars).
   // Used for BOTH input acceptance and output condensing, so enhance never refuses
   // a prompt the model itself would accept (the old hardcoded 2000 cap rejected
   // valid 2000-5000 char prompts on Seedance 2.0 / Wan / HappyHorse, and dead-ended
   // re-enhancing because enhance could OUTPUT up to 5000 but only ACCEPT 2000).
-  const charLimit = isWanModel ? 5000 : isSeedance2 ? 5000 : 1500
+  // Kling: 2500 (its hard cap is 3072 and the negative tail folds in after validation) —
+  // before the Kling arm existed, Kling fell through to the Seedance guide at 1500.
+  const charLimit = isWanModel ? 5000 : isSeedance2 ? 5000 : isKlingModel ? 2500 : 1500
 
   if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
     return NextResponse.json({ error: 'Prompt is required' }, { status: 400 })
@@ -153,24 +204,40 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const systemPrompt = isWanModel
-      ? buildWanEnhanceSystemPrompt(modelStr, charLimit)
-      : buildEnhanceSystemPrompt(isSeedance2 ? '2.0' : '1.5')
+    const systemPrompt = isKlingModel
+      ? buildKlingEnhanceSystemPrompt(modelStr, charLimit)
+      : isWanModel
+        ? buildWanEnhanceSystemPrompt(modelStr, charLimit)
+        : buildEnhanceSystemPrompt(isSeedance2 ? '2.0' : '1.5')
 
     // Wan models: off-the-shelf — just pass the raw prompt, no pre-passes
     let userPrompt: string
     if (isWanModel) {
       userPrompt = `User's video idea:\n${inputPrompt}`
     } else {
-      const audioContext = generateAudio
-        ? 'The video will have audio enabled, so include sound design elements (dialogue, SFX, BGM) where appropriate.'
-        : 'The video will be silent (no audio), so focus only on visual descriptions — no dialogue, voiceover, or sound cues.'
+      // Kling contexts diverge from Seedance's: we submit multi_shot:false, so "multi-shot
+      // structure OK" would coach the exact grammar the submission disables; Turbo's audio
+      // is always on regardless of the toggle; and Motion Control prompts carry no audio or
+      // duration content at all (the motion video owns both).
+      const klingAlwaysAudio = isKlingModel && !isKlingMotion && isValidModelId(modelStr)
+        && getModelAudioDefault(modelStr as ModelId) === undefined // Turbo: no toggle, native audio always on
+      const audioContext = isKlingMotion
+        ? 'Do not write dialogue, voiceover, or sound cues — Motion Control audio is the motion video\'s own soundtrack (kept or dropped by a setting, not the prompt).'
+        : (generateAudio || klingAlwaysAudio)
+          ? isKlingModel
+            ? 'The video will have native audio. Dialogue uses speaker-plus-tone tags — e.g. `Mom (softly, surprised): line` — and BGM/ambient sound can be described directly. Supported languages: Chinese, English, Japanese, Korean, Spanish (others get translated to English).'
+            : 'The video will have audio enabled, so include sound design elements (dialogue, SFX, BGM) where appropriate.'
+          : 'The video will be silent (no audio), so focus only on visual descriptions — no dialogue, voiceover, or sound cues.'
 
-      const durationContext = videoDuration <= 5
-        ? `Video duration: ${videoDuration}s — keep it SIMPLE. One clear action, one camera movement max, NO multi-shot structure.`
-        : videoDuration <= 8
-          ? `Video duration: ${videoDuration}s — moderate complexity. 1-2 actions, one camera movement, 2 shots max.`
-          : `Video duration: ${videoDuration}s — can handle more complexity. 2-3 actions, multi-shot structure OK.`
+      const durationContext = isKlingMotion
+        ? 'Output duration follows the motion video — do not mention duration or pacing.'
+        : isKlingModel
+          ? `Video duration: ${videoDuration}s as ONE continuous single take — never shots, cuts, or transitions. ${videoDuration <= 5 ? 'Keep it to one clear action and at most one camera move.' : 'The action can develop through the take, but it stays one unbroken shot.'}`
+          : videoDuration <= 5
+            ? `Video duration: ${videoDuration}s — keep it SIMPLE. One clear action, one camera movement max, NO multi-shot structure.`
+            : videoDuration <= 8
+              ? `Video duration: ${videoDuration}s — moderate complexity. 1-2 actions, one camera movement, 2 shots max.`
+              : `Video duration: ${videoDuration}s — can handle more complexity. 2-3 actions, multi-shot structure OK.`
 
       // Vision pre-pass + web search pre-pass run in parallel (Seedance only)
       const imageInputs: Array<{ url: string; label: string }> = []
@@ -241,7 +308,7 @@ export async function POST(request: NextRequest) {
     }
     let enhanced = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.7,
-      maxTokens: isWanModel ? 800 : 600,
+      maxTokens: isWanModel || isKlingModel ? 800 : 600, // 2500+ char budgets need the headroom
       timeout: 25_000,
     })
 
