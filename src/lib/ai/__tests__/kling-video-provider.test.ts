@@ -170,6 +170,13 @@ describe('classifyKlingFailure', () => {
     expect(classifyKlingFailure({ serviceCode: 1301 })).toBe('moderation')
   })
 
+  it('classifies code-less policy messages as moderation — the async moderation path', () => {
+    expect(classifyKlingFailure({ message: 'triggering the content risk control of the platform' })).toBe('moderation')
+    expect(classifyKlingFailure({ message: 'Triggered the content security policy' })).toBe('moderation')
+    // ...without over-matching ordinary failures
+    expect(classifyKlingFailure({ message: 'internal rendering error' })).toBe('config')
+  })
+
   it('classifies auth, account, and parameter codes as config', () => {
     for (const serviceCode of [1000, 1002, 1004, 1100, 1102, 1103, 1200, 1201, 1203]) {
       expect(classifyKlingFailure({ serviceCode })).toBe('config')
@@ -201,8 +208,13 @@ describe('parseKlingTask', () => {
     expect(failed.failureClass).toBe('retryable')
     expect(failed.billing).toBeUndefined()
 
-    const moderated = parseKlingTask({ id: 't2', status: 'failed', message: 'triggered content security policy' })
-    expect(moderated.failureClass).toBe('config') // message-only, no code — conservative, U6/U7 pass codes when present
+    // Async moderation is message-only — no service code arrives after submit, so the
+    // classifier must recognise the policy phrasing or the COMMON moderation path (generated
+    // content tripping policy) would show users a generic failure.
+    const moderated = parseKlingTask({ id: 't2', status: 'failed', message: 'triggered the content security policy' })
+    expect(moderated.failureClass).toBe('moderation')
+    const riskControl = parseKlingTask({ id: 't3', status: 'failed', message: 'triggering the content risk control of the platform' })
+    expect(riskControl.failureClass).toBe('moderation')
   })
 
   it('never surfaces a videoUrl for a non-succeeded task', () => {

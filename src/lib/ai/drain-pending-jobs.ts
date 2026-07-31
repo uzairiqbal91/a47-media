@@ -133,6 +133,9 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
 
   console.log(`[drain] ${pendingRows.length} pending; slots: ${Array.from(remaining.entries()).map(([p, n]) => `${p}=${n}`).join(' ')}`)
 
+  // Per-cycle DashScope pacing counter (see the dashscope branch below).
+  let dashscopeSubmitted = 0
+
   // 4. Submit each pending row to its provider
   for (const row of pendingRows) {
     const rowProvider = (row as Record<string, unknown>).provider as string | undefined
@@ -242,8 +245,11 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         }
       }
     } else if (rowProvider === 'dashscope') {
-      // DashScope: single API key, bounded submissions per drain to avoid rate limits
-      if (result.submitted >= MAX_DASHSCOPE_PER_DRAIN) {
+      // DashScope: single API key, bounded submissions per drain to avoid rate limits.
+      // Counted per-provider — the old `result.submitted` check counted BytePlus (and would
+      // have counted Kling) submissions against DashScope's pacing budget, so a busy cycle
+      // for another provider starved DashScope for no reason.
+      if (dashscopeSubmitted >= MAX_DASHSCOPE_PER_DRAIN) {
         result.skipped++
         continue
       }
@@ -278,6 +284,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           .eq('id', row.id)
 
         remaining.set('dashscope', (remaining.get('dashscope') ?? 1) - 1)
+        dashscopeSubmitted++
         result.submitted++
         console.log(`[drain] Submitted DashScope job ${row.id} → task ${taskId}`)
       } catch (err) {

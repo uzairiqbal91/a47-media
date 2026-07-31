@@ -224,4 +224,21 @@ describe('drainPendingJobs — Kling failure handling', () => {
     expect(prompt).toBe('a quiet street')
     expect(opts).toMatchObject({ generateAudio: false, resolution: '720p', aspectRatio: '16:9', duration: 5 })
   })
+
+  it('does not count Kling submissions against the DashScope pacing budget', async () => {
+    // 4 Kling rows then a DashScope row: with the old `result.submitted` check, 3+ prior
+    // submissions of ANY provider starved DashScope for the whole cycle.
+    submitKlingJob.mockResolvedValue('kt')
+    submitWanJob.mockResolvedValue('wt')
+    const { client } = makeClient({
+      active: [],
+      pending: [
+        klingRow('k1'), klingRow('k2'), klingRow('k3'), klingRow('k4'),
+        { id: 'd1', publisher_id: 'user-1', prompt: 'p', negative_prompt: null, model: 'wan2.7-t2v', provider: 'dashscope', options: {}, credit_cost: 5, fallback_stage: 0 },
+      ],
+    })
+    const result = await drainPendingJobs(client)
+    expect(submitWanJob).toHaveBeenCalledTimes(1)
+    expect(result.submitted).toBe(5)
+  })
 })

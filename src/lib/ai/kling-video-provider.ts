@@ -91,6 +91,14 @@ export function classifyKlingFailure(input: {
   const msg = (input.message ?? '').toLowerCase()
   if (msg.includes(KLING_OVER_LIMIT_MESSAGE)) return 'retryable'
 
+  // Async moderation is MESSAGE-ONLY: a post-submit content block surfaces as status
+  // 'failed' with a policy message and no service code (the 1301 code only appears on the
+  // HTTP 400 at submit, which sees just the prompt). Without this, the common moderation
+  // path — the generated content tripping policy — would classify as 'config' and show the
+  // user a generic failure instead of the content-policy message. Refund is identical
+  // either way; only the user-facing wording rides on this.
+  if (/content (risk|security|policy)|risk control|content moderation/.test(msg)) return 'moderation'
+
   const code = input.serviceCode
   if (code !== undefined) {
     if (code === 1302 || code === 1303) return 'retryable'          // rate limit / concurrency
