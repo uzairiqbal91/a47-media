@@ -537,6 +537,186 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  // ── Kling (ENG-205) ──────────────────────────────────────────────────────────
+  // All three ship hidden until a live generation is validated end to end.
+  //
+  // `modelId` is NOT the registry key. Kling puts the model in the request PATH
+  // (POST /text-to-video/kling-3.0), so the dotted wire value lives here and the
+  // dashed key follows the seedance-2-0 convention. Do not "correct" one to the other.
+  //
+  // `generateAudio` defaults to FALSE — the only entries in this file that do.
+  // Audio costs +50% on Kling ($0.084 → $0.126/s at 720p) while our credit charge is
+  // resolution-only, so a defaulted-on generation halves margin with no visible symptom.
+  // Every other model here defaults true because audio is free or native on its provider.
+  'kling-3-0': {
+    label: 'Kling 3.0',
+    provider: 'kling' as const,
+    hidden: true as const,
+    modelId: 'kling-3.0',
+    description: 'Kling — first+last frame, optional native audio, 720p/1080p',
+    maxPromptChars: 5000,
+    // Kling has no negative_prompt field; negatives fold inline via the shared prompt kit.
+    // Kept for shape parity with every other entry, same as gemini-omni-flash.
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsFirstLastFrame: true,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '9:16', '1:1'] as const,
+        labels: ['16:9', '9:16', '1:1'] as const,
+        default: '16:9',
+      },
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 3,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        // Capped at 1 — stated rather than defaulted. The submit route derives this as
+        // `options.quantity?.max ?? 2`, so omitting it would silently permit two videos
+        // per submit against a 5-slot provider ceiling.
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+      generateAudio: {
+        label: 'Output sound',
+        type: 'boolean' as const,
+        default: false,
+        help: 'Native audio — costs 50% more per second',
+      },
+    },
+  },
+  'kling-3-0-turbo': {
+    label: 'Kling 3.0 Turbo',
+    provider: 'kling' as const,
+    hidden: true as const,
+    modelId: 'kling-3.0-turbo',
+    description: 'Kling — faster generation; no first/last frame support',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    // Turbo's own docs: "First Frame + Last Frame and Last Frame-only are not supported yet."
+    // So Turbo cannot carry Story Studio seams — that stays on the 3.0 path.
+    supportsFirstLastFrame: false,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '9:16', '1:1'] as const,
+        labels: ['16:9', '9:16', '1:1'] as const,
+        default: '16:9',
+      },
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 3,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+      generateAudio: {
+        label: 'Output sound',
+        type: 'boolean' as const,
+        default: false,
+        help: 'Native audio — costs 50% more per second',
+      },
+    },
+  },
+  'kling-3-0-omni': {
+    label: 'Kling 3.0 Omni',
+    provider: 'kling' as const,
+    hidden: true as const,
+    modelId: 'kling-3.0-omni',
+    description: 'Kling — scene and style reference images, first+last frame',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    // References are OPTIONAL on Omni, so this stays false — `requiresReferences: true`
+    // would make the submit route 400 without them. Omni's whole reason to exist over
+    // 3.0 is `refer_image`, declared below; see supportsReferenceImages.
+    requiresReferences: false as const,
+    supportsFirstLastFrame: true,
+    // Optional scene/style reference images (Kling `refer_image`), max 7 when no reference
+    // video and no video-role elements are present. Distinct from `requiresReferences`
+    // (mandatory, R2V-style) and from Seedance's `supportsMultimodalRefs` (image+video+audio
+    // with roles). No form surface consumes this yet — see ENG-205 notes.
+    supportsReferenceImages: true,
+    maxReferenceImages: 7,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '9:16', '1:1'] as const,
+        labels: ['16:9', '9:16', '1:1'] as const,
+        default: '16:9',
+      },
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 3,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+      generateAudio: {
+        label: 'Output sound',
+        type: 'boolean' as const,
+        default: false,
+        help: 'Native audio — costs 50% more per second',
+      },
+    },
+  },
 } as const
 
 export type ModelId = keyof typeof AI_VIDEO_MODELS
@@ -551,6 +731,7 @@ export const PROVIDER_LABELS: Record<Provider, string> = {
   byteplus: 'BytePlus',
   google: 'Google',
   dashscope: 'DashScope',
+  kling: 'Kling',
 }
 
 /** Tolerant lookup for callers holding an unnarrowed provider string (e.g. a historical DB row). */
