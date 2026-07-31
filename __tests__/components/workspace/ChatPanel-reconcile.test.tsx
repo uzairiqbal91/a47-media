@@ -1,13 +1,14 @@
 /**
- * ChatPanel reconcile + Thinking-clear (#360.2 / #360.3 — U7 / U8).
+ * ChatPanel reconcile (#360.2 — U7).
  *
- * These are the two pure helpers the streaming loop uses:
- *  - reconcileMessages: end-of-turn merge by DB id (preserve the client-only "Content ready" note,
- *    drop transient status and error bubbles, never duplicate).
- *  - stripTrailingStatus: clear the trailing "Thinking…" status the moment output starts.
+ * End-of-turn merge by DB id: preserve the client-only "Content ready" note, drop transient status
+ * and error bubbles, never duplicate.
+ *
+ * ENG-214 removed the companion `stripTrailingStatus` suite along with the helper: `useChat` owns
+ * the live turn now, and nothing on the client creates a trailing `status-*` bubble to strip.
  */
 import { describe, it, expect } from 'vitest'
-import { reconcileMessages, stripTrailingStatus } from '@/components/workspace/ChatPanel'
+import { reconcileMessages } from '@/components/workspace/ChatPanel'
 import type { ChatMessageData } from '@/components/workspace/ChatMessage'
 
 const msg = (over: Partial<ChatMessageData> & { id: string }): ChatMessageData => ({
@@ -67,38 +68,5 @@ describe('reconcileMessages (U7)', () => {
     ]
     const out = reconcileMessages(prev, dbMessages)
     expect(out.map((m) => m.id)).toEqual(['db-user', 'db-tool', 'db-agent'])
-  })
-})
-
-describe('stripTrailingStatus (U8)', () => {
-  it('removes the trailing "Thinking…" status message when the first token lands', () => {
-    const before = [
-      msg({ id: 'user-1', role: 'user', content: 'hi' }),
-      msg({ id: 'status-1', role: 'system', messageType: 'status', content: 'Thinking…' }),
-    ]
-    const after = stripTrailingStatus(before)
-    expect(after.map((m) => m.id)).toEqual(['user-1'])
-  })
-
-  it('removes multiple trailing status bubbles but keeps earlier content', () => {
-    const before = [
-      msg({ id: 'agent-1', content: 'reply' }),
-      msg({ id: 'status-1', role: 'system', messageType: 'status', content: 'Thinking…' }),
-      msg({ id: 'status-2', role: 'system', messageType: 'status', content: 'Working…' }),
-    ]
-    expect(stripTrailingStatus(before).map((m) => m.id)).toEqual(['agent-1'])
-  })
-
-  it('returns the SAME array reference when there is no trailing status (no needless re-render)', () => {
-    const before = [msg({ id: 'agent-1', content: 'reply' })]
-    expect(stripTrailingStatus(before)).toBe(before)
-  })
-
-  it('does not strip a status bubble that is not at the tail', () => {
-    const before = [
-      msg({ id: 'status-1', role: 'system', messageType: 'status', content: 'Thinking…' }),
-      msg({ id: 'agent-1', content: 'reply' }),
-    ]
-    expect(stripTrailingStatus(before).map((m) => m.id)).toEqual(['status-1', 'agent-1'])
   })
 })

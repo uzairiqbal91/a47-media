@@ -109,6 +109,71 @@ describe('A47 WorkflowChatTransport wrapper', () => {
     expect(body).not.toHaveProperty('conversation_id')
   })
 
+  /**
+   * ENG-214 — `useChat` builds ONE transport per chat, but a brand-new chat has no conversation id
+   * until the server mints one and returns it in a header MID-TURN. A value captured at construction
+   * would leave the second message with `conversation_id: undefined`, which the route reads as
+   * "start another conversation" — the same thread would split in two.
+   */
+  it('resolves the conversation-id getter per request, not once at construction', async () => {
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(
+      sseStream([{ type: 'finish', finishReason: 'stop' }]),
+      { headers: { 'x-workflow-run-id': taskId } },
+    ))
+    let current: string | null = null
+    const transport = createA47WorkflowChatTransport({
+      workspaceId,
+      conversationId: () => current,
+      fetch: fetchImpl,
+    })
+    const send = async () => readAll(await transport.sendMessages({
+      chatId: 'chat-1',
+      messages: [{ id: 'u', role: 'user', parts: [{ type: 'text', text: 'hi' }] }] as UIMessage[],
+      trigger: 'submit-message',
+      messageId: undefined,
+      abortSignal: undefined,
+    }))
+
+    await send()
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body)))
+      .not.toHaveProperty('conversation_id')
+
+    current = conversationId // the server answered the first turn with a header
+    await send()
+    expect(JSON.parse(String(fetchImpl.mock.calls[1][1]?.body)))
+      .toMatchObject({ conversation_id: conversationId })
+  })
+
+  /**
+   * ENG-214 — the reconnect is addressed by TASK while the chat is keyed by CONVERSATION, so the
+   * `chatId` the SDK passes is the wrong id; and `resumeStream()` supplies no abort signal, so
+   * without an injected one nothing can tear a reconnected stream down.
+   */
+  it('aims a resume at the caller-supplied task and adopts its abort signal', async () => {
+    const controller = new AbortController()
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(
+      sseStream([{ type: 'finish', finishReason: 'stop' }]),
+      { headers: { 'x-workflow-run-id': taskId } },
+    ))
+    const transport = createA47WorkflowChatTransport({
+      workspaceId,
+      initialStartIndex: -50,
+      taskId: () => taskId,
+      reconnectSignal: () => controller.signal,
+      fetch: fetchImpl,
+    })
+
+    await readAll(await transport.reconnectToStream({
+      chatId: conversationId, // what `useChat` passes: the CHAT id, not the task
+      abortSignal: undefined,
+    }))
+
+    expect(String(fetchImpl.mock.calls[0][0])).toBe(
+      `/api/agent/${workspaceId}/tasks/${taskId}/stream?startIndex=-50`,
+    )
+    expect(fetchImpl.mock.calls[0][1]?.signal).toBe(controller.signal)
+  })
+
   it('forwards pending attachment references with the durable turn request', async () => {
     const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(
       sseStream([{ type: 'finish', finishReason: 'stop' }]),

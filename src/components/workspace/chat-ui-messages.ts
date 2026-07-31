@@ -1,0 +1,148 @@
+import { getToolName, isTextUIPart, isToolUIPart, type UIMessage } from 'ai'
+
+import type { ChatMessageData } from './ChatMessage'
+
+/**
+ * ENG-214 — projection from the AI SDK's message list to the panel's render model.
+ *
+ * `useChat` owns `UIMessage[]` (one message per turn, whose `parts` array grows as the turn
+ * streams). ChatPanel renders `ChatMessageData[]` — one ROW per part, because a tool call and the
+ * text around it are separate bubbles. This module is the whole translation, kept pure so the
+ * chunk-by-chunk behaviour it replaces (`consumeWorkflowStream`) stays testable without a stream.
+ *
+ * The output is byte-compatible with what the bespoke parser produced, because `ToolCallMessage`
+ * derives its spinner/tick/cross state by REGEX over `content` (`"Calling x"` / `"x: Done"` /
+ * `"x: Failed"`) and by `metadata.done` — so these strings are a contract, not cosmetics.
+ */
+
+/** Tool part states that mean "submitted, no outcome yet" — the row renders as a live spinner. */
+const RUNNING_TOOL_STATES = new Set([
+  'input-streaming',
+  'input-available',
+  'approval-requested',
+  'approval-responded',
+])
+
+/**
+ * Row id for a streamed part. Parts carry no id of their own (only the `text-delta` CHUNKS did), so
+ * it is derived from the owning message plus the part's index — stable across re-renders because a
+ * part's index never shifts once the SDK has appended it.
+ *
+ * The `agent-`/`tool-` prefixes are retained from the old parser: `reconcileMessages` keeps only
+ * `done-*` rows from the client list at end-of-turn, so every id here is expected to be superseded
+ * by its authoritative DB row.
+ */
+function textRowId(messageId: string, partIndex: number): string {
+  return `agent-${messageId}-${partIndex}`
+}
+
+function toolRow(
+  toolName: string,
+  toolCallId: string,
+  part: { state: string; output?: unknown; errorText?: string },
+): ChatMessageData {
+  const base = { id: `tool-${toolCallId}`, role: 'agent' as const, messageType: 'tool_call' as const }
+  // NOTE: metadata deliberately carries only `toolName`/`toolCallId` while running. The part also
+  // holds `input`, and `ToolCallMessage` would render it as an expandable `metadata.args` block —
+  // but the streamed path never populated that, so passing it here would be a UI change smuggled
+  // into a refactor. Left for a follow-up ticket.
+  if (RUNNING_TOOL_STATES.has(part.state)) {
+    return {
+      ...base,
+      content: `Calling ${toolName}`,
+      metadata: { toolName, toolCallId },
+    }
+  }
+  if (part.state === 'output-available') {
+    return {
+      ...base,
+      content: `${toolName}: Done`,
+      metadata: { toolName, toolCallId, done: true, success: true, result: part.output },
+    }
+  }
+  // `output-error` and `output-denied` both end the call without a result. Denial is a refused
+  // approval rather than a crash, so it is flagged separately for callers — but it still renders
+  // "Failed", because the row's icon is derived from that suffix.
+  return {
+    ...base,
+    content: `${toolName}: Failed`,
+    metadata: {
+      toolName,
+      toolCallId,
+      done: true,
+      success: false,
+      ...(part.state === 'output-denied'
+        ? { denied: true }
+        : { errorText: part.errorText }),
+    },
+  }
+}
+
+/**
+ * Panel-owned fields that ride on a sent message's `UIMessage.metadata`.
+ *
+ * The SDK owns the user bubble once `sendMessage` is called, but the sender's display name and the
+ * attachment thumbnails are ours — the thumbnails in particular are local blob/signed URLs that
+ * exist only in this tab, and are never part of what the server streams back. Passing them through
+ * `metadata` is how they survive the hop into the SDK's list.
+ */
+export interface ChatUserMessageMetadata {
+  senderName?: string | null
+  attachments?: unknown
+}
+
+/**
+ * Flattens the SDK's message list into the panel's rows.
+ *
+ * A user turn collapses to ONE bubble (its text parts joined) to match how the panel has always
+ * rendered a sent message; an assistant turn expands to one row per text/tool part. Empty text
+ * parts produce no row — the old parser only created a bubble once a delta carried content, so a
+ * `text-start` with nothing after it never rendered an empty bubble.
+ */
+export function uiMessagesToChatMessages(
+  messages: readonly UIMessage[],
+): ChatMessageData[] {
+  const rows: ChatMessageData[] = []
+
+  for (const message of messages) {
+    if (message.role === 'user') {
+      const text = message.parts
+        .filter(isTextUIPart)
+        .map((part) => part.text)
+        .join('')
+      const meta = message.metadata as ChatUserMessageMetadata | undefined
+      if (text) {
+        rows.push({
+          id: `user-${message.id}`,
+          role: 'user',
+          messageType: 'text',
+          content: text,
+          ...(meta?.senderName === undefined ? {} : { senderName: meta.senderName }),
+          ...(meta?.attachments ? { metadata: { attachments: meta.attachments } } : {}),
+        })
+      }
+      continue
+    }
+
+    const role = message.role === 'assistant' ? 'agent' : 'system'
+    message.parts.forEach((part, index) => {
+      if (isTextUIPart(part)) {
+        if (!part.text) return
+        rows.push({
+          id: textRowId(message.id, index),
+          role,
+          messageType: 'text',
+          content: part.text,
+        })
+        return
+      }
+      if (isToolUIPart(part)) {
+        rows.push(toolRow(getToolName(part), part.toolCallId, part))
+      }
+      // Everything else (reasoning, files, sources, data parts, step markers) has no row in this
+      // panel today — the bespoke parser ignored those chunk types too.
+    })
+  }
+
+  return rows
+}

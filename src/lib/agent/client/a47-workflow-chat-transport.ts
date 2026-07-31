@@ -28,9 +28,32 @@ export interface ActiveAgentTaskSnapshot {
 
 export interface A47WorkflowChatTransportOptions {
   workspaceId: string
-  conversationId?: string | null
+  /**
+   * ENG-214 — accepts a getter because `useChat` holds ONE transport for the life of a chat while
+   * the conversation id can arrive mid-turn (the server mints it and returns it in a header on the
+   * first send). A value captured at construction would leave the second message of a brand-new
+   * chat with `conversationId: null`, which the route reads as "start another conversation".
+   */
+  conversationId?: string | null | (() => string | null | undefined)
   initialStartIndex?: number
-  attachments?: readonly ChatAttachmentRef[]
+  /** Getter form for the same reason: attachments belong to a turn, the transport outlives it. */
+  attachments?: readonly ChatAttachmentRef[] | (() => readonly ChatAttachmentRef[] | undefined)
+  /**
+   * The durable task to reconnect to, when it is not the chat id.
+   *
+   * `useChat().resumeStream()` calls `reconnectToStream({ chatId: <the chat's id> })`, and our chat
+   * is keyed by CONVERSATION — the stream endpoint is addressed by TASK. Without this the reconnect
+   * would be aimed at `/tasks/<conversationId>/stream`.
+   */
+  taskId?: () => string | null | undefined
+  /**
+   * Abort signal for streams the SDK does not own.
+   *
+   * `resumeStream()` passes no `abortSignal` to `reconnectToStream`, so `chat.stop()` cannot reach a
+   * reconnected stream — it flips the status but leaves the fetch open. Injecting the caller's own
+   * signal here is what still lets a conversation switch or an unmount tear that stream down.
+   */
+  reconnectSignal?: () => AbortSignal | undefined
   clientRequestId?: () => string
   fetch?: typeof fetch
   onTaskId?: (taskId: string) => void
@@ -113,7 +136,10 @@ export function createA47WorkflowChatTransport(
   const fetchImpl = options.fetch ?? fetch.bind(globalThis)
 
   const captureHeaders: typeof fetch = async (input, init) => {
-    const response = await fetchImpl(input, init)
+    // The send path already carries the SDK's own signal; only an unsignalled (reconnect) fetch
+    // adopts the caller's.
+    const signal = init?.signal ?? options.reconnectSignal?.()
+    const response = await fetchImpl(input, { ...init, signal })
     const taskId = response.headers.get('x-a47-agent-task-id')
       ?? response.headers.get('x-workflow-run-id')
     const conversationId = response.headers.get('x-a47-conversation-id')
@@ -131,7 +157,7 @@ export function createA47WorkflowChatTransport(
       sessionStorage.setItem(keys.streamTailIndex, String(streamTailIndex))
       options.onStreamTailIndex?.(streamTailIndex)
     }
-    return closeResponseBodyOnAbort(response, init?.signal)
+    return closeResponseBodyOnAbort(response, signal)
   }
 
   const storedTail = Number(sessionStorage.getItem(keys.streamTailIndex))
@@ -145,23 +171,29 @@ export function createA47WorkflowChatTransport(
     onChatEnd: () => {
       options.onChatEnd?.()
     },
-    prepareSendMessagesRequest: ({ messages, headers, credentials }) => ({
-      body: {
-        messages,
-        message: latestText(messages),
-        conversation_id: options.conversationId === undefined
-          ? sessionStorage.getItem(keys.conversationId) ?? undefined
-          : options.conversationId ?? undefined,
-        clientRequestId: options.clientRequestId?.() ?? crypto.randomUUID(),
-        ...(options.attachments?.length
-          ? { attachments: options.attachments }
-          : {}),
-      },
-      headers,
-      credentials,
-    }),
+    prepareSendMessagesRequest: ({ messages, headers, credentials }) => {
+      const conversation = typeof options.conversationId === 'function'
+        ? options.conversationId()
+        : options.conversationId
+      const attachments = typeof options.attachments === 'function'
+        ? options.attachments()
+        : options.attachments
+      return {
+        body: {
+          messages,
+          message: latestText(messages),
+          conversation_id: conversation === undefined
+            ? sessionStorage.getItem(keys.conversationId) ?? undefined
+            : conversation ?? undefined,
+          clientRequestId: options.clientRequestId?.() ?? crypto.randomUUID(),
+          ...(attachments?.length ? { attachments } : {}),
+        },
+        headers,
+        credentials,
+      }
+    },
     prepareReconnectToStreamRequest: ({ id, headers, credentials }) => {
-      const taskId = id || sessionStorage.getItem(keys.taskId)
+      const taskId = options.taskId?.() || id || sessionStorage.getItem(keys.taskId)
       if (!taskId) throw new Error('No active A47 agent task id')
       return {
         api: `/api/agent/${options.workspaceId}/tasks/${encodeURIComponent(taskId)}/stream`,
