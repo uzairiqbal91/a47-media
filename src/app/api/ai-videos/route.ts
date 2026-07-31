@@ -13,7 +13,9 @@ import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { isBytePlusCdnHost } from '@/lib/ai/ai-image-models'
-import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount, getMaxGlobalConcurrent } from '@/lib/ai/byteplus-accounts'
+import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
+import { getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
+import { submitKlingJob, classifyKlingFailure, type KlingModelId, type KlingSubmitOptions } from '@/lib/ai/kling-video-provider'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
@@ -49,28 +51,47 @@ function isValidFrameUrl(url: string | undefined, userId: string): boolean {
 // isOwnSupabaseUpload (strict, parse-based ownership guard for Gemini inputs) now lives in
 // '@/lib/ai/upload-url-guard' so its bypass-defense is independently unit-testable.
 
-// Auto-fail rows stuck in processing for >30 min (orphaned by crashes/timeouts)
+// Auto-fail rows stuck in flight for >30 min (orphaned by crashes/timeouts).
+//
+// QUEUED rows get a longer leash (ENG-205 U6): a row that is `pending` with no
+// external_task_id was never submitted to any provider — it is waiting on OUR drain, which is
+// legitimate for Kling's 5-slot package ceiling, where a modest burst can queue past 30
+// minutes with nothing wrong. Reaping those refunded users for videos that were about to
+// render. They now age out at 2 hours instead — bounded (a dead drain cannot hold a charge
+// forever) but far past any healthy backlog. Google rows are excluded from the leash: their
+// synchronous leg legitimately sits `pending` while rendering, and recoverStuckGoogleJobs
+// owns their recovery at a 10-minute TTL.
+const QUEUED_ROW_TTL_MS = 2 * 60 * 60 * 1000
+
 async function cleanupStaleJobs(
   userId: string,
   serviceClient: Awaited<ReturnType<typeof createServiceClient>>
 ) {
-  const thirtyMinAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString()
+  const now = Date.now()
+  const thirtyMinAgo = new Date(now - 30 * 60 * 1000).toISOString()
 
   const { data: staleRows } = await serviceClient
     .from('ai_video_generations')
-    .select('id, credit_cost')
+    .select('id, credit_cost, status, external_task_id, provider, created_at')
     .eq('publisher_id', userId)
     .in('status', ['pending', 'processing', 'downloading'])
     .lt('created_at', thirtyMinAgo)
 
   if (!staleRows || staleRows.length === 0) return
 
+  const reapRows = staleRows.filter(r => {
+    const isQueued = r.status === 'pending' && !r.external_task_id && r.provider !== 'google'
+    if (!isQueued) return true
+    return now - new Date(r.created_at).getTime() > QUEUED_ROW_TTL_MS
+  })
+  if (reapRows.length === 0) return
+
   await serviceClient
     .from('ai_video_generations')
     .update({ status: 'failed', error_message: 'Generation timed out' })
     .eq('publisher_id', userId)
     .in('status', ['pending', 'processing', 'downloading'])
-    .in('id', staleRows.map(r => r.id))
+    .in('id', reapRows.map(r => r.id))
 
   const { data: failedRows } = await serviceClient
     .from('ai_video_generations')
@@ -78,7 +99,7 @@ async function cleanupStaleJobs(
     .eq('publisher_id', userId)
     .eq('status', 'failed')
     .eq('error_message', 'Generation timed out')
-    .in('id', staleRows.map(r => r.id))
+    .in('id', reapRows.map(r => r.id))
 
   await Promise.all(
     (failedRows ?? []).map(row =>
@@ -278,6 +299,42 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // Validate Kling frames + reference images — user's own Supabase uploads only, before any
+  // charge. Strict own-uploads (no BytePlus-CDN exception — that exists for swap-frame, a
+  // Seedance-only surface). Capability gating is config-flag driven (R12): supportsFirstLastFrame
+  // and supportsReferenceImages/maxReferenceImages come off the registry entry, never model-ID
+  // string comparisons.
+  if (provider === 'kling') {
+    const klingFirst = (typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl) || undefined
+    const klingLast = (typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl) || undefined
+    const klingRefs = Array.isArray(safeOptions.referenceImageUrls)
+      ? (safeOptions.referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string')
+      : []
+
+    for (const u of [klingFirst, klingLast, ...klingRefs]) {
+      if (u && !u.startsWith(`${FRAME_URL_PREFIX}${user.id}/uploads/`)) {
+        return NextResponse.json({ error: 'Image URLs must be uploaded through the upload endpoint' }, { status: 400 })
+      }
+    }
+    if (klingLast && !klingFirst) {
+      return NextResponse.json({ error: 'Last frame requires a first frame' }, { status: 400 })
+    }
+    const supportsFirstLast = 'supportsFirstLastFrame' in modelConfig && modelConfig.supportsFirstLastFrame === true
+    if (klingLast && !supportsFirstLast) {
+      return NextResponse.json({ error: 'This model does not support first + last frame' }, { status: 400 })
+    }
+    const supportsRefImages = 'supportsReferenceImages' in modelConfig && modelConfig.supportsReferenceImages === true
+    if (klingRefs.length > 0 && !supportsRefImages) {
+      return NextResponse.json({ error: 'Reference images are not supported on this model' }, { status: 400 })
+    }
+    const maxRefImages = ('maxReferenceImages' in modelConfig && typeof modelConfig.maxReferenceImages === 'number')
+      ? modelConfig.maxReferenceImages
+      : 0
+    if (klingRefs.length > maxRefImages) {
+      return NextResponse.json({ error: `Maximum ${maxRefImages} reference images allowed` }, { status: 400 })
+    }
+  }
+
   // Validate optional parentVideoId — must be owned by this user
   let validatedParentVideoId: string | null = null
   if (parentVideoId && typeof parentVideoId === 'string') {
@@ -307,7 +364,7 @@ export async function POST(req: NextRequest) {
   const maxHourly = parseIntEnv('MAX_USER_HOURLY_VIDEOS', 50)
   const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString()
 
-  const [{ count: activeCount }, { count: recentCount }, { count: globalActiveCount }] = await Promise.all([
+  const [{ count: activeCount }, { count: recentCount }, { count: providerActiveCount }] = await Promise.all([
     serviceClient
       .from('ai_video_generations')
       .select('*', { count: 'exact', head: true })
@@ -318,9 +375,14 @@ export async function POST(req: NextRequest) {
       .select('*', { count: 'exact', head: true })
       .eq('publisher_id', user.id)
       .gte('created_at', oneHourAgo),
+    // Provider-scoped active count (ENG-205 KTD1): the queue-admission ceiling is per
+    // provider, so the count is too. The old cross-provider count let DashScope/Google
+    // activity eat into BytePlus headroom, and would have let BytePlus volume mask
+    // Kling's tiny 5-slot ceiling entirely.
     serviceClient
       .from('ai_video_generations')
       .select('*', { count: 'exact', head: true })
+      .eq('provider', provider)
       .in('status', ['processing', 'downloading']),
   ])
 
@@ -349,9 +411,16 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  // Global concurrent limit (BytePlus only — DashScope has no global queue yet)
-  const maxGlobalConcurrent = getMaxGlobalConcurrent()
-  const shouldQueue = provider === 'byteplus' && globalActiveCount !== null && globalActiveCount >= maxGlobalConcurrent
+  // Provider concurrent limit — queueing providers only (BytePlus and Kling; DashScope
+  // still submits direct, Google is synchronous). Kling's over-limit behaviour is the reason
+  // this gate must be proactive: past the ceiling Kling ACCEPTS the submit (HTTP 200, code 0)
+  // and fails the task asynchronously, so waiting for a rejection means charged rows marked
+  // processing for work that was never going to run (R9).
+  const providerCap = getProviderConcurrencyCap(provider)
+  const shouldQueue = (provider === 'byteplus' || provider === 'kling')
+    && providerCap !== null
+    && providerActiveCount !== null
+    && providerActiveCount >= providerCap
 
   // Validate Seedance 2.0 multimodal references
   const isSeedance2Model = isSeedance2(model)
@@ -522,6 +591,35 @@ export async function POST(req: NextRequest) {
     }
 
     providerOpts = seedanceOpts as unknown as Record<string, unknown>
+  } else if (provider === 'kling') {
+    // Kling — validated above; ratio validated against the model's own registry choices.
+    // Webhook rides KLING_WEBHOOK_SECRET (its own receiver, not the BytePlus one — the two
+    // providers' callback payloads share no field names).
+    let klingCallbackUrl: string | undefined
+    const klingSecret = process.env.KLING_WEBHOOK_SECRET
+    if (klingSecret) {
+      const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
+        || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+      if (siteUrl) {
+        klingCallbackUrl = `${siteUrl}/api/webhook/kling-video?token=${klingSecret}`
+      }
+    }
+    const ratioChoices: readonly string[] = ('ratio' in modelConfig.options)
+      ? (modelConfig.options as { ratio: { choices: readonly string[] } }).ratio.choices
+      : ['16:9']
+    const klingRefs = Array.isArray(safeOptions.referenceImageUrls)
+      ? (safeOptions.referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string')
+      : []
+    providerOpts = {
+      duration,
+      resolution,
+      ratio: ratioChoices.includes(safeOptions.ratio as string) ? safeOptions.ratio as string : '16:9',
+      generateAudio,
+      ...(klingCallbackUrl && { callbackUrl: klingCallbackUrl }),
+      ...(typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl && { firstFrameUrl: safeOptions.firstFrameUrl }),
+      ...(typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl && { lastFrameUrl: safeOptions.lastFrameUrl }),
+      ...(klingRefs.length > 0 && { referenceImageUrls: klingRefs }),
+    }
   } else if (provider === 'google') {
     // Gemini Omni Flash — text-to-video only; just the (validated) aspect ratio
     providerOpts = {
@@ -618,7 +716,7 @@ export async function POST(req: NextRequest) {
   // Submit to provider
   if (provider === 'byteplus') {
     if (shouldQueue) {
-      console.log(`[ai-videos] Global queue active (${globalActiveCount}/${maxGlobalConcurrent}), queuing ${rowIds.length} job(s)`)
+      console.log(`[ai-videos] Provider queue active (byteplus ${providerActiveCount}/${providerCap}), queuing ${rowIds.length} job(s)`)
       return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
     }
 
@@ -662,6 +760,52 @@ export async function POST(req: NextRequest) {
           } else if (errDetail.includes('resource download failed')) {
             errMsg = 'Failed to download reference file. The URL may have expired — please re-upload and try again.'
           }
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: errMsg })
+            .eq('id', rowId)
+          await refundVideoCredits(serviceClient, rowId, user.id, perVideoCost, errMsg)
+        }
+      })
+    )
+  } else if (provider === 'kling') {
+    if (shouldQueue) {
+      console.log(`[ai-videos] Provider queue active (kling ${providerActiveCount}/${providerCap}), queuing ${rowIds.length} job(s)`)
+      return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
+    }
+
+    await Promise.allSettled(
+      rowIds.map(async (rowId) => {
+        try {
+          const taskId = await submitKlingJob(
+            modelConfig.modelId as KlingModelId,
+            prompt.trim(),
+            { ...(providerOpts as unknown as KlingSubmitOptions), externalTaskId: rowId },
+            negativePromptStr
+          )
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'processing', external_task_id: taskId, processing_started_at: new Date().toISOString() })
+            .eq('id', rowId)
+        } catch (err) {
+          console.error('[ai-videos] Kling submission error for row', rowId, ':', err)
+          const message = err instanceof Error ? err.message : 'Unknown error'
+          const failureClass = classifyKlingFailure({
+            message,
+            serviceCode: (err as { serviceCode?: number })?.serviceCode,
+            httpStatus: (err as { httpStatus?: number })?.httpStatus,
+          })
+
+          if (failureClass === 'retryable') {
+            // Transient (rate limit / concurrency / 5xx): leave the row pending with the
+            // charge held — the drain resubmits when a slot frees. Never a user refusal (R9).
+            console.warn('[ai-videos] Kling transient submit failure, leaving row queued:', rowId)
+            return
+          }
+
+          const errMsg = failureClass === 'moderation'
+            ? `Content blocked by Kling's content policy: ${message.slice(0, 150)}`
+            : `Failed to submit: ${message}`.slice(0, 200)
           await serviceClient
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: errMsg })

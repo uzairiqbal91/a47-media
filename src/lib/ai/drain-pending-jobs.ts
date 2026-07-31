@@ -21,9 +21,11 @@ import type { SeedanceOptions, Seedance2Options } from '@/lib/ai/ai-video-provid
 import { isSeedance2, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel } from '@/lib/ai/dashscope-video-provider'
+import { submitKlingJob, classifyKlingFailure, type KlingModelId, type KlingSubmitOptions } from '@/lib/ai/kling-video-provider'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
-import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount, getMaxGlobalConcurrent } from '@/lib/ai/byteplus-accounts'
+import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
+import { countActiveByProvider, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 
 export interface DrainResult {
   submitted: number
@@ -86,50 +88,62 @@ export async function recoverStuckGoogleJobs(serviceClient: SupabaseClient): Pro
 // Max concurrent DashScope submissions per drain cycle to avoid rate limits
 const MAX_DASHSCOPE_PER_DRAIN = 3
 
+const DRAINED_PROVIDERS = ['byteplus', 'dashscope', 'kling'] as const
+
 export async function drainPendingJobs(client: SupabaseClient): Promise<DrainResult> {
   const result: DrainResult = { submitted: 0, failed: 0, skipped: 0 }
 
-  const maxGlobal = getMaxGlobalConcurrent()
-
-  // 1. Count currently active jobs (processing + downloading) — across ALL providers
-  const { count: activeCount } = await client
-    .from('ai_video_generations')
-    .select('*', { count: 'exact', head: true })
-    .in('status', ['processing', 'downloading'])
-
-  if (activeCount === null) {
+  // 1. Count active (slot-holding) jobs PER PROVIDER (ENG-205 KTD1). One shared counter
+  // cannot express both Kling's 5-slot package ceiling and BytePlus's hundreds — a global
+  // count would admit Kling rows whenever total activity was low, and starve everyone when
+  // any one provider was saturated.
+  const activeByProvider = await countActiveByProvider(client)
+  if (!activeByProvider) {
     console.error('[drain] Failed to count active jobs')
     return result
   }
 
-  const availableSlots = maxGlobal - activeCount
-  if (availableSlots <= 0) {
+  const remaining = new Map<string, number>()
+  for (const p of DRAINED_PROVIDERS) {
+    const cap = getProviderConcurrencyCap(p)
+    remaining.set(p, Math.max(0, (cap ?? 0) - (activeByProvider.get(p) ?? 0)))
+  }
+  const totalSlots = Array.from(remaining.values()).reduce((a, b) => a + b, 0)
+  if (totalSlots <= 0) {
     return result
   }
 
   // 2. Get per-account active counts for BytePlus least-loaded selection
   const accountCounts = await getAccountCounts(client)
 
-  // 3. Fetch oldest pending rows that haven't been submitted yet (ALL providers)
+  // 3. Fetch oldest pending rows that haven't been submitted yet (ALL providers, FIFO).
+  // The fetch is bounded but not provider-partitioned; a row whose provider is out of
+  // slots is skipped below and stays pending for the next cycle.
   const { data: pendingRows, error } = await client
     .from('ai_video_generations')
     .select('id, publisher_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage')
     .eq('status', 'pending')
     .is('external_task_id', null)
     .order('created_at', { ascending: true })
-    .limit(availableSlots)
+    .limit(Math.min(totalSlots, 50))
 
   if (error || !pendingRows || pendingRows.length === 0) {
     return result
   }
 
-  console.log(`[drain] ${pendingRows.length} pending, ${availableSlots} slots available`)
+  console.log(`[drain] ${pendingRows.length} pending; slots: ${Array.from(remaining.entries()).map(([p, n]) => `${p}=${n}`).join(' ')}`)
 
   // 4. Submit each pending row to its provider
   for (const row of pendingRows) {
     const rowProvider = (row as Record<string, unknown>).provider as string | undefined
-    if (!rowProvider || !['byteplus', 'dashscope'].includes(rowProvider)) {
+    if (!rowProvider || !(DRAINED_PROVIDERS as readonly string[]).includes(rowProvider)) {
       console.error(`[drain] Invalid or missing provider '${rowProvider}' for job ${row.id}, skipping`)
+      result.skipped++
+      continue
+    }
+
+    // Provider out of slots this cycle — leave the row pending, FIFO order preserved.
+    if ((remaining.get(rowProvider) ?? 0) <= 0) {
       result.skipped++
       continue
     }
@@ -195,6 +209,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           .eq('id', row.id)
 
         accountCounts.set(accountIndex, (accountCounts.get(accountIndex) || 0) + 1)
+        remaining.set('byteplus', (remaining.get('byteplus') ?? 1) - 1)
         result.submitted++
         console.log(`[drain] Submitted Seedance job ${row.id} → task ${taskId} (account ${accountIndex})`)
       } catch (err) {
@@ -262,6 +277,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           .update({ external_task_id: taskId })
           .eq('id', row.id)
 
+        remaining.set('dashscope', (remaining.get('dashscope') ?? 1) - 1)
         result.submitted++
         console.log(`[drain] Submitted DashScope job ${row.id} → task ${taskId}`)
       } catch (err) {
@@ -295,6 +311,95 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'queue submission failed')
         result.failed++
         console.error(`[drain] Failed DashScope job ${row.id}:`, message)
+      }
+    } else if (rowProvider === 'kling') {
+      // Kling (ENG-205 U6): single key, package-level slot ceiling. CAS claim mirrors the
+      // other branches; Kling is deliberately NOT in the moderation-fallback chain (R16).
+      const { data: claimed } = await client
+        .from('ai_video_generations')
+        .update({ status: 'processing', processing_started_at: new Date().toISOString() })
+        .eq('id', row.id)
+        .eq('status', 'pending')
+        .select('id')
+        .maybeSingle()
+
+      if (!claimed) {
+        result.skipped++
+        continue
+      }
+
+      const opts = (row.options && typeof row.options === 'object') ? row.options as Record<string, unknown> : {}
+
+      // Ensure a webhook callback (same reason as the BytePlus block: a row created without
+      // one could otherwise only ever complete via the poll cron).
+      if (!opts.callbackUrl) {
+        const webhookSecret = process.env.KLING_WEBHOOK_SECRET
+        const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
+          || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+        if (webhookSecret && siteUrl) {
+          opts.callbackUrl = `${siteUrl}/api/webhook/kling-video?token=${webhookSecret}`
+        }
+      }
+
+      try {
+        const modelConfig = AI_VIDEO_MODELS[row.model as keyof typeof AI_VIDEO_MODELS]
+        if (!modelConfig || modelConfig.provider !== 'kling') {
+          throw new Error(`Unknown Kling model slug: ${row.model}`)
+        }
+        const klingOptions: KlingSubmitOptions = {
+          duration: Number(opts.duration ?? 5),
+          resolution: typeof opts.resolution === 'string' ? opts.resolution : '720p',
+          aspectRatio: typeof opts.ratio === 'string' ? opts.ratio : '16:9',
+          generateAudio: opts.generateAudio === true,
+          callbackUrl: typeof opts.callbackUrl === 'string' ? opts.callbackUrl : undefined,
+          externalTaskId: row.id,
+          firstFrameUrl: typeof opts.firstFrameUrl === 'string' && opts.firstFrameUrl ? opts.firstFrameUrl : undefined,
+          lastFrameUrl: typeof opts.lastFrameUrl === 'string' && opts.lastFrameUrl ? opts.lastFrameUrl : undefined,
+          referenceImageUrls: Array.isArray(opts.referenceImageUrls)
+            ? (opts.referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string')
+            : undefined,
+        }
+
+        const taskId = await submitKlingJob(modelConfig.modelId as KlingModelId, row.prompt, klingOptions, row.negative_prompt)
+        await client
+          .from('ai_video_generations')
+          .update({ external_task_id: taskId })
+          .eq('id', row.id)
+
+        remaining.set('kling', (remaining.get('kling') ?? 1) - 1)
+        result.submitted++
+        console.log(`[drain] Submitted Kling job ${row.id} → task ${taskId}`)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        const failureClass = classifyKlingFailure({
+          message,
+          serviceCode: (err as { serviceCode?: number })?.serviceCode,
+          httpStatus: (err as { httpStatus?: number })?.httpStatus,
+        })
+
+        if (failureClass === 'retryable') {
+          // Rate limit / concurrency / 5xx — revert to pending with the charge held and stop
+          // draining Kling this cycle (R9: never a generation failure, never a refusal).
+          await client
+            .from('ai_video_generations')
+            .update({ status: 'pending' })
+            .eq('id', row.id)
+          remaining.set('kling', 0)
+          result.skipped++
+          console.warn(`[drain] Kling transient failure for job ${row.id}, deferring: ${message.slice(0, 120)}`)
+          continue
+        }
+
+        const errMsg = failureClass === 'moderation'
+          ? `Content blocked by Kling's content policy: ${message.slice(0, 150)}`
+          : `Queue submission failed: ${message.slice(0, 200)}`
+        await client
+          .from('ai_video_generations')
+          .update({ status: 'failed', error_message: errMsg })
+          .eq('id', row.id)
+        await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'queue submission failed')
+        result.failed++
+        console.error(`[drain] Failed Kling job ${row.id}:`, message)
       }
     } else {
       // Unknown provider — skip
