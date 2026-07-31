@@ -335,6 +335,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           ...(isSeedance2Model && s2References.length > 0 && {
             references: s2References.map(r => ({ type: r.type, url: r.url, role: r.role })),
           }),
+          // Kling: MC's appearance image (the contract is "restate the outfit", so enhance
+          // must SEE the character); Omni's style refs inform the scene/style description.
+          ...(klingMotion && motionImageUrl && { motionImageUrl }),
+          ...(klingSupportsRefs && klingRefUrls.length > 0 && { referenceImageUrls: klingRefUrls }),
         }),
       })
       if (!res.ok) {

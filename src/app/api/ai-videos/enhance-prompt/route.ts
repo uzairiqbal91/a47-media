@@ -113,7 +113,7 @@ Return ONLY the enhanced prompt text. No explanations, no markdown, no quotes ar
  * movement), everything else gets the single-continuous-take contract (we submit
  * multi_shot:false, so shot-list grammar is banned).
  */
-function buildKlingEnhanceSystemPrompt(modelStr: string, charLimit: number): string {
+export function buildKlingEnhanceSystemPrompt(modelStr: string, charLimit: number): string {
   const guide = loadKlingGuide()
   const config = isValidModelId(modelStr) ? AI_VIDEO_MODELS[modelStr] : undefined
   const isMotionControl = !!config && 'motionControl' in config && config.motionControl === true
@@ -168,7 +168,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
   }
 
-  const { prompt, model, generateAudio, duration, firstFrameUrl, lastFrameUrl, referenceImageUrl, references } = body as Record<string, unknown>
+  const { prompt, model, generateAudio, duration, firstFrameUrl, lastFrameUrl, referenceImageUrl, references, motionImageUrl, referenceImageUrls } = body as Record<string, unknown>
   const modelStr = typeof model === 'string' ? model : 'seedance-1-5'
   const isWanModel = modelStr.startsWith('wan')
   const isSeedance2 = modelStr.startsWith('seedance-2-0')
@@ -199,7 +199,12 @@ export async function POST(request: NextRequest) {
   const ffu = typeof firstFrameUrl === 'string' ? firstFrameUrl : undefined
   const lfu = typeof lastFrameUrl === 'string' ? lastFrameUrl : undefined
   const riu = typeof referenceImageUrl === 'string' ? referenceImageUrl : undefined
-  if (!isValidImageUrl(ffu, user.id) || !isValidImageUrl(lfu, user.id) || !isValidImageUrl(riu, user.id)) {
+  const miu = typeof motionImageUrl === 'string' ? motionImageUrl : undefined // Kling MC appearance image
+  const klingRefUrls = Array.isArray(referenceImageUrls)
+    ? (referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string').slice(0, 7)
+    : []
+  if (!isValidImageUrl(ffu, user.id) || !isValidImageUrl(lfu, user.id) || !isValidImageUrl(riu, user.id)
+    || !isValidImageUrl(miu, user.id) || klingRefUrls.some(u => !isValidImageUrl(u, user.id))) {
     return NextResponse.json({ error: 'Image URLs must be uploaded through the upload endpoint' }, { status: 400 })
   }
 
@@ -244,6 +249,10 @@ export async function POST(request: NextRequest) {
       if (ffu) imageInputs.push({ url: ffu, label: 'first frame (starting frame)' })
       if (lfu) imageInputs.push({ url: lfu, label: 'last frame (ending frame)' })
       if (riu) imageInputs.push({ url: riu, label: 'reference image (style/subject reference)' })
+      // Kling MC: the character whose outfit the prompt must restate
+      if (miu) imageInputs.push({ url: miu, label: 'appearance image (the character to describe)' })
+      // Kling Omni: scene/style references
+      klingRefUrls.forEach((url, i) => imageInputs.push({ url, label: `style reference ${i + 1}` }))
 
       // Seedance 2.0: add references from the multimodal array. Video/audio refs
       // carry the canonical @Video N / @Audio N token (see seedance-prompt-kit) plus
@@ -279,10 +288,17 @@ export async function POST(request: NextRequest) {
               `Describe these images briefly:\n${labelList}`,
               { temperature: 0.2, maxTokens: 300, timeout: 10_000, model: 'google/gemini-2.0-flash-001' }
             )
-            return `The user attached images. Here's what's in them:\n${visionDescription.trim()}\nThe prompt should describe MOTION and ACTION for what's visible — don't re-describe the subject in detail since the image already defines it.`
+            // Motion Control inverts the usual instruction: its prompt SHOULD restate the
+            // character's wardrobe (the official pattern) and must NOT describe motion.
+            const tail = isKlingMotion
+              ? 'Use the appearance description to restate the character\'s wardrobe and look concretely (colours, garments). Do NOT describe motion or actions — the motion video owns those.'
+              : 'The prompt should describe MOTION and ACTION for what\'s visible — don\'t re-describe the subject in detail since the image already defines it.'
+            return `The user attached images. Here's what's in them:\n${visionDescription.trim()}\n${tail}`
           } catch (err) {
             console.error('[Enhance] Vision pre-pass failed, continuing without image context:', err)
-            return `The user has attached ${imageInputs.map(i => i.label).join(' and ')}. Focus the prompt on MOTION and ACTION rather than re-describing the subject.`
+            return isKlingMotion
+              ? `The user has attached ${imageInputs.map(i => i.label).join(' and ')}. Describe the character's wardrobe and the scene; never motion.`
+              : `The user has attached ${imageInputs.map(i => i.label).join(' and ')}. Focus the prompt on MOTION and ACTION rather than re-describing the subject.`
           }
         })(),
         // Web search pre-pass: get visual context for topic-specific prompts
