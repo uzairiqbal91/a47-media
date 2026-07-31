@@ -83,6 +83,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   // Kling Motion Control: required motion reference video + appearance image
   const [motionVideoUrl, setMotionVideoUrl] = useState<string | null>(null)
   const [motionImageUrl, setMotionImageUrl] = useState<string | null>(null)
+  // Reference length, measured client-side off the preview element. Stored with the row so
+  // the lightbox can explain a short follow (Kling keeps only clean continuous motion).
+  const [motionVideoDurationSec, setMotionVideoDurationSec] = useState<number | null>(null)
   const [isUploadingMotionVideo, setIsUploadingMotionVideo] = useState(false)
   const [isUploadingMotionImage, setIsUploadingMotionImage] = useState(false)
 
@@ -139,6 +142,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setKlingRefUrls([])
     setMotionVideoUrl(null)
     setMotionImageUrl(null)
+    setMotionVideoDurationSec(null)
     setAudioUrl(null)
     setAudioFileName(null)
   }
@@ -413,6 +417,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     if (klingMotion) {
       submitOptions.motionVideoUrl = motionVideoUrl
       submitOptions.motionImageUrl = motionImageUrl
+      // Display metadata only — billing never trusts this (the cap is orientation-pinned
+      // server-side); it lets the lightbox explain a short follow against the reference.
+      if (motionVideoDurationSec) submitOptions.motionVideoDurationSec = motionVideoDurationSec
     }
 
     // Seedance 2.0 multimodal references
@@ -474,6 +481,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setKlingRefUrls([])
     setMotionVideoUrl(null)
     setMotionImageUrl(null)
+    setMotionVideoDurationSec(null)
     setAudioUrl(null)
     setAudioFileName(null)
   }
@@ -897,7 +905,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
               </label>
               {motionVideoUrl ? (
                 <div className="relative overflow-hidden rounded-lg border border-border">
-                  <video src={motionVideoUrl} className="w-full max-h-40 object-contain bg-black" controls muted />
+                  <video
+                    src={motionVideoUrl}
+                    className="w-full max-h-40 object-contain bg-black"
+                    controls muted
+                    onLoadedMetadata={e => {
+                      const d = e.currentTarget.duration
+                      setMotionVideoDurationSec(Number.isFinite(d) && d > 0 ? Math.round(d * 10) / 10 : null)
+                    }}
+                  />
                   <button
                     type="button"
                     onClick={() => setMotionVideoUrl(null)}

@@ -27,6 +27,17 @@ export async function reconcileKlingCompletion(
   resolution: string,
   observedSeconds: number | undefined
 ): Promise<void> {
+  // Persist the provider-reported output length regardless of refund — the lightbox uses it
+  // to explain a short Motion Control follow against the reference video's length.
+  // duration_sec is an INTEGER column; round the same way Kling bills (nearest second, floor 1).
+  if (observedSeconds !== undefined && Number.isFinite(observedSeconds) && observedSeconds > 0) {
+    const { error: durErr } = await client
+      .from('ai_video_generations')
+      .update({ duration_sec: Math.max(1, Math.round(observedSeconds)) })
+      .eq('id', row.id)
+    if (durErr) console.warn('[kling-reconcile] duration_sec write failed for row', row.id, ':', durErr.message)
+  }
+
   const { refund, reconciledCost } = computeKlingReconcileRefund(
     row.credit_cost,
     observedSeconds,

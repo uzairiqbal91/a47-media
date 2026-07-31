@@ -406,6 +406,26 @@ export function VideoLightbox({
               </div>
             </div>
 
+            {/* Motion Control short-follow explainer: when the output came back shorter than
+                the motion reference, say why (Kling extracts only clean continuous motion)
+                and that billing followed the output, so a short follow reads as behaviour,
+                not as a silent failure. */}
+            {(() => {
+              const opts = video.options as Record<string, unknown> | undefined
+              if (opts?.motionControl !== true || video.status !== 'completed') return null
+              const refSec = typeof opts.motionVideoDurationSec === 'number' ? opts.motionVideoDurationSec : undefined
+              const outSec = typeof video.duration_sec === 'number' ? video.duration_sec : undefined
+              if (!refSec || !outSec || outSec >= refSec - 1.5) return null
+              return (
+                <p className="text-[11px] text-amber-200/70 leading-snug">
+                  Followed {outSec}s of your {Math.round(refSec)}s motion video — Kling keeps only clean,
+                  continuous motion, and fast moves, cuts, camera movement, or the subject leaving frame
+                  end the follow early. You were only charged for the {outSec}s produced. Slower, single-take
+                  references follow longer.
+                </p>
+              )
+            })()}
+
             <div className="flex items-center gap-3 text-xs text-white/50">
               <span>{timestamp}</span>
               <span>&middot;</span>
