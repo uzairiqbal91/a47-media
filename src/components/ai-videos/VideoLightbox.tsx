@@ -302,8 +302,16 @@ export function VideoLightbox({
                 const i2vImage = typeof opts?.imgUrl === 'string' ? opts.imgUrl as string : undefined
                 // DashScope R2V: reference images stored as media[]
                 const r2vMedia = Array.isArray(opts?.media) ? opts.media as Array<{ type: string; url: string; name?: string }> : []
+                // Kling Omni: scene/style reference images
+                const klingRefs = Array.isArray(opts?.referenceImageUrls)
+                  ? (opts.referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string')
+                  : []
+                // Kling Motion Control: motion reference video + appearance image
+                const motionVideo = typeof opts?.motionVideoUrl === 'string' ? opts.motionVideoUrl as string : undefined
+                const motionImage = typeof opts?.motionImageUrl === 'string' ? opts.motionImageUrl as string : undefined
 
-                if (!firstFrame && !lastFrame && refs.length === 0 && !i2vImage && r2vMedia.length === 0) return null
+                if (!firstFrame && !lastFrame && refs.length === 0 && !i2vImage && r2vMedia.length === 0
+                  && klingRefs.length === 0 && !motionVideo && !motionImage) return null
                 return (
                   <div className="shrink-0 flex gap-1.5 flex-wrap">
                     {/* Legacy Seedance 1.5 frames */}
@@ -326,6 +334,26 @@ export function VideoLightbox({
                         <span className="text-[8px] text-white/40">Input</span>
                       </a>
                     )}
+                    {/* Kling Motion Control: motion video + appearance image */}
+                    {motionVideo && (
+                      <a href={motionVideo} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-0.5" title="Motion reference video">
+                        <VideoFrameThumbnail url={motionVideo} alt="Motion video" className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
+                        <span className="text-[8px] text-white/40">Motion</span>
+                      </a>
+                    )}
+                    {motionImage && (
+                      <a href={motionImage} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-0.5" title="Appearance image">
+                        <img src={motionImage} alt="Appearance image" loading="lazy" decoding="async" className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
+                        <span className="text-[8px] text-white/40">Character</span>
+                      </a>
+                    )}
+                    {/* Kling Omni: scene/style reference images */}
+                    {klingRefs.map((url, i) => (
+                      <a key={`kref-${i}`} href={url} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-0.5" title={`Style reference ${i + 1}`}>
+                        <img src={url} alt={`Style ref ${i + 1}`} loading="lazy" decoding="async" className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
+                        <span className="text-[8px] text-white/40">Style {i + 1}</span>
+                      </a>
+                    ))}
                     {/* DashScope R2V: reference images */}
                     {r2vMedia.map((m, i) => (
                       <a key={`r2v-${i}`} href={m.url} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-0.5" title={m.name ?? `Ref ${i + 1}`}>

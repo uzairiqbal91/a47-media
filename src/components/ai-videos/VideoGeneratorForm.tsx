@@ -163,6 +163,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       if (Array.isArray(prefillData.options?.referenceImageUrls)) {
         setKlingRefUrls((prefillData.options.referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string'))
       }
+      // Kling Motion Control inputs
+      if (typeof prefillData.options?.motionVideoUrl === 'string') setMotionVideoUrl(prefillData.options.motionVideoUrl)
+      if (typeof prefillData.options?.motionImageUrl === 'string') setMotionImageUrl(prefillData.options.motionImageUrl)
       // I2V
       if (prefillData.options?.imgUrl) setI2vImageUrl(prefillData.options.imgUrl as string)
       // R2V
