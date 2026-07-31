@@ -68,14 +68,16 @@ describe('Kling registry entries (ENG-205)', () => {
     expect(AI_VIDEO_MODELS['seedance-2-0'].options.resolution.choices).toEqual(['720p'])
   })
 
-  it('ships every Kling entry hidden, leaving the visible picker unchanged (R5)', () => {
+  it('ships every Kling entry visible, appended after the pre-Kling picker (R5)', () => {
     const visible = (Object.keys(AI_VIDEO_MODELS) as ModelId[])
       .filter(id => !('hidden' in AI_VIDEO_MODELS[id] && AI_VIDEO_MODELS[id].hidden))
     for (const id of KLING_IDS) {
-      expect(AI_VIDEO_MODELS[id].hidden).toBe(true)
-      expect(visible).not.toContain(id)
+      expect('hidden' in AI_VIDEO_MODELS[id]).toBe(false)
+      expect(visible).toContain(id)
     }
-    // The pre-Kling visible set, exactly — a Kling id appearing here is a premature un-hide.
+    // The whole visible set, exactly. Kling is appended, so the pre-Kling eight keep their
+    // order and no OTHER hidden model (seedance-1-5, seedance-2-0-fast, happyhorse-1.0-*)
+    // rides along on an un-hide.
     expect(visible).toEqual([
       'seedance-2-0',
       'gemini-omni-flash',
@@ -85,6 +87,10 @@ describe('Kling registry entries (ENG-205)', () => {
       'wan2.7-t2v',
       'wan2.7-i2v',
       'wan2.7-r2v',
+      'kling-3-0',
+      'kling-3-0-turbo',
+      'kling-3-0-omni',
+      'kling-3-0-motion',
     ])
   })
 

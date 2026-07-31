@@ -538,7 +538,7 @@ export const AI_VIDEO_MODELS = {
     },
   },
   // ── Kling (ENG-205) ──────────────────────────────────────────────────────────
-  // All three ship hidden until a live generation is validated end to end.
+  // All four are visible in the picker (ENG-205 R5 un-hide).
   //
   // `modelId` is NOT the registry key. Kling puts the model in the request PATH
   // (POST /text-to-video/kling-3.0), so the dotted wire value lives here and the
@@ -558,7 +558,6 @@ export const AI_VIDEO_MODELS = {
   'kling-3-0': {
     label: 'Kling 3.0',
     provider: 'kling' as const,
-    hidden: true as const,
     modelId: 'kling-3.0',
     description: 'Kling — first+last frame, optional native audio, 720p/1080p',
     maxPromptChars: 2500,
@@ -614,7 +613,6 @@ export const AI_VIDEO_MODELS = {
   'kling-3-0-turbo': {
     label: 'Kling 3.0 Turbo',
     provider: 'kling' as const,
-    hidden: true as const,
     modelId: 'kling-3.0-turbo',
     description: 'Kling — faster generation, always-on native audio; no first/last frame',
     maxPromptChars: 2500,
@@ -665,7 +663,6 @@ export const AI_VIDEO_MODELS = {
   'kling-3-0-omni': {
     label: 'Kling 3.0 Omni',
     provider: 'kling' as const,
-    hidden: true as const,
     modelId: 'kling-3.0-omni',
     description: 'Kling — scene and style reference images, first+last frame',
     maxPromptChars: 2500,
@@ -725,7 +722,6 @@ export const AI_VIDEO_MODELS = {
   'kling-3-0-motion': {
     label: 'Kling Motion Control',
     provider: 'kling' as const,
-    hidden: true as const,
     modelId: 'kling-3.0',
     description: 'Kling — drive a character image with a motion reference video',
     maxPromptChars: 2500,
