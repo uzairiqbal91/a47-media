@@ -61,6 +61,15 @@ import {
   WATCH_VIDEO_CREDIT_COST,
 } from './watch-video'
 import { callOpenRouterVision, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
+import {
+  assertExecutedRouteMatches,
+  persistRouteDecision,
+  recordRouteDecisionOutcome,
+} from './routing/decision-store'
+import {
+  buildVideoRouteDecision,
+  decideVideoRoutingInputFromToolArgs,
+} from './routing/video-decision-adapter'
 import { decideVideoRoute } from './video/route-video'
 import { submitSingleScene } from './video/submit-single-scene'
 import { buildAgentStoryboard, StoryboardError } from './video/build-storyboard'
@@ -392,6 +401,8 @@ function urlGateRefusal(blocked: TrackedUrl[]): string {
 export interface AgentToolContext {
   /** The `agent_tasks.id` driving this turn — the auditable link back to the human chat instruction. */
   agentTaskId?: string | null
+  /** Stable model-emitted tool call id for durable effect operations and route decision linkage. */
+  toolCallId?: string | null
   /**
    * Mutable per-turn research state (U10 / R21). `research_topic` records the outcome here; the media
    * executors read it to decide WHETHER a piece expects sources. Absent for non-loop callers (their
@@ -2083,13 +2094,84 @@ async function executeGenerateVideo(
       ? (args.aspect_ratio as StoryAspectRatio)
       : video.aspectRatio
 
-  const decision = decideVideoRoute({
+  const routeInput = {
     videoConfig: { presenterAvatarId: video.presenterAvatarId, voiceSlug: video.voiceSlug },
     script,
     requestedSeconds,
     explicitFormat,
     wantsAvatar,
+  }
+  const startedAt = Date.now()
+  // Production executor remains decideVideoRoute. Phase A evaluateVideoRoute is persisted in
+  // parallel for audit; the adapter maps Ken route names onto production routes and we fail
+  // closed if the two disagree (policy drift).
+  const decision = decideVideoRoute(routeInput)
+  const audit = buildVideoRouteDecision({
+    workspaceId,
+    conversationId: conversationId ?? context?.agentTaskId ?? workspaceId,
+    taskId: context?.agentTaskId ?? null,
+    toolCallId: context?.toolCallId ?? null,
+    routingInput: decideVideoRoutingInputFromToolArgs({
+      prompt,
+      script,
+      requestedSeconds,
+      explicitFormat,
+      wantsAvatar,
+      presenterConfigured: Boolean(video.presenterAvatarId && video.voiceSlug),
+    }),
   })
+
+  let decisionId: string | null = null
+  if (context?.toolCallId) {
+    const persisted = await persistRouteDecision(serviceClient, {
+      workspaceId,
+      taskId: context.agentTaskId ?? null,
+      conversationId: conversationId ?? null,
+      toolCallId: context.toolCallId,
+      decision: audit.decision,
+      decisionInput: {
+        presenterConfigured: Boolean(video.presenterAvatarId && video.voiceSlug),
+        scriptLength: script?.trim().length ?? 0,
+        requestedSeconds,
+        explicitFormat,
+        wantsAvatar,
+      },
+      latencyMs: Date.now() - startedAt,
+    })
+    decisionId = persisted.id
+  }
+
+  const finalizeRouteOutcome = async (
+    executedRoute: typeof decision.route,
+    outcome: 'succeeded' | 'failed' | 'route_mismatch',
+  ): Promise<void> => {
+    if (!decisionId) return
+    await recordRouteDecisionOutcome(serviceClient, {
+      decisionId,
+      outcome,
+      outcomeRoute: executedRoute,
+    })
+  }
+
+  if (audit.productionRoute == null) {
+    await finalizeRouteOutcome(decision.route, 'route_mismatch')
+    return {
+      success: false,
+      error: audit.policy.clarificationRequired
+        ? `Clarification required: ${audit.policy.missingInformation.join(', ') || 'missing video inputs'}`
+        : 'Routing policy did not select an executable video route.',
+    }
+  }
+
+  try {
+    assertExecutedRouteMatches(audit.productionRoute, decision.route)
+  } catch (error) {
+    await finalizeRouteOutcome(decision.route, 'route_mismatch')
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : 'Route verification failed.',
+    }
+  }
 
   if (decision.route === 'multi_scene') {
     // U5: generate a storyboard the operator reviews BEFORE the credit-expensive render. This spends
@@ -2109,6 +2191,7 @@ async function executeGenerateVideo(
       sections = built.sections
     } catch (err) {
       const message = err instanceof StoryboardError ? err.message : 'Failed to build a storyboard.'
+      await finalizeRouteOutcome('multi_scene', 'failed')
       return { success: false, error: message }
     }
 
@@ -2127,13 +2210,16 @@ async function executeGenerateVideo(
       contentClass,
     })
     if (!persisted.ok) {
+      await finalizeRouteOutcome('multi_scene', 'failed')
       return { success: false, error: `Storyboard could not be saved: ${persisted.reason ?? 'unknown'}` }
     }
 
+    await finalizeRouteOutcome('multi_scene', 'succeeded')
     return {
       success: true,
       data: {
         route: 'multi_scene',
+        decisionId,
         needsReview: true,
         contentOutputId: persisted.contentOutputId,
         sceneCount: sections.length,
@@ -2166,8 +2252,12 @@ async function executeGenerateVideo(
       ? { avatar_source: 'generated', portrait_url: presenterId, script: script ?? '', voice_slug: video.voiceSlug ?? '', article_id: articleId }
       : { avatar_source: 'preset', preset_id: presenterId, script: script ?? '', voice_slug: video.voiceSlug ?? '', article_id: articleId }
     const res = await executeGenerateAvatar(avatarArgs, userId, serviceClient, workspaceId, conversationId, context)
-    if (!res.success) return res
-    return { success: true, data: { route: 'avatar', ...(res.data as Record<string, unknown>) } }
+    if (!res.success) {
+      await finalizeRouteOutcome('avatar', 'failed')
+      return res
+    }
+    await finalizeRouteOutcome('avatar', 'succeeded')
+    return { success: true, data: { route: 'avatar', decisionId, ...(res.data as Record<string, unknown>) } }
   }
 
   // single_scene: a self-contained Seedance clip (ambient audio), workspace-scoped in the feed.
@@ -2185,9 +2275,11 @@ async function executeGenerateVideo(
     contentClass,
   })
   if (scene.status !== 202) {
+    await finalizeRouteOutcome('single_scene', 'failed')
     return { success: false, error: typeof scene.body.error === 'string' ? scene.body.error : 'Scene submission failed' }
   }
-  return { success: true, data: { route: 'single_scene', ...scene.body } }
+  await finalizeRouteOutcome('single_scene', 'succeeded')
+  return { success: true, data: { route: 'single_scene', decisionId, ...scene.body } }
 }
 
 // ─── AI Avatar Tool Executors (talking-avatar video) ───
