@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
+import { pollKlingJob } from '@/lib/ai/kling-video-provider'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
@@ -105,6 +106,45 @@ export async function GET(
           videoUrl: wanResult.videoUrl,
           errorMessage: wanResult.errorMessage ? getDashScopeUserMessage(wanResult.errorCode) : undefined,
           errorCode: wanResult.errorCode,
+        }
+      } else if (rowProvider === 'kling') {
+        // ENG-205 U7: before this branch existed, anything not-dashscope fell through to
+        // the BytePlus poll — a Kling task id against a BytePlus key.
+        const klingResult = await pollKlingJob(row.external_task_id)
+        if (klingResult.status === 'failed') {
+          if (klingResult.failureClass === 'retryable') {
+            // Async over-limit (KTD2): re-queue with the charge held; clear the task id so
+            // the drain resubmits. Never a user-facing failure, never a refund.
+            await serviceClient
+              .from('ai_video_generations')
+              .update({ status: 'pending', external_task_id: null })
+              .eq('id', row.id)
+              .eq('status', 'processing')
+            drainPendingJobs(serviceClient).catch(err =>
+              console.error('[ai-videos] Background drain failed:', err)
+            )
+            return NextResponse.json({ ...row, status: 'pending' })
+          }
+          // Non-retryable: fail + refund inline. Kling deliberately does NOT ride
+          // reconcileGenerationFailure — that carries the BytePlus retry/fallback
+          // machinery, and Kling is outside the moderation-fallback chain (R16).
+          const errMsg = klingResult.failureClass === 'moderation'
+            ? `Content blocked by Kling's content policy: ${(klingResult.errorMessage ?? '').slice(0, 150)}`
+            : (klingResult.errorMessage ?? 'Generation failed')
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: errMsg })
+            .eq('id', row.id)
+            .eq('status', 'processing')
+          await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, errMsg)
+          drainPendingJobs(serviceClient).catch(err =>
+            console.error('[ai-videos] Background drain failed:', err)
+          )
+          return NextResponse.json({ ...row, status: 'failed' })
+        }
+        result = {
+          status: klingResult.status === 'pending' ? 'processing' : klingResult.status,
+          videoUrl: klingResult.videoUrl,
         }
       } else {
         const apiKey = getKeyForAccount(rowAccountIndex)

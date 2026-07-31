@@ -325,6 +325,66 @@ export function parseKlingTask(task: KlingTaskPayload): KlingTaskState {
   return state
 }
 
+export interface KlingCallback {
+  taskId: string
+  state: KlingTaskState
+}
+
+/**
+ * Parse a Kling webhook callback body into our internal state (KTD4).
+ *
+ * Kling documents TWO mutually exclusive callback schemas that share no field names, and its
+ * own docs contradict each other about which applies to 3.0 Omni (the Callback Protocol page
+ * says the legacy shape covers "Kling 3.0 Omni and earlier", while its discriminator rule —
+ * model version in the path = new standard — and every in-scope endpoint's Query Task example
+ * say new). Both parse here; the one-character difference in the success value ('succeeded'
+ * vs 'succeed') must never be the thing that drops a completion.
+ *
+ * Returns null for a body matching NEITHER shape — the receiver surfaces that loudly rather
+ * than acking it, so a third undocumented shape shows up in logs instead of vanishing.
+ */
+export function parseKlingCallback(body: unknown): KlingCallback | null {
+  if (!body || typeof body !== 'object') return null
+  const b = body as Record<string, unknown>
+
+  // New shape: { id, status, message?, outputs[], billing[] }
+  if (typeof b.id === 'string' && typeof b.status === 'string') {
+    return { taskId: b.id, state: parseKlingTask(b as KlingTaskPayload) }
+  }
+
+  // Legacy shape: { task_id, task_status ('succeed'!), task_status_msg?, task_result.videos[] }
+  if (typeof b.task_id === 'string' && typeof b.task_status === 'string') {
+    const raw = b.task_status
+    const status = raw === 'submitted' ? 'pending'
+      : raw === 'processing' ? 'processing'
+      : (raw === 'succeed' || raw === 'succeeded') ? 'succeeded'
+      : raw === 'failed' ? 'failed'
+      : null
+    if (!status) return null
+
+    const taskResult = (b.task_result && typeof b.task_result === 'object') ? b.task_result as Record<string, unknown> : undefined
+    const videos = Array.isArray(taskResult?.videos) ? taskResult.videos as Array<{ url?: unknown; duration?: unknown }> : []
+    const video = videos.find(v => typeof v?.url === 'string')
+    const durationSec = video?.duration !== undefined ? Number(video.duration) : undefined
+
+    const state: KlingTaskState = {
+      status,
+      videoUrl: status === 'succeeded' ? video?.url as string | undefined : undefined,
+      durationSec: Number.isFinite(durationSec) ? durationSec : undefined,
+    }
+    if (status === 'failed') {
+      const message = typeof b.task_status_msg === 'string' && b.task_status_msg
+        ? b.task_status_msg.slice(0, 200)
+        : 'Model generation failed'
+      state.errorMessage = message
+      state.failureClass = classifyKlingFailure({ message })
+    }
+    return { taskId: b.task_id, state }
+  }
+
+  return null
+}
+
 /**
  * Poll one or more tasks by provider task id. Returns a map keyed by task id — GET /tasks
  * supports comma-separated batch queries, so the cron can poll a page in one call.

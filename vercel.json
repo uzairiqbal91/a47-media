@@ -29,6 +29,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/poll-kling",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/story-shot-queue",
       "schedule": "* * * * *"
     },

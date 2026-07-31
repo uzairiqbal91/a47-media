@@ -9,11 +9,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitWanJob, refundVideoCredits, attemptModerationFallback } = vi.hoisted(() => ({
-  submitKlingJob: vi.fn(),
+  submitKlingJob: vi.fn<(...args: unknown[]) => Promise<string>>(),
   submitSeedanceJob: vi.fn(),
   submitSeedance2Job: vi.fn(),
   submitWanJob: vi.fn(),
-  refundVideoCredits: vi.fn(async () => true),
+  refundVideoCredits: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true),
   attemptModerationFallback: vi.fn(async () => false),
 }))
 

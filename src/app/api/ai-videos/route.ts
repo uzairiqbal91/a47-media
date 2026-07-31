@@ -593,17 +593,10 @@ export async function POST(req: NextRequest) {
     providerOpts = seedanceOpts as unknown as Record<string, unknown>
   } else if (provider === 'kling') {
     // Kling — validated above; ratio validated against the model's own registry choices.
-    // Webhook rides KLING_WEBHOOK_SECRET (its own receiver, not the BytePlus one — the two
-    // providers' callback payloads share no field names).
-    let klingCallbackUrl: string | undefined
-    const klingSecret = process.env.KLING_WEBHOOK_SECRET
-    if (klingSecret) {
-      const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
-        || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
-      if (siteUrl) {
-        klingCallbackUrl = `${siteUrl}/api/webhook/kling-video?token=${klingSecret}`
-      }
-    }
+    // The secret-bearing callback URL is deliberately NOT stored here: `options` is
+    // persisted to the row and returned to the row owner by the list endpoint, so a stored
+    // callbackUrl would hand every user the global webhook secret. It is built at submit
+    // time instead (dispatch branch below; the drain ensure-defaults it for queued rows).
     const ratioChoices: readonly string[] = ('ratio' in modelConfig.options)
       ? (modelConfig.options as { ratio: { choices: readonly string[] } }).ratio.choices
       : ['16:9']
@@ -615,7 +608,6 @@ export async function POST(req: NextRequest) {
       resolution,
       ratio: ratioChoices.includes(safeOptions.ratio as string) ? safeOptions.ratio as string : '16:9',
       generateAudio,
-      ...(klingCallbackUrl && { callbackUrl: klingCallbackUrl }),
       ...(typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl && { firstFrameUrl: safeOptions.firstFrameUrl }),
       ...(typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl && { lastFrameUrl: safeOptions.lastFrameUrl }),
       ...(klingRefs.length > 0 && { referenceImageUrls: klingRefs }),
@@ -774,13 +766,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
     }
 
+    // Callback URL is built here, at submit time — never persisted (see providerOpts above).
+    let klingCallbackUrl: string | undefined
+    const klingSecret = process.env.KLING_WEBHOOK_SECRET
+    if (klingSecret) {
+      const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
+        || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+      if (siteUrl) {
+        klingCallbackUrl = `${siteUrl}/api/webhook/kling-video?token=${klingSecret}`
+      }
+    }
+
     await Promise.allSettled(
       rowIds.map(async (rowId) => {
         try {
           const taskId = await submitKlingJob(
             modelConfig.modelId as KlingModelId,
             prompt.trim(),
-            { ...(providerOpts as unknown as KlingSubmitOptions), externalTaskId: rowId },
+            { ...(providerOpts as unknown as KlingSubmitOptions), callbackUrl: klingCallbackUrl, externalTaskId: rowId },
             negativePromptStr
           )
           await serviceClient
