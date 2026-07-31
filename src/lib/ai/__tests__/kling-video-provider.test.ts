@@ -10,6 +10,7 @@ import {
   buildKlingRequest,
   classifyKlingFailure,
   computeKlingReconcileRefund,
+  klingSubmitOptionsFromStored,
   parseKlingTask,
   submitKlingJob,
   pollKlingJob,
@@ -220,6 +221,42 @@ describe('computeKlingReconcileRefund — cap-then-refund (Motion Control billin
 
   it('floors sub-second outputs at 1 billed second', () => {
     expect(computeKlingReconcileRefund(30, 0.4, at720p)).toEqual({ refund: 29, reconciledCost: 1 })
+  })
+})
+
+describe('klingSubmitOptionsFromStored — the DB→client shape mapper', () => {
+  it("maps stored `ratio` to `aspectRatio` — the live 1201 regression", () => {
+    // The POST dispatch used to spread stored options raw, so aspectRatio arrived
+    // undefined: silently rendered 16:9 on a 9:16 t2v request, and 1201-failed Omni
+    // ("Aspect ratio must be specified") when only reference images were attached.
+    const opts = klingSubmitOptionsFromStored({ ratio: '9:16', duration: 8, resolution: '720p', generateAudio: false })
+    expect(opts.aspectRatio).toBe('9:16')
+
+    const { body } = buildKlingRequest('kling-3.0', 'a street', opts)
+    expect((body.settings as Record<string, unknown>).aspect_ratio).toBe('9:16')
+  })
+
+  it('produces an Omni refs-only submission that carries aspect_ratio (the failed case)', () => {
+    const opts = klingSubmitOptionsFromStored({
+      ratio: '16:9', duration: 8, resolution: '720p', generateAudio: true,
+      referenceImageUrls: ['https://ours.test/uploads/ref.jpg'],
+    })
+    const { path, body } = buildKlingRequest('kling-3.0-omni', 'three young men', opts)
+    expect(path).toBe('/omni-video/kling-3.0-omni')
+    expect((body.settings as Record<string, unknown>).aspect_ratio).toBe('16:9')
+    expect((body.contents as Array<{ type: string }>).some(c => c.type === 'refer_image')).toBe(true)
+  })
+
+  it('carries Motion Control fields and extras through', () => {
+    const opts = klingSubmitOptionsFromStored(
+      { ratio: '16:9', duration: 30, resolution: '720p', generateAudio: true, motionControl: true, motionVideoUrl: 'https://o.test/v.mp4', motionImageUrl: 'https://o.test/i.png', characterOrientation: 'video' },
+      { externalTaskId: 'row-9', callbackUrl: 'https://ours.test/cb?token=t' }
+    )
+    expect(opts).toMatchObject({ motionControl: true, characterOrientation: 'video', externalTaskId: 'row-9', callbackUrl: 'https://ours.test/cb?token=t' })
+  })
+
+  it('defaults sanely on empty stored options', () => {
+    expect(klingSubmitOptionsFromStored({})).toMatchObject({ duration: 5, resolution: '720p', aspectRatio: '16:9', generateAudio: false })
   })
 })
 

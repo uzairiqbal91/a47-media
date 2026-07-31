@@ -56,6 +56,38 @@ export interface KlingSubmitOptions {
   characterOrientation?: 'video' | 'image'  // REQUIRED by the endpoint; drives the duration cap
 }
 
+/**
+ * Map a row's stored `options` (DB shape — `ratio`, `generateAudio`, …) to KlingSubmitOptions
+ * (client shape — `aspectRatio`, …). The ONE mapper both submit paths use: the direct-POST
+ * dispatch used to spread stored options raw, so `aspectRatio` arrived undefined — silently
+ * defaulted to 16:9 on t2v (a 9:16 request rendered landscape) and hard-failed Omni with
+ * 1201 "Aspect ratio must be specified". Field-name drift between the two shapes must die
+ * here, not in each caller.
+ */
+export function klingSubmitOptionsFromStored(
+  stored: Record<string, unknown>,
+  extras: { externalTaskId?: string; callbackUrl?: string } = {}
+): KlingSubmitOptions {
+  return {
+    duration: Number(stored.duration ?? 5),
+    resolution: typeof stored.resolution === 'string' ? stored.resolution : '720p',
+    aspectRatio: typeof stored.ratio === 'string' ? stored.ratio : '16:9',
+    generateAudio: stored.generateAudio === true,
+    callbackUrl: extras.callbackUrl ?? (typeof stored.callbackUrl === 'string' ? stored.callbackUrl : undefined),
+    externalTaskId: extras.externalTaskId,
+    firstFrameUrl: typeof stored.firstFrameUrl === 'string' && stored.firstFrameUrl ? stored.firstFrameUrl : undefined,
+    lastFrameUrl: typeof stored.lastFrameUrl === 'string' && stored.lastFrameUrl ? stored.lastFrameUrl : undefined,
+    referenceImageUrls: Array.isArray(stored.referenceImageUrls)
+      ? (stored.referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string')
+      : undefined,
+    motionControl: stored.motionControl === true,
+    motionVideoUrl: typeof stored.motionVideoUrl === 'string' && stored.motionVideoUrl ? stored.motionVideoUrl : undefined,
+    motionImageUrl: typeof stored.motionImageUrl === 'string' && stored.motionImageUrl ? stored.motionImageUrl : undefined,
+    characterOrientation: stored.characterOrientation === 'image' || stored.characterOrientation === 'video'
+      ? stored.characterOrientation : undefined,
+  }
+}
+
 /** Typed submit/poll error carrying Kling's service code for classification. */
 export class KlingApiError extends Error {
   readonly httpStatus?: number
@@ -217,7 +249,9 @@ export function buildKlingRequest(
     ...(isTurbo ? {} : { multi_shot: false, audio: options.generateAudio ? 'native' : 'off' }),
     resolution: options.resolution,
     duration: options.duration,
-    ...(options.firstFrameUrl ? {} : { aspect_ratio: options.aspectRatio }),
+    // Defensive default: an undefined aspectRatio silently defaults to 16:9 on t2v but
+    // 1201-fails Omni — never emit the key with an undefined value.
+    ...(options.firstFrameUrl ? {} : { aspect_ratio: options.aspectRatio || '16:9' }),
   }
 
   const requestOptions: Record<string, unknown> = {

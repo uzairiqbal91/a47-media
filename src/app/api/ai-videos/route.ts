@@ -15,7 +15,7 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { isBytePlusCdnHost } from '@/lib/ai/ai-image-models'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
-import { submitKlingJob, classifyKlingFailure, type KlingModelId, type KlingSubmitOptions } from '@/lib/ai/kling-video-provider'
+import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
@@ -819,7 +819,9 @@ export async function POST(req: NextRequest) {
           const taskId = await submitKlingJob(
             modelConfig.modelId as KlingModelId,
             prompt.trim(),
-            { ...(providerOpts as unknown as KlingSubmitOptions), callbackUrl: klingCallbackUrl, externalTaskId: rowId },
+            // Stored options ride the DB shape (ratio, …); the mapper converts to the client
+            // shape (aspectRatio, …). Spreading raw here is the bug that dropped aspect_ratio.
+            klingSubmitOptionsFromStored(providerOpts, { callbackUrl: klingCallbackUrl, externalTaskId: rowId }),
             negativePromptStr
           )
           await serviceClient

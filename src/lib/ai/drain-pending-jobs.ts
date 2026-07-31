@@ -21,7 +21,7 @@ import type { SeedanceOptions, Seedance2Options } from '@/lib/ai/ai-video-provid
 import { isSeedance2, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel } from '@/lib/ai/dashscope-video-provider'
-import { submitKlingJob, classifyKlingFailure, type KlingModelId, type KlingSubmitOptions } from '@/lib/ai/kling-video-provider'
+import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
@@ -353,25 +353,9 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         if (!modelConfig || modelConfig.provider !== 'kling') {
           throw new Error(`Unknown Kling model slug: ${row.model}`)
         }
-        const klingOptions: KlingSubmitOptions = {
-          duration: Number(opts.duration ?? 5),
-          resolution: typeof opts.resolution === 'string' ? opts.resolution : '720p',
-          aspectRatio: typeof opts.ratio === 'string' ? opts.ratio : '16:9',
-          generateAudio: opts.generateAudio === true,
-          callbackUrl: typeof opts.callbackUrl === 'string' ? opts.callbackUrl : undefined,
-          externalTaskId: row.id,
-          firstFrameUrl: typeof opts.firstFrameUrl === 'string' && opts.firstFrameUrl ? opts.firstFrameUrl : undefined,
-          lastFrameUrl: typeof opts.lastFrameUrl === 'string' && opts.lastFrameUrl ? opts.lastFrameUrl : undefined,
-          referenceImageUrls: Array.isArray(opts.referenceImageUrls)
-            ? (opts.referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string')
-            : undefined,
-          // Motion Control passthrough — validated at POST time, stored in options
-          motionControl: opts.motionControl === true,
-          motionVideoUrl: typeof opts.motionVideoUrl === 'string' && opts.motionVideoUrl ? opts.motionVideoUrl : undefined,
-          motionImageUrl: typeof opts.motionImageUrl === 'string' && opts.motionImageUrl ? opts.motionImageUrl : undefined,
-          characterOrientation: opts.characterOrientation === 'image' || opts.characterOrientation === 'video'
-            ? opts.characterOrientation : undefined,
-        }
+        // Shared stored→client mapper (same one the POST dispatch uses) — field-name drift
+        // between the DB shape and KlingSubmitOptions must not diverge per caller.
+        const klingOptions = klingSubmitOptionsFromStored(opts, { externalTaskId: row.id })
 
         const taskId = await submitKlingJob(modelConfig.modelId as KlingModelId, row.prompt, klingOptions, row.negative_prompt)
         await client
