@@ -114,6 +114,12 @@ describe('Kling registry entries (ENG-205)', () => {
     }
   })
 
+  it('caps the prompt at 2500 — Kling rejects above 3072 and negatives fold in after validation', () => {
+    for (const id of KLING_IDS) {
+      expect(AI_VIDEO_MODELS[id].maxPromptChars).toBe(2500)
+    }
+  })
+
   it('stores the dotted wire path segment in modelId, distinct from the dashed registry key', () => {
     expect(AI_VIDEO_MODELS['kling-3-0'].modelId).toBe('kling-3.0')
     expect(AI_VIDEO_MODELS['kling-3-0-turbo'].modelId).toBe('kling-3.0-turbo')

@@ -1,0 +1,375 @@
+/**
+ * Kling video provider — submit, poll, and failure classification (ENG-205 U4).
+ *
+ * Three endpoint shapes, routed per model — never pattern-guessed:
+ *   kling-3.0 / kling-3.0-turbo, no frames  → POST /text-to-video/<modelId>   (top-level `prompt`)
+ *   kling-3.0 / kling-3.0-turbo, with frame → POST /image-to-video/<modelId>  (`contents[]`)
+ *   kling-3.0-omni (always)                 → POST /omni-video/kling-3.0-omni (`contents[]`)
+ *
+ * /text-to-video does NOT take contents[] — sending the array yields 1201 "prompt cannot be
+ * empty", a message that points at the prompt rather than the schema (cost a debugging cycle
+ * during the 2026-07-31 live probe).
+ *
+ * Kling invariants encoded here:
+ * - `settings.multi_shot: false` on EVERY submission (R17). The API default is true, which
+ *   auto-plans shot transitions and returns a multi-cut video — a silent failure for pipelines
+ *   that assume one continuous clip.
+ * - No `negative_prompt` field exists (R15); negatives fold inline via the shared prompt kit.
+ * - `settings.audio` is 'native'/'off' on this family (R18 — Motion Control uses a DIFFERENT
+ *   enum, 'original'/'off'; do not generalise this one).
+ * - HTTP 200 does not mean success: the body's `code` must be 0. And a `code: 0` submit does
+ *   not mean the task will run — over-limit can fail ASYNCHRONOUSLY with "parallel task over
+ *   resource pack limit" (measured: 7 submits against a cap of 5 all returned code 0, two then
+ *   failed async). That message classifies as retryable infrastructure, never a generation
+ *   failure — see classifyKlingFailure.
+ */
+
+import { foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
+
+// Both api.klingai.com and api-singapore.klingai.com accept the same key (verified live
+// 2026-07-30); singapore is the documented example host and the closer region.
+const KLING_BASE = 'https://api-singapore.klingai.com'
+
+// Kling's hard prompt cap. The registry limits user input to 2500 so the folded negative
+// tail cannot push past this; the builder throws rather than submit a guaranteed 1201.
+const KLING_PROMPT_HARD_CAP = 3072
+
+const SUBMIT_MAX_RETRIES = 3
+const SUBMIT_BASE_DELAY_MS = 1_000
+
+export type KlingModelId = 'kling-3.0' | 'kling-3.0-turbo' | 'kling-3.0-omni'
+
+export interface KlingSubmitOptions {
+  duration: number            // 3–15 integer seconds
+  resolution: string          // '720p' | '1080p' (4k exists upstream, deliberately not exposed)
+  aspectRatio: string         // '16:9' | '9:16' | '1:1' — sent only when no first frame
+  generateAudio: boolean      // → settings.audio 'native' | 'off'
+  callbackUrl?: string
+  externalTaskId?: string     // unique per account; lets the webhook cross-check our row id
+  firstFrameUrl?: string
+  lastFrameUrl?: string       // requires firstFrameUrl; unsupported on turbo
+  referenceImageUrls?: string[] // omni refer_image only, max 7
+}
+
+/** Typed submit/poll error carrying Kling's service code for classification. */
+export class KlingApiError extends Error {
+  readonly httpStatus?: number
+  readonly serviceCode?: number
+  constructor(message: string, opts: { httpStatus?: number; serviceCode?: number } = {}) {
+    super(message)
+    this.name = 'KlingApiError'
+    this.httpStatus = opts.httpStatus
+    this.serviceCode = opts.serviceCode
+  }
+}
+
+// ============================================================
+// Failure classification
+// ============================================================
+
+export type KlingFailureClass = 'retryable' | 'moderation' | 'config'
+
+/**
+ * The async over-limit failure message (measured live 2026-07-31). A task that dies with this
+ * was ACCEPTED at submit (code 0) and then killed by the package's concurrency ceiling — the
+ * work was never attempted, so the row must re-queue with its charge held, never refund as a
+ * generation failure and never surface a refusal to the user.
+ */
+export const KLING_OVER_LIMIT_MESSAGE = 'parallel task over resource pack limit'
+
+/**
+ * Classify a Kling failure by service code, HTTP status, and message.
+ *   retryable  → transient: re-queue / back off (rate limits, concurrency, 5xx, async over-limit)
+ *   moderation → content policy (1300/1301): user-facing generation failure, refund in full (R13)
+ *   config     → auth, invalid params, exhausted package: our problem, fail fast, refund
+ */
+export function classifyKlingFailure(input: {
+  httpStatus?: number
+  serviceCode?: number
+  message?: string
+}): KlingFailureClass {
+  const msg = (input.message ?? '').toLowerCase()
+  if (msg.includes(KLING_OVER_LIMIT_MESSAGE)) return 'retryable'
+
+  const code = input.serviceCode
+  if (code !== undefined) {
+    if (code === 1302 || code === 1303) return 'retryable'          // rate limit / concurrency
+    if (code >= 5000 && code <= 5002) return 'retryable'            // server internal
+    if (code === 1300 || code === 1301) return 'moderation'         // content security policy
+    if (code >= 1000 && code <= 1004) return 'config'               // auth
+    if (code >= 1100 && code <= 1103) return 'config'               // account/package (1102 = pack exhausted)
+    if (code >= 1200 && code <= 1203) return 'config'               // invalid params
+    return 'config'
+  }
+
+  const status = input.httpStatus
+  if (status === 429 || (status !== undefined && status >= 500)) return 'retryable'
+  return 'config'
+}
+
+// ============================================================
+// Request builder — pure, exported for tests
+// ============================================================
+
+interface KlingRequest {
+  path: string
+  body: Record<string, unknown>
+}
+
+/**
+ * Build the endpoint path + body for a Kling submission. Pure — no fetch, no env.
+ * `prompt` should be the raw user prompt; `negativePrompt` folds in here via the shared kit
+ * (one source of truth for the inline-negatives convention, same as the Gemini path).
+ */
+export function buildKlingRequest(
+  modelId: KlingModelId,
+  prompt: string,
+  options: KlingSubmitOptions,
+  negativePrompt?: string | null
+): KlingRequest {
+  const finalPrompt = foldNegativeIntoPrompt(prompt.trim(), negativePrompt)
+  if (finalPrompt.length > KLING_PROMPT_HARD_CAP) {
+    throw new KlingApiError(
+      `Prompt with folded negatives is ${finalPrompt.length} chars — Kling's hard cap is ${KLING_PROMPT_HARD_CAP}`
+    )
+  }
+
+  if (options.lastFrameUrl && !options.firstFrameUrl) {
+    // Last-frame-only is unsupported everywhere on 3.x.
+    throw new KlingApiError('Kling: last frame requires a first frame')
+  }
+  if (modelId === 'kling-3.0-turbo' && options.lastFrameUrl) {
+    // Turbo's own docs: "First Frame + Last Frame and Last Frame-only are not supported yet."
+    throw new KlingApiError('Kling 3.0 Turbo does not support first+last frame')
+  }
+  const referenceImages = options.referenceImageUrls ?? []
+  if (referenceImages.length > 0 && modelId !== 'kling-3.0-omni') {
+    throw new KlingApiError('Reference images are only supported on Kling 3.0 Omni')
+  }
+  if (referenceImages.length > 7) {
+    // 7 is the no-reference-video, no-video-role-elements ceiling — the only combination
+    // this integration submits (feature_video/base_video/element are deferred).
+    throw new KlingApiError('Kling 3.0 Omni accepts at most 7 reference images')
+  }
+
+  // settings — shared by all three endpoint shapes.
+  // aspect_ratio only when no first frame: i2v has no such field (ratio derives from the
+  // frame), and on t2v/omni it is only meaningful when nothing else pins geometry.
+  const settings: Record<string, unknown> = {
+    multi_shot: false,
+    audio: options.generateAudio ? 'native' : 'off',
+    resolution: options.resolution,
+    duration: options.duration,
+    ...(options.firstFrameUrl ? {} : { aspect_ratio: options.aspectRatio }),
+  }
+
+  const requestOptions: Record<string, unknown> = {
+    ...(options.callbackUrl && { callback_url: options.callbackUrl }),
+    ...(options.externalTaskId && { external_task_id: options.externalTaskId }),
+  }
+
+  if (modelId === 'kling-3.0-omni') {
+    // Omni always speaks contents[] — prompt entry + optional frames + optional refer_images.
+    const contents: Record<string, unknown>[] = [{ type: 'prompt', text: finalPrompt }]
+    if (options.firstFrameUrl) contents.push({ type: 'first_frame', url: options.firstFrameUrl })
+    if (options.lastFrameUrl) contents.push({ type: 'last_frame', url: options.lastFrameUrl })
+    for (const url of referenceImages) contents.push({ type: 'refer_image', url })
+    return {
+      path: '/omni-video/kling-3.0-omni',
+      body: { contents, settings, options: requestOptions },
+    }
+  }
+
+  if (options.firstFrameUrl) {
+    const contents: Record<string, unknown>[] = [
+      { type: 'prompt', text: finalPrompt },
+      { type: 'first_frame', url: options.firstFrameUrl },
+    ]
+    if (options.lastFrameUrl) contents.push({ type: 'last_frame', url: options.lastFrameUrl })
+    return {
+      path: `/image-to-video/${modelId}`,
+      body: { contents, settings, options: requestOptions },
+    }
+  }
+
+  // Text-to-video: top-level prompt string, NOT contents[].
+  return {
+    path: `/text-to-video/${modelId}`,
+    body: { prompt: finalPrompt, settings, options: requestOptions },
+  }
+}
+
+// ============================================================
+// Submit
+// ============================================================
+
+function getApiKey(): string {
+  const key = process.env.KLING_API_KEY
+  if (!key) throw new Error('KLING_API_KEY not configured')
+  return key
+}
+
+function isRetryableForSubmit(err: unknown): boolean {
+  return err instanceof KlingApiError && classifyKlingFailure(err) === 'retryable'
+}
+
+/** Sleep for `ms` ± jitter (0.5x–1.5x) to spread thundering-herd retries. */
+function sleepWithJitter(ms: number): Promise<void> {
+  const jitter = ms * (0.5 + Math.random())
+  return new Promise(resolve => setTimeout(resolve, jitter))
+}
+
+/**
+ * Submit a Kling generation. Returns the provider task id.
+ * Retries transient failures (429/5xx/1302/1303) with backoff; throws KlingApiError otherwise.
+ * A resolved return means Kling ACCEPTED the task — not that it will run (see the async
+ * over-limit invariant in the module header).
+ */
+export async function submitKlingJob(
+  modelId: KlingModelId,
+  prompt: string,
+  options: KlingSubmitOptions,
+  negativePrompt?: string | null
+): Promise<string> {
+  const apiKey = getApiKey()
+  const { path, body } = buildKlingRequest(modelId, prompt, options, negativePrompt)
+  const requestBody = JSON.stringify(body)
+
+  let lastError: KlingApiError | null = null
+
+  for (let attempt = 0; attempt <= SUBMIT_MAX_RETRIES; attempt++) {
+    if (attempt > 0) {
+      const delay = SUBMIT_BASE_DELAY_MS * Math.pow(2, attempt - 1)
+      console.warn(`[kling] retry ${attempt}/${SUBMIT_MAX_RETRIES} after ${delay}ms base delay`)
+      await sleepWithJitter(delay)
+    }
+
+    const res = await fetch(`${KLING_BASE}${path}`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: requestBody,
+      signal: AbortSignal.timeout(30_000),
+    })
+
+    let payload: { code?: number; message?: string; data?: { id?: string } } | null = null
+    try {
+      payload = await res.json()
+    } catch {
+      payload = null
+    }
+
+    // Success requires BOTH transport ok and service code 0.
+    if (res.ok && payload?.code === 0) {
+      const taskId = payload.data?.id
+      if (!taskId) throw new KlingApiError('Kling: code 0 but no task id in response')
+      return taskId
+    }
+
+    lastError = new KlingApiError(
+      `Kling submit failed: HTTP ${res.status} code ${payload?.code ?? '?'} ${String(payload?.message ?? '').slice(0, 200)}`,
+      { httpStatus: res.status, serviceCode: payload?.code }
+    )
+    if (!isRetryableForSubmit(lastError)) throw lastError
+  }
+
+  throw lastError ?? new KlingApiError('Kling submit failed after retries')
+}
+
+// ============================================================
+// Poll
+// ============================================================
+
+export interface KlingTaskState {
+  status: 'pending' | 'processing' | 'succeeded' | 'failed'
+  videoUrl?: string
+  /** Provider-reported output duration in seconds — NOT the requested duration (a 5s request
+   *  measured 5.041s live). Callers must not assume request == output. */
+  durationSec?: number
+  errorMessage?: string
+  failureClass?: KlingFailureClass
+  /** Raw billing entries for diagnostics/margin tracking. NEVER gates the user refund (R13). */
+  billing?: Array<{ charge_type?: string; amount?: string; package_type?: string }>
+}
+
+interface KlingTaskPayload {
+  id?: string
+  status?: string
+  message?: string
+  outputs?: Array<{ type?: string; url?: string; duration?: string }>
+  billing?: Array<{ charge_type?: string; amount?: string; package_type?: string }>
+}
+
+/** Map a Kling task payload (poll entry or new-shape callback) to our internal state. */
+export function parseKlingTask(task: KlingTaskPayload): KlingTaskState {
+  const raw = task.status ?? 'failed'
+  const status = raw === 'submitted' ? 'pending'
+    : (['processing', 'succeeded', 'failed'].includes(raw) ? raw as 'processing' | 'succeeded' | 'failed' : 'failed')
+
+  const video = (task.outputs ?? []).find(o => o?.type === 'video' && typeof o.url === 'string')
+  const durationSec = video?.duration !== undefined ? Number(video.duration) : undefined
+
+  const state: KlingTaskState = {
+    status,
+    videoUrl: status === 'succeeded' ? video?.url : undefined,
+    durationSec: Number.isFinite(durationSec) ? durationSec : undefined,
+    billing: task.billing,
+  }
+  if (status === 'failed') {
+    const message = task.message ? String(task.message).slice(0, 200) : 'Model generation failed'
+    state.errorMessage = message
+    state.failureClass = classifyKlingFailure({ message })
+  }
+  return state
+}
+
+/**
+ * Poll one or more tasks by provider task id. Returns a map keyed by task id — GET /tasks
+ * supports comma-separated batch queries, so the cron can poll a page in one call.
+ */
+export async function pollKlingJobs(taskIds: string[]): Promise<Map<string, KlingTaskState>> {
+  const apiKey = getApiKey()
+  const result = new Map<string, KlingTaskState>()
+  if (taskIds.length === 0) return result
+
+  const query = encodeURIComponent(taskIds.join(','))
+  const res = await fetch(`${KLING_BASE}/tasks?task_ids=${query}`, {
+    headers: { 'Authorization': `Bearer ${apiKey}` },
+    signal: AbortSignal.timeout(15_000),
+  })
+
+  let payload: { code?: number; message?: string; data?: KlingTaskPayload[] } | null = null
+  try {
+    payload = await res.json()
+  } catch {
+    payload = null
+  }
+
+  if (!res.ok || payload?.code !== 0 || !Array.isArray(payload.data)) {
+    throw new KlingApiError(
+      `Kling poll failed: HTTP ${res.status} code ${payload?.code ?? '?'} ${String(payload?.message ?? '').slice(0, 200)}`,
+      { httpStatus: res.status, serviceCode: payload?.code }
+    )
+  }
+
+  for (const task of payload.data) {
+    if (typeof task.id === 'string') {
+      result.set(task.id, parseKlingTask(task))
+    }
+  }
+  return result
+}
+
+/** Single-task convenience wrapper matching the pollSeedanceJob call shape. */
+export async function pollKlingJob(taskId: string): Promise<KlingTaskState> {
+  const states = await pollKlingJobs([taskId])
+  const state = states.get(taskId)
+  if (!state) {
+    // Kling returned code 0 but no entry for this id — treat as still-processing rather than
+    // failing a row over a possibly-eventual-consistency read; the reconcile poll re-asks.
+    return { status: 'processing' }
+  }
+  return state
+}

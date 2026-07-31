@@ -548,13 +548,18 @@ export const AI_VIDEO_MODELS = {
   // Audio costs +50% on Kling ($0.084 → $0.126/s at 720p) while our credit charge is
   // resolution-only, so a defaulted-on generation halves margin with no visible symptom.
   // Every other model here defaults true because audio is free or native on its provider.
+  //
+  // `maxPromptChars` is 2500, not the 5000 the rest of the registry carries: Kling's hard
+  // API cap is 3072 with a vendor recommendation of ≤2500, and the shared prompt kit folds
+  // negatives into the prompt AFTER the route validates length — 2500 leaves that tail
+  // ~570 chars of headroom below the hard cap instead of guaranteeing a 1201 at submit.
   'kling-3-0': {
     label: 'Kling 3.0',
     provider: 'kling' as const,
     hidden: true as const,
     modelId: 'kling-3.0',
     description: 'Kling — first+last frame, optional native audio, 720p/1080p',
-    maxPromptChars: 5000,
+    maxPromptChars: 2500,
     // Kling has no negative_prompt field; negatives fold inline via the shared prompt kit.
     // Kept for shape parity with every other entry, same as gemini-omni-flash.
     maxNegativePromptChars: 500,
@@ -610,7 +615,7 @@ export const AI_VIDEO_MODELS = {
     hidden: true as const,
     modelId: 'kling-3.0-turbo',
     description: 'Kling — faster generation; no first/last frame support',
-    maxPromptChars: 5000,
+    maxPromptChars: 2500,
     maxNegativePromptChars: 500,
     requiresImage: false as const,
     requiresReferences: false as const,
@@ -663,7 +668,7 @@ export const AI_VIDEO_MODELS = {
     hidden: true as const,
     modelId: 'kling-3.0-omni',
     description: 'Kling — scene and style reference images, first+last frame',
-    maxPromptChars: 5000,
+    maxPromptChars: 2500,
     maxNegativePromptChars: 500,
     requiresImage: false as const,
     // References are OPTIONAL on Omni, so this stays false — `requiresReferences: true`
