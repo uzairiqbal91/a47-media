@@ -544,10 +544,12 @@ export const AI_VIDEO_MODELS = {
   // (POST /text-to-video/kling-3.0), so the dotted wire value lives here and the
   // dashed key follows the seedance-2-0 convention. Do not "correct" one to the other.
   //
-  // `generateAudio` defaults to FALSE — the only entries in this file that do.
-  // Audio costs +50% on Kling ($0.084 → $0.126/s at 720p) while our credit charge is
+  // `generateAudio` defaults to FALSE on 3.0 and Omni — the only entries in this file that
+  // do. Audio costs +50% there ($0.084 → $0.126/s at 720p) while our credit charge is
   // resolution-only, so a defaulted-on generation halves margin with no visible symptom.
   // Every other model here defaults true because audio is free or native on its provider.
+  // Turbo carries NO toggle at all: its API has no audio field and its single rate includes
+  // native audio (see the note on its entry).
   //
   // `maxPromptChars` is 2500, not the 5000 the rest of the registry carries: Kling's hard
   // API cap is 3072 with a vendor recommendation of ≤2500, and the shared prompt kit folds
@@ -614,7 +616,7 @@ export const AI_VIDEO_MODELS = {
     provider: 'kling' as const,
     hidden: true as const,
     modelId: 'kling-3.0-turbo',
-    description: 'Kling — faster generation; no first/last frame support',
+    description: 'Kling — faster generation, always-on native audio; no first/last frame',
     maxPromptChars: 2500,
     maxNegativePromptChars: 500,
     requiresImage: false as const,
@@ -654,12 +656,10 @@ export const AI_VIDEO_MODELS = {
         default: 1,
         suffix: '',
       },
-      generateAudio: {
-        label: 'Output sound',
-        type: 'boolean' as const,
-        default: false,
-        help: 'Native audio — costs 50% more per second',
-      },
+      // No generateAudio — Turbo's request schema has NO settings.audio field (verified
+      // against its t2v doc 2026-07-31) and its rate card has ONE row, "With Native Audio"
+      // at $0.112/s. Audio is always on and there is no cheaper silent rate, so a toggle
+      // here would promise a saving that does not exist. Same convention as wan2.7.
     },
   },
   'kling-3-0-omni': {

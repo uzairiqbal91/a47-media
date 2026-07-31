@@ -92,13 +92,23 @@ describe('buildKlingRequest — endpoint shapes (KTD6)', () => {
 })
 
 describe('buildKlingRequest — settings invariants', () => {
-  it('sends settings.multi_shot:false on every endpoint shape, even with no caller settings (R17)', () => {
+  it('sends settings.multi_shot:false on every 3.0/Omni shape, even with no caller settings (R17)', () => {
     const t2v = buildKlingRequest('kling-3.0', 'x', baseOptions)
     const i2v = buildKlingRequest('kling-3.0', 'x', { ...baseOptions, firstFrameUrl: 'https://e.test/f.png' })
     const omni = buildKlingRequest('kling-3.0-omni', 'x', baseOptions)
     for (const { body } of [t2v, i2v, omni]) {
       expect((body.settings as Record<string, unknown>).multi_shot).toBe(false)
     }
+  })
+
+  it('omits settings.audio AND settings.multi_shot for Turbo — its schema has neither field', () => {
+    // Turbo's rate card has one row ("With Native Audio") and its request schema carries no
+    // audio or multi_shot keys; sending unknown keys risks a 1201 invalid-parameters.
+    const turbo = buildKlingRequest('kling-3.0-turbo', 'x', { ...baseOptions, generateAudio: true })
+    const settings = turbo.body.settings as Record<string, unknown>
+    expect(settings).not.toHaveProperty('audio')
+    expect(settings).not.toHaveProperty('multi_shot')
+    expect(settings).toMatchObject({ resolution: '720p', duration: 5 })
   })
 
   it("maps audio off → 'off' and on → 'native' (R3/R18)", () => {

@@ -40,12 +40,15 @@ describe('Kling registry entries (ENG-205)', () => {
     expect(PROVIDER_LABELS.kling).toBe('Kling')
   })
 
-  it('audio defaults FALSE on every Kling entry and stays TRUE everywhere else that has the toggle', () => {
-    // Pins the deliberate divergence (R3): two models in the same picker have opposite
-    // audio defaults, because audio is free on Seedance and +50% on Kling.
+  it('audio defaults FALSE on 3.0/Omni, no toggle on Turbo, TRUE everywhere else that has one', () => {
+    // Pins the deliberate divergence (R3): audio is free on Seedance and +50% on Kling
+    // 3.0/Omni, so those default off. Turbo has NO toggle — its API carries no audio field
+    // and its single rate includes native audio, so a toggle would promise a saving that
+    // does not exist.
+    expect(audioDefault(AI_VIDEO_MODELS['kling-3-0-turbo'])).toBeUndefined()
     for (const [id, model] of Object.entries(AI_VIDEO_MODELS)) {
       const def = audioDefault(model as AnyModel)
-      if (def === undefined) continue // models with no audio toggle (Gemini, HappyHorse, Wan)
+      if (def === undefined) continue // models with no audio toggle (Gemini, HappyHorse, Wan, Kling Turbo)
       if ((KLING_IDS as readonly string[]).includes(id)) {
         expect(def, `${id} must default audio OFF`).toBe(false)
       } else {
@@ -166,7 +169,7 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     ['wan2.7-i2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
     ['wan2.7-r2v',         { min: 2, max: 10, resDefault: '720P', audio: undefined }], // ← intended tightening (was 15 via fall-through)
     ['kling-3-0',          { min: 3, max: 15, resDefault: '720p', audio: false }],
-    ['kling-3-0-turbo',    { min: 3, max: 15, resDefault: '720p', audio: false }],
+    ['kling-3-0-turbo',    { min: 3, max: 15, resDefault: '720p', audio: undefined }], // audio always-on native, no toggle
     ['kling-3-0-omni',     { min: 3, max: 15, resDefault: '720p', audio: false }],
   ]
 

@@ -152,12 +152,20 @@ export function buildKlingRequest(
     throw new KlingApiError('Kling 3.0 Omni accepts at most 7 reference images')
   }
 
-  // settings — shared by all three endpoint shapes.
+  // settings — shared skeleton across the endpoint shapes.
   // aspect_ratio only when no first frame: i2v has no such field (ratio derives from the
   // frame), and on t2v/omni it is only meaningful when nothing else pins geometry.
+  //
+  // Turbo's request schema (verified 2026-07-31) has NEITHER settings.audio NOR
+  // settings.multi_shot — audio is always-on native at its single rate, and Turbo has no
+  // multi-shot capability to disable. Sending unknown keys risks a 1201 "invalid
+  // parameters", so both are omitted there. R17's multi_shot:false invariant applies to
+  // the models that HAVE the switch (3.0 and Omni, where the API default is true).
+  // This per-model wire difference lives here in the adapter by design — R12 bans model-ID
+  // branching in route/form code, not in the provider client.
+  const isTurbo = modelId === 'kling-3.0-turbo'
   const settings: Record<string, unknown> = {
-    multi_shot: false,
-    audio: options.generateAudio ? 'native' : 'off',
+    ...(isTurbo ? {} : { multi_shot: false, audio: options.generateAudio ? 'native' : 'off' }),
     resolution: options.resolution,
     duration: options.duration,
     ...(options.firstFrameUrl ? {} : { aspect_ratio: options.aspectRatio }),
