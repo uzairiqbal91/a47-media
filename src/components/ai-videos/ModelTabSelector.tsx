@@ -20,6 +20,7 @@ function providerColor(provider: string) {
     case 'byteplus': return 'bg-blue-500/10 text-blue-600'
     case 'dashscope': return 'bg-editorial-callout text-editorial-teal'
     case 'google': return 'bg-violet-500/10 text-violet-600' // Gemini's blue-purple brand; distinct from BytePlus blue
+    case 'kling': return 'bg-green-500/10 text-green-600' // Kling's green brand; distinct from DashScope teal
     default: return 'bg-muted text-muted-foreground'
   }
 }
