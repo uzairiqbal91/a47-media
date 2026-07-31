@@ -16,6 +16,7 @@
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "eval:agent-video-routing": "node --import tsx scripts/evaluate-agent-video-routing.ts",
     "eval:agent-media-routing": "node --import tsx scripts/evaluate-agent-media-routing.ts",
+    "test:routing-eval": "vitest run src/lib/agent/routing",
     "lint:rpc-guard": "node scripts/lint/check-rpc-trycatch.mjs"
   },
   "dependencies": {

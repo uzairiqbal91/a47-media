@@ -93,9 +93,11 @@ export async function saveAgentTurnState(
 export function agentToolContextFromTurnState(
   taskId: string,
   state: PersistedAgentTurnState,
+  toolCallId?: string | null,
 ): AgentToolContext {
   return {
     agentTaskId: taskId,
+    toolCallId: toolCallId ?? null,
     urls: state.urls,
     research: state.research,
   }

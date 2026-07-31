@@ -102,6 +102,7 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
   generate_video: {
     route: z.object({
       route: z.enum(['multi_scene', 'avatar', 'single_scene']),
+      decisionId: checkpointId,
     }).strict(),
     submit_generation: z.object({ resourceId: checkpointId }).strict(),
     observe_generation: z.object({ resourceId: checkpointId }).strict(),
