@@ -234,8 +234,16 @@ export async function POST(request: NextRequest) {
             : 'The video will have audio enabled, so include sound design elements (dialogue, SFX, BGM) where appropriate.'
           : 'The video will be silent (no audio), so focus only on visual descriptions — no dialogue, voiceover, or sound cues.'
 
+      // MC camera handling is orientation-dependent (per Kling's Motion Control guide):
+      // video-orientation ignores prompt camera language entirely; image-orientation
+      // supports exactly zoom in/out, camera up/down, and fixed position.
+      const mcOrientation = (body as Record<string, unknown>).characterOrientation === 'image' ? 'image' : 'video'
       const durationContext = isKlingMotion
-        ? 'Output duration follows the motion video — do not mention duration or pacing.'
+        ? `Output duration follows the motion video — do not mention duration or pacing. ${
+            mcOrientation === 'image'
+              ? 'Camera moves ARE allowed here (image orientation), limited to: zoom in, zoom out, camera up, camera down, or fixed position.'
+              : 'REMOVE any camera instructions from the prompt — in video orientation the camera follows the motion video and prompt camera language is ignored.'
+          }`
         : isKlingModel
           ? `Video duration: ${videoDuration}s as ONE continuous single take — never shots, cuts, or transitions. ${videoDuration <= 5 ? 'Keep it to one clear action and at most one camera move.' : 'The action can develop through the take, but it stays one unbroken shot.'}`
           : videoDuration <= 5

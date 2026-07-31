@@ -338,6 +338,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           // Kling: MC's appearance image (the contract is "restate the outfit", so enhance
           // must SEE the character); Omni's style refs inform the scene/style description.
           ...(klingMotion && motionImageUrl && { motionImageUrl }),
+          ...(klingMotion && { characterOrientation: (options.characterOrientation ?? 'video') }),
           ...(klingSupportsRefs && klingRefUrls.length > 0 && { referenceImageUrls: klingRefUrls }),
         }),
       })
@@ -562,7 +563,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             {isGoogleEdit ? 'Describe the edit' : isI2V ? 'Describe the motion' : isR2V ? 'Describe the scene' : klingMotion ? 'Describe outfit, scene & extras' : 'Describe your video'}
           </label>
           <div className="flex items-center gap-2">
-            {/* Camera-move picker — inserts a validated CAMERA_VOCAB move into the prompt. */}
+            {/* Camera-move picker — inserts a validated CAMERA_VOCAB move into the prompt.
+                Hidden for Motion Control in "Follow video" orientation: Kling ignores prompt
+                camera language there (the camera follows the motion video), so an inserted
+                move is pure wasted budget. In "Follow image" orientation camera IS promptable. */}
+            {!(klingMotion && (options.characterOrientation ?? 'video') === 'video') && (
             <Select value="" onValueChange={(key) => {
               const phrase = cameraPhrase(key)
               if (phrase) setPrompt(p => `${p.trim()}${p.trim() ? ' ' : ''}Camera: ${phrase}.`)
@@ -579,6 +584,17 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                 ))}
               </SelectContent>
             </Select>
+            )}
+            {isKlingProvider && (
+              <a
+                href="https://kling.ai/quickstart/klingai-video-3-model-user-guide"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[10px] text-muted-foreground/50 hover:text-primary transition-colors"
+              >
+                Prompt guide ↗
+              </a>
+            )}
             {isSeedance2Model && (
               <a
                 href="https://docs.byteplus.com/en/docs/ModelArk/2222480"
