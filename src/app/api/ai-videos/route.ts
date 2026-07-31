@@ -4,11 +4,11 @@ import { submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-provide
 import { withConstraintTail, foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
 import type { Seedance2Options, Seedance2Reference, Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
 import { submitWanJob, getDashScopeUserMessage, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
-import { generateGeminiVideo, reconcileGeminiCredit, GEMINI_MAX_DURATION_SECONDS } from '@/lib/ai/gemini-video-provider'
+import { generateGeminiVideo, reconcileGeminiCredit } from '@/lib/ai/gemini-video-provider'
 import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
-import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2 } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelResolutionChoices, getModelResolutionDefault, getModelAudioDefault } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
@@ -410,24 +410,35 @@ export async function POST(req: NextRequest) {
     }))
   }
 
-  // Validate and clamp duration/resolution for cost calculation
-  // Gemini Omni: always charge the 10s cap UPFRONT (clamp [10,10]) — for both generate
-  // and edit. We must NOT bill edit off the client-supplied `duration` (a crafted request
-  // could send duration:1 for a 10s edit and underpay). Fair edit billing is applied AFTER
-  // generation by refunding down to the SOURCE length Google reports for the uploaded clip
-  // (videoMetadata — server-observed, unspoofable). See the google dispatch branch below.
-  const maxDurationForModel = provider === 'google' ? GEMINI_MAX_DURATION_SECONDS : (isSeedance2Model ? 15 : (provider === 'byteplus' ? 12 : 15))
-  const minDurationForModel = provider === 'google' ? GEMINI_MAX_DURATION_SECONDS : (provider === 'byteplus' ? 4 : 2)
+  // Validate and clamp duration/resolution for cost calculation. Bounds come from the model's
+  // OWN registry entry (R12/ENG-205 U3), not provider conditionals — the old ternary chains
+  // made every new provider silently inherit the last branch's defaults (Kling would have
+  // gotten DashScope's 2s floor, '720P' casing, and audio-on default).
+  //
+  // Gemini Omni still charges the 10s cap UPFRONT for both generate and edit: its registry
+  // entry pins duration to [10,10], so the clamp below reproduces the old hardcoded
+  // GEMINI_MAX_DURATION_SECONDS pin. We must NOT bill edit off the client-supplied
+  // `duration` (a crafted request could send duration:1 for a 10s edit and underpay). Fair
+  // edit billing is applied AFTER generation by refunding down to the SOURCE length Google
+  // reports for the uploaded clip (videoMetadata — server-observed, unspoofable). See the
+  // google dispatch branch below.
+  const { min: minDurationForModel, max: maxDurationForModel } = getModelDurationBounds(model)
   // Seedance 2.0 supports -1 for smart duration
   const rawDuration = Number(safeOptions.duration ?? 5)
   const duration = (isSeedance2Model && rawDuration === -1)
     ? -1
     : Math.min(Math.max(Math.round(rawDuration), minDurationForModel), maxDurationForModel)
-  // Gemini Omni Flash only ever outputs 720p — pin its billing resolution server-side so a
-  // crafted resolution:'1080p' can't over-charge for identical output. Other providers honor the client value.
-  const resolution = provider === 'google'
-    ? '720p'
-    : String(safeOptions.resolution ?? (provider === 'byteplus' ? '720p' : '720P'))
+  // Resolution must be one of the model's registry choices, else the model's own default.
+  // This generalizes the old Gemini-only server-side pin (Omni only ever outputs 720p, so a
+  // crafted resolution:'1080p' must not over-charge — its choices list contains only '720p')
+  // and closes the same over-charge on every 720p-only model: the old code passed arbitrary
+  // client strings through for non-google providers, so resolution:'1080p' on seedance-2-0
+  // billed 2 credits/s for output the model cannot produce. Only non-form callers could
+  // reach that — the form only offers registry choices.
+  const requestedResolution = typeof safeOptions.resolution === 'string' ? safeOptions.resolution : undefined
+  const resolution = requestedResolution && getModelResolutionChoices(model).includes(requestedResolution)
+    ? requestedResolution
+    : getModelResolutionDefault(model)
 
   // Calculate total credit cost (model-aware)
   // Smart duration (-1): charge for max duration (15s) upfront, actual cost adjusted after completion
@@ -471,8 +482,14 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // Audio default comes from the model's registry entry, NOT a literal `true` — Kling's
+  // entries default false because audio costs +50% there while our charge is resolution-only,
+  // so a hardcoded `true` would silently halve Kling margin for every caller that omits the
+  // field (agent submits, retries, minimal API calls). Models with no audio toggle resolve
+  // undefined → true, preserving the old literal for providers whose branches ignore it.
   const generateAudio = typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio
-    : typeof safeOptions.generate_audio === 'boolean' ? safeOptions.generate_audio : true
+    : typeof safeOptions.generate_audio === 'boolean' ? safeOptions.generate_audio
+    : (getModelAudioDefault(model) ?? true)
 
   if (provider === 'byteplus' && isSeedance2Model) {
     // Seedance 2.0 — content array format

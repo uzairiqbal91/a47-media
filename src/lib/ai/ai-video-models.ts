@@ -766,6 +766,43 @@ export function isSeedanceResolution(value: unknown): value is SeedanceResolutio
   return typeof value === 'string' && (AI_VIDEO_MODELS['seedance-1-5'].options.resolution.choices as readonly string[]).includes(value)
 }
 
+/**
+ * Registry-derived per-model bounds (ENG-205 U3 / R12).
+ *
+ * The submit route used to resolve duration clamps, the resolution default, and the audio
+ * default through `if (provider === ...)` chains — which meant a fourth provider silently
+ * inherited the third's tail (Kling would have gotten DashScope's min-2s floor, '720P'
+ * casing, and audio-on default; the audio one alone halves Kling margin). These accessors
+ * make the model's own registry entry the single source, so a new model is wrong only if
+ * its own entry is wrong.
+ */
+
+/** Duration clamp bounds from the model's own registry entry. */
+export function getModelDurationBounds(modelId: ModelId): { min: number; max: number } {
+  const d = AI_VIDEO_MODELS[modelId].options.duration
+  return { min: d.min, max: d.max }
+}
+
+/** Resolution choices from the model's own registry entry. */
+export function getModelResolutionChoices(modelId: ModelId): readonly string[] {
+  return AI_VIDEO_MODELS[modelId].options.resolution.choices
+}
+
+/** Resolution default from the model's own registry entry. */
+export function getModelResolutionDefault(modelId: ModelId): string {
+  return AI_VIDEO_MODELS[modelId].options.resolution.default
+}
+
+/**
+ * Audio default from the model's own registry entry, or undefined when the model has no
+ * audio toggle (Gemini, HappyHorse, Wan — their providers decide audio natively).
+ */
+export function getModelAudioDefault(modelId: ModelId): boolean | undefined {
+  const opts = AI_VIDEO_MODELS[modelId].options as Record<string, { default?: unknown }>
+  const def = opts.generateAudio?.default
+  return typeof def === 'boolean' ? def : undefined
+}
+
 /** Get the provider for a model ID */
 export function getModelProvider(modelId: string): Provider | undefined {
   if (modelId in AI_VIDEO_MODELS) {

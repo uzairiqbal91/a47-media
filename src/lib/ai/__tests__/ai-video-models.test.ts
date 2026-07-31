@@ -13,7 +13,11 @@ import {
   PROVIDER_LABELS,
   calculateVideoCreditCost,
   getDefaultOptions,
+  getModelAudioDefault,
+  getModelDurationBounds,
   getModelProvider,
+  getModelResolutionChoices,
+  getModelResolutionDefault,
   isValidModelId,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
@@ -127,5 +131,54 @@ describe('Kling registry entries (ENG-205)', () => {
     expect(omni.requiresReferences).toBe(false) // required refs would 400 a plain prompt
     expect(omni.supportsReferenceImages).toBe(true)
     expect(omni.maxReferenceImages).toBe(7)
+  })
+})
+
+describe('registry-derived bounds match the pre-refactor route behaviour (ENG-205 U3)', () => {
+  // Characterization table. Expected values are what the submit route's provider ternaries
+  // produced BEFORE the registry-lookup refactor:
+  //   maxDuration: google ? 10 : (seedance2 ? 15 : (byteplus ? 12 : 15))
+  //   minDuration: google ? 10 : (byteplus ? 4 : 2)
+  //   resolution default: google ? '720p' : (byteplus ? '720p' : '720P')
+  //   audio default: literal `true` for everyone
+  // Two deliberate divergences, marked below:
+  //   - wan2.7-r2v max tightens 15 → 10 to match its OWN registry entry (only a non-form
+  //     caller could ever have reached 11-15; the form slider caps at 10).
+  //   - Kling rows are new; their audio default is false by decision R3.
+  const table: Array<[ModelId, { min: number; max: number; resDefault: string; audio: boolean | undefined }]> = [
+    ['seedance-1-5',       { min: 4, max: 12, resDefault: '720p', audio: true }],
+    ['seedance-2-0',       { min: 4, max: 15, resDefault: '720p', audio: true }],
+    ['seedance-2-0-fast',  { min: 4, max: 15, resDefault: '720p', audio: true }],
+    ['gemini-omni-flash',  { min: 10, max: 10, resDefault: '720p', audio: undefined }],
+    ['happyhorse-1.0-t2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],
+    ['happyhorse-1.0-i2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],
+    ['happyhorse-1.0-r2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],
+    ['happyhorse-1.1-t2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],
+    ['happyhorse-1.1-i2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],
+    ['happyhorse-1.1-r2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],
+    ['wan2.7-t2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
+    ['wan2.7-i2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
+    ['wan2.7-r2v',         { min: 2, max: 10, resDefault: '720P', audio: undefined }], // ← intended tightening (was 15 via fall-through)
+    ['kling-3-0',          { min: 3, max: 15, resDefault: '720p', audio: false }],
+    ['kling-3-0-turbo',    { min: 3, max: 15, resDefault: '720p', audio: false }],
+    ['kling-3-0-omni',     { min: 3, max: 15, resDefault: '720p', audio: false }],
+  ]
+
+  it('covers every model in the registry — a new model must be added to this table deliberately', () => {
+    expect(table.map(([id]) => id).sort()).toEqual(Object.keys(AI_VIDEO_MODELS).sort())
+  })
+
+  it.each(table)('%s resolves the pre-refactor bounds', (id, expected) => {
+    expect(getModelDurationBounds(id)).toEqual({ min: expected.min, max: expected.max })
+    expect(getModelResolutionDefault(id)).toBe(expected.resDefault)
+    expect(getModelResolutionChoices(id)).toContain(expected.resDefault)
+    expect(getModelAudioDefault(id)).toBe(expected.audio)
+  })
+
+  it('pins Gemini to a single 720p resolution choice so the route clamp reproduces the billing pin', () => {
+    // The route used to hardcode `provider === 'google' ? '720p'` so a crafted
+    // resolution:'1080p' could not over-charge. The registry-derived clamp reproduces
+    // that only because Gemini's choices contain nothing else.
+    expect(getModelResolutionChoices('gemini-omni-flash')).toEqual(['720p'])
   })
 })
