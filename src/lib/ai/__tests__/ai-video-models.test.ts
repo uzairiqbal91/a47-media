@@ -22,7 +22,7 @@ import {
   type ModelId,
 } from '@/lib/ai/ai-video-models'
 
-const KLING_IDS = ['kling-3-0', 'kling-3-0-turbo', 'kling-3-0-omni'] as const
+const KLING_IDS = ['kling-3-0', 'kling-3-0-turbo', 'kling-3-0-omni', 'kling-3-0-motion'] as const
 
 type AnyModel = (typeof AI_VIDEO_MODELS)[ModelId]
 
@@ -46,9 +46,13 @@ describe('Kling registry entries (ENG-205)', () => {
     // and its single rate includes native audio, so a toggle would promise a saving that
     // does not exist.
     expect(audioDefault(AI_VIDEO_MODELS['kling-3-0-turbo'])).toBeUndefined()
+    // Motion Control defaults TRUE: its rate card has a single price row (audio is free
+    // there, unlike the +50% on 3.0/Omni), and 'original' is Kling's own default.
+    expect(audioDefault(AI_VIDEO_MODELS['kling-3-0-motion'])).toBe(true)
     for (const [id, model] of Object.entries(AI_VIDEO_MODELS)) {
       const def = audioDefault(model as AnyModel)
       if (def === undefined) continue // models with no audio toggle (Gemini, HappyHorse, Wan, Kling Turbo)
+      if (id === 'kling-3-0-motion') continue // priced-free audio, asserted above
       if ((KLING_IDS as readonly string[]).includes(id)) {
         expect(def, `${id} must default audio OFF`).toBe(false)
       } else {
@@ -113,7 +117,8 @@ describe('Kling registry entries (ENG-205)', () => {
   it('bounds duration 3-15 — Kling floors at 3s where DashScope floors at 2s', () => {
     for (const id of KLING_IDS) {
       expect(AI_VIDEO_MODELS[id].options.duration.min).toBe(3)
-      expect(AI_VIDEO_MODELS[id].options.duration.max).toBe(15)
+      // Motion Control's ceiling is the 30s orientation cap; the t2v/i2v family is 15
+      expect(AI_VIDEO_MODELS[id].options.duration.max).toBe(id === 'kling-3-0-motion' ? 30 : 15)
     }
   })
 
@@ -127,6 +132,10 @@ describe('Kling registry entries (ENG-205)', () => {
     expect(AI_VIDEO_MODELS['kling-3-0'].modelId).toBe('kling-3.0')
     expect(AI_VIDEO_MODELS['kling-3-0-turbo'].modelId).toBe('kling-3.0-turbo')
     expect(AI_VIDEO_MODELS['kling-3-0-omni'].modelId).toBe('kling-3.0-omni')
+    // Motion Control shares kling-3.0 as its path segment — the ENDPOINT differs
+    // (/motion-control/kling-3.0), routed by the motionControl flag, not the modelId.
+    expect(AI_VIDEO_MODELS['kling-3-0-motion'].modelId).toBe('kling-3.0')
+    expect(AI_VIDEO_MODELS['kling-3-0-motion'].motionControl).toBe(true)
   })
 
   it('splits first/last-frame support 3.0/Omni yes, Turbo no — the seam-capability line', () => {
@@ -171,6 +180,7 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     ['kling-3-0',          { min: 3, max: 15, resDefault: '720p', audio: false }],
     ['kling-3-0-turbo',    { min: 3, max: 15, resDefault: '720p', audio: undefined }], // audio always-on native, no toggle
     ['kling-3-0-omni',     { min: 3, max: 15, resDefault: '720p', audio: false }],
+    ['kling-3-0-motion',   { min: 3, max: 30, resDefault: '720p', audio: true }], // audio free on MC; route pins billing to the orientation cap
   ]
 
   it('covers every model in the registry — a new model must be added to this table deliberately', () => {

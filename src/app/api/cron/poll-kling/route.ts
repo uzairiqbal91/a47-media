@@ -17,6 +17,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { pollKlingJobs } from '@/lib/ai/kling-video-provider'
+import { reconcileKlingCompletion, resolutionFromOptions } from '@/lib/ai/kling-reconcile'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
@@ -38,7 +39,7 @@ export async function GET(request: NextRequest) {
   const cutoff = new Date(Date.now() - 30_000).toISOString()
   const { data: rows } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, model, provider, status, external_task_id, credit_cost, client_workspace_id')
+    .select('id, publisher_id, model, provider, status, external_task_id, credit_cost, client_workspace_id, options')
     .eq('provider', 'kling')
     .eq('status', 'processing')
     .not('external_task_id', 'is', null)
@@ -72,6 +73,9 @@ export async function GET(request: NextRequest) {
             .eq('id', row.id).eq('status', 'processing').select('id').maybeSingle()
           if (!claimed) { pending++; continue }
           await handleVideoCompletion(client, row, state.videoUrl, 'poll')
+          // Reconcile the upfront charge to the observed output (Motion Control bills by
+          // output; no-op elsewhere). Post-CAS — this leg won the claim.
+          await reconcileKlingCompletion(client, row, row.model as string, resolutionFromOptions(row.options), state.durationSec)
           completed++
         } else if (state.status === 'failed') {
           if (state.failureClass === 'retryable') {

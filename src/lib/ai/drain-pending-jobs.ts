@@ -365,6 +365,12 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           referenceImageUrls: Array.isArray(opts.referenceImageUrls)
             ? (opts.referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string')
             : undefined,
+          // Motion Control passthrough — validated at POST time, stored in options
+          motionControl: opts.motionControl === true,
+          motionVideoUrl: typeof opts.motionVideoUrl === 'string' && opts.motionVideoUrl ? opts.motionVideoUrl : undefined,
+          motionImageUrl: typeof opts.motionImageUrl === 'string' && opts.motionImageUrl ? opts.motionImageUrl : undefined,
+          characterOrientation: opts.characterOrientation === 'image' || opts.characterOrientation === 'video'
+            ? opts.characterOrientation : undefined,
         }
 
         const taskId = await submitKlingJob(modelConfig.modelId as KlingModelId, row.prompt, klingOptions, row.negative_prompt)

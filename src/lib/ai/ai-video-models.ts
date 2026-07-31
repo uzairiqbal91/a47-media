@@ -722,6 +722,71 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  'kling-3-0-motion': {
+    label: 'Kling Motion Control',
+    provider: 'kling' as const,
+    hidden: true as const,
+    modelId: 'kling-3.0',
+    description: 'Kling — drive a character image with a motion reference video',
+    maxPromptChars: 2500,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsFirstLastFrame: false,
+    // Motion Control is its own endpoint (/motion-control/kling-3.0) with its own contract:
+    // contents [prompt, image (appearance), video (motion)], settings.character_orientation
+    // REQUIRED, audio enum 'original'/'off' (NOT 'native' — R18), no multi_shot, no
+    // aspect_ratio, no duration field. Output duration follows the usable motion extracted
+    // from the reference video, so BILLING IS BY OUTPUT: the route charges the orientation
+    // cap upfront (image→10s, video→30s) and completion reconciles down to the observed
+    // output — the Gemini Omni pattern. Elements (face-locking) are NOT in this integration.
+    motionControl: true,
+    options: {
+      // Duration exists for the registry-accessor contract (every entry carries one); the
+      // route pins Motion Control billing to the orientation cap regardless, and the form
+      // suppresses the slider — output length follows the motion video, not a setting.
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 3,
+        max: 30,
+        step: 1,
+        default: 30,
+        suffix: 's',
+      },
+      characterOrientation: {
+        label: 'Character orientation',
+        type: 'pill-group' as const,
+        choices: ['video', 'image'] as const,
+        default: 'video',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+      generateAudio: {
+        // Defaults TRUE, unlike the other Kling entries: Motion Control's rate card has a
+        // single price row (audio makes no cost difference), and 'original' — keeping the
+        // motion video's own sound — is Kling's default. Maps to 'original'/'off', never
+        // 'native' (R18).
+        label: 'Keep original sound',
+        type: 'boolean' as const,
+        default: true,
+        help: "Retain the motion video's own audio",
+      },
+    },
+  },
 } as const
 
 export type ModelId = keyof typeof AI_VIDEO_MODELS

@@ -304,7 +304,27 @@ export async function POST(req: NextRequest) {
   // Seedance-only surface). Capability gating is config-flag driven (R12): supportsFirstLastFrame
   // and supportsReferenceImages/maxReferenceImages come off the registry entry, never model-ID
   // string comparisons.
-  if (provider === 'kling') {
+  const isKlingMotion = 'motionControl' in modelConfig && modelConfig.motionControl === true
+
+  if (provider === 'kling' && isKlingMotion) {
+    // Motion Control: required appearance image + required motion video, both the user's
+    // own uploads. The video rides the signed-URL flow, so it gets the strict parse-based
+    // ownership guard (same as Gemini's edit video); the image is a frame upload.
+    const motionImage = (typeof safeOptions.motionImageUrl === 'string' && safeOptions.motionImageUrl) || undefined
+    const motionVideo = (typeof safeOptions.motionVideoUrl === 'string' && safeOptions.motionVideoUrl) || undefined
+    if (!motionImage || !motionImage.startsWith(`${FRAME_URL_PREFIX}${user.id}/uploads/`)) {
+      return NextResponse.json({ error: 'Motion Control needs an appearance image uploaded through the upload endpoint' }, { status: 400 })
+    }
+    if (!motionVideo || !isOwnSupabaseUpload(motionVideo, user.id)) {
+      return NextResponse.json({ error: 'Motion Control needs a motion video uploaded through the upload endpoint' }, { status: 400 })
+    }
+    const orientation = safeOptions.characterOrientation
+    if (orientation !== 'video' && orientation !== 'image') {
+      return NextResponse.json({ error: 'Character orientation must be "video" or "image"' }, { status: 400 })
+    }
+  }
+
+  if (provider === 'kling' && !isKlingMotion) {
     const klingFirst = (typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl) || undefined
     const klingLast = (typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl) || undefined
     const klingRefs = Array.isArray(safeOptions.referenceImageUrls)
@@ -494,9 +514,15 @@ export async function POST(req: NextRequest) {
   const { min: minDurationForModel, max: maxDurationForModel } = getModelDurationBounds(model)
   // Seedance 2.0 supports -1 for smart duration
   const rawDuration = Number(safeOptions.duration ?? 5)
-  const duration = (isSeedance2Model && rawDuration === -1)
-    ? -1
-    : Math.min(Math.max(Math.round(rawDuration), minDurationForModel), maxDurationForModel)
+  // Kling Motion Control: output length follows the motion video, unknowable at submit, and
+  // Kling bills BY OUTPUT — so charge the ORIENTATION CAP upfront (image→10s, video→30s,
+  // server-pinned, never the client's duration) and reconcile down to the observed output on
+  // completion. Same secure shape as Gemini's cap-then-refund.
+  const duration = isKlingMotion
+    ? (safeOptions.characterOrientation === 'image' ? 10 : 30)
+    : (isSeedance2Model && rawDuration === -1)
+      ? -1
+      : Math.min(Math.max(Math.round(rawDuration), minDurationForModel), maxDurationForModel)
   // Resolution must be one of the model's registry choices, else the model's own default.
   // This generalizes the old Gemini-only server-side pin (Omni only ever outputs 720p, so a
   // crafted resolution:'1080p' must not over-charge — its choices list contains only '720p')
@@ -608,9 +634,19 @@ export async function POST(req: NextRequest) {
       resolution,
       ratio: ratioChoices.includes(safeOptions.ratio as string) ? safeOptions.ratio as string : '16:9',
       generateAudio,
-      ...(typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl && { firstFrameUrl: safeOptions.firstFrameUrl }),
-      ...(typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl && { lastFrameUrl: safeOptions.lastFrameUrl }),
-      ...(klingRefs.length > 0 && { referenceImageUrls: klingRefs }),
+      ...(isKlingMotion
+        ? {
+            // Validated above; the flag comes from the registry, never the client.
+            motionControl: true,
+            motionVideoUrl: safeOptions.motionVideoUrl as string,
+            motionImageUrl: safeOptions.motionImageUrl as string,
+            characterOrientation: safeOptions.characterOrientation as 'video' | 'image',
+          }
+        : {
+            ...(typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl && { firstFrameUrl: safeOptions.firstFrameUrl }),
+            ...(typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl && { lastFrameUrl: safeOptions.lastFrameUrl }),
+            ...(klingRefs.length > 0 && { referenceImageUrls: klingRefs }),
+          }),
     }
   } else if (provider === 'google') {
     // Gemini Omni Flash — text-to-video only; just the (validated) aspect ratio

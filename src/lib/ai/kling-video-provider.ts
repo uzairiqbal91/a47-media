@@ -40,15 +40,20 @@ const SUBMIT_BASE_DELAY_MS = 1_000
 export type KlingModelId = 'kling-3.0' | 'kling-3.0-turbo' | 'kling-3.0-omni'
 
 export interface KlingSubmitOptions {
-  duration: number            // 3–15 integer seconds
+  duration: number            // 3–15 integer seconds (ignored by Motion Control — output follows the motion video)
   resolution: string          // '720p' | '1080p' (4k exists upstream, deliberately not exposed)
-  aspectRatio: string         // '16:9' | '9:16' | '1:1' — sent only when no first frame
-  generateAudio: boolean      // → settings.audio 'native' | 'off'
+  aspectRatio: string         // '16:9' | '9:16' | '1:1' — sent only when no first frame; MC has no such field
+  generateAudio: boolean      // → settings.audio 'native'|'off'; Motion Control maps to 'original'|'off' (R18)
   callbackUrl?: string
   externalTaskId?: string     // unique per account; lets the webhook cross-check our row id
   firstFrameUrl?: string
   lastFrameUrl?: string       // requires firstFrameUrl; unsupported on turbo
   referenceImageUrls?: string[] // omni refer_image only, max 7
+  // Motion Control (/motion-control/kling-3.0) — all three travel together:
+  motionControl?: boolean
+  motionVideoUrl?: string           // motion reference video (.mp4/.mov, 3s min; ≤30s video-orientation, ≤10s image-orientation)
+  motionImageUrl?: string           // appearance reference image
+  characterOrientation?: 'video' | 'image'  // REQUIRED by the endpoint; drives the duration cap
 }
 
 /** Typed submit/poll error carrying Kling's service code for classification. */
@@ -140,6 +145,42 @@ export function buildKlingRequest(
     throw new KlingApiError(
       `Prompt with folded negatives is ${finalPrompt.length} chars — Kling's hard cap is ${KLING_PROMPT_HARD_CAP}`
     )
+  }
+
+  // Motion Control — its own endpoint and contract, checked before the frame/ref rules
+  // (which do not apply to it).
+  if (options.motionControl) {
+    if (!options.motionVideoUrl || !options.motionImageUrl) {
+      throw new KlingApiError('Motion Control requires a motion reference video and an appearance image')
+    }
+    if (!options.characterOrientation) {
+      throw new KlingApiError('Motion Control requires character_orientation (image or video)')
+    }
+    if (options.firstFrameUrl || options.lastFrameUrl || (options.referenceImageUrls?.length ?? 0) > 0) {
+      throw new KlingApiError('Motion Control does not accept frames or reference images')
+    }
+    return {
+      path: `/motion-control/${modelId}`,
+      body: {
+        contents: [
+          { type: 'prompt', text: finalPrompt },
+          { type: 'image', url: options.motionImageUrl },
+          { type: 'video', url: options.motionVideoUrl },
+        ],
+        // MC settings: character_orientation REQUIRED; audio enum is 'original'/'off' —
+        // NOT 'native' (R18: the two vocabularies are not interchangeable); no multi_shot,
+        // no duration, no aspect_ratio fields exist on this endpoint.
+        settings: {
+          character_orientation: options.characterOrientation,
+          audio: options.generateAudio ? 'original' : 'off',
+          resolution: options.resolution,
+        },
+        options: {
+          ...(options.callbackUrl && { callback_url: options.callbackUrl }),
+          ...(options.externalTaskId && { external_task_id: options.externalTaskId }),
+        },
+      },
+    }
   }
 
   if (options.lastFrameUrl && !options.firstFrameUrl) {
@@ -339,6 +380,27 @@ export function parseKlingTask(task: KlingTaskPayload): KlingTaskState {
     state.failureClass = classifyKlingFailure({ message })
   }
   return state
+}
+
+/**
+ * Reconcile a Kling row's upfront charge down to the observed output duration (ENG-205
+ * Motion Control, Gemini Omni pattern). Kling bills BY OUTPUT and rounds to the nearest
+ * whole second (measured: 5.041s billed as 5s), so the user-side charge mirrors that.
+ * Returns refund 0 when the output matches or exceeds the billed duration, when the
+ * observed duration is unknown, or when inputs are nonsensical — never a negative refund,
+ * never more than was billed.
+ */
+export function computeKlingReconcileRefund(
+  billedCredits: number,
+  observedSeconds: number | undefined,
+  creditCostForSeconds: (seconds: number) => number
+): { refund: number; reconciledCost: number } {
+  if (observedSeconds === undefined || !Number.isFinite(observedSeconds) || observedSeconds <= 0) {
+    return { refund: 0, reconciledCost: billedCredits }
+  }
+  const billedSeconds = Math.max(1, Math.round(observedSeconds)) // Kling's nearest-second rounding, floor 1
+  const reconciledCost = Math.min(creditCostForSeconds(billedSeconds), billedCredits)
+  return { refund: Math.max(0, billedCredits - reconciledCost), reconciledCost }
 }
 
 export interface KlingCallback {

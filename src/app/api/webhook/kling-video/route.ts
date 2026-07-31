@@ -19,6 +19,7 @@ import { timingSafeEqual } from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { parseKlingCallback } from '@/lib/ai/kling-video-provider'
+import { reconcileKlingCompletion, resolutionFromOptions } from '@/lib/ai/kling-reconcile'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
@@ -75,7 +76,7 @@ export async function POST(req: NextRequest) {
   // 4. Look up the row — provider-scoped, only rows still processing
   const { data: row } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, status, credit_cost, client_workspace_id')
+    .select('id, publisher_id, status, credit_cost, client_workspace_id, model, options')
     .eq('external_task_id', taskId)
     .eq('provider', 'kling')
     .eq('status', 'processing')
@@ -162,6 +163,9 @@ export async function POST(req: NextRequest) {
 
     if (result.success) {
       console.log('[kling-webhook] Video completed with provider URL:', { rowId: row.id, videoUrl: state.videoUrl.slice(0, 80) })
+      // Reconcile the upfront charge down to the observed output (Motion Control bills by
+      // output; no-op for t2v/i2v/omni where output matches request). Post-CAS, single winner.
+      await reconcileKlingCompletion(serviceClient, row, row.model as string, resolutionFromOptions(row.options), state.durationSec)
       drainPendingJobs(serviceClient).catch(err =>
         console.error('[kling-webhook] Background drain failed:', err)
       )

@@ -75,6 +75,17 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const [s2Mode, setS2Mode] = useState<Seedance2Mode>('none')
   const [s2References, setS2References] = useState<UploadedReference[]>([])
 
+  // Kling Omni scene/style reference images (optional, cap from registry maxReferenceImages).
+  // Kling frames reuse firstFrameUrl/lastFrameUrl above (same upload endpoint, same slots).
+  const [klingRefUrls, setKlingRefUrls] = useState<string[]>([])
+  const [isUploadingKlingRef, setIsUploadingKlingRef] = useState(false)
+
+  // Kling Motion Control: required motion reference video + appearance image
+  const [motionVideoUrl, setMotionVideoUrl] = useState<string | null>(null)
+  const [motionImageUrl, setMotionImageUrl] = useState<string | null>(null)
+  const [isUploadingMotionVideo, setIsUploadingMotionVideo] = useState(false)
+  const [isUploadingMotionImage, setIsUploadingMotionImage] = useState(false)
+
   // Audio upload (T2V + I2V)
   const [audioUrl, setAudioUrl] = useState<string | null>(null)
   const [audioFileName, setAudioFileName] = useState<string | null>(null)
@@ -101,6 +112,14 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const isI2V = 'requiresImage' in modelConfig && modelConfig.requiresImage === true
   const isR2V = 'requiresReferences' in modelConfig && modelConfig.requiresReferences === true
   const supportsAudio = 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
+  // Kling capability flags (R12: config-driven, never model-ID comparisons). Provider-scoped
+  // because seedance-2-0 also declares supportsFirstLastFrame but renders its own zone.
+  const isKlingProvider = modelConfig.provider === 'kling'
+  const klingSupportsFrames = isKlingProvider && 'supportsFirstLastFrame' in modelConfig && modelConfig.supportsFirstLastFrame === true
+  const klingSupportsRefs = isKlingProvider && 'supportsReferenceImages' in modelConfig && modelConfig.supportsReferenceImages === true
+  const klingMaxRefs = klingSupportsRefs && 'maxReferenceImages' in modelConfig && typeof modelConfig.maxReferenceImages === 'number'
+    ? modelConfig.maxReferenceImages : 0
+  const klingMotion = isKlingProvider && 'motionControl' in modelConfig && modelConfig.motionControl === true
 
   // Reset options when model changes
   function handleModelChange(newModelId: ModelId) {
@@ -117,6 +136,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setGeminiEditDurationSec(null)
     setS2Mode('none')
     setS2References([])
+    setKlingRefUrls([])
+    setMotionVideoUrl(null)
+    setMotionImageUrl(null)
     setAudioUrl(null)
     setAudioFileName(null)
   }
@@ -134,9 +156,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       if (prefillData.model && prefillData.model in AI_VIDEO_MODELS) {
         setSelectedModelId(prefillData.model as ModelId)
       }
-      // Seedance frames
+      // Seedance/Kling frames
       if (prefillData.options?.firstFrameUrl) setFirstFrameUrl(prefillData.options.firstFrameUrl as string)
       if (prefillData.options?.lastFrameUrl) setLastFrameUrl(prefillData.options.lastFrameUrl as string)
+      // Kling Omni reference images
+      if (Array.isArray(prefillData.options?.referenceImageUrls)) {
+        setKlingRefUrls((prefillData.options.referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string'))
+      }
       // I2V
       if (prefillData.options?.imgUrl) setI2vImageUrl(prefillData.options.imgUrl as string)
       // R2V
@@ -175,14 +201,14 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const isGoogleEdit = isGoogleModel && geminiMode === 'edit'
   const maxFileSizeMB = isDashScopeModel ? MAX_FILE_SIZE_MB_DASHSCOPE : MAX_FILE_SIZE_MB_BYTEPLUS
 
-  // Multi-file upload handler for ImageDropZone (I2V + R2V)
-  async function handleMultiFileUpload(slot: 'i2v' | 'r2v' | 'gimg', files: File[]) {
+  // Multi-file upload handler for ImageDropZone (I2V + R2V + Kling refs)
+  async function handleMultiFileUpload(slot: 'i2v' | 'r2v' | 'gimg' | 'kref', files: File[]) {
     for (const file of files) {
       await handleFrameUpload(slot, file)
     }
   }
 
-  async function handleFrameUpload(slot: 'first' | 'last' | 'i2v' | 'r2v' | 'gimg', file: File) {
+  async function handleFrameUpload(slot: 'first' | 'last' | 'i2v' | 'r2v' | 'gimg' | 'kref' | 'mimg', file: File) {
     if (file.size > maxFileSizeMB * 1024 * 1024) {
       const sizeMB = (file.size / (1024 * 1024)).toFixed(1)
       toast.error(`Image is too large (${sizeMB} MB). Maximum file size is ${maxFileSizeMB} MB.`)
@@ -199,6 +225,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       : slot === 'last' ? setIsUploadingLast
       : slot === 'i2v' ? setIsUploadingI2v
       : slot === 'gimg' ? setIsUploadingGemini
+      : slot === 'kref' ? setIsUploadingKlingRef
+      : slot === 'mimg' ? setIsUploadingMotionImage
       : setIsUploadingR2v
     setUploading(true)
     try {
@@ -220,42 +248,63 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       else if (slot === 'i2v') setI2vImageUrl(url)
       else if (slot === 'r2v') setR2vImageUrls(prev => [...prev, url])
       else if (slot === 'gimg') setGeminiImageUrls(prev => [...prev, url])
+      else if (slot === 'kref') setKlingRefUrls(prev => prev.length < klingMaxRefs ? [...prev, url] : prev)
+      else if (slot === 'mimg') setMotionImageUrl(url)
     } finally {
       setUploading(false)
     }
   }
 
-  // Gemini edit: upload a video via the signed-URL flow (bypasses Vercel's 4.5MB body limit)
+  // Shared signed-URL video uploader (bypasses Vercel's 4.5MB body limit). Used by Gemini
+  // edit and Kling Motion Control. Returns the public URL, or null on failure (toasts shown).
+  async function uploadVideoViaSignedUrl(file: File): Promise<string | null> {
+    if (!['video/mp4', 'video/quicktime'].includes(file.type)) { toast.error('Video must be MP4 or MOV.'); return null }
+    if (file.size > 50 * 1024 * 1024) { toast.error('Video must be under 50 MB.'); return null }
+    // Retry transient 5xx (e.g. Supabase storage "503 Service Unavailable") with a
+    // fresh signed URL each attempt (signed upload URLs are single-use).
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const signRes = await fetch('/api/ai-videos/upload-video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileName: file.name, fileSize: file.size, contentType: file.type }),
+      })
+      if (!signRes.ok) { const d = await signRes.json().catch(() => ({})); toast.error(d.error || 'Failed to start upload'); return null }
+      const { signedUrl, publicUrl } = await signRes.json()
+      const up = await fetch(signedUrl, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file })
+      if (up.ok) { return publicUrl }
+      const detail = await up.text().catch(() => '')
+      console.error(`[video upload] PUT failed (attempt ${attempt}/3):`, up.status, file.type, `${(file.size / 1024 / 1024).toFixed(1)}MB`, detail.slice(0, 120))
+      if (up.status === 413) { toast.error('Video too large (max 50 MB).'); return null }
+      if (up.status < 500 || attempt === 3) {
+        toast.error(up.status >= 500
+          ? 'Storage is temporarily unavailable — please try again in a moment.'
+          : `Upload failed (${up.status}): ${detail.slice(0, 120) || 'storage error'}`)
+        return null
+      }
+      await new Promise(r => setTimeout(r, 800 * attempt)) // transient 5xx → back off + retry
+    }
+    return null
+  }
+
+  // Gemini edit: upload a video via the shared signed-URL flow
   async function handleEditVideoUpload(file: File) {
-    if (!['video/mp4', 'video/quicktime'].includes(file.type)) { toast.error('Video must be MP4 or MOV.'); return }
-    if (file.size > 50 * 1024 * 1024) { toast.error('Video must be under 50 MB.'); return }
     setIsUploadingEditVideo(true)
     try {
-      // Retry transient 5xx (e.g. Supabase storage "503 Service Unavailable") with a
-      // fresh signed URL each attempt (signed upload URLs are single-use).
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        const signRes = await fetch('/api/ai-videos/upload-video', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fileName: file.name, fileSize: file.size, contentType: file.type }),
-        })
-        if (!signRes.ok) { const d = await signRes.json().catch(() => ({})); toast.error(d.error || 'Failed to start upload'); return }
-        const { signedUrl, publicUrl } = await signRes.json()
-        const up = await fetch(signedUrl, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file })
-        if (up.ok) { setGeminiEditVideoUrl(publicUrl); return }
-        const detail = await up.text().catch(() => '')
-        console.error(`[gemini edit] video PUT failed (attempt ${attempt}/3):`, up.status, file.type, `${(file.size / 1024 / 1024).toFixed(1)}MB`, detail.slice(0, 120))
-        if (up.status === 413) { toast.error('Video too large (max 50 MB).'); return }
-        if (up.status < 500 || attempt === 3) {
-          toast.error(up.status >= 500
-            ? 'Storage is temporarily unavailable — please try again in a moment.'
-            : `Upload failed (${up.status}): ${detail.slice(0, 120) || 'storage error'}`)
-          return
-        }
-        await new Promise(r => setTimeout(r, 800 * attempt)) // transient 5xx → back off + retry
-      }
+      const url = await uploadVideoViaSignedUrl(file)
+      if (url) setGeminiEditVideoUrl(url)
     } finally {
       setIsUploadingEditVideo(false)
+    }
+  }
+
+  // Kling Motion Control: motion reference video via the shared signed-URL flow
+  async function handleMotionVideoUpload(file: File) {
+    setIsUploadingMotionVideo(true)
+    try {
+      const url = await uploadVideoViaSignedUrl(file)
+      if (url) setMotionVideoUrl(url)
+    } finally {
+      setIsUploadingMotionVideo(false)
     }
   }
 
@@ -313,7 +362,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (isSubmitting || promptLength === 0 || promptLength > maxPromptChars) return
-    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingAudio || isUploadingGemini || isUploadingEditVideo) return
+    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage) return
 
     // I2V requires an image
     if (isI2V && !i2vImageUrl) {
@@ -333,12 +382,29 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       return
     }
 
+    // Motion Control requires both inputs
+    if (klingMotion && (!motionVideoUrl || !motionImageUrl)) {
+      toast.error('Motion Control needs a motion video and an appearance image.')
+      return
+    }
+
     const submitOptions: Record<string, unknown> = { ...options }
 
-    // Seedance 1.5 frame URLs
-    if (selectedModelId === 'seedance-1-5') {
+    // Seedance 1.5 / Kling frame URLs (Kling gated on its registry capability flag)
+    if (selectedModelId === 'seedance-1-5' || klingSupportsFrames) {
       if (firstFrameUrl) submitOptions.firstFrameUrl = firstFrameUrl
       if (lastFrameUrl) submitOptions.lastFrameUrl = lastFrameUrl
+    }
+
+    // Kling Omni scene/style reference images
+    if (klingSupportsRefs && klingRefUrls.length > 0) {
+      submitOptions.referenceImageUrls = klingRefUrls
+    }
+
+    // Kling Motion Control inputs (characterOrientation already rides in options state)
+    if (klingMotion) {
+      submitOptions.motionVideoUrl = motionVideoUrl
+      submitOptions.motionImageUrl = motionImageUrl
     }
 
     // Seedance 2.0 multimodal references
@@ -397,6 +463,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setGeminiEditDurationSec(null)
     setS2Mode('none')
     setS2References([])
+    setKlingRefUrls([])
+    setMotionVideoUrl(null)
+    setMotionImageUrl(null)
     setAudioUrl(null)
     setAudioFileName(null)
   }
@@ -744,6 +813,134 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           </div>
         )}
 
+        {/* Kling 3.0 / Omni: optional first+last frame (capability-flag gated; Turbo has none) */}
+        {klingSupportsFrames && (
+          <div>
+            <label className="text-xs text-muted-foreground mb-2 block">
+              Frame guides <span className="text-muted-foreground/50">(optional)</span>
+            </label>
+            <div className="flex items-start gap-3">
+              <FrameUploadSlot
+                label="First frame"
+                url={firstFrameUrl}
+                isUploading={isUploadingFirst}
+                onUpload={(file) => handleFrameUpload('first', file)}
+                onClear={() => setFirstFrameUrl(null)}
+              />
+              <FrameUploadSlot
+                label="Last frame"
+                url={lastFrameUrl}
+                isUploading={isUploadingLast}
+                onUpload={(file) => handleFrameUpload('last', file)}
+                onClear={() => setLastFrameUrl(null)}
+              />
+              <div className="flex-1 min-w-0">
+                <p className="text-[11px] text-muted-foreground leading-snug">
+                  Pin the start and end of the motion. Last frame needs a first frame; aspect ratio follows the first frame.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Kling Omni: scene/style reference images (optional, registry-capped) */}
+        {klingSupportsRefs && (
+          <div>
+            <label className="text-xs text-muted-foreground mb-2 block">
+              Reference images <span className="text-muted-foreground/50">(optional, up to {klingMaxRefs})</span>
+            </label>
+            <ImageDropZone
+              urls={klingRefUrls}
+              maxFiles={klingMaxRefs}
+              isUploading={isUploadingKlingRef}
+              onUpload={(files) => handleMultiFileUpload('kref', files)}
+              onClear={(i) => setKlingRefUrls(prev => prev.filter((_, j) => j !== i))}
+              maxSizeMB={maxFileSizeMB}
+              helpText="Scene and style references — they guide the look without pinning frames."
+            />
+          </div>
+        )}
+
+        {/* Kling Motion Control: motion video + appearance image + orientation */}
+        {klingMotion && (
+          <>
+            <div>
+              <label className="text-xs text-muted-foreground mb-2 block">
+                Motion video <span className="text-destructive">*</span>
+              </label>
+              {motionVideoUrl ? (
+                <div className="relative overflow-hidden rounded-lg border border-border">
+                  <video src={motionVideoUrl} className="w-full max-h-40 object-contain bg-black" controls muted />
+                  <button
+                    type="button"
+                    onClick={() => setMotionVideoUrl(null)}
+                    className="absolute top-1.5 right-1.5 rounded-full bg-background/80 p-1 hover:bg-background"
+                    aria-label="Remove motion video"
+                  >
+                    <XIcon className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <label className={cn(
+                  'flex items-center justify-center gap-2 rounded-lg border border-dashed border-border px-3 py-6 text-xs text-muted-foreground cursor-pointer hover:border-primary/50 transition-colors',
+                  isUploadingMotionVideo && 'opacity-60 pointer-events-none'
+                )}>
+                  {isUploadingMotionVideo ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                  {isUploadingMotionVideo ? 'Uploading…' : 'Upload motion video (MP4/MOV, ≤50MB, 3s+)'}
+                  <input
+                    type="file" accept="video/mp4,video/quicktime" className="hidden"
+                    onChange={e => { const f = e.target.files?.[0]; if (f) handleMotionVideoUpload(f); e.target.value = '' }}
+                  />
+                </label>
+              )}
+              <p className="mt-1.5 text-[10px] text-muted-foreground/60 leading-snug">
+                One person, continuous single take, no cuts or camera moves. Smooth motion works best — the model extracts the usable motion, so the output can be shorter than the upload.
+              </p>
+            </div>
+
+            <div>
+              <label className="text-xs text-muted-foreground mb-2 block">
+                Appearance image <span className="text-destructive">*</span>
+              </label>
+              <div className="flex items-start gap-3">
+                <FrameUploadSlot
+                  label="Character"
+                  url={motionImageUrl}
+                  isUploading={isUploadingMotionImage}
+                  onUpload={(file) => handleFrameUpload('mimg', file)}
+                  onClear={() => setMotionImageUrl(null)}
+                />
+                <div className="flex-1 min-w-0">
+                  <p className="text-[11px] text-muted-foreground leading-snug">
+                    The character to drive. Upper body or full body clearly visible, unobstructed; proportions should match the motion video.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs text-muted-foreground mb-2 block">Character orientation</label>
+              <div className="flex gap-1.5">
+                {(modelOptions.characterOrientation?.choices ?? ['video', 'image']).map(choice => (
+                  <button key={choice} type="button"
+                    onClick={() => handleOptionChange('characterOrientation', choice)}
+                    className={cn(
+                      'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                      (options.characterOrientation ?? 'video') === choice
+                        ? 'border-primary bg-primary/10 text-primary'
+                        : 'border-border bg-background text-muted-foreground hover:border-primary/50'
+                    )}>
+                    {choice === 'video' ? 'Follow video (≤30s)' : 'Follow image (≤10s)'}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1.5 text-[10px] text-muted-foreground/60">
+                Credits are held for the cap ({(options.characterOrientation ?? 'video') === 'image' ? 10 : 30}s) and refunded to the actual output length.
+              </p>
+            </div>
+          </>
+        )}
+
         {/* Aspect ratio (icon-grid for Seedance, pill-group for Wan T2V) */}
         {hasRatio && (
           <RatioSelector
@@ -760,7 +957,14 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             <span className="text-xs text-muted-foreground">~10s (set by the model)</span>
           </div>
         )}
-        {hasDuration && !isGoogleModel && (
+        {/* Motion Control: length follows the motion video — info row, not a slider */}
+        {hasDuration && klingMotion && (
+          <div className="flex items-center justify-between">
+            <label className="text-xs text-muted-foreground">Duration</label>
+            <span className="text-xs text-muted-foreground">follows your motion video</span>
+          </div>
+        )}
+        {hasDuration && !isGoogleModel && !klingMotion && (
           <DurationSlider
             option={modelOptions.duration}
             value={durationSec}

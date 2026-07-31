@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
   buildKlingRequest,
   classifyKlingFailure,
+  computeKlingReconcileRefund,
   parseKlingTask,
   submitKlingJob,
   pollKlingJob,
@@ -148,6 +149,77 @@ describe('buildKlingRequest — settings invariants', () => {
       callback_url: 'https://ours.test/api/webhook/kling-video?token=t',
       external_task_id: 'row-123',
     })
+  })
+})
+
+describe('buildKlingRequest — Motion Control', () => {
+  const mcOptions: KlingSubmitOptions = {
+    ...baseOptions,
+    motionControl: true,
+    motionVideoUrl: 'https://ours.test/uploads/motion.mp4',
+    motionImageUrl: 'https://ours.test/uploads/character.png',
+    characterOrientation: 'video',
+    generateAudio: true,
+  }
+
+  it('routes to /motion-control with [prompt, image, video] contents', () => {
+    const { path, body } = buildKlingRequest('kling-3.0', 'wearing a gray shirt', mcOptions)
+    expect(path).toBe('/motion-control/kling-3.0')
+    expect(body.contents).toEqual([
+      { type: 'prompt', text: 'wearing a gray shirt' },
+      { type: 'image', url: 'https://ours.test/uploads/character.png' },
+      { type: 'video', url: 'https://ours.test/uploads/motion.mp4' },
+    ])
+  })
+
+  it("uses the 'original'/'off' audio enum — never 'native' (R18) — and required character_orientation", () => {
+    const on = buildKlingRequest('kling-3.0', 'x', mcOptions)
+    const off = buildKlingRequest('kling-3.0', 'x', { ...mcOptions, generateAudio: false })
+    expect((on.body.settings as Record<string, unknown>).audio).toBe('original')
+    expect((off.body.settings as Record<string, unknown>).audio).toBe('off')
+    expect((on.body.settings as Record<string, unknown>).character_orientation).toBe('video')
+  })
+
+  it('sends NO multi_shot, NO duration, NO aspect_ratio — the endpoint has none of them', () => {
+    const { body } = buildKlingRequest('kling-3.0', 'x', mcOptions)
+    const settings = body.settings as Record<string, unknown>
+    expect(settings).not.toHaveProperty('multi_shot')
+    expect(settings).not.toHaveProperty('duration')
+    expect(settings).not.toHaveProperty('aspect_ratio')
+    expect(settings).toMatchObject({ resolution: '720p' })
+  })
+
+  it('requires both inputs and the orientation, and rejects frames/refs', () => {
+    expect(() => buildKlingRequest('kling-3.0', 'x', { ...mcOptions, motionVideoUrl: undefined })).toThrow(/requires a motion reference video/)
+    expect(() => buildKlingRequest('kling-3.0', 'x', { ...mcOptions, motionImageUrl: undefined })).toThrow(/requires a motion reference video/)
+    expect(() => buildKlingRequest('kling-3.0', 'x', { ...mcOptions, characterOrientation: undefined })).toThrow(/character_orientation/)
+    expect(() => buildKlingRequest('kling-3.0', 'x', { ...mcOptions, firstFrameUrl: 'https://e.test/f.png' })).toThrow(/does not accept frames/)
+  })
+})
+
+describe('computeKlingReconcileRefund — cap-then-refund (Motion Control billing)', () => {
+  const at720p = (sec: number) => sec * 1
+  const at1080p = (sec: number) => sec * 2
+
+  it('refunds down to the observed output, rounding to the nearest whole second like Kling', () => {
+    // 30s cap held at 720p; model extracted 8.4s of usable motion → billed 8
+    expect(computeKlingReconcileRefund(30, 8.4, at720p)).toEqual({ refund: 22, reconciledCost: 8 })
+    // 1080p: 30s cap = 60 credits held, 10s output → 20 kept, 40 back
+    expect(computeKlingReconcileRefund(60, 10, at1080p)).toEqual({ refund: 40, reconciledCost: 20 })
+  })
+
+  it('is a no-op for ordinary Kling outputs where request ≈ output', () => {
+    expect(computeKlingReconcileRefund(5, 5.041, at720p)).toEqual({ refund: 0, reconciledCost: 5 })
+  })
+
+  it('never refunds on unknown, zero, or over-length outputs', () => {
+    expect(computeKlingReconcileRefund(30, undefined, at720p).refund).toBe(0)
+    expect(computeKlingReconcileRefund(30, 0, at720p).refund).toBe(0)
+    expect(computeKlingReconcileRefund(30, 31.2, at720p).refund).toBe(0) // clamped to billed
+  })
+
+  it('floors sub-second outputs at 1 billed second', () => {
+    expect(computeKlingReconcileRefund(30, 0.4, at720p)).toEqual({ refund: 29, reconciledCost: 1 })
   })
 })
 

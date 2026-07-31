@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
 import { pollKlingJob } from '@/lib/ai/kling-video-provider'
+import { reconcileKlingCompletion, resolutionFromOptions } from '@/lib/ai/kling-reconcile'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
@@ -94,6 +95,7 @@ export async function GET(
       // Provider dispatch for polling
       const rowProvider = (row as Record<string, unknown>).provider as string | undefined
       let result: { status: string; videoUrl?: string; errorMessage?: string; errorCode?: string }
+      let klingObservedSec: number | undefined // provider-reported output duration, for reconcile
 
       if (rowProvider === 'dashscope') {
         const wanResult = await pollWanJob(row.external_task_id)
@@ -142,6 +144,7 @@ export async function GET(
           )
           return NextResponse.json({ ...row, status: 'failed' })
         }
+        klingObservedSec = klingResult.durationSec
         result = {
           status: klingResult.status === 'pending' ? 'processing' : klingResult.status,
           videoUrl: klingResult.videoUrl,
@@ -170,6 +173,11 @@ export async function GET(
         const completionResult = await handleVideoCompletion(serviceClient, row, result.videoUrl, 'poll')
 
         if (completionResult.success) {
+          // Kling: reconcile the upfront charge to the observed output (Motion Control
+          // bills by output; no-op for other Kling modes). Post-CAS — this leg won.
+          if (rowProvider === 'kling') {
+            await reconcileKlingCompletion(serviceClient, row, row.model as string, resolutionFromOptions(row.options), klingObservedSec)
+          }
           // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
           drainPendingJobs(serviceClient).catch(err =>
             console.error('[ai-videos] Background drain failed:', err)
