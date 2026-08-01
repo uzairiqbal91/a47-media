@@ -1,6 +1,6 @@
 # Agent Architecture
 
-Last updated: July 24, 2026
+Last updated: August 1, 2026
 
 The production agent runtime is WorkflowAgent on Vercel Workflow, backed by Supabase task, message, wait, approval, event, and effect-ledger tables. One human chat instruction creates one durable `agent_tasks` row and one Workflow run. The browser streams through the A47 task ID, not a vendor run ID, so work can continue after the initiating browser disconnects.
 
@@ -27,6 +27,8 @@ The chat UI uses `src/lib/agent/client/a47-workflow-chat-transport.ts`, an A47 w
 - stream tail index.
 
 It never stores raw vendor run IDs. Reconnect maps the A47 task ID to `/api/agent/[workspaceId]/tasks/[taskId]/stream`.
+
+`ChatPanel` posts through `createA47WorkflowChatTransport`, consumes AI SDK `UIMessageChunk` events in `consumeWorkflowStream`, and reconciles persisted `agent_messages` at turn end. For the ENG-188 keep-list, phased UX roadmap, and PR #471 supersession notes, see [Mission Control agent chat revamp](plans/2026-07-27-eng-188-mission-control-agent-chat-revamp.md).
 
 ## Tool Surfaces
 
@@ -193,7 +195,10 @@ Important invariants:
 | Task store | `src/lib/agent/durable/task-store.ts` |
 | Wait resume helpers | `src/lib/agent/durable/waits.ts` |
 | Reconciler | `src/lib/agent/durable/reconciler.ts` |
+| Chat UI | `src/components/workspace/ChatPanel.tsx` |
+| A47 chat transport | `src/lib/agent/client/a47-workflow-chat-transport.ts` |
 | Chat route | `src/app/api/agent/[workspaceId]/chat/route.ts` |
 | Task stream route | `src/app/api/agent/[workspaceId]/tasks/[taskId]/stream/route.ts` |
 | Executor route | `src/app/api/internal/agent-effects/route.ts` |
+| Chat revamp plan (ENG-188) | `docs/plans/2026-07-27-eng-188-mission-control-agent-chat-revamp.md` |
 | Runtime runbook | `docs/runbooks/agent-workflow-runtime.md` |
