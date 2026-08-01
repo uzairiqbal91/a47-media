@@ -652,17 +652,30 @@ async function loadProductionAgentTurn(
     runtime.buildSystemPrompt(task.workspaceId, task.actorUserId),
     runtime.loadHistory(task.conversationId),
   ])
+  // `create_agent_turn` already inserts this turn's plain user row as `user:initial` before the
+  // workflow starts. History therefore already contains it — drop that trailing row so we append
+  // the (possibly attachment-enriched) modelInstruction exactly once. Without this the model saw
+  // the same user text twice, and a second persist under `${taskId}:user` duplicated the bubble
+  // when the conversation was reopened (ENG-214 video QA).
+  const historyMessages = historyToModelMessages(historyRows)
+  const lastHistory = historyMessages[historyMessages.length - 1]
+  const historyAlreadyHasTurn =
+    lastHistory?.role === 'user'
+    && typeof lastHistory.content === 'string'
+    && lastHistory.content === instruction
   const messages: ModelMessage[] = [
-    ...historyToModelMessages(historyRows),
+    ...(historyAlreadyHasTurn ? historyMessages.slice(0, -1) : historyMessages),
     { role: 'user', content: modelInstruction },
   ]
 
   if (task.conversationId) {
+    // Same event_key as the RPC insert so upsert is idempotent under
+    // agent_messages_task_event_key_unique — a task-scoped key used to create a second row.
     await runtime.upsertMessage({
       taskId: task.id,
       workspaceId: task.workspaceId,
       conversationId: task.conversationId,
-      eventKey: `${task.id}:user`,
+      eventKey: 'user:initial',
       role: 'user',
       content: instruction,
       senderId: task.actorUserId,
