@@ -198,6 +198,37 @@ describe('production agent turn', () => {
     expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }))
   })
 
+  /**
+   * ENG-214 video QA — `create_agent_turn` already inserts the user row as `user:initial`.
+   * The workflow must upsert under that same key (idempotent) and must not feed the model a
+   * second copy of the same user text when history already carries it.
+   */
+  it('dedupes the user turn against create_agent_turn rather than inserting a second bubble', async () => {
+    const deps = runtime({
+      loadHistory: vi.fn(async () => [
+        { role: 'user', message_type: 'text', content: 'Write the story' },
+      ]),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      eventKey: 'user:initial',
+      role: 'user',
+      content: 'Write the story',
+    }))
+    expect(deps.upsertMessage).not.toHaveBeenCalledWith(expect.objectContaining({
+      eventKey: `${taskId}:user`,
+    }))
+    expect(deps.runAgentStream).toHaveBeenCalledWith(expect.objectContaining({
+      messages: [
+        { role: 'user', content: 'Write the story' },
+      ],
+    }))
+  })
+
   it('persists assistant output with stable event keys after the stream result', async () => {
     const deps = runtime()
 

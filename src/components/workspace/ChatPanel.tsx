@@ -1,7 +1,8 @@
 'use client'
 
-import { useState, useRef, useEffect, useCallback } from 'react'
-import type { UIMessage, UIMessageChunk } from 'ai'
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { useChat } from '@ai-sdk/react'
+import { getToolName, isToolUIPart } from 'ai'
 import { useWorkspace } from './WorkspaceProvider'
 import { ChatMessage, type ChatMessageData } from './ChatMessage'
 import {
@@ -28,11 +29,16 @@ import {
 import {
   MAX_CHAT_ATTACHMENTS_PER_TURN,
   MAX_CHAT_ATTACHMENT_BYTES,
+  type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
 import { AgentTaskStatus } from './AgentTaskStatus'
 import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentTaskInputCard } from './AgentTaskInputCard'
 import { useChatSwitcher, type ConversationSummary } from './useChatSwitcher'
+import {
+  uiMessagesToChatMessages,
+  type ChatUserMessageMetadata,
+} from './chat-ui-messages'
 
 interface DbMessage {
   id: string
@@ -88,18 +94,6 @@ export function reconcileMessages(
     }
   }
   return merged
-}
-
-/**
- * #360.3 (R8) — drop trailing `status-*` "Thinking…" bubbles the moment real output starts (first
- * `text_delta` / `tool_call_start`), so the spinner clears as the first token lands rather than at
- * end-of-turn. Returns the SAME array reference when there's nothing to strip, so it never forces a
- * needless re-render.
- */
-export function stripTrailingStatus(msgs: ChatMessageData[]): ChatMessageData[] {
-  let end = msgs.length
-  while (end > 0 && msgs[end - 1].messageType === 'status') end--
-  return end === msgs.length ? msgs : msgs.slice(0, end)
 }
 
 function promoteDispatchingTask(
@@ -288,9 +282,16 @@ function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null 
 
 export function ChatPanel() {
   const { workspace, viewerName, bumpFeedRefresh, setPendingGeneration, setActiveConversationId } = useWorkspace()
-  const [messages, setMessages] = useState<ChatMessageData[]>([])
+  /**
+   * ENG-214 — the rendered list is composed, not owned:
+   *   dbMessages  authoritative persisted rows (history load + end-of-turn reconcile)
+   *   useChat     the LIVE turn — the SDK owns it, we only project it (`uiMessagesToChatMessages`)
+   *   notes       client-only bubbles the server never persists (errors, `done-*` completion notes)
+   * The live turn is cleared into `dbMessages` on finish, so a row is never in two of them at once.
+   */
+  const [dbMessages, setDbMessages] = useState<ChatMessageData[]>([])
+  const [notes, setNotes] = useState<ChatMessageData[]>([])
   const [input, setInput] = useState('')
-  const [streaming, setStreaming] = useState(false)
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [conversationTitle, setConversationTitle] = useState<string | null>(null)
   // Whether the viewer may post in the LOADED conversation (R13). A new chat (null id) is always
@@ -304,7 +305,12 @@ export function ChatPanel() {
   const [activeTask, setActiveTask] = useState<ActiveAgentTaskSnapshot | null>(null)
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   const [dragOver, setDragOver] = useState(false)
-  const abortRef = useRef<AbortController | null>(null)
+  /**
+   * Identity of the SDK chat instance. A LOADED conversation keys by its id; a fresh chat keys by a
+   * local nonce that deliberately OUTLIVES the server assigning a conversation id mid-turn — re-keying
+   * on that header would tear down the hook and drop the reply being streamed into it.
+   */
+  const [chatKey, setChatKey] = useState(() => `new-${crypto.randomUUID()}`)
   const switchGenerationRef = useRef(0)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const messagesContainerRef = useRef<HTMLDivElement>(null)
@@ -322,45 +328,37 @@ export function ChatPanel() {
     setActiveConversationId(conversationId)
   }, [conversationId, setActiveConversationId])
 
-  // Auto-scroll only when new messages are added (not on content updates)
   const prevMessageCountRef = useRef(0)
-  useEffect(() => {
-    if (messages.length > prevMessageCountRef.current) {
-      if (typeof messagesEndRef.current?.scrollIntoView === 'function') {
-        messagesEndRef.current.scrollIntoView({ behavior: 'smooth' })
-      }
-    }
-    prevMessageCountRef.current = messages.length
-  }, [messages])
 
-  // Cleanup AbortController on unmount
-  useEffect(() => {
-    return () => {
-      streamScopeRef.current += 1
-      abortRef.current?.abort()
-    }
-  }, [])
+  /**
+   * ONE transport for the life of this chat instance, as `useChat` requires. Everything that varies
+   * per TURN (the conversation id the server mints mid-stream, this turn's attachments) is read
+   * through a getter at request time — see `A47WorkflowChatTransportOptions`.
+   */
+  const turnAttachmentsRef = useRef<ChatAttachmentRef[] | null>(null)
+  const clientRequestIdRef = useRef<string | null>(null)
+  const chatKeyRef = useRef(chatKey)
+  chatKeyRef.current = chatKey
+  const refreshConversationsRef = useRef<(() => void) | null>(null)
+  const resumeTaskIdRef = useRef<string | null>(null)
+  /** Owns the reconnect fetch, which `chat.stop()` cannot reach — see `reconnectSignal`. */
+  const resumeAbortRef = useRef<AbortController | null>(null)
 
-  const detachCurrentStream = useCallback(() => {
-    streamScopeRef.current += 1
-    abortRef.current?.abort()
-    abortRef.current = null
-    setStreaming(false)
-    setActiveTask(null)
-    setPendingGeneration(false)
-  }, [setPendingGeneration])
-
-  const createTransport = useCallback((
-    conversation: string | null = conversationId,
-    scope = streamScopeRef.current,
-    initialStartIndex?: number,
-  ) => (
-    createA47WorkflowChatTransport({
+  const transport = useMemo(() => {
+    // Captured, then compared against the ref: a response for a chat the operator has already
+    // switched away from must not write its task id into the panel they are now looking at.
+    const owner = chatKey
+    const isCurrent = () => chatKeyRef.current === owner
+    return createA47WorkflowChatTransport({
       workspaceId: workspace.id,
-      conversationId: conversation,
-      initialStartIndex,
+      conversationId: () => conversationIdRef.current,
+      initialStartIndex: -50,
+      taskId: () => resumeTaskIdRef.current,
+      reconnectSignal: () => resumeAbortRef.current?.signal,
+      attachments: () => turnAttachmentsRef.current ?? undefined,
+      clientRequestId: () => clientRequestIdRef.current ?? crypto.randomUUID(),
       onTaskId: (taskId) => {
-        if (streamScopeRef.current !== scope) return
+        if (!isCurrent()) return
         setActiveTask((current) => current
           ? { ...current, taskId }
           : {
@@ -374,137 +372,128 @@ export function ChatPanel() {
             })
       },
       onConversationId: (nextConversationId) => {
-        if (streamScopeRef.current !== scope) return
+        if (!isCurrent()) return
         conversationIdRef.current = nextConversationId
         recoveredConversationRef.current = nextConversationId
         setConversationId(nextConversationId)
         setActiveConversationId(nextConversationId)
+        refreshConversationsRef.current?.()
       },
       onStreamTailIndex: (streamTailIndex) => {
-        if (streamScopeRef.current !== scope) return
+        if (!isCurrent()) return
         setActiveTask((current) => current ? { ...current, streamTailIndex } : current)
       },
       onChatEnd: () => {
-        if (streamScopeRef.current === scope) setActiveTask(null)
+        if (isCurrent()) setActiveTask(null)
       },
     })
-  ), [conversationId, setActiveConversationId, workspace.id])
+  }, [chatKey, setActiveConversationId, workspace.id])
 
-  const consumeWorkflowStream = useCallback(async (
-    stream: ReadableStream<UIMessageChunk> | null,
-    options: { conversationId: string | null; scope: number; clearOnFinish?: boolean },
+  const chatRef = useRef<ReturnType<typeof useChat> | null>(null)
+
+  const appendNote = useCallback((content: string) => {
+    setNotes((current) => [
+      ...current,
+      { id: `err-${crypto.randomUUID()}`, role: 'system', messageType: 'error', content },
+    ])
+  }, [])
+
+  /**
+   * End of turn. The persisted rows become authoritative and the SDK's copy of the turn is cleared,
+   * so a message is never rendered from both sources at once. If the refetch fails the streamed rows
+   * are deliberately LEFT in place — a visible turn beats an empty one.
+   *
+   * Gated on `finishReason`, which is set only by a `finish` chunk — the exact condition the old
+   * `case 'finish'` reconciled on. `onFinish` also fires for an abort, an error and a stream that
+   * merely closes (a dropped durable connection mid-task), and in all three the task may still be
+   * running: swapping in DB rows there would erase output the server has not persisted yet.
+   */
+  const handleTurnFinish = useCallback(async (
+    { isAbort, finishReason }: { isAbort: boolean; finishReason?: string },
   ) => {
-    if (!stream) return
-    const reader = stream.getReader()
-    let currentTextId: string | null = null
+    setPendingGeneration(false)
+    if (isAbort || !finishReason) return
+    bumpFeedRefresh()
+    refreshConversationsRef.current?.()
+
+    const conversation = conversationIdRef.current
+    if (!conversation) return
+    const scope = streamScopeRef.current
     try {
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        if (streamScopeRef.current !== options.scope) break
-        const chunk = value as UIMessageChunk
-        switch (chunk.type) {
-          case 'text-start':
-            setActiveTask(promoteDispatchingTask)
-            currentTextId = `agent-${chunk.id}`
-            setMessages((prev) => stripTrailingStatus(prev))
-            break
-          case 'text-delta': {
-            setActiveTask(promoteDispatchingTask)
-            const messageId = `agent-${chunk.id || currentTextId || crypto.randomUUID()}`
-            setMessages((prevRaw) => {
-              const prev = stripTrailingStatus(prevRaw)
-              const idx = prev.findIndex((message) => message.id === messageId)
-              if (idx >= 0) {
-                const updated = [...prev]
-                updated[idx] = { ...updated[idx], content: `${updated[idx].content}${chunk.delta}` }
-                return updated
-              }
-              return [
-                ...prev,
-                { id: messageId, role: 'agent', messageType: 'text', content: chunk.delta },
-              ]
-            })
-            break
-          }
-          case 'tool-input-available':
-          case 'tool-input-start':
-            setActiveTask(promoteDispatchingTask)
-            if (CONTENT_PRODUCING_TOOLS.has(chunk.toolName)) setPendingGeneration(true)
-            setMessages((prevRaw) => {
-              const prev = stripTrailingStatus(prevRaw)
-              const messageId = `tool-${chunk.toolCallId}`
-              if (prev.some((message) => message.id === messageId)) return prev
-              return [
-                ...prev,
-                {
-                  id: messageId,
-                  role: 'agent',
-                  messageType: 'tool_call',
-                  content: `Calling ${chunk.toolName}`,
-                  metadata: { toolName: chunk.toolName, toolCallId: chunk.toolCallId },
-                },
-              ]
-            })
-            break
-          case 'tool-output-available':
-          case 'tool-output-error': {
-            const failed = chunk.type === 'tool-output-error'
-            setMessages((prev) => prev.map((message) => message.id === `tool-${chunk.toolCallId}`
-              ? {
-                  ...message,
-                  content: `${message.metadata?.toolName ?? 'Tool'}: ${failed ? 'Failed' : 'Done'}`,
-                  metadata: {
-                    ...message.metadata,
-                    done: true,
-                    success: !failed,
-                    result: chunk.type === 'tool-output-available' ? chunk.output : undefined,
-                    errorText: chunk.type === 'tool-output-error' ? chunk.errorText : undefined,
-                  },
-                }
-              : message))
-            setPendingGeneration(false)
-            break
-          }
-          case 'error':
-            setMessages((prev) => [
-              ...prev,
-              {
-                id: `err-${crypto.randomUUID()}`,
-                role: 'system',
-                messageType: 'error',
-                content: chunk.errorText,
-              },
-            ])
-            break
-          case 'finish':
-            if (options.clearOnFinish) setActiveTask(null)
-            setStreaming(false)
-            setPendingGeneration(false)
-            bumpFeedRefresh()
-            if (options.conversationId) {
-              fetch(`/api/agent/${workspace.id}/conversations/${options.conversationId}/messages`)
-                .then((response) => (response.ok ? response.json() : null))
-                .then((data) => {
-                  if (streamScopeRef.current !== options.scope) return
-                  if (data?.messages) {
-                    setMessages((prev) => reconcileMessages(prev, data.messages.map(mapDbMessage)))
-                  }
-                })
-                .catch(() => undefined)
-            }
-            break
-          case 'abort':
-            setStreaming(false)
-            break
-          default:
-            break
-        }
-      }
-    } finally {
-      reader.releaseLock()
+      const response = await fetch(
+        `/api/agent/${workspace.id}/conversations/${conversation}/messages`,
+      )
+      if (!response.ok) return
+      const data = await response.json()
+      if (
+        streamScopeRef.current !== scope
+        || conversationIdRef.current !== conversation
+        || !data?.messages
+      ) return
+      setDbMessages((prev) => reconcileMessages(prev, data.messages.map(mapDbMessage)))
+      chatRef.current?.setMessages([])
+    } catch {
+      // Best effort — the streamed turn stays on screen until the next load.
     }
   }, [bumpFeedRefresh, setPendingGeneration, workspace.id])
+
+  const chat = useChat({
+    id: chatKey,
+    transport,
+    onFinish: handleTurnFinish,
+    onError: () => appendNote('Connection to agent lost. Please try again.'),
+  })
+  chatRef.current = chat
+
+  const streaming = chat.status === 'submitted' || chat.status === 'streaming'
+
+  /** The rendered list: persisted rows, then the live turn the SDK owns, then client-only notes. */
+  const messages = useMemo(
+    () => [...dbMessages, ...uiMessagesToChatMessages(chat.messages), ...notes],
+    [chat.messages, dbMessages, notes],
+  )
+
+  // Auto-scroll only when new messages are added (not on content updates)
+  useEffect(() => {
+    if (messages.length > prevMessageCountRef.current) {
+      if (typeof messagesEndRef.current?.scrollIntoView === 'function') {
+        messagesEndRef.current.scrollIntoView({ behavior: 'smooth' })
+      }
+    }
+    prevMessageCountRef.current = messages.length
+  }, [messages])
+
+  // First chunk of real output means the task is past dispatch, whatever the snapshot still says.
+  useEffect(() => {
+    if (chat.status === 'streaming') setActiveTask(promoteDispatchingTask)
+  }, [chat.status])
+
+  // Feed placeholder, derived rather than toggled: true exactly while a content-producing tool runs.
+  useEffect(() => {
+    const generating = chat.messages.some((message) => message.parts.some((part) => (
+      isToolUIPart(part)
+      && CONTENT_PRODUCING_TOOLS.has(getToolName(part))
+      && (part.state === 'input-streaming' || part.state === 'input-available')
+    )))
+    setPendingGeneration(generating)
+  }, [chat.messages, setPendingGeneration])
+
+  const detachCurrentStream = useCallback(() => {
+    streamScopeRef.current += 1
+    resumeAbortRef.current?.abort()
+    resumeAbortRef.current = null
+    void chatRef.current?.stop()
+    setActiveTask(null)
+    setPendingGeneration(false)
+    setNotes([])
+  }, [setPendingGeneration])
+
+  // Detach on unmount so a background turn cannot write into a panel that is gone.
+  useEffect(() => () => {
+    streamScopeRef.current += 1
+    resumeAbortRef.current?.abort()
+    void chatRef.current?.stop()
+  }, [])
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -534,51 +523,15 @@ export function ChatPanel() {
       setActiveTask(snapshot)
       if (!snapshot) return
 
-      setStreaming(true)
-      const controller = new AbortController()
-      abortRef.current = controller
-      const stream = await createTransport(
-        nextConversationId,
-        scope,
-        -50,
-      ).reconnectToStream({
-        chatId: snapshot.taskId,
-        startIndex: -50,
-        abortSignal: controller.signal,
-      } as never)
-      void consumeWorkflowStream(stream as ReadableStream<UIMessageChunk> | null, {
-        conversationId: nextConversationId,
-        scope,
-        clearOnFinish: true,
-      }).catch((error) => {
-        if (
-          streamScopeRef.current === scope
-          && (error as Error).name !== 'AbortError'
-        ) {
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: `err-${crypto.randomUUID()}`,
-              role: 'system',
-              messageType: 'error',
-              content: 'Connection to agent lost. Please try again.',
-            },
-          ])
-        }
-      }).finally(() => {
-        if (streamScopeRef.current === scope) {
-          setStreaming(false)
-          abortRef.current = null
-        }
-      })
+      // The stream endpoint is addressed by TASK while this chat is keyed by conversation, so the
+      // id the SDK will pass is the wrong one — the transport reads this ref instead.
+      resumeTaskIdRef.current = snapshot.taskId
+      resumeAbortRef.current = new AbortController()
+      await chatRef.current?.resumeStream()
     } catch {
       // Active-task recovery is best effort; persisted messages remain visible.
-      if (streamScopeRef.current === scope) {
-        setStreaming(false)
-        abortRef.current = null
-      }
     }
-  }, [consumeWorkflowStream, createTransport, workspace.id])
+  }, [workspace.id])
 
   useEffect(() => {
     if (!conversationId || recoveredConversationRef.current === conversationId) return
@@ -597,7 +550,11 @@ export function ChatPanel() {
     setConversationTitle(conv.title)
     setCanReply(conv.canReply ?? true)
     setLoadedArchived(Boolean(conv.archived_at))
-    setMessages([]) // Clear while loading
+    // Re-keying `useChat` gives the new conversation its own Chat instance, which is what discards
+    // the previous one's streamed turn — the panel never re-renders another chat's messages.
+    setChatKey(conv.id)
+    resumeTaskIdRef.current = null
+    setDbMessages([]) // Clear while loading
     setLoadingMessages(true)
     setJumpNote(null)
     setAttachments((current) => {
@@ -616,13 +573,13 @@ export function ChatPanel() {
         || conversationIdRef.current !== conv.id
       ) return
 
-      setMessages((data.messages || []).map(mapDbMessage))
+      setDbMessages((data.messages || []).map(mapDbMessage))
       void loadActiveTask(conv.id)
     } catch (err) {
       console.error('Error loading conversation:', err)
       if (generation !== switchGenerationRef.current) return
       setPendingJump(null)
-      setMessages([{
+      setDbMessages([{
         id: `err-load-${conv.id}`,
         role: 'system',
         messageType: 'error',
@@ -644,7 +601,9 @@ export function ChatPanel() {
     setCanReply(true) // a fresh chat is always yours to type in
     setLoadedArchived(false)
     setActiveTask(null)
-    setMessages([])
+    setChatKey(`new-${crypto.randomUUID()}`)
+    resumeTaskIdRef.current = null
+    setDbMessages([])
     setJumpNote(null)
     setPendingJump(null)
     setLoadingMessages(false)
@@ -686,6 +645,11 @@ export function ChatPanel() {
     searchError,
     retrySearch,
   } = switcher
+
+  // The switcher is defined below the transport that has to refresh it (the server mints the
+  // conversation id mid-stream, and the new chat has to appear in the list), so it is reached
+  // through a ref rather than by hoisting the hook above everything it depends on.
+  refreshConversationsRef.current = refreshConversations
 
   const handleSelectResult = useCallback(async (result: ChatSearchResult) => {
     setJumpNote(null)
@@ -836,125 +800,47 @@ export function ChatPanel() {
     ) return
     if (attachments.some((attachment) => attachment.uploading)) return
 
-    const scope = ++streamScopeRef.current
     setInput('')
     setAttachments([])
-    setStreaming(true)
     setActiveTask(null)
+    setNotes([])
 
     const displayText = text || `Attached ${readyAttachments.length} reference image${
       readyAttachments.length === 1 ? '' : 's'
     }.`
-    const userMsg: ChatMessageData = {
-      id: `user-${crypto.randomUUID()}`,
-      role: 'user',
-      messageType: 'text',
-      content: displayText,
+
+    // Pinned for the turn rather than read off `attachments`: the list is cleared above, and the
+    // transport prepares its body asynchronously — by then the live list is empty.
+    turnAttachmentsRef.current = readyAttachments.map((attachment) => ({
+      path: attachment.path!,
+      name: attachment.name,
+    }))
+    clientRequestIdRef.current = crypto.randomUUID()
+
+    // The thumbnails ride on metadata because their URLs are local to this tab; the sender's name
+    // does too, since the SDK owns the user bubble from here on.
+    const metadata: ChatUserMessageMetadata = {
       senderName: viewerName ?? null,
       ...(readyAttachments.length > 0
         ? {
-            metadata: {
-              attachments: readyAttachments.map((attachment) => ({
-                path: attachment.path,
-                name: attachment.name,
-                url: attachment.previewUrl,
-              })),
-            },
+            attachments: readyAttachments.map((attachment) => ({
+              path: attachment.path,
+              name: attachment.name,
+              url: attachment.previewUrl,
+            })),
           }
         : {}),
     }
-    setMessages((prev) => [...prev, userMsg])
 
-    const controller = new AbortController()
-    abortRef.current = controller
-    const clientRequestId = crypto.randomUUID()
-    const chatId = conversationId ?? `new-${clientRequestId}`
-    let streamConversationId = conversationId
-    const uiMessage: UIMessage = {
-      id: userMsg.id,
-      role: 'user',
-      parts: [{ type: 'text', text: displayText }],
-    }
-
-    try {
-      const stream = await createA47WorkflowChatTransport({
-        workspaceId: workspace.id,
-        conversationId,
-        initialStartIndex: -50,
-        attachments: readyAttachments.map((attachment) => ({
-          path: attachment.path!,
-          name: attachment.name,
-        })),
-        clientRequestId: () => clientRequestId,
-        onTaskId: (taskId) => {
-          if (streamScopeRef.current !== scope) return
-          setActiveTask((current) => current
-            ? { ...current, taskId }
-            : {
-                taskId,
-                status: 'dispatching',
-                currentStage: 'dispatching',
-                statusReason: null,
-                waitSequence: 0,
-                streamTailIndex: null,
-                approvals: [],
-              })
-        },
-        onConversationId: (nextConversationId) => {
-          if (streamScopeRef.current !== scope) return
-          streamConversationId = nextConversationId
-          conversationIdRef.current = nextConversationId
-          recoveredConversationRef.current = nextConversationId
-          setConversationId(nextConversationId)
-          setActiveConversationId(nextConversationId)
-          void refreshConversations()
-        },
-        onChatEnd: () => {
-          if (streamScopeRef.current === scope) setActiveTask(null)
-        },
-      }).sendMessages({
-        chatId,
-        messages: [uiMessage],
-        trigger: 'submit-message',
-        messageId: undefined,
-        abortSignal: controller.signal,
-      })
-      await consumeWorkflowStream(stream, {
-        conversationId: streamConversationId,
-        scope,
-        clearOnFinish: true,
-      })
-      refreshConversations()
-    } catch (error) {
-      if (
-        streamScopeRef.current === scope
-        && (error as Error).name !== 'AbortError'
-      ) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `err-${crypto.randomUUID()}`,
-            role: 'system',
-            messageType: 'error',
-            content: 'Connection to agent lost. Please try again.',
-          },
-        ])
-      }
-    } finally {
-      if (streamScopeRef.current === scope) {
-        setStreaming(false)
-        setPendingGeneration(false)
-        abortRef.current = null
-      }
-    }
-  }, [attachments, canReply, consumeWorkflowStream, conversationId, input, loadedArchived, loadingMessages, refreshConversations, setActiveConversationId, setPendingGeneration, streaming, viewerName, workspace.id])
+    await chat.sendMessage({ text: displayText, metadata })
+  }, [attachments, canReply, chat, input, loadedArchived, loadingMessages, streaming, viewerName])
 
   const handleStop = useCallback(async () => {
     const taskId = activeTask?.taskId
     const stopScope = ++streamScopeRef.current
-    abortRef.current?.abort()
-    abortRef.current = null
-    setStreaming(false)
+    resumeAbortRef.current?.abort()
+    resumeAbortRef.current = null
+    void chat.stop()
     setPendingGeneration(false)
     if (taskId) {
       setActiveTask((current) => current ? { ...current, status: 'cancelling', currentStage: 'cancelling' } : current)
@@ -975,7 +861,7 @@ export function ChatPanel() {
         }
       }
     }
-  }, [activeTask?.taskId, setPendingGeneration, workspace.id])
+  }, [activeTask?.taskId, chat, setPendingGeneration, workspace.id])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {

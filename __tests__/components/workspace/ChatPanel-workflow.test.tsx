@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  uploadChatAttachment: vi.fn(),
   sendMessages: vi.fn(),
   reconnectToStream: vi.fn(),
   createTransport: vi.fn(),
@@ -22,6 +23,10 @@ vi.mock('@/components/workspace/WorkspaceProvider', () => ({
 vi.mock('@/lib/agent/client/a47-workflow-chat-transport', () => ({
   createA47WorkflowChatTransport: mocks.createTransport,
 }))
+vi.mock('@/app/w/[workspaceId]/actions', () => ({
+  uploadChatAttachment: mocks.uploadChatAttachment,
+}))
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }))
 
 import { ChatPanel } from '@/components/workspace/ChatPanel'
 
@@ -38,6 +43,21 @@ function chunkStream(chunks: unknown[]): ReadableStream<unknown> {
   })
 }
 
+interface TransportOptions {
+  conversationId?: () => string | null | undefined
+  taskId?: () => string | null | undefined
+  reconnectSignal?: () => AbortSignal | undefined
+  attachments?: () => readonly { path: string; name: string }[] | undefined
+  initialStartIndex?: number
+  onTaskId?: (taskId: string) => void
+  onConversationId?: (conversationId: string) => void
+}
+
+/** The single transport `useChat` holds for the life of the current chat instance. */
+function transportOptions(): TransportOptions {
+  return mocks.createTransport.mock.calls.at(-1)?.[0] as TransportOptions
+}
+
 function jsonResponse(body: unknown, init?: ResponseInit): Response {
   return new Response(JSON.stringify(body), {
     headers: { 'Content-Type': 'application/json' },
@@ -48,6 +68,9 @@ function jsonResponse(body: unknown, init?: ResponseInit): Response {
 describe('ChatPanel durable workflow integration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // jsdom has no object URLs (attachment thumbnails).
+    URL.createObjectURL = vi.fn(() => 'blob:local-preview')
+    URL.revokeObjectURL = vi.fn()
     cancelStatus = 'cancelling'
     pendingCancelResponse = null
     activeTaskPayload = {
@@ -139,14 +162,15 @@ describe('ChatPanel durable workflow integration', () => {
 
     expect(await screen.findByText(/Publish approved draft/)).toBeInTheDocument()
     await waitFor(() => expect(screen.getAllByText(/publish_content/).length).toBeGreaterThan(0))
-    await waitFor(() => expect(mocks.reconnectToStream).toHaveBeenCalledWith(expect.objectContaining({
-      chatId: 'task-1',
-      startIndex: -50,
-    })))
-    expect(mocks.createTransport).toHaveBeenCalledWith(expect.objectContaining({
-      conversationId: 'conversation-1',
-      initialStartIndex: -50,
-    }))
+    await waitFor(() => expect(mocks.reconnectToStream).toHaveBeenCalled())
+
+    // ENG-214: `useChat().resumeStream()` addresses the reconnect by CHAT id, which is the
+    // conversation — the transport is what redirects it at the durable TASK, and what pins the tail
+    // index. Both are now read through the options rather than passed per call.
+    const options = transportOptions()
+    expect(options.taskId?.()).toBe('task-1')
+    expect(options.conversationId?.()).toBe('conversation-1')
+    expect(options.initialStartIndex).toBe(-50)
     expect(await screen.findByText(/Resumed text/)).toBeInTheDocument()
   })
 
@@ -321,16 +345,18 @@ describe('ChatPanel durable workflow integration', () => {
       expect.objectContaining({ method: 'POST' }),
     ))
 
+    // Captured before the click: Stop releases the controller once it has fired it.
+    const reconnectSignal = transportOptions().reconnectSignal?.()
+
     fireEvent.click(screen.getByTitle('Stop'))
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(
       '/api/agent/workspace-1/tasks/task-1/cancel',
       expect.objectContaining({ method: 'POST' }),
     ))
     await new Promise((resolve) => setTimeout(resolve, 0))
-    const reconnectOptions = mocks.reconnectToStream.mock.calls[0]?.[0] as {
-      abortSignal?: AbortSignal
-    }
-    expect(reconnectOptions.abortSignal?.aborted).toBe(true)
+    // `chat.stop()` cannot reach a RESUMED stream — `resumeStream()` hands the transport no abort
+    // signal — so the panel owns this one and the transport injects it into the reconnect fetch.
+    expect(reconnectSignal?.aborted).toBe(true)
   })
 
   it('continues user-input waits with a client request id and wait sequence only', async () => {
@@ -360,11 +386,21 @@ describe('ChatPanel durable workflow integration', () => {
 
   it('clears a task when Stop discovers that its workflow already failed', async () => {
     cancelStatus = 'failed'
-    mocks.reconnectToStream.mockResolvedValue(new ReadableStream({
-      start(controller) {
-        controller.enqueue({ type: 'text-start', id: 'text-resume' })
-      },
-    }))
+    // Mirrors the real transport: the reconnect fetch carries the panel's signal, so aborting it
+    // ends the stream — which is what returns the SDK to `ready` and puts Send back.
+    mocks.reconnectToStream.mockImplementation(async () => {
+      const signal = transportOptions().reconnectSignal?.()
+      return new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: 'text-start', id: 'text-resume' })
+          signal?.addEventListener(
+            'abort',
+            () => controller.error(new DOMException('aborted', 'AbortError')),
+            { once: true },
+          )
+        },
+      })
+    })
     render(<ChatPanel />)
     await openExistingConversation()
 
@@ -372,6 +408,80 @@ describe('ChatPanel durable workflow integration', () => {
 
     await waitFor(() => expect(screen.queryByTitle('Stop')).not.toBeInTheDocument())
     expect(screen.getByTitle('Send')).toBeInTheDocument()
+  })
+
+  /**
+   * ENG-214 — `useChat` owns the live turn and the panel owns the persisted rows, so end-of-turn has
+   * to hand the turn over: adopt the DB rows, then clear the SDK's copy. Getting this wrong renders
+   * the reply twice.
+   */
+  it('hands the finished turn over to its persisted rows without doubling it', async () => {
+    vi.mocked(fetch).mockImplementation((async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/conversations?limit=20')) return jsonResponse({ conversations: [] })
+      if (url.endsWith('/conversations/conversation-1/messages')) {
+        return jsonResponse({ messages: [
+          { id: 'db-user-1', role: 'user', message_type: 'text', content: 'Draft a post', metadata: null },
+          { id: 'db-agent-1', role: 'agent', message_type: 'text', content: 'Durable hello', metadata: null },
+        ] })
+      }
+      return jsonResponse({ error: `Unhandled ${url}` }, { status: 404 })
+    }) as never)
+    mocks.sendMessages.mockImplementation(async () => {
+      transportOptions().onConversationId?.('conversation-1')
+      return chunkStream([
+        { type: 'text-start', id: 'text-1' },
+        { type: 'text-delta', id: 'text-1', delta: 'Durable hello' },
+        { type: 'finish', finishReason: 'stop' },
+      ])
+    })
+
+    render(<ChatPanel />)
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Draft a post' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalled())
+    expect(await screen.findByText('Durable hello')).toBeInTheDocument()
+    await waitFor(() => expect(mocks.bumpFeedRefresh).toHaveBeenCalled())
+    // One bubble, not the streamed one plus its persisted twin.
+    await waitFor(() => expect(screen.getAllByText('Durable hello')).toHaveLength(1))
+    expect(screen.getAllByText('Draft a post')).toHaveLength(1)
+  })
+
+  /**
+   * ENG-214 — the turn's attachments are pinned for the request (the live list is cleared the moment
+   * Send is pressed, and the transport builds its body asynchronously), while the local thumbnail
+   * and the sender's name ride the message metadata because the server never streams them back.
+   */
+  it('pins the turn attachments for the request and keeps the sender on the bubble', async () => {
+    mocks.uploadChatAttachment.mockResolvedValue({
+      ok: true,
+      path: 'agent-chat-attachments/workspace-1/att-1.png',
+      signedUrl: 'https://signed.example/att-1.png',
+      name: 'ref.png',
+      size: 1024,
+    })
+    render(<ChatPanel />)
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    await act(async () => {
+      fireEvent.change(fileInput, {
+        target: { files: [new File([new Uint8Array(1024)], 'ref.png', { type: 'image/png' })] },
+      })
+    })
+    await waitFor(() => expect(screen.getByTitle('Send')).toBeEnabled())
+
+    const textInput = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(textInput, { target: { value: 'Use this reference' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalled())
+    // Read AFTER the send, when the visible attachment list has already been cleared.
+    expect(transportOptions().attachments?.()).toEqual([
+      { path: 'agent-chat-attachments/workspace-1/att-1.png', name: 'ref.png' },
+    ])
+    expect(await screen.findByText('Use this reference')).toBeInTheDocument()
+    expect(screen.getAllByText('Ada').length).toBeGreaterThan(0)
   })
 
   it('does not let an old Stop response clear a newly opened task', async () => {
