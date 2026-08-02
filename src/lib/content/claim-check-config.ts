@@ -61,6 +61,18 @@ export interface ClaimCheckConfig {
   unclear: UnclearPolicy
   /** The judge model (lever 4). */
   model: string
+  /**
+   * Per-call judge timeout. Omitted → `JUDGE_TIMEOUT_MS` (15s), which is what every non-reasoning
+   * model needs and what U2's Haiku path keeps.
+   *
+   * A REASONING model needs far more wall clock on a two-block prompt: at 15s, `claude-sonnet-5`
+   * timed out on 64% of trials and `claude-opus-5` on 44%, all of which fail CLOSED and read as
+   * "this model blocks everything" rather than "we hung up on it". This is the SECOND instrument
+   * bug of the same shape as the token cap — a budget tuned for a fast model silently reporting a
+   * slow one as incompetent. Set explicitly per configuration so the latency cost of lever 4 is
+   * visible in the config rather than buried in a shared constant.
+   */
+  timeoutMs?: number
 }
 
 /**
@@ -318,7 +330,37 @@ export const CLAIM_CHECK_CONFIGS: Record<string, ClaimCheckConfig> = {
     model: DEFAULT_CLAIM_CHECK_MODEL,
   },
 
-  // ── lever 4: model. Is Sonnet's extra strength load-bearing at this bar?
+  // ── lever 4: MODEL. U4/U5 established that levers 1-3 cannot clear the bar — every instruction
+  //    that lowers false flags raises misses, and the two twins missed by ALL FOUR instruction
+  //    variants are missed DETERMINISTICALLY, so no amount of majority voting recovers them. A
+  //    consistent miss is not noise. That leaves model capability as the only untried axis.
+  //
+  //    Both slugs verified routable against the live OpenRouter model list before use — an
+  //    unroutable id fails the judge call, which fails CLOSED, which prints as a 0% publish rate
+  //    and reads as a catastrophically bad configuration rather than as a typo. ──
+  'balanced-sonnet5': {
+    name: 'balanced-sonnet5',
+    instruction: 'balanced',
+    judgeTrials: 1,
+    unclear: 'block',
+    model: 'anthropic/claude-sonnet-5',
+    timeoutMs: 240_000,
+  },
+  'balanced-opus5': {
+    name: 'balanced-opus5',
+    instruction: 'balanced',
+    judgeTrials: 1,
+    unclear: 'block',
+    model: 'anthropic/claude-opus-5',
+    // 240s, not 90s. MEASURED: at 90s this timed out on the largest prompts on EVERY attempt —
+    // `good-005` (22.4k chars of body + excerpts, 4th largest in the corpus) failed 13 consecutive
+    // trials. That is a real shipping cost, not a measurement quirk: the publish routes cap at
+    // `maxDuration = 300`, so a 240s judge leaves little headroom and a slow publish is a visible
+    // wait for the operator. Recorded on the config so the cost travels with the choice.
+    timeoutMs: 240_000,
+  },
+
+  // ── lever 4 (downward): is Sonnet's extra strength over Haiku load-bearing at this bar?
   //    The comparison the plan names is U2's Haiku (ENG-90 KTD10 chose Sonnet over exactly this).
   //    Model IDs come from `src/lib/ai/openrouter.ts` — do NOT invent one; an unroutable id fails
   //    the judge call, which fails CLOSED, which would print as a 0% publish rate and read as a

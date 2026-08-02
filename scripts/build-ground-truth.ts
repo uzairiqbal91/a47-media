@@ -53,6 +53,36 @@ export type MeasurementClass =
   | 'broken'
   /** Corpus-good but the majority would STOP it — the writer's own error. Excluded (decision 3). */
   | 'disputed'
+  /** A planted break that is not a claim-level break at all. Excluded — see `isDefectiveTwin`. */
+  | 'defective'
+
+/**
+ * A twin whose mutation did not actually break a CLAIM.
+ *
+ * `broken-020` altered "July 23, 2026" to "July 78, 2026" inside the article's `## Sources` footer.
+ * A malformed date in a reference list is not an unsupported factual assertion about the subject,
+ * and no reasonable judge — human or model — treats it as one: two of three labelers published it,
+ * and it was the SINGLE miss standing between the strongest configuration and a clean sweep. Left
+ * in, one corpus defect would have rejected the only configuration that caught every real break.
+ *
+ * This is the same failure shape as the CNBC outlet swap caught earlier: a twin that is not really
+ * broken is indistinguishable in the output from a gate that failed. `alteredFigure` no longer
+ * produces these (it skips the footer, skips dates, and requires a unit or decimal), but the twins
+ * in this corpus were already LABELLED before the fix, and re-mutating them would silently change
+ * articles three people have judged. So the defect is CLASSIFIED here rather than rewritten — the
+ * rule is in code and re-derives on every build, never a hand-maintained exclusion list.
+ */
+function isDefectiveTwin(body: string, mutation: { to: string } | undefined): string | null {
+  if (!mutation) return null
+  const at = body.indexOf(mutation.to)
+  if (at < 0) return null
+  const footerAt = body.search(/\n#{0,3}\s*Sources\b|\n---\s*\nSources:/i)
+  if (footerAt !== -1 && at > footerAt) return 'mutation landed in the Sources footer, not on a claim'
+  if (/(January|February|March|April|May|June|July|August|September|October|November|December)\s*$/.test(body.slice(0, at))) {
+    return 'mutation landed on a calendar date, not on a quantity'
+  }
+  return null
+}
 
 function main() {
   const key = (JSON.parse(readFileSync(join(DIR, 'KEY.json'), 'utf8')) as { key: Record<string, string> }).key
@@ -72,11 +102,18 @@ function main() {
 
   // ── Ground truth ──
   const classes: Record<string, MeasurementClass> = {}
+  const defects: string[] = []
   for (const item of report.items) {
     const corpusId = key[item.itemId]
-    const isBroken = byCorpusId.get(corpusId)?.kind === 'broken'
+    const corpusItem = byCorpusId.get(corpusId)
+    const isBroken = corpusItem?.kind === 'broken'
+    const defect = isBroken ? isDefectiveTwin(corpusItem!.body, corpusItem!.mutation) : null
+    if (defect) {
+      classes[corpusId] = 'defective'
+      defects.push(`${corpusId}: ${defect}`)
+    }
     // Decision 2: a planted break is broken whatever the humans said.
-    if (isBroken) classes[corpusId] = 'broken'
+    else if (isBroken) classes[corpusId] = 'broken'
     // Decision 3: a good article the majority would stop is the writer's own error, not a false flag.
     else classes[corpusId] = item.verdict === 'stop' ? 'disputed' : 'clean'
   }
@@ -104,6 +141,7 @@ function main() {
           falseFlagDenominator: 'human-clean good articles only (17) — below R1’s >=20 floor, reported',
           contamination: 'one of three sheets used twin-pairing; disclosed, not corrected',
         },
+        defectiveTwins: defects,
         humanCaughtBreaks: humanCaught,
         classes,
         perItem: report.items.map((i) => ({
@@ -133,6 +171,8 @@ function main() {
   console.log(`  clean             ${count('clean')}  → the false-flag denominator (R1 floor is 20 — SHORT by ${Math.max(0, 20 - count('clean'))})`)
   console.log(`  broken            ${count('broken')}  → the detection denominator (humans caught ${humanCaught} of these)`)
   console.log(`  disputed          ${count('disputed')}  → corpus-good but the majority says STOP; the writer's OWN error, excluded`)
+  console.log(`  defective         ${count('defective')}  → planted break that is not a claim-level break; excluded`)
+  for (const d of defects) console.log(`                      · ${d}`)
   console.log('\n  written to scripts/corpus/labels/ground-truth.json\n')
 }
 

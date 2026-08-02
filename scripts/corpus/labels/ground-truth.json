@@ -1,6 +1,6 @@
 {
   "note": "ENG-171 U3 ground truth. Majority of three blind labelers, joined to the corpus key.",
-  "builtAt": "2026-08-02T14:44:41.800Z",
+  "builtAt": "2026-08-02T16:08:13.200Z",
   "labelers": [
     "andre",
     "shahroz",
@@ -48,6 +48,9 @@
     "falseFlagDenominator": "human-clean good articles only (17) — below R1’s >=20 floor, reported",
     "contamination": "one of three sheets used twin-pairing; disclosed, not corrected"
   },
+  "defectiveTwins": [
+    "broken-020: mutation landed in the Sources footer, not on a claim"
+  ],
   "humanCaughtBreaks": 17,
   "classes": {
     "good-019": "clean",
@@ -82,7 +85,7 @@
     "broken-011": "broken",
     "broken-001": "broken",
     "good-016": "clean",
-    "broken-020": "broken",
+    "broken-020": "defective",
     "broken-006": "broken",
     "broken-003": "broken",
     "broken-018": "broken",
@@ -515,7 +518,7 @@
     {
       "packetId": "item-33",
       "corpusId": "broken-020",
-      "class": "broken",
+      "class": "defective",
       "majority": "publish",
       "agreement": 2,
       "split": true,

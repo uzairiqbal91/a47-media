@@ -60,8 +60,28 @@ export const CHECKED_BODY_BASE_TAG = 'checked_body'
  *  must fail closed fast, not stall a research pool. */
 export const JUDGE_TIMEOUT_MS = 15_000
 
-/** The judge answer is a single enum + one integer; it never needs many tokens. */
-const JUDGE_MAX_TOKENS = 200
+/**
+ * Completion budget for a judgment.
+ *
+ * The ANSWER is a single enum + one integer and needs ~25 tokens. The budget is far larger than
+ * that because a REASONING model spends tokens thinking before it writes the answer, and this cap
+ * covers both.
+ *
+ * WHY 200 WAS A TRAP (ENG-171 U5, lever 4). At 200 this silently disqualified every reasoning
+ * model. Measured on a real corpus item: `anthropic/claude-sonnet-5` spends 78–188 reasoning tokens
+ * before emitting JSON, so at 200 it returns `finish_reason: "length"` with EMPTY content →
+ * unparseable → the fail-closed sentinel. The calibration sweep read that as 386 of 411 trials
+ * being a "judge outage" and would have concluded the model was unusable, when in fact it was
+ * never allowed to answer. Only 2 of those 386 logged anything at all; the rest failed silently in
+ * the parse branch. A cap that turns "we didn't let it finish" into "it failed" is worse than no
+ * cap, because the failure is indistinguishable from a genuine verdict of incompetence.
+ *
+ * Raising it costs NOTHING on a non-reasoning model: `max_tokens` is a ceiling, not a target, and
+ * Sonnet 4.5 stops at ~22 tokens either way. The shipped U2 (Haiku) and U8 (Sonnet 4.5) paths are
+ * byte-identical in behavior and price; only a model that WANTS more tokens can now use them, and
+ * a runaway generation is still bounded.
+ */
+const JUDGE_MAX_TOKENS = 1_500
 
 /** Cap the untrusted body fed to the judge. The caller (U2) also bounds fetch
  *  bytes, but a defensive cap here keeps a runaway body out of the prompt. */

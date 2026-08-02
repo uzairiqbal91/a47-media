@@ -294,19 +294,36 @@ const FIGURE_RE = /\b\d[\d,]*(?:\.\d+)?\s*(?:%|per cent|percent|billion|million|
  */
 export function alteredFigure(body: string, sources: CorpusSource[]): Mutation | null {
   const evidence = sources.map((s) => s.excerpt).join(' ')
-  const matches = Array.from(new Set(Array.from(body.matchAll(FIGURE_RE), (m) => m[0].trim())))
+  // Everything from a `## Sources` / `Sources:` heading onward is CITATION FURNITURE, not a claim
+  // the article makes. A figure altered there is not the error class this gate exists for.
+  const footerAt = body.search(/\n#{0,3}\s*Sources\b|\n---\s*\nSources:/i)
+  const claimRegion = footerAt === -1 ? body.length : footerAt
+
+  const matches = Array.from(body.matchAll(FIGURE_RE))
+    .filter((m) => (m.index ?? 0) < claimRegion)
+    // A day-of-month reads as a bare integer. `broken-020` shipped with "July 23, 2026" mutated to
+    // "July 78, 2026" — a malformed date in a reference list, which no reasonable judge treats as an
+    // unsupported factual claim, so it counted as a detection MISS and rejected the only
+    // configuration that cleared every other twin. Same failure shape as the CNBC outlet swap: a
+    // twin that is not really broken is indistinguishable in the output from a gate that failed.
+    .filter((m) => !/(January|February|March|April|May|June|July|August|September|October|November|December)\s*$/.test(body.slice(0, m.index ?? 0)))
+    .map((m) => m[0].trim())
     .filter((raw) => raw.length > 0)
     .filter((raw) => {
       const numeric = raw.replace(/[^\d.]/g, '')
-      // Ignore bare small integers — years and list counters are not the figures this tests.
+      // Ignore bare small integers — years, list counters and dates are not the figures this tests.
       if (!numeric || Number(numeric) < 2) return false
       if (/^(19|20)\d{2}$/.test(numeric)) return false
+      // REQUIRE a unit or a decimal. A bare integer carries too little context to be certain it is a
+      // quantity at all, and every ambiguous case observed (dates, ordinals, counts) was a bare one.
+      if (!/[.%]|per cent|percent|billion|million|trillion|bn|mn/i.test(raw)) return false
       return evidence.includes(numeric)
     })
+  const unique = Array.from(new Set(matches))
     // Prefer the longest/most specific figure — "4.2 billion" over "4".
     .sort((a, b) => b.length - a.length)
 
-  for (const raw of matches) {
+  for (const raw of unique) {
     const numeric = raw.replace(/[^\d.]/g, '')
     const value = Number(numeric)
     if (!Number.isFinite(value) || value === 0) continue
