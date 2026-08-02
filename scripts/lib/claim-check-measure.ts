@@ -29,6 +29,26 @@
 /** What a corpus item is: a correctly-sourced article, or its deliberately-broken twin. */
 export type ItemKind = 'good' | 'broken'
 
+/**
+ * How an item enters the measurement, per U3's ground truth. NOT the same as {@link ItemKind}: the
+ * corpus designation is what we intended to build, the class is what three blind labelers judged we
+ * actually built, and where they differ the labels win.
+ *
+ * It lives here, in the pure module, because THREE consumers read it — `build-ground-truth.ts`
+ * writes it, `corpus-parity-harness.ts` filters on it, `summarize-sweep.ts` re-scores against it.
+ * A consumer that declares its own narrower copy silently drops the members it forgot: the harness
+ * did exactly that, omitting `defective` and dropping those items with no message at all.
+ */
+export type MeasurementClass =
+  /** Corpus-good AND the majority would publish it → the false-flag denominator. */
+  | 'clean'
+  /** A planted, objectively-verifiable break → the detection denominator. */
+  | 'broken'
+  /** Corpus-good but the majority would STOP it — the writer's own error. Excluded. */
+  | 'disputed'
+  /** A planted break that is not a claim-level break at all. Excluded — see `defectiveTwinReason`. */
+  | 'defective'
+
 /** One judged trial of one corpus item under one configuration. */
 export interface CalibrationTrial {
   itemId: string

@@ -76,7 +76,10 @@
  *                         over-driving degrades sample size rather than corrupting the number).
  *
  * ENG-171 FLAGS
- *   --build-corpus        generate good articles + broken twins and freeze them to `--corpus-path`
+ *   --build-corpus        generate good articles + broken twins and freeze them to `--corpus-path`.
+ *                         REFUSES once labelling has begun — an existing answer key, ground truth,
+ *                         or any sheet with a verdict in it — whether or not the corpus file is
+ *                         still there. Item ids are positional, so a rebuild re-points every label.
  *   --corpus[=PATH]       CALIBRATE against the frozen corpus (default scripts/corpus/corpus.json)
  *   --corpus-path=PATH    where --build-corpus writes (default scripts/corpus/corpus.json)
  *   --judge-configs=a,b   named configurations to measure (default `shipped`); see
@@ -84,7 +87,9 @@
  *                         name alone, and an unknown name THROWS rather than silently re-measuring
  *                         the baseline
  *   --items=id,id         restrict calibration to specific corpus item ids
- *   --min-trials=N        the floor below which a rate is REFUSED (default 3, plan R3)
+ *   --min-trials=N        the floor below which a rate is REFUSED (default and MINIMUM 3, plan R3).
+ *                         A higher floor is accepted; below 3 is refused, as is a bare, non-numeric
+ *                         or non-integer value — `rateFor` trusts this number completely.
  */
 
 import { config } from 'dotenv'
@@ -111,6 +116,7 @@ import { resolveClaimCheckConfig, assertConfigSane } from '../src/lib/content/cl
 import {
   alteredFigure,
   applyMutation,
+  labellingBlockers,
   outletSwap,
   validateCorpus,
   type Corpus,
@@ -118,11 +124,13 @@ import {
   type CorpusSource,
   type Mutation,
 } from './lib/corpus'
+import { readKeyArtifacts, readLabelSheets } from './lib/label-files'
 import {
   formatSummary,
   MIN_TRIALS_FOR_RATE,
   summarizeCalibration,
   type CalibrationTrial,
+  type MeasurementClass,
 } from './lib/claim-check-measure'
 
 // ── Topics ──────────────────────────────────────────────────────────────────────────────────────
@@ -765,6 +773,40 @@ async function pool<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>)
 const DEFAULT_CORPUS_PATH = 'scripts/corpus/corpus.json'
 
 /**
+ * Resolve `--min-trials`, refusing anything BELOW the documented floor.
+ *
+ * `MIN_TRIALS_FOR_RATE` is the plan's R3 rule — below it a "rate" is one judge verdict wearing a
+ * percent sign, and concealing judge non-determinism that way produced two public corrections during
+ * ENG-135. `rateFor` computes `reportable` against whatever floor the CALLER hands it, so passing a
+ * lower one does not merely relabel the output: the run prints as REPORTABLE at n=1.
+ *
+ * A HIGHER floor is accepted — an acceptance re-run legitimately demands more repetition than the
+ * minimum. Only downward is refused.
+ *
+ * The degenerate parses are refused explicitly, not by comparison. A bare `--min-trials` yields `''`
+ * and `Number('')` is 0, which at least compares below the floor; but `Number('three')` is NaN, and
+ * `NaN < 3` is FALSE — so a typo'd value would sail past a naive bounds check and then make every
+ * `< minTrials` test inside `rateFor` false, marking every item as having enough trials.
+ */
+function resolveMinTrials(raw: string | undefined): number {
+  if (raw === undefined) return MIN_TRIALS_FOR_RATE
+  const refuse = (why: string): never => {
+    console.error(`--min-trials=${JSON.stringify(raw)} is ${why}.`)
+    console.error(
+      `It must be an integer >= ${MIN_TRIALS_FOR_RATE} (the R3 floor, MIN_TRIALS_FOR_RATE). A higher` +
+        '\nfloor is fine; below it, a rate is a single verdict with a percent sign on it.',
+    )
+    process.exit(1)
+  }
+  if (raw.trim() === '') return refuse('empty — pass a value, e.g. --min-trials=5')
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return refuse('not a number')
+  if (!Number.isInteger(n)) return refuse('not an integer')
+  if (n < MIN_TRIALS_FOR_RATE) return refuse(`below the ${MIN_TRIALS_FOR_RATE}-trial floor`)
+  return n
+}
+
+/**
  * ENG-171 CALIBRATE mode — read the FROZEN corpus, sweep the named configurations over it.
  *
  * Never touches the evidence cache and never re-synthesises. The corpus file is the instrument's
@@ -774,7 +816,7 @@ const DEFAULT_CORPUS_PATH = 'scripts/corpus/corpus.json'
 async function runCalibration(): Promise<void> {
   const corpusPath = flag('corpus') || DEFAULT_CORPUS_PATH
   const trials = Number(flag('trials') ?? 3)
-  const minTrials = Number(flag('min-trials') ?? MIN_TRIALS_FOR_RATE)
+  const minTrials = resolveMinTrials(flag('min-trials'))
   const configNames = (flag('judge-configs') ?? 'shipped').split(',').map((c) => c.trim()).filter(Boolean)
   const itemFilter = flag('items')?.split(',').map((s) => s.trim()).filter(Boolean)
 
@@ -805,22 +847,41 @@ async function runCalibration(): Promise<void> {
     console.error('  npx tsx scripts/build-ground-truth.ts')
     process.exit(1)
   }
+  // The FULL `MeasurementClass` union, from the shared module. A narrower local copy is how this
+  // went wrong: it listed `clean | broken | disputed`, the filter below kept `clean | broken`, and
+  // `defective` items — plus anything ground truth does not classify at all — were dropped with no
+  // line printed. A silently shrinking denominator is the exact failure this harness exists to catch.
   const groundTruth = (JSON.parse(readFileSync(gtPath, 'utf8')) as {
-    classes: Record<string, 'clean' | 'broken' | 'disputed'>
+    classes: Record<string, MeasurementClass>
   }).classes
 
   let items = corpus.items.filter((i) => !validation.excluded.includes(i.id))
-  // `disputed` items are dropped from the measurement entirely — they are neither a clean article
-  // the gate should publish nor a planted break it must catch, so counting them either way would
-  // corrupt one of the two rates.
-  const disputed = items.filter((i) => groundTruth[i.id] === 'disputed').map((i) => i.id)
+  // Every item that does NOT enter a rate is named, with its reason. `disputed` and `defective` are
+  // neither a clean article the gate should publish nor a planted break it must catch, so counting
+  // them either way would corrupt one of the two rates; an item ground truth never classified is a
+  // corpus/labels mismatch and is the one that most needs saying out loud.
+  const excludedBy = new Map<string, string[]>()
+  const excludeReason: Record<string, string> = {
+    disputed:
+      'EXCLUDED as disputed — corpus-good, but the labelling majority said STOP. The writer\n' +
+      '    misattributed on its own; blocking these is the gate working, not a false flag.',
+    defective:
+      'EXCLUDED as defective — a planted break that is not a claim-level break (see\n' +
+      '    `defectiveTwinReason`). Counting it would reject a configuration for a corpus defect.',
+    unclassified:
+      'EXCLUDED with NO ground-truth class — present in the corpus, absent from ground-truth.json.\n' +
+      '    Neither denominator can hold it. Re-run scripts/build-ground-truth.ts if this is unexpected.',
+  }
+  for (const i of items) {
+    const cls = groundTruth[i.id]
+    if (cls === 'clean' || cls === 'broken') continue
+    const bucket = cls ?? 'unclassified'
+    excludedBy.set(bucket, [...(excludedBy.get(bucket) ?? []), i.id])
+  }
   items = items.filter((i) => groundTruth[i.id] === 'clean' || groundTruth[i.id] === 'broken')
-  if (disputed.length > 0) {
-    console.log(
-      `\n  ${disputed.length} item(s) EXCLUDED as disputed — corpus-good, but the labelling majority said STOP:`,
-    )
-    console.log(`    ${disputed.join(', ')}`)
-    console.log("    The writer misattributed on its own; blocking these is the gate working.")
+  for (const [bucket, ids] of excludedBy) {
+    console.log(`\n  ${ids.length} item(s) ${excludeReason[bucket] ?? `EXCLUDED as ${bucket}`}`)
+    console.log(`    ${ids.join(', ')}`)
   }
   const cleanCount = items.filter((i) => groundTruth[i.id] === 'clean').length
   if (cleanCount < 20) {
@@ -900,13 +961,76 @@ async function runCalibration(): Promise<void> {
   const outPath = flag('out')
   if (outPath) {
     mkdirSync(dirname(outPath), { recursive: true })
-    writeFileSync(outPath, JSON.stringify({ corpusPath, trials, configNames, records: all }, null, 2))
+    // Stamp the RESOLVED configurations, not just their names. A name is a pointer into a registry
+    // that moves: `shipped` meant Sonnet 4.5 + the `shipped` instruction when U4 recorded its
+    // baseline and Opus 5 + `balanced` when U6 recorded its acceptance — the same key, inside one
+    // PR. `summarize-sweep.ts` pooled the two records sets under that one name and printed a row
+    // belonging to neither configuration. What a run measured has to travel WITH the run.
+    writeFileSync(
+      outPath,
+      JSON.stringify(
+        {
+          corpusPath,
+          trials,
+          configNames,
+          configs: configNames.map((n) => resolveClaimCheckConfig(n)),
+          records: all,
+        },
+        null,
+        2,
+      ),
+    )
     console.log(`Per-trial record written to ${outPath}\n`)
   }
 }
 
+/**
+ * Refuse a corpus REBUILD once labelling has begun — even if the corpus file itself is gone.
+ *
+ * The old guard tested only `existsSync(corpusPath)`, which is defeated by the single most natural
+ * thing an operator does when they want to rebuild: delete the file. And the ids are POSITIONAL
+ * (`good-${index}` / `broken-${index}`), so a rebuild hands the new articles the very ids that
+ * `KEY.json` and `ground-truth.json` join on — every lookup still resolves, three people's labels
+ * now describe different articles, and nothing anywhere says so. `build-label-packet.ts` records
+ * `corpusFrozenAt` into `KEY.json` and would be the obvious cross-check, but nothing reads it back.
+ *
+ * So the guard reads the artefacts that CANNOT be regenerated: the answer key, the ground truth, and
+ * any sheet with a verdict in it. Same predicate as `remutate-corpus.ts` (`labellingBlockers` /
+ * `startedSheets` in `scripts/lib/corpus.ts`), not a second copy of it.
+ *
+ * Called BEFORE evidence gathering: a refusal after a live retrieval pass has already spent the
+ * thing the refusal was protecting.
+ */
+function assertCorpusRebuildAllowed(corpusPath: string): void {
+  const labelsDir = join(dirname(corpusPath), 'labels')
+  const blockers = labellingBlockers({
+    keyArtifacts: readKeyArtifacts(labelsDir),
+    sheets: readLabelSheets(labelsDir),
+  })
+  if (blockers.length === 0 && !existsSync(corpusPath)) return
+
+  console.error(`\nREFUSING to rebuild ${corpusPath}.`)
+  if (existsSync(corpusPath)) {
+    console.error(`  · ${corpusPath} already exists`)
+  }
+  for (const b of blockers) console.error(`  · ${b}`)
+  console.error('\nThe corpus is frozen on purpose: three people label these exact articles, and item ids')
+  console.error('are POSITIONAL — a rebuild reuses `good-003`/`broken-003` for different articles, so the')
+  console.error('key and the ground truth keep resolving while describing something else entirely.')
+  console.error('\nTo start a NEW labelling round deliberately: move the whole label directory aside')
+  console.error(`(${labelsDir}) along with ${corpusPath}, re-brief all three labelers, and re-run.`)
+  console.error('To fix a defective MUTATION without touching the good articles, use')
+  console.error('  npx tsx scripts/remutate-corpus.ts\n')
+  process.exit(1)
+}
+
 async function main() {
   if (flag('corpus') !== undefined) return runCalibration()
+
+  // Before anything is fetched or billed. See `assertCorpusRebuildAllowed`.
+  if (flag('build-corpus') !== undefined) {
+    assertCorpusRebuildAllowed(flag('corpus-path') ?? DEFAULT_CORPUS_PATH)
+  }
 
   const trials = Number(flag('trials') ?? 3)
   const limit = flag('limit') ? Number(flag('limit')) : undefined
@@ -990,12 +1114,9 @@ async function main() {
   // corpus would be measured in the same breath it was created, before anyone had labelled it.
   if (flag('build-corpus') !== undefined) {
     const corpusPath = flag('corpus-path') ?? DEFAULT_CORPUS_PATH
-    if (existsSync(corpusPath)) {
-      console.error(`\n${corpusPath} already exists. REFUSING to overwrite it.`)
-      console.error('The corpus is frozen on purpose: three people label these exact articles, and a')
-      console.error('regeneration silently invalidates every label. Delete it deliberately if you mean to.')
-      process.exit(1)
-    }
+    // Re-checked here as well as at the top of `main`: the guard is cheap, and the window between
+    // them spans a live evidence-gathering pass during which someone may have started a sheet.
+    assertCorpusRebuildAllowed(corpusPath)
     console.log(`\n── building corpus from ${evidence.length} topic(s) ──`)
     const corpus = await buildCorpus(evidence)
     mkdirSync(dirname(corpusPath), { recursive: true })

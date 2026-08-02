@@ -24,6 +24,8 @@
  * Plan: docs/plans/2026-07-25-005-fix-eng171-claim-check-calibration-plan.md (U2).
  */
 
+import { filledVerdictRows } from './labels'
+
 /** The persisted `content_outputs.sources` shape the claim check reads. */
 export interface CorpusSource {
   url: string
@@ -285,6 +287,20 @@ function shortLabel(sourceName: string): string {
 const FIGURE_RE = /\b\d[\d,]*(?:\.\d+)?\s*(?:%|per cent|percent|billion|million|trillion|bn|mn)?\b/g
 
 /**
+ * Where an article stops making claims and starts listing its citations.
+ *
+ * ONE definition, used by both the mutation builder (which must not plant a break here) and
+ * {@link defectiveTwinReason} (which classifies the twins planted before that rule existed). Two
+ * copies of this regex would drift, and the drift would be invisible: the builder would skip a
+ * region the classifier still called a claim, or the reverse.
+ */
+const SOURCES_FOOTER_RE = /\n#{0,3}\s*Sources\b|\n---\s*\nSources:/i
+
+/** Text immediately preceding a bare integer that makes it a day-of-month, not a quantity. */
+const MONTH_TAIL_RE =
+  /(January|February|March|April|May|June|July|August|September|October|November|December)\s*$/
+
+/**
  * ALTERED FIGURE — change a number the excerpt states.
  *
  * Only alters a figure that appears in BOTH the body and some excerpt: a number the writer invented
@@ -296,7 +312,7 @@ export function alteredFigure(body: string, sources: CorpusSource[]): Mutation |
   const evidence = sources.map((s) => s.excerpt).join(' ')
   // Everything from a `## Sources` / `Sources:` heading onward is CITATION FURNITURE, not a claim
   // the article makes. A figure altered there is not the error class this gate exists for.
-  const footerAt = body.search(/\n#{0,3}\s*Sources\b|\n---\s*\nSources:/i)
+  const footerAt = body.search(SOURCES_FOOTER_RE)
   const claimRegion = footerAt === -1 ? body.length : footerAt
 
   const matches = Array.from(body.matchAll(FIGURE_RE))
@@ -306,7 +322,7 @@ export function alteredFigure(body: string, sources: CorpusSource[]): Mutation |
     // unsupported factual claim, so it counted as a detection MISS and rejected the only
     // configuration that cleared every other twin. Same failure shape as the CNBC outlet swap: a
     // twin that is not really broken is indistinguishable in the output from a gate that failed.
-    .filter((m) => !/(January|February|March|April|May|June|July|August|September|October|November|December)\s*$/.test(body.slice(0, m.index ?? 0)))
+    .filter((m) => !MONTH_TAIL_RE.test(body.slice(0, m.index ?? 0)))
     .map((m) => m[0].trim())
     .filter((raw) => raw.length > 0)
     .filter((raw) => {
@@ -424,6 +440,113 @@ export function remutate(corpus: Corpus): { corpus: Corpus; untwinned: string[] 
   })
 
   return { corpus: { ...corpus, items }, untwinned }
+}
+
+// ── Defective twins ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Why a twin's mutation did not actually break a CLAIM — or `null` when it did.
+ *
+ * `broken-020` altered "July 23, 2026" to "July 78, 2026" inside the article's `## Sources` footer.
+ * A malformed date in a reference list is not an unsupported factual assertion about the subject,
+ * and no reasonable judge — human or model — treats it as one: two of three labelers published it,
+ * and it was the SINGLE miss standing between the strongest configuration and a clean sweep. Left
+ * in, one corpus defect would have rejected the only configuration that caught every real break.
+ *
+ * This is the same failure shape as the CNBC outlet swap caught earlier: a twin that is not really
+ * broken is indistinguishable in the output from a gate that failed. {@link alteredFigure} no longer
+ * produces these (it skips the footer, skips dates, and requires a unit or decimal), but the twins
+ * in this corpus were already LABELLED before the fix, and re-mutating them would silently change
+ * articles three people have judged. So the defect is CLASSIFIED here rather than rewritten — the
+ * rule is in code and re-derives on every build, never a hand-maintained exclusion list.
+ *
+ * THE SITE COMES FROM THE GOOD BODY, NOT FROM SEARCHING THE BROKEN ONE. {@link applyMutation} edits
+ * at `goodBody.indexOf(mutation.from)`, and {@link verifyMutation} proves every committed twin was
+ * derived that way — so that index IS the mutation site, exactly, with no search involved. The first
+ * version of this function looked up `brokenBody.indexOf(mutation.to)` instead, which finds the
+ * FIRST occurrence of the replacement string; an outlet swap's `[Bitget]` can legitimately appear
+ * earlier in the same article, and the footer and date tests would then be evaluated at an unrelated
+ * offset. That fails in the one direction this classification must never fail in: a genuine planted
+ * break classified `defective` is silently REMOVED from the detection denominator, so a gate that
+ * missed it is never asked about it.
+ *
+ * Returns `null` when it cannot locate the site (no mutation, no good twin, `from` absent). Null
+ * means "keep measuring this twin", which is the conservative answer — the failure mode of a wrong
+ * `null` is a harder corpus, and the failure mode of a wrong reason string is a softer one.
+ */
+export function defectiveTwinReason(
+  goodBody: string | undefined,
+  mutation: Mutation | undefined,
+): string | null {
+  if (!mutation || !goodBody) return null
+  const at = goodBody.indexOf(mutation.from)
+  if (at < 0) return null
+  const footerAt = goodBody.search(SOURCES_FOOTER_RE)
+  if (footerAt !== -1 && at > footerAt) return 'mutation landed in the Sources footer, not on a claim'
+  if (MONTH_TAIL_RE.test(goodBody.slice(0, at))) {
+    return 'mutation landed on a calendar date, not on a quantity'
+  }
+  return null
+}
+
+// ── The label freeze ────────────────────────────────────────────────────────────────────────────
+
+/** One label sheet as read from disk. The caller does the I/O; this module stays pure. */
+export interface LabelSheet {
+  /** File name, for the refusal message. */
+  file: string
+  csv: string
+}
+
+/**
+ * Which sheets have been STARTED — any row carrying a verdict, however malformed. Header-only and
+ * all-blank sheets are untouched.
+ *
+ * The corpus freeze hangs off this. Once a sheet has content the packet order and the item set are
+ * fixed, and regenerating or re-mutating the corpus changes articles people have already judged —
+ * their labels would then silently describe a different corpus, which is unrecoverable and cost
+ * three half-days to produce.
+ *
+ * It used to read the verdict column with `r.split(',')`, which a quoted comma in the `notes` field
+ * shifts — see {@link filledVerdictRows} for why the quote-aware read matters here specifically.
+ */
+export function startedSheets(sheets: LabelSheet[]): string[] {
+  return sheets.filter((s) => filledVerdictRows(s.csv) > 0).map((s) => s.file)
+}
+
+/** What a caller found in the label directory. Paths are display strings — this module never reads. */
+export interface LabelArtifacts {
+  /**
+   * Display paths of answer-key / ground-truth artefacts that EXIST. Their presence means the packet
+   * (and possibly the measurement) was already derived from this corpus.
+   */
+  keyArtifacts: string[]
+  sheets: LabelSheet[]
+}
+
+/**
+ * Every reason the corpus must not be REBUILT, in operator-readable form. Empty means it is safe.
+ *
+ * Stronger than {@link startedSheets} on purpose, because `--build-corpus` is stronger than
+ * `remutate`: a rebuild regenerates the good article bodies AND reuses the positional ids
+ * (`good-003` / `broken-003`) that `KEY.json` and `ground-truth.json` join on. So a rebuild after
+ * the packet was built does not merely invalidate the labels — it re-points them at different
+ * articles while every id still resolves, which reads as a successful measurement of nothing.
+ *
+ * `corpusFrozenAt` is recorded into `KEY.json` and would be the obvious thing to compare, but
+ * nothing reads it back, and a guard that keys on the corpus file's own existence is defeated by
+ * deleting the corpus file — which is precisely what an operator does when they want to rebuild.
+ * The label artefacts are the things that CANNOT be recreated, so they are what the guard reads.
+ */
+export function labellingBlockers({ keyArtifacts, sheets }: LabelArtifacts): string[] {
+  const blockers = keyArtifacts.map(
+    (f) => `${f} exists — the packet/ground truth was already derived from this corpus`,
+  )
+  for (const sheet of sheets) {
+    const filled = filledVerdictRows(sheet.csv)
+    if (filled > 0) blockers.push(`${sheet.file} has ${filled} filled verdict(s) in it`)
+  }
+  return blockers
 }
 
 // ── Validation ──────────────────────────────────────────────────────────────────────────────────

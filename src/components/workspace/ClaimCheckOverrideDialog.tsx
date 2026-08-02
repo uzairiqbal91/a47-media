@@ -39,6 +39,30 @@ export interface ClaimCheckRefusal {
   bodyHash: string
 }
 
+/**
+ * ENG-171 U7 — read a claim-check refusal off a 422 and decide whether to offer the override.
+ *
+ * Shared by every publish surface that speaks to a claim-check-gated endpoint (PublishDialog's
+ * internal + WordPress buttons, and the Library's WordPressPublishModal) so the client-side
+ * contract for "is this refusal overridable" is parsed in exactly ONE place. Two independent
+ * copies is the drift hazard this PR's own review flagged elsewhere — a surface that grows its
+ * own copy can silently diverge from what the server actually promises.
+ *
+ * `overridable` comes from the SERVER, never from inspecting the message: a judge outage and a
+ * completed adverse verdict both arrive as a refused publish, and only the second may be waved
+ * through (KTD8). Anything missing the hash is treated as non-overridable, so a partial or older
+ * response degrades to today's hard stop rather than to a confirmation with nothing behind it.
+ */
+export function asOverridableRefusal(data: Record<string, unknown>): ClaimCheckRefusal | null {
+  if (data.code !== 'claim_check_failed' || data.overridable !== true) return null
+  if (typeof data.body_hash !== 'string' || typeof data.output_id !== 'string') return null
+  return {
+    reason: typeof data.error === 'string' ? data.error : 'This piece failed the publish-time claim check.',
+    outputId: data.output_id,
+    bodyHash: data.body_hash,
+  }
+}
+
 export interface ClaimCheckOverrideDialogProps {
   refusal: ClaimCheckRefusal | null
   onCancel: () => void

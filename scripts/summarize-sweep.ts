@@ -2,6 +2,7 @@
  * ENG-171 U5 — re-summarise every recorded sweep run against the CURRENT ground truth.
  *
  *   npx tsx scripts/summarize-sweep.ts .corpus-parity/*.json
+ *   npx tsx scripts/summarize-sweep.ts --pool-unstamped .corpus-parity/*.json
  *
  * WHY THIS EXISTS RATHER THAN RE-RUNNING
  * --------------------------------------
@@ -14,40 +15,132 @@
  * The sweep's history is therefore auditable in both directions: every configuration ever measured
  * can be re-scored under the current truth, and a change to the truth re-scores all of them at once
  * rather than leaving older rows quoted under an older denominator.
+ *
+ * A CONFIGURATION NAME IS NOT A CONFIGURATION
+ * -------------------------------------------
+ * Rows used to be keyed on `configName` alone. But a name is a pointer into a registry that moves:
+ * `shipped` meant Sonnet 4.5 + the `shipped` instruction in `eng171-u4-baseline.json` and Opus 5 +
+ * `balanced` in `eng171-u6-acceptance.json` — the same key, changed inside a single PR. Pooling them
+ * printed one row (19/102 false flags, 95% detection) that belonged to NEITHER configuration, and it
+ * looked exactly like an ordinary result. So:
+ *
+ *   - runs written after this change stamp their RESOLVED configuration into the file (`configs`),
+ *     and rows are keyed on that — model, instruction, judgeTrials, unclear. Two runs of the same
+ *     configuration pool correctly however they are named; two configurations never pool.
+ *   - runs written BEFORE it carry only a name, and there is no way to recover what it meant. Those
+ *     rows are scoped to their FILE, which is the honest answer: an unstamped run cannot be
+ *     attributed to a configuration, so it cannot be pooled with another one on trust.
+ *
+ * `--pool-unstamped` pools unstamped runs by name anyway. It exists because the ENG-171 top-up runs
+ * (`eng171-topup-*.json`) are genuinely additional trials of the configuration in the sweep files,
+ * and the historical figures quoted in `claim-check-config.ts` were computed with them pooled — so
+ * the flag is what reproduces those numbers. It is opt-in and prints what it merged, rather than
+ * being the default and printing nothing.
  */
 
 import { readFileSync, existsSync } from 'fs'
-import { formatSummary, summarizeCalibration, type CalibrationTrial } from './lib/claim-check-measure'
+import { basename } from 'path'
+import {
+  formatSummary,
+  summarizeCalibration,
+  type CalibrationTrial,
+  type MeasurementClass,
+} from './lib/claim-check-measure'
 
 const GROUND_TRUTH = 'scripts/corpus/labels/ground-truth.json'
 
+/**
+ * The configuration a run recorded about ITSELF, read out of the file.
+ *
+ * Deliberately structural rather than imported from `src/lib/content/claim-check-config.ts`: the
+ * point is what the run measured, which is a historical fact in the file, not what the registry says
+ * that name resolves to today. Importing the live registry would reintroduce the bug through the
+ * back door.
+ */
+interface StampedConfig {
+  name: string
+  model: string
+  instruction: string
+  judgeTrials: number
+  unclear: string
+}
+
+/** The row key AND the row label — the levers, spelled out, so two rows can never be confused. */
+function stampedKey(c: StampedConfig): string {
+  return `${c.name}  [${c.model} · ${c.instruction} · trials=${c.judgeTrials} · unclear=${c.unclear}]`
+}
+
 function main() {
-  const files = process.argv.slice(2).filter((f) => f.endsWith('.json') && existsSync(f))
+  const args = process.argv.slice(2)
+  const poolUnstamped = args.includes('--pool-unstamped')
+  const files = args.filter((a) => !a.startsWith('--') && a.endsWith('.json') && existsSync(a))
   if (files.length === 0) {
-    console.error('usage: npx tsx scripts/summarize-sweep.ts <per-trial-record.json> [...]')
+    console.error('usage: npx tsx scripts/summarize-sweep.ts [--pool-unstamped] <per-trial-record.json> [...]')
     process.exit(1)
   }
   const classes = (JSON.parse(readFileSync(GROUND_TRUTH, 'utf8')) as {
-    classes: Record<string, 'clean' | 'broken' | 'disputed' | 'defective'>
+    classes: Record<string, MeasurementClass>
   }).classes
 
   const byConfig = new Map<string, CalibrationTrial[]>()
+  /** Which files fed each unstamped row — printed, so a pooled row can be taken apart again. */
+  const unstampedSources = new Map<string, Set<string>>()
+
   for (const file of files) {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { records?: CalibrationTrial[] }
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
+      records?: CalibrationTrial[]
+      configs?: StampedConfig[]
+    }
+    const stamped = new Map((parsed.configs ?? []).map((c) => [c.name, c]))
     for (const r of parsed.records ?? []) {
+      // The parity mode writes a different record shape into the same directory. Skip it rather
+      // than counting a row with no item as an item.
+      if (!r || typeof r.itemId !== 'string' || typeof r.configName !== 'string') continue
       const cls = classes[r.itemId]
       // Re-derive `kind` from the CURRENT truth, never from what the run recorded. A run made before
       // an item was reclassified would otherwise keep scoring it under the old class.
       if (cls !== 'clean' && cls !== 'broken') continue
-      const trials = byConfig.get(r.configName) ?? []
-      trials.push({ ...r, kind: cls === 'broken' ? 'broken' : 'good' })
-      byConfig.set(r.configName, trials)
+
+      const hit = stamped.get(r.configName)
+      let key: string
+      if (hit) {
+        key = stampedKey(hit)
+      } else if (poolUnstamped) {
+        key = `${r.configName}  (unstamped runs, POOLED by name — --pool-unstamped)`
+        unstampedSources.set(key, (unstampedSources.get(key) ?? new Set()).add(basename(file)))
+      } else {
+        key = `${r.configName}  (unstamped run · ${basename(file)})`
+        unstampedSources.set(key, (unstampedSources.get(key) ?? new Set()).add(basename(file)))
+      }
+
+      const trials = byConfig.get(key) ?? []
+      // Rewrite `configName` to the row key. `summarizeCalibration` refuses trials from more than
+      // one configuration, which is the same rule expressed at a different layer — the key IS the
+      // configuration identity here, so it has to be the name the summary carries.
+      trials.push({ ...r, configName: key, kind: cls === 'broken' ? 'broken' : 'good' })
+      byConfig.set(key, trials)
     }
   }
 
   console.log('\n══════════════════════════════════════════════════════════════════════')
   console.log('  ENG-171 U5 — sweep history, re-scored against the current ground truth')
   console.log('══════════════════════════════════════════════════════════════════════\n')
+
+  if (unstampedSources.size > 0) {
+    console.log('── provenance ──')
+    console.log('  Some runs predate configuration stamping: the file records a config NAME and')
+    console.log('  nothing about what that name resolved to. A registry entry can change meaning')
+    console.log('  (`shipped` did, inside one PR), so a name alone cannot prove two runs measured the')
+    console.log(
+      poolUnstamped
+        ? '  same thing. --pool-unstamped pools them BY NAME on your word. Rows and their files:'
+        : '  same thing. Those rows are scoped to their file — pass --pool-unstamped to pool by name:',
+    )
+    for (const [key, srcs] of unstampedSources) {
+      console.log(`    ${key}\n      ← ${Array.from(srcs).sort().join(', ')}`)
+    }
+    console.log('')
+  }
 
   const summaries = Array.from(byConfig.entries()).map(([, trials]) => summarizeCalibration(trials))
   for (const s of summaries) console.log(formatSummary(s) + '\n')

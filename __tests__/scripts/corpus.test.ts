@@ -8,10 +8,14 @@
  * an all-outlet-swap corpus certifies an instruction that only learned to spot attributions.
  */
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'fs'
 import {
   alteredFigure,
   applyMutation,
+  defectiveTwinReason,
+  labellingBlockers,
   outletSwap,
+  startedSheets,
   validateCorpus,
   verifyMutation,
   type Corpus,
@@ -274,5 +278,198 @@ describe('validateCorpus', () => {
     const corpus = buildCorpus(20)
     corpus.items.push({ ...corpus.items[0] })
     expect(validateCorpus(corpus).errors).toContain('duplicate item ids')
+  })
+})
+
+// ── Defective twins ─────────────────────────────────────────────────────────────────────────────
+
+describe('defectiveTwinReason', () => {
+  /**
+   * The naive site lookup this function used to do. Kept in the test so the regression is a
+   * comparison rather than a claim: every assertion below that mentions it is showing what the old
+   * implementation would have answered at the wrong offset.
+   */
+  function naiveReason(brokenBody: string, mutation: { to: string }): string | null {
+    const at = brokenBody.indexOf(mutation.to)
+    if (at < 0) return null
+    const footerAt = brokenBody.search(/\n#{0,3}\s*Sources\b|\n---\s*\nSources:/i)
+    if (footerAt !== -1 && at > footerAt) return 'mutation landed in the Sources footer, not on a claim'
+    if (/(January|February|March|April|May|June|July|August|September|October|November|December)\s*$/.test(brokenBody.slice(0, at))) {
+      return 'mutation landed on a calendar date, not on a quantity'
+    }
+    return null
+  }
+
+  it('pins broken-020 — the ONE defective twin in the committed corpus', () => {
+    // The real corpus, not a fixture: this classification is what removes `broken-020` from the
+    // detection denominator, and that exclusion is quoted in the shipped configuration's docs. If a
+    // corpus change ever moves it, this must go red rather than silently re-including it.
+    const corpus = JSON.parse(
+      readFileSync('scripts/corpus/corpus.json', 'utf8'),
+    ) as Corpus
+    const byId = new Map(corpus.items.map((i) => [i.id, i]))
+    const defective = corpus.items
+      .filter((i) => i.kind === 'broken')
+      .map((b) => ({ id: b.id, why: defectiveTwinReason(byId.get(b.twinOf ?? '')?.body, b.mutation) }))
+      .filter((r) => r.why !== null)
+
+    expect(defective).toEqual([
+      { id: 'broken-020', why: 'mutation landed in the Sources footer, not on a claim' },
+    ])
+  })
+
+  it('locates the site from the GOOD body, so an earlier copy of the replacement cannot move it', () => {
+    // An outlet swap's replacement tag can legitimately appear earlier in the same article — the
+    // writer cited that outlet somewhere else. The old lookup searched the BROKEN body for
+    // `mutation.to` and took the first hit; here that hit follows a month name, so the date test
+    // fires and a genuine mid-article misattribution is classified `defective` — which REMOVES it
+    // from the detection denominator, so a gate that missed it is never asked about it.
+    const good = [
+      'The rally that began in March [Bitget] tracked through the summer without a single pause.',
+      'Analysts put the shortfall at 4.25 percent, a level last seen before the pandemic hit.',
+      'The committee set aside 42 billion in contingency funding and called it prudent [Reuters].',
+    ].join('\n')
+    const mutation = {
+      kind: 'outlet-swap' as const,
+      from: '[Reuters]',
+      to: '[Bitget]',
+      rationale: 'r',
+    }
+    const broken = applyMutation(good, mutation)
+
+    expect(defectiveTwinReason(good, mutation)).toBeNull()
+    // …and this is what it answered before, at the wrong offset:
+    expect(naiveReason(broken, mutation)).toBe('mutation landed on a calendar date, not on a quantity')
+  })
+
+  it('still catches a footer mutation when the replacement also appears earlier', () => {
+    // The mirror image: an earlier copy of the replacement drags the offset BEFORE the footer, and
+    // the old lookup then calls a footer-only edit a real break. That leaves a twin that is not
+    // actually broken in the denominator, which rejects every configuration for a corpus defect.
+    const good = [
+      'The bank cited [Bitget] data in its opening summary, alongside two other providers.',
+      'Analysts put the shortfall at 4.25 percent, a level last seen before the pandemic hit.',
+      '',
+      '## Sources',
+      '- "Q3 outlook" [Reuters] (July 23, 2026)',
+    ].join('\n')
+    const mutation = {
+      kind: 'outlet-swap' as const,
+      from: '[Reuters]',
+      to: '[Bitget]',
+      rationale: 'r',
+    }
+    const broken = applyMutation(good, mutation)
+
+    expect(defectiveTwinReason(good, mutation)).toBe('mutation landed in the Sources footer, not on a claim')
+    expect(naiveReason(broken, mutation)).toBeNull()
+  })
+
+  it('returns null — keep measuring — when the site cannot be located', () => {
+    // Null is the conservative answer: a wrong null makes the corpus harder, a wrong reason string
+    // makes it softer. Only one of those can hide a miss.
+    const m = { kind: 'altered-figure' as const, from: '4.25 percent', to: '14.45 percent', rationale: 'r' }
+    expect(defectiveTwinReason(undefined, m)).toBeNull()
+    expect(defectiveTwinReason(BODY, undefined)).toBeNull()
+    expect(defectiveTwinReason('a body that never contained the target', m)).toBeNull()
+  })
+
+  it('does not call an ordinary mid-article figure change defective', () => {
+    const m = { kind: 'altered-figure' as const, from: '4.25 percent', to: '14.45 percent', rationale: 'r' }
+    expect(defectiveTwinReason(BODY, m)).toBeNull()
+  })
+})
+
+// ── The label freeze ────────────────────────────────────────────────────────────────────────────
+
+describe('startedSheets / labellingBlockers', () => {
+  const HEADER = 'item_id,verdict,stopping_sentence,notes'
+  const empty = [HEADER, 'item-01,,,', 'item-02,,,'].join('\n') + '\n'
+
+  it('calls a header-only or all-blank sheet untouched', () => {
+    expect(startedSheets([{ file: 'labels-a.csv', csv: HEADER + '\n' }])).toEqual([])
+    expect(startedSheets([{ file: 'labels-a.csv', csv: empty }])).toEqual([])
+    expect(startedSheets([{ file: 'labels-a.csv', csv: '' }])).toEqual([])
+  })
+
+  it('calls a sheet with ONE verdict started', () => {
+    const csv = [HEADER, 'item-01,,,', 'item-02,publish,,'].join('\n')
+    expect(startedSheets([{ file: 'labels-a.csv', csv }])).toEqual(['labels-a.csv'])
+  })
+
+  it('counts an INVALID verdict as started — parseLabelCsv would have dropped the row', () => {
+    // `maybe` is not a label, so the sheet parses to zero labels. A freeze guard counting labels
+    // would call this sheet untouched and let the corpus be regenerated under somebody's work.
+    const csv = [HEADER, 'item-01,maybe,,'].join('\n')
+    expect(startedSheets([{ file: 'labels-a.csv', csv }])).toEqual(['labels-a.csv'])
+  })
+
+  it('reads the verdict column BY HEADER, not by position', () => {
+    // The old guard read `row.split(',')[1]`. With the columns reordered that is `notes`, so a sheet
+    // with 44 verdicts and no notes reads as untouched — a fail-open on the one guard standing
+    // between a rebuild and three people's labels.
+    const reordered = 'item_id,notes,verdict,stopping_sentence'
+    const verdictsOnly = [reordered, 'item-01,,publish,', 'item-02,,stop,x'].join('\n')
+    const notesOnly = [reordered, 'item-01,just a note,,', 'item-02,another,,'].join('\n')
+
+    expect(startedSheets([{ file: 'labels-a.csv', csv: verdictsOnly }])).toEqual(['labels-a.csv'])
+    expect(startedSheets([{ file: 'labels-a.csv', csv: notesOnly }])).toEqual([])
+    // What position-reading would have said — inverted in both directions.
+    expect(verdictsOnly.split('\n')[1].split(',')[1]).toBe('')
+    expect(notesOnly.split('\n')[1].split(',')[1]).toBe('just a note')
+  })
+
+  it('is not fooled by a quoted comma inside a note', () => {
+    const csv = [HEADER, 'item-01,,,"this was a coin flip, honestly"'].join('\n')
+    expect(startedSheets([{ file: 'labels-a.csv', csv }])).toEqual([])
+    const filled = [HEADER, 'item-01,stop,"The rate hit 4.25%, per CBS.",coin flip'].join('\n')
+    expect(startedSheets([{ file: 'labels-a.csv', csv: filled }])).toEqual(['labels-a.csv'])
+  })
+
+  it('treats an unreadable sheet as started rather than proving nothing about it', () => {
+    const csv = ['who,knows', 'some,data'].join('\n')
+    expect(startedSheets([{ file: 'labels-a.csv', csv }])).toEqual(['labels-a.csv'])
+  })
+
+  it('names only the sheets that actually have content', () => {
+    expect(
+      startedSheets([
+        { file: 'labels-andre.csv', csv: empty },
+        { file: 'labels-shahroz.csv', csv: [HEADER, 'item-01,stop,because,'].join('\n') },
+        { file: 'labels-amna.csv', csv: empty },
+      ]),
+    ).toEqual(['labels-shahroz.csv'])
+  })
+
+  it('blocks a REBUILD on the answer key alone, with no sheet started', () => {
+    // The corpus ids are positional, so a rebuild reuses `good-003`/`broken-003` for different
+    // articles and KEY.json keeps resolving — to the wrong thing, silently.
+    const blockers = labellingBlockers({
+      keyArtifacts: ['scripts/corpus/labels/KEY.json'],
+      sheets: [{ file: 'labels-andre.csv', csv: empty }],
+    })
+    expect(blockers).toHaveLength(1)
+    expect(blockers[0]).toMatch(/KEY\.json exists/)
+  })
+
+  it('names every blocking artifact, key and sheet alike', () => {
+    const blockers = labellingBlockers({
+      keyArtifacts: ['x/KEY.json', 'x/ground-truth.json'],
+      sheets: [
+        { file: 'x/labels-andre.csv', csv: [HEADER, 'item-01,publish,,', 'item-02,stop,y,'].join('\n') },
+        { file: 'x/labels-amna.csv', csv: empty },
+      ],
+    })
+    expect(blockers.join('\n')).toMatch(/x\/KEY\.json exists/)
+    expect(blockers.join('\n')).toMatch(/x\/ground-truth\.json exists/)
+    expect(blockers.join('\n')).toMatch(/x\/labels-andre\.csv has 2 filled verdict\(s\)/)
+    expect(blockers.join('\n')).not.toMatch(/labels-amna/)
+  })
+
+  it('is EMPTY only when nothing has been derived from the corpus', () => {
+    expect(labellingBlockers({ keyArtifacts: [], sheets: [] })).toEqual([])
+    expect(
+      labellingBlockers({ keyArtifacts: [], sheets: [{ file: 'labels-andre.csv', csv: empty }] }),
+    ).toEqual([])
   })
 })

@@ -7,6 +7,14 @@ import { checkClaims } from '@/lib/content/claim-check'
 import { claimCheckBodyHash, resolveClaimCheckOverride } from '@/lib/content/claim-check-override'
 import { resolveArticleBody } from '@/lib/content/article-body'
 
+// The publish-time claim check runs an LLM judge INSIDE this request. ENG-171 moved that judge to
+// a reasoning model with its own 60s per-call ceiling (`CLAIM_CHECK_TIMEOUT_MS`), measured at ~11s
+// median and 17.9s on the largest article. Without a declared ceiling here the route inherits the
+// platform default, so the judge's own budget could outlive the function that is waiting on it —
+// the block would surface as a dead request rather than as the fail-closed 422 the gate intends.
+// 300s matches the WordPress publish route and the repo-wide ceiling.
+export const maxDuration = 300
+
 type RouteParams = { params: Promise<{ id: string }> }
 
 /**

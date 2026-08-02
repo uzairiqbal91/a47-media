@@ -17,6 +17,7 @@ import { PlatformButton } from '@/components/library/PlatformButton'
 import { UnifiedPostModal } from '@/components/library/UnifiedPostModal'
 import {
   ClaimCheckOverrideDialog,
+  asOverridableRefusal,
   type ClaimCheckRefusal,
 } from '@/components/workspace/ClaimCheckOverrideDialog'
 import type { PostType, SocialPlatform } from '@/lib/social/posting-registry'
@@ -121,24 +122,6 @@ export function PublishDialog({
   // newsletter and thread shapes pre-fill here exactly as they do in the
   // Library composer instead of silently coming back empty.
   const defaultText = detail?.defaultText ?? ''
-
-  /**
-   * ENG-171 U7 — read a claim-check refusal off a 422 and decide whether to offer the override.
-   *
-   * `overridable` comes from the SERVER, never from inspecting the message: a judge outage and a
-   * completed adverse verdict both arrive as a refused publish, and only the second may be waved
-   * through (KTD8). Anything missing the hash is treated as non-overridable, so a partial or older
-   * response degrades to today's hard stop rather than to a confirmation with nothing behind it.
-   */
-  const asOverridableRefusal = (data: Record<string, unknown>): ClaimCheckRefusal | null => {
-    if (data.code !== 'claim_check_failed' || data.overridable !== true) return null
-    if (typeof data.body_hash !== 'string' || typeof data.output_id !== 'string') return null
-    return {
-      reason: typeof data.error === 'string' ? data.error : 'This piece failed the publish-time claim check.',
-      outputId: data.output_id,
-      bodyHash: data.body_hash,
-    }
-  }
 
   const handleWordPressPublish = async (override?: ClaimCheckAcknowledgement) => {
     setWpPublishing(true)

@@ -417,9 +417,20 @@ export const CLAIM_CHECK_CONFIGS: Record<string, ClaimCheckConfig> = {
 
   // ── lever 4 (downward): is Sonnet's extra strength over Haiku load-bearing at this bar?
   //    The comparison the plan names is U2's Haiku (ENG-90 KTD10 chose Sonnet over exactly this).
-  //    Model IDs come from `src/lib/ai/openrouter.ts` — do NOT invent one; an unroutable id fails
-  //    the judge call, which fails CLOSED, which would print as a 0% publish rate and read as a
-  //    catastrophically bad configuration rather than as a typo. ──
+  //
+  //    WHERE THESE SLUGS COME FROM, accurately. Only the Haiku id below is also pinned in
+  //    `src/lib/ai/openrouter.ts` (as `HAIKU_MODEL`) — that module pins the models the PRODUCT
+  //    calls, and neither Opus 5 nor Sonnet 5 is one of them, so those two are declared here and
+  //    were verified routable against the live OpenRouter model list before use.
+  //
+  //    Haiku is written as a LITERAL rather than imported from `openrouter.ts` on purpose. This
+  //    registry is a module-level const evaluated at import time, and `claim-check.ts` imports it,
+  //    so importing a symbol here forces every test that partial-mocks `@/lib/ai/openrouter` to add
+  //    that export or fail at module load — which is exactly what happened when it was tried
+  //    (`read-image-url.test.ts` collected 0 tests). A drifting sweep-only slug is the cheaper risk.
+  //
+  //    Do NOT invent an id: an unroutable one fails the judge call, which fails CLOSED, which would
+  //    print as a 0% publish rate and read as a catastrophically bad configuration, not as a typo. ──
   'haiku-judge': {
     name: 'haiku-judge',
     instruction: 'narrow-checkable',

@@ -1,7 +1,12 @@
 ---
-module: content/claim-check
+title: "A labeled corpus must be frozen before anyone labels it"
+date: "2026-08-02"
+category: "best-practices"
+module: "scripts/corpus-parity-harness.ts, scripts/build-label-packet.ts, scripts/build-ground-truth.ts, src/lib/content/claim-check.ts"
+problem_type: "best_practice"
+component: "testing_framework"
+severity: "high"
 tags: [measurement, llm-judge, calibration, corpus, blind-labeling, eng-171]
-problem_type: methodology
 ---
 
 # A labeled corpus must be frozen before anyone labels it — and the packet has to actually be blind
@@ -19,8 +24,8 @@ actually emits.
 The obvious way to build it is to run the existing measurement harness and label what it produces.
 That is wrong in a way that shows up only at the end.
 
-**`.corpus-parity/` is gitignored, self-refreshing, and re-cuts a stale cache on load** — by design,
-because ENG-170 was measuring live pages and a stale cache would have measured the past. For
+**`.corpus-parity/`'s page-fetch cache is self-refreshing, and re-cuts a stale cache on load** — by
+design, because ENG-170 was measuring live pages and a stale cache would have measured the past. For
 ENG-171 the same behavior is a trap: three people label these exact articles, and any regeneration
 between the labelling and the sweep silently invalidates every label. Nothing errors. The rates
 still print. They are just about different articles than the ones the humans read.

@@ -6,6 +6,14 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Globe, Loader2, ExternalLink } from 'lucide-react'
 import { toast } from 'sonner'
+import {
+  ClaimCheckOverrideDialog,
+  asOverridableRefusal,
+  type ClaimCheckRefusal,
+} from '@/components/workspace/ClaimCheckOverrideDialog'
+
+/** The two-part acknowledgement the server requires (ENG-171 KTD7). */
+type ClaimCheckAcknowledgement = { acknowledged: true; output_id: string; body_hash: string }
 
 interface WordPressPublishModalProps {
   open: boolean
@@ -30,17 +38,41 @@ export function WordPressPublishModal({
   const [postStatus, setPostStatus] = useState<'draft' | 'publish'>('draft')
   const [publishing, setPublishing] = useState(false)
   const [result, setResult] = useState<{ url: string | null; status: string } | null>(null)
+  /**
+   * ENG-171 P2 follow-up — this route is claim-check-gated exactly like PublishDialog's WordPress
+   * button (both hit /api/social/wordpress/publish), but this Library/History surface never wired
+   * up the override: an operator publishing from here hit a generic error toast with no way to
+   * proceed. Same override flow as PublishDialog, sharing `asOverridableRefusal` so the two
+   * surfaces cannot drift on what counts as an overridable refusal.
+   */
+  const [claimRefusal, setClaimRefusal] = useState<ClaimCheckRefusal | null>(null)
 
-  const handlePublish = async () => {
+  const handlePublish = async (override?: ClaimCheckAcknowledgement) => {
     setPublishing(true)
     try {
       const res = await fetch('/api/social/wordpress/publish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contentOutputId, postStatus, articleTitle }),
+        body: JSON.stringify({
+          contentOutputId,
+          postStatus,
+          articleTitle,
+          ...(override ? { claim_check_override: override } : {}),
+        }),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.error || 'WordPress publish failed')
+      if (!res.ok) {
+        // Only offer the confirmation on a FIRST refusal. If an acknowledged retry is refused
+        // again, the acknowledgement was stale or malformed — re-prompting on the same hash would
+        // loop, so the message is surfaced and the operator starts over (mirrors PublishDialog).
+        const refusal = override ? null : asOverridableRefusal(data)
+        if (refusal) {
+          setClaimRefusal(refusal)
+          return
+        }
+        throw new Error(data.error || 'WordPress publish failed')
+      }
+      setClaimRefusal(null)
       setResult({ url: data.url ?? null, status: data.status ?? postStatus })
       toast.success(data.status === 'publish' ? 'Published to WordPress' : 'Saved as WordPress draft')
       onPosted?.()
@@ -51,8 +83,19 @@ export function WordPressPublishModal({
     }
   }
 
+  const handleOpenChange = (next: boolean) => {
+    if (!next) {
+      // A pending refusal must not survive the dialog closing — re-opening later and finding a
+      // "publish anyway?" prompt for a body you have since edited is the stale-approval shape the
+      // hash exists to refuse (mirrors PublishDialog).
+      setClaimRefusal(null)
+    }
+    onOpenChange(next)
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-display text-lg">
@@ -83,7 +126,7 @@ export function WordPressPublishModal({
               </a>
             )}
             <div className="flex justify-end">
-              <Button onClick={() => onOpenChange(false)}>Done</Button>
+              <Button onClick={() => handleOpenChange(false)}>Done</Button>
             </div>
           </div>
         ) : (
@@ -102,10 +145,10 @@ export function WordPressPublishModal({
             </div>
 
             <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => onOpenChange(false)} disabled={publishing}>
+              <Button variant="outline" onClick={() => handleOpenChange(false)} disabled={publishing}>
                 Cancel
               </Button>
-              <Button onClick={handlePublish} disabled={publishing} className="bg-primary text-white">
+              <Button onClick={() => void handlePublish()} disabled={publishing} className="bg-primary text-white">
                 {publishing ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : null}
                 {postStatus === 'publish' ? 'Publish' : 'Create draft'}
               </Button>
@@ -114,5 +157,16 @@ export function WordPressPublishModal({
         )}
       </DialogContent>
     </Dialog>
+
+    <ClaimCheckOverrideDialog
+      refusal={claimRefusal}
+      destination="this client's live WordPress site"
+      onCancel={() => setClaimRefusal(null)}
+      onConfirm={async (ack) => {
+        setClaimRefusal(null)
+        await handlePublish(ack)
+      }}
+    />
+    </>
   )
 }

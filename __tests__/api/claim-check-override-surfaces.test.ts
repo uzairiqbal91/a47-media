@@ -398,6 +398,14 @@ describe('publish_content agent tool — the agent cannot acknowledge on its own
       id: CO, review_status: 'approved', client_workspace_id: WS,
       content_class: 'factual', research_derived: true, sources: SOURCES, content: BODY,
     })
+    // `executePublishContent` reads the content output through the ACTOR's client (`scoped.client`),
+    // NOT the service client. Without one the tool throws a TypeError at that read and never reaches
+    // the claim check — and a test asserting only `success === false` passes on that crash exactly as
+    // it would on a real refusal. Wiring the actor's client is what makes the claim-check assertions
+    // below about the gate rather than about a missing mock.
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: true, workspaceId: WS, workspace: { onboarding_status: 'onboarded' }, client: svc,
+    } as never)
     return executeAgentTool('publish_content', args, WS, USER, svc)
   }
 
@@ -462,6 +470,35 @@ describe('publish_content agent tool — the agent cannot acknowledge on its own
     vi.mocked(checkClaims).mockResolvedValue(ADVERSE as never)
     const result = await runTool({ content_output_id: CO, platforms: ['linkedin'] })
     expect(result.success).toBe(false)
+    // The gate must be what refused. `success: false` alone is also true of a crash on the way to
+    // it, so assert the check actually ran — otherwise this test cannot tell the two apart.
+    expect(checkClaims).toHaveBeenCalled()
+    expect(auditRows()).toHaveLength(0)
+  })
+
+  /**
+   * The two verdicts need DIFFERENT things from the operator, and the agent is the only thing that
+   * can tell them apart on this surface — it has no `overridable` field to return, only prose.
+   * A refusal that reads the same for both leaves the operator at a dead end on a block a human was
+   * entitled to clear, and invites a pointless retry on an outage. Assert the prose distinguishes
+   * them, without ever letting the agent act on either.
+   */
+  it('a COMPLETED adverse verdict routes the operator to the workspace override', async () => {
+    vi.mocked(checkClaims).mockResolvedValue(ADVERSE as never)
+    const result = await runTool({ content_output_id: CO, platforms: ['linkedin'] })
+    expect(result.success).toBe(false)
+    expect(String(result.error)).toMatch(/only a person can clear this/i)
+    expect(String(result.error)).toMatch(/publish it anyway/i)
+    expect(auditRows()).toHaveLength(0)
+  })
+
+  it('a JUDGE FAILURE tells the agent nobody may override it — not even the operator', async () => {
+    vi.mocked(checkClaims).mockResolvedValue(JUDGE_FAILED as never)
+    const result = await runTool({ content_output_id: CO, platforms: ['linkedin'] })
+    expect(result.success).toBe(false)
+    expect(String(result.error)).toMatch(/not overridable by anyone/i)
+    // The outage message must NOT invite the operator to publish anyway.
+    expect(String(result.error)).not.toMatch(/publish it anyway/i)
     expect(auditRows()).toHaveLength(0)
   })
 })

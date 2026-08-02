@@ -1,6 +1,6 @@
 {
   "note": "ENG-171 U3 ground truth. Majority of three blind labelers, joined to the corpus key.",
-  "builtAt": "2026-08-02T16:08:13.200Z",
+  "builtAt": "2026-08-02T21:02:50.564Z",
   "labelers": [
     "andre",
     "shahroz",
@@ -44,7 +44,7 @@
     ]
   },
   "decisions": {
-    "detectionDenominator": "all planted breaks (22) — not the 17 humans caught",
+    "detectionDenominator": "all planted breaks (21) — not the 17 humans caught",
     "falseFlagDenominator": "human-clean good articles only (17) — below R1’s >=20 floor, reported",
     "contamination": "one of three sheets used twin-pairing; disclosed, not corrected"
   },

@@ -1594,9 +1594,20 @@ async function executePublishContent(
       outputId: contentOutputId,
     })
     if (!claim.ok) {
-      // No override branch here BY DESIGN (see the top-of-function refusal). The verdict — whether
-      // the judge said no or never answered — comes back as a refusal for the agent to surface.
-      return { success: false, error: claim.reason ?? 'the piece failed the publish-time claim check' }
+      // No override branch here BY DESIGN (see the top-of-function refusal). The verdict comes back
+      // as a refusal for the agent to SURFACE, never as something it may act on.
+      //
+      // But the two verdicts need different things from the operator, so the refusal says which one
+      // this is. A COMPLETED adverse verdict is a judgement a person may overrule from the
+      // workspace; a judge FAILURE is an outage nobody may overrule (KTD8). Collapsing them into
+      // one message left the operator at a dead end on ~6% of factual pieces — the agent would
+      // report "revise the piece" for a block a human was entitled to clear in one click. This adds
+      // information the HTTP surfaces already return in `overridable`; it grants the agent nothing.
+      const base = claim.reason ?? 'the piece failed the publish-time claim check'
+      const routeToHuman = claim.overridable
+        ? ' Only a person can clear this: tell the operator they can review the piece in the workspace and publish it anyway if they judge the claim sound.'
+        : ' This one is not overridable by anyone — the judge never returned a verdict, so nothing has checked this piece. Report the outage and retry later.'
+      return { success: false, error: base + routeToHuman }
     }
   }
 

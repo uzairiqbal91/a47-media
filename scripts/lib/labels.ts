@@ -185,12 +185,25 @@ export interface LabelSet {
  * one thing that must not be guessed: an unrecognised verdict is an error, never a default.
  *
  * A row silently defaulted to `publish` would enter ground truth as a real opinion nobody held.
+ *
+ * ERRORS vs WARNINGS, and why the split is not cosmetic. `errors` are the cases where a row is
+ * DROPPED or the file cannot be read at all — the panel silently shrinks, and `computeAgreement`
+ * will still hand back a majority computed from whoever survived. The caller must refuse to write
+ * ground truth on any of them. `warnings` are recorded rows that are merely weaker evidence; they
+ * cost nothing in the arithmetic, so blocking on one would be refusing to write a correct file, and
+ * a guard that fires on correct input is a guard someone eventually deletes.
  */
-export function parseLabelCsv(labeler: string, csv: string): { set: LabelSet; errors: string[] } {
+export function parseLabelCsv(
+  labeler: string,
+  csv: string,
+): { set: LabelSet; errors: string[]; warnings: string[] } {
   const errors: string[] = []
+  const warnings: string[] = []
   const labels: Label[] = []
   const lines = csv.split(/\r?\n/).filter((l) => l.trim().length > 0)
-  if (lines.length === 0) return { set: { labeler, labels }, errors: [`${labeler}: file is empty`] }
+  if (lines.length === 0) {
+    return { set: { labeler, labels }, errors: [`${labeler}: file is empty`], warnings }
+  }
 
   const header = splitCsvLine(lines[0]).map((h) => h.trim().toLowerCase())
   const col = (name: string) => header.indexOf(name)
@@ -199,7 +212,11 @@ export function parseLabelCsv(labeler: string, csv: string): { set: LabelSet; er
   const iSentence = col('stopping_sentence')
   const iNotes = col('notes')
   if (iItem < 0 || iVerdict < 0) {
-    return { set: { labeler, labels }, errors: [`${labeler}: header must carry item_id and verdict`] }
+    return {
+      set: { labeler, labels },
+      errors: [`${labeler}: header must carry item_id and verdict`],
+      warnings,
+    }
   }
 
   const seen = new Set<string>()
@@ -225,9 +242,10 @@ export function parseLabelCsv(labeler: string, csv: string): { set: LabelSet; er
     const stoppingSentence = (cells[iSentence] ?? '').trim()
     const notes = (cells[iNotes] ?? '').trim()
     if (raw === 'stop' && !stoppingSentence) {
-      // Not fatal — but a stop with no sentence cannot be compared against what the judge objected
-      // to, which is half of what U4 reports.
-      errors.push(`${labeler}: ${itemId} is a stop with no stopping_sentence (recorded, but weaker)`)
+      // NOT fatal, and therefore a warning rather than an error: the row is recorded in full and the
+      // majority is unaffected. It is only that this stop cannot be compared against what the judge
+      // objected to, which is half of what U4 reports.
+      warnings.push(`${labeler}: ${itemId} is a stop with no stopping_sentence (recorded, but weaker)`)
     }
     labels.push({
       itemId,
@@ -236,7 +254,36 @@ export function parseLabelCsv(labeler: string, csv: string): { set: LabelSet; er
       ...(notes ? { notes } : {}),
     })
   }
-  return { set: { labeler, labels }, errors }
+  return { set: { labeler, labels }, errors, warnings }
+}
+
+/**
+ * How many rows carry a NON-EMPTY `verdict` cell, whatever the value is.
+ *
+ * This is deliberately a WEAKER question than {@link parseLabelCsv} answers, and the corpus-freeze
+ * guard needs the weaker one. `parseLabelCsv` DROPS a row whose verdict is not exactly `publish` or
+ * `stop` — so a sheet somebody filled in with `maybe`, or with a stray character, parses to zero
+ * labels, and a freeze guard counting labels would call that sheet untouched and let the corpus be
+ * regenerated out from under it.
+ *
+ * Uses the same quote-aware splitter as the parser rather than `split(',')`: a comma inside a quoted
+ * `notes` field shifts every later column, so a naive split reads the wrong cell and can answer
+ * "untouched" about a sheet with 44 verdicts in it.
+ */
+export function filledVerdictRows(csv: string): number {
+  const lines = csv.split(/\r?\n/).filter((l) => l.trim().length > 0)
+  if (lines.length < 2) return 0
+  const header = splitCsvLine(lines[0]).map((h) => h.trim().toLowerCase())
+  const iVerdict = header.indexOf('verdict')
+  // No `verdict` column at all. Count every data row as filled rather than zero: the guard's job is
+  // to refuse unless it can PROVE the sheet is empty, and a sheet it cannot read is not proof.
+  if (iVerdict < 0) return lines.length - 1
+  let filled = 0
+  for (let n = 1; n < lines.length; n++) {
+    const cells = splitCsvLine(lines[n])
+    if ((cells[iVerdict] ?? '').trim().length > 0) filled++
+  }
+  return filled
 }
 
 /** Minimal CSV field splitter — handles double-quoted fields containing commas and escaped quotes. */
@@ -291,9 +338,16 @@ export interface AgreementReport {
 /**
  * Compute agreement and ground truth across the label sets.
  *
- * REFUSES an even number of labelers and refuses an incomplete set. Both produce a ground truth
- * that quietly stops being a majority — with two labelers a disagreement has no majority at all,
- * and an item only two of three labelled would be decided by a "majority" of one.
+ * RECORDS — it does not itself refuse — an even number of labelers, an incomplete set, and a vote
+ * for an item that is not in the packet. Each of those produces a ground truth that quietly stops
+ * being a majority: with two labelers a disagreement has no majority at all, and an item only two of
+ * three labelled would be decided by a "majority" of one. This function is pure and returns them in
+ * `errors`; **the CALLER must treat a non-empty `errors` as fatal and write nothing.**
+ *
+ * That split is deliberate (the same one as `claim-check-measure.ts`), but it is also exactly how
+ * this used to fail: `errors` was printed after `ground-truth.json` had already been written, so a
+ * malformed sheet produced ground truth and said so in a line above it. `build-ground-truth.ts`
+ * aborts before the write; if you add another caller, it must too.
  */
 export function computeAgreement(sets: LabelSet[], expectedItemIds: string[]): AgreementReport {
   const errors: string[] = []

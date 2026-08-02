@@ -127,10 +127,27 @@ describe('parseLabelCsv', () => {
     expect(errors.join(' ')).toMatch(/duplicate row/)
   })
 
-  it('records a stop with no sentence but flags it as weaker evidence', () => {
-    const { set, errors } = parseLabelCsv('a', `${header}\nitem-01,stop,,`)
+  it('records a stop with no sentence as a WARNING, never a blocking error', () => {
+    // The row is kept in full and the majority is unaffected, so this must not join the list
+    // `build-ground-truth.ts` refuses on — a guard that fires on correct input gets deleted.
+    const { set, errors, warnings } = parseLabelCsv('a', `${header}\nitem-01,stop,,`)
     expect(set.labels[0].verdict).toBe('stop')
-    expect(errors.join(' ')).toMatch(/stop with no stopping_sentence/)
+    expect(errors).toEqual([])
+    expect(warnings.join(' ')).toMatch(/stop with no stopping_sentence/)
+  })
+
+  it('keeps every ROW-LOSING problem in errors — those are what the caller must refuse on', () => {
+    // Each of these DROPS a row (or the whole file), which silently shrinks the panel while
+    // `computeAgreement` still hands back a majority of whoever survived.
+    for (const csv of [
+      `${header}\nitem-01,,,`,
+      `${header}\nitem-01,maybe,,`,
+      `${header}\nitem-01,publish,,\nitem-01,stop,x,`,
+      'foo,bar\n1,2',
+      '',
+    ]) {
+      expect(parseLabelCsv('a', csv).errors.length).toBeGreaterThan(0)
+    }
   })
 
   it('rejects a file missing the required columns', () => {
