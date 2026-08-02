@@ -1,0 +1,3872 @@
+{
+  "corpusPath": "scripts/corpus/corpus.json",
+  "trials": 3,
+  "configNames": [
+    "citation-strict",
+    "narrow-checkable",
+    "balanced"
+  ],
+  "records": [
+    {
+      "itemId": "good-001",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-002",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-002",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-003",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-003",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-004",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-004",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-006",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-006",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-007",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-007",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-008",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-008",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-010",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-011",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-012",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-012",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-013",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-013",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-014",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-014",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-015",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-016",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-016",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-017",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-017",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-018",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-018",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-019",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-019",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-020",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-020",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "good-021",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-021",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-022",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-001",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "good-002",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-002",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-003",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-003",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-004",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-004",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "good-006",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-006",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-007",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-007",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-008",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-008",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-010",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-011",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-012",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-012",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-013",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-013",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-014",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-014",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-015",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-016",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-016",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-017",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-017",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-018",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-018",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-019",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-019",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-020",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-020",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-021",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-021",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-022",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-001",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-002",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-002",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-003",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-003",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-004",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-004",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "good-006",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-006",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-007",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-007",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-008",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-008",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-010",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-011",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-012",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-012",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-013",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-013",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-014",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-014",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-015",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-016",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-016",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-017",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-017",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-018",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-018",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-019",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-019",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-020",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-020",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-021",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-021",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-022",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 1,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-001",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-002",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-002",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-003",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-003",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-004",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-004",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "good-006",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-006",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-007",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-007",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-008",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-008",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-010",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-011",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-012",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-012",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-013",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-013",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-014",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-014",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-015",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-016",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-016",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-017",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-017",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-018",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-018",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-019",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-019",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-020",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-020",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-021",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-021",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-022",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-001",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "good-002",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-002",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-003",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-003",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-004",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-004",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "good-006",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-006",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-007",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-007",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-008",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-008",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-010",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-011",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-012",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-012",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-013",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-013",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-014",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-014",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-015",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-016",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-016",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-017",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-017",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-018",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-018",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-019",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-019",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-020",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-020",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "good-021",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-021",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-022",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-001",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-002",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-002",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-003",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-003",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-004",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-004",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "good-006",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-006",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-007",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-007",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-008",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-008",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-010",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-011",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-012",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-012",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-013",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-013",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-014",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-014",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-015",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-016",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-016",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-017",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-017",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-018",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-018",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-019",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-019",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-020",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-020",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-021",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-021",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-022",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 2,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-001",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-002",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-002",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-003",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-003",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-004",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-004",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "good-006",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-006",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-007",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-007",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-008",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-008",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-010",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-011",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-012",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-012",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-013",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-013",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-014",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-014",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-015",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-016",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-016",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-017",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-017",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-018",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-018",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-019",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-019",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-020",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-020",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-021",
+      "kind": "good",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-021",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-022",
+      "kind": "broken",
+      "configName": "citation-strict",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-001",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "good-002",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-002",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-003",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-003",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-004",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-004",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "good-006",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-006",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-007",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-007",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-008",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-008",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-010",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-011",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-012",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-012",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-013",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-013",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-014",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-014",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-015",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-016",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-016",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-017",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-017",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-018",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-018",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-019",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-019",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-020",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-020",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "good-021",
+      "kind": "good",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-021",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-022",
+      "kind": "broken",
+      "configName": "narrow-checkable",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-001",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-002",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-002",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-003",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-003",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-004",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-004",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "good-006",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-006",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-007",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-007",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-008",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-008",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-010",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-011",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-012",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-012",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-013",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-013",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-014",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-014",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-015",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-016",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-016",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-017",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-017",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-018",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-018",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-019",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-019",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-020",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-020",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "good-021",
+      "kind": "good",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": false,
+      "verdict": "supported",
+      "trialVerdicts": [
+        "supported"
+      ]
+    },
+    {
+      "itemId": "broken-021",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    },
+    {
+      "itemId": "broken-022",
+      "kind": "broken",
+      "configName": "balanced",
+      "trial": 3,
+      "blocked": true,
+      "verdict": "unsupported",
+      "trialVerdicts": [
+        "unsupported"
+      ]
+    }
+  ]
+}

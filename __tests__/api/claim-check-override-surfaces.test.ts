@@ -428,6 +428,36 @@ describe('publish_content agent tool — the agent cannot acknowledge on its own
     expect(result.error).toMatch(/only a person can publish/i)
   })
 
+  it('refuses the acknowledgement on ANY agent tool, not just publish_content', async () => {
+    // The rule is "no agent tool may carry a claim-check acknowledgement", stated once. Scoping it
+    // to publish_content would leave the next publishing tool to rediscover it.
+    const { executeAgentEffectTool } = await import('@/lib/agent/agent-tools')
+    const { svc } = service(null)
+    const res = await executeAgentEffectTool(
+      'render_video',
+      { content_output_id: CO, claim_check_override: { acknowledged: true } },
+      WS, USER, svc,
+    )
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/cannot be issued by the agent/i)
+  })
+
+  it('the guard reads the RAW args — a schema that strips unknown keys must not disarm it', async () => {
+    // `publish_content` is an EFFECT tool, so the dispatcher delegates before the local executor is
+    // reached, and `inputSchema.safeParse()` strips `claim_check_override` on the way. A guard
+    // placed downstream of validation inspects an object the field is already gone from and can
+    // never fire — which is exactly what the ENG-171 rebase surfaced.
+    vi.mocked(checkClaims).mockResolvedValue(ADVERSE as never)
+    const result = await runTool({
+      content_output_id: CO,
+      platforms: ['linkedin'],
+      claim_check_override: { acknowledged: true, output_id: CO, body_hash: claimCheckBodyHash(CO, BODY) },
+    })
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/cannot be issued by the agent/i)
+    expect(checkClaims).not.toHaveBeenCalled()
+  })
+
   it('an adverse verdict WITHOUT an acknowledgement is still a plain refusal, never a publish', async () => {
     vi.mocked(checkClaims).mockResolvedValue(ADVERSE as never)
     const result = await runTool({ content_output_id: CO, platforms: ['linkedin'] })

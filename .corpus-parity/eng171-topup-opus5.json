@@ -1,0 +1,113 @@
+{
+  "corpusPath": "scripts/corpus/corpus.json",
+  "trials": 4,
+  "configNames": [
+    "balanced-opus5"
+  ],
+  "records": [
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced-opus5",
+      "trial": 1,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced-opus5",
+      "trial": 2,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced-opus5",
+      "trial": 3,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced-opus5",
+      "trial": 4,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced-opus5",
+      "trial": 104,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced-opus5",
+      "trial": 105,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced-opus5",
+      "trial": 106,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced-opus5",
+      "trial": 204,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced-opus5",
+      "trial": 205,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced-opus5",
+      "trial": 206,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced-opus5",
+      "trial": 304,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced-opus5",
+      "trial": 305,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "good-005",
+      "kind": "good",
+      "configName": "balanced-opus5",
+      "trial": 306,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    }
+  ]
+}

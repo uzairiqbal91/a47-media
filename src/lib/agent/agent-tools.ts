@@ -481,6 +481,33 @@ function finalizeAuthoredRefusal(
   return (registration?.renderSafeResult(result) ?? result) as ToolExecutionResult
 }
 
+/**
+ * ENG-171 U7 — THE AGENT MAY NEVER ACKNOWLEDGE A CLAIM-CHECK REFUSAL ON ITS OWN BEHALF.
+ *
+ * On the two human publish surfaces a COMPLETED adverse claim-check verdict becomes a
+ * "publish anyway?" confirmation. There is nobody at the keyboard mid-agent-run, so here an adverse
+ * verdict comes back as a refusal the agent must SURFACE — never as something it may wave through.
+ * A model that learned to append this field would retire the gate for every autonomous publish, and
+ * it would look like the gate was working right up until it wasn't.
+ *
+ * READS THE RAW ARGS, BEFORE VALIDATION. `registration.inputSchema.safeParse()` strips unknown keys,
+ * so a check placed downstream of it inspects an object the field has already been removed from and
+ * can never fire. Stripping is safe by accident today; it stops being safe the moment any schema
+ * gains `.passthrough()`, and "safe because a validator happens to drop it" is not a guarantee worth
+ * resting a publish gate on.
+ *
+ * CALLED FROM BOTH ENTRY POINTS. `publish_content` is an EFFECT tool, so `executeAgentTool`
+ * delegates it to `executeAgentEffectTool` before the local dispatcher is reached. A guard on one
+ * path only would be dead code on the path that actually runs.
+ */
+function claimCheckOverrideRefusal(args: Record<string, unknown>): string | null {
+  if (args?.claim_check_override == null) return null
+  return (
+    'A claim-check override cannot be issued by the agent. Report the refusal to the operator — ' +
+    'only a person can publish a piece over a failed claim check.'
+  )
+}
+
 const EFFECT_TOOL_NAMES = new Set<AgentToolName>([
   'publish_content',
   'render_video',
@@ -505,6 +532,10 @@ export async function executeAgentTool(
   const registration = getAgentToolRegistration(toolName)
   try {
     if (!registration) return finalizeToolFailure(undefined, 'unknown_tool')
+
+    // ENG-171 U7 — refused on the RAW args, before validation strips unknown keys.
+    const overrideRefusal = claimCheckOverrideRefusal(args)
+    if (overrideRefusal) return finalizeAuthoredRefusal(registration, overrideRefusal)
 
     if (DRAFTING_TOOLS.has(toolName)) {
       const blocked = blockingUrls(context?.urls)
@@ -687,6 +718,10 @@ export async function executeAgentEffectTool(
   const registration = getAgentToolRegistration(toolName)
   try {
     if (!registration) return finalizeToolFailure(undefined, 'unknown_tool')
+
+    // ENG-171 U7 — refused on the RAW args, before validation strips unknown keys.
+    const overrideRefusal = claimCheckOverrideRefusal(args)
+    if (overrideRefusal) return finalizeAuthoredRefusal(registration, overrideRefusal)
 
     if (DRAFTING_TOOLS.has(toolName)) {
       const blocked = blockingUrls(context?.urls)
@@ -1509,23 +1544,10 @@ async function executePublishContent(
   const contentOutputId = String(args.content_output_id)
   const platforms = args.platforms as string[] | undefined
 
-  // ENG-171 U7 — THE AGENT CANNOT SELF-ACKNOWLEDGE (R5/R7).
-  //
-  // On the two human surfaces a completed adverse claim-check verdict becomes a "publish anyway?"
-  // confirmation. There is nobody at the keyboard mid-agent-run, so here an adverse verdict returns
-  // as a refusal the agent must SURFACE — never as something it may wave through on its own behalf.
-  // A model that learned to append this field would retire the gate for every autonomous publish,
-  // and it would look like the gate was working right up until it wasn't.
-  //
-  // Refused here, at the top, rather than ignored: silently dropping the field would leave the model
-  // believing it had overridden the check, and the refusal it got back would read as a bug.
-  if (args.claim_check_override != null) {
-    return {
-      success: false,
-      error:
-        'A claim-check override cannot be issued by the agent. Report the refusal to the operator — only a person can publish a piece over a failed claim check.',
-    }
-  }
+  // ENG-171 U7 — the agent-cannot-self-acknowledge refusal lives in `claimCheckOverrideRefusal`,
+  // called from BOTH dispatchers on the RAW args. It cannot live here: `publish_content` is an
+  // effect tool, and by the time execution reaches this function the input schema has already
+  // stripped `claim_check_override`, so a check on `args` here can never fire.
 
   if (!Array.isArray(platforms) || platforms.length === 0) {
     return { success: false, error: 'platforms array is required' }
