@@ -100,7 +100,11 @@ if (typeof result.outputSeconds === 'number') {
 // ...then persist credit_cost: creditCost on the completed row
 ```
 
-`refundVideoCredits` is idempotent per `p_video_gen_id` (one refund per row), so a single partial refund on success is safe. See [refund-credits-video-gen-id-table-scoped-guard-silent-noop](../database-issues/refund-credits-video-gen-id-table-scoped-guard-silent-noop.md) — the guard is scoped to `ai_video_generations`, so the reconcile refund must pass a matching `video_gen_id` (the row id) or it silently no-ops.
+`refundVideoCredits` is idempotent per `p_video_gen_id` (one refund per row), so a single partial refund on success is safe — **but the safety comes from this route's call discipline, not from the guard.** The reconcile fires only after a `status = 'pending' → 'completed'` CAS claims the row, and the failure path refunds only from the mutually exclusive `catch`/cancel arm, so exactly one refund event can ever reach a given row. The route encodes this deliberately: on a post-generation DB write failure it leaves the row `pending` for the stale-recovery cron rather than refunding inline, precisely to *"keep a single refund path"*.
+
+Do not generalize the sentence above into "partial refunds are safe because the guard is idempotent." The guard is one-shot per row and neither amount- nor reason-aware, so it cannot arbitrate between two different refunds landing on the same row — a later cap-then-reconcile provider reused this billing shape without the CAS discipline and silently forfeited the remainder. See [`a-one-shot-refund-guard-cannot-serve-two-mutually-exclusive-refunds`](../conventions/a-one-shot-refund-guard-cannot-serve-two-mutually-exclusive-refunds.md).
+
+See also [refund-credits-video-gen-id-table-scoped-guard-silent-noop](../database-issues/refund-credits-video-gen-id-table-scoped-guard-silent-noop.md) — the guard is scoped to `ai_video_generations`, so the reconcile refund must pass a matching `video_gen_id` (the row id) or it silently no-ops.
 
 ### Provider: derive the real length from usage tokens
 

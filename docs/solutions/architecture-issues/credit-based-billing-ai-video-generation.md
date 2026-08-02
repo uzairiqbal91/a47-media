@@ -32,7 +32,7 @@ Created `deduct_credits()` and `refund_credits()` as `SECURITY DEFINER` function
 > ✅ **Resolved (2026-06-23, issue #270).** A 2026-06-19 probe had found `deduct_credit`/`refund_credit` `anon`+`authenticated`-executable on prod. Re-verified 2026-07-14: **both are `service_role`-only.** The rule above still applies to every new credit function — the regression vector is a fresh `CREATE` or a `DROP`+`CREATE`, plus any explicit `GRANT … TO authenticated` carried forward in a copied migration body.
 
 - **Deduction**: Atomic `UPDATE ... WHERE balance >= p_amount RETURNING` — fails with RAISE EXCEPTION if insufficient.
-- **Refund**: Idempotent via `p_video_gen_id` parameter — checks `credits_refunded` flag + updates balance in single transaction. Prevents double-refund on concurrent calls.
+- **Refund**: Idempotent via `p_video_gen_id` parameter — checks `credits_refunded` flag + updates balance in single transaction. Prevents double-refund on concurrent calls **for the same refund event**. The flag is one-shot per row and neither amount- nor reason-aware, so it cannot arbitrate between two *different* refunds (a partial reconcile followed by a full failure refund): the second silently no-ops instead of stacking. See [`a-one-shot-refund-guard-cannot-serve-two-mutually-exclusive-refunds`](../conventions/a-one-shot-refund-guard-cannot-serve-two-mutually-exclusive-refunds.md).
 
 ### 2. Upfront Deduction Pattern
 
@@ -67,9 +67,9 @@ CHECK constraint: `balance <= 100000` prevents overflow from bugs or exploits.
 
 ## Key Files
 
-- `supabase/migrations/20260312_ai_video_credits.sql` — Core migration
-- `supabase/migrations/20260312_ai_video_credits_review_fixes.sql` — RLS + ownership + ceiling
-- `src/lib/credits/constants.ts` — Pricing tiers, default balance (240)
+- `supabase/migrations-archive/20260312_ai_video_credits.sql` — Core migration
+- `supabase/migrations-archive/20260312_ai_video_credits_review_fixes.sql` — RLS + ownership + ceiling
+- `src/lib/credits/constants.ts` — Pricing tiers, default signup balance (`DEFAULT_CREDIT_BALANCE`, currently 30)
 - `src/lib/credits/refund-video-credits.ts` — Shared idempotent refund helper
 - `src/lib/ai/ai-video-models.ts` — `calculateVideoCreditCost()`, `SeedanceResolution` type
 - `src/app/api/ai-videos/route.ts` — POST with credit deduction flow
