@@ -788,6 +788,22 @@ const DEFAULT_CORPUS_PATH = 'scripts/corpus/corpus.json'
  * `NaN < 3` is FALSE — so a typo'd value would sail past a naive bounds check and then make every
  * `< minTrials` test inside `rateFor` false, marking every item as having enough trials.
  */
+/**
+ * `--trials=N`. Refused rather than coerced: `Number('abc')` is NaN and `Number('')` is 0, and both
+ * silently discard the count the operator asked for. The top-up loop would then backfill to
+ * `minTrials`, so the measurement stays honest — but the run is no longer the one that was
+ * requested, and nothing says so.
+ */
+function resolveTrials(raw: string | undefined): number {
+  if (raw === undefined) return 3
+  const n = Number(raw)
+  if (raw.trim() === '' || !Number.isFinite(n) || !Number.isInteger(n) || n < 1) {
+    console.error(`--trials=${JSON.stringify(raw)} must be an integer >= 1.`)
+    process.exit(1)
+  }
+  return n
+}
+
 function resolveMinTrials(raw: string | undefined): number {
   if (raw === undefined) return MIN_TRIALS_FOR_RATE
   const refuse = (why: string): never => {
@@ -815,7 +831,7 @@ function resolveMinTrials(raw: string | undefined): number {
  */
 async function runCalibration(): Promise<void> {
   const corpusPath = flag('corpus') || DEFAULT_CORPUS_PATH
-  const trials = Number(flag('trials') ?? 3)
+  const trials = resolveTrials(flag('trials'))
   const minTrials = resolveMinTrials(flag('min-trials'))
   const configNames = (flag('judge-configs') ?? 'shipped').split(',').map((c) => c.trim()).filter(Boolean)
   const itemFilter = flag('items')?.split(',').map((s) => s.trim()).filter(Boolean)
@@ -1029,12 +1045,12 @@ async function main() {
 
   // Before anything is fetched or billed. See `assertCorpusRebuildAllowed`.
   if (flag('build-corpus') !== undefined) {
-    assertCorpusRebuildAllowed(flag('corpus-path') ?? DEFAULT_CORPUS_PATH)
+    assertCorpusRebuildAllowed(flag('corpus-path') || DEFAULT_CORPUS_PATH)
   }
 
-  const trials = Number(flag('trials') ?? 3)
+  const trials = resolveTrials(flag('trials'))
   const limit = flag('limit') ? Number(flag('limit')) : undefined
-  const evidencePath = flag('evidence') ?? '.corpus-parity/evidence.json'
+  const evidencePath = flag('evidence') || '.corpus-parity/evidence.json'
   const outPath = flag('out')
   const refresh = flag('refresh-evidence') !== undefined
   const evidenceOnly = flag('evidence-only') !== undefined
@@ -1113,7 +1129,7 @@ async function main() {
   // FREEZES both to a committed file. It exits here: a build run must not also print a rate, or the
   // corpus would be measured in the same breath it was created, before anyone had labelled it.
   if (flag('build-corpus') !== undefined) {
-    const corpusPath = flag('corpus-path') ?? DEFAULT_CORPUS_PATH
+    const corpusPath = flag('corpus-path') || DEFAULT_CORPUS_PATH
     // Re-checked here as well as at the top of `main`: the guard is cheap, and the window between
     // them spans a live evidence-gathering pass during which someone may have started a sheet.
     assertCorpusRebuildAllowed(corpusPath)

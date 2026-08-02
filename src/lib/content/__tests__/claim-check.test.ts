@@ -74,6 +74,10 @@ beforeEach(() => {
 afterEach(() => {
   fetchSpy.mockRestore()
   warnSpy.mockRestore()
+  // The kill switch is process-global. `beforeEach` clears it for the NEXT test in this file, which
+  // leaves the last test's value set when the file ends — a worker exiting with the claim check
+  // globally disabled is the "gate silently off, everything green" shape. Clear it on the way out.
+  delete process.env.CLAIM_CHECK_ENABLED
 })
 
 describe('checkClaims', () => {
@@ -621,6 +625,8 @@ describe('U7 — `overridable` is true ONLY for a completed adverse verdict (KTD
   })
 
   it('the kill switch is not an override channel either', async () => {
+    // The env var is cleared by `afterEach`, which runs even when a test throws — see the note
+    // there. This is the last test in the file, so that teardown is what stops the switch escaping.
     process.env.CLAIM_CHECK_ENABLED = 'false'
     const r = await checkClaims({ body: 'body', sources: NYPOST_SOURCES, contentClass: 'factual' })
     expect(r.ok).toBe(true)

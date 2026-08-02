@@ -483,12 +483,16 @@ describe('publish_content agent tool — the agent cannot acknowledge on its own
    * entitled to clear, and invites a pointless retry on an outage. Assert the prose distinguishes
    * them, without ever letting the agent act on either.
    */
-  it('a COMPLETED adverse verdict routes the operator to the workspace override', async () => {
+  it('a COMPLETED adverse verdict is reported as a human decision, not an agent one', async () => {
     vi.mocked(checkClaims).mockResolvedValue(ADVERSE as never)
     const result = await runTool({ content_output_id: CO, platforms: ['linkedin'] })
     expect(result.success).toBe(false)
-    expect(String(result.error)).toMatch(/only a person can clear this/i)
-    expect(String(result.error)).toMatch(/publish it anyway/i)
+    expect(String(result.error)).toMatch(/only a person may overrule it/i)
+    expect(String(result.error)).toMatch(/report the verdict to the operator/i)
+    // It must NOT promise a one-click override: this tool publishes to social platforms, and the
+    // audited override lives on the two body surfaces. Naming a button here would point the
+    // operator at a surface that writes no claim_check_override audit row.
+    expect(String(result.error)).not.toMatch(/publish it anyway/i)
     expect(auditRows()).toHaveLength(0)
   })
 
@@ -497,8 +501,8 @@ describe('publish_content agent tool — the agent cannot acknowledge on its own
     const result = await runTool({ content_output_id: CO, platforms: ['linkedin'] })
     expect(result.success).toBe(false)
     expect(String(result.error)).toMatch(/not overridable by anyone/i)
-    // The outage message must NOT invite the operator to publish anyway.
-    expect(String(result.error)).not.toMatch(/publish it anyway/i)
+    // The outage message must NOT invite anyone to overrule it.
+    expect(String(result.error)).not.toMatch(/only a person may overrule it/i)
     expect(auditRows()).toHaveLength(0)
   })
 })

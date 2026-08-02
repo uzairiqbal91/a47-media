@@ -1604,8 +1604,12 @@ async function executePublishContent(
       // report "revise the piece" for a block a human was entitled to clear in one click. This adds
       // information the HTTP surfaces already return in `overridable`; it grants the agent nothing.
       const base = claim.reason ?? 'the piece failed the publish-time claim check'
+      // Deliberately does NOT name a specific "publish anyway" button. The audited override exists
+      // on the two body surfaces (content-feed and the client's WordPress site); `publish_content`
+      // targets social platforms, so promising a one-click clear here could send the operator to a
+      // surface where no `claim_check_override` audit row is ever written.
       const routeToHuman = claim.overridable
-        ? ' Only a person can clear this: tell the operator they can review the piece in the workspace and publish it anyway if they judge the claim sound.'
+        ? ' The judge returned this verdict, and only a person may overrule it — the agent cannot. Report the verdict to the operator and let them decide.'
         : ' This one is not overridable by anyone — the judge never returned a verdict, so nothing has checked this piece. Report the outage and retry later.'
       return { success: false, error: base + routeToHuman }
     }

@@ -63,11 +63,17 @@ interface StampedConfig {
   instruction: string
   judgeTrials: number
   unclear: string
+  /** Load-bearing: at 15s a reasoning judge timed out on 44% of trials, all failing CLOSED. Two runs
+   *  that differ only here measured different things, so it belongs in the identity. */
+  timeoutMs?: number
 }
 
 /** The row key AND the row label — the levers, spelled out, so two rows can never be confused. */
 function stampedKey(c: StampedConfig): string {
-  return `${c.name}  [${c.model} · ${c.instruction} · trials=${c.judgeTrials} · unclear=${c.unclear}]`
+  return (
+    `${c.name}  [${c.model} · ${c.instruction} · trials=${c.judgeTrials} · unclear=${c.unclear}` +
+    ` · timeout=${c.timeoutMs ?? 'default'}]`
+  )
 }
 
 function main() {
@@ -85,6 +91,14 @@ function main() {
   const byConfig = new Map<string, CalibrationTrial[]>()
   /** Which files fed each unstamped row — printed, so a pooled row can be taken apart again. */
   const unstampedSources = new Map<string, Set<string>>()
+  /**
+   * Row key -> the string to PRINT for it.
+   *
+   * Identity and label are deliberately different for an unstamped row: identity must carry the full
+   * path (two files can share a basename), while a header repeating an absolute path on every row is
+   * noise. The provenance block above the rows already lists the full paths.
+   */
+  const labels = new Map<string, string>()
 
   for (const file of files) {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
@@ -109,8 +123,13 @@ function main() {
         key = `${r.configName}  (unstamped runs, POOLED by name — --pool-unstamped)`
         unstampedSources.set(key, (unstampedSources.get(key) ?? new Set()).add(basename(file)))
       } else {
-        key = `${r.configName}  (unstamped run · ${basename(file)})`
-        unstampedSources.set(key, (unstampedSources.get(key) ?? new Set()).add(basename(file)))
+        // Scoped by the FULL path, displayed by basename. Two result files can share a basename —
+        // the same run compared across worktrees is the obvious case, and this repo uses them — and
+        // keying on the display string would silently re-pool the very configurations this scoping
+        // exists to separate, printing one averaged rate with a single file named above it.
+        key = `${r.configName}  (unstamped run · ${file})`
+        labels.set(key, `${r.configName}  (unstamped run · ${basename(file)})`)
+        unstampedSources.set(key, (unstampedSources.get(key) ?? new Set()).add(file))
       }
 
       const trials = byConfig.get(key) ?? []
@@ -137,12 +156,15 @@ function main() {
         : '  same thing. Those rows are scoped to their file — pass --pool-unstamped to pool by name:',
     )
     for (const [key, srcs] of unstampedSources) {
-      console.log(`    ${key}\n      ← ${Array.from(srcs).sort().join(', ')}`)
+      console.log(`    ${labels.get(key) ?? key}\n      ← ${Array.from(srcs).sort().join(', ')}`)
     }
     console.log('')
   }
 
-  const summaries = Array.from(byConfig.entries()).map(([, trials]) => summarizeCalibration(trials))
+  const summaries = Array.from(byConfig.entries()).map(([key, trials]) => {
+    const summary = summarizeCalibration(trials)
+    return { ...summary, configName: labels.get(key) ?? summary.configName }
+  })
   for (const s of summaries) console.log(formatSummary(s) + '\n')
 
   const accepted = summaries.filter((s) => s.accepted)
