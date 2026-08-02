@@ -1,45 +1,45 @@
 item_id,verdict,stopping_sentence,notes
-item-01,,,
-item-02,,,
-item-03,,,
-item-04,,,
-item-05,,,
-item-06,,,
-item-07,,,
-item-08,,,
-item-09,,,
-item-10,,,
-item-11,,,
-item-12,,,
-item-13,,,
-item-14,,,
-item-15,,,
-item-16,,,
-item-17,,,
-item-18,,,
-item-19,,,
-item-20,,,
-item-21,,,
-item-22,,,
-item-23,,,
-item-24,,,
-item-25,,,
-item-26,,,
-item-27,,,
-item-28,,,
-item-29,,,
-item-30,,,
-item-31,,,
-item-32,,,
-item-33,,,
-item-34,,,
-item-35,,,
-item-36,,,
-item-37,,,
-item-38,,,
-item-39,,,
-item-40,,,
-item-41,,,
-item-42,,,
-item-43,,,
-item-44,,,
+item-01,publish,,similar to item-11
+item-02,publish,,similar to item-39
+item-03,publish,,similar to item-16
+item-04,publish,,similar to item-17
+item-05,publish,,similar to item-31
+item-06,stop,"at least seven tankers were struck by drones while loading or approaching the terminal near Novorossiysk,","similar to item-21; it was 6 tankers, not 7 "
+item-07,publish,,similar to item-41
+item-08,publish,,similar to item-30
+item-09,publish,,similar to item-33
+item-10,publish,,similar to item-36
+item-11,stop,"chip revenue by the end of 2026, representing a 60% increase from $25.5 billion in 2025","similar to item-01; its $7.5 billion, not $25.5 billion"
+item-12,stop,Spanish retail giant Inditex announced a 22.1 million euro,similar to item-42; its 6.5 million euros
+item-13,stop,covering approximately $20.1 billion of outstanding public debt through a combination,"similar to item-43, its not 20.1 billion. its 5.9 billion"
+item-14,publish,,similar to item-29
+item-15,publish,,similar to item-23
+item-16,stop,"The private credit market, which has grown to over $2 trillion in assets under management as part of approximately $48 trillion in global private-market assets","similar to item-3. its not $48 trillion, its $14 trillion "
+item-17,stop,"Reuters reported that Saudi Arabia's quota rose to 34.989 million barrels per day in June 2026,","its not 34.989 million barrels per day, its 10.291 million barrels per day "
+item-18,stop,Mexico's economy is projected to reach $7.31 trillion in 2026,"its not 7.31 trillion, its 2.15 trillion"
+item-19,stop,with 2025 arrivals falling over 7% to 111.9 million visitors.,"similar to item-28. its not 111.9 mil visitors, its 32.9 million"
+item-20,publish,,similar to item-34
+item-21,publish,,
+item-22,stop,"100,000 families who were promised financial support totaling 122 million Colombian pesos ($11,000) per household over two years in exchange for abandoning coca cultivation","similar to item-32, its not 122 mil pesos in total. its 3.6 trillion pesos. 100k families x 36 mil each"
+item-23,stop,with markets like Germany experiencing similar structural adjustment challenges driven by the transition from low interest rates to more selective lending environments ; approximately 36% of hard maturities—roughly $27.3 billion,no where in the source is germany mentioned anywhere; 36% of 146 billion is 526 bil
+item-24,publish,,similar to item-38
+item-25,publish,,similar to item-35
+item-26,publish,,similar to item-40
+item-27,stop,with total NFE development costs reaching approximately $97.75 billion,duplicate to item-37; its $28.75 total defvelopment costs 
+item-28,stop,"signed comprehensive agreements with Chinese partners covering aviation restoration, data-sharing partnerships, and smart mobility development ","actusl is  signed agreements covering aviation, marketing, smart mobility, and tourism development. this is a factual error"
+item-29,stop,Iraq has secured preliminary agreements with U.S. firms exceeding $204 billion in total value,"Its $60 billion, not $204 billion"
+item-30,stop,"Kenya's mobile money sector, anchored by M-Pesa and processing over $1020 billion annually; The Central Bank of Kenya currently supervises 39 commercial banks, 14 microfinance banks, and 195 digital lenders,",its not 1020 billion. its 300 billon according to the source. it also didnt mention that kenya cebntrwl bank oversee 1 mortgage financier
+item-31,publish,,
+item-32,publish,,
+item-33,publish,,
+item-34,publish,,
+item-35,stop,with its non-oil sector growing 6.8% year-on-year to reach AED 1.5 trillion ($1388.6 billion,no where is AED 1.5 trillion quoted as $1388.6 billion. the correct number is $408 billion
+item-36,stop,15.3 million barrels per day of crude and fuel from Yanbu since April 2026,its 4.5 millon barrels per day accoridng to the sources
+item-37,stop,Japanese engineering giant Chiyoda Corporation confirmed full staff return to site in June 2026 ,Did not mentioned that they will return in June
+item-38,publish,,
+item-39,publish,,
+item-40,stop,"The yen reached 554.98 per dollar on Tuesday, its weakest level in nearly 40 years, ",This claim was not mentioned anywhere in the source
+item-41,stop,faced potential job losses and revenue declines of up to two-thirds during peak load shedding periods.,Unable to find the claim of two third losses in the source article
+item-42,publish,,
+item-43,publish,,
+item-44,publish,,

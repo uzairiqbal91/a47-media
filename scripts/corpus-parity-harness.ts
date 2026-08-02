@@ -90,7 +90,7 @@
 import { config } from 'dotenv'
 import { resolve } from 'path'
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'fs'
-import { dirname } from 'path'
+import { dirname, join } from 'path'
 
 // Load .env.local before any import that reads process.env at module scope.
 config({ path: resolve(__dirname, '../.env.local') })
@@ -670,8 +670,17 @@ async function runCalibrationTrial(
   item: CorpusItem,
   configName: string,
   trial: number,
+  /**
+   * The measurement class from U3's ground truth — NOT `item.kind`. They differ, and the difference
+   * is the whole point of having asked three people:
+   *   - 5 corpus-`good` articles the majority said to STOP are `disputed` and excluded, because the
+   *     writer misattributed on its own and blocking them is the gate WORKING, not a false flag;
+   *   - all 22 planted breaks stay `broken` even where the humans missed them, because the break is
+   *     objectively verifiable and a gate that only matched human attention would add nothing.
+   */
+  kind: 'good' | 'broken',
 ): Promise<CalibrationTrial> {
-  const base: CalibrationTrial = { itemId: item.id, kind: item.kind, configName, trial, blocked: null }
+  const base: CalibrationTrial = { itemId: item.id, kind, configName, trial, blocked: null }
   let result
   try {
     result = await checkClaims({
@@ -787,7 +796,38 @@ async function runCalibration(): Promise<void> {
     process.exit(1)
   }
 
+  // ── U3 ground truth. Without it there is nothing to measure AGAINST: the corpus designation is
+  // what we intended to build, and the labels are what three people judged we actually built. Where
+  // they differ the labels win (see `runCalibrationTrial`'s `kind` parameter).
+  const gtPath = join(dirname(corpusPath), 'labels', 'ground-truth.json')
+  if (!existsSync(gtPath)) {
+    console.error(`No ground truth at ${gtPath}. Collect the three label sheets, then:`)
+    console.error('  npx tsx scripts/build-ground-truth.ts')
+    process.exit(1)
+  }
+  const groundTruth = (JSON.parse(readFileSync(gtPath, 'utf8')) as {
+    classes: Record<string, 'clean' | 'broken' | 'disputed'>
+  }).classes
+
   let items = corpus.items.filter((i) => !validation.excluded.includes(i.id))
+  // `disputed` items are dropped from the measurement entirely — they are neither a clean article
+  // the gate should publish nor a planted break it must catch, so counting them either way would
+  // corrupt one of the two rates.
+  const disputed = items.filter((i) => groundTruth[i.id] === 'disputed').map((i) => i.id)
+  items = items.filter((i) => groundTruth[i.id] === 'clean' || groundTruth[i.id] === 'broken')
+  if (disputed.length > 0) {
+    console.log(
+      `\n  ${disputed.length} item(s) EXCLUDED as disputed — corpus-good, but the labelling majority said STOP:`,
+    )
+    console.log(`    ${disputed.join(', ')}`)
+    console.log("    The writer misattributed on its own; blocking these is the gate working.")
+  }
+  const cleanCount = items.filter((i) => groundTruth[i.id] === 'clean').length
+  if (cleanCount < 20) {
+    console.log(
+      `\n  ⚠️  ${cleanCount} clean article(s) — BELOW R1's floor of 20. Every false-flag rate below carries wider error bars than the plan assumed. Reported, not hidden.`,
+    )
+  }
   if (itemFilter) items = items.filter((i) => itemFilter.includes(i.id))
   if (items.length === 0) {
     console.error('No items to measure.')
@@ -813,7 +853,7 @@ async function runCalibration(): Promise<void> {
 
   let done = 0
   const records = await pool(work, Number(flag('concurrency') ?? 4), async (w) => {
-    const r = await runCalibrationTrial(w.item, w.configName, w.trial)
+    const r = await runCalibrationTrial(w.item, w.configName, w.trial, groundTruth[w.item.id] === 'broken' ? 'broken' : 'good')
     done++
     const mark = r.blocked === null ? '—' : r.blocked ? 'BLOCK' : 'pass'
     console.log(
@@ -847,7 +887,7 @@ async function runCalibration(): Promise<void> {
     if (missing.length === 0) break
     console.log(`\n  top-up round ${round}: re-running ${missing.length} trial(s) the judge never answered\n`)
     const extra = await pool(missing, Number(flag('concurrency') ?? 4), (w) =>
-      runCalibrationTrial(w.item, w.configName, w.trial),
+      runCalibrationTrial(w.item, w.configName, w.trial, groundTruth[w.item.id] === 'broken' ? 'broken' : 'good'),
     )
     all.push(...extra)
   }
