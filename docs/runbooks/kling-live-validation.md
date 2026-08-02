@@ -12,6 +12,11 @@ a **separate PR** after every step below passes — never bundled with the integ
 - [ ] Migration `supabase/migrations/20260731_add_kling_video_models.sql` applied to prod
       **and verified by the `pg_constraint` probe in its header** (run the pre-flight diff
       first — the header explains why the value lists replace rather than append).
+- [ ] Migration `supabase/migrations/20260731a_add_kling_motion_control.sql` applied **after**
+      the one above (it re-lists every value and adds `kling-3-0-motion`; run out of order and
+      the earlier file's re-ADD silently narrows the constraint back). Probe for
+      `kling-3-0-motion` specifically — it is the value the second, easy-to-forget migration
+      carries, and its absence 23514s every Motion Control insert.
 - [ ] `KLING_API_KEY`, `KLING_WEBHOOK_SECRET`, `KLING_MAX_CONCURRENT_JOBS=5` set on Vercel
       (main deployment; the agent effect executor does not need them — no agent path
       routes to Kling, R16).
@@ -36,6 +41,7 @@ Record remaining units: ______
 | kling-3-0 | /text-to-video/kling-3.0 | 3 units |
 | kling-3-0-omni | /omni-video/kling-3.0-omni | 3 units |
 | kling-3-0-turbo | /text-to-video/kling-3.0-turbo | 4 units (audio always on) |
+| kling-3-0-motion | /motion-control/kling-3.0 | charged at the orientation cap, then reconciled down |
 
 For each, verify the full arc:
 - [ ] Row `pending` → `processing` with `external_task_id` set
@@ -47,6 +53,17 @@ For each, verify the full arc:
 - [ ] Reupload cron flips `reupload_status` → `completed` and `storage_path` is set; the
       served URL is ours, not Kling's (theirs is deleted after 30 days)
 - [ ] `duration_sec` bookkeeping tolerates the output ≠ request (expect ~5.041s files)
+
+Motion Control additionally (it is the only model whose refund is not a no-op):
+- [ ] Charged the orientation cap upfront (image → 10 credits, video → 30), and the form's
+      credit preview quoted **that same number** before submitting
+- [ ] `reconcileKlingCompletion` refunded down to the observed output and `credit_cost` now
+      equals the reconciled value
+- [ ] The lightbox explains the short follow — this requires `options.motionVideoDurationSec`
+      to have been persisted at submit; if the explainer is blank, that field was dropped
+- [ ] Wallet arithmetic: upfront charge − reconcile refund == final `credit_cost`, and the
+      row is `completed`. `refund_credits` is **one-shot per row**, so confirm no later path
+      still expects to refund this row.
 
 ## 2. Audio opt-in (kling-3-0, audio on, 5s, 720p) — ~4.5 units
 

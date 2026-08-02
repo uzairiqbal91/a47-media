@@ -172,10 +172,21 @@ applies — at 30fps the 720p rate would rise to ~$0.19/s):
 
 ---
 
-### Kling 3.0 / 3.0 Turbo / 3.0 Omni (Kling direct API — ENG-205)
+### Kling 3.0 / 3.0 Turbo / 3.0 Omni / Motion Control (Kling direct API — ENG-205)
 
-Applies to: `kling-3-0`, `kling-3-0-turbo`, `kling-3-0-omni`. All shipped `hidden: true`
-pending live validation (`docs/runbooks/kling-live-validation.md`).
+Applies to: `kling-3-0`, `kling-3-0-turbo`, `kling-3-0-omni`, `kling-3-0-motion`. All four
+ship `hidden: true` pending live validation (`docs/runbooks/kling-live-validation.md`).
+
+**Motion Control (`kling-3-0-motion`) bills BY OUTPUT, not by a requested duration.** The
+model extracts only the usable continuous motion from the reference clip, so the output can be
+shorter than the reference and its length is unknowable at submit. The route therefore charges
+the **orientation cap** upfront — image-orientation 10s, video-orientation 30s, the single
+source of truth being `KLING_MOTION_ORIENTATION_CAP_SECONDS` in `src/lib/ai/ai-video-models.ts`
+— and `reconcileKlingCompletion` refunds down to the provider-reported output on completion.
+At the resolution-only rate this makes video-orientation the most expensive single submit in
+the roster (30 credits held), which is why its reconcile leg must never run on a completion
+that did not succeed: `refund_credits` is one-shot per row, so a reconcile spent on a failed
+completion permanently consumes the refund the failure path would otherwise return.
 
 **Billing basis: 1 Unit = $0.14 at list.** Kling is **prepaid expiring packages only** — no
 pay-as-you-go, no rollover, no extension — so the effective rate is `unit price / utilisation`:

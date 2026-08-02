@@ -72,11 +72,32 @@ export async function GET(request: NextRequest) {
             .from('ai_video_generations').update({ status: 'downloading' })
             .eq('id', row.id).eq('status', 'processing').select('id').maybeSingle()
           if (!claimed) { pending++; continue }
-          await handleVideoCompletion(client, row, state.videoUrl, 'poll')
-          // Reconcile the upfront charge to the observed output (Motion Control bills by
-          // output; no-op elsewhere). Post-CAS — this leg won the claim.
-          await reconcileKlingCompletion(client, row, row.model as string, resolutionFromOptions(row.options), state.durationSec)
-          completed++
+          const completion = await handleVideoCompletion(client, row, state.videoUrl, 'poll')
+          if (completion.success) {
+            // Reconcile the upfront charge to the observed output (Motion Control bills by
+            // output; no-op elsewhere). Post-CAS AND post-success — this leg won the claim
+            // and the row is genuinely completed.
+            //
+            // The success gate is load-bearing for MONEY, not just for row status:
+            // `refund_credits` is ONE-SHOT per row (it CASes `credits_refunded` false→true and
+            // returns -1 forever after). Reconciling a row whose completion failed would spend
+            // that single refund on the duration delta, and the later failure/stale refund of
+            // the remaining `credit_cost` would silently no-op — the user eats the difference.
+            await reconcileKlingCompletion(client, row, row.model as string, resolutionFromOptions(row.options), state.durationSec)
+            completed++
+          } else if (completion.retryable) {
+            // Hand the row back so the next cycle (or the webhook) can retry it. Guarded by
+            // the same status predicate as the claim so we can only undo OUR OWN claim.
+            await client
+              .from('ai_video_generations')
+              .update({ status: 'processing' })
+              .eq('id', row.id).eq('status', 'downloading')
+            pending++
+          } else {
+            // Non-retryable: handleVideoCompletion has already finalized the row internally.
+            console.error('[poll-kling] Completion failed (non-retryable):', row.id)
+            failed++
+          }
         } else if (state.status === 'failed') {
           if (state.failureClass === 'retryable') {
             // Async over-limit: re-queue with the charge held; clear the task id so the

@@ -72,7 +72,7 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 ### Seedance 2.0 prompt kit ([full details](docs/AI-VIDEOS.md))
 - **No `negative_prompt` field** — negatives ride inline as a trailing `Avoid:` line via `withConstraintTail()` (idempotent). Refs are `@Image N`, never `[Image N]`.
 
-### Kling (ENG-205 — 4 models, visible in the picker)
+### Kling (ENG-205 — 4 models, ALL `hidden: true` until live validation)
 - **Queue is PER PROVIDER** (`KLING_MAX_CONCURRENT_JOBS`, 5 trial / 20 Standard): over-limit is **accepted (200, code 0) then failed async** — `"parallel task over resource pack limit"` classifies retryable → re-queue with charge held + `external_task_id` cleared, NEVER refund/refuse. HTTP 200 with non-zero body `code` is a failure.
 - **Stored options ≠ client shape**: always `klingSubmitOptionsFromStored()` — a raw spread dropped `aspect_ratio` (silently rendered 16:9 on t2v; 1201 on Omni). [Writeup](docs/solutions/integration-issues/kling-stored-options-shape-drift-silent-aspect-ratio.md).
 - **Per-endpoint schemas diverge**: `/text-to-video` takes top-level `prompt`, the rest take `contents[]`; always `multi_shot:false` on 3.0/Omni; **Turbo has NO `settings.audio`/`multi_shot` fields** (always-audio, one price, no first/last frame); Motion Control's audio enum is `original`/`off`, never `native`.

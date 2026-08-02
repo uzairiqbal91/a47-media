@@ -8,7 +8,7 @@ import { generateGeminiVideo, reconcileGeminiCredit } from '@/lib/ai/gemini-vide
 import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
-import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelResolutionChoices, getModelResolutionDefault, getModelAudioDefault } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelResolutionChoices, getModelResolutionDefault, getModelAudioDefault, klingMotionCapSeconds } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
@@ -72,17 +72,29 @@ async function cleanupStaleJobs(
 
   const { data: staleRows } = await serviceClient
     .from('ai_video_generations')
-    .select('id, credit_cost, status, external_task_id, provider, created_at')
+    .select('id, credit_cost, status, external_task_id, provider, created_at, processing_started_at')
     .eq('publisher_id', userId)
     .in('status', ['pending', 'processing', 'downloading'])
     .lt('created_at', thirtyMinAgo)
 
   if (!staleRows || staleRows.length === 0) return
 
+  const THIRTY_MIN_MS = 30 * 60 * 1000
+
   const reapRows = staleRows.filter(r => {
     const isQueued = r.status === 'pending' && !r.external_task_id && r.provider !== 'google'
-    if (!isQueued) return true
-    return now - new Date(r.created_at).getTime() > QUEUED_ROW_TTL_MS
+    if (isQueued) return now - new Date(r.created_at).getTime() > QUEUED_ROW_TTL_MS
+    // In flight: age THIS ATTEMPT from processing_started_at, never the row's created_at.
+    // Widening the queued leash to QUEUED_ROW_TTL_MS is exactly what broke created_at as a
+    // proxy — a row may now legitimately sit pending for up to 2h, get submitted, and be one
+    // minute into rendering while created_at already reads "stale". Ageing it by created_at
+    // would reap a live render and refund a video the provider is still producing.
+    // Every submit path stamps processing_started_at (drain + direct), and the drain's own
+    // stale query already ages from it (drain-pending-jobs.ts) — this matches that rule.
+    const attemptStart = r.processing_started_at
+      ? new Date(r.processing_started_at).getTime()
+      : new Date(r.created_at).getTime()
+    return now - attemptStart > THIRTY_MIN_MS
   })
   if (reapRows.length === 0) return
 
@@ -312,7 +324,11 @@ export async function POST(req: NextRequest) {
     // ownership guard (same as Gemini's edit video); the image is a frame upload.
     const motionImage = (typeof safeOptions.motionImageUrl === 'string' && safeOptions.motionImageUrl) || undefined
     const motionVideo = (typeof safeOptions.motionVideoUrl === 'string' && safeOptions.motionVideoUrl) || undefined
-    if (!motionImage || !motionImage.startsWith(`${FRAME_URL_PREFIX}${user.id}/uploads/`)) {
+    // isOwnSupabaseUpload, not a bare startsWith: the strict guard parses the URL and rejects
+    // `..` / `//` traversal, userinfo (`@`) tricks and non-https, where a prefix match accepts
+    // `.../<me>/uploads/../<someone-else>/uploads/x.png` — the URL client normalises the dots
+    // away before the fetch. Same guard the motion VIDEO check one line below already uses.
+    if (!motionImage || !isOwnSupabaseUpload(motionImage, user.id)) {
       return NextResponse.json({ error: 'Motion Control needs an appearance image uploaded through the upload endpoint' }, { status: 400 })
     }
     if (!motionVideo || !isOwnSupabaseUpload(motionVideo, user.id)) {
@@ -332,7 +348,9 @@ export async function POST(req: NextRequest) {
       : []
 
     for (const u of [klingFirst, klingLast, ...klingRefs]) {
-      if (u && !u.startsWith(`${FRAME_URL_PREFIX}${user.id}/uploads/`)) {
+      // Strict parse-based ownership (see the Motion Control note above) — a prefix match
+      // lets `..` traversal walk out of the caller's own upload folder.
+      if (u && !isOwnSupabaseUpload(u, user.id)) {
         return NextResponse.json({ error: 'Image URLs must be uploaded through the upload endpoint' }, { status: 400 })
       }
     }
@@ -436,11 +454,16 @@ export async function POST(req: NextRequest) {
   // this gate must be proactive: past the ceiling Kling ACCEPTS the submit (HTTP 200, code 0)
   // and fails the task asynchronously, so waiting for a rejection means charged rows marked
   // processing for work that was never going to run (R9).
+  // Fail CLOSED on an unknown count: countActiveByProvider() documents its null return as
+  // "so callers can fail closed (refuse admission) rather than admit into an unknown state",
+  // and the drain honours that. Admitting straight to the provider when we cannot prove there
+  // is a free slot is the exact over-admission R9 warns about — and for Kling it is invisible,
+  // because past the ceiling Kling accepts the submit and kills the task asynchronously.
+  // Queueing on an unknown count is free: the drain re-counts and releases the row next cycle.
   const providerCap = getProviderConcurrencyCap(provider)
   const shouldQueue = (provider === 'byteplus' || provider === 'kling')
     && providerCap !== null
-    && providerActiveCount !== null
-    && providerActiveCount >= providerCap
+    && (providerActiveCount === null || providerActiveCount >= providerCap)
 
   // Validate Seedance 2.0 multimodal references
   const isSeedance2Model = isSeedance2(model)
@@ -519,7 +542,7 @@ export async function POST(req: NextRequest) {
   // server-pinned, never the client's duration) and reconcile down to the observed output on
   // completion. Same secure shape as Gemini's cap-then-refund.
   const duration = isKlingMotion
-    ? (safeOptions.characterOrientation === 'image' ? 10 : 30)
+    ? klingMotionCapSeconds(safeOptions.characterOrientation)
     : (isSeedance2Model && rawDuration === -1)
       ? -1
       : Math.min(Math.max(Math.round(rawDuration), minDurationForModel), maxDurationForModel)
@@ -641,6 +664,14 @@ export async function POST(req: NextRequest) {
             motionVideoUrl: safeOptions.motionVideoUrl as string,
             motionImageUrl: safeOptions.motionImageUrl as string,
             characterOrientation: safeOptions.characterOrientation as 'video' | 'image',
+            // The reference clip's length, persisted so the lightbox can explain a short
+            // follow ("8s of your 30s reference"). VideoGeneratorForm sends it and
+            // VideoLightbox reads options.motionVideoDurationSec — without this spread the
+            // round-trip is broken and that explainer can never render. Display-only: it is
+            // never used for billing, which reconciles from the provider-reported output.
+            ...(typeof safeOptions.motionVideoDurationSec === 'number'
+              && safeOptions.motionVideoDurationSec > 0
+              && { motionVideoDurationSec: safeOptions.motionVideoDurationSec }),
           }
         : {
             ...(typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl && { firstFrameUrl: safeOptions.firstFrameUrl }),

@@ -538,7 +538,11 @@ export const AI_VIDEO_MODELS = {
     },
   },
   // ── Kling (ENG-205) ──────────────────────────────────────────────────────────
-  // All four are visible in the picker (ENG-205 R5 un-hide).
+  // All four ship HIDDEN until docs/runbooks/kling-live-validation.md passes end to end.
+  // Un-hiding is a separate follow-up PR (four one-line deletions) per that runbook — it is
+  // deliberately not bundled with the integration, because `hidden` is the only exposure
+  // lever there is: it is a compile-time literal with no env or DB switch behind it, so
+  // re-hiding after a bad launch costs a code change and a redeploy, not a flag flip.
   //
   // `modelId` is NOT the registry key. Kling puts the model in the request PATH
   // (POST /text-to-video/kling-3.0), so the dotted wire value lives here and the
@@ -558,6 +562,7 @@ export const AI_VIDEO_MODELS = {
   'kling-3-0': {
     label: 'Kling 3.0',
     provider: 'kling' as const,
+    hidden: true as const,
     modelId: 'kling-3.0',
     description: 'Kling — first+last frame, optional native audio, 720p/1080p',
     maxPromptChars: 2500,
@@ -613,6 +618,7 @@ export const AI_VIDEO_MODELS = {
   'kling-3-0-turbo': {
     label: 'Kling 3.0 Turbo',
     provider: 'kling' as const,
+    hidden: true as const,
     modelId: 'kling-3.0-turbo',
     description: 'Kling — faster generation, always-on native audio; no first/last frame',
     maxPromptChars: 2500,
@@ -663,6 +669,7 @@ export const AI_VIDEO_MODELS = {
   'kling-3-0-omni': {
     label: 'Kling 3.0 Omni',
     provider: 'kling' as const,
+    hidden: true as const,
     modelId: 'kling-3.0-omni',
     description: 'Kling — scene and style reference images, first+last frame',
     maxPromptChars: 2500,
@@ -722,6 +729,7 @@ export const AI_VIDEO_MODELS = {
   'kling-3-0-motion': {
     label: 'Kling Motion Control',
     provider: 'kling' as const,
+    hidden: true as const,
     modelId: 'kling-3.0',
     description: 'Kling — drive a character image with a motion reference video',
     maxPromptChars: 2500,
@@ -787,6 +795,23 @@ export const AI_VIDEO_MODELS = {
 
 export type ModelId = keyof typeof AI_VIDEO_MODELS
 export type Provider = (typeof AI_VIDEO_MODELS)[ModelId]['provider']
+
+/**
+ * Kling Motion Control charges the ORIENTATION CAP upfront and reconciles down to the observed
+ * output (the model extracts only usable continuous motion, so the result can be shorter than
+ * the reference). One source of truth because both ends must agree: the submit route bills from
+ * it, and the generator form's credit preview reads it. They were separate literals, and the
+ * form's preview fell through to `options.duration` — quoting 30 credits on an image-orientation
+ * job that is charged 10.
+ */
+export const KLING_MOTION_ORIENTATION_CAP_SECONDS = { image: 10, video: 30 } as const
+
+/** Seconds charged upfront for a Motion Control submit at the given character orientation. */
+export function klingMotionCapSeconds(orientation: unknown): number {
+  return orientation === 'image'
+    ? KLING_MOTION_ORIENTATION_CAP_SECONDS.image
+    : KLING_MOTION_ORIENTATION_CAP_SECONDS.video
+}
 
 /**
  * Provider display names — single source of truth, keyed on `Provider` so that adding a provider

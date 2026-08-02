@@ -335,15 +335,32 @@ export async function submitKlingJob(
       await sleepWithJitter(delay)
     }
 
-    const res = await fetch(`${KLING_BASE}${path}`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: requestBody,
-      signal: AbortSignal.timeout(30_000),
-    })
+    // A transport failure (AbortSignal.timeout → DOMException, DNS/socket → TypeError) is NOT
+    // a KlingApiError, so left unwrapped it escapes this retry loop entirely and every caller's
+    // classifyKlingFailure() reads it as `config` → fail + REFUND. That is the wrong call twice
+    // over: it skips the backoff this loop exists for, and a timed-out POST may well have been
+    // accepted by Kling — refunding it strands a task we are paying for with no row tracking it.
+    // Convert transport failures into a retryable KlingApiError so backoff runs, and so an
+    // exhausted submit re-queues with the charge held (the KTD2 invariant) instead of refunding.
+    let res: Response
+    try {
+      res = await fetch(`${KLING_BASE}${path}`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: requestBody,
+        signal: AbortSignal.timeout(30_000),
+      })
+    } catch (err) {
+      lastError = new KlingApiError(
+        `Kling submit transport failure: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`.slice(0, 200),
+        { httpStatus: 503 }
+      )
+      if (!isRetryableForSubmit(lastError)) throw lastError
+      continue
+    }
 
     let payload: { code?: number; message?: string; data?: { id?: string } } | null = null
     try {
@@ -395,9 +412,22 @@ interface KlingTaskPayload {
 
 /** Map a Kling task payload (poll entry or new-shape callback) to our internal state. */
 export function parseKlingTask(task: KlingTaskPayload): KlingTaskState {
-  const raw = task.status ?? 'failed'
-  const status = raw === 'submitted' ? 'pending'
-    : (['processing', 'succeeded', 'failed'].includes(raw) ? raw as 'processing' | 'succeeded' | 'failed' : 'failed')
+  // An unrecognised or absent status must NOT mean `failed`. This parser feeds the poll leg,
+  // which fails the row and refunds — so mapping "we don't know" onto "it failed" turns any
+  // vocabulary Kling adds (or a truncated/partial payload) into a refusal for a generation
+  // that may well be succeeding. Default to `processing` instead: the row stays in flight and
+  // is bounded by the 30-minute stale reap, so the worst case is a delay, not a false failure.
+  // `succeed` is accepted alongside `succeeded` for the same reason parseKlingCallback handles
+  // both — Kling documents the two spellings, and treating the legacy one as unrecognised here
+  // would have failed-and-refunded a SUCCESSFUL generation.
+  const raw = task.status ?? ''
+  const status: 'pending' | 'processing' | 'succeeded' | 'failed' =
+    raw === 'submitted' ? 'pending'
+    : raw === 'succeed' ? 'succeeded'
+    : (['processing', 'succeeded', 'failed'].includes(raw) ? raw as 'processing' | 'succeeded' | 'failed' : 'processing')
+  if (status === 'processing' && raw !== 'processing') {
+    console.warn('[kling] unrecognised task status, holding row in processing:', JSON.stringify(raw).slice(0, 80))
+  }
 
   const video = (task.outputs ?? []).find(o => o?.type === 'video' && typeof o.url === 'string')
   const durationSec = video?.duration !== undefined ? Number(video.duration) : undefined

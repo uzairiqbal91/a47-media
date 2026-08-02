@@ -282,8 +282,16 @@ export async function DELETE(
   if (row.options && typeof row.options === 'object') {
     const opts = row.options as Record<string, unknown>
     const framePaths: string[] = []
-    for (const key of ['firstFrameUrl', 'lastFrameUrl', 'referenceImageUrl'] as const) {
-      const url = opts[key]
+    // Kling adds motionImageUrl/motionVideoUrl (Motion Control) and referenceImageUrls[]
+    // (Omni, up to 7). Left out of this list they survive the row that owned them — and a
+    // motion reference is a VIDEO, so each orphan is orders of magnitude larger than a frame.
+    const singleUrlKeys = [
+      'firstFrameUrl', 'lastFrameUrl', 'referenceImageUrl',
+      'motionImageUrl', 'motionVideoUrl',
+    ] as const
+    const candidateUrls: unknown[] = singleUrlKeys.map(k => opts[k])
+    if (Array.isArray(opts.referenceImageUrls)) candidateUrls.push(...opts.referenceImageUrls)
+    for (const url of candidateUrls) {
       if (typeof url === 'string' && url.includes('/ai_videos/')) {
         const storagePath = url.split('/ai_videos/')[1]
         if (storagePath) framePaths.push(storagePath)

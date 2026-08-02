@@ -171,10 +171,15 @@ export async function POST(req: NextRequest) {
       )
     } else if (result.retryable) {
       console.error('[kling-webhook] Completion failed (retryable):', { rowId: row.id, reason: result.reason })
+      // Status-predicated so this can only undo OUR OWN claim. Unqualified, it would resurrect
+      // a row that moved on while the completion was in flight — a user DELETE, a cancel, or
+      // the stale reaper — flipping a finalized row back to `processing` where it holds a
+      // provider slot and never completes.
       await serviceClient
         .from('ai_video_generations')
         .update({ status: 'processing' })
         .eq('id', row.id)
+        .eq('status', 'downloading')
     } else {
       console.error('[kling-webhook] Completion failed (non-retryable):', { rowId: row.id, reason: result.reason })
     }

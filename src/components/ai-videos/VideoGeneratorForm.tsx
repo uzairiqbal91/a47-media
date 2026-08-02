@@ -8,7 +8,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { CAMERA_VOCAB, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, isSeedance2, type ModelId } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, isSeedance2, klingMotionCapSeconds, type ModelId } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import type { SubmitFormData } from './AiVideoStudio'
@@ -520,7 +520,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
   // Generate: Omni is fixed ~10s → bill 10. Edit: output ≈ source length → bill the
   // uploaded video's duration (rounded up, capped at 10), falling back to 10 until it loads.
-  const durationSec = isGoogleEdit ? (geminiEditDurationSec ?? 10) : isGoogleModel ? 10 : Number(options.duration ?? 5)
+  // Motion Control bills the orientation cap upfront, NOT options.duration (which the form
+  // hides for this model). Falling through to options.duration quoted 30 credits on an
+  // image-orientation job the server charges 10 for. Shared helper so the two cannot drift.
+  const durationSec = isGoogleEdit ? (geminiEditDurationSec ?? 10)
+    : isGoogleModel ? 10
+    : klingMotion ? klingMotionCapSeconds(options.characterOrientation ?? 'video')
+    : Number(options.duration ?? 5)
   const quantity = Math.min(Number(options.quantity ?? 1), 4)
   const resolution = String(options.resolution ?? '720p')
 
@@ -978,7 +984,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                 ))}
               </div>
               <p className="mt-1.5 text-[10px] text-muted-foreground/60">
-                Credits are held for the cap ({(options.characterOrientation ?? 'video') === 'image' ? 10 : 30}s) and refunded to the actual output length.
+                Credits are held for the cap ({klingMotionCapSeconds(options.characterOrientation ?? 'video')}s) and refunded to the actual output length.
               </p>
             </div>
           </>
