@@ -348,17 +348,20 @@ function projectRegisteredValue(
   value: unknown,
   schema: { safeParse(value: unknown): { success: true; data: unknown } | { success: false } },
   render: (value: unknown) => unknown,
-  renderedSchema: {
-    safeParse(value: unknown): { success: true; data: unknown } | { success: false }
-  } = schema,
+  options: {
+    renderedSchema?: {
+      safeParse(value: unknown): { success: true; data: unknown } | { success: false }
+    }
+    reportStrippedKeys?: boolean
+  } = {},
 ): Record<string, unknown> {
   const parsed = schema.safeParse(value)
   if (!parsed.success) {
     throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
   }
-  warnOnStrippedKeys(value, parsed.data)
+  if (options.reportStrippedKeys) warnOnStrippedKeys(value, parsed.data)
   const rendered = render(parsed.data)
-  const renderedOutput = renderedSchema.safeParse(rendered)
+  const renderedOutput = (options.renderedSchema ?? schema).safeParse(rendered)
   if (!renderedOutput.success) {
     throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
   }
@@ -864,12 +867,13 @@ export async function executeAgentEffectCommand(
     value,
     checkpoint.schema,
     checkpoint.renderSafeCheckpoint,
+    { reportStrippedKeys: true },
   )
   const projectFinal = (value: unknown) => projectRegisteredValue(
     value,
     registration.outputSchema,
     registration.renderSafeResult,
-    registration.safeOutputSchema,
+    { renderedSchema: registration.safeOutputSchema },
   )
   const effects = createHandlerEffects({
     ledger: effectLedger,

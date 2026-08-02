@@ -1335,10 +1335,18 @@ describe('executeAgentEffectCommand', () => {
       },
     })
 
-    await expect(executeAgentEffectCommand(command, dependencies)).resolves.toMatchObject({
-      state: 'succeeded',
-      result: finalResult,
-    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let warnings: unknown[][] = []
+    try {
+      await expect(executeAgentEffectCommand(command, dependencies)).resolves.toMatchObject({
+        state: 'succeeded',
+        result: finalResult,
+      })
+      warnings = warn.mock.calls
+    } finally {
+      warn.mockRestore()
+    }
+    expect(warnings).toEqual([])
     expect(effectLedger.finalizeEffectCommand).toHaveBeenCalledWith({
       effectId: EFFECT_ID,
       parentClaimToken: CLAIM_TOKEN,
