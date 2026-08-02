@@ -230,6 +230,62 @@ and to close the lever if they did. They never land there — *nothing* does. Th
 `unclear` zero times across 117 judgements, so splitting `unclear` from `unsupported` cannot move any
 rate. That removes a lever from the sweep rather than settling it.
 
+## The sweep, and the two instrument bugs that nearly ended it in the wrong place
+
+| config | false flags | detection | |
+|---|---|---|---|
+| pre-ENG-171 (shipped) | 16/51 (31%) | 57/63 (90%), 2 miss | REJECTED |
+| citation-strict | 25/51 (49%) | 59/63 (94%), 2 miss | REJECTED |
+| narrow-checkable | 14/51 (27%) | 54/63 (86%), 3 miss | REJECTED |
+| balanced | 16/51 (31%) | 57/63 (90%), 2 miss | REJECTED |
+| balanced + vote×3 | 16/51 (31%) | 57/63 (90%), 2 miss | REJECTED |
+| **balanced + Opus 5** | **4/92 (4%)** | **155/155 (100%)** | **ACCEPTED** |
+
+Levers 1–3 cannot clear the bar. Every instruction that lowers false flags raises misses. And
+**repeat-and-vote is powerless against a deterministic miss** — the two twins were published on 3
+trials of 3, so a majority over them is still a miss; `balanced+vote3` reproduces `balanced` exactly
+at three times the price. That is worth stating plainly because KTD10 pre-authorised that spend on
+the assumption it would buy something.
+
+Two instrument bugs had to be fixed before lever 4 could be evaluated **at all**, and both have the
+same shape: *a budget tuned for a fast model silently reporting a slow one as incompetent.*
+
+- **`JUDGE_MAX_TOKENS` was 200.** A reasoning model spends tokens thinking before it answers —
+  `claude-sonnet-5` uses 78–188 — so it returned `finish_reason: length` with **empty content**,
+  which is unparseable, which is the fail-closed sentinel. 386 of 411 trials read as "judge outage";
+  only 2 of them logged anything, because the rest died in the silent parse branch. The sweep would
+  have concluded the model was unusable when it was never allowed to answer.
+- **`JUDGE_TIMEOUT_MS` was 15s**, far too short for a reasoning model on a two-block prompt: 64% of
+  sonnet-5 and 44% of opus-5 trials timed out. Now per-config, so U2's Haiku path keeps 15s and the
+  latency cost of lever 4 is visible on the config rather than buried in a shared constant.
+
+**And a third, which is the one to remember.** After the account exhausted its OpenRouter credit,
+the largest prompt failed 13 consecutive attempts and the timeout was raised to 240s to compensate.
+That was not latency — a **402 Payment Required surfaces through the same fail-closed path as a
+timeout**. Measured properly once credit was restored, the largest prompts in the corpus answer in
+7.0s, 11.8s and 17.9s. The budget sized off the failure was **13× larger than the evidence
+supported**. Distinguish *slow* from *refused* before sizing a timeout off a failure.
+
+A fail-closed design converts every distinct upstream problem — truncation, timeout, billing, a
+malformed response — into one indistinguishable symptom. That is correct for a publish gate and
+actively hostile to a measurement, and it is why every one of these took a direct probe to diagnose
+rather than a log line.
+
+## And one more twin that was not broken
+
+`broken-020` altered `"July 23, 2026"` to `"July 78, 2026"` — inside the article's `## Sources`
+footer. A malformed date in a reference list is not an unsupported claim about the subject; two of
+three labelers published it, and Shahroz named it in his notes. It was the **single miss** standing
+between the winning configuration and a clean sweep, so one corpus defect would have rejected the
+only configuration that caught every real break.
+
+Same lesson as the CNBC case, arrived at from the opposite direction. `alteredFigure` now skips the
+footer, skips calendar dates, and requires a unit or a decimal. But those twins had **already been
+labelled**, and re-mutating would silently change articles three people judged — so the defect is
+*classified* (`defective`, by a rule in code that re-derives on every build) rather than rewritten.
+The re-mutate script refuses to run once any sheet carries a verdict, which is what stopped the
+tempting fix.
+
 ## See also
 
 - `docs/solutions/architecture-issues/writer-and-verifier-must-read-one-corpus.md` — ENG-170, and
