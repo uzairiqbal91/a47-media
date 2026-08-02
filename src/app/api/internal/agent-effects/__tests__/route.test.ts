@@ -1024,45 +1024,82 @@ describe('executeAgentEffectCommand', () => {
     }
   })
 
-  it('rejects raw provider payloads before a checkpoint persistence RPC', async () => {
-    const command = pipelineCommand('prepare')
-    const effectLedger = ledger()
-    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
-    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
-      .mockResolvedValueOnce({
-        ...commandResult(claimed('generate_full_pipeline')),
-        effect: {
-          ...claimed('generate_full_pipeline').effect,
-          toolCallId: 'pipeline-call',
-          canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
-        },
-        operation: {
-          ...operation(),
-          operationKey: 'prepare',
+  /**
+   * ENG-193 made pipeline checkpoints STRIP unknown keys instead of rejecting them, because the real
+   * `createDefaultContentPipelineOperations` returns carry working payloads and `.strict()` left every
+   * fenced op unsettled. This test asserted the OLD contract (reject) and had been red on main ever
+   * since, which left the invariant it actually protects unowned. That invariant is unchanged and is
+   * what it asserts now: a raw provider payload must never reach the ledger. The strip is logged by
+   * KEY NAME ONLY — logging the values would recreate the leak the strip exists to prevent — so a
+   * handler quietly handing over provider junk stays visible instead of being silently normalised.
+   */
+  it('strips raw provider payloads out of the checkpoint and logs the dropped key names', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const command = pipelineCommand('prepare')
+      const effectLedger = ledger()
+      ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+      ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({
+          ...commandResult(claimed('generate_full_pipeline')),
+          effect: {
+            ...claimed('generate_full_pipeline').effect,
+            toolCallId: 'pipeline-call',
+            canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+          },
+          operation: {
+            ...operation(),
+            operationKey: 'prepare',
+          },
+        })
+        .mockResolvedValue({
+          kind: 'replay_succeeded',
+          effect: {
+            ...claimed('generate_full_pipeline').effect,
+            toolCallId: 'pipeline-call',
+            canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+            state: 'claimed',
+            safeResult: null,
+          },
+          operation: {
+            ...operation('succeeded', { runId: 'run-1' }),
+            operationKey: 'prepare',
+          },
+        })
+      const { dependencies } = executorDeps({
+        ledger: effectLedger,
+        handlers: {
+          generate_full_pipeline: vi.fn(async (context: unknown) => {
+            const effects = (context as {
+              effects?: { markSucceeded(checkpoint: unknown): Promise<void> }
+            }).effects
+            await effects?.markSucceeded({
+              runId: 'run-1',
+              id: 'provider-1',
+              status: 'completed',
+              output: { internal: true },
+              usage: { credits: 1 },
+            })
+            return { state: 'succeeded' as const, result: { ignored: true } }
+          }),
         },
       })
-    const { dependencies } = executorDeps({
-      ledger: effectLedger,
-      handlers: {
-        generate_full_pipeline: vi.fn(async (context: unknown) => {
-          const effects = (context as {
-            effects?: { markSucceeded(checkpoint: unknown): Promise<void> }
-          }).effects
-          await effects?.markSucceeded({
-            runId: 'run-1',
-            id: 'provider-1',
-            status: 'completed',
-            output: { internal: true },
-            usage: { credits: 1 },
-          })
-          return { state: 'succeeded' as const, result: { ignored: true } }
-        }),
-      },
-    })
 
-    await expect(executeAgentEffectCommand(command, dependencies))
-      .rejects.toMatchObject({ code: 'INVALID_HANDLER_RESULT' })
-    expect(effectLedger.completeOperation).not.toHaveBeenCalled()
+      await executeAgentEffectCommand(command, dependencies)
+
+      expect(effectLedger.completeOperation).toHaveBeenCalledWith(expect.objectContaining({
+        newState: 'succeeded',
+        safeResult: { runId: 'run-1' },
+      }))
+      const logged = warn.mock.calls.flat().map((entry) => JSON.stringify(entry)).join(' ')
+      expect(logged).toContain('output')
+      expect(logged).toContain('usage')
+      // Key names only. The values behind them are exactly what must not escape.
+      expect(logged).not.toContain('provider-1')
+      expect(logged).not.toContain('credits')
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('rejects provider fields in handler failures before a ledger write', async () => {

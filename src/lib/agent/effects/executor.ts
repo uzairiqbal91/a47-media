@@ -323,6 +323,27 @@ function asExecutorError(
   return fallback
 }
 
+/**
+ * ENG-193 changed pipeline checkpoints from `.strict()` (reject) to a plain object parse (strip),
+ * because real orchestrator returns carry working payloads and rejecting them left every fenced op
+ * unsettled. Stripping is the right contract, but it is silent: a handler that hands over a raw
+ * provider payload now looks identical to one that returns a clean checkpoint. This keeps that class
+ * visible without recreating the leak — dropped KEY NAMES only, never the values behind them.
+ */
+function warnOnStrippedKeys(input: unknown, parsed: unknown): void {
+  if (
+    !input || typeof input !== 'object' || Array.isArray(input)
+    || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+  ) return
+  const kept = new Set(Object.keys(parsed as Record<string, unknown>))
+  const dropped = Object.keys(input as Record<string, unknown>).filter((key) => !kept.has(key))
+  if (dropped.length === 0) return
+  console.warn(
+    '[agent-effect] checkpoint fields stripped before the ledger write:',
+    dropped.sort().join(', '),
+  )
+}
+
 function projectRegisteredValue(
   value: unknown,
   schema: { safeParse(value: unknown): { success: true; data: unknown } | { success: false } },
@@ -335,6 +356,7 @@ function projectRegisteredValue(
   if (!parsed.success) {
     throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
   }
+  warnOnStrippedKeys(value, parsed.data)
   const rendered = render(parsed.data)
   const renderedOutput = renderedSchema.safeParse(rendered)
   if (!renderedOutput.success) {
@@ -383,6 +405,17 @@ export function coerceHandlerSafeError(value: unknown): {
       code: 'EXECUTION_FAILED',
       ...(message.length > 0 ? { message } : {}),
     }
+  }
+  // A non-Error value carrying `code` was BUILT as a safe error and failed the strict schema, so the
+  // handler violated the contract — refuse loudly rather than rewriting it as a generic failure. The
+  // checks above run first on purpose: `AgentEffectExecutorError` also carries `code`, and coercing
+  // real runtime failures is the ENG-191 fix this guard must not undo.
+  if (
+    typeof value === 'object'
+    && value !== null
+    && Object.prototype.hasOwnProperty.call(value, 'code')
+  ) {
+    throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
   }
   return {
     code: 'EXECUTION_FAILED',

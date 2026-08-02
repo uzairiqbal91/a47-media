@@ -379,6 +379,7 @@ describe('production agent tool registry', () => {
         observe_render: { resourceId: 'render-1' },
       },
       generate_video: {
+        // `decisionId` is required by the checkpoint since ENG-186's routing decision ledger.
         route: { route: 'single_scene', decisionId: '11111111-1111-4111-8111-111111111111' },
         submit_generation: { resourceId: 'video-1' },
         observe_generation: { resourceId: 'video-1' },
