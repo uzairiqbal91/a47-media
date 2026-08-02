@@ -38,6 +38,29 @@ related_files:
 
 # Atomic Credit System with Postgres Functions
 
+> **Superseded implementation — read this first.** The core decision here (do credit
+> arithmetic inside Postgres functions, never read-then-write in application code) is still how
+> this codebase works. The *specific functions* this doc documents are not.
+>
+> This doc describes `deduct_credit` / `refund_credit` — the **singular**, flat one-credit pair
+> (`supabase/baseline/0001_public_schema.sql:308` and `:853`). They take no amount, no
+> `p_dedupe_id`, and no `p_video_gen_id`, and **no code calls them any more**. Every live credit
+> call site uses the **plural** `deduct_credits` / `refund_credits` (`:338` and `:876`), which
+> carry a variable amount plus the dedupe/idempotency keys the singular pair lacks. The
+> near-identical names are a genuine trap — absorbing the singular pair's behaviour and applying
+> it to the plural one will mislead you in both directions.
+>
+> The run-based generation flow this doc was written against (`runs/[id]/content`, the wizard
+> steps in `related_files`) has since been removed in favour of the agent pipeline, so those
+> paths no longer resolve.
+>
+> For the current pattern:
+> [`credit-based-billing-ai-video-generation`](../architecture-issues/credit-based-billing-ai-video-generation.md)
+> (mechanism), and
+> [`a-one-shot-refund-guard-cannot-serve-two-mutually-exclusive-refunds`](../conventions/a-one-shot-refund-guard-cannot-serve-two-mutually-exclusive-refunds.md)
+> (the plural refund guard's one-shot limit). Kept for the architectural rationale, not as an
+> implementation reference.
+
 ## Problem
 
 The platform had three interconnected gaps:

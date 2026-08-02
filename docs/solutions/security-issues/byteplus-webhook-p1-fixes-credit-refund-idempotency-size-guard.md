@@ -55,6 +55,8 @@ Also added `'completing'` to the stale job cleanup in `src/app/api/ai-videos/rou
 
 **Key insight**: The `ai_video_generations.status` column is a text type, not an enum, so adding `'completing'` requires no migration. The poll route only enters the external API call block when `status === 'processing'`, so a `completing` row correctly falls through to "return current state" — the client continues polling until it transitions to `completed` or `failed`.
 
+> **Name drift:** the intermediate status shown above is now **`'downloading'`**, not `'completing'` — the latter no longer appears anywhere in the tree. The completion logic also moved into a shared `handleVideoCompletion()` (this doc's own Prevention #1, since carried out). The principle is unchanged and still enforced: a CAS must transition to a *distinct* state, so the claim can win exactly once. Only the literal name drifted.
+
 ## Problem 3: Missing 100MB Size Guard
 
 **Symptom**: The webhook called `videoResponse.arrayBuffer()` without checking `Content-Length`, risking OOM on Vercel serverless functions. The poll route had a 100MB guard; the webhook did not.
