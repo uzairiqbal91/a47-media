@@ -537,10 +537,281 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  // ── Kling (ENG-205) ──────────────────────────────────────────────────────────
+  // All four ship HIDDEN until docs/runbooks/kling-live-validation.md passes end to end.
+  // Un-hiding is a separate follow-up PR (four one-line deletions) per that runbook — it is
+  // deliberately not bundled with the integration, because `hidden` is the only exposure
+  // lever there is: it is a compile-time literal with no env or DB switch behind it, so
+  // re-hiding after a bad launch costs a code change and a redeploy, not a flag flip.
+  //
+  // `modelId` is NOT the registry key. Kling puts the model in the request PATH
+  // (POST /text-to-video/kling-3.0), so the dotted wire value lives here and the
+  // dashed key follows the seedance-2-0 convention. Do not "correct" one to the other.
+  //
+  // `generateAudio` defaults to FALSE on 3.0 and Omni — the only entries in this file that
+  // do. Audio costs +50% there ($0.084 → $0.126/s at 720p) while our credit charge is
+  // resolution-only, so a defaulted-on generation halves margin with no visible symptom.
+  // Every other model here defaults true because audio is free or native on its provider.
+  // Turbo carries NO toggle at all: its API has no audio field and its single rate includes
+  // native audio (see the note on its entry).
+  //
+  // `maxPromptChars` is 2500, not the 5000 the rest of the registry carries: Kling's hard
+  // API cap is 3072 with a vendor recommendation of ≤2500, and the shared prompt kit folds
+  // negatives into the prompt AFTER the route validates length — 2500 leaves that tail
+  // ~570 chars of headroom below the hard cap instead of guaranteeing a 1201 at submit.
+  'kling-3-0': {
+    label: 'Kling 3.0',
+    provider: 'kling' as const,
+    hidden: true as const,
+    modelId: 'kling-3.0',
+    description: 'Kling — first+last frame, optional native audio, 720p/1080p',
+    maxPromptChars: 2500,
+    // Kling has no negative_prompt field; negatives fold inline via the shared prompt kit.
+    // Kept for shape parity with every other entry, same as gemini-omni-flash.
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsFirstLastFrame: true,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '9:16', '1:1'] as const,
+        labels: ['16:9', '9:16', '1:1'] as const,
+        default: '16:9',
+      },
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 3,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        // Capped at 1 — stated rather than defaulted. The submit route derives this as
+        // `options.quantity?.max ?? 2`, so omitting it would silently permit two videos
+        // per submit against a 5-slot provider ceiling.
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+      generateAudio: {
+        label: 'Output sound',
+        type: 'boolean' as const,
+        default: false,
+        help: 'Native audio — costs 50% more per second',
+      },
+    },
+  },
+  'kling-3-0-turbo': {
+    label: 'Kling 3.0 Turbo',
+    provider: 'kling' as const,
+    hidden: true as const,
+    modelId: 'kling-3.0-turbo',
+    description: 'Kling — faster generation, always-on native audio; no first/last frame',
+    maxPromptChars: 2500,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    // Turbo's own docs: "First Frame + Last Frame and Last Frame-only are not supported yet."
+    // So Turbo cannot carry Story Studio seams — that stays on the 3.0 path.
+    supportsFirstLastFrame: false,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '9:16', '1:1'] as const,
+        labels: ['16:9', '9:16', '1:1'] as const,
+        default: '16:9',
+      },
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 3,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+      // No generateAudio — Turbo's request schema has NO settings.audio field (verified
+      // against its t2v doc 2026-07-31) and its rate card has ONE row, "With Native Audio"
+      // at $0.112/s. Audio is always on and there is no cheaper silent rate, so a toggle
+      // here would promise a saving that does not exist. Same convention as wan2.7.
+    },
+  },
+  'kling-3-0-omni': {
+    label: 'Kling 3.0 Omni',
+    provider: 'kling' as const,
+    hidden: true as const,
+    modelId: 'kling-3.0-omni',
+    description: 'Kling — scene and style reference images, first+last frame',
+    maxPromptChars: 2500,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    // References are OPTIONAL on Omni, so this stays false — `requiresReferences: true`
+    // would make the submit route 400 without them. Omni's whole reason to exist over
+    // 3.0 is `refer_image`, declared below; see supportsReferenceImages.
+    requiresReferences: false as const,
+    supportsFirstLastFrame: true,
+    // Optional scene/style reference images (Kling `refer_image`), max 7 when no reference
+    // video and no video-role elements are present. Distinct from `requiresReferences`
+    // (mandatory, R2V-style) and from Seedance's `supportsMultimodalRefs` (image+video+audio
+    // with roles). No form surface consumes this yet — see ENG-205 notes.
+    supportsReferenceImages: true,
+    maxReferenceImages: 7,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '9:16', '1:1'] as const,
+        labels: ['16:9', '9:16', '1:1'] as const,
+        default: '16:9',
+      },
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 3,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+      generateAudio: {
+        label: 'Output sound',
+        type: 'boolean' as const,
+        default: false,
+        help: 'Native audio — costs 50% more per second',
+      },
+    },
+  },
+  'kling-3-0-motion': {
+    label: 'Kling Motion Control',
+    provider: 'kling' as const,
+    hidden: true as const,
+    modelId: 'kling-3.0',
+    description: 'Kling — drive a character image with a motion reference video',
+    maxPromptChars: 2500,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsFirstLastFrame: false,
+    // Motion Control is its own endpoint (/motion-control/kling-3.0) with its own contract:
+    // contents [prompt, image (appearance), video (motion)], settings.character_orientation
+    // REQUIRED, audio enum 'original'/'off' (NOT 'native' — R18), no multi_shot, no
+    // aspect_ratio, no duration field. Output duration follows the usable motion extracted
+    // from the reference video, so BILLING IS BY OUTPUT: the route charges the orientation
+    // cap upfront (image→10s, video→30s) and completion reconciles down to the observed
+    // output — the Gemini Omni pattern. Elements (face-locking) are NOT in this integration.
+    motionControl: true,
+    options: {
+      // Duration exists for the registry-accessor contract (every entry carries one); the
+      // route pins Motion Control billing to the orientation cap regardless, and the form
+      // suppresses the slider — output length follows the motion video, not a setting.
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 3,
+        max: 30,
+        step: 1,
+        default: 30,
+        suffix: 's',
+      },
+      characterOrientation: {
+        label: 'Character orientation',
+        type: 'pill-group' as const,
+        choices: ['video', 'image'] as const,
+        default: 'video',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+      generateAudio: {
+        // Defaults TRUE, unlike the other Kling entries: Motion Control's rate card has a
+        // single price row (audio makes no cost difference), and 'original' — keeping the
+        // motion video's own sound — is Kling's default. Maps to 'original'/'off', never
+        // 'native' (R18).
+        label: 'Keep original sound',
+        type: 'boolean' as const,
+        default: true,
+        help: "Retain the motion video's own audio",
+      },
+    },
+  },
 } as const
 
 export type ModelId = keyof typeof AI_VIDEO_MODELS
 export type Provider = (typeof AI_VIDEO_MODELS)[ModelId]['provider']
+
+/**
+ * Kling Motion Control charges the ORIENTATION CAP upfront and reconciles down to the observed
+ * output (the model extracts only usable continuous motion, so the result can be shorter than
+ * the reference). One source of truth because both ends must agree: the submit route bills from
+ * it, and the generator form's credit preview reads it. They were separate literals, and the
+ * form's preview fell through to `options.duration` — quoting 30 credits on an image-orientation
+ * job that is charged 10.
+ */
+export const KLING_MOTION_ORIENTATION_CAP_SECONDS = { image: 10, video: 30 } as const
+
+/** Seconds charged upfront for a Motion Control submit at the given character orientation. */
+export function klingMotionCapSeconds(orientation: unknown): number {
+  return orientation === 'image'
+    ? KLING_MOTION_ORIENTATION_CAP_SECONDS.image
+    : KLING_MOTION_ORIENTATION_CAP_SECONDS.video
+}
 
 /**
  * Provider display names — single source of truth, keyed on `Provider` so that adding a provider
@@ -551,6 +822,7 @@ export const PROVIDER_LABELS: Record<Provider, string> = {
   byteplus: 'BytePlus',
   google: 'Google',
   dashscope: 'DashScope',
+  kling: 'Kling',
 }
 
 /** Tolerant lookup for callers holding an unnarrowed provider string (e.g. a historical DB row). */
@@ -583,6 +855,43 @@ export interface SeedanceFormOptions {
 /** Type guard for SeedanceResolution — validates against model config choices */
 export function isSeedanceResolution(value: unknown): value is SeedanceResolution {
   return typeof value === 'string' && (AI_VIDEO_MODELS['seedance-1-5'].options.resolution.choices as readonly string[]).includes(value)
+}
+
+/**
+ * Registry-derived per-model bounds (ENG-205 U3 / R12).
+ *
+ * The submit route used to resolve duration clamps, the resolution default, and the audio
+ * default through `if (provider === ...)` chains — which meant a fourth provider silently
+ * inherited the third's tail (Kling would have gotten DashScope's min-2s floor, '720P'
+ * casing, and audio-on default; the audio one alone halves Kling margin). These accessors
+ * make the model's own registry entry the single source, so a new model is wrong only if
+ * its own entry is wrong.
+ */
+
+/** Duration clamp bounds from the model's own registry entry. */
+export function getModelDurationBounds(modelId: ModelId): { min: number; max: number } {
+  const d = AI_VIDEO_MODELS[modelId].options.duration
+  return { min: d.min, max: d.max }
+}
+
+/** Resolution choices from the model's own registry entry. */
+export function getModelResolutionChoices(modelId: ModelId): readonly string[] {
+  return AI_VIDEO_MODELS[modelId].options.resolution.choices
+}
+
+/** Resolution default from the model's own registry entry. */
+export function getModelResolutionDefault(modelId: ModelId): string {
+  return AI_VIDEO_MODELS[modelId].options.resolution.default
+}
+
+/**
+ * Audio default from the model's own registry entry, or undefined when the model has no
+ * audio toggle (Gemini, HappyHorse, Wan — their providers decide audio natively).
+ */
+export function getModelAudioDefault(modelId: ModelId): boolean | undefined {
+  const opts = AI_VIDEO_MODELS[modelId].options as Record<string, { default?: unknown }>
+  const def = opts.generateAudio?.default
+  return typeof def === 'boolean' ? def : undefined
 }
 
 /** Get the provider for a model ID */

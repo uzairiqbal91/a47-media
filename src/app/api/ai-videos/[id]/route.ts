@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
+import { pollKlingJob } from '@/lib/ai/kling-video-provider'
+import { reconcileKlingCompletion, resolutionFromOptions } from '@/lib/ai/kling-reconcile'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
@@ -93,6 +95,7 @@ export async function GET(
       // Provider dispatch for polling
       const rowProvider = (row as Record<string, unknown>).provider as string | undefined
       let result: { status: string; videoUrl?: string; errorMessage?: string; errorCode?: string }
+      let klingObservedSec: number | undefined // provider-reported output duration, for reconcile
 
       if (rowProvider === 'dashscope') {
         const wanResult = await pollWanJob(row.external_task_id)
@@ -105,6 +108,46 @@ export async function GET(
           videoUrl: wanResult.videoUrl,
           errorMessage: wanResult.errorMessage ? getDashScopeUserMessage(wanResult.errorCode) : undefined,
           errorCode: wanResult.errorCode,
+        }
+      } else if (rowProvider === 'kling') {
+        // ENG-205 U7: before this branch existed, anything not-dashscope fell through to
+        // the BytePlus poll — a Kling task id against a BytePlus key.
+        const klingResult = await pollKlingJob(row.external_task_id)
+        if (klingResult.status === 'failed') {
+          if (klingResult.failureClass === 'retryable') {
+            // Async over-limit (KTD2): re-queue with the charge held; clear the task id so
+            // the drain resubmits. Never a user-facing failure, never a refund.
+            await serviceClient
+              .from('ai_video_generations')
+              .update({ status: 'pending', external_task_id: null })
+              .eq('id', row.id)
+              .eq('status', 'processing')
+            drainPendingJobs(serviceClient).catch(err =>
+              console.error('[ai-videos] Background drain failed:', err)
+            )
+            return NextResponse.json({ ...row, status: 'pending' })
+          }
+          // Non-retryable: fail + refund inline. Kling deliberately does NOT ride
+          // reconcileGenerationFailure — that carries the BytePlus retry/fallback
+          // machinery, and Kling is outside the moderation-fallback chain (R16).
+          const errMsg = klingResult.failureClass === 'moderation'
+            ? `Content blocked by Kling's content policy: ${(klingResult.errorMessage ?? '').slice(0, 150)}`
+            : (klingResult.errorMessage ?? 'Generation failed')
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: errMsg })
+            .eq('id', row.id)
+            .eq('status', 'processing')
+          await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, errMsg)
+          drainPendingJobs(serviceClient).catch(err =>
+            console.error('[ai-videos] Background drain failed:', err)
+          )
+          return NextResponse.json({ ...row, status: 'failed' })
+        }
+        klingObservedSec = klingResult.durationSec
+        result = {
+          status: klingResult.status === 'pending' ? 'processing' : klingResult.status,
+          videoUrl: klingResult.videoUrl,
         }
       } else {
         const apiKey = getKeyForAccount(rowAccountIndex)
@@ -130,6 +173,11 @@ export async function GET(
         const completionResult = await handleVideoCompletion(serviceClient, row, result.videoUrl, 'poll')
 
         if (completionResult.success) {
+          // Kling: reconcile the upfront charge to the observed output (Motion Control
+          // bills by output; no-op for other Kling modes). Post-CAS — this leg won.
+          if (rowProvider === 'kling') {
+            await reconcileKlingCompletion(serviceClient, row, row.model as string, resolutionFromOptions(row.options), klingObservedSec)
+          }
           // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
           drainPendingJobs(serviceClient).catch(err =>
             console.error('[ai-videos] Background drain failed:', err)
@@ -234,8 +282,16 @@ export async function DELETE(
   if (row.options && typeof row.options === 'object') {
     const opts = row.options as Record<string, unknown>
     const framePaths: string[] = []
-    for (const key of ['firstFrameUrl', 'lastFrameUrl', 'referenceImageUrl'] as const) {
-      const url = opts[key]
+    // Kling adds motionImageUrl/motionVideoUrl (Motion Control) and referenceImageUrls[]
+    // (Omni, up to 7). Left out of this list they survive the row that owned them — and a
+    // motion reference is a VIDEO, so each orphan is orders of magnitude larger than a frame.
+    const singleUrlKeys = [
+      'firstFrameUrl', 'lastFrameUrl', 'referenceImageUrl',
+      'motionImageUrl', 'motionVideoUrl',
+    ] as const
+    const candidateUrls: unknown[] = singleUrlKeys.map(k => opts[k])
+    if (Array.isArray(opts.referenceImageUrls)) candidateUrls.push(...opts.referenceImageUrls)
+    for (const url of candidateUrls) {
       if (typeof url === 'string' && url.includes('/ai_videos/')) {
         const storagePath = url.split('/ai_videos/')[1]
         if (storagePath) framePaths.push(storagePath)

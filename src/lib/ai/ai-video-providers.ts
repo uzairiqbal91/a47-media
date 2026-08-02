@@ -28,6 +28,13 @@ const ALLOWED_VIDEO_HOSTS = [
   // Google Gemini Omni Flash — server-side fetch ONLY (download+reupload before the
   // client sees anything; the key-bearing URL never reaches the browser → no CSP change)
   'generativelanguage.googleapis.com',
+  // Kling (ENG-205) — SUFFIX entries, deliberately not a pinned hostname. Live completions
+  // serve from v15-kling-fdl.klingai.com, which appears in NONE of Kling's own doc examples
+  // (those use p2-kling.klingai.com, s15-kling.klingai.com, v4-kling.kechuangai.com), and the
+  // v15- prefix reads as a numbered pool — a literal entry would rot silently. kechuangai.com
+  // is a second Kling-operated domain seen on input assets.
+  'klingai.com',
+  'kechuangai.com',
 ]
 
 export function isAllowedVideoUrl(url: string): boolean {

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterVision } from '@/lib/ai/openrouter'
 import { loadSeedanceGuide } from '@/lib/ai/load-seedance-guide'
+import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
+import { AI_VIDEO_MODELS, getModelProvider, getModelAudioDefault, isValidModelId, type ModelId } from '@/lib/ai/ai-video-models'
 import { condensePromptIfNeeded } from '@/lib/ai/condense-prompt'
 import { needsWebSearch } from '@/lib/ai/topic-classifier'
 import { searchTopicContext } from '@/lib/ai/search-topic-context'
@@ -122,17 +124,22 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
   }
 
-  const { prompt, model, generateAudio, duration, firstFrameUrl, lastFrameUrl, referenceImageUrl, references } = body as Record<string, unknown>
+  const { prompt, model, generateAudio, duration, firstFrameUrl, lastFrameUrl, referenceImageUrl, references, motionImageUrl, referenceImageUrls } = body as Record<string, unknown>
   const modelStr = typeof model === 'string' ? model : 'seedance-1-5'
   const isWanModel = modelStr.startsWith('wan')
   const isSeedance2 = modelStr.startsWith('seedance-2-0')
+  const isKlingModel = getModelProvider(modelStr) === 'kling'
+  const isKlingMotion = isKlingModel && isValidModelId(modelStr)
+    && 'motionControl' in AI_VIDEO_MODELS[modelStr] && (AI_VIDEO_MODELS[modelStr] as { motionControl?: boolean }).motionControl === true
   const videoDuration = typeof duration === 'number' && duration >= 2 && duration <= 15 ? duration : 5
   // The model's real prompt-char budget (matches ai-video-models maxPromptChars).
   // Used for BOTH input acceptance and output condensing, so enhance never refuses
   // a prompt the model itself would accept (the old hardcoded 2000 cap rejected
   // valid 2000-5000 char prompts on Seedance 2.0 / Wan / HappyHorse, and dead-ended
   // re-enhancing because enhance could OUTPUT up to 5000 but only ACCEPT 2000).
-  const charLimit = isWanModel ? 5000 : isSeedance2 ? 5000 : 1500
+  // Kling: 2500 (its hard cap is 3072 and the negative tail folds in after validation) —
+  // before the Kling arm existed, Kling fell through to the Seedance guide at 1500.
+  const charLimit = isWanModel ? 5000 : isSeedance2 ? 5000 : isKlingModel ? 2500 : 1500
 
   if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
     return NextResponse.json({ error: 'Prompt is required' }, { status: 400 })
@@ -148,35 +155,68 @@ export async function POST(request: NextRequest) {
   const ffu = typeof firstFrameUrl === 'string' ? firstFrameUrl : undefined
   const lfu = typeof lastFrameUrl === 'string' ? lastFrameUrl : undefined
   const riu = typeof referenceImageUrl === 'string' ? referenceImageUrl : undefined
-  if (!isValidImageUrl(ffu, user.id) || !isValidImageUrl(lfu, user.id) || !isValidImageUrl(riu, user.id)) {
+  const miu = typeof motionImageUrl === 'string' ? motionImageUrl : undefined // Kling MC appearance image
+  const klingRefUrls = Array.isArray(referenceImageUrls)
+    ? (referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string').slice(0, 7)
+    : []
+  if (!isValidImageUrl(ffu, user.id) || !isValidImageUrl(lfu, user.id) || !isValidImageUrl(riu, user.id)
+    || !isValidImageUrl(miu, user.id) || klingRefUrls.some(u => !isValidImageUrl(u, user.id))) {
     return NextResponse.json({ error: 'Image URLs must be uploaded through the upload endpoint' }, { status: 400 })
   }
 
   try {
-    const systemPrompt = isWanModel
-      ? buildWanEnhanceSystemPrompt(modelStr, charLimit)
-      : buildEnhanceSystemPrompt(isSeedance2 ? '2.0' : '1.5')
+    const systemPrompt = isKlingModel
+      ? buildKlingEnhanceSystemPrompt(modelStr, charLimit)
+      : isWanModel
+        ? buildWanEnhanceSystemPrompt(modelStr, charLimit)
+        : buildEnhanceSystemPrompt(isSeedance2 ? '2.0' : '1.5')
 
     // Wan models: off-the-shelf — just pass the raw prompt, no pre-passes
     let userPrompt: string
     if (isWanModel) {
       userPrompt = `User's video idea:\n${inputPrompt}`
     } else {
-      const audioContext = generateAudio
-        ? 'The video will have audio enabled, so include sound design elements (dialogue, SFX, BGM) where appropriate.'
-        : 'The video will be silent (no audio), so focus only on visual descriptions — no dialogue, voiceover, or sound cues.'
+      // Kling contexts diverge from Seedance's: we submit multi_shot:false, so "multi-shot
+      // structure OK" would coach the exact grammar the submission disables; Turbo's audio
+      // is always on regardless of the toggle; and Motion Control prompts carry no audio or
+      // duration content at all (the motion video owns both).
+      const klingAlwaysAudio = isKlingModel && !isKlingMotion && isValidModelId(modelStr)
+        && getModelAudioDefault(modelStr as ModelId) === undefined // Turbo: no toggle, native audio always on
+      const audioContext = isKlingMotion
+        ? 'Do not write dialogue, voiceover, or sound cues — Motion Control audio is the motion video\'s own soundtrack (kept or dropped by a setting, not the prompt).'
+        : (generateAudio || klingAlwaysAudio)
+          ? isKlingModel
+            ? 'The video will have native audio. Dialogue uses speaker-plus-tone tags — e.g. `Mom (softly, surprised): line` — and BGM/ambient sound can be described directly. Supported languages: Chinese, English, Japanese, Korean, Spanish (others get translated to English).'
+            : 'The video will have audio enabled, so include sound design elements (dialogue, SFX, BGM) where appropriate.'
+          : 'The video will be silent (no audio), so focus only on visual descriptions — no dialogue, voiceover, or sound cues.'
 
-      const durationContext = videoDuration <= 5
-        ? `Video duration: ${videoDuration}s — keep it SIMPLE. One clear action, one camera movement max, NO multi-shot structure.`
-        : videoDuration <= 8
-          ? `Video duration: ${videoDuration}s — moderate complexity. 1-2 actions, one camera movement, 2 shots max.`
-          : `Video duration: ${videoDuration}s — can handle more complexity. 2-3 actions, multi-shot structure OK.`
+      // MC camera handling is orientation-dependent (per Kling's Motion Control guide):
+      // video-orientation ignores prompt camera language entirely; image-orientation
+      // supports exactly zoom in/out, camera up/down, and fixed position.
+      const mcOrientation = (body as Record<string, unknown>).characterOrientation === 'image' ? 'image' : 'video'
+      const durationContext = isKlingMotion
+        ? `Output duration follows the motion video — do not mention duration or pacing. ${
+            mcOrientation === 'image'
+              ? 'Camera moves ARE allowed here (image orientation), limited to: zoom in, zoom out, camera up, camera down, or fixed position.'
+              : 'REMOVE any camera instructions from the prompt — in video orientation the camera follows the motion video and prompt camera language is ignored.'
+          }`
+        : isKlingModel
+          ? `Video duration: ${videoDuration}s as ONE continuous single take — never shots, cuts, or transitions. ${videoDuration <= 5 ? 'Keep it to one clear action and at most one camera move.' : 'The action can develop through the take, but it stays one unbroken shot.'}`
+          : videoDuration <= 5
+            ? `Video duration: ${videoDuration}s — keep it SIMPLE. One clear action, one camera movement max, NO multi-shot structure.`
+            : videoDuration <= 8
+              ? `Video duration: ${videoDuration}s — moderate complexity. 1-2 actions, one camera movement, 2 shots max.`
+              : `Video duration: ${videoDuration}s — can handle more complexity. 2-3 actions, multi-shot structure OK.`
 
       // Vision pre-pass + web search pre-pass run in parallel (Seedance only)
       const imageInputs: Array<{ url: string; label: string }> = []
       if (ffu) imageInputs.push({ url: ffu, label: 'first frame (starting frame)' })
       if (lfu) imageInputs.push({ url: lfu, label: 'last frame (ending frame)' })
       if (riu) imageInputs.push({ url: riu, label: 'reference image (style/subject reference)' })
+      // Kling MC: the character whose outfit the prompt must restate
+      if (miu) imageInputs.push({ url: miu, label: 'appearance image (the character to describe)' })
+      // Kling Omni: scene/style references
+      klingRefUrls.forEach((url, i) => imageInputs.push({ url, label: `style reference ${i + 1}` }))
 
       // Seedance 2.0: add references from the multimodal array. Video/audio refs
       // carry the canonical @Video N / @Audio N token (see seedance-prompt-kit) plus
@@ -212,10 +252,17 @@ export async function POST(request: NextRequest) {
               `Describe these images briefly:\n${labelList}`,
               { temperature: 0.2, maxTokens: 300, timeout: 10_000, model: 'google/gemini-2.0-flash-001' }
             )
-            return `The user attached images. Here's what's in them:\n${visionDescription.trim()}\nThe prompt should describe MOTION and ACTION for what's visible — don't re-describe the subject in detail since the image already defines it.`
+            // Motion Control inverts the usual instruction: its prompt SHOULD restate the
+            // character's wardrobe (the official pattern) and must NOT describe motion.
+            const tail = isKlingMotion
+              ? 'Use the appearance description to restate the character\'s wardrobe and look concretely (colours, garments). Do NOT describe motion or actions — the motion video owns those.'
+              : 'The prompt should describe MOTION and ACTION for what\'s visible — don\'t re-describe the subject in detail since the image already defines it.'
+            return `The user attached images. Here's what's in them:\n${visionDescription.trim()}\n${tail}`
           } catch (err) {
             console.error('[Enhance] Vision pre-pass failed, continuing without image context:', err)
-            return `The user has attached ${imageInputs.map(i => i.label).join(' and ')}. Focus the prompt on MOTION and ACTION rather than re-describing the subject.`
+            return isKlingMotion
+              ? `The user has attached ${imageInputs.map(i => i.label).join(' and ')}. Describe the character's wardrobe and the scene; never motion.`
+              : `The user has attached ${imageInputs.map(i => i.label).join(' and ')}. Focus the prompt on MOTION and ACTION rather than re-describing the subject.`
           }
         })(),
         // Web search pre-pass: get visual context for topic-specific prompts
@@ -241,7 +288,7 @@ export async function POST(request: NextRequest) {
     }
     let enhanced = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.7,
-      maxTokens: isWanModel ? 800 : 600,
+      maxTokens: isWanModel || isKlingModel ? 800 : 600, // 2500+ char budgets need the headroom
       timeout: 25_000,
     })
 
