@@ -174,6 +174,62 @@ The reusable half: **when a prior measurement is recorded as a floor, re-measure
 work.** Anchoring to 54% would have justified buying an expensive lever to close a gap that was
 already two-thirds smaller than it looked.
 
+## What the humans actually said, and why it mattered more than the calibration
+
+Three blind label sets came back complete. **Unanimous on 14 of 44 items (32%).** Shahroz stopped
+36, Andre and Amna 19 each. The plan anticipated disagreement and said to report it; it did not
+anticipate this much, and the shape of the disagreement changed what U4 measures.
+
+**Five "good" articles the majority wants stopped.** The writer had misattributed on its own, with no
+help from our mutations. Those are `disputed` and excluded from both rates — blocking them is the
+gate *working*, so scoring them as false flags would understate its accuracy and could push us to
+loosen a bar that does not need loosening. That leaves 17 clean articles, **below R1's floor of 20**;
+the shortfall is printed on every run rather than hidden.
+
+**Five planted breaks the majority would have published**, all caught only by Shahroz. Detection is
+still measured on all 22, because each break is objectively verifiable and a gate that merely matched
+human attention would add nothing over the humans.
+
+**One sheet used twin-pairing.** Andre's notes name a partner item 23 times and paired correctly 22
+of 23. All three sheets are kept and the contamination disclosed: dropping one leaves an even panel,
+where a disagreement has no majority at all, and on a set this contested that strands ~15 items with
+no ground truth. The other two show no pairing, so no majority rests on it alone.
+
+**A finding nobody was looking for:** Shahroz repeatedly caught the writer crediting a fact to the
+wrong one of its *own* verified sources — a rate detail drawn from CNBC tagged `[Kitco]`. That is a
+writer defect, not a judge-calibration one. Recorded here; not fixed during the measurement, because
+changing the articles would void the labels.
+
+## The baseline contradicted the plan's central premise
+
+| | shipped config, n=3/item |
+|---|---|
+| false flags on clean articles | **16/51 (31%)** over 17 articles |
+| detection on planted breaks | **60/66 (91%)** over 22 twins — **2 misses** |
+| hard residual | 5 clean articles blocked on every trial |
+| `unclear` verdicts | **zero**, on any item, in any trial |
+
+Two things fall out of that table.
+
+**KTD1 says detection "stays at 100% — not a target, a constraint." It was never at 100%.** The
+shipped gate lets two planted breaks through, and does it *consistently* — 3 trials out of 3 each,
+so this is not judge noise. The plan's whole framing ("all tuning happens on the false-flag side")
+assumed a starting point that does not exist. The sweep has to raise detection *and* halve false
+flags, and those pull in opposite directions.
+
+**Both misses are the same shape, and it is a precise product finding.** The writer emits inline
+`[Outlet]` tags; each twin rewrote one to a different outlet that *is* in the verified set but whose
+excerpt does not support that sentence. The ENG-170 control — crediting an outlet nobody verified at
+all — blocks 86/86. So the gate catches *"an outlet nobody verified"* and misses *"the wrong one of
+our own outlets."* The second is the harder half of AE7 and the one a real writer actually produces.
+The shipped instruction's phrase "every attribution of a statement to a named outlet" evidently reads
+as prose attribution ("According to X…"), not as a bracketed tag.
+
+**Lever 2 is inert, not closed.** The plan expected to learn whether broken twins land on `unclear`
+and to close the lever if they did. They never land there — *nothing* does. The judge returned
+`unclear` zero times across 117 judgements, so splitting `unclear` from `unsupported` cannot move any
+rate. That removes a lever from the sweep rather than settling it.
+
 ## See also
 
 - `docs/solutions/architecture-issues/writer-and-verifier-must-read-one-corpus.md` — ENG-170, and

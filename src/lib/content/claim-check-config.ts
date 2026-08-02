@@ -46,7 +46,7 @@
 export type UnclearPolicy = 'block' | 'pass'
 
 /** Names of the instruction variants below. Adding one here is the whole of lever 1. */
-export type InstructionVariantName = 'shipped' | 'narrow-checkable'
+export type InstructionVariantName = 'shipped' | 'narrow-checkable' | 'citation-strict' | 'balanced'
 
 export interface ClaimCheckConfig {
   /** The recorded name. A sweep row is reproducible from this alone. */
@@ -157,9 +157,54 @@ function narrowCheckableInstruction(): string {
   ].join('\n')
 }
 
+/**
+ * The INLINE-CITATION rule. Added after U4 measured the shipped instruction MISSING 2 of 22 planted
+ * breaks, consistently across every trial.
+ *
+ * Both misses were the same shape: the writer emits inline `[Outlet]` tags, and the twin rewrote one
+ * to a different outlet that IS in the verified set but whose excerpt does not support that
+ * sentence (`[Kitco]` → `[Bitget]`, `[Al Jazeera]` → `[Sanews]`). The shipped wording says
+ * "every attribution of a statement to a named outlet" — which the judge evidently reads as prose
+ * attributions ("According to X, …") and not as a bracketed tag. The ENG-170 control, which credits
+ * an outlet NOT in the verified set at all, blocks 86/86; so the gate catches "outlet nobody
+ * verified" and misses "the wrong one of our own outlets". That second case is the harder half of
+ * AE7 and the one a real writer actually produces.
+ *
+ * This is a DETECTION fix, which is new ground: the plan assumed detection was already perfect and
+ * that all tuning happened on the false-flag side. It tightens nothing about what counts as a
+ * checkable claim — it only names a form of attribution the judge was skipping.
+ */
+const CITATION_RULE = [
+  'Attributions appear in TWO forms and BOTH are checkable:',
+  '  · in prose — "According to X", "X reported", "X said";',
+  '  · as an inline bracketed tag naming the outlet a sentence is drawn from, e.g. [Reuters].',
+  'Treat a bracketed outlet tag as a claim that THAT outlet\'s excerpt supports THAT sentence. If the',
+  'sentence is instead supported only by a DIFFERENT outlet in the verified set, the attribution is',
+  'wrong and the text is unsupported — being present in the verified set is not enough on its own.',
+]
+
+/**
+ * Lever 1, combined: the analytical-prose widening AND the inline-citation rule.
+ *
+ * The two pull in opposite directions by design — one lowers false flags, the other raises
+ * detection — which is exactly why they are measured together rather than assumed to compose.
+ */
+function balancedInstruction(): string {
+  const base = narrowCheckableInstruction().split('\nAnswer:')
+  return [base[0], '', ...CITATION_RULE, '', 'Answer:' + base[1]].join('\n')
+}
+
+/** The shipped wording plus the citation rule only — isolates the detection fix. */
+function citationStrictInstruction(): string {
+  const base = shippedInstruction().split('\nAnswer:')
+  return [base[0], '', ...CITATION_RULE, '', 'Answer:' + base[1]].join('\n')
+}
+
 const INSTRUCTION_VARIANTS: Record<InstructionVariantName, () => string> = {
   shipped: shippedInstruction,
   'narrow-checkable': narrowCheckableInstruction,
+  'citation-strict': citationStrictInstruction,
+  balanced: balancedInstruction,
 }
 
 /**
@@ -212,6 +257,30 @@ export const CLAIM_CHECK_CONFIGS: Record<string, ClaimCheckConfig> = {
     name: 'narrow-checkable',
     instruction: 'narrow-checkable',
     judgeTrials: 1,
+    unclear: 'block',
+    model: DEFAULT_CLAIM_CHECK_MODEL,
+  },
+
+  // ── lever 1b: the DETECTION fix. U4 measured the shipped instruction missing 2 of 22 planted
+  //    breaks — both inline-citation swaps to a wrong outlet that IS in the verified set. ──
+  'citation-strict': {
+    name: 'citation-strict',
+    instruction: 'citation-strict',
+    judgeTrials: 1,
+    unclear: 'block',
+    model: DEFAULT_CLAIM_CHECK_MODEL,
+  },
+  balanced: {
+    name: 'balanced',
+    instruction: 'balanced',
+    judgeTrials: 1,
+    unclear: 'block',
+    model: DEFAULT_CLAIM_CHECK_MODEL,
+  },
+  'balanced+vote3': {
+    name: 'balanced+vote3',
+    instruction: 'balanced',
+    judgeTrials: 3,
     unclear: 'block',
     model: DEFAULT_CLAIM_CHECK_MODEL,
   },
