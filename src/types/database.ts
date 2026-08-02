@@ -183,6 +183,12 @@ export type ClientWorkspaceAuditField =
   | 'editorial_guideline_generated'
   | 'editorial_guideline_approved'
   | 'editorial_guideline_rolled_back'
+  // ─── New (ENG-171 U7 operator override) ───
+  // Widened in lockstep with the DB CHECK extension migration
+  // 20260726_extend_audit_log_for_claim_check_override.sql. Records an operator
+  // publishing over a COMPLETED adverse publish-time claim-check verdict; a judge
+  // FAILURE is never overridable, so no row of this kind can exist for an outage.
+  | 'claim_check_override'
 
 export interface ClientWorkspaceAuditEvent {
   id: string

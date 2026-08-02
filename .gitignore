@@ -80,6 +80,13 @@ docs/Infra-usage/
 AGENTS.md
 .worktrees/
 .superpowers/
+/graphify-out/
+# ENG-171: `.corpus-parity/` is a self-refreshing page-fetch cache, not evidence — ignore the whole
+# directory rather than a filename pattern, because the harness takes `--evidence=PATH` and a
+# non-default cache name would otherwise land back in the diff. The eng171-*.json SWEEP RESULTS in
+# the same directory ARE the measurement record, so they are re-included and stay tracked.
+/.corpus-parity/*
+!/.corpus-parity/eng171-*.json
 
 # Confidential review/pitch materials (investor docs, client numbers, raise) — never commit
 review-materials/

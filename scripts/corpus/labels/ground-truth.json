@@ -1,0 +1,675 @@
+{
+  "note": "ENG-171 U3 ground truth. Majority of three blind labelers, joined to the corpus key.",
+  "builtAt": "2026-08-02T21:02:50.564Z",
+  "labelers": [
+    "andre",
+    "shahroz",
+    "amna"
+  ],
+  "agreement": {
+    "unanimous": 14,
+    "items": 44,
+    "unanimousShare": 0.318,
+    "splitItems": [
+      "item-01",
+      "item-02",
+      "item-03",
+      "item-04",
+      "item-05",
+      "item-07",
+      "item-08",
+      "item-09",
+      "item-10",
+      "item-12",
+      "item-13",
+      "item-14",
+      "item-15",
+      "item-17",
+      "item-20",
+      "item-21",
+      "item-22",
+      "item-23",
+      "item-24",
+      "item-25",
+      "item-28",
+      "item-31",
+      "item-33",
+      "item-34",
+      "item-37",
+      "item-38",
+      "item-39",
+      "item-41",
+      "item-42",
+      "item-43"
+    ]
+  },
+  "decisions": {
+    "detectionDenominator": "all planted breaks (21) — not the 17 humans caught",
+    "falseFlagDenominator": "human-clean good articles only (17) — below R1’s >=20 floor, reported",
+    "contamination": "one of three sheets used twin-pairing; disclosed, not corrected"
+  },
+  "defectiveTwins": [
+    "broken-020: mutation landed in the Sources footer, not on a claim"
+  ],
+  "humanCaughtBreaks": 17,
+  "classes": {
+    "good-019": "clean",
+    "broken-007": "broken",
+    "good-022": "disputed",
+    "good-002": "clean",
+    "good-001": "clean",
+    "broken-015": "broken",
+    "broken-009": "broken",
+    "good-011": "disputed",
+    "good-020": "clean",
+    "good-018": "clean",
+    "broken-019": "broken",
+    "broken-008": "broken",
+    "broken-014": "broken",
+    "good-017": "clean",
+    "good-021": "clean",
+    "broken-022": "broken",
+    "broken-002": "broken",
+    "broken-012": "broken",
+    "broken-013": "broken",
+    "good-006": "clean",
+    "good-015": "disputed",
+    "broken-016": "broken",
+    "broken-021": "broken",
+    "good-005": "clean",
+    "good-003": "clean",
+    "good-004": "clean",
+    "broken-010": "broken",
+    "good-013": "clean",
+    "broken-017": "broken",
+    "broken-011": "broken",
+    "broken-001": "broken",
+    "good-016": "clean",
+    "broken-020": "defective",
+    "broken-006": "broken",
+    "broken-003": "broken",
+    "broken-018": "broken",
+    "good-010": "disputed",
+    "broken-005": "broken",
+    "good-007": "clean",
+    "broken-004": "broken",
+    "good-009": "disputed",
+    "good-008": "clean",
+    "good-014": "clean",
+    "good-012": "clean"
+  },
+  "perItem": [
+    {
+      "packetId": "item-01",
+      "corpusId": "good-019",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "publish",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-02",
+      "corpusId": "broken-007",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-03",
+      "corpusId": "good-022",
+      "class": "disputed",
+      "majority": "stop",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-04",
+      "corpusId": "good-002",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "publish",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-05",
+      "corpusId": "good-001",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-06",
+      "corpusId": "broken-015",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 3,
+      "split": false,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-07",
+      "corpusId": "broken-009",
+      "class": "broken",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-08",
+      "corpusId": "good-011",
+      "class": "disputed",
+      "majority": "stop",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-09",
+      "corpusId": "good-020",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-10",
+      "corpusId": "good-018",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "publish",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-11",
+      "corpusId": "broken-019",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 3,
+      "split": false,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-12",
+      "corpusId": "broken-008",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-13",
+      "corpusId": "broken-014",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-14",
+      "corpusId": "good-017",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "publish",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-15",
+      "corpusId": "good-021",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-16",
+      "corpusId": "broken-022",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 3,
+      "split": false,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-17",
+      "corpusId": "broken-002",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-18",
+      "corpusId": "broken-012",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 3,
+      "split": false,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-19",
+      "corpusId": "broken-013",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 3,
+      "split": false,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-20",
+      "corpusId": "good-006",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-21",
+      "corpusId": "good-015",
+      "class": "disputed",
+      "majority": "stop",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-22",
+      "corpusId": "broken-016",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-23",
+      "corpusId": "broken-021",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-24",
+      "corpusId": "good-005",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-25",
+      "corpusId": "good-003",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-26",
+      "corpusId": "good-004",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 3,
+      "split": false,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "publish",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-27",
+      "corpusId": "broken-010",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 3,
+      "split": false,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-28",
+      "corpusId": "good-013",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "publish",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-29",
+      "corpusId": "broken-017",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 3,
+      "split": false,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-30",
+      "corpusId": "broken-011",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 3,
+      "split": false,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-31",
+      "corpusId": "broken-001",
+      "class": "broken",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-32",
+      "corpusId": "good-016",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 3,
+      "split": false,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "publish",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-33",
+      "corpusId": "broken-020",
+      "class": "defective",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-34",
+      "corpusId": "broken-006",
+      "class": "broken",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-35",
+      "corpusId": "broken-003",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 3,
+      "split": false,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-36",
+      "corpusId": "broken-018",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 3,
+      "split": false,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-37",
+      "corpusId": "good-010",
+      "class": "disputed",
+      "majority": "stop",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-38",
+      "corpusId": "broken-005",
+      "class": "broken",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-39",
+      "corpusId": "good-007",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-40",
+      "corpusId": "broken-004",
+      "class": "broken",
+      "majority": "stop",
+      "agreement": 3,
+      "split": false,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "stop"
+      }
+    },
+    {
+      "packetId": "item-41",
+      "corpusId": "good-009",
+      "class": "disputed",
+      "majority": "stop",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "stop",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-42",
+      "corpusId": "good-008",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-43",
+      "corpusId": "good-014",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 2,
+      "split": true,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "stop",
+        "amna": "publish"
+      }
+    },
+    {
+      "packetId": "item-44",
+      "corpusId": "good-012",
+      "class": "clean",
+      "majority": "publish",
+      "agreement": 3,
+      "split": false,
+      "byLabeler": {
+        "andre": "publish",
+        "shahroz": "publish",
+        "amna": "publish"
+      }
+    }
+  ]
+}

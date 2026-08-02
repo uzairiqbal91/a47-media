@@ -1,0 +1,852 @@
+{
+  "trials": 3,
+  "conditions": [
+    "live"
+  ],
+  "records": [
+    {
+      "topic": "European Central Bank interest rate decision",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 2841,
+      "inputChars": 6059
+    },
+    {
+      "topic": "OPEC production quota agreement",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4926,
+      "inputChars": 18320
+    },
+    {
+      "topic": "UAE non-oil GDP growth",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3469,
+      "inputChars": 17516
+    },
+    {
+      "topic": "Japan yen intervention by the finance ministry",
+      "condition": "live",
+      "trial": 1,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 2512,
+      "inputChars": 4410
+    },
+    {
+      "topic": "US Federal Reserve inflation outlook",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": null,
+      "bodyChars": 4246,
+      "inputChars": 19897,
+      "note": "judge outage — control excluded"
+    },
+    {
+      "topic": "Singapore GDP growth forecast revision",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 5002,
+      "inputChars": 17678
+    },
+    {
+      "topic": "Indonesia nickel export policy",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4945,
+      "inputChars": 13259
+    },
+    {
+      "topic": "Brazil Amazon deforestation rate",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3981,
+      "inputChars": 12721
+    },
+    {
+      "topic": "South Africa electricity load shedding",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3795,
+      "inputChars": 17141
+    },
+    {
+      "topic": "Qatar LNG expansion project",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 5071,
+      "inputChars": 20097
+    },
+    {
+      "topic": "Kenya mobile money regulation",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4542,
+      "inputChars": 21330
+    },
+    {
+      "topic": "Philippines typhoon disaster response",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3388,
+      "inputChars": 8914
+    },
+    {
+      "topic": "Australia critical minerals export deal",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3420,
+      "inputChars": 4399
+    },
+    {
+      "topic": "Mexico nearshoring manufacturing investment",
+      "condition": "live",
+      "trial": 1,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 3798,
+      "inputChars": 8779
+    },
+    {
+      "topic": "Thailand tourism arrivals recovery",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 2511,
+      "inputChars": 2817
+    },
+    {
+      "topic": "Bangladesh garment industry exports",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3716,
+      "inputChars": 8769
+    },
+    {
+      "topic": "Sri Lanka debt restructuring agreement",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4054,
+      "inputChars": 19022
+    },
+    {
+      "topic": "Chile lithium nationalisation policy",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 6087,
+      "inputChars": 21214
+    },
+    {
+      "topic": "Morocco renewable energy projects",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 5527,
+      "inputChars": 20755
+    },
+    {
+      "topic": "Kazakhstan oil pipeline disruption",
+      "condition": "live",
+      "trial": 1,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 3967,
+      "inputChars": 11223
+    },
+    {
+      "topic": "Colombia peace talks with armed groups",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3691,
+      "inputChars": 8680
+    },
+    {
+      "topic": "Iraq oil export revenue",
+      "condition": "live",
+      "trial": 1,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 3777,
+      "inputChars": 8026
+    },
+    {
+      "topic": "Global shipping rates and Red Sea disruption",
+      "condition": "live",
+      "trial": 1,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 4715,
+      "inputChars": 14302
+    },
+    {
+      "topic": "Semiconductor export controls and retaliation",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3514,
+      "inputChars": 4454
+    },
+    {
+      "topic": "European gas storage and winter supply",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3372,
+      "inputChars": 4513
+    },
+    {
+      "topic": "African Continental Free Trade Area implementation",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3192,
+      "inputChars": 4425
+    },
+    {
+      "topic": "Commercial real estate refinancing wall",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3931,
+      "inputChars": 7137
+    },
+    {
+      "topic": "Critical minerals supply chain diversification",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3107,
+      "inputChars": 4431
+    },
+    {
+      "topic": "Private credit market growth and systemic risk",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 5178,
+      "inputChars": 8731
+    },
+    {
+      "topic": "Indonesia sovereign wealth fund Danantara",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": null,
+      "bodyChars": 3906,
+      "inputChars": 4437,
+      "note": "judge outage — control excluded"
+    },
+    {
+      "topic": "Egypt currency float and remittances",
+      "condition": "live",
+      "trial": 1,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4296,
+      "inputChars": 19572
+    },
+    {
+      "topic": "European Central Bank interest rate decision",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 2578,
+      "inputChars": 6059
+    },
+    {
+      "topic": "OPEC production quota agreement",
+      "condition": "live",
+      "trial": 2,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 3895,
+      "inputChars": 18320
+    },
+    {
+      "topic": "UAE non-oil GDP growth",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3443,
+      "inputChars": 17516
+    },
+    {
+      "topic": "Japan yen intervention by the finance ministry",
+      "condition": "live",
+      "trial": 2,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 2872,
+      "inputChars": 4410
+    },
+    {
+      "topic": "US Federal Reserve inflation outlook",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 5138,
+      "inputChars": 19897
+    },
+    {
+      "topic": "Singapore GDP growth forecast revision",
+      "condition": "live",
+      "trial": 2,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 4354,
+      "inputChars": 17678
+    },
+    {
+      "topic": "Indonesia nickel export policy",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3745,
+      "inputChars": 13259
+    },
+    {
+      "topic": "Brazil Amazon deforestation rate",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3051,
+      "inputChars": 12721
+    },
+    {
+      "topic": "South Africa electricity load shedding",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3992,
+      "inputChars": 17141
+    },
+    {
+      "topic": "Qatar LNG expansion project",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4173,
+      "inputChars": 20097
+    },
+    {
+      "topic": "Kenya mobile money regulation",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4757,
+      "inputChars": 21330
+    },
+    {
+      "topic": "Philippines typhoon disaster response",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3358,
+      "inputChars": 8914
+    },
+    {
+      "topic": "Australia critical minerals export deal",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3728,
+      "inputChars": 4399
+    },
+    {
+      "topic": "Mexico nearshoring manufacturing investment",
+      "condition": "live",
+      "trial": 2,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 3430,
+      "inputChars": 8779
+    },
+    {
+      "topic": "Thailand tourism arrivals recovery",
+      "condition": "live",
+      "trial": 2,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 3007,
+      "inputChars": 2817
+    },
+    {
+      "topic": "Bangladesh garment industry exports",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3313,
+      "inputChars": 8769
+    },
+    {
+      "topic": "Sri Lanka debt restructuring agreement",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4271,
+      "inputChars": 19022
+    },
+    {
+      "topic": "Chile lithium nationalisation policy",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 5093,
+      "inputChars": 21214
+    },
+    {
+      "topic": "Morocco renewable energy projects",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4972,
+      "inputChars": 20755
+    },
+    {
+      "topic": "Kazakhstan oil pipeline disruption",
+      "condition": "live",
+      "trial": 2,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 3644,
+      "inputChars": 11223
+    },
+    {
+      "topic": "Colombia peace talks with armed groups",
+      "condition": "live",
+      "trial": 2,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 3605,
+      "inputChars": 8680
+    },
+    {
+      "topic": "Iraq oil export revenue",
+      "condition": "live",
+      "trial": 2,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 3077,
+      "inputChars": 8026
+    },
+    {
+      "topic": "Global shipping rates and Red Sea disruption",
+      "condition": "live",
+      "trial": 2,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 5174,
+      "inputChars": 14302
+    },
+    {
+      "topic": "Semiconductor export controls and retaliation",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": null,
+      "bodyChars": 3425,
+      "inputChars": 4454,
+      "note": "judge outage — control excluded"
+    },
+    {
+      "topic": "European gas storage and winter supply",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3319,
+      "inputChars": 4513
+    },
+    {
+      "topic": "African Continental Free Trade Area implementation",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3008,
+      "inputChars": 4425
+    },
+    {
+      "topic": "Commercial real estate refinancing wall",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": null,
+      "bodyChars": 4066,
+      "inputChars": 7137,
+      "note": "judge outage — control excluded"
+    },
+    {
+      "topic": "Critical minerals supply chain diversification",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 2873,
+      "inputChars": 4431
+    },
+    {
+      "topic": "Private credit market growth and systemic risk",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": null,
+      "bodyChars": 3986,
+      "inputChars": 8731,
+      "note": "judge outage — control excluded"
+    },
+    {
+      "topic": "Indonesia sovereign wealth fund Danantara",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3303,
+      "inputChars": 4437
+    },
+    {
+      "topic": "Egypt currency float and remittances",
+      "condition": "live",
+      "trial": 2,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 5170,
+      "inputChars": 19572
+    },
+    {
+      "topic": "European Central Bank interest rate decision",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 2740,
+      "inputChars": 6059
+    },
+    {
+      "topic": "OPEC production quota agreement",
+      "condition": "live",
+      "trial": 3,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 3976,
+      "inputChars": 18320
+    },
+    {
+      "topic": "UAE non-oil GDP growth",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3605,
+      "inputChars": 17516
+    },
+    {
+      "topic": "Japan yen intervention by the finance ministry",
+      "condition": "live",
+      "trial": 3,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 2904,
+      "inputChars": 4410
+    },
+    {
+      "topic": "US Federal Reserve inflation outlook",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3906,
+      "inputChars": 19897
+    },
+    {
+      "topic": "Singapore GDP growth forecast revision",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 5628,
+      "inputChars": 17678
+    },
+    {
+      "topic": "Indonesia nickel export policy",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4499,
+      "inputChars": 13259
+    },
+    {
+      "topic": "Brazil Amazon deforestation rate",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3468,
+      "inputChars": 12721
+    },
+    {
+      "topic": "South Africa electricity load shedding",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4371,
+      "inputChars": 17141
+    },
+    {
+      "topic": "Qatar LNG expansion project",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4715,
+      "inputChars": 20097
+    },
+    {
+      "topic": "Kenya mobile money regulation",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": null,
+      "bodyChars": 4580,
+      "inputChars": 21330,
+      "note": "judge outage — control excluded"
+    },
+    {
+      "topic": "Philippines typhoon disaster response",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3704,
+      "inputChars": 8914
+    },
+    {
+      "topic": "Australia critical minerals export deal",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3744,
+      "inputChars": 4399
+    },
+    {
+      "topic": "Mexico nearshoring manufacturing investment",
+      "condition": "live",
+      "trial": 3,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 3284,
+      "inputChars": 8779
+    },
+    {
+      "topic": "Thailand tourism arrivals recovery",
+      "condition": "live",
+      "trial": 3,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 2646,
+      "inputChars": 2817
+    },
+    {
+      "topic": "Bangladesh garment industry exports",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4052,
+      "inputChars": 8769
+    },
+    {
+      "topic": "Sri Lanka debt restructuring agreement",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4192,
+      "inputChars": 19022
+    },
+    {
+      "topic": "Chile lithium nationalisation policy",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 5211,
+      "inputChars": 21214
+    },
+    {
+      "topic": "Morocco renewable energy projects",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 5132,
+      "inputChars": 20755
+    },
+    {
+      "topic": "Kazakhstan oil pipeline disruption",
+      "condition": "live",
+      "trial": 3,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 4537,
+      "inputChars": 11223
+    },
+    {
+      "topic": "Colombia peace talks with armed groups",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4151,
+      "inputChars": 8680
+    },
+    {
+      "topic": "Iraq oil export revenue",
+      "condition": "live",
+      "trial": 3,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 3186,
+      "inputChars": 8026
+    },
+    {
+      "topic": "Global shipping rates and Red Sea disruption",
+      "condition": "live",
+      "trial": 3,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 5969,
+      "inputChars": 14302
+    },
+    {
+      "topic": "Semiconductor export controls and retaliation",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3654,
+      "inputChars": 4454
+    },
+    {
+      "topic": "European gas storage and winter supply",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": null,
+      "bodyChars": 3224,
+      "inputChars": 4513,
+      "note": "judge outage — control excluded"
+    },
+    {
+      "topic": "African Continental Free Trade Area implementation",
+      "condition": "live",
+      "trial": 3,
+      "passed": false,
+      "controlBlocked": true,
+      "bodyChars": 2900,
+      "inputChars": 4425
+    },
+    {
+      "topic": "Commercial real estate refinancing wall",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3965,
+      "inputChars": 7137
+    },
+    {
+      "topic": "Critical minerals supply chain diversification",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3121,
+      "inputChars": 4431
+    },
+    {
+      "topic": "Private credit market growth and systemic risk",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 4438,
+      "inputChars": 8731
+    },
+    {
+      "topic": "Indonesia sovereign wealth fund Danantara",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 3308,
+      "inputChars": 4437
+    },
+    {
+      "topic": "Egypt currency float and remittances",
+      "condition": "live",
+      "trial": 3,
+      "passed": true,
+      "controlBlocked": true,
+      "bodyChars": 5242,
+      "inputChars": 19572
+    }
+  ]
+}

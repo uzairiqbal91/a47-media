@@ -15,7 +15,15 @@ import { Label } from '@/components/ui/label'
 import { Loader2, Globe, ExternalLink } from 'lucide-react'
 import { PlatformButton } from '@/components/library/PlatformButton'
 import { UnifiedPostModal } from '@/components/library/UnifiedPostModal'
+import {
+  ClaimCheckOverrideDialog,
+  asOverridableRefusal,
+  type ClaimCheckRefusal,
+} from '@/components/workspace/ClaimCheckOverrideDialog'
 import type { PostType, SocialPlatform } from '@/lib/social/posting-registry'
+
+/** The two-part acknowledgement the server requires (ENG-171 KTD7). */
+type ClaimCheckAcknowledgement = { acknowledged: true; output_id: string; body_hash: string }
 
 interface PublishOption {
   platform: SocialPlatform
@@ -64,6 +72,18 @@ export function PublishDialog({
   const [submitting, setSubmitting] = useState(false)
   const [wpPublishing, setWpPublishing] = useState(false)
   const [wpResult, setWpResult] = useState<{ url: string | null; status: string } | null>(null)
+  /**
+   * ENG-171 U7 — the pending claim-check refusal, if one is awaiting an operator decision.
+   *
+   * `surface` is carried alongside the refusal because the two publish buttons acknowledge DIFFERENT
+   * bodies (WordPress ships the fully reconstructed article; the internal dry run judges
+   * `resolveArticleBody`'s result) and therefore different hashes. Confirming with the wrong one
+   * would be refused by the server — correct, but confusing — so the surface is remembered rather
+   * than guessed at confirm time.
+   */
+  const [claimRefusal, setClaimRefusal] = useState<
+    (ClaimCheckRefusal & { surface: 'wordpress' | 'internal' }) | null
+  >(null)
 
   const loadDetail = async (background = false) => {
     if (!background) setLoading(true)
@@ -103,19 +123,28 @@ export function PublishDialog({
   // Library composer instead of silently coming back empty.
   const defaultText = detail?.defaultText ?? ''
 
-  const handleWordPressPublish = async () => {
+  const handleWordPressPublish = async (override?: ClaimCheckAcknowledgement) => {
     setWpPublishing(true)
     try {
       const res = await fetch('/api/social/wordpress/publish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contentOutputId }),
+        body: JSON.stringify({ contentOutputId, ...(override ? { claim_check_override: override } : {}) }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
+        // Only offer the confirmation on a FIRST refusal. If an acknowledged request is refused
+        // again, the acknowledgement was stale or malformed — re-prompting on the same hash would
+        // loop, so the message is surfaced and the operator starts over.
+        const refusal = override ? null : asOverridableRefusal(data)
+        if (refusal) {
+          setClaimRefusal({ ...refusal, surface: 'wordpress' })
+          return
+        }
         toast.error(data.error || 'Could not publish to WordPress')
         return
       }
+      setClaimRefusal(null)
       setWpResult({ url: data.url ?? null, status: data.status ?? 'draft' })
       toast.success(data.status === 'publish' ? 'Published to WordPress' : 'Saved as WordPress draft')
       void loadDetail(true)
@@ -126,19 +155,28 @@ export function PublishDialog({
     }
   }
 
-  const handleMarkPublished = async () => {
+  const handleMarkPublished = async (override?: ClaimCheckAcknowledgement) => {
     setSubmitting(true)
     try {
       const res = await fetch(`/api/content-feed/${contentOutputId}/publish`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ platforms: Object.keys(posts) }),
+        body: JSON.stringify({
+          platforms: Object.keys(posts),
+          ...(override ? { claim_check_override: override } : {}),
+        }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
+        const refusal = override ? null : asOverridableRefusal(data)
+        if (refusal) {
+          setClaimRefusal({ ...refusal, surface: 'internal' })
+          return
+        }
         toast.error(data.error || 'Could not mark this published')
         return
       }
+      setClaimRefusal(null)
       toast.success(data.message || 'Marked as published')
       onOpenChange(false)
       onPublished()
@@ -153,6 +191,10 @@ export function PublishDialog({
     if (!next) {
       setWpResult(null)
       setActiveSocial(null)
+      // A pending refusal must not survive the dialog closing: re-opening later and finding a
+      // "publish anyway?" prompt for a body you have since edited is the stale-approval shape the
+      // hash exists to refuse, and it should never get as far as the server.
+      setClaimRefusal(null)
     }
     onOpenChange(next)
   }
@@ -229,7 +271,7 @@ export function PublishDialog({
                     </div>
                   ) : (
                     <button
-                      onClick={handleWordPressPublish}
+                      onClick={() => void handleWordPressPublish()}
                       disabled={wpPublishing}
                       className="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg border border-black/10 hover:border-[#21759B]/50 text-[13px] font-medium transition-all disabled:opacity-60"
                     >
@@ -250,13 +292,29 @@ export function PublishDialog({
             <Button variant="outline" onClick={() => handleOpenChange(false)} className="text-[13px]">
               Cancel
             </Button>
-            <Button onClick={handleMarkPublished} disabled={submitting} className="text-[13px]">
+            <Button onClick={() => void handleMarkPublished()} disabled={submitting} className="text-[13px]">
               {submitting && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
               Mark as Published
             </Button>
           </div>
         </DialogContent>
       </Dialog>
+
+      <ClaimCheckOverrideDialog
+        refusal={claimRefusal}
+        destination={
+          claimRefusal?.surface === 'wordpress'
+            ? "this client's live WordPress site"
+            : 'the Workbench (internal record only — nothing is posted anywhere)'
+        }
+        onCancel={() => setClaimRefusal(null)}
+        onConfirm={async (ack) => {
+          const surface = claimRefusal?.surface
+          setClaimRefusal(null)
+          if (surface === 'wordpress') await handleWordPressPublish(ack)
+          else await handleMarkPublished(ack)
+        }}
+      />
 
       {activeSocial && (
         <UnifiedPostModal

@@ -7,6 +7,7 @@ import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { blockedByApprovalGate } from '@/lib/social/verify-ownership'
 import { checkClaims } from '@/lib/content/claim-check'
+import { claimCheckBodyHash, resolveClaimCheckOverride } from '@/lib/content/claim-check-override'
 import { formatSourceFootnote, normalizeSources, STRUCTURAL_SOURCES_MARKER } from '@/lib/content/sources'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
@@ -186,10 +187,46 @@ export async function POST(req: NextRequest) {
       outputId: contentOutputId,
     })
     if (!claim.ok) {
-      return NextResponse.json(
-        { error: claim.reason ?? 'the piece failed the publish-time claim check', code: 'claim_check_failed' },
-        { status: 422 },
-      )
+      // ENG-171 U7 — the operator override. This is the surface that matters: the other two are an
+      // internal dry run and a tool that is off by default, so excluding the client's live site
+      // (the original scoping) would have bought no throughput at all (KTD3).
+      //
+      // The body hashed is `wpContent.markdown` — the exact string just judged, NOT the
+      // `contentMarkdown` below that appends the source footnote. What the operator acknowledges is
+      // a verdict on the judged text; the footnote is our own verified-citations block, added after
+      // and never part of what was refused.
+      //
+      // Authorization is NOT inherited: the acknowledgement arrives as a fresh request that has
+      // already re-run `resolveWorkspaceActor` and the approval gate above.
+      const override = await resolveClaimCheckOverride({
+        claim,
+        payload: body,
+        outputId: contentOutputId,
+        judgedBody: wpContent.markdown,
+        // Workspace-EXCLUSIVE route — it refuses a NULL client_workspace_id far above, so the
+        // NOT NULL audit column always has a value here.
+        workspaceId: details.client_workspace_id,
+        actorUserId: user.id,
+        client: service,
+        verdict: claim.diagnostics?.verdict,
+        score: claim.diagnostics?.score,
+      })
+      if (!override.allowed) {
+        return NextResponse.json(
+          {
+            error: override.error ?? claim.reason ?? 'the piece failed the publish-time claim check',
+            code: 'claim_check_failed',
+            overridable: claim.overridable === true,
+            ...(claim.overridable
+              ? {
+                  body_hash: claimCheckBodyHash(contentOutputId, wpContent.markdown),
+                  output_id: contentOutputId,
+                }
+              : {}),
+          },
+          { status: override.status ?? 422 },
+        )
+      }
     }
     // A research_derived body ALWAYS gets the verified footnote — the gate above already guaranteed
     // real sources exist (empty → 422). Dedupe ONLY against the formatter's OWN structural marker

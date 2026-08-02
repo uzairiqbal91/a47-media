@@ -1,0 +1,345 @@
+{
+  "corpusPath": "scripts/corpus/corpus.json",
+  "trials": 5,
+  "configNames": [
+    "balanced-sonnet5"
+  ],
+  "records": [
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 1,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 1,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 1,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 2,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 2,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 2,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 3,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 3,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 3,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 4,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 4,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 4,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 5,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 5,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 5,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 105,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 106,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 107,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 105,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 106,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 107,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 105,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 106,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 107,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 205,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 206,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 207,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 205,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 206,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 207,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 205,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 206,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 207,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 305,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 306,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-001",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 307,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 305,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 306,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-005",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 307,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 305,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 306,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    },
+    {
+      "itemId": "broken-009",
+      "kind": "broken",
+      "configName": "balanced-sonnet5",
+      "trial": 307,
+      "blocked": null,
+      "note": "judge outage — excluded, NOT counted as a block"
+    }
+  ]
+}

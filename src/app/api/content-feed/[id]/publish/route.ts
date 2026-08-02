@@ -4,7 +4,16 @@ import { resolveWorkspaceActor, requireOnboarded } from '@/lib/workspace/resolve
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { checkClaims } from '@/lib/content/claim-check'
+import { claimCheckBodyHash, resolveClaimCheckOverride } from '@/lib/content/claim-check-override'
 import { resolveArticleBody } from '@/lib/content/article-body'
+
+// The publish-time claim check runs an LLM judge INSIDE this request. ENG-171 moved that judge to
+// a reasoning model with its own 60s per-call ceiling (`CLAIM_CHECK_TIMEOUT_MS`), measured at ~11s
+// median and 17.9s on the largest article. Without a declared ceiling here the route inherits the
+// platform default, so the judge's own budget could outlive the function that is waiting on it —
+// the block would surface as a dead request rather than as the fail-closed 422 the gate intends.
+// 300s matches the WordPress publish route and the repo-wide ceiling.
+export const maxDuration = 300
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -42,6 +51,11 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  // The request body is OPTIONAL — this route has always accepted a bare POST, and it still must.
+  // Its only content is ENG-171's `claim_check_override` acknowledgement; a missing or unparseable
+  // body reads as "no acknowledgement offered", which is exactly today's behavior.
+  const overridePayload: unknown = await req.json().catch(() => null)
 
   // Service client for the reads/writes; authorization is done explicitly below, not via RLS.
   const service = await createServiceClient()
@@ -126,10 +140,41 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       outputId: co.id,
     })
     if (!claim.ok) {
-      return NextResponse.json(
-        { error: claim.reason ?? 'the piece failed the publish-time claim check', code: 'claim_check_failed' },
-        { status: 422 },
-      )
+      // ENG-171 U7 — a COMPLETED adverse verdict becomes an operator confirmation; a judge FAILURE
+      // stays a hard stop (KTD8). The acknowledgement is re-authorized by the whole route above:
+      // this is a fresh request, so `resolveWorkspaceActor` and the onboarding gate have already run
+      // again. It does NOT inherit authorization from the refused request.
+      //
+      // `co.client_workspace_id` is guaranteed non-null here — the route 403s on a workspace-less
+      // row well before this point — so the audit row always has the NOT NULL column it needs. It is
+      // still passed through the fail-closed check rather than asserted, because a future change to
+      // that early return would otherwise silently produce unrecorded overrides.
+      const override = await resolveClaimCheckOverride({
+        claim,
+        payload: overridePayload,
+        outputId: co.id,
+        judgedBody: resolvedBody.body,
+        workspaceId: co.client_workspace_id,
+        actorUserId: user.id,
+        client: service,
+        verdict: claim.diagnostics?.verdict,
+        score: claim.diagnostics?.score,
+      })
+      if (!override.allowed) {
+        return NextResponse.json(
+          {
+            error: override.error ?? claim.reason ?? 'the piece failed the publish-time claim check',
+            code: 'claim_check_failed',
+            // The UI needs all three to offer "publish anyway?": whether it MAY, what to say, and
+            // which exact body the confirmation applies to.
+            overridable: claim.overridable === true,
+            ...(claim.overridable
+              ? { body_hash: claimCheckBodyHash(co.id, resolvedBody.body), output_id: co.id }
+              : {}),
+          },
+          { status: override.status ?? 422 },
+        )
+      }
     }
   }
 

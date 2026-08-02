@@ -74,6 +74,10 @@ beforeEach(() => {
 afterEach(() => {
   fetchSpy.mockRestore()
   warnSpy.mockRestore()
+  // The kill switch is process-global. `beforeEach` clears it for the NEXT test in this file, which
+  // leaves the last test's value set when the file ends — a worker exiting with the claim check
+  // globally disabled is the "gate silently off, everything green" shape. Clear it on the way out.
+  delete process.env.CLAIM_CHECK_ENABLED
 })
 
 describe('checkClaims', () => {
@@ -183,9 +187,11 @@ describe('checkClaims', () => {
     expect(String(arg.question ?? '')).not.toContain('THE BODY TEXT')
     // Outlet labels are declared MEANINGFUL so the judge is not told "outlets none matter" (AE7 fix).
     expect(arg.considerSourceLabels).toBe(true)
-    // Default model is the stronger Sonnet (KTD10).
+    // The default model is the stronger one (ENG-90 KTD10). ENG-171 U6 moved it from Sonnet 4.5 to
+    // Opus 5 on measured evidence: Sonnet 4.5 published two planted misattributions consistently,
+    // and no instruction variant or vote count recovered them.
     expect(arg.model).toBe(CLAIM_CHECK_MODEL)
-    expect(CLAIM_CHECK_MODEL).toBe('anthropic/claude-sonnet-4.5')
+    expect(CLAIM_CHECK_MODEL).toBe('anthropic/claude-opus-5')
   })
 
   it('honors a model override', async () => {
@@ -506,5 +512,125 @@ describe('U6 — the instruction gates facts and attributions only (ENG-135 R4)'
     })
     expect(r.ok).toBe(false)
     expect(r.reason).toContain('verified sources do not support')
+  })
+})
+
+/**
+ * ENG-171 U7 / KTD8 — `overridable` is the ONE bit three publish surfaces gate the operator's
+ * "publish anyway?" confirmation on. Getting it wrong in the true direction turns a judge OUTAGE
+ * into a waved-through publish, which is precisely what fail-closed exists to prevent.
+ *
+ * These assertions live here, at the derivation, and not only at the routes: the route-level suite
+ * (`__tests__/api/claim-check-override-surfaces.test.ts`) mocks `@/lib/content/claim-check`
+ * wholesale, so it pins how a surface REACTS to the bit and can say nothing about how the bit is
+ * produced. Before this block, no test asserted the field at all.
+ *
+ * Every non-adverse path is asserted `!== true` rather than `=== false`, because the no-op paths
+ * legitimately omit the field: what must never happen is any path other than a completed adverse
+ * verdict reading as overridable.
+ */
+describe('U7 — `overridable` is true ONLY for a completed adverse verdict (KTD8)', () => {
+  it('a completed `unsupported` verdict IS overridable — a human may acknowledge this one', async () => {
+    judgeMock.mockResolvedValue(UNSUPPORTED)
+    const r = await checkClaims({ body: 'body', sources: NYPOST_SOURCES, contentClass: 'factual' })
+    expect(r.ok).toBe(false)
+    expect(r.overridable).toBe(true)
+    expect(r.diagnostics?.judgeFailed).toBe(false)
+  })
+
+  it('a completed `unclear` verdict IS overridable — it is adverse, but it is a JUDGEMENT', async () => {
+    judgeMock.mockResolvedValue(UNCLEAR)
+    const r = await checkClaims({ body: 'body', sources: NYPOST_SOURCES, contentClass: 'factual' })
+    expect(r.ok).toBe(false)
+    expect(r.overridable).toBe(true)
+    expect(r.diagnostics?.judgeFailed).toBe(false)
+  })
+
+  it('the fail-closed sentinel is NOT overridable — nobody may wave through an unjudged piece', async () => {
+    judgeMock.mockResolvedValue(CLOSED)
+    const r = await checkClaims({ body: 'body', sources: NYPOST_SOURCES, contentClass: 'factual' })
+    expect(r.ok).toBe(false)
+    expect(r.overridable).toBe(false)
+    expect(r.diagnostics?.judgeFailed).toBe(true)
+  })
+
+  it('a judge THROW is NOT overridable', async () => {
+    judgeMock.mockRejectedValue(new Error('provider 503'))
+    const r = await checkClaims({ body: 'body', sources: NYPOST_SOURCES, contentClass: 'factual' })
+    expect(r.ok).toBe(false)
+    expect(r.overridable).toBe(false)
+    expect(r.diagnostics?.judgeFailed).toBe(true)
+    // A throw never reaches a trial, so there is no partial vote record to mistake for one.
+    expect(r.diagnostics?.trialVerdicts).toEqual([])
+  })
+
+  it('a vote-N config whose every trial fails is NOT overridable', async () => {
+    judgeMock.mockResolvedValue(CLOSED)
+    const r = await checkClaims({
+      body: 'body',
+      sources: NYPOST_SOURCES,
+      contentClass: 'factual',
+      config: 'vote3',
+    })
+    expect(r.ok).toBe(false)
+    expect(r.overridable).toBe(false)
+    expect(r.diagnostics?.judgeFailed).toBe(true)
+    expect(judgeMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('a passing verdict is not overridable — there is nothing to override', async () => {
+    judgeMock.mockResolvedValue(SUPPORTED)
+    const r = await checkClaims({ body: 'body', sources: NYPOST_SOURCES, contentClass: 'factual' })
+    expect(r.ok).toBe(true)
+    expect(r.overridable).not.toBe(true)
+  })
+
+  it('NO no-op skip path reports overridable — the judge never ran on any of them', async () => {
+    const skips: Array<[string, () => Promise<{ ok: boolean; overridable?: boolean }>]> = [
+      ['creative class', () => checkClaims({ body: 'b', sources: NYPOST_SOURCES, contentClass: 'creative' })],
+      [
+        'factual_unverified class',
+        () => checkClaims({ body: 'b', sources: NYPOST_SOURCES, contentClass: 'factual_unverified' }),
+      ],
+      ['null class', () => checkClaims({ body: 'b', sources: NYPOST_SOURCES, contentClass: null })],
+      ['empty body', () => checkClaims({ body: '   ', sources: NYPOST_SOURCES, contentClass: 'factual' })],
+      [
+        'no verified excerpts',
+        () =>
+          checkClaims({
+            body: 'b',
+            sources: [{ url: 'https://nypost.com/x', source_name: 'New York Post' }] as Source[],
+            contentClass: 'factual',
+          }),
+      ],
+      [
+        'pre-fix evidence only',
+        () =>
+          checkClaims({
+            body: 'b',
+            sources: [
+              { url: 'https://nypost.com/x', source_name: 'New York Post', excerpt: 'e', excerpt_hash: 'h' },
+            ] as Source[],
+            contentClass: 'factual',
+          }),
+      ],
+    ]
+
+    for (const [label, run] of skips) {
+      const r = await run()
+      expect(r.ok, label).toBe(true)
+      expect(r.overridable, label).not.toBe(true)
+    }
+    expect(judgeMock).not.toHaveBeenCalled()
+  })
+
+  it('the kill switch is not an override channel either', async () => {
+    // The env var is cleared by `afterEach`, which runs even when a test throws — see the note
+    // there. This is the last test in the file, so that teardown is what stops the switch escaping.
+    process.env.CLAIM_CHECK_ENABLED = 'false'
+    const r = await checkClaims({ body: 'body', sources: NYPOST_SOURCES, contentClass: 'factual' })
+    expect(r.ok).toBe(true)
+    expect(r.overridable).not.toBe(true)
+    expect(judgeMock).not.toHaveBeenCalled()
   })
 })

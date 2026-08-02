@@ -481,6 +481,33 @@ function finalizeAuthoredRefusal(
   return (registration?.renderSafeResult(result) ?? result) as ToolExecutionResult
 }
 
+/**
+ * ENG-171 U7 — THE AGENT MAY NEVER ACKNOWLEDGE A CLAIM-CHECK REFUSAL ON ITS OWN BEHALF.
+ *
+ * On the two human publish surfaces a COMPLETED adverse claim-check verdict becomes a
+ * "publish anyway?" confirmation. There is nobody at the keyboard mid-agent-run, so here an adverse
+ * verdict comes back as a refusal the agent must SURFACE — never as something it may wave through.
+ * A model that learned to append this field would retire the gate for every autonomous publish, and
+ * it would look like the gate was working right up until it wasn't.
+ *
+ * READS THE RAW ARGS, BEFORE VALIDATION. `registration.inputSchema.safeParse()` strips unknown keys,
+ * so a check placed downstream of it inspects an object the field has already been removed from and
+ * can never fire. Stripping is safe by accident today; it stops being safe the moment any schema
+ * gains `.passthrough()`, and "safe because a validator happens to drop it" is not a guarantee worth
+ * resting a publish gate on.
+ *
+ * CALLED FROM BOTH ENTRY POINTS. `publish_content` is an EFFECT tool, so `executeAgentTool`
+ * delegates it to `executeAgentEffectTool` before the local dispatcher is reached. A guard on one
+ * path only would be dead code on the path that actually runs.
+ */
+function claimCheckOverrideRefusal(args: Record<string, unknown>): string | null {
+  if (args?.claim_check_override == null) return null
+  return (
+    'A claim-check override cannot be issued by the agent. Report the refusal to the operator — ' +
+    'only a person can publish a piece over a failed claim check.'
+  )
+}
+
 const EFFECT_TOOL_NAMES = new Set<AgentToolName>([
   'publish_content',
   'render_video',
@@ -505,6 +532,10 @@ export async function executeAgentTool(
   const registration = getAgentToolRegistration(toolName)
   try {
     if (!registration) return finalizeToolFailure(undefined, 'unknown_tool')
+
+    // ENG-171 U7 — refused on the RAW args, before validation strips unknown keys.
+    const overrideRefusal = claimCheckOverrideRefusal(args)
+    if (overrideRefusal) return finalizeAuthoredRefusal(registration, overrideRefusal)
 
     if (DRAFTING_TOOLS.has(toolName)) {
       const blocked = blockingUrls(context?.urls)
@@ -687,6 +718,10 @@ export async function executeAgentEffectTool(
   const registration = getAgentToolRegistration(toolName)
   try {
     if (!registration) return finalizeToolFailure(undefined, 'unknown_tool')
+
+    // ENG-171 U7 — refused on the RAW args, before validation strips unknown keys.
+    const overrideRefusal = claimCheckOverrideRefusal(args)
+    if (overrideRefusal) return finalizeAuthoredRefusal(registration, overrideRefusal)
 
     if (DRAFTING_TOOLS.has(toolName)) {
       const blocked = blockingUrls(context?.urls)
@@ -1509,6 +1544,11 @@ async function executePublishContent(
   const contentOutputId = String(args.content_output_id)
   const platforms = args.platforms as string[] | undefined
 
+  // ENG-171 U7 — the agent-cannot-self-acknowledge refusal lives in `claimCheckOverrideRefusal`,
+  // called from BOTH dispatchers on the RAW args. It cannot live here: `publish_content` is an
+  // effect tool, and by the time execution reaches this function the input schema has already
+  // stripped `claim_check_override`, so a check on `args` here can never fire.
+
   if (!Array.isArray(platforms) || platforms.length === 0) {
     return { success: false, error: 'platforms array is required' }
   }
@@ -1554,7 +1594,24 @@ async function executePublishContent(
       outputId: contentOutputId,
     })
     if (!claim.ok) {
-      return { success: false, error: claim.reason ?? 'the piece failed the publish-time claim check' }
+      // No override branch here BY DESIGN (see the top-of-function refusal). The verdict comes back
+      // as a refusal for the agent to SURFACE, never as something it may act on.
+      //
+      // But the two verdicts need different things from the operator, so the refusal says which one
+      // this is. A COMPLETED adverse verdict is a judgement a person may overrule from the
+      // workspace; a judge FAILURE is an outage nobody may overrule (KTD8). Collapsing them into
+      // one message left the operator at a dead end on ~6% of factual pieces — the agent would
+      // report "revise the piece" for a block a human was entitled to clear in one click. This adds
+      // information the HTTP surfaces already return in `overridable`; it grants the agent nothing.
+      const base = claim.reason ?? 'the piece failed the publish-time claim check'
+      // Deliberately does NOT name a specific "publish anyway" button. The audited override exists
+      // on the two body surfaces (content-feed and the client's WordPress site); `publish_content`
+      // targets social platforms, so promising a one-click clear here could send the operator to a
+      // surface where no `claim_check_override` audit row is ever written.
+      const routeToHuman = claim.overridable
+        ? ' The judge returned this verdict, and only a person may overrule it — the agent cannot. Report the verdict to the operator and let them decide.'
+        : ' This one is not overridable by anyone — the judge never returned a verdict, so nothing has checked this piece. Report the outage and retry later.'
+      return { success: false, error: base + routeToHuman }
     }
   }
 
