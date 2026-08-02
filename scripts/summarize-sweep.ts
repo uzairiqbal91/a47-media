@@ -39,7 +39,7 @@
  */
 
 import { readFileSync, existsSync } from 'fs'
-import { basename } from 'path'
+import { basename, resolve } from 'path'
 import {
   formatSummary,
   summarizeCalibration,
@@ -79,7 +79,23 @@ function stampedKey(c: StampedConfig): string {
 function main() {
   const args = process.argv.slice(2)
   const poolUnstamped = args.includes('--pool-unstamped')
-  const files = args.filter((a) => !a.startsWith('--') && a.endsWith('.json') && existsSync(a))
+  const requested = args.filter((a) => !a.startsWith('--') && a.endsWith('.json'))
+  // A misspelled path used to vanish here, leaving a confident report computed over fewer files than
+  // the operator named — and a smaller denominator prints a TIGHTER R2 bound, i.e. more confidence
+  // than the evidence supports. Refuse instead. Duplicates are refused for the same reason: passing
+  // one file twice double-counts every trial in it.
+  const missing = requested.filter((a) => !existsSync(a))
+  if (missing.length > 0) {
+    console.error(`No such result file(s):\n${missing.map((m) => `  ${m}`).join('\n')}`)
+    process.exit(1)
+  }
+  const seen = new Set<string>()
+  const duplicates = requested.filter((a) => (seen.has(resolve(a)) ? true : (seen.add(resolve(a)), false)))
+  if (duplicates.length > 0) {
+    console.error(`The same result file was passed more than once:\n${duplicates.map((d) => `  ${d}`).join('\n')}`)
+    process.exit(1)
+  }
+  const files = requested
   if (files.length === 0) {
     console.error('usage: npx tsx scripts/summarize-sweep.ts [--pool-unstamped] <per-trial-record.json> [...]')
     process.exit(1)
@@ -99,6 +115,17 @@ function main() {
    * noise. The provenance block above the rows already lists the full paths.
    */
   const labels = new Map<string, string>()
+  /**
+   * Basenames shared by more than one input. For those, the label falls back to the full path:
+   * two rows printing byte-identical headers is the same confusion as pooling them, one step later —
+   * and the outcome block would then name an ACCEPTED configuration by a label that also matches a
+   * REJECTED row. Disambiguate only on collision, so the common case stays readable.
+   */
+  const collidingBasenames = new Set(
+    files
+      .map((f) => basename(f))
+      .filter((b, i, all) => all.indexOf(b) !== i),
+  )
 
   for (const file of files) {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
@@ -121,14 +148,15 @@ function main() {
         key = stampedKey(hit)
       } else if (poolUnstamped) {
         key = `${r.configName}  (unstamped runs, POOLED by name — --pool-unstamped)`
-        unstampedSources.set(key, (unstampedSources.get(key) ?? new Set()).add(basename(file)))
+        unstampedSources.set(key, (unstampedSources.get(key) ?? new Set()).add(file))
       } else {
         // Scoped by the FULL path, displayed by basename. Two result files can share a basename —
         // the same run compared across worktrees is the obvious case, and this repo uses them — and
         // keying on the display string would silently re-pool the very configurations this scoping
         // exists to separate, printing one averaged rate with a single file named above it.
         key = `${r.configName}  (unstamped run · ${file})`
-        labels.set(key, `${r.configName}  (unstamped run · ${basename(file)})`)
+        const shown = collidingBasenames.has(basename(file)) ? file : basename(file)
+        labels.set(key, `${r.configName}  (unstamped run · ${shown})`)
         unstampedSources.set(key, (unstampedSources.get(key) ?? new Set()).add(file))
       }
 

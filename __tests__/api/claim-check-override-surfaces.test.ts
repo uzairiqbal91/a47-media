@@ -501,8 +501,11 @@ describe('publish_content agent tool — the agent cannot acknowledge on its own
     const result = await runTool({ content_output_id: CO, platforms: ['linkedin'] })
     expect(result.success).toBe(false)
     expect(String(result.error)).toMatch(/not overridable by anyone/i)
-    // The outage message must NOT invite anyone to overrule it.
+    // BOTH negatives, on the branch where it matters most. An outage is the fail-open this design
+    // exists to prevent, so the message must neither invite an overrule nor name a "publish anyway"
+    // affordance. Asserting only the positive above would stay green if either phrase came back.
     expect(String(result.error)).not.toMatch(/only a person may overrule it/i)
+    expect(String(result.error)).not.toMatch(/publish it anyway/i)
     expect(auditRows()).toHaveLength(0)
   })
 })

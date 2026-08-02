@@ -788,22 +788,6 @@ const DEFAULT_CORPUS_PATH = 'scripts/corpus/corpus.json'
  * `NaN < 3` is FALSE — so a typo'd value would sail past a naive bounds check and then make every
  * `< minTrials` test inside `rateFor` false, marking every item as having enough trials.
  */
-/**
- * `--trials=N`. Refused rather than coerced: `Number('abc')` is NaN and `Number('')` is 0, and both
- * silently discard the count the operator asked for. The top-up loop would then backfill to
- * `minTrials`, so the measurement stays honest — but the run is no longer the one that was
- * requested, and nothing says so.
- */
-function resolveTrials(raw: string | undefined): number {
-  if (raw === undefined) return 3
-  const n = Number(raw)
-  if (raw.trim() === '' || !Number.isFinite(n) || !Number.isInteger(n) || n < 1) {
-    console.error(`--trials=${JSON.stringify(raw)} must be an integer >= 1.`)
-    process.exit(1)
-  }
-  return n
-}
-
 function resolveMinTrials(raw: string | undefined): number {
   if (raw === undefined) return MIN_TRIALS_FOR_RATE
   const refuse = (why: string): never => {
@@ -829,6 +813,22 @@ function resolveMinTrials(raw: string | undefined): number {
  * ground; regenerating any part of it between labelling and sweeping invalidates three people's
  * labels, which is the single most expensive mistake available in this plan.
  */
+/**
+ * `--trials=N`. Refused rather than coerced: `Number('abc')` is NaN and `Number('')` is 0, and both
+ * silently discard the count the operator asked for. The top-up loop would then backfill to
+ * `minTrials`, so the measurement stays honest — but the run is no longer the one that was
+ * requested, and nothing says so.
+ */
+function resolveTrials(raw: string | undefined): number {
+  if (raw === undefined) return 3
+  const n = Number(raw)
+  if (raw.trim() === '' || !Number.isFinite(n) || !Number.isInteger(n) || n < 1) {
+    console.error(`--trials=${JSON.stringify(raw)} must be an integer >= 1.`)
+    process.exit(1)
+  }
+  return n
+}
+
 async function runCalibration(): Promise<void> {
   const corpusPath = flag('corpus') || DEFAULT_CORPUS_PATH
   const trials = resolveTrials(flag('trials'))
