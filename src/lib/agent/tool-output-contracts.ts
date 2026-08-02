@@ -51,6 +51,15 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     confidenceScore: z.number(),
     article: z.string(),
     gatedForApproval: z.boolean(),
+    // ENG-179 U5 — the queued-graphic honesty markers. `executeGenerateFullPipeline` sets these
+    // deliberately when the picture is still rendering, and this schema STRIPS what it does not
+    // declare, so omitting them deleted them before the model ever saw them — while the prompt's
+    // GRAPHICS HONESTY rule points the model at a `queued: true` field that then never arrived.
+    // The agent reported a queued graphic as created, which is the exact failure U5 exists to stop.
+    queued: z.literal(true).optional(),
+    queuedWork: z.literal('graphic_image').optional(),
+    status: z.literal('queued').optional(),
+    note: z.string().max(8_000).optional(),
   })),
   get_workspace_status: outputSchema(z.object({
     stats: looseStatusObject,
@@ -399,6 +408,13 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     confidenceScore: safeNumber,
     article: safeText,
     gatedForApproval: safeBoolean,
+    // ENG-179 U5 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS. This layer strips on the
+    // projection pass and then re-validates strictly, so a field declared in only one of the two
+    // is still deleted before the model sees it.
+    queued: safeOptional(safeValue(z.literal(true))),
+    queuedWork: safeOptional(safeValue(z.literal('graphic_image'))),
+    status: safeOptional(safeValue(z.literal('queued'))),
+    note: safeOptional(safeText),
   })),
   get_workspace_status: safeOutputContract(safeObject({
     stats: safeObject({
