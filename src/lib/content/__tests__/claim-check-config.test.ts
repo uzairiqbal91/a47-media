@@ -76,12 +76,28 @@ describe('claim-check configuration registry', () => {
     expect(() => resolveClaimCheckConfig('narrow-checkabel')).toThrow(/unknown claim-check config/)
   })
 
-  it('defaults to the shipped config when none is given', () => {
+  it('defaults to the shipped config, which IS ENG-171 U5’s measured winner', () => {
+    // Pinned deliberately. The pair behind this object — 4% false flags, 155/155 detection — cost
+    // three people half a day each to establish, and every field here was chosen by measurement:
+    // `balanced` was the only instruction that did not trade one rate for the other, and Opus 5 was
+    // the ONLY thing that recovered the two breaks Sonnet 4.5 published consistently. A change that
+    // reaches this object without a re-measurement should fail here first.
     expect(resolveClaimCheckConfig(undefined)).toBe(SHIPPED_CLAIM_CHECK_CONFIG)
     expect(SHIPPED_CLAIM_CHECK_CONFIG).toMatchObject({
+      instruction: 'balanced',
+      judgeTrials: 1,
+      unclear: 'block',
+      model: 'anthropic/claude-opus-5',
+    })
+  })
+
+  it('keeps the PRE-ENG-171 gate reproducible, so the 31%/90% baseline can be re-measured', () => {
+    // A baseline you can no longer re-run is a memory, not a measurement.
+    expect(CLAIM_CHECK_CONFIGS['pre-eng171']).toMatchObject({
       instruction: 'shipped',
       judgeTrials: 1,
       unclear: 'block',
+      model: 'anthropic/claude-sonnet-4.5',
     })
   })
 
@@ -136,7 +152,17 @@ describe('the config actually reaches the judge', () => {
   it('sends the SHIPPED instruction when no config is given — byte-identical to the pure builder', async () => {
     judgeMock.mockResolvedValue(SUPPORTED)
     await checkClaims(ARGS)
-    expect(capturedQuestion()).toBe(buildInstruction('shipped'))
+    expect(capturedQuestion()).toBe(buildInstruction(SHIPPED_CLAIM_CHECK_CONFIG.instruction))
+    // …and that is the `balanced` variant post-U6, not the pre-ENG-171 wording.
+    expect(capturedQuestion()).toBe(buildInstruction('balanced'))
+    expect(capturedQuestion()).not.toBe(buildInstruction('shipped'))
+  })
+
+  it('sends the shipped TIMEOUT, so a reasoning judge is not cut off mid-answer', async () => {
+    // U2's Haiku path keeps judgeGrounded's 15s default; the U8 path needs more and says so.
+    judgeMock.mockResolvedValue(SUPPORTED)
+    await checkClaims(ARGS)
+    expect((judgeMock.mock.calls[0][0] as { timeoutMs?: number }).timeoutMs).toBe(60_000)
   })
 
   it('a config that changes ONLY the instruction produces a DIFFERENT captured prompt', async () => {

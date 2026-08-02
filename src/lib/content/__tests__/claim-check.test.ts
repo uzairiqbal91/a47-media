@@ -183,9 +183,11 @@ describe('checkClaims', () => {
     expect(String(arg.question ?? '')).not.toContain('THE BODY TEXT')
     // Outlet labels are declared MEANINGFUL so the judge is not told "outlets none matter" (AE7 fix).
     expect(arg.considerSourceLabels).toBe(true)
-    // Default model is the stronger Sonnet (KTD10).
+    // The default model is the stronger one (ENG-90 KTD10). ENG-171 U6 moved it from Sonnet 4.5 to
+    // Opus 5 on measured evidence: Sonnet 4.5 published two planted misattributions consistently,
+    // and no instruction variant or vote count recovered them.
     expect(arg.model).toBe(CLAIM_CHECK_MODEL)
-    expect(CLAIM_CHECK_MODEL).toBe('anthropic/claude-sonnet-4.5')
+    expect(CLAIM_CHECK_MODEL).toBe('anthropic/claude-opus-5')
   })
 
   it('honors a model override', async () => {

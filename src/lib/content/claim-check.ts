@@ -49,14 +49,17 @@ import {
 } from './claim-check-config'
 
 /**
- * Default judge model — Sonnet, DELIBERATELY STRONGER than the source judge's Haiku (KTD10).
+ * The judge model, DELIBERATELY STRONGER than the source judge's Haiku (ENG-90 KTD10).
  *
  * The source judge (U2) settled on Haiku because that is an EASY per-source judgment (does THIS page
  * support the topic) run N times per research turn — cost-sensitive, and its fail-closed cost is only
  * a false source rejection. U8 is the opposite: a HARD, multi-source, negation-sensitive judgment (it
  * must notice an ABSENT supporting claim and a WRONG outlet across the whole verified set), and it
- * runs ONCE per publish — so cost is near-zero and accuracy is everything. Biased stronger,
- * independently of the source-judge measurement. Overridable via the `model` param.
+ * runs ONCE per publish — so cost is near-zero and accuracy is everything.
+ *
+ * ENG-171 U6 moved this from Sonnet 4.5 to Opus 5 on measured evidence, not on principle: Sonnet 4.5
+ * published two planted misattributions CONSISTENTLY and no instruction or vote-count recovered
+ * them. See {@link SHIPPED_CLAIM_CHECK_CONFIG} for the measured pair and the cost.
  */
 export const CLAIM_CHECK_MODEL = DEFAULT_CLAIM_CHECK_MODEL
 

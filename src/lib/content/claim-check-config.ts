@@ -80,7 +80,31 @@ export interface ClaimCheckConfig {
  * Kept here beside the other levers so lever 4 is a config edit rather than a code edit; the
  * canonical export stays `CLAIM_CHECK_MODEL` in `claim-check.ts` for existing callers.
  */
-export const DEFAULT_CLAIM_CHECK_MODEL = 'anthropic/claude-sonnet-4.5'
+export const DEFAULT_CLAIM_CHECK_MODEL = 'anthropic/claude-opus-5'
+
+/**
+ * The model the gate ran on before ENG-171. Kept as a named constant because several sweep rows and
+ * the ENG-170 parity harness are quoted against it — a bare string would lose that link.
+ */
+export const PRE_ENG171_CLAIM_CHECK_MODEL = 'anthropic/claude-sonnet-4.5'
+
+/**
+ * Per-call judge timeout for the U8 path. 60s.
+ *
+ * MEASURED, not guessed. On the three LARGEST prompts in the corpus (22.6k–25.0k chars of body +
+ * excerpts) `claude-opus-5` answered in 7.0s, 11.8s and 17.9s; the median article takes 11.0s. 60s
+ * is ~3x the worst observed, and the publish routes cap at `maxDuration = 300`, so it leaves ample
+ * headroom for the rest of a WordPress publish.
+ *
+ * An earlier draft set this to 240s after a run where the largest prompt failed 13 consecutive
+ * attempts. That was NOT latency — the OpenRouter account had exhausted its credit, and a 402 was
+ * surfacing through the same fail-closed path as a timeout. A budget set from that reading would
+ * have been 13x larger than the evidence supports. Distinguish "slow" from "refused" before sizing
+ * a timeout off a failure.
+ *
+ * U2's single-block Haiku path is untouched and keeps `JUDGE_TIMEOUT_MS` (15s).
+ */
+export const CLAIM_CHECK_TIMEOUT_MS = 60_000
 
 // ── Instruction variants ────────────────────────────────────────────────────────────────────────
 
@@ -235,22 +259,45 @@ export const INSTRUCTION_VARIANT_NAMES = Object.keys(INSTRUCTION_VARIANTS) as In
 // ── The configuration registry ──────────────────────────────────────────────────────────────────
 
 /**
- * The configuration that is LIVE in production.
+ * The configuration that is LIVE in production — ENG-171 U6's sweep winner.
  *
- * U6 lands the sweep's winner by editing this object and recording its measured pair beside it.
- * Until then it is exactly today's behavior, so `checkClaims()` with no config argument is
- * byte-identical to pre-ENG-171 — which is what makes U4's baseline a measurement of the shipped
- * gate rather than of an accidental refactor.
+ * MEASURED PAIR (frozen corpus, 17 human-clean articles + 21 planted breaks, n>=3 per item,
+ * ground truth = majority of three blind labelers):
  *
- * MEASURED PAIR: not yet established. U4 fills this in; do not guess it from ENG-170's 54%, which
- * is a floor from an instrument that carried the defect it was measuring.
+ *                        sweep (U5)        acceptance (U6, independent re-run)
+ *     false flags    4/92   (4%)       3/51  (6%)      — target was <15% (R4)
+ *     detection      155/155 (100%)    63/63 (100%)    — 0 misses in both
+ *     stability      0 flips           0 flips         — no item changed verdict across trials
+ *     residual       1 clean article blocked on every trial (the same one in both runs)
+ *
+ * Two runs, because one is not a rate. The false-flag figure moved 4% -> 6% between them, which is
+ * the ordinary spread of a small denominator (one extra blocked trial out of ~50), and BOTH clear
+ * the 15% target with room. Detection was 100% in both, over 218 judgements in total; by the rule
+ * of three that bounds the true miss rate near 1.5%, NOT at zero — say the bound, never "no article
+ * can slip" (R2).
+ *
+ * WHAT IT COST, AND WHY IT WAS THE ONLY OPTION. The configuration that shipped before this one
+ * measured 31% false flags and — the finding that reframed the plan — only 90% detection: it
+ * published two planted breaks CONSISTENTLY, so KTD1's "detection stays at 100%" was describing a
+ * state that never existed. Levers 1-3 could not fix it. Every instruction that lowered false flags
+ * raised misses; the misses were deterministic, so repeat-and-vote reproduced them exactly at 3x
+ * the price. Only model capability moved both numbers at once.
+ *
+ * Opus 5 costs ~$0.036 per publish against Sonnet 4.5's ~$0.015 (median article, measured) — 2.4x,
+ * which sits inside the "2-3x the judge charge on every published article, permanently" that KTD10
+ * already pre-authorised for repeat-and-vote. The same money, spent on the lever that works.
+ *
+ * Before editing any field here, re-read `docs/solutions/best-practices/
+ * a-labeled-corpus-must-be-frozen-before-anyone-labels-it.md`. The pair above cost three people
+ * half a day each to establish, and a change to this object invalidates it.
  */
 export const SHIPPED_CLAIM_CHECK_CONFIG: ClaimCheckConfig = {
   name: 'shipped',
-  instruction: 'shipped',
+  instruction: 'balanced',
   judgeTrials: 1,
   unclear: 'block',
   model: DEFAULT_CLAIM_CHECK_MODEL,
+  timeoutMs: CLAIM_CHECK_TIMEOUT_MS,
 }
 
 /**
@@ -263,6 +310,19 @@ export const SHIPPED_CLAIM_CHECK_CONFIG: ClaimCheckConfig = {
  */
 export const CLAIM_CHECK_CONFIGS: Record<string, ClaimCheckConfig> = {
   shipped: SHIPPED_CLAIM_CHECK_CONFIG,
+
+  /**
+   * The gate EXACTLY as it ran before ENG-171 U6. Kept so the 31%/90% baseline stays reproducible
+   * after the default moves — the same reason ENG-170's harness keeps its frozen `production`
+   * replica. Do not delete it to tidy up; a baseline you can no longer re-measure is a memory.
+   */
+  'pre-eng171': {
+    name: 'pre-eng171',
+    instruction: 'shipped',
+    judgeTrials: 1,
+    unclear: 'block',
+    model: PRE_ENG171_CLAIM_CHECK_MODEL,
+  },
 
   // ── lever 1: instruction wording (free at runtime) ──
   'narrow-checkable': {
@@ -344,7 +404,7 @@ export const CLAIM_CHECK_CONFIGS: Record<string, ClaimCheckConfig> = {
     judgeTrials: 1,
     unclear: 'block',
     model: 'anthropic/claude-sonnet-5',
-    timeoutMs: 240_000,
+    timeoutMs: CLAIM_CHECK_TIMEOUT_MS,
   },
   'balanced-opus5': {
     name: 'balanced-opus5',
@@ -352,12 +412,7 @@ export const CLAIM_CHECK_CONFIGS: Record<string, ClaimCheckConfig> = {
     judgeTrials: 1,
     unclear: 'block',
     model: 'anthropic/claude-opus-5',
-    // 240s, not 90s. MEASURED: at 90s this timed out on the largest prompts on EVERY attempt —
-    // `good-005` (22.4k chars of body + excerpts, 4th largest in the corpus) failed 13 consecutive
-    // trials. That is a real shipping cost, not a measurement quirk: the publish routes cap at
-    // `maxDuration = 300`, so a 240s judge leaves little headroom and a slow publish is a visible
-    // wait for the operator. Recorded on the config so the cost travels with the choice.
-    timeoutMs: 240_000,
+    timeoutMs: CLAIM_CHECK_TIMEOUT_MS,
   },
 
   // ── lever 4 (downward): is Sonnet's extra strength over Haiku load-bearing at this bar?
