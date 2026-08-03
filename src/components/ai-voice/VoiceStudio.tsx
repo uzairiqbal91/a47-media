@@ -67,6 +67,7 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
         return
       }
       setGenerations((prev) => [{ ...body.generation, audioUrl: body.audioUrl }, ...prev])
+      setText('') // clear for the next job — the script lives on in the library entry
       toast.success('Voiceover ready')
     } catch {
       toast.error('Network error — nothing was generated')

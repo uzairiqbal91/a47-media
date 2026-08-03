@@ -91,5 +91,20 @@ describe('VoiceStudio', () => {
     fireEvent.click(generateButton())
     await waitFor(() => expect(screen.getByText('Ujian suara.')).toBeInTheDocument())
     expect(screen.getByLabelText(/download mp3/i)).toHaveAttribute('href', 'https://signed.example/gen-1.mp3')
+    // the composer clears for the next job — the script lives on in the library entry
+    expect(scriptBox()).toHaveValue('')
+  })
+
+  it('a FAILED generation keeps the script so the user can retry without re-pasting', async () => {
+    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: false,
+      status: 502,
+      json: async () => ({ error: 'Generation failed. Your credits have been refunded.' }),
+    })
+    setup()
+    fireEvent.change(scriptBox(), { target: { value: 'Ujian gagal.' } })
+    fireEvent.click(generateButton())
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(scriptBox()).toHaveValue('Ujian gagal.')
   })
 })
