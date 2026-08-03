@@ -373,6 +373,8 @@ A test or check that passes whether or not the thing it exists to catch is prese
 
 Vacuity has five distinct causes and no single reading heuristic finds them all: matching an identifier that survives in an unused import rather than binding to the call; asserting against a fixture shape the real source never produces; comparing two values that both come from the same source, which is a tautology (see **Anti-rot guard**); a double that cannot represent the failure the test exists to catch, so a correct assertion describes a world the double never enters (see **Double fidelity**); and simply having no test on the guard at all, which a matcher blind to unexpected keys quietly produces for one property at a time.
 
+The tautology cause has a form that reading genuinely cannot reach. Where both sides are the same named value, sameness is visible on the line; where one value is *derived* from another, the two sides can be different operations that undo each other, and the assertion still collapses to a constant with nothing on the line to show it. Round-tripping a derivation against its own inverse proves the pair is self-consistent, which it is whether or not either half is correct — so for a derived value, assert that the derivation *responds* to its input, and assert the external constraint the derivation was meant to satisfy against a separately named bound. A guard of this shape is also the one most likely to carry a docstring claiming the protections it lacks, because its author reasoned about the intent rather than the algebra.
+
 A **Mutation probe** catches the first three, because each has a test to revert and watch. The fourth splits: where a test exists but is unfalsifiable the probe catches it, and where the double leaves a path unreachable no test was ever written, so only the inverse sweep — start from the change's defensive lines, ask which test names each one — finds it. The fifth is that sweep's alone.
 
 ### Double fidelity
@@ -388,6 +390,8 @@ None of the three is visible in the assertions. The first two are caught by a **
 The house check that a guard is not vacuous: change exactly one thing in the source that removes the guard, run the tests that should cover it, confirm the *predicted* test goes red, then restore and re-confirm green. It is a targeted manual check scoped to the change under review, not a mutation-testing framework or a codebase-wide sweep.
 
 The bar is isolation, not redness. A probe that removes a whole mechanism and reddens several tests at once proves only that those tests touch it — one mutation per behavior is what proves each test holds a distinct one. Because the probe starts from a test and asks whether it binds, it structurally cannot see a guard that has **no** test; that gap needs the inverse sweep, which starts from the change's defensive lines and asks which test names each one.
+
+For a guard over a derived value the probe is not merely the cheapest check but the only practical one, since the tautology there is algebraic rather than visible (see **Vacuous guard**). Mutate each input the guard's own description claims it protects, one at a time: a guard that survives all of them is measuring something else, and the survivor set names what it actually measures.
 
 ### Review round
 One numbered pass of adversarial review, where every round after the first takes **the previous round's fix diff** as its subject rather than the original change. Rounds exist because a fix written under review pressure is the least-reviewed code on a branch: it is framed by the finding rather than by the system, it is labelled as a review fix and so reads as already vetted, and it lands after the careful reading of the change is over.
@@ -407,6 +411,9 @@ The state of an **Effect** that was submitted and whose outcome is unknown — t
 The distinction is load-bearing on the money path. Treating an Indeterminate paid Effect as Failed invites a refund for work that may have been delivered and charged; treating it as Succeeded hides a charge for work that never happened. The **Reconciler** therefore escalates an Indeterminate Effect for a human rather than resolving it automatically — detection, not self-healing. A charge in this state is bounded (the Effect's stable identity prevents a retry adding a second one) but not returned.
 
 ## Platform & hosts
+
+### Gated user
+The default dashboard persona: a signed-in user confined to the creator-tool routes by a client-side route guard, with any other dashboard path silently replaced back to the AI Videos home. Gating is the resting state — the unlock flag is a dormant legacy setting almost no account carries — so every ordinary user is gated, while the sidebar itself shows the same creator tools to everyone. The guard keeps its own allowlist of permitted routes, separate from the nav's list of links, and a section added to one but not the other renders a link that bounces; the two lists must move together.
 
 ### Canonical host
 The single public host the app treats as definitive — the apex domain, with the www alias permanent-redirecting to it. Anything that names the app to an outside system must use it: webhook registrations, OAuth callback URLs, published API documentation, and env-derived absolute URLs. Webhook senders do not follow POST redirects, and HTTP clients drop the Authorization header on the cross-host hop, so naming the wrong twin breaks delivery silently.

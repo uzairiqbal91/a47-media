@@ -9,6 +9,8 @@
 import type { QwenTTSVoice } from './dashscope-tts'
 import { DashScopeProvider } from './dashscope-tts'
 import { ElevenLabsProvider } from './elevenlabs-tts'
+import { IlmuProvider } from './ilmu-tts'
+import { isValidVoiceForModel, ILMU_TTS_MODEL } from './ai-voice-models'
 
 // ============================================
 // VOICE CONFIG (provider-neutral)
@@ -19,6 +21,7 @@ export type VoiceConfig =
   | { type: 'design'; dashscopeVoiceId: string; model?: string }
   | { type: 'clone'; dashscopeVoiceId: string; model?: string }
   | { type: 'elevenlabs'; voiceId: string }
+  | { type: 'ilmu'; voiceId: string }
 
 // ============================================
 // PROVIDER INTERFACE
@@ -43,6 +46,7 @@ export interface TTSProvider {
 
 let dashScopeProviderInstance: TTSProvider | undefined
 let elevenLabsProviderInstance: TTSProvider | undefined
+let ilmuProviderInstance: TTSProvider | undefined
 
 /**
  * Get the appropriate TTSProvider for a given VoiceConfig.
@@ -54,6 +58,16 @@ export function getProvider(config: VoiceConfig): TTSProvider {
       elevenLabsProviderInstance = new ElevenLabsProvider()
     }
     return elevenLabsProviderInstance
+  }
+
+  if (config.type === 'ilmu') {
+    // Refused HERE, before any vendor spend. `getProviderName` also refuses an
+    // 'ilmu' config, but it is called at the END of the shared audio pipeline —
+    // after every chunk has been synthesised and paid for. A gate that fires after
+    // the money is not a gate.
+    throw new Error(
+      'ilmu voices are not wired into the shared audio pipeline yet — widen AudioFileMetadata.provider and getProviderName together before routing ILMU through it.'
+    )
   }
 
   // DashScope handles 'stock', 'design', and 'clone' types
@@ -77,6 +91,8 @@ export function getVoiceIdFromConfig(config: VoiceConfig): string {
       return `clone:${config.dashscopeVoiceId}`
     case 'elevenlabs':
       return config.voiceId
+    case 'ilmu':
+      return config.voiceId
     default:
       return (config as VoiceConfig).type
   }
@@ -84,16 +100,36 @@ export function getVoiceIdFromConfig(config: VoiceConfig): string {
 
 /**
  * Determine the provider name from a VoiceConfig.
+ *
+ * Only the podcast/wizard audio pipeline calls this, and its metadata type
+ * persists 'dashscope' | 'elevenlabs' — an 'ilmu' config does not flow there
+ * today. It used to fall through to 'dashscope' for anything non-ElevenLabs,
+ * which meant the day an ILMU voice IS wired into reels or Story Studio
+ * narration, this would silently persist the wrong provider against the audio
+ * rather than fail. Throwing matches what `synthesizeSpeechWithConfig` already
+ * does for the same config, and turns a future silent mislabel into an obvious
+ * one-line fix (widen this union and `AudioFileMetadata.provider` together).
  */
 export function getProviderName(config: VoiceConfig): 'dashscope' | 'elevenlabs' {
-  return config.type === 'elevenlabs' ? 'elevenlabs' : 'dashscope'
+  switch (config.type) {
+    case 'elevenlabs':
+      return 'elevenlabs'
+    case 'stock':
+    case 'design':
+    case 'clone':
+      return 'dashscope'
+    case 'ilmu':
+      throw new Error(
+        'ilmu voices have no provider name in AudioFileMetadata yet — widen that union before routing ILMU through the shared audio pipeline.'
+      )
+  }
 }
 
 // ============================================
 // VOICE CONFIG VALIDATION
 // ============================================
 
-const VALID_VOICE_CONFIG_TYPES = ['stock', 'design', 'clone', 'elevenlabs'] as const
+const VALID_VOICE_CONFIG_TYPES = ['stock', 'design', 'clone', 'elevenlabs', 'ilmu'] as const
 // ElevenLabs voice IDs are 20-char alphanumeric strings
 const ELEVENLABS_VOICE_ID_PATTERN = /^[a-zA-Z0-9]{15,30}$/
 
@@ -136,6 +172,16 @@ export function validateVoiceConfig(config: unknown): string | null {
   if (c.type === 'clone') {
     if (!c.dashscopeVoiceId || typeof c.dashscopeVoiceId !== 'string') {
       return 'Clone voice config must include a dashscopeVoiceId string'
+    }
+  }
+
+  if (c.type === 'ilmu') {
+    if (!c.voiceId || typeof c.voiceId !== 'string') {
+      return 'ILMU voice config must include a voiceId string'
+    }
+    // Closed roster (voice_1/voice_2/voice_3) — validated against the model registry.
+    if (!isValidVoiceForModel(ILMU_TTS_MODEL, c.voiceId)) {
+      return 'Invalid ILMU voice ID'
     }
   }
 

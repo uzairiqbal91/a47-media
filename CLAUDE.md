@@ -17,7 +17,7 @@ npm run dev      # Dev server on :3000 — uses --webpack + 8GB heap (Turbopack 
 npm run build    # `prebuild` fetches manifest from GitHub first
 ```
 
-**Key URLs**: `/dashboard` (+`/ai-videos`, `/ai-images`, `/ai-avatars`, `/story-studio`, `/reels`), `/mission-control` (+`/archived`, `/onboard/[workspaceId]`), `/w/[workspaceId]`, `/(marketing)`
+**Key URLs**: `/dashboard` (+`/ai-videos`, `/ai-images`, `/ai-avatars`, `/ai-voice`, `/story-studio`, `/reels`), `/mission-control` (+`/archived`, `/onboard/[workspaceId]`), `/w/[workspaceId]`, `/(marketing)`
 
 > **Brand RAG is GONE** (Jul 2026) — leaked across clients; `/dashboard/brand-rag` is a redirect only. Relocated, do NOT re-delete: `generateEmbeddings` → `src/lib/ai/embeddings.ts` (pgvector stays), SSRF guard → `src/lib/net/safe-fetch.ts`. Full story: [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -99,6 +99,14 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - **Delete = ARCHIVE**; shot-reference FK stays `ON DELETE CASCADE`; the orphan-scene prune is the ONLY sanctioned `story_scenes` delete.
 - **Re-render must null `video_generation_id`** (both paths) or the reconciler restores the prior gen (silent charge). No auto-spend on regen cascades; no likeness gate.
 
+### AI Voice (`/dashboard/ai-voice` — ILMU TTS, Aug 2026)
+- **Billed per WORD, not seconds**: `calculateVoiceCreditCost` in `src/lib/ai/ai-voice-models.ts` — 1 credit/150 words (≈1 cr/min), floor 1, rate is PER-MODEL config (`wordsPerCredit`), never a platform constant. Count SERVER-side via `billableWords` (= `max(whitespace words, chars/MIN_CHARS_PER_BILLABLE_WORD)`), never `countWords` alone — a spaceless or CJK script is one whitespace word, and charging it 1 credit for a full-length synthesis let one caller drain the shared prepaid pool.
+- **`maxCharsFor` is DERIVED from the time budget, not ILMU's 10k limit** (~6,077 chars) — deducting before a synthesis that cannot finish inside `SYNTHESIS_BUDGET_MS` means the advertised maximum always charges and always fails. Raise `SYNTHESIS_BUDGET_MS`/`maxDuration` and the cap follows; `providerMaxChars` is the vendor ceiling only. Guard it by mutation, never by asserting the cap fits the budget — that assertion is its own inverse and cannot fail ([writeup](docs/solutions/best-practices/deriving-from-a-constant-proves-provenance-not-truth.md)).
+- **`ai_voice_generations.model` has NO CHECK constraint BY DESIGN** (unlike ai_videos/ai_images, whose CHECKs each produced a forgotten-widening 500) — `ai-voice-models.ts` is the allowlist and the route validates before insert. Don't "harden" it back.
+- **Refunds use `refund_voice_credits` RPC** (`p_voice_gen_id`) — `refund_credits` and `refund_avatar_credits` each hardcode a DIFFERENT table in their idempotency guard; reuse silently skips the refund. Refund the stored `credits_charged`, never recompute.
+- **New dashboard section = TWO files**: `src/lib/dashboard/nav-items.ts` AND `ALLOWED_ROUTES_FOR_GATED_USERS` in `src/lib/constants/feature-gating.ts` — nav alone renders the link while the client guard bounces gated users (`full_platform_access=false`, the default) to /ai-videos.
+- **ILMU (`api.ilmu.ai`, `ILMU_API_KEY`) is PREPAID org-wide RM credit** — an empty pool fails ALL users at once; quota-classified failures raise ONE provider-deduped `ops_alerts` row (`report-provider-quota.ts`). Failed ILMU requests are never billed by the provider → our refund is a clean full reversal. Synchronous generate (no webhook/poll); output MP3 → private `ai-voice` bucket, signed URLs only. Voice previews reuse `voice_samples` (+3 `provider='ilmu'` rows; `voice_id`/`slug` are GLOBALLY unique).
+
 ### UGC Reels (safety-critical — [full details](docs/UGC-REELS.md))
 - **Ready-gate by STATUS, never `broll_generation_ids !== null`** — the column defaults to `'{}'`, defeating the guard. B-roll/paper clips: `generateAudio: false`. Paper-explainer is isolated; `ugc_reels` DDL is manual-run.
 
@@ -133,7 +141,7 @@ All LLM/vision/search via OpenRouter. Full roster: [ARCHITECTURE.md](docs/ARCHIT
 | Primary | Claude Sonnet 4.5 · classifier: Haiku 4.5 |
 | Search | `GROK_SEARCH_MODEL` (Grok `:online`) · enhance-prompt: Perplexity Sonar |
 | Vision | Llama 4 Maverick (docs) · Llama 3.2 90B (YouTube) · Gemini 2.0 Flash (enhance) |
-| TTS | Qwen3-TTS (DashScope) · ElevenLabs multilingual v2 |
+| TTS | Qwen3-TTS (DashScope) · ElevenLabs multilingual v2 · ILMU `ilmu-tts-v2` (AI Voice studio, Malaysian BM/Manglish) |
 | Video | Seedance 2.0 (BytePlus) · Wan 2.7 / HappyHorse 1.1 (DashScope) · Kling 3.0/Turbo/Omni/Motion (ENG-205) · HeyGen Engine IV (I2V) |
 | Image | GPT Image 2 (graphics default) → Nano Banana Pro → Seedream 5.0 fallback ladder · Seedream 5.0 Pro studio only |
 

@@ -1,10 +1,21 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { createDefaultContentEffectCapabilities } from '../content'
 import type { AgentEffectHandlerContext } from '../../executor'
+import { getAgentToolRegistration } from '@/lib/agent/tool-registry'
+import { GRAPHIC_QUEUED_HONESTY_NOTE } from '@/lib/agent/graphic-queued-honesty'
+import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
+import { scoreContent, determineReviewStatus } from '@/lib/agent/confidence-scorer'
+
+vi.mock('@/lib/agent/confidence-scorer', () => ({
+  scoreContent: vi.fn(() => ({ score: 88, reasons: [] })),
+  determineReviewStatus: vi.fn(() => 'pending_review'),
+}))
 
 const ACTOR_ID = '60000000-0000-4000-8000-000000000006'
 const NEWS_ID = 'c034f652-9a2c-422b-b484-aaedd1ca4658'
+const RUN_ID = '30000000-0000-4000-8000-000000000003'
+const OUTPUT_ID = '40000000-0000-4000-8000-000000000004'
 
 /** A `news` row as `researchTopicToArticle` writes it: full survivor shape, excerpt and hash included. */
 const PERSISTED_ARTICLE = {
@@ -94,5 +105,108 @@ describe('persistArticle', () => {
       client: client as never,
       context: context(),
     })).rejects.toThrow('Persisted research article could not be loaded.')
+  })
+})
+
+function finalizeClient(runStatus: string) {
+  const updates: Array<Record<string, unknown>> = []
+  const row = {
+    content: { headline: 'Port fees' },
+    review_status: 'draft',
+    confidence_score: null,
+    runs: {
+      status: runStatus,
+      news: { title: 'Port fees rise' },
+      format_specs: { spec_name: 'Infographic' },
+      client_workspaces: { agent_config: { autoApproveEnabled: false, autoApproveThreshold: 90 } },
+    },
+  }
+  const builder = {
+    eq() {
+      return builder
+    },
+    async single() {
+      return { data: row, error: null }
+    },
+    async then(resolve: (value: { data: null; error: null }) => unknown) {
+      return resolve({ data: null, error: null })
+    },
+  }
+  const client = {
+    from(table: string) {
+      if (table !== 'content_outputs') throw new Error(`unexpected table ${table}`)
+      return {
+        select: () => builder,
+        update: (payload: Record<string, unknown>) => {
+          updates.push(payload)
+          return builder
+        },
+      }
+    },
+  }
+  return { client, updates }
+}
+
+describe('finalize — ENG-217 queued-graphic honesty (live external_effect path)', () => {
+  it('emits honesty markers when the run is still awaiting_image', async () => {
+    const { client } = finalizeClient(RUN_STATUS_AWAITING_IMAGE)
+
+    const finalized = await createDefaultContentEffectCapabilities().finalize({
+      runId: RUN_ID,
+      contentOutputId: OUTPUT_ID,
+      client: client as never,
+      context: context(),
+    })
+
+    const data = (finalized.result as { success: true; data: Record<string, unknown> }).data
+    expect(data.queued).toBe(true)
+    expect(data.queuedWork).toBe('graphic_image')
+    expect(data.status).toBe('queued')
+    expect(data.note).toBe(GRAPHIC_QUEUED_HONESTY_NOTE)
+
+    // Both contract layers must keep the markers — the live chat path projects through them.
+    const registration = getAgentToolRegistration('generate_full_pipeline')!
+    const safe = registration.renderSafeResult(finalized.result) as {
+      success: true
+      data: Record<string, unknown>
+    }
+    expect(safe.success).toBe(true)
+    expect(safe.data.queued).toBe(true)
+    expect(safe.data.queuedWork).toBe('graphic_image')
+    expect(safe.data.status).toBe('queued')
+    expect(String(safe.data.note)).toMatch(/QUEUED, not created/)
+  })
+
+  it('does not attach queued markers when the run already completed', async () => {
+    const { client } = finalizeClient('completed')
+
+    const finalized = await createDefaultContentEffectCapabilities().finalize({
+      runId: RUN_ID,
+      contentOutputId: OUTPUT_ID,
+      client: client as never,
+      context: context(),
+    })
+
+    const data = (finalized.result as { success: true; data: Record<string, unknown> }).data
+    expect(data.queued).toBeUndefined()
+    expect(data.queuedWork).toBeUndefined()
+    expect(data.note).toBeUndefined()
+    expect(data.runId).toBe(RUN_ID)
+    expect(data.format).toBe('Infographic')
+  })
+
+  it('scores and persists review status regardless of queue state', async () => {
+    const { client, updates } = finalizeClient(RUN_STATUS_AWAITING_IMAGE)
+
+    await createDefaultContentEffectCapabilities().finalize({
+      runId: RUN_ID,
+      contentOutputId: OUTPUT_ID,
+      client: client as never,
+      context: context(),
+    })
+
+    expect(scoreContent).toHaveBeenCalled()
+    expect(determineReviewStatus).toHaveBeenCalled()
+    expect(updates).toEqual([{ review_status: 'pending_review', confidence_score: 88 }])
   })
 })

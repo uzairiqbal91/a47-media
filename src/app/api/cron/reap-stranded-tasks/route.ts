@@ -31,6 +31,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
+import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
 import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
 import {
   LAST_CLAIM_AT_PATH,
@@ -124,6 +125,27 @@ const CLAIM_SKEW_TOLERANCE_MS = 5 * 60 * 1000
 /** Statuses that consume a concurrency slot — the same list the chat route counts. */
 const IN_FLIGHT_TASK_STATUSES = ['pending', 'processing', 'executing'] as const
 
+/**
+ * AI Voice generations whose invocation died after the credit deduction.
+ *
+ * `/api/ai-voice` is synchronous: it charges upfront and refunds from a `catch` in
+ * the same handler, so anything that stops the handler from running — the 300s
+ * ceiling, a deploy mid-request, an OOM — takes the refund with it and leaves the
+ * row `pending`/`processing` forever with the user's credits gone. The route now
+ * bounds the provider call so it aborts with time to refund, which closes the
+ * common cause; this is the backstop for every other one, because a process that
+ * can be killed before its own cleanup needs something OUTSIDE it to notice.
+ *
+ * 15 minutes is three times the longest the route can physically run.
+ */
+const STRANDED_VOICE_AFTER_MS = envInt('STRANDED_VOICE_MINUTES', 15) * 60 * 1000
+
+/** Bounded like the graphics sweep — each row costs a refund RPC plus a write. */
+const STRANDED_VOICE_BATCH = envInt('STRANDED_VOICE_BATCH', 25)
+
+/** The `generating` runs sweep, bounded for the same reason. */
+const STRANDED_RUNS_BATCH = envInt('STRANDED_RUNS_BATCH', 100)
+
 const STRANDED_ERROR =
   'Stranded: the function was killed before it could write a terminal status (usually the 300s ' +
   'serverless ceiling). Released automatically so it stops holding a concurrency slot.'
@@ -163,11 +185,18 @@ export async function GET(request: NextRequest) {
    * and only the status write was lost. Marking that one `failed` would record a lie about a piece
    * that exists and is sitting in the operator's feed, so it is completed instead.
    */
+  // Bounded and ordered. Each row below costs two sequential round trips, and this
+  // loop sits AHEAD of the AI Voice sweep that returns real money — an unbounded
+  // backlog here (produced by exactly the incident that strands voice charges) could
+  // spend the whole 60s ceiling and silently starve it. Oldest-first so the bound
+  // drains deterministically rather than handing back an arbitrary subset.
   const { data: staleRuns } = await client
     .from('runs')
     .select('id')
     .eq('status', 'generating')
     .lt('created_at', cutoff)
+    .order('created_at', { ascending: true })
+    .limit(STRANDED_RUNS_BATCH)
 
   /**
    * ENG-179/ENG-184: graphics whose worker was killed mid-render, or whose queue never picked them
@@ -378,6 +407,73 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  /**
+   * AI Voice: refund first, THEN mark failed.
+   *
+   * That order is load-bearing. `refund_voice_credits` is made idempotent by
+   * flipping `credits_refunded` on the row itself, so the row must still exist and
+   * still be unrefunded when the refund runs — marking it failed first would be
+   * harmless, but deleting or losing it is not, and the refund's own guard is what
+   * makes a second sweep a no-op rather than a double credit.
+   *
+   * Only rows whose refund SUCCEEDS are described as refunded, for the same reason
+   * the route no longer asserts it: `refundVoiceCredits` returns false on an RPC
+   * error, a missing credits row, and the balance ceiling, and it has already
+   * raised an alert in those cases.
+   */
+  let voiceRefunded = 0
+  let voiceRefundFailed = 0
+  const voiceCutoff = new Date(Date.now() - STRANDED_VOICE_AFTER_MS).toISOString()
+  const { data: strandedVoice, error: voiceReadError } = await client
+    .from('ai_voice_generations')
+    .select('id, publisher_id, credits_charged, credits_refunded')
+    .in('status', ['pending', 'processing'])
+    .lt('created_at', voiceCutoff)
+    .order('created_at', { ascending: true })
+    .limit(STRANDED_VOICE_BATCH)
+
+  if (voiceReadError) {
+    // Loud, for the same reason as the graphics read: an unreported rejected read
+    // is indistinguishable from an empty queue, and this one is holding credits.
+    console.error('[reap-stranded] ai_voice read failed:', voiceReadError.message)
+  }
+
+  for (const row of strandedVoice ?? []) {
+    // Three distinct cases, and they must not be collapsed:
+    //  - nothing was ever charged (or it is already returned) → no refund to make
+    //  - the refund succeeds now
+    //  - the refund fails, which is the only one that means the user is out of pocket
+    const charged = row.credits_charged ?? 0
+    const nothingToRefund = row.credits_refunded || charged <= 0
+    const refunded = nothingToRefund
+      ? false
+      : await refundVoiceCredits(client, row.id, row.publisher_id, charged, 'timeout')
+
+    const { error: markError } = await client
+      .from('ai_voice_generations')
+      .update({
+        status: 'failed',
+        error_code: 'timeout',
+        // The FAILURE REASON only. Refund state is rendered from `credits_refunded`
+        // — the column the refund itself sets — so it stays true after an operator
+        // remediates, and the UI never prints the verdict twice.
+        error_message: 'Generation was interrupted and did not finish.',
+      })
+      .eq('id', row.id)
+      // CAS: never overwrite a terminal status the route itself just wrote.
+      .in('status', ['pending', 'processing'])
+
+    // Counted BEFORE the mark-failed result is inspected: the money already moved,
+    // and a rejected status write must not make a real refund invisible in the
+    // tick that performed it.
+    if (refunded) voiceRefunded++
+    else if (!nothingToRefund) voiceRefundFailed++
+
+    if (markError) {
+      console.error(`[reap-stranded] ai_voice mark-failed rejected for ${row.id}:`, markError.message)
+    }
+  }
+
   const reapedTasks = tasks?.length ?? 0
   if (
     reapedTasks ||
@@ -389,7 +485,9 @@ export async function GET(request: NextRequest) {
     queuedGraphicsFailed ||
     queuedGraphicsCompleted ||
     queuedGraphicsSkipped ||
-    queuedGraphicsUnresolved
+    queuedGraphicsUnresolved ||
+    voiceRefunded ||
+    voiceRefundFailed
   ) {
     console.warn('[reap-stranded] released', {
       tasks: reapedTasks,
@@ -410,6 +508,9 @@ export async function GET(request: NextRequest) {
       queuedGraphicsSkipped,
       // Not routine: our own terminal write was rejected. Distinct from a lost CAS on purpose.
       queuedGraphicsUnresolved,
+      voiceRefunded,
+      // Not routine: the user is still out of pocket and a refund alert was raised.
+      voiceRefundFailed,
       olderThanMinutes: STRANDED_AFTER_MS / 60_000,
       graphicsOlderThanMinutes: GRAPHIC_RENDER_STRANDED_AFTER_MS / 60_000,
       queuedGraphicsOlderThanMinutes: GRAPHIC_QUEUE_STRANDED_AFTER_MS / 60_000,
@@ -435,6 +536,8 @@ export async function GET(request: NextRequest) {
       queuedGraphicsCompleted,
       queuedGraphicsSkipped,
       queuedGraphicsUnresolved,
+      voiceRefunded,
+      voiceRefundFailed,
     },
   })
 }
