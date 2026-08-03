@@ -294,7 +294,7 @@ describe('POST /api/ai-voice', () => {
 
   // --- classifyError timeout branch ----------------------------------------
   it('classifies a synthesis timeout as timeout, not provider', async () => {
-    mockSynthesize.mockRejectedValue(new Error('[non-retryable] ILMU synthesis timed out: aborted'))
+    mockSynthesize.mockRejectedValue(new Error('[non-retryable] [ilmu-timeout] ILMU synthesis timed out.'))
     const res = await POST(req(VALID))
     expect(res.status).toBe(502)
     expect(mockRefund).toHaveBeenCalledWith(expect.anything(), 'row-1', 'user-1', 1, 'timeout')
@@ -302,9 +302,16 @@ describe('POST /api/ai-voice', () => {
   })
 
   it('classifies the out-of-budget refusal as timeout too', async () => {
-    mockSynthesize.mockRejectedValue(new Error('[non-retryable] ILMU synthesis ran out of time before it could finish.'))
+    mockSynthesize.mockRejectedValue(new Error('[non-retryable] [ilmu-timeout] ILMU synthesis ran out of time before it could finish.'))
     await POST(req(VALID))
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ error_code: 'timeout' }))
+  })
+
+  // Classification reads our own tag, so vendor prose cannot steer it.
+  it('a provider error merely mentioning "timeout" is NOT classified as timeout', async () => {
+    mockSynthesize.mockRejectedValue(new Error('[non-retryable] ILMU API error (400): unsupported timeout parameter'))
+    await POST(req(VALID))
+    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ error_code: 'provider' }))
   })
 
   // --- the provider gets a deadline, not a fresh per-attempt timeout --------

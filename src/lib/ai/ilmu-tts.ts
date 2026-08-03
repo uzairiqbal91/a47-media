@@ -106,10 +106,7 @@ export async function ilmuSynthesize(
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     const remainingMs = deadlineMs - Date.now()
     if (remainingMs < MIN_ATTEMPT_MS) {
-      throw new Error(
-        `[non-retryable] ILMU synthesis ran out of time before it could finish` +
-          `${lastError ? ` (last error: ${lastError.message})` : ''}.`
-      )
+      throw new Error('[non-retryable] [ilmu-timeout] ILMU synthesis ran out of time before it could finish.')
     }
 
     try {
@@ -137,29 +134,37 @@ export async function ilmuSynthesize(
         if (response.status === 401) {
           throw new Error('[non-retryable] ILMU API key is invalid. Check your ILMU_API_KEY.')
         }
-        // Prepaid pool exhausted or account billing problem — tag for U7 alerting.
-        //
-        // The body regex is scoped to statuses that can PLAUSIBLY be about billing.
-        // Unscoped, it read the upstream body on any status — and the user controls
-        // `input`, so a validation error echoing a script containing the word
-        // "credit" raised a false org-wide "the prepaid pool is empty" ops alert.
-        const billingStatus = response.status === 402 || response.status === 403
-        const rateLimited = response.status === 429
-        if (billingStatus || (rateLimited && /quota|balance|credit|insufficient/i.test(errorBody))) {
+        /**
+         * Quota is decided by STATUS ALONE — never by matching the response body.
+         *
+         * The body is provider text and the user controls `input`, so any regex over
+         * it is a channel the user can drive: a script containing "quota" (or, once
+         * the body is echoed, our own control tag) raised a false org-wide "the
+         * prepaid pool is empty" alert that pages on behalf of every user. Narrowing
+         * which statuses were allowed to consult the body did not close that — it
+         * only made the script slightly longer. 402/403 are the billing statuses and
+         * they are sufficient; a 429 is rate limiting and stays retryable.
+         */
+        if (response.status === 402 || response.status === 403) {
           throw new Error('[non-retryable] [ilmu-quota] ILMU account cannot be billed — the prepaid PAYG pool may be empty.')
         }
         if (response.status >= 400 && response.status < 500 && response.status !== 429) {
           // ILMU error bodies carry {"error":{"message","code"}} — surface the message.
           let detail = ''
           try { detail = JSON.parse(errorBody)?.error?.message ?? '' } catch { /* not JSON */ }
-          // Strip our own control tags out of provider-supplied text before it is
-          // interpolated. The tags are an INTERNAL protocol that `isIlmuQuotaError`
-          // and the route's classifier match on, and the user controls `input` — a
-          // provider that echoes the script back into a 400 body would otherwise let
-          // a user write "[ilmu-quota]" in their script and raise a false org-wide
-          // "the prepaid pool is empty" alert. Scoping the status was not enough;
-          // this is the channel that carried it.
-          detail = detail.replace(/\[(?:non-retryable|ilmu-quota)\]/g, '')
+          /**
+           * Square brackets are RESERVED for our control tags, so provider text
+           * loses them entirely.
+           *
+           * Deleting the tag patterns instead is not enough, and the near-miss is
+           * instructive: a single pass over `[ilmu-[ilmu-quota]quota]` removes the
+           * inner match and rejoins the outer halves into a working `[ilmu-quota]`.
+           * A sanitiser whose own output can satisfy the pattern it removes has to
+           * run to a fixpoint — or, as here, delete the delimiter so no tag can be
+           * spelled at all. The user controls `input`, and a provider that echoes it
+           * back is all this needs.
+           */
+          detail = detail.replace(/[[\]]/g, '')
           throw new Error(`[non-retryable] ILMU API error (${response.status})${detail ? `: ${detail.slice(0, 160)}` : ''}`)
         }
         // 429 and 5xx are retryable
@@ -187,8 +192,11 @@ export async function ilmuSynthesize(
       // A timeout means the provider is slow, and a retry would have to be slower
       // still to help. Retrying one was what pushed the charged request past the
       // route ceiling, so an abort ends the call instead.
-      if (lastError.name === 'TimeoutError' || lastError.name === 'AbortError' || /timeout|abort/i.test(lastError.message)) {
-        throw new Error(`[non-retryable] ILMU synthesis timed out: ${lastError.message}`)
+      // Tagged, not phrased. The route classifies on the bracket tag, and brackets
+      // are stripped from provider text above — so a vendor message that merely
+      // contains the word "timeout" can no longer be mislabelled as one.
+      if (lastError.name === 'TimeoutError' || lastError.name === 'AbortError') {
+        throw new Error('[non-retryable] [ilmu-timeout] ILMU synthesis timed out.')
       }
       if (attempt < MAX_RETRIES - 1) {
         const backoffMs = RETRY_BASE_DELAY_MS * 2 ** attempt
@@ -208,9 +216,20 @@ export class IlmuProvider implements TTSProvider {
   modelName = ILMU_TTS_MODEL
   defaultChunkSize = 2000
 
+  /**
+   * One budget for the whole instance, not one per chunk.
+   *
+   * The shared pipeline calls `synthesize` once per ~2,000-char chunk. Letting each
+   * call mint a fresh `Date.now() + SYNTHESIS_BUDGET_MS` is the same "per-leg
+   * deadlines do not compose" defect this module was just fixed for, one level up:
+   * ten chunks would be a 40-minute worst case inside whatever ceiling the caller
+   * declared.
+   */
+  private deadlineMs = Date.now() + SYNTHESIS_BUDGET_MS
+
   async synthesize(text: string, voiceId: string, _options?: TTSOptions): Promise<ArrayBuffer> {
     // WAV for the shared pipeline — concatenateWavBuffers expects WAV chunks.
-    return ilmuSynthesize(text, voiceId, 'wav')
+    return ilmuSynthesize(text, voiceId, 'wav', { deadlineMs: this.deadlineMs })
   }
 
   prepareText(text: string): string {

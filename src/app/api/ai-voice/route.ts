@@ -37,10 +37,20 @@ const HISTORY_PAGE_SIZE = 50
 // billing never derives from duration).
 const MP3_BYTES_PER_SECOND = 16_000
 
+/**
+ * Classified on our own bracket TAGS, never on free text.
+ *
+ * The provider's message is interpolated into some of these errors and the user
+ * controls the script the provider may echo, so any word-matching here is a
+ * channel they can drive — a 400 whose text merely mentions "timeout" would tell
+ * the user to shorten a script that was actually rejected for something else.
+ * `ilmu-tts.ts` strips square brackets from all provider text, which is what makes
+ * a tag trustworthy.
+ */
 function classifyError(error: unknown): 'quota' | 'timeout' | 'provider' {
   if (isIlmuQuotaError(error)) return 'quota'
   const msg = error instanceof Error ? error.message : String(error)
-  if (/timeout|abort|ran out of time/i.test(msg)) return 'timeout'
+  if (msg.includes('[ilmu-timeout]')) return 'timeout'
   return 'provider'
 }
 

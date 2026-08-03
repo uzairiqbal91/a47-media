@@ -61,10 +61,13 @@ export function getProvider(config: VoiceConfig): TTSProvider {
   }
 
   if (config.type === 'ilmu') {
-    if (!ilmuProviderInstance) {
-      ilmuProviderInstance = new IlmuProvider()
-    }
-    return ilmuProviderInstance
+    // Refused HERE, before any vendor spend. `getProviderName` also refuses an
+    // 'ilmu' config, but it is called at the END of the shared audio pipeline —
+    // after every chunk has been synthesised and paid for. A gate that fires after
+    // the money is not a gate.
+    throw new Error(
+      'ilmu voices are not wired into the shared audio pipeline yet — widen AudioFileMetadata.provider and getProviderName together before routing ILMU through it.'
+    )
   }
 
   // DashScope handles 'stock', 'design', and 'clone' types

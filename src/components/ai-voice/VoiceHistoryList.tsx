@@ -88,7 +88,13 @@ export function VoiceHistoryList({ generations, voices, onDelete }: VoiceHistory
             {g.status === 'failed' && (
               <p className="mt-2 text-xs text-destructive">
                 Failed — {g.error_message ?? 'unknown error'}
-                {g.credits_charged > 0 && (
+                {/*
+                  `validation` rows are skipped entirely: the deduct errored and may
+                  or may not have committed, so both "refunded" and "could not be
+                  returned" would assert a charge we cannot confirm. An ops alert
+                  already carries those for a human to reconcile.
+                */}
+                {g.credits_charged > 0 && g.error_code !== 'validation' && (
                   g.credits_refunded ? (
                     <> Your {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'} {g.credits_charged === 1 ? 'was' : 'were'} refunded.</>
                   ) : (

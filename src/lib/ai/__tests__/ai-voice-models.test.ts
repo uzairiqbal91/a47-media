@@ -42,21 +42,59 @@ describe('countWords', () => {
  * free, and paid for out of the pool every other user draws on.
  */
 describe('billableWords', () => {
-  it('matches the plain word count for ordinary prose', () => {
-    const text = 'Selamat pagi semua, ini ujian suara kami hari ini.'
-    expect(billableWords(ILMU_TTS_MODEL, text)).toBe(Math.max(countWords(text), Math.ceil(text.trim().length / 6)))
+  /**
+   * The floor must NEVER bind on real prose — asserted against corpus samples, not
+   * by restating the formula.
+   *
+   * The previous version of this test computed its expectation with the same
+   * `max(countWords, ceil(len/6))` the implementation uses, so it stayed green while
+   * the floor silently overcharged Bahasa Melayu — this model's headline language —
+   * by 40%. A test that recomputes the implementation cannot detect a wrong
+   * implementation.
+   */
+  const PROSE_SAMPLES: Array<[string, string]> = [
+    ['Bahasa Melayu', 'Selamat pagi semua, terima kasih kerana sudi mendengar siaran khas kami pada pagi ini mengenai perkembangan terkini ekonomi negara dan kesannya terhadap kehidupan seharian rakyat Malaysia.'],
+    ['English news register', 'The central bank announced yesterday that interest rates would remain unchanged, disappointing analysts who had anticipated a reduction following three consecutive quarters of slowing economic growth.'],
+    ['Manglish', 'Eh you all know or not, the price of everything also go up already, but salary still the same one lah, how to survive like that?'],
+    ['short words', 'the cat sat on the mat and the dog ran to the log by the sea'],
+  ]
+
+  it.each(PROSE_SAMPLES)('does not overcharge %s prose', (_label, text) => {
+    expect(billableWords(ILMU_TTS_MODEL, text)).toBe(countWords(text))
+  })
+
+  it('the floor is generous enough that real prose never reaches it', () => {
+    for (const [label, text] of PROSE_SAMPLES) {
+      const charsPerWord = text.trim().length / countWords(text)
+      // If a sample ever exceeds the floor, billing silently repriced that language.
+      expect(charsPerWord, `${label} averages ${charsPerWord.toFixed(1)} chars/word`).toBeLessThan(12)
+    }
   })
 
   it('does not let a script without spaces bill as one word', () => {
     const spaceless = 'x'.repeat(6_000)
     expect(countWords(spaceless)).toBe(1)
-    expect(billableWords(ILMU_TTS_MODEL, spaceless)).toBe(1_000)
+    expect(billableWords(ILMU_TTS_MODEL, spaceless)).toBe(500)
   })
 
-  it('bills CJK text, which legitimately has no spaces, on its length', () => {
-    const cjk = '这是一个测试'.repeat(200) // 1,200 chars, zero spaces
-    expect(countWords(cjk)).toBe(1)
-    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, billableWords(ILMU_TTS_MODEL, cjk))).toBeGreaterThan(1)
+  /**
+   * A spaceless script at the cap costs the SAME as spaced prose of that length.
+   *
+   * That equivalence is the point of the floor — not that spaceless input is
+   * punished, but that it cannot be cheaper. Before it, 6,000 characters with no
+   * whitespace billed one credit while the identical volume of ordinary prose
+   * billed four, and the difference was paid out of the shared prepaid pool.
+   */
+  it('prices a spaceless script like spaced prose of the same length', () => {
+    const spaceless = '这是一个测试'.repeat(1_000).slice(0, 6_000) // 6,000 chars, zero spaces
+    const spaced = Array.from({ length: 1_000 }, () => 'kata5').join(' ') // 5,999 chars, 1,000 words
+    expect(countWords(spaceless)).toBe(1)
+
+    const spacelessCredits = calculateVoiceCreditCost(ILMU_TTS_MODEL, billableWords(ILMU_TTS_MODEL, spaceless))
+    const spacedCredits = calculateVoiceCreditCost(ILMU_TTS_MODEL, billableWords(ILMU_TTS_MODEL, spaced))
+
+    expect(spacelessCredits).toBeGreaterThan(1)
+    expect(spacelessCredits).toBeLessThanOrEqual(spacedCredits)
   })
 
   it('is never lower than the plain word count', () => {

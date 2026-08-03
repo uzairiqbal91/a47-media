@@ -35,7 +35,10 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
   // charges `billableWords` would show "1 credit" and take 7 for a spaceless script.
   const wordCount = useMemo(() => billableWords(model, text), [model, text])
   const creditCost = wordCount > 0 ? calculateVoiceCreditCost(model, wordCount) : 0
-  const overCap = text.length > maxChars
+  // Measured on the TRIMMED length, matching what the route caps — otherwise
+  // trailing newlines block a script the server would have accepted.
+  const trimmedLength = text.trim().length
+  const overCap = trimmedLength > maxChars
   const canSubmit = !submitting && wordCount > 0 && !overCap
 
   // Nothing else stops a preview: the element lives in a ref, not the DOM, so
@@ -192,7 +195,7 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
         />
         <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
           <span className={overCap ? 'text-destructive' : ''}>
-            {wordCount.toLocaleString()} words · {text.length.toLocaleString()}/{maxChars.toLocaleString()} characters
+            {wordCount.toLocaleString()} words · {trimmedLength.toLocaleString()}/{maxChars.toLocaleString()} characters
             {overCap && ' — over the model limit'}
           </span>
           <span data-testid="credit-cost" className="font-medium text-foreground">

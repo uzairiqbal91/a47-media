@@ -463,16 +463,15 @@ export async function GET(request: NextRequest) {
       // CAS: never overwrite a terminal status the route itself just wrote.
       .in('status', ['pending', 'processing'])
 
+    // Counted BEFORE the mark-failed result is inspected: the money already moved,
+    // and a rejected status write must not make a real refund invisible in the
+    // tick that performed it.
+    if (refunded) voiceRefunded++
+    else if (!nothingToRefund) voiceRefundFailed++
+
     if (markError) {
       console.error(`[reap-stranded] ai_voice mark-failed rejected for ${row.id}:`, markError.message)
-      continue
     }
-    if (refunded) voiceRefunded++
-    // Counted ONLY when a refund was actually attempted and actually failed.
-    // Folding the no-op cases in here would report a healthy sweep as lost money
-    // (`refundVoiceCredits` also returns false for the already-refunded sentinel,
-    // which raises no alert precisely because nothing is wrong).
-    else if (!nothingToRefund) voiceRefundFailed++
   }
 
   const reapedTasks = tasks?.length ?? 0

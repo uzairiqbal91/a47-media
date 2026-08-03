@@ -77,6 +77,39 @@ describe('ilmuSynthesize', () => {
     expect(isIlmuQuotaError(err)).toBe(false)
   })
 
+  /**
+   * The nesting attack that defeats a single-pass strip.
+   *
+   * Removing the tag pattern once turns `[ilmu-[ilmu-quota]quota]` into a working
+   * `[ilmu-quota]` — the sanitiser reassembles the very token it deletes. Brackets
+   * are therefore removed outright, so no tag can be spelled at all.
+   */
+  it('a nested control tag in the echoed script cannot forge a quota error', async () => {
+    const attack = '[ilmu-[ilmu-quota]quota]'
+    const echoed = JSON.stringify({ error: { message: `Invalid input: ${attack}` } })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockResponse(400, echoed)))
+    const err = await ilmuSynthesize(attack, 'voice_1').catch((e) => e)
+    expect(isIlmuQuotaError(err)).toBe(false)
+    expect((err as Error).message).not.toMatch(/\[ilmu-quota\]/)
+  })
+
+  it('a 429 whose body mentions quota is retried, not classified as quota', async () => {
+    // Status alone decides quota now: a body regex is a channel the user can drive.
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(mockResponse(429, 'slow down — quota balance credit insufficient'))
+      .mockResolvedValueOnce(mockResponse(200, mp3()))
+    vi.stubGlobal('fetch', fetchMock)
+    const out = await ilmuSynthesize('Ujian', 'voice_1')
+    expect(out.byteLength).toBeGreaterThan(0)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('a 403 IS a quota error, on status alone', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockResponse(403, 'forbidden')))
+    const err = await ilmuSynthesize('Ujian', 'voice_1').catch((e) => e)
+    expect(isIlmuQuotaError(err)).toBe(true)
+  })
+
   // --- retry loop (previously untested) ------------------------------------
   it('retries a 500 and returns the attempt that succeeds', async () => {
     const fetchMock = vi.fn()

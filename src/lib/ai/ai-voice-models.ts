@@ -54,6 +54,22 @@ export const REFUND_HEADROOM_MS = 45_000
  */
 const SYNTHESIS_SAFETY_MARGIN = 1.45
 
+/**
+ * Anti-abuse floor for billing: the fewest characters that may count as one word.
+ *
+ * Deliberately NOT `charsPerWord`. That constant is a timing measurement (English,
+ * ~6) and reusing it as a billing floor silently repriced every language whose
+ * words are longer than English's: measured on Bahasa Melayu prose — this model's
+ * headline language — a 605-word script billed 1,036 words, a 40% overcharge, on a
+ * page whose own header promises "1 credit ≈ 1 minute of speech (150 words)".
+ *
+ * 12 is chosen to sit above the longest real prose we measured (BM ~10.3 chars per
+ * word including the space, English news register ~11) so the floor NEVER binds on
+ * genuine writing, while still catching the case it exists for: a script with no
+ * whitespace at all, which would otherwise be one word for a full-length synthesis.
+ */
+const MIN_CHARS_PER_BILLABLE_WORD = 12
+
 export interface VoiceModelVoice {
   /** Provider-native voice id — what the TTS API receives (e.g. 'voice_1'). */
   id: string
@@ -122,6 +138,12 @@ export interface AiVoiceGeneration {
   status: 'pending' | 'processing' | 'completed' | 'failed'
   storage_path: string | null
   duration_sec: number | null
+  /**
+   * `'validation'` means the charge itself is UNKNOWN — the deduct returned an
+   * error that may still have committed — so the library must not assert either
+   * way about the money on those rows.
+   */
+  error_code: 'provider' | 'timeout' | 'quota' | 'validation' | null
   error_message: string | null
   created_at: string
   completed_at: string | null
@@ -137,7 +159,7 @@ export interface AiVoiceGeneration {
  * narrowed, and neither returned `credits_refunded`, which the UI needs.
  */
 export const AI_VOICE_SELECT_COLUMNS =
-  'id, model, voice_id, input_text, word_count, credits_charged, credits_refunded, status, storage_path, duration_sec, error_message, created_at, completed_at'
+  'id, model, voice_id, input_text, word_count, credits_charged, credits_refunded, status, storage_path, duration_sec, error_code, error_message, created_at, completed_at'
 
 /** A voice with its public preview URL (joined from voice_samples at page load). */
 export interface VoiceWithSample extends VoiceModelVoice {
@@ -179,7 +201,7 @@ export function countWords(text: string): number {
 export function billableWords(modelId: string, text: string): number {
   const model = AI_VOICE_MODELS[modelId]
   if (!model) throw new Error(`Unknown voice model: ${modelId}`)
-  return Math.max(countWords(text), Math.ceil(text.trim().length / model.charsPerWord))
+  return Math.max(countWords(text), Math.ceil(text.trim().length / MIN_CHARS_PER_BILLABLE_WORD))
 }
 
 /**
