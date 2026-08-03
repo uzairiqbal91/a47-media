@@ -328,6 +328,179 @@ describe('ChatPanel durable workflow integration', () => {
     await waitFor(() => {
       expect(screen.getAllByText('Researching the topic')).toHaveLength(1)
     })
+    // The raw call is a toggle, not the step itself — the step line stays readable.
+    expect(screen.queryByText('Parameters')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByText('Show details'))
+    expect(await screen.findByText('Parameters')).toBeInTheDocument()
+    expect(screen.getByText('Result')).toBeInTheDocument()
+  })
+
+  it('leaves a step with nothing recorded as a plain row, not an empty control', async () => {
+    // A row restored from history carries only its label — no args, no result. A chevron there would
+    // open onto nothing, so the group has to stay the plain row it was before ENG-212.
+    const base = global.fetch as typeof fetch
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/conversations/conversation-1/messages')) {
+        return jsonResponse({ messages: [{
+          id: 'db-tool-1',
+          role: 'agent',
+          message_type: 'tool_call',
+          content: 'research_topic: Done',
+          metadata: { toolName: 'research_topic', toolCallId: 'c1', done: true },
+        }] })
+      }
+      return base(input, init)
+    }) as never
+
+    render(<ChatPanel />)
+    await openExistingConversation()
+
+    expect(await screen.findByText('Researching the topic')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { expanded: false })).not.toBeInTheDocument()
+  })
+
+  it('collapses a multi-tool turn into one accordion that expands to its steps', async () => {
+    mocks.sendMessages.mockResolvedValue(chunkStream([
+      { type: 'tool-input-start', toolCallId: 'tool-call-1', toolName: 'research_topic' },
+      { type: 'tool-output-available', toolCallId: 'tool-call-1', output: { sources: [] } },
+      { type: 'tool-input-start', toolCallId: 'tool-call-2', toolName: 'generate_full_pipeline' },
+      { type: 'tool-output-available', toolCallId: 'tool-call-2', output: { sources: [] } },
+    ]))
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Write me a piece on markets' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    // Both steps read as sentences on one timeline. They were folded behind a "Worked through 2
+    // steps" header while a row was a raw function name; now that a row is readable, folding it
+    // hides the only thing the operator opened the group for.
+    expect(await screen.findByText('Researching the topic')).toBeInTheDocument()
+    expect(screen.getByText('Creating the content')).toBeInTheDocument()
+    expect(screen.queryByText('Worked through 2 steps')).not.toBeInTheDocument()
+
+    // One timeline, not two bubbles — the steps are list items of a single ordered list.
+    expect(screen.getAllByRole('list')).toHaveLength(1)
+    expect(screen.getAllByRole('listitem')).toHaveLength(2)
+  })
+
+  it('cites a source shared by two steps of one group only once', async () => {
+    const source = { url: 'https://reuters.com/a', title: 'Markets move' }
+    mocks.sendMessages.mockResolvedValue(chunkStream([
+      // `search_articles` has no bespoke renderer, so this exercises the chip fallback — with the
+      // executor envelope exactly as `agent-tools.ts` returns it. Asserting the unwrapped shape
+      // here is what hid that the chips read one level too shallow and never rendered at all.
+      { type: 'tool-input-start', toolCallId: 'tool-call-1', toolName: 'search_articles' },
+      { type: 'tool-output-available', toolCallId: 'tool-call-1', output: { success: true, data: { sources: [source] } } },
+      { type: 'tool-input-start', toolCallId: 'tool-call-2', toolName: 'search_articles' },
+      { type: 'tool-output-available', toolCallId: 'tool-call-2', output: { success: true, data: { sources: [source] } } },
+    ]))
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Research markets twice' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    await waitFor(() => expect(screen.getAllByText('Searching the library')).toHaveLength(2))
+    // Two steps, same article — one chip. Citations renders at most 8, so a duplicate would push a
+    // real source out of view rather than merely repeating.
+    expect(screen.getAllByTitle('Markets move')).toHaveLength(1)
+  })
+
+  it('renders a research result for the operator, with the raw JSON one click further back', async () => {
+    mocks.sendMessages.mockResolvedValue(chunkStream([
+      { type: 'tool-input-start', toolCallId: 'tool-call-1', toolName: 'research_topic' },
+      {
+        type: 'tool-output-available',
+        toolCallId: 'tool-call-1',
+        output: {
+          success: true,
+          data: {
+            article_id: 'a4890aef-6ae1-4691-8960-b41dd3c84c38',
+            title: 'Global AI Regulation Enters Active Enforcement Phase',
+            summary: 'Regulation moved from debate to enforcement in 2026.',
+            source_count: 1,
+            sources: [{ url: 'https://reuters.com/a', title: 'EU AI Act applies', source_name: 'Reuters' }],
+          },
+        },
+      },
+    ]))
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Research AI regulation' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    // Inline, with no click: "where did this come from?" is the question the operator opened the
+    // chat with, and behind a disclosure it goes unread. They read the outlets, NOT `article_id`.
+    expect(await screen.findByText('EU AI Act applies')).toBeInTheDocument()
+    expect(screen.getByText('Reuters')).toBeInTheDocument()
+    expect(screen.getByText('Global AI Regulation Enters Active Enforcement Phase')).toBeInTheDocument()
+    expect(screen.queryByText('Result')).not.toBeInTheDocument()
+
+    // The dump stays reachable — it is the debugging view, not the default one.
+    fireEvent.click(screen.getByText('Show raw'))
+    expect(screen.getByText('Result')).toBeInTheDocument()
+    expect(screen.getByText(/a4890aef-6ae1-4691-8960-b41dd3c84c38/)).toBeInTheDocument()
+  })
+
+  it('surfaces a publish-blocking research verdict instead of burying it in the dump', async () => {
+    // `unverified_note` and `unread_urls` decide whether this piece can ship at all. Inside a JSON
+    // blob an operator never sees either — which is the reason the rendered view exists.
+    mocks.sendMessages.mockResolvedValue(chunkStream([
+      { type: 'tool-input-start', toolCallId: 'tool-call-1', toolName: 'research_topic' },
+      {
+        type: 'tool-output-available',
+        toolCallId: 'tool-call-1',
+        output: {
+          success: true,
+          data: {
+            title: 'A claim from a post',
+            unverified_note: 'Every source for this piece is a social post. It is classified unverified and CANNOT be published until it carries a non-social source.',
+            unread_urls: ['https://example.com/blocked'],
+            sources: [],
+          },
+        },
+      },
+    ]))
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Research this post' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    // Inline and unmissable: a verdict that decides whether the piece can ship at all must not sit
+    // behind a disclosure the operator has no reason to open.
+    expect(await screen.findByText(/CANNOT be published/)).toBeInTheDocument()
+    expect(screen.getByText(/Could not read: https:\/\/example\.com\/blocked/)).toBeInTheDocument()
+  })
+
+  it('names the running tool in the header badge instead of a generic label', async () => {
+    const runningStream: { controller?: ReadableStreamDefaultController<unknown> } = {}
+    mocks.sendMessages.mockImplementation(async () => new ReadableStream({
+      start(controller) {
+        runningStream.controller = controller
+        // Left open: a tool with no output yet is exactly the state the badge describes.
+        controller.enqueue({
+          type: 'tool-input-start',
+          toolCallId: 'tool-call-1',
+          toolName: 'research_topic',
+        })
+      },
+    }))
+
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Research markets' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    try {
+      expect(await screen.findByText('Researching the topic...')).toBeInTheDocument()
+      expect(screen.queryByText('Working...')).not.toBeInTheDocument()
+    } finally {
+      runningStream.controller?.close()
+    }
   })
 
   it('submits approvals without hook tokens and Stop immediately aborts the browser stream', async () => {

@@ -36,28 +36,59 @@ function textRowId(messageId: string, partIndex: number): string {
   return `agent-${messageId}-${partIndex}`
 }
 
+/**
+ * The error a tool reported INSIDE a successful transport response.
+ *
+ * `output-available` means "the call returned", not "the call worked". Every executor in
+ * `agent-tools.ts` speaks the envelope `{ success, … }`, and `agent-tool-adapters.ts`
+ * (`effectExecutionFailure`) deliberately converts a thrown `FatalError: EXECUTION_FAILED: …` into
+ * `{ success: false, error }` so the model can read the failure and recover — which means a fatal
+ * generation error arrives here as a perfectly ordinary result. Trusting the SDK state alone
+ * rendered those steps with a green tick while the agent was apologising for them in the next
+ * bubble.
+ *
+ * Only `success === false` counts. A result with no `success` key is not a failure (an unwrapped
+ * tool, or a payload whose own data happens to carry the word).
+ */
+function toolFailureText(output: unknown): string | undefined {
+  const o = output as { success?: unknown; error?: unknown } | undefined
+  if (o?.success !== false) return undefined
+  return typeof o.error === 'string' && o.error.trim() ? o.error : 'The tool reported a failure.'
+}
+
 function toolRow(
   toolName: string,
   toolCallId: string,
-  part: { state: string; output?: unknown; errorText?: string },
+  part: { state: string; input?: unknown; output?: unknown; errorText?: string },
 ): ChatMessageData {
   const base = { id: `tool-${toolCallId}`, role: 'agent' as const, messageType: 'tool_call' as const }
-  // NOTE: metadata deliberately carries only `toolName`/`toolCallId` while running. The part also
-  // holds `input`, and `ToolCallMessage` would render it as an expandable `metadata.args` block —
-  // but the streamed path never populated that, so passing it here would be a UI change smuggled
-  // into a refactor. Left for a follow-up ticket.
+  // `input` rides along as `args` so the group accordion can say WHAT each step is working on
+  // ("Researching the topic — AI regulation") rather than only which tool ran. `ToolCallMessage`
+  // renders it as a raw JSON block, but that renderer is unreachable now that ChatPanel groups;
+  // `toolStepDetail` picks the one field that matters per tool instead of dumping the object.
   if (RUNNING_TOOL_STATES.has(part.state)) {
     return {
       ...base,
       content: `Calling ${toolName}`,
-      metadata: { toolName, toolCallId },
+      metadata: { toolName, toolCallId, args: part.input },
     }
   }
   if (part.state === 'output-available') {
+    // The result is still carried on a failure — "Show raw" is where an operator goes to find out
+    // what actually came back, and that is most useful precisely when the step went wrong.
+    const failure = toolFailureText(part.output)
     return {
       ...base,
-      content: `${toolName}: Done`,
-      metadata: { toolName, toolCallId, done: true, success: true, result: part.output },
+      content: `${toolName}: ${failure ? 'Failed' : 'Done'}`,
+      metadata: {
+        toolName,
+        toolCallId,
+        args: part.input,
+        done: true,
+        success: !failure,
+        result: part.output,
+        ...(failure ? { errorText: failure } : {}),
+      },
     }
   }
   // `output-error` and `output-denied` both end the call without a result. Denial is a refused
@@ -69,6 +100,7 @@ function toolRow(
     metadata: {
       toolName,
       toolCallId,
+      args: part.input,
       done: true,
       success: false,
       ...(part.state === 'output-denied'
