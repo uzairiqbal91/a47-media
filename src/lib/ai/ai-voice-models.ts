@@ -54,6 +54,29 @@ export const AI_VOICE_MODELS: Record<string, VoiceModelConfig> = {
 
 export type VoiceModelId = keyof typeof AI_VOICE_MODELS
 
+/** Row shape of ai_voice_generations as the studio consumes it (API adds audioUrl). */
+export interface AiVoiceGeneration {
+  id: string
+  model: string
+  voice_id: string
+  input_text: string
+  word_count: number
+  credits_charged: number
+  status: 'pending' | 'processing' | 'completed' | 'failed'
+  storage_path: string | null
+  duration_sec: number | null
+  error_message: string | null
+  created_at: string
+  completed_at: string | null
+  /** Signed URL minted by the API — the bucket is private. */
+  audioUrl?: string | null
+}
+
+/** A voice with its public preview URL (joined from voice_samples at page load). */
+export interface VoiceWithSample extends VoiceModelVoice {
+  sampleUrl: string | null
+}
+
 export function isValidVoiceModelId(id: string): boolean {
   return id in AI_VOICE_MODELS
 }

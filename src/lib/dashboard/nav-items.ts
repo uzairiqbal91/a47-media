@@ -18,6 +18,7 @@ import {
   Settings,
   UserSquare,
   LayoutDashboard,
+  AudioLines,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -35,6 +36,7 @@ export const navItems: readonly NavItem[] = [
   { label: 'AI Videos', href: '/dashboard/ai-videos', icon: Sparkles },
   { label: 'AI Images', href: '/dashboard/ai-images', icon: ImageIcon },
   { label: 'AI Avatars', href: '/dashboard/ai-avatars', icon: UserSquare },
+  { label: 'AI Voice', href: '/dashboard/ai-voice', icon: AudioLines },
   { label: 'Story Studio', href: '/dashboard/story-studio', icon: Clapperboard },
   { label: 'Reels', href: '/dashboard/reels', icon: Film },
   { label: 'Settings', href: '/dashboard/settings', icon: Settings },
