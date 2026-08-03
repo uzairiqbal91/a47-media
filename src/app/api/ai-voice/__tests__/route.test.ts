@@ -75,6 +75,11 @@ vi.mock('@/lib/credits/refund-voice-credits', () => ({
   refundVoiceCredits: (...args: unknown[]) => mockRefund(...args),
 }))
 
+const mockQuotaAlert = vi.fn().mockResolvedValue(undefined)
+vi.mock('@/lib/ops/report-provider-quota', () => ({
+  reportProviderQuotaExhausted: (...args: unknown[]) => mockQuotaAlert(...args),
+}))
+
 import { POST } from '../route'
 
 function req(body: unknown) {
@@ -166,12 +171,22 @@ describe('POST /api/ai-voice', () => {
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', error_code: 'provider' }))
   })
 
-  it('a quota failure refunds and is classified quota (feeds ops alerting)', async () => {
+  it('a quota failure refunds, is classified quota, and raises ONE provider-deduped ops alert', async () => {
     mockSynthesize.mockRejectedValue(new Error('[non-retryable] [ilmu-quota] ILMU account cannot be billed'))
     const res = await POST(req(VALID))
     expect(res.status).toBe(502)
     expect(mockRefund).toHaveBeenCalledWith(expect.anything(), 'row-1', 'user-1', 1, 'quota')
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', error_code: 'quota' }))
+    expect(mockQuotaAlert).toHaveBeenCalledWith(expect.anything(), 'ilmu', expect.any(String))
+    // user-facing message stays generic — no provider billing detail leaks
+    const body = await res.json()
+    expect(body.error).not.toMatch(/billed|balance|PAYG/i)
+  })
+
+  it('an ordinary provider failure does NOT raise a quota alert', async () => {
+    mockSynthesize.mockRejectedValue(new Error('[non-retryable] ILMU API error (500)'))
+    await POST(req(VALID))
+    expect(mockQuotaAlert).not.toHaveBeenCalled()
   })
 
   it('storage upload failure after deduction also refunds', async () => {

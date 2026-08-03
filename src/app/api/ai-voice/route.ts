@@ -21,6 +21,7 @@ import {
 } from '@/lib/ai/ai-voice-models'
 import { ilmuSynthesize, isIlmuQuotaError } from '@/lib/ai/ilmu-tts'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
+import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
 
 // Must match the RAISE EXCEPTION text in deduct_credits()
 const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
@@ -163,6 +164,11 @@ export async function POST(request: NextRequest) {
       const message = error instanceof Error ? error.message : 'Generation failed'
       console.error(`[ai-voice] generation ${row.id} failed (${errorCode}):`, message)
 
+      // An empty prepaid pool fails everyone at once — one deduped ops alert (R18),
+      // never one per user; the user-facing message stays generic.
+      if (errorCode === 'quota') {
+        await reportProviderQuotaExhausted(serviceClient, 'ilmu', message)
+      }
       await refundVoiceCredits(serviceClient, row.id, user.id, creditCost, errorCode)
       await serviceClient.from('ai_voice_generations')
         .update({
