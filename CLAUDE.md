@@ -73,13 +73,14 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 ### Seedance 2.0 prompt kit ([full details](docs/AI-VIDEOS.md))
 - **No `negative_prompt` field** — negatives ride inline as a trailing `Avoid:` line via `withConstraintTail()` (idempotent). Refs are `@Image N`, never `[Image N]`.
 
-### Kling (ENG-205 — 4 models, ALL `hidden: true` until live validation)
+### Kling (ENG-205 — 4 models, LIVE in the picker since the un-hide)
 - **Queue is PER PROVIDER** (`KLING_MAX_CONCURRENT_JOBS`, 5 trial / 20 Standard): over-limit is **accepted (200, code 0) then failed async** — `"parallel task over resource pack limit"` classifies retryable → re-queue with charge held + `external_task_id` cleared, NEVER refund/refuse. HTTP 200 with non-zero body `code` is a failure.
 - **Stored options ≠ client shape**: always `klingSubmitOptionsFromStored()` — a raw spread dropped `aspect_ratio` (silently rendered 16:9 on t2v; 1201 on Omni). [Writeup](docs/solutions/integration-issues/kling-stored-options-shape-drift-silent-aspect-ratio.md).
 - **Per-endpoint schemas diverge**: `/text-to-video` takes top-level `prompt`, the rest take `contents[]`; always `multi_shot:false` on 3.0/Omni; **Turbo has NO `settings.audio`/`multi_shot` fields** (always-audio, one price, no first/last frame); Motion Control's audio enum is `original`/`off`, never `native`.
 - **Audio is +50% on 3.0/Omni while our charge is resolution-only** → their `generateAudio` defaults FALSE (the only registry entries that do); a `?? true` fallback silently halves Enterprise margin.
 - **Motion Control bills BY OUTPUT** (can be shorter than the motion reference — the model extracts usable motion): charge the orientation cap upfront (image 10s / video 30s), `reconcileKlingCompletion` refunds to observed output on every completion leg. Prompt controls wardrobe/scene only, never motion; camera language only in image-orientation.
 - **Webhook parses BOTH documented callback schemas** (`succeeded` vs legacy `succeed` — one character apart, zero shared field names); unrecognised body → 400, never a silent ack. Own secret (`KLING_WEBHOOK_SECRET`), never persisted into row `options` (the list endpoint returns options to users).
+- **Un-hidden on an INCOMPLETE runbook** — three items never closed: the webhook leg (a preview sends no `callback_url` because `NEXT_PUBLIC_SITE_URL` is production-only, so every smoke completion came via the poll cron), which of the two callback shapes Kling sends (KTD4), and `billing[]` on a moderation-refused task. Do NOT read "shipped" as "the webhook is proven"; the poll cron is the backstop that carried the smoke pass.
 - **Output CDN is a numbered pool** (`v15-kling-fdl.klingai.com`, absent from Kling's own docs) — allowlist the `klingai.com` + `kechuangai.com` SUFFIXES, never a pinned host. Results deleted after 30 days → reupload mandatory. Prompt cap 2500 (hard 3072; negatives fold in post-validation); guide `docs/kling-prompt-guide.md`; enhance has a model-aware Kling arm (MC strips motion verbs). Queued rows (pending, no task id) age out at 2h, not 30min.
 
 ### AI Images (safety-critical — [full details](docs/ARCHITECTURE.md))
