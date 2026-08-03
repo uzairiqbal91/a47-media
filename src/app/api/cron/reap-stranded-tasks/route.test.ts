@@ -60,6 +60,33 @@ let terminalWriteError: { message: string } | null = null
  */
 let concurrentRunStates: Record<string, { status: string; queuedAt?: string }> = {}
 
+/**
+ * AI Voice generations the sweep should find, and the state its CAS is matched against.
+ *
+ * This sweep is the ONLY thing that returns money after a killed invocation, so the
+ * double models it rather than shrugging: `strandedVoiceStates` is what each row's
+ * status actually IS at write time, so a test can say "the route finished it first"
+ * and watch the CAS miss — the interleaving the sweep exists to lose gracefully.
+ */
+let strandedVoice: Record<string, unknown>[] = []
+let strandedVoiceStates: Record<string, string> = {}
+let voiceWrites: { id: unknown; update: Record<string, unknown>; matched: boolean }[] = []
+/**
+ * Injected failure for the mark-failed write.
+ *
+ * Distinct from a CAS MISS, which PostgREST reports as `{ error: null }` matching
+ * zero rows. Without a way to produce a real rejected write, the `continue` branch
+ * is unreachable from a test and the ordering of the counters against it cannot be
+ * exercised at all — which is exactly how the first version of that test passed
+ * while counting in the wrong place.
+ */
+let voiceWriteError: { message: string } | null = null
+/** Calls to refundVoiceCredits, and what each returned. */
+const mockRefundVoice = vi.fn()
+vi.mock('@/lib/credits/refund-voice-credits', () => ({
+  refundVoiceCredits: (...args: unknown[]) => mockRefundVoice(...args),
+}))
+
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 const claimedAt = (iso: string) => ({ graphics_queue: { attempts: 1, rendering_started_at: iso } })
 const queuedAt = (iso: string, attempts = 0) => ({ graphics_queue: { attempts, queued_at: iso } })
@@ -204,6 +231,36 @@ function makeClient() {
         },
         single: () => Promise.resolve({ data: singleRow(), error: null }),
         then: (onOk: (v: unknown) => unknown) => {
+          if (sweep.table === 'ai_voice_generations') {
+            if (sweep.update) {
+              // The mark-failed CAS: `.eq('id').in('status', [...])`. Matched against
+              // the row's MODELLED status so a row the route already finished is
+              // reported as matching nothing, exactly as PostgREST would.
+              const id = sweep.filters.find((f) => f.op === 'eq' && f.column === 'id')?.value
+              const casStatuses = sweep.filters.find((f) => f.op === 'in' && f.column === 'status')?.value as string[] | undefined
+              const current = strandedVoiceStates[String(id)]
+              const matched = !casStatuses || casStatuses.includes(current)
+              voiceWrites.push({ id, update: sweep.update, matched })
+              // A CAS miss is `{ error: null }` matching zero rows — NOT an error.
+              // Only an injected fault produces a rejected write.
+              return Promise.resolve(onOk({ data: null, error: voiceWriteError }))
+            }
+            // The read: status IN (...), created_at < cutoff, oldest first, bounded.
+            let rows = strandedVoice
+            const statuses = sweep.filters.find((f) => f.op === 'in' && f.column === 'status')?.value as string[] | undefined
+            if (statuses) rows = rows.filter((r) => statuses.includes(String(r.status)))
+            const before = sweep.filters.find((f) => f.op === 'lt' && f.column === 'created_at')
+            if (before) rows = rows.filter((r) => String(r.created_at) < String(before.value))
+            const order = sweep.filters.find((f) => f.op === 'order' && f.column === 'created_at')
+            if (order) {
+              const asc = (order.value as { ascending?: boolean } | undefined)?.ascending !== false
+              rows = [...rows].sort((a, b) => {
+                const cmp = String(a.created_at).localeCompare(String(b.created_at))
+                return asc ? cmp : -cmp
+              })
+            }
+            return Promise.resolve(onOk({ data: applyLimit(rows), error: null }))
+          }
           const isRunSelect = sweep.table === 'runs' && sweep.update === null
           if (isRunSelect) {
             // The drain-liveness probe is the only run read filtered on the claim receipt. The cutoff
@@ -303,6 +360,12 @@ beforeEach(() => {
   recentClaimsError = null
   terminalWriteError = null
   concurrentRunStates = {}
+  strandedVoice = []
+  strandedVoiceStates = {}
+  voiceWrites = []
+  voiceWriteError = null
+  mockRefundVoice.mockReset()
+  mockRefundVoice.mockResolvedValue(true)
   process.env.CRON_SECRET = SECRET
 })
 afterEach(() => {
@@ -951,5 +1014,131 @@ describe('the reaper and the graphics queue (KTD4 / ENG-184)', () => {
   it('refuses when CRON_SECRET is unset', async () => {
     delete process.env.CRON_SECRET
     expect((await GET(req('Bearer undefined'))).status).toBe(401)
+  })
+})
+
+/**
+ * The AI Voice sweep — the ONLY thing that returns money after a killed invocation.
+ *
+ * `/api/ai-voice` charges upfront and refunds from its own `catch`, so anything that
+ * stops the handler (the 300s ceiling, a deploy, an OOM) takes the refund with it and
+ * leaves the row pending/processing with the user's credits gone. Every property
+ * below was previously asserted only in comments.
+ */
+describe('AI Voice stranded-generation sweep', () => {
+  const voiceRow = (over: Record<string, unknown> = {}) => ({
+    id: 'gen-1',
+    publisher_id: 'pub-1',
+    credits_charged: 7,
+    credits_refunded: false,
+    status: 'processing',
+    created_at: minutesAgo(30),
+    ...over,
+  })
+
+  const run = () => GET(req(`Bearer ${SECRET}`))
+  const voiceRead = () => sweeps.find((s) => s.table === 'ai_voice_generations' && s.update === null)
+
+  it('refunds a stranded row and closes it', async () => {
+    strandedVoice = [voiceRow()]
+    strandedVoiceStates = { 'gen-1': 'processing' }
+    const res = await run()
+
+    expect(mockRefundVoice).toHaveBeenCalledWith(expect.anything(), 'gen-1', 'pub-1', 7, 'timeout')
+    expect(voiceWrites[0].update).toMatchObject({ status: 'failed', error_code: 'timeout' })
+    expect((await res.json()).reaped.voiceRefunded).toBe(1)
+  })
+
+  it('does not refund a row that is already refunded', async () => {
+    strandedVoice = [voiceRow({ credits_refunded: true })]
+    strandedVoiceStates = { 'gen-1': 'processing' }
+    const res = await run()
+
+    expect(mockRefundVoice).not.toHaveBeenCalled()
+    // Still closed — a refunded row stuck at `processing` shows "Generating…" forever.
+    expect(voiceWrites[0].update).toMatchObject({ status: 'failed' })
+    const body = await res.json()
+    // And it is NOT reported as a refund failure: nothing was owed.
+    expect(body.reaped.voiceRefundFailed).toBe(0)
+    expect(body.reaped.voiceRefunded).toBe(0)
+  })
+
+  it('counts a genuine refund failure, and only a genuine one', async () => {
+    mockRefundVoice.mockResolvedValue(false)
+    strandedVoice = [voiceRow()]
+    strandedVoiceStates = { 'gen-1': 'processing' }
+    const body = await (await run()).json()
+    expect(body.reaped.voiceRefundFailed).toBe(1)
+    expect(body.reaped.voiceRefunded).toBe(0)
+  })
+
+  it('never writes a refund verdict into error_message', async () => {
+    strandedVoice = [voiceRow()]
+    strandedVoiceStates = { 'gen-1': 'processing' }
+    await run()
+    // Refund state is rendered from `credits_refunded`; freezing it here would keep
+    // contradicting the column after an operator remediates.
+    expect(String(voiceWrites[0].update.error_message)).not.toMatch(/refund/i)
+  })
+
+  it('CAS-guards the close so it cannot overwrite a status the route just wrote', async () => {
+    strandedVoice = [voiceRow()]
+    // The route finished it between our read and our write.
+    strandedVoiceStates = { 'gen-1': 'completed' }
+    await run()
+    expect(voiceWrites[0].matched).toBe(false)
+  })
+
+  it('counts the refund in the tick that moved the money, even if the close is REJECTED', async () => {
+    strandedVoice = [voiceRow()]
+    strandedVoiceStates = { 'gen-1': 'processing' }
+    // A genuinely rejected write, not a CAS miss — the only thing that reaches the
+    // early-continue this ordering has to survive.
+    voiceWriteError = { message: 'status write rejected' }
+
+    const body = await (await run()).json()
+    // The money moved. Counting after the continue would report zero and hide a real
+    // refund from the operator watching this endpoint.
+    expect(mockRefundVoice).toHaveBeenCalledOnce()
+    expect(body.reaped.voiceRefunded).toBe(1)
+  })
+
+  it('reads oldest-first and bounded, so a backlog drains deterministically', async () => {
+    strandedVoice = Array.from({ length: 40 }, (_, i) =>
+      voiceRow({ id: `gen-${i}`, created_at: minutesAgo(100 - i) }),
+    )
+    strandedVoiceStates = Object.fromEntries(strandedVoice.map((r) => [String(r.id), 'processing']))
+    await run()
+
+    const read = voiceRead()!
+    expect(read.filters).toContainEqual({ op: 'order', column: 'created_at', value: { ascending: true } })
+    expect(read.filters).toContainEqual({ op: 'limit', column: 'limit', value: 25 })
+    expect(mockRefundVoice).toHaveBeenCalledTimes(25)
+    // Oldest first: gen-0 is the stalest.
+    expect(mockRefundVoice.mock.calls[0][1]).toBe('gen-0')
+  })
+
+  it('measures created_at against a window far longer than the route can run', async () => {
+    strandedVoice = [voiceRow({ created_at: minutesAgo(2) })] // still plausibly live
+    strandedVoiceStates = { 'gen-1': 'processing' }
+    await run()
+    // A 300s route cannot still be running after 15 minutes; 2 minutes can.
+    expect(mockRefundVoice).not.toHaveBeenCalled()
+  })
+
+  it('only sweeps in-flight statuses', async () => {
+    const read = () => voiceRead()!.filters.find((f) => f.op === 'in' && f.column === 'status')?.value
+    strandedVoice = [voiceRow()]
+    strandedVoiceStates = { 'gen-1': 'processing' }
+    await run()
+    expect(read()).toEqual(['pending', 'processing'])
+  })
+
+  it('does not refund a row that was never charged', async () => {
+    strandedVoice = [voiceRow({ credits_charged: 0 })]
+    strandedVoiceStates = { 'gen-1': 'processing' }
+    const body = await (await run()).json()
+    expect(mockRefundVoice).not.toHaveBeenCalled()
+    expect(body.reaped.voiceRefundFailed).toBe(0)
   })
 })
