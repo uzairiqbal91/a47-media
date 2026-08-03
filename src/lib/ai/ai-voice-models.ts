@@ -256,7 +256,7 @@ export function deriveMaxChars(model: VoiceModelConfig, budgetMs: number): numbe
  * charges the user and always returns nothing". Raise `SYNTHESIS_BUDGET_MS` (or
  * the route's `maxDuration`) and this cap follows on its own.
  *
- * At the shipped numbers this yields ~6.4k chars (~1,060 words, ~7 min of audio),
+ * At the shipped numbers this yields 6,077 chars (~1,013 words, ~6.6 min of audio),
  * against ILMU's own 10k limit.
  */
 export function maxCharsFor(modelId: string): number {

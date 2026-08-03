@@ -38,7 +38,7 @@ function sanitizePathname(raw: unknown, isStaff: boolean): string | undefined {
  * POST /api/help/chat
  */
 export async function POST(request: NextRequest) {
-  try {
+  try { // rpc-trycatch-ok: handler-wide error boundary; the is_staff rpc inside checks { error }
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
 

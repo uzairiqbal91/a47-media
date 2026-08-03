@@ -1,8 +1,9 @@
 ---
 title: "Deriving a fact from a constant proves provenance, not truth"
 date: "2026-07-25"
+last_updated: "2026-08-03"
 category: "best-practices"
-module: "src/lib/help/knowledge-facts.ts, src/lib/ai/ai-image-models.ts, src/app/api/ai-images/route.ts"
+module: "src/lib/help/knowledge-facts.ts, src/lib/ai/ai-image-models.ts, src/app/api/ai-images/route.ts, src/lib/ai/ai-voice-models.ts"
 problem_type: "best_practice"
 component: "assistant"
 severity: "medium"
@@ -11,17 +12,18 @@ applies_when:
   - "writing an anti-rot or guard test that asserts a prompt or doc string derives from a renderer or constant"
   - "a constant's name implies a global cap but the runtime enforces it per-variant (per-model, per-plan, per-tier)"
   - "reviewing a PR whose safety argument is 'no new registry, it reuses the constants that already drive the UI'"
-  - "the same per-variant branch condition is copied into more than one call site instead of centralized in one helper"
+  - "a value is derived from another value and a test asserts the derived thing fits the thing it came from"
 symptoms:
   - "Help Assistant told a user 'up to 4 images per batch' for GPT Image 2, while the route clamps that model to 1"
   - "The anti-rot test asserted the prompt contains the renderer output, which passes whether or not the renderer states a true fact"
-  - "The same per-model branch was open-coded independently in the API route and again in the studio UI"
+  - "A guard's docstring enumerated three mutations it would catch, and caught none of them"
+  - "A 605-word Bahasa Melayu script billed 1,036 words while its guard stayed green"
 tags:
   - "derive-facts-not-transcribe"
   - "anti-rot-guard"
   - "single-source-of-truth"
-  - "constant-naming"
-  - "help-assistant"
+  - "vacuous-guard"
+  - "mutation-probe"
   - "per-model-cap"
 related_components:
   - "testing_framework"
@@ -62,6 +64,49 @@ The detection heuristic, applied per constant:
 4. Convert the conditional into a named per-variant helper next to the constant, point every enforcement site at it, and make the renderer either call the helper or enumerate the variants whose value differs.
 
 Step 3 is the whole test. A constant that is only ever read bare is safe to quote. A constant with a conditional around it at any enforcement site has an unwritten per-variant function, and the renderer is the one caller that resolved it wrong.
+
+### The tautology is not always visible on the line (PR #492)
+
+Above, both sides of the vacuous assertion are the literal symbol `MAX_BATCH_SIZE`, so "are these the
+same source?" is answerable by reading. It is not always. When a value is *derived* from another, the
+two sides can be different functions that happen to be mathematical inverses — and then the assertion
+still reduces to a constant, with nothing on the line to show it.
+
+`src/lib/ai/ai-voice-models.ts` derives an input cap from a time budget, because the vendor's own
+10,000-character limit could not be synthesised inside the route's deadline. The guard written with
+that fix promised, in its own docstring, to fail "if anyone raises the cap, lowers the budget, or
+edits the measured speed constants":
+
+```ts
+const cap = maxCharsFor(ILMU_TTS_MODEL)
+expect(estimateSynthesisMs(ILMU_TTS_MODEL, cap)).toBeLessThan(SYNTHESIS_BUDGET_MS)
+```
+
+`maxCharsFor` (`ai-voice-models.ts:262`) and `estimateSynthesisMs` (`:225`) are exact inverses, so
+every model constant cancels and the assertion reduces to comparing `1 / SYNTHESIS_SAFETY_MARGIN` —
+**0.6896** at the shipped margin of 1.45 (`:55`) — against 1. A fixed threshold on a fixed number:
+independent of the cap, the budget, and every measured constant. It catches none of the three
+mutations its docstring names.
+
+So extend step 3's question. Beyond *do both sides read the same constant?*, ask:
+
+5. **Does the expectation use the same functions or arithmetic as the implementation?** Two spellings
+   to grep for: `expect(f(x)).toBe(<the formula f uses>)`, and `expect(g(f(x)))…` where `g` inverts
+   `f`. Round-tripping a pair proves the pair is self-consistent, which it is whether or not either
+   half is right.
+
+When the answer is yes, assert something the derivation cannot produce:
+
+- **Prove the derivation responds.** `deriveMaxChars(model, budgetMs)` (`:243`) takes the budget as an
+  argument *so that a test can vary it*: a 4× budget must buy a ~4× cap. Replace the derivation with
+  a hardcoded number and that fails.
+- **Assert an external constraint with independent literals on each side.**
+  `ROUTE_MAX_DURATION_S * 1000 - SYNTHESIS_BUDGET_MS >= REFUND_HEADROOM_MS`. `REFUND_HEADROOM_MS`
+  (`:46`) exists as a named constant only so the invariant has something to be asserted *against*.
+- **Read production source when the value cannot be imported.** `maxDuration` must be a literal for
+  Next.js to read it statically, so the test `readFileSync`s `route.ts` and compares the captured
+  literal. (Use `resolve(process.cwd(), …)`; under vitest's jsdom transform `import.meta.url` is not
+  a `file:` URL and `readFileSync` rejects it.)
 
 The tell is usually already in the file. `src/lib/ai/ai-image-models.ts` exported `maxReferenceImagesFor(model: ImageModelId)` at line 113 — a three-branch per-model cap helper, twenty lines below `MAX_BATCH_SIZE` at line 93. When a module already contains one `xFor(variant)` helper, treat every remaining bare `MAX_*` in it as a candidate.
 
@@ -188,7 +233,62 @@ Note the third site was already *behaviourally* correct: an outer `{model === 'g
 
 with a comment explaining why: the prose is the general case, and the per-model exceptions ride in the rendered cost bullet from `renderImageCosts()`. This is a legitimate variant of the practice — a sentence that is true *because it is hedged* rather than true because it enumerates — but it is the weaker form: nothing fails if a future model makes the hedge wrong. Prefer enumeration where the copy can carry it.
 
+### 5. The inverse-pair guard, and the measurement constant that became a price (PR #492)
+
+Two instances in one PR, both green the whole time, both found by review rather than by the suite.
+
+**The cap.** At the measured speed (`realtimeFactor: 2.4`, `wordsPerMinute: 153`, `charsPerWord: 6` —
+`ai-voice-models.ts:111-113`) a 10,000-character script needs ~272s of provider time. One attempt is
+capped at 240s (`FETCH_TIMEOUT_MS`, `ilmu-tts.ts:28`) and the synthesis budget is 240s, so the
+advertised maximum could not complete — and because the whole invocation is capped at 300s
+(`route.ts:12`), which must also cover the deduct, the upload, the finalize *and the refund on the
+error path*, a killed invocation stranded the charge. The derived cap computes to **6,077 characters**
+(~1,013 words, ~6.6 minutes). Mutating the inputs the guard claimed to protect:
+
+| Mutation | Guard |
+|---|---|
+| `providerMaxChars` 10,000 → 999,999 | PASSED |
+| `SYNTHESIS_BUDGET_MS` 240s → 60s | PASSED |
+| `SYNTHESIS_BUDGET_MS` 240s → 20s | PASSED |
+| `realtimeFactor` 2.4 → 1.2 | PASSED |
+| `charsPerWord` 6 → 3 | PASSED |
+
+`wordsPerMinute` is absent from the table only because five rows made the point; mutating it leaves
+the guard green too. The one thing that moved either assertion was `SYNTHESIS_SAFETY_MARGIN` — the
+guard measured that constant and nothing else.
+
+**The billing floor**, which had already reached users. `billableWords` (`:201`) exists because
+`countWords` splits on whitespace, so a spaceless or CJK script was one word — one credit — for a
+full-length synthesis billed to us per input character out of a shared prepaid pool. The floor was
+right in intent and wrong in units: it reused `charsPerWord: 6`, an **English timing measurement**, as
+a **pricing policy**. A 605-word Bahasa Melayu script — the studio's headline language — billed 1,036
+words, a 40% overcharge, on a page promising "1 credit ≈ 1 minute of speech (150 words)". Its guard:
+
+```ts
+expect(billableWords(ILMU_TTS_MODEL, text))
+  .toBe(Math.max(countWords(text), Math.ceil(text.trim().length / 6)))
+```
+
+The expectation restates the implementation, so it could not have been otherwise; mutating
+`charsPerWord` 6 → 9 — which changes every bill in the system — left it green. Its sample tied only by
+coincidence (50 chars, 9 words, `ceil(50/6) = 9`), so even read as a behavioural assertion it never
+exercised the property its name claimed.
+
+Both fixes point the same way. The replacement billing guard asserts
+`billableWords(text) === countWords(text)` across Bahasa Melayu, English news register, Manglish and
+short-word samples, with **no formula in sight**, plus that every sample's chars-per-word stays under
+the floor. And the two constants are now separate — `MIN_CHARS_PER_BILLABLE_WORD = 12` (`:71`) is
+deliberately not `charsPerWord`, with a docstring saying why. **A number measured for timing, sizing,
+or capacity that starts governing money or access is its own smell; the units are the tell.**
+
+Two further notes for anyone re-deriving this. The vacuous cap guard never landed in git — it was a
+mid-session state caught while reviewing the fix that introduced it, so it is not retrievable from
+history; the mutation table above is reproducible by hand from the shipped constants. And the whole
+check is cheap: four one-line edits, run the file, revert. That is the **Mutation probe** already
+codified in `CONCEPTS.md`, applied to a guard whose vacuity no amount of reading would have shown.
+
 ## Related Lessons
 
 - [Structural test guards that match the import, not the call](structural-test-guards-that-match-the-import-not-the-call.md) — the sibling failure: a check that verifies a proxy for the property instead of the property itself. Different mechanics (regex/mock binding vs. constant scoping), same meta-lesson.
 - [Carousel content transform: triple synchronized sites](../code-quality/carousel-content-transform-triple-synchronized-sites.md) — the inverse failure in the same single-source-of-truth family. There the shared source was *absent* and logic was copy-pasted; here a shared source existed and was correctly referenced, and the gap was that its scope did not cover every consumer's actual constraint.
+- [A budget checked between awaits does not bound the call](../conventions/a-budget-checked-between-awaits-does-not-bound-the-call.md) — why the PR #492 cap mattered at all. On a deduct-first path a vacuous guard leaves the stranded-charge window unmonitored, not merely untested.
