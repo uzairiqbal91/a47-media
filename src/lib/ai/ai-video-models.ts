@@ -538,11 +538,21 @@ export const AI_VIDEO_MODELS = {
     },
   },
   // ── Kling (ENG-205) ──────────────────────────────────────────────────────────
-  // All four ship HIDDEN until docs/runbooks/kling-live-validation.md passes end to end.
-  // Un-hiding is a separate follow-up PR (four one-line deletions) per that runbook — it is
-  // deliberately not bundled with the integration, because `hidden` is the only exposure
-  // lever there is: it is a compile-time literal with no env or DB switch behind it, so
-  // re-hiding after a bad launch costs a code change and a redeploy, not a flag flip.
+  // All four are VISIBLE as of the un-hide, after an operator smoke pass on a preview
+  // deployment (picker, generation, the audio price invariant, 1080p, Turbo's absent
+  // first/last frame, Motion Control's cap-then-reconcile, the 5-slot queue, and cancel).
+  //
+  // THREE runbook items were NOT closed by that pass and are still open — see
+  // docs/runbooks/kling-live-validation.md: the webhook leg (a preview sends no
+  // `callback_url`, because NEXT_PUBLIC_SITE_URL is production-only, so every preview
+  // completion arrived through the poll cron), which callback shape Kling actually sends
+  // (KTD4), and `billing[]` on a moderation-refused task. The poll cron is the proven
+  // backstop for the first two; a broken webhook degrades completion latency to ~60s
+  // rather than breaking completion.
+  //
+  // `hidden` remains the only exposure lever: a compile-time literal with no env or DB
+  // switch behind it, so re-hiding costs a code change and a redeploy, not a flag flip.
+  // If these need to come back out of the picker in a hurry, that is the cost.
   //
   // `modelId` is NOT the registry key. Kling puts the model in the request PATH
   // (POST /text-to-video/kling-3.0), so the dotted wire value lives here and the
@@ -562,7 +572,6 @@ export const AI_VIDEO_MODELS = {
   'kling-3-0': {
     label: 'Kling 3.0',
     provider: 'kling' as const,
-    hidden: true as const,
     modelId: 'kling-3.0',
     description: 'Kling — first+last frame, optional native audio, 720p/1080p',
     maxPromptChars: 2500,
@@ -618,7 +627,6 @@ export const AI_VIDEO_MODELS = {
   'kling-3-0-turbo': {
     label: 'Kling 3.0 Turbo',
     provider: 'kling' as const,
-    hidden: true as const,
     modelId: 'kling-3.0-turbo',
     description: 'Kling — faster generation, always-on native audio; no first/last frame',
     maxPromptChars: 2500,
@@ -669,7 +677,6 @@ export const AI_VIDEO_MODELS = {
   'kling-3-0-omni': {
     label: 'Kling 3.0 Omni',
     provider: 'kling' as const,
-    hidden: true as const,
     modelId: 'kling-3.0-omni',
     description: 'Kling — scene and style reference images, first+last frame',
     maxPromptChars: 2500,
@@ -729,7 +736,6 @@ export const AI_VIDEO_MODELS = {
   'kling-3-0-motion': {
     label: 'Kling Motion Control',
     provider: 'kling' as const,
-    hidden: true as const,
     modelId: 'kling-3.0',
     description: 'Kling — drive a character image with a motion reference video',
     maxPromptChars: 2500,

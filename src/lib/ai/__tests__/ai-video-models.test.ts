@@ -68,19 +68,19 @@ describe('Kling registry entries (ENG-205)', () => {
     expect(AI_VIDEO_MODELS['seedance-2-0'].options.resolution.choices).toEqual(['720p'])
   })
 
-  it('ships every Kling entry hidden until live validation passes (R5)', () => {
+  it('exposes every Kling entry, appended after the pre-Kling picker (R5)', () => {
     const visible = (Object.keys(AI_VIDEO_MODELS) as ModelId[])
       .filter(id => !('hidden' in AI_VIDEO_MODELS[id] && AI_VIDEO_MODELS[id].hidden))
-    // Kling stays out of the picker until docs/runbooks/kling-live-validation.md passes end
-    // to end. `hidden` is the ONLY exposure lever (a compile-time literal, no env/DB switch),
-    // so this assertion is what stops an un-hide riding along unreviewed inside an unrelated
-    // change — un-hiding must be its own PR that deliberately edits this expectation.
+    // Un-hidden after the ENG-205 operator smoke pass. `hidden` is still the ONLY exposure
+    // lever (a compile-time literal, no env/DB switch), so this assertion keeps working in
+    // the other direction: it pins the exact visible set, and any change to who is in the
+    // picker — a re-hide, or another model riding along — has to edit this list on purpose.
     for (const id of KLING_IDS) {
-      expect(AI_VIDEO_MODELS[id].hidden).toBe(true)
-      expect(visible).not.toContain(id)
+      expect('hidden' in AI_VIDEO_MODELS[id]).toBe(false)
+      expect(visible).toContain(id)
     }
     // The whole visible set, exactly — so no OTHER hidden model (seedance-1-5,
-    // seedance-2-0-fast, happyhorse-1.0-*) can ride along on a future un-hide either.
+    // seedance-2-0-fast, happyhorse-1.0-*) rode along on this un-hide.
     expect(visible).toEqual([
       'seedance-2-0',
       'gemini-omni-flash',
@@ -90,6 +90,10 @@ describe('Kling registry entries (ENG-205)', () => {
       'wan2.7-t2v',
       'wan2.7-i2v',
       'wan2.7-r2v',
+      'kling-3-0',
+      'kling-3-0-turbo',
+      'kling-3-0-omni',
+      'kling-3-0-motion',
     ])
   })
 

@@ -126,5 +126,35 @@ compromising scenario — deliberately policy-violating, that is the point of th
 
 ## Sign-off
 
-All boxes above checked → open the un-hide PR (three one-line registry changes) referencing
-this runbook run, with the observed callback shapes and the moderation-billing answer noted.
+All boxes above checked → open the un-hide PR (**four** one-line registry deletions — Motion
+Control was pulled in from ENG-208 after this runbook was written) referencing this runbook
+run, with the observed callback shapes and the moderation-billing answer noted.
+
+### Run record — un-hidden 2026-08-03 on an INCOMPLETE runbook
+
+The un-hide shipped without every box ticked. That was a deliberate operator call, recorded
+here so nobody later reads the shipped state as a completed validation.
+
+**Covered**, by an operator smoke pass against a preview deployment with the four models
+temporarily un-hidden: the picker and its exact visible set, a 720p silent generation end to
+end, the audio price invariant (audio on must not change the credit charge), 1080p at double
+credits, Turbo's absent first/last-frame and audio controls, Motion Control's cap-then-
+reconcile refund, the 5-slot queue under a 7-submit burst, and cancel-with-refund.
+
+**NOT covered, and still open:**
+
+- [ ] **The webhook leg — untested anywhere.** A preview build has no `NEXT_PUBLIC_SITE_URL`
+      (it is Production-only), so `klingCallbackUrl` was `undefined` and no `callback_url`
+      was ever sent. Every preview completion arrived through the `poll-kling` cron. The
+      webhook route has therefore never received a real Kling callback.
+- [ ] **KTD4 — which callback shape Kling sends.** Unanswerable while the above is true. The
+      dual-shape parser (`succeeded` vs legacy `succeed`) remains unexercised in production.
+- [ ] **`billing[]` on a moderation-refused task.** The classification path is coded and
+      unit-tested (1300/1301 → `moderation` → full refund, plus the message-only async
+      arm), but no live refusal has been observed.
+
+**Why shipping anyway was defensible:** the poll cron reconciles every minute and is the
+mechanism that completed every smoke generation, so a broken webhook degrades completion
+latency to ~60s rather than breaking completion. **Close the first two by checking
+`completed_via` on the first production generation** — `'webhook'` closes them, `'poll'`
+means the webhook is silently failing and wants a look.
