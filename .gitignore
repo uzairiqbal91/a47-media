@@ -101,3 +101,8 @@ scripts/gen-cat-dog.mjs
 cat-dog-seedream.png
 .probe-seedream/
 /.swc
+
+# ENG-126 reading sheets — verbatim client content, regenerate with scripts/slop-*.ts.
+# Leading slash anchors to the repo root: unanchored, this pattern matches any path ending in a
+# file named eng126-*.md and silently swallowed the appendix under docs/ on its first outing.
+/eng126-*-sheet.md
