@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { AudioLines, Loader2, Play, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -9,8 +9,8 @@ import { VoiceHistoryList } from './VoiceHistoryList'
 import {
   AI_VOICE_MODELS,
   ILMU_TTS_MODEL,
+  billableWords,
   calculateVoiceCreditCost,
-  countWords,
   maxCharsFor,
   type AiVoiceGeneration,
   type VoiceWithSample,
@@ -31,10 +31,21 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
   const sampleAudioRef = useRef<HTMLAudioElement | null>(null)
 
   const maxChars = maxCharsFor(model)
-  const wordCount = useMemo(() => countWords(text), [text])
+  // The SAME measure the server bills on. Using `countWords` here while the route
+  // charges `billableWords` would show "1 credit" and take 7 for a spaceless script.
+  const wordCount = useMemo(() => billableWords(model, text), [model, text])
   const creditCost = wordCount > 0 ? calculateVoiceCreditCost(model, wordCount) : 0
   const overCap = text.length > maxChars
   const canSubmit = !submitting && wordCount > 0 && !overCap
+
+  // Nothing else stops a preview: the element lives in a ref, not the DOM, so
+  // navigating away mid-clip left it playing over whatever page came next.
+  useEffect(() => {
+    return () => {
+      sampleAudioRef.current?.pause()
+      sampleAudioRef.current = null
+    }
+  }, [])
 
   const toggleSample = (voice: VoiceWithSample) => {
     if (!voice.sampleUrl) return
@@ -45,11 +56,17 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
     }
     sampleAudioRef.current?.pause()
     const audio = new Audio(voice.sampleUrl)
-    audio.onended = () => setPlayingSample(null)
-    audio.onerror = () => setPlayingSample(null)
+    // Every callback checks it is still the CURRENT element before clearing the
+    // indicator. Switching pills quickly otherwise let the superseded clip's late
+    // `onerror`/rejected `play()` turn off the pill for the one now playing.
+    const clearIfCurrent = () => {
+      if (sampleAudioRef.current === audio) setPlayingSample(null)
+    }
+    audio.onended = clearIfCurrent
+    audio.onerror = clearIfCurrent
     sampleAudioRef.current = audio
     setPlayingSample(voice.id)
-    void audio.play().catch(() => setPlayingSample(null))
+    void audio.play().catch(clearIfCurrent)
   }
 
   const handleGenerate = async () => {
@@ -77,12 +94,36 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
   }
 
   const handleDelete = async (id: string) => {
-    const prev = generations
+    // Snapshot only the ROW being removed, never the whole array.
+    //
+    // The rollback used to restore a `generations` value captured in this
+    // closure, which silently discarded anything added since — a generate that
+    // completed during the request, or another row a concurrent delete had
+    // already removed. Reinserting the single row via a functional update leaves
+    // every other concurrent change intact.
+    const removed = generations.find((g) => g.id === id)
     setGenerations((g) => g.filter((x) => x.id !== id))
-    const res = await fetch(`/api/ai-voice/${id}`, { method: 'DELETE' })
-    if (!res.ok) {
-      setGenerations(prev) // revert — and say so, a silent reappear reads as a glitch
-      toast.error('Could not delete that generation')
+
+    let ok = false
+    try {
+      const res = await fetch(`/api/ai-voice/${id}`, { method: 'DELETE' })
+      // A 404 means it is already gone — restoring it would resurrect a row that no
+      // longer exists and that every retry would 404 on again.
+      ok = res.ok || res.status === 404
+      if (!ok) {
+        const body = await res.json().catch(() => ({}))
+        toast.error(body.error ?? 'Could not delete that generation')
+      }
+    } catch {
+      toast.error('Network error — the voiceover was not deleted')
+    }
+
+    if (!ok && removed) {
+      setGenerations((g) =>
+        g.some((x) => x.id === id)
+          ? g
+          : [...g, removed].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+      )
     }
   }
 

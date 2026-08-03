@@ -97,12 +97,29 @@ export function getVoiceIdFromConfig(config: VoiceConfig): string {
 
 /**
  * Determine the provider name from a VoiceConfig.
- * NOTE: only the podcast/wizard audio pipeline calls this, and its metadata
- * types persist 'dashscope' | 'elevenlabs' — 'ilmu' configs don't flow there
- * today. Widen this (and AudioFileMetadata.provider) if that ever changes.
+ *
+ * Only the podcast/wizard audio pipeline calls this, and its metadata type
+ * persists 'dashscope' | 'elevenlabs' — an 'ilmu' config does not flow there
+ * today. It used to fall through to 'dashscope' for anything non-ElevenLabs,
+ * which meant the day an ILMU voice IS wired into reels or Story Studio
+ * narration, this would silently persist the wrong provider against the audio
+ * rather than fail. Throwing matches what `synthesizeSpeechWithConfig` already
+ * does for the same config, and turns a future silent mislabel into an obvious
+ * one-line fix (widen this union and `AudioFileMetadata.provider` together).
  */
 export function getProviderName(config: VoiceConfig): 'dashscope' | 'elevenlabs' {
-  return config.type === 'elevenlabs' ? 'elevenlabs' : 'dashscope'
+  switch (config.type) {
+    case 'elevenlabs':
+      return 'elevenlabs'
+    case 'stock':
+    case 'design':
+    case 'clone':
+      return 'dashscope'
+    case 'ilmu':
+      throw new Error(
+        'ilmu voices have no provider name in AudioFileMetadata yet — widen that union before routing ILMU through the shared audio pipeline.'
+      )
+  }
 }
 
 // ============================================

@@ -1,5 +1,6 @@
 'use client'
 
+import { useState } from 'react'
 import { Download, Trash2 } from 'lucide-react'
 import type { AiVoiceGeneration, VoiceWithSample } from '@/lib/ai/ai-voice-models'
 
@@ -10,6 +11,9 @@ interface VoiceHistoryListProps {
 }
 
 export function VoiceHistoryList({ generations, voices, onDelete }: VoiceHistoryListProps) {
+  // Declared above the empty-list early return — hooks cannot live after it.
+  const [expired, setExpired] = useState<Record<string, boolean>>({})
+
   if (generations.length === 0) {
     return (
       <section className="border-t border-editorial-rule pt-6">
@@ -48,7 +52,18 @@ export function VoiceHistoryList({ generations, voices, onDelete }: VoiceHistory
             </div>
             {g.status === 'completed' && g.audioUrl && (
               <div className="mt-3 flex items-center gap-2">
-                <audio controls preload="none" src={g.audioUrl} className="h-9 w-full" />
+                {/*
+                  Signed URLs expire after an hour. Without this the player just
+                  goes dead on a tab left open, with no way for the user to tell
+                  a stale link from a lost file.
+                */}
+                <audio
+                  controls
+                  preload="none"
+                  src={g.audioUrl}
+                  onError={() => setExpired((e) => ({ ...e, [g.id]: true }))}
+                  className="h-9 w-full"
+                />
                 <a
                   href={g.audioUrl}
                   download={`voiceover-${g.id.slice(0, 8)}.mp3`}
@@ -59,9 +74,33 @@ export function VoiceHistoryList({ generations, voices, onDelete }: VoiceHistory
                 </a>
               </div>
             )}
+            {expired[g.id] && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                This playback link has expired. Refresh the page to get a fresh one.
+              </p>
+            )}
+            {/*
+              The refund line is driven by the COLUMN, never asserted.
+              This used to read "Credits were refunded." unconditionally, which is
+              wrong in exactly the case the user most needs to know about — the
+              refund itself failing.
+            */}
             {g.status === 'failed' && (
               <p className="mt-2 text-xs text-destructive">
-                Failed — {g.error_message ?? 'unknown error'}. Credits were refunded.
+                Failed — {g.error_message ?? 'unknown error'}
+                {g.credits_charged > 0 && (
+                  g.credits_refunded ? (
+                    <> Your {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'} {g.credits_charged === 1 ? 'was' : 'were'} refunded.</>
+                  ) : (
+                    <>
+                      {' '}
+                      <span className="font-medium">
+                        Your {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'} could not be
+                        returned automatically — our team has been notified.
+                      </span>
+                    </>
+                  )
+                )}
               </p>
             )}
             {(g.status === 'pending' || g.status === 'processing') && (

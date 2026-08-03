@@ -17,6 +17,43 @@ export const ILMU_TTS_MODEL = 'ilmu-tts-v2'
 /** Private storage bucket for generated voiceovers (signed-URL access only). */
 export const AI_VOICE_BUCKET = 'ai-voice'
 
+/**
+ * Wall-clock the route may spend INSIDE the provider call, and the reason it is
+ * smaller than the route's own ceiling.
+ *
+ * `/api/ai-voice` declares `maxDuration = 300`. Credits are deducted BEFORE the
+ * provider call and returned only by the `catch` in that same handler — so if the
+ * platform kills the invocation, the refund never runs and the charge is stranded
+ * with nothing to reclaim it. The provider call must therefore end early enough
+ * that the refund still fits, which is the repo convention in
+ * `docs/solutions/conventions/a-budget-checked-between-awaits-does-not-bound-the-call.md`.
+ *
+ * 60s of headroom covers, generously: auth + validation + row insert + deduct
+ * (~2s), the upload of up to ~10MB (~5s), the finalize UPDATE + signed URL (~2s),
+ * and on the error path the refund RPC + failed-row write (~3s).
+ */
+export const ROUTE_MAX_DURATION_S = 300
+export const SYNTHESIS_BUDGET_MS = 240_000
+
+/**
+ * Minimum time that must remain after the provider call for the refund to land.
+ *
+ * This is the number the whole design turns on, so it is named rather than left
+ * implicit in the gap between the two constants above — a test asserts the gap is
+ * at least this, which is what stops someone raising the budget to 295s and
+ * quietly re-opening the stranded-charge window.
+ */
+export const REFUND_HEADROOM_MS = 45_000
+
+/**
+ * Safety margin on the speed measurement below.
+ *
+ * `realtimeFactor` is ONE measurement of ONE clip. Treating it as exact would put
+ * the advertised input cap right on the deadline, where ordinary variance turns a
+ * valid script into a timeout. The margin buys the cap back off that edge.
+ */
+const SYNTHESIS_SAFETY_MARGIN = 1.45
+
 export interface VoiceModelVoice {
   /** Provider-native voice id — what the TTS API receives (e.g. 'voice_1'). */
   id: string
@@ -32,8 +69,18 @@ export interface VoiceModelConfig {
   provider: 'ilmu'
   /** Words per 1 credit. Charge = max(1, ceil(words / wordsPerCredit)). */
   wordsPerCredit: number
-  /** Provider's hard input cap in characters, enforced server-side pre-spend. */
-  maxChars: number
+  /**
+   * Provider's OWN hard input cap in characters. This is the vendor's limit, not
+   * ours — the cap the route enforces is `maxCharsFor()`, which is the smaller of
+   * this and what the synthesis budget can actually finish.
+   */
+  providerMaxChars: number
+  /** Measured: audio seconds produced per wall-clock second of generation. */
+  realtimeFactor: number
+  /** Measured speaking rate of the synthesised audio. */
+  wordsPerMinute: number
+  /** Measured average characters per word, including the trailing space. */
+  charsPerWord: number
   voices: VoiceModelVoice[]
 }
 
@@ -43,7 +90,11 @@ export const AI_VOICE_MODELS: Record<string, VoiceModelConfig> = {
     name: 'ILMU TTS v2',
     provider: 'ilmu',
     wordsPerCredit: 150,
-    maxChars: 10_000,
+    providerMaxChars: 10_000,
+    // Measured on ilmu-tts-v2 2026-08-03: a 7.2s clip generated in ~3s.
+    realtimeFactor: 2.4,
+    wordsPerMinute: 153,
+    charsPerWord: 6,
     voices: [
       { id: 'voice_1', slug: 'ilmu-female-1', label: 'Female 1', gender: 'female' },
       { id: 'voice_2', slug: 'ilmu-male-1', label: 'Male 1', gender: 'male' },
@@ -62,6 +113,12 @@ export interface AiVoiceGeneration {
   input_text: string
   word_count: number
   credits_charged: number
+  /**
+   * Whether the charge was actually returned. Rendered by the library, because a
+   * failed generation whose refund ALSO failed must not read as "refunded" — the
+   * user has no other way to learn the difference.
+   */
+  credits_refunded: boolean
   status: 'pending' | 'processing' | 'completed' | 'failed'
   storage_path: string | null
   duration_sec: number | null
@@ -71,6 +128,16 @@ export interface AiVoiceGeneration {
   /** Signed URL minted by the API — the bucket is private. */
   audioUrl?: string | null
 }
+
+/**
+ * The columns every read path selects — ONE list, because there are three of them
+ * (the page's server render, the GET handler, and the POST's completion select)
+ * and they must return the same shape for the same resource. Independently
+ * maintained lists had already drifted: POST returned every column while GET
+ * narrowed, and neither returned `credits_refunded`, which the UI needs.
+ */
+export const AI_VOICE_SELECT_COLUMNS =
+  'id, model, voice_id, input_text, word_count, credits_charged, credits_refunded, status, storage_path, duration_sec, error_message, created_at, completed_at'
 
 /** A voice with its public preview URL (joined from voice_samples at page load). */
 export interface VoiceWithSample extends VoiceModelVoice {
@@ -96,6 +163,26 @@ export function countWords(text: string): number {
 }
 
 /**
+ * The word count BILLING and the time estimate both use — never `countWords` alone.
+ *
+ * `countWords` splits on whitespace, so a script with no spaces is one word. That
+ * is not a curiosity: Chinese, Japanese and Thai are written without them, and any
+ * Latin script survives having its spaces stripped. At the character cap such a
+ * script counted as ONE word — one credit — while still asking the vendor for a
+ * full-length synthesis. Since ILMU bills us per input CHARACTER out of a shared
+ * prepaid pool, and the over-budget request is aborted and refunded, the caller got
+ * a free, repeatable way to spend the pool everyone else draws on.
+ *
+ * Taking the larger of the two measures keeps the honest "1 credit / 150 words"
+ * story for ordinary prose (where chars/6 ≈ words) and closes the spaceless case.
+ */
+export function billableWords(modelId: string, text: string): number {
+  const model = AI_VOICE_MODELS[modelId]
+  if (!model) throw new Error(`Unknown voice model: ${modelId}`)
+  return Math.max(countWords(text), Math.ceil(text.trim().length / model.charsPerWord))
+}
+
+/**
  * Credit cost for a generation. Floor of 1 — without it a short generation is
  * free and the endpoint becomes an open TTS API.
  * Throws on an unknown model rather than defaulting a rate.
@@ -106,9 +193,52 @@ export function calculateVoiceCreditCost(modelId: string, wordCount: number): nu
   return Math.max(1, Math.ceil(wordCount / model.wordsPerCredit))
 }
 
-/** Provider's input cap for a model. Throws on unknown model. */
+/**
+ * Estimated wall-clock the provider needs to synthesise `charCount` characters.
+ *
+ * chars → words → audio seconds → generation seconds, all from the per-model
+ * measurements. Used to derive the input cap and to size each attempt's timeout,
+ * so the two can never disagree.
+ */
+export function estimateSynthesisMs(modelId: string, charCount: number): number {
+  const model = AI_VOICE_MODELS[modelId]
+  if (!model) throw new Error(`Unknown voice model: ${modelId}`)
+  const words = charCount / model.charsPerWord
+  const audioSeconds = (words / model.wordsPerMinute) * 60
+  return (audioSeconds / model.realtimeFactor) * 1000
+}
+
+/**
+ * Longest script the given budget can synthesise, before the provider's own cap.
+ *
+ * Split out and parameterised on `budgetMs` ON PURPOSE. `maxCharsFor` and
+ * `estimateSynthesisMs` are exact inverses, so "the cap fits the budget" is true
+ * by construction and a test asserting it passes no matter what anyone changes.
+ * Taking the budget as an argument is what makes the derivation observable: a test
+ * can hand it two different budgets and prove the cap actually moved, which fails
+ * the moment someone replaces this with a hardcoded number.
+ */
+export function deriveMaxChars(model: VoiceModelConfig, budgetMs: number): number {
+  const affordableSeconds = budgetMs / 1000 / SYNTHESIS_SAFETY_MARGIN
+  const affordableWords = (affordableSeconds * model.realtimeFactor / 60) * model.wordsPerMinute
+  return Math.floor(affordableWords * model.charsPerWord)
+}
+
+/**
+ * The input cap the route enforces — DERIVED, never a literal.
+ *
+ * The smaller of the vendor's own limit and the longest script the synthesis
+ * budget can actually finish. Deriving it is the point: a hardcoded cap silently
+ * stopped matching the budget, and because the overrun lands AFTER the credit
+ * deduction, the failure mode was "the maximum length the UI advertises always
+ * charges the user and always returns nothing". Raise `SYNTHESIS_BUDGET_MS` (or
+ * the route's `maxDuration`) and this cap follows on its own.
+ *
+ * At the shipped numbers this yields ~6.4k chars (~1,060 words, ~7 min of audio),
+ * against ILMU's own 10k limit.
+ */
 export function maxCharsFor(modelId: string): number {
   const model = AI_VOICE_MODELS[modelId]
   if (!model) throw new Error(`Unknown voice model: ${modelId}`)
-  return model.maxChars
+  return Math.min(model.providerMaxChars, deriveMaxChars(model, SYNTHESIS_BUDGET_MS))
 }

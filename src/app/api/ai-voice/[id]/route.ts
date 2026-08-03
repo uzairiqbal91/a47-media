@@ -26,7 +26,7 @@ export async function DELETE(
     const serviceClient = await createServiceClient()
     const { data: row, error } = await serviceClient
       .from('ai_voice_generations')
-      .select('id, publisher_id, storage_path')
+      .select('id, publisher_id, storage_path, status')
       .eq('id', id)
       .maybeSingle()
     if (error) {
@@ -38,17 +38,34 @@ export async function DELETE(
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
     }
 
-    // Storage first, best-effort — a stranded object is recoverable, a row
-    // pointing at a deleted object is not.
-    if (row.storage_path) {
-      const { error: removeError } = await serviceClient.storage
-        .from(AI_VOICE_BUCKET)
-        .remove([row.storage_path])
-      if (removeError) {
-        console.error(`[ai-voice] storage remove failed for ${row.storage_path}:`, removeError)
-      }
+    /**
+     * An in-flight generation may NOT be deleted, and the reason is money.
+     *
+     * POST charges upfront and refunds from its own `catch`. That refund is made
+     * idempotent by `refund_voice_credits`, whose guard flips `credits_refunded`
+     * on THIS row — and returns the `-1` "already refunded" sentinel when it finds
+     * no row to flip. Deleting a `pending`/`processing` row therefore does not
+     * merely race the generation: it makes the finalize UPDATE fail, and then
+     * converts that failure's refund into a sentinel the caller reads as benign.
+     * The charge stays, silently, with no alert — a deleted row cannot even be
+     * found by the stranded-row sweep.
+     */
+    if (row.status === 'pending' || row.status === 'processing') {
+      return NextResponse.json(
+        { error: 'That voiceover is still generating. Wait for it to finish before deleting it.' },
+        { status: 409 }
+      )
     }
 
+    /**
+     * Row first, object second — which is the order the previous comment here
+     * argued for and the code did backwards.
+     *
+     * Removing the object first and then failing to delete the row leaves a row
+     * pointing at nothing: the library renders a player for audio that 404s. The
+     * other order leaves an orphaned object, which is invisible to the user and
+     * reclaimable from storage. Only one of the two is user-visible damage.
+     */
     const { error: deleteError } = await serviceClient
       .from('ai_voice_generations')
       .delete()
@@ -59,7 +76,16 @@ export async function DELETE(
       return NextResponse.json({ error: 'Delete failed' }, { status: 500 })
     }
 
-    return NextResponse.json({ ok: true })
+    if (row.storage_path) {
+      const { error: removeError } = await serviceClient.storage
+        .from(AI_VOICE_BUCKET)
+        .remove([row.storage_path])
+      if (removeError) {
+        console.error(`[ai-voice] storage remove failed for ${row.storage_path}:`, removeError)
+      }
+    }
+
+    return NextResponse.json({ ok: true, success: true })
   } catch (error) {
     console.error('[ai-voice] unhandled error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

@@ -5,6 +5,7 @@ import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
 import {
   AI_VOICE_BUCKET,
   AI_VOICE_MODELS,
+  AI_VOICE_SELECT_COLUMNS,
   ILMU_TTS_MODEL,
   type AiVoiceGeneration,
   type VoiceWithSample,
@@ -24,10 +25,12 @@ export default async function AiVoicePage() {
   const serviceClient = await createServiceClient()
 
   const [{ data: rows }, { data: samples }] = await Promise.all([
-    // RLS scopes the read to the caller's own rows.
+    // RLS scopes the read to the caller's own rows; the explicit filter is
+    // belt-and-braces, matching the ai-avatars read path.
     supabase
       .from('ai_voice_generations')
-      .select('id, model, voice_id, input_text, word_count, credits_charged, status, storage_path, duration_sec, error_message, created_at, completed_at')
+      .select(AI_VOICE_SELECT_COLUMNS)
+      .eq('publisher_id', user.id)
       .order('created_at', { ascending: false })
       .limit(50),
     // Public preview clips seeded by scripts/seed-ilmu-voice-samples.ts.

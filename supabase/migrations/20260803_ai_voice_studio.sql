@@ -88,6 +88,22 @@ CREATE POLICY "Users can view own ai voice generations"
   ON public.ai_voice_generations FOR SELECT
   USING (auth.uid() = publisher_id);
 
+-- 4b. Table grants — assert them, don't infer them from the policy -----------
+-- Supabase's ALTER DEFAULT PRIVILEGES hands anon/authenticated INSERT/UPDATE/DELETE
+-- on every new table in `public`. On a billing-bearing table those writes are
+-- currently stopped by ONE thing only: the absence of a write policy above. That is
+-- a single edit away from being a hole, and the newer migrations in this repo
+-- (20260728120000_agent_route_decisions.sql, brand_kit_assets) already close it
+-- explicitly rather than relying on RLS to police a grant.
+--
+-- (TRUNCATE is NOT part of this: 20260715_revoke_truncate_public_grants.sql already
+-- stripped it from the default ACL repo-wide — verified on prod 2026-08-03, where
+-- anon/authenticated hold arwdxtm and not the D bit. The residue this closes is the
+-- DML, not TRUNCATE.)
+REVOKE ALL    ON TABLE public.ai_voice_generations FROM anon, authenticated;
+GRANT  SELECT ON TABLE public.ai_voice_generations TO   authenticated;
+GRANT  ALL    ON TABLE public.ai_voice_generations TO   service_role;
+
 -- 5. refund_voice_credits RPC ---------------------------------------------
 -- Variable-amount refund with atomic idempotency, targeting ai_voice_generations.
 -- NOTE 1: refund_credits() hardcodes ai_video_generations in its guard body and

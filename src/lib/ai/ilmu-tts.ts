@@ -15,17 +15,39 @@
  */
 
 import type { TTSProvider, TTSOptions } from './tts-provider'
-import { ILMU_TTS_MODEL } from './ai-voice-models'
+import { ILMU_TTS_MODEL, SYNTHESIS_BUDGET_MS } from './ai-voice-models'
 
 const API_BASE = 'https://api.ilmu.ai/v1'
 const MAX_RETRIES = 3
 const RETRY_BASE_DELAY_MS = 1000
-// Generation is roughly 2.4x realtime (measured: 7.2s clip in ~3s), so a
-// 10,000-char (~10min audio) synthesis can run minutes. Callers own the outer
-// route budget (maxDuration); this bounds a single hung request.
+/**
+ * Ceiling on ONE attempt. The real bound is the caller's deadline (below) — this
+ * only stops a single hung socket from eating a budget that a retry could still
+ * have used.
+ */
 const FETCH_TIMEOUT_MS = 240_000
 
+/**
+ * Below this much remaining budget, do not start another attempt.
+ *
+ * Starting one anyway is how the charge gets stranded: the attempt cannot finish,
+ * the platform kills the invocation mid-flight, and the route's refunding `catch`
+ * never runs. Better to fail now, with time left to refund.
+ */
+const MIN_ATTEMPT_MS = 15_000
+
 export type IlmuAudioFormat = 'mp3' | 'wav'
+
+export interface IlmuSynthesizeOptions {
+  /**
+   * Absolute epoch-ms by which `ilmuSynthesize` must have returned or thrown.
+   *
+   * Per-attempt timeouts DO NOT COMPOSE: three attempts at 240s each is a 720s
+   * worst case inside a 300s route. The caller owns the real budget, so it passes
+   * the deadline and every attempt is sized from what is actually left.
+   */
+  deadlineMs?: number
+}
 
 /**
  * ILMU PAYG is a PREPAID org-wide RM pool — when it empties, generation fails
@@ -37,17 +59,59 @@ export function isIlmuQuotaError(error: unknown): boolean {
   return /\[ilmu-quota\]/.test(msg)
 }
 
+/**
+ * Does this buffer actually start like the audio we asked for?
+ *
+ * A non-empty body is NOT proof of audio: a proxy or upstream regression can
+ * return HTML or JSON with a 200, and the only previous check (`byteLength === 0`)
+ * passed it straight through to be uploaded as `audio/mpeg` and billed as a
+ * completed generation. The user pays for an unplayable file and no refund runs,
+ * because nothing ever threw.
+ */
+const MIN_PLAUSIBLE_AUDIO_BYTES = 512
+
+function looksLikeAudio(buffer: ArrayBuffer, format: IlmuAudioFormat): boolean {
+  const b = new Uint8Array(buffer)
+  // A handful of bytes with the right first two is not audio. Without a floor, a
+  // 4-byte body passes, uploads, and bills as a completed generation whose
+  // duration rounds to zero and whose file will not play.
+  if (b.length < MIN_PLAUSIBLE_AUDIO_BYTES) return false
+  if (format === 'wav') {
+    // "RIFF"
+    return b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46
+  }
+  // "ID3" tag, or a raw MPEG frame sync (11 set bits).
+  if (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) return true
+  // `FF FE` and `FF FF` satisfy the 11-bit sync test but are the UTF-16 BOMs — a
+  // UTF-16-encoded error page would otherwise read as an MP3 frame.
+  if (b[0] === 0xff && (b[1] === 0xfe || b[1] === 0xff)) return false
+  return b[0] === 0xff && (b[1] & 0xe0) === 0xe0
+}
+
 export async function ilmuSynthesize(
   text: string,
   voiceId: string,
-  format: IlmuAudioFormat = 'mp3'
+  format: IlmuAudioFormat = 'mp3',
+  options: IlmuSynthesizeOptions = {}
 ): Promise<ArrayBuffer> {
   const apiKey = process.env.ILMU_API_KEY
   if (!apiKey) throw new Error('ILMU_API_KEY is not configured. Add it to your environment variables.')
 
+  // Fail safe: a caller that forgets to pass a deadline still gets a bounded
+  // TOTAL, not a bounded attempt.
+  const deadlineMs = options.deadlineMs ?? Date.now() + SYNTHESIS_BUDGET_MS
+
   let lastError: Error | null = null
 
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    const remainingMs = deadlineMs - Date.now()
+    if (remainingMs < MIN_ATTEMPT_MS) {
+      throw new Error(
+        `[non-retryable] ILMU synthesis ran out of time before it could finish` +
+          `${lastError ? ` (last error: ${lastError.message})` : ''}.`
+      )
+    }
+
     try {
       const response = await fetch(`${API_BASE}/audio/speech`, {
         method: 'POST',
@@ -61,7 +125,8 @@ export async function ilmuSynthesize(
           voice: voiceId,
           response_format: format,
         }),
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        // Never longer than what the caller's budget actually has left.
+        signal: AbortSignal.timeout(Math.min(FETCH_TIMEOUT_MS, remainingMs)),
       })
 
       if (!response.ok) {
@@ -73,13 +138,28 @@ export async function ilmuSynthesize(
           throw new Error('[non-retryable] ILMU API key is invalid. Check your ILMU_API_KEY.')
         }
         // Prepaid pool exhausted or account billing problem — tag for U7 alerting.
-        if (response.status === 402 || response.status === 403 || /quota|balance|credit|insufficient/i.test(errorBody)) {
+        //
+        // The body regex is scoped to statuses that can PLAUSIBLY be about billing.
+        // Unscoped, it read the upstream body on any status — and the user controls
+        // `input`, so a validation error echoing a script containing the word
+        // "credit" raised a false org-wide "the prepaid pool is empty" ops alert.
+        const billingStatus = response.status === 402 || response.status === 403
+        const rateLimited = response.status === 429
+        if (billingStatus || (rateLimited && /quota|balance|credit|insufficient/i.test(errorBody))) {
           throw new Error('[non-retryable] [ilmu-quota] ILMU account cannot be billed — the prepaid PAYG pool may be empty.')
         }
         if (response.status >= 400 && response.status < 500 && response.status !== 429) {
           // ILMU error bodies carry {"error":{"message","code"}} — surface the message.
           let detail = ''
           try { detail = JSON.parse(errorBody)?.error?.message ?? '' } catch { /* not JSON */ }
+          // Strip our own control tags out of provider-supplied text before it is
+          // interpolated. The tags are an INTERNAL protocol that `isIlmuQuotaError`
+          // and the route's classifier match on, and the user controls `input` — a
+          // provider that echoes the script back into a 400 body would otherwise let
+          // a user write "[ilmu-quota]" in their script and raise a false org-wide
+          // "the prepaid pool is empty" alert. Scoping the status was not enough;
+          // this is the channel that carried it.
+          detail = detail.replace(/\[(?:non-retryable|ilmu-quota)\]/g, '')
           throw new Error(`[non-retryable] ILMU API error (${response.status})${detail ? `: ${detail.slice(0, 160)}` : ''}`)
         }
         // 429 and 5xx are retryable
@@ -90,6 +170,12 @@ export async function ilmuSynthesize(
       if (buffer.byteLength === 0) {
         throw new Error('ILMU returned an empty audio buffer. Retrying...')
       }
+      if (!looksLikeAudio(buffer, format)) {
+        // Not retryable: a 200 carrying the wrong content type is a contract
+        // break, not a blip. Throwing routes it into the route's refund path
+        // instead of billing the user for an unplayable object.
+        throw new Error(`[non-retryable] ILMU returned a 200 that is not ${format.toUpperCase()} audio.`)
+      }
       return buffer
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error))
@@ -98,8 +184,18 @@ export async function ilmuSynthesize(
       if (lastError.message.includes('[non-retryable]')) {
         throw lastError
       }
+      // A timeout means the provider is slow, and a retry would have to be slower
+      // still to help. Retrying one was what pushed the charged request past the
+      // route ceiling, so an abort ends the call instead.
+      if (lastError.name === 'TimeoutError' || lastError.name === 'AbortError' || /timeout|abort/i.test(lastError.message)) {
+        throw new Error(`[non-retryable] ILMU synthesis timed out: ${lastError.message}`)
+      }
       if (attempt < MAX_RETRIES - 1) {
-        await new Promise((resolve) => setTimeout(resolve, RETRY_BASE_DELAY_MS * 2 ** attempt))
+        const backoffMs = RETRY_BASE_DELAY_MS * 2 ** attempt
+        // Do not sleep past the deadline — that spends the refund's headroom on
+        // a wait for an attempt that will be refused anyway.
+        if (deadlineMs - Date.now() - backoffMs < MIN_ATTEMPT_MS) break
+        await new Promise((resolve) => setTimeout(resolve, backoffMs))
       }
     }
   }
