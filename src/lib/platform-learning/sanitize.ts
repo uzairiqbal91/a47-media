@@ -28,6 +28,27 @@ function normalizedKey(key: string): string {
   return key.toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
+function isSensitiveKey(key: string): boolean {
+  const normalized = normalizedKey(key)
+  if (SENSITIVE_KEYS.has(normalized)) return true
+
+  if (
+    normalized.startsWith('brandkit') ||
+    normalized.startsWith('editorialguideline') ||
+    normalized.startsWith('houselens') ||
+    normalized.startsWith('masterlens') ||
+    normalized.startsWith('prompt') ||
+    normalized.startsWith('sourcematerial')
+  ) {
+    return true
+  }
+
+  return (
+    normalized.startsWith('raw') &&
+    ['body', 'content', 'copy', 'material', 'text'].some((term) => normalized.includes(term))
+  )
+}
+
 function rejectSensitiveFields(value: unknown, seen = new WeakSet<object>()): void {
   if (!value || typeof value !== 'object') return
   if (seen.has(value)) return
@@ -39,7 +60,7 @@ function rejectSensitiveFields(value: unknown, seen = new WeakSet<object>()): vo
   }
 
   for (const [key, nestedValue] of Object.entries(value)) {
-    if (SENSITIVE_KEYS.has(normalizedKey(key))) {
+    if (isSensitiveKey(key)) {
       throw new PlatformLearningSignalValidationError(`Sensitive field is not allowed: ${key}`)
     }
     rejectSensitiveFields(nestedValue, seen)

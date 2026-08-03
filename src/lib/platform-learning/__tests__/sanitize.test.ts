@@ -34,11 +34,16 @@ describe('sanitizePlatformLearningSignal', () => {
   it.each([
     ['body', 'client copy'],
     ['rawContent', 'client copy'],
+    ['rawClientBody', 'client copy'],
     ['houseLens', 'private voice text'],
+    ['houseLensText', 'private voice text'],
     ['masterLens', 'private voice text'],
     ['brandKit', { palette: ['#ffffff'] }],
+    ['brandKitMaterial', { palette: ['#ffffff'] }],
     ['editorialGuideline', 'private rules'],
+    ['editorialGuidelineText', 'private rules'],
     ['prompt', 'private prompt'],
+    ['promptText', 'private prompt'],
     ['sourceMaterial', 'licensed source text'],
   ])('rejects the sensitive field %s instead of silently persisting around it', (key, value) => {
     expect(() => sanitizePlatformLearningSignal({ ...VALID_SIGNAL, [key]: value })).toThrow(
